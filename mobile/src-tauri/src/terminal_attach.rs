@@ -527,6 +527,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         });
         serde_json::to_value(AdapterRecord::Control { body: &body }).unwrap()
     }
