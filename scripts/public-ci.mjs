@@ -5,6 +5,13 @@
 // Rust workspace jobs (Hmux, app core, the desktop app and the relay) run when
 // a scope their gate verifies changes. This adapter does not invent a second
 // path classifier.
+//
+// Pushes to main share one concurrency group: one push run runs, one waits, and
+// a newer push replaces the waiting run. Push and dispatch runs therefore check
+// from the newest earlier main commit that a successful run of this workflow
+// already checked, not from their own before..after range, so the range of a
+// replaced run is checked by the run that replaced it. A failed or cancelled
+// run never advances that base, and a failed lookup fails the run.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
@@ -15,6 +22,15 @@ import {
 } from "./lib/push-gate-scope.mjs";
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+const WORKFLOW_FILE = "public-repository.yml";
+// Both events check whitespace from the push base, and a dispatch runs every
+// code check, so a successful run of either on main is evidence for its head
+// commit. The lookup reads the newest successful runs of each event.
+const CHECKED_MAIN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
+const CHECKED_RUNS_PER_EVENT = 100;
+// How many commits before head the first-parent history is searched for one of
+// those runs' commits.
+const PUSH_BASE_SEARCH_DEPTH = 500;
 // Classifier scopes whose change selects each Rust workspace job. Each key is
 // also that job's plan output (runHmuxChecks -> run_hmux_checks).
 export const RUST_JOB_SCOPES = Object.freeze({
@@ -44,6 +60,86 @@ const CODE_RESULTS = Object.freeze({
   RELAY_RESULT: "RUN_RELAY_CHECKS",
 });
 
+const gitIn = (cwd, environment) => (args) =>
+  execFileSync("git", args, {
+    cwd,
+    env: withoutLocalGitOverrides(environment),
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+/** Head commits of this workflow's successful push or dispatch runs on main. */
+export function checkedMainCommits(listing) {
+  const runs = listing?.workflow_runs;
+  if (!Array.isArray(runs)) throw new Error("workflow run listing is incomplete");
+  return new Set(
+    runs
+      .filter(
+        (run) =>
+          run?.head_branch === "main" &&
+          CHECKED_MAIN_EVENTS.includes(run.event) &&
+          run.status === "completed" &&
+          run.conclusion === "success" &&
+          COMMIT_SHA.test(run.head_sha ?? ""),
+      )
+      .map((run) => run.head_sha.toLowerCase()),
+  );
+}
+
+/**
+ * Where a main run's range starts: the newest strict first-parent ancestor of
+ * head with a successful run (checked: true). Without one in the searched
+ * window it is the oldest commit searched (checked: false), and the run plans
+ * every check. A run never starts from its own commit, so rerunning a green run
+ * checks its code again instead of erasing its release evidence.
+ */
+export function findPushBase({
+  head,
+  checkedCommits,
+  cwd = process.cwd(),
+  environment = process.env,
+  depth = PUSH_BASE_SEARCH_DEPTH,
+}) {
+  if (!COMMIT_SHA.test(head ?? "")) throw new Error("push base lookup needs the full head commit");
+  const ancestors = gitIn(cwd, environment)([
+    "rev-list",
+    "--first-parent",
+    `--max-count=${depth + 1}`,
+    head,
+  ])
+    .toString()
+    .trim()
+    .split("\n")
+    .slice(1);
+  const base = ancestors.find((commit) => checkedCommits.has(commit));
+  return base ? { base, checked: true } : { base: ancestors.at(-1) ?? null, checked: false };
+}
+
+function listSuccessfulMainRuns(environment) {
+  const listings = CHECKED_MAIN_EVENTS.map((event) =>
+    JSON.parse(
+      execFileSync(
+        "gh",
+        [
+          "api",
+          `repos/${environment.GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_FILE}/runs` +
+            `?branch=main&event=${event}&status=success&per_page=${CHECKED_RUNS_PER_EVENT}`,
+        ],
+        {
+          env: environment,
+          encoding: "utf8",
+          maxBuffer: 32 * 1024 * 1024,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      ),
+    ),
+  );
+  if (!listings.every((listing) => Array.isArray(listing?.workflow_runs))) {
+    throw new Error("workflow run listing is incomplete");
+  }
+  return { workflow_runs: listings.flatMap((listing) => listing.workflow_runs) };
+}
+
 export function planPublicCi({
   eventName,
   base,
@@ -67,19 +163,13 @@ export function planPublicCi({
     return full("missing-comparison");
   }
 
-  const git = (args) =>
-    execFileSync("git", args, {
-      cwd,
-      env: withoutLocalGitOverrides(environment),
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  const git = gitIn(cwd, environment);
   try {
     if (git(["rev-parse", "HEAD"]).toString().trim() !== head.toLowerCase()) {
       return full("checkout-mismatch");
     }
     // PR runs compare the event's base with the checked-out merge commit.
-    // Push runs cover the entire before..after range, including all commits.
+    // Push runs cover everything since the last checked main commit.
     git(["merge-base", "--is-ancestor", base, head]);
     const paths = parseNullDelimitedGitPaths(git(gitDiffNameOnlyArgs(base, head)));
     const scopes = classifyChangedPaths(paths);
@@ -130,11 +220,21 @@ function main() {
       PLAN_KEYS.map((key) => `${planOutputName(key)}=${plan[key]}\n`).join(""),
     );
     console.log(JSON.stringify(plan));
+  } else if (command === "push-base") {
+    // Any lookup error fails closed: the run fails and the base stays put.
+    if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    const head = process.env.CI_HEAD_SHA;
+    const { base, checked } = findPushBase({
+      head,
+      checkedCommits: checkedMainCommits(listSuccessfulMainRuns(process.env)),
+    });
+    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\n`);
+    console.log(JSON.stringify({ head, base, checked }));
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <plan|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <plan|push-base|check>");
   }
 }
 

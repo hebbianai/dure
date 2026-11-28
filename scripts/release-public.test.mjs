@@ -574,6 +574,20 @@ test.each([
   expect(writes(value)).toEqual([]);
 });
 
+test("preflight refuses a full pull request run at the exact source commit", () => {
+  // It checked a merge commit, planned from the pull request base.
+  const value = fixture({ remoteVersion: false });
+  value.change({ ciRuns: { [value.sourceSha]: [{ event: "pull_request", headBranch: "feature" }] } });
+  const result = value.run(script, "preflight");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`release_exact_ci_required: ${value.sourceSha} (no successful run)`);
+  expect(writes(value)).toEqual([]);
+  value.change({
+    ciRuns: { [value.sourceSha]: [{ event: "pull_request", headBranch: "feature" }, { event: "workflow_dispatch" }] },
+  });
+  success(value.run(script, "preflight"));
+});
+
 test("preflight accepts a full exact run beside a documentation-only run", () => {
   const value = fixture({ remoteVersion: false });
   value.change({ ciRuns: { [value.sourceSha]: [{ jobs: skippedCodeJobs }, {}] } });

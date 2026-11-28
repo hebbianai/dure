@@ -178,7 +178,8 @@ Add `-f macos_runner=github-hosted` to run the macOS jobs on the hosted runner
 instead of the `dure-release` group.
 
 The selected source and protected workflow commits each need public CI evidence:
-a successful `public-repository.yml` run for that exact commit in which
+a successful `public-repository.yml` push or manual dispatch run for that exact
+commit (a pull request run checked a merge commit, so it never counts) in which
 `Public repository checks` succeeded and the frontend and script suites ran:
 at least one `Frontend checks` shard and one `Script checks` job, with every job
 of both suites succeeding and none skipped. A run that skipped its code jobs,
@@ -284,6 +285,15 @@ The independent hosted version writer treats the candidate patch as data. It
 reconstructs every allowed manifest/lock byte from the frozen source, commits
 only that version inventory, and atomically publishes `release/vX.Y.Z` and
 `vX.Y.Z`. Source `main` is not changed by a release.
+
+Hosted macOS jobs of releases and public CI share one account-wide runner pool.
+A final `queue-wait` job adds a runner queue wait table to the run summary, for
+this release and for the public CI runs on its source commit: per runner class
+(the labels a job asked for), the number of jobs and the longest and total time
+from a job being queued to a runner starting it, plus each run's start delay.
+The wait includes any environment approval. A report error never changes the
+release's outcome, but the job's own wait for a Linux runner can delay the
+run's completion. It runs only in `hebbianai/dure`.
 
 ## Accept and publish
 

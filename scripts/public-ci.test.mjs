@@ -23,7 +23,12 @@ import {
   NODE_TEST_PATHS,
   PROCESS_FIXTURE_TEST_PATHS,
 } from "./lib/script-test-projects.mjs";
-import { planPublicCi, RUST_JOB_SCOPES } from "./public-ci.mjs";
+import {
+  checkedMainCommits,
+  findPushBase,
+  planPublicCi,
+  RUST_JOB_SCOPES,
+} from "./public-ci.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = parse(
@@ -45,6 +50,16 @@ const codeResults = {
   RELAY_RESULT: "RUN_RELAY_CHECKS",
 };
 const fixtures = [];
+// Evaluates a GitHub expression as JavaScript, with GitHub's null-safe property
+// access and hyphenated job ids.
+const evaluateExpression = (source, context) =>
+  runInNewContext(
+    String(source)
+      .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+      .replace(/(needs|steps)\.([a-z]+(?:-[a-z]+)+)/g, '$1["$2"]')
+      .replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?."),
+    context,
+  );
 
 afterEach(() => {
   for (const fixture of fixtures.splice(0)) {
@@ -133,7 +148,63 @@ describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
     expect(Object.keys(plan.env).sort()).toEqual(["CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA"]);
-    expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.(?:actor|token)|secrets\./);
+    expect(JSON.stringify(plan)).not.toMatch(/github\.(?:actor|token)|secrets\./);
+    expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
+  });
+
+  it("reads earlier runs only in the push base step, which hands the planner commits", () => {
+    const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
+    expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
+    expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
+    expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read" });
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      for (const step of job.steps) {
+        if (step !== lookup) expect(JSON.stringify(step), name).not.toContain("github.token");
+      }
+    }
+    // Any lookup error fails the plan job: the step neither continues on error
+    // nor is followed by a fallback base.
+    expect(lookup["continue-on-error"]).toBeUndefined();
+  });
+
+  it("keeps the lookup a step, because a skipped job also skips the jobs below it", () => {
+    // Jobs whose condition has no status function wait on every job above them,
+    // so a lookup job skipped on pull requests would skip their checks too.
+    expect(workflow.jobs.plan.needs).toBeUndefined();
+    expect(workflow.jobs.plan.if).toBeUndefined();
+  });
+
+  it("looks up the base for every push and dispatch, never for a pull request", () => {
+    const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
+    const applies = (event_name, ref) => evaluateExpression(lookup.if, { github: { event_name, ref } });
+    expect(applies("push", "refs/heads/main")).toBe(true);
+    // A successful main dispatch becomes a base, so it checks the range too.
+    expect(applies("workflow_dispatch", "refs/heads/main")).toBe(true);
+    // Tag and branch dispatches also check from a checked main commit, not HEAD alone.
+    expect(applies("workflow_dispatch", "refs/tags/v0.2.74")).toBe(true);
+    expect(applies("workflow_dispatch", "refs/heads/dependabot/cargo/serde")).toBe(true);
+    expect(applies("pull_request", "refs/pull/49/merge")).toBe(false);
+  });
+
+  it("plans and checks whitespace from the push base, with no fallback to the pushed range", () => {
+    const planBase = workflow.jobs.plan.steps.find((step) => step.id === "plan").env.CI_BASE_SHA;
+    const base = (pullRequestBase, outputs) =>
+      evaluateExpression(planBase, {
+        github: { event: { pull_request: pullRequestBase ? { base: { sha: pullRequestBase } } : null } },
+        steps: { "push-base": { outputs } },
+      });
+    expect(base("p".repeat(40), {})).toBe("p".repeat(40));
+    expect(base(null, { sha: "c".repeat(40), checked: "true" })).toBe("c".repeat(40));
+    // An unchecked window fallback, or no lookup, plans every check.
+    expect(base(null, { sha: "o".repeat(40), checked: "false" })).toBe("");
+    expect(base(null, {})).toBe("");
+    expect(workflow.jobs.plan.outputs.push_base).toBe("${{ steps.push-base.outputs.sha }}");
+    expect(workflow.jobs.documentation.needs).toBe("plan");
+    const whitespace = workflow.jobs.documentation.steps.find((step) => step.env?.BASE_SHA);
+    expect(whitespace.env.BASE_SHA).toBe(
+      "${{ github.event.pull_request.base.sha || needs.plan.outputs.push_base }}",
+    );
+    expect(JSON.stringify(workflow)).not.toContain("github.event.before");
   });
 
   it("plans a push to main from its complete change", () => {
@@ -188,11 +259,13 @@ describe("public CI concurrency", () => {
   const evaluate = (source, github) =>
     runInNewContext(String(source).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), { github });
   // GitHub expressions read the absent pull_request of other events as null.
-  const run = (eventName, runId, pullRequest = {}) => {
+  const run = (eventName, runId, pullRequest = {}, attempt = "1") => {
     const github = {
       event_name: eventName,
       ref: pullRequest.number ? `refs/pull/${pullRequest.number}/merge` : "refs/heads/main",
+      ref_name: pullRequest.number ? `${pullRequest.number}/merge` : "main",
       run_id: runId,
+      run_attempt: attempt,
       event: { pull_request: pullRequest },
     };
     return {
@@ -217,10 +290,225 @@ describe("public CI concurrency", () => {
     expect(run("pull_request", "3", { number: 50 }).group).not.toBe(pullRequest.group);
   });
 
-  it("never cancels a main push run, so every pushed range is checked", () => {
+  it("lets a newer main push replace only the waiting push run, never the running one", () => {
+    // GitHub keeps one running and one pending run per group and cancels an
+    // older pending run when a newer one arrives.
     const push = run("push", "4");
     expect(push.cancelInProgress).toBe(false);
-    expect(run("push", "5").group).not.toBe(push.group);
+    expect(run("push", "5")).toEqual(push);
+    expect(push.group).not.toBe(run("pull_request", "6", { number: 49 }).group);
+  });
+
+  it("keeps a rerun of an older push run out of the shared group, so HEAD's waiting run stays", () => {
+    const head = run("push", "5");
+    const rerun = run("push", "4", {}, "2");
+    expect(rerun.group).not.toBe(head.group);
+    expect(rerun.cancelInProgress).toBe(false);
+    expect(run("push", "4", {}, "3").group).toBe(rerun.group);
+  });
+});
+
+describe("public CI main push base", () => {
+  const sha = (character) => character.repeat(40);
+  const mainRun = (head, overrides = {}) => ({
+    head_branch: "main",
+    head_sha: head,
+    event: "push",
+    status: "completed",
+    conclusion: "success",
+    ...overrides,
+  });
+
+  it("counts only successful push and dispatch runs on main as checked", () => {
+    const checked = checkedMainCommits({
+      workflow_runs: [
+        mainRun(sha("a")),
+        mainRun(sha("B"), { event: "workflow_dispatch" }),
+        mainRun(sha("c"), { conclusion: "failure" }),
+        mainRun(sha("d"), { conclusion: "cancelled" }),
+        mainRun(sha("e"), { status: "in_progress", conclusion: null }),
+        mainRun(sha("f"), { event: "pull_request" }),
+        mainRun(sha("1"), { head_branch: "v0.2.74", event: "workflow_dispatch" }),
+        mainRun("not-a-commit"),
+      ],
+    });
+    expect([...checked].sort()).toEqual([sha("a"), sha("b")]);
+    expect(() => checkedMainCommits({})).toThrow(/incomplete/);
+  });
+
+  // A chain of commits on main, each changing src/app.ts unless a path is given.
+  const mainHistory = (count) => {
+    const fixture = repositoryFixture();
+    const commits = [fixture.base];
+    for (let index = 0; index < count; index += 1) {
+      fixture.write("src/app.ts", `export const value = ${index + 2};\n`);
+      commits.push(fixture.commit());
+    }
+    return { fixture, commits };
+  };
+  const pushBase = (fixture, head, checked, options = {}) =>
+    findPushBase({ cwd: fixture.cwd, head, checkedCommits: new Set(checked), ...options });
+
+  it("starts from the newest earlier checked commit, never from its own", () => {
+    const { fixture, commits } = mainHistory(4);
+    // commits[2] failed and commits[3]'s run was replaced: neither is checked.
+    const [older, green, , , head] = commits;
+    expect(pushBase(fixture, head, [older, green])).toEqual({ base: green, checked: true });
+    // A rerun of a green head plans from an earlier commit, not from itself.
+    expect(pushBase(fixture, head, [older, green, head])).toEqual({ base: green, checked: true });
+  });
+
+  it("falls back to the oldest commit searched, unchecked, so every check runs", () => {
+    const { fixture, commits } = mainHistory(4);
+    expect(pushBase(fixture, commits[4], [])).toEqual({ base: commits[0], checked: false });
+    // Beyond the search window a checked commit is not used.
+    expect(pushBase(fixture, commits[4], [commits[0]], { depth: 2 })).toEqual({
+      base: commits[2],
+      checked: false,
+    });
+    expect(pushBase(fixture, commits[4], [commits[2]], { depth: 2 })).toEqual({
+      base: commits[2],
+      checked: true,
+    });
+    // A root commit has nothing before it; the whitespace check then reads HEAD.
+    expect(pushBase(fixture, commits[0], [])).toEqual({ base: null, checked: false });
+  });
+
+  it("fails closed on a missing head or an unreadable history", () => {
+    const { fixture } = mainHistory(1);
+    expect(() => pushBase(fixture, "", [])).toThrow(/full head commit/);
+    expect(() => pushBase(fixture, "f".repeat(40), [])).toThrow();
+  });
+
+  it("ignores a checked commit that is not a first-parent ancestor of head", () => {
+    const { fixture, commits } = mainHistory(2);
+    // A commit main no longer contains, as after a force-push, never counts.
+    fixture.git("switch", "--quiet", "-c", "rewritten", commits[1]);
+    fixture.write("src/app.ts", "export const value = 99;\n");
+    const rewritten = fixture.commit();
+    fixture.git("switch", "--quiet", "main");
+    expect(pushBase(fixture, commits[2], [rewritten])).toEqual({ base: commits[0], checked: false });
+    // A success on a merged branch's second parent is not main's history either.
+    fixture.git(
+      "-c", "core.hooksPath=/dev/null", "merge", "--quiet", "--no-ff", "--no-gpg-sign", "rewritten",
+      "-X", "theirs", "-m", "merge fixture",
+    );
+    const merge = fixture.git("rev-parse", "HEAD");
+    fixture.write("README.md", "# After the merge\n");
+    const head = fixture.commit();
+    expect(pushBase(fixture, head, [rewritten])).toEqual({ base: commits[0], checked: false });
+    expect(pushBase(fixture, head, [rewritten, merge])).toEqual({ base: merge, checked: true });
+  });
+
+  it("lets a successful main dispatch after a replaced push run check that range", () => {
+    // R(B) is replaced by R(C); a dispatch at C checks from A, so B's range is
+    // checked before the dispatch becomes the next run's base.
+    const { fixture, commits } = mainHistory(3);
+    const [a, , c, d] = commits;
+    expect(pushBase(fixture, c, [a])).toEqual({ base: a, checked: true });
+    expect(pushBase(fixture, d, [a, c])).toEqual({ base: c, checked: true });
+  });
+
+  it("covers every change since the base, including the replaced run's range", () => {
+    const fixture = repositoryFixture();
+    fixture.write("README.md");
+    const green = fixture.commit();
+    fixture.write("hmux/src/lib.rs", "pub fn changed() {}\n");
+    fixture.commit();
+    fixture.write("README.md", "# Later\n");
+    const head = fixture.commit();
+    const { base } = pushBase(fixture, head, [green]);
+    expect(base).toBe(green);
+    expect(planPublicCi({ cwd: fixture.cwd, eventName: "push", base, head })).toMatchObject({
+      runCodeChecks: true,
+      runHmuxChecks: true,
+    });
+    // Without a checked commit the push runs every check.
+    expect(planPublicCi({ cwd: fixture.cwd, eventName: "push", base: "", head })).toMatchObject({
+      runCodeChecks: true,
+      runHmuxChecks: true,
+      runDesktopChecks: true,
+      reason: "missing-comparison",
+    });
+  });
+
+  it("plans from the net change, so a change reverted within the range selects nothing", () => {
+    // The trees of the base and head match for Hmux, so the base's checks still hold.
+    const fixture = repositoryFixture();
+    fixture.write("README.md");
+    const green = fixture.commit();
+    fixture.write("hmux/src/lib.rs", "pub fn changed() {}\n");
+    fixture.commit();
+    fixture.git("rm", "--quiet", "hmux/src/lib.rs");
+    fixture.commit();
+    fixture.write("README.md", "# Later\n");
+    const head = fixture.commit();
+    expect(planPublicCi({ cwd: fixture.cwd, eventName: "push", base: green, head })).toMatchObject({
+      runCodeChecks: false,
+      runHmuxChecks: false,
+      reason: "documentation-only",
+    });
+  });
+
+  describe("push-base command", () => {
+    const route = (event) =>
+      "repos/hebbianai/dure/actions/workflows/public-repository.yml/runs" +
+      `?branch=main&event=${event}&status=success&per_page=100`;
+    const runCommand = (fixture, head, ghScript) => {
+      const bin = join(fixture.cwd, ".fake-bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${bin}/args"\n${ghScript}\n`, {
+        mode: 0o755,
+      });
+      const output = join(fixture.cwd, ".github-output");
+      writeFileSync(output, "");
+      const result = spawnSync(process.execPath, [resolve(repositoryRoot, "scripts/public-ci.mjs"), "push-base"], {
+        cwd: fixture.cwd,
+        env: {
+          ...withoutLocalGitOverrides(),
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "hebbianai/dure",
+          GITHUB_OUTPUT: output,
+          GH_TOKEN: "fixture-token",
+          CI_HEAD_SHA: head,
+        },
+        encoding: "utf8",
+      });
+      const args = existsSync(join(bin, "args")) ? readFileSync(join(bin, "args"), "utf8") : "";
+      return { result, output: readFileSync(output, "utf8"), args };
+    };
+
+    it("writes the checked base found through the push and dispatch runs", () => {
+      const { fixture, commits } = mainHistory(3);
+      const success = (head, event) => ({ head_branch: "main", head_sha: head, event, status: "completed", conclusion: "success" });
+      // The push listing knows only commits[1]; the dispatch listing adds commits[2].
+      const listings = {
+        push: JSON.stringify({ workflow_runs: [success(commits[1], "push"), success(commits[3], "push")] }),
+        workflow_dispatch: JSON.stringify({ workflow_runs: [success(commits[2], "workflow_dispatch")] }),
+      };
+      const script = Object.entries(listings)
+        .map(([event, listing]) => `case "$2" in *event=${event}\\&*) printf '%s' '${listing}' ;; esac`)
+        .join("\n");
+      const { result, output, args } = runCommand(fixture, commits[3], script);
+      expect(result.status, result.stderr).toBe(0);
+      expect(args).toBe(`api\n${route("push")}\napi\n${route("workflow_dispatch")}\n`);
+      expect(output).toBe(`sha=${commits[2]}\nchecked=true\n`);
+    });
+
+    it("fails without writing a base when the runs API fails", () => {
+      const { fixture, commits } = mainHistory(1);
+      const { result, output } = runCommand(fixture, commits[1], "echo 'HTTP 502' >&2\nexit 1");
+      expect(result.status).toBe(1);
+      expect(output).toBe("");
+    });
+
+    it("fails without writing a base when the listing is malformed", () => {
+      const { fixture, commits } = mainHistory(1);
+      const { result, output } = runCommand(fixture, commits[1], "printf '{}'");
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/incomplete/);
+      expect(output).toBe("");
+    });
   });
 });
 

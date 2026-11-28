@@ -695,3 +695,42 @@ jobs:
         run: node ../scripts/release-public.mjs stage "$TAG" "$RUNNER_TEMP/release-assets" "$RELEASE_SOURCE_SHA" "$RELEASE_VERIFICATION" ${LINUX_ASSETS:+"$LINUX_ASSETS"}
       - name: Report the remaining operator acceptance
         run: echo 'Draft only. Accept the unchanged signed app in an isolated home, then use release-public.mjs publish. No user app is installed or restarted by this workflow.' >> "$GITHUB_STEP_SUMMARY"
+
+  # Hosted macOS jobs of releases and public CI share one account-wide pool.
+  # Record how long each runner class waited, in this release and in the
+  # public CI runs on its source commit, so a saturated pool shows. always(),
+  # not !cancelled(): a release cancelled while it waited for runners still
+  # reports the wait that stalled it. Publication requires a successful run, so
+  # every step is bounded below the job timeout and cannot fail the job. Its
+  # own wait for a Linux runner can delay the run's completion by that long.
+  queue-wait:
+    needs: [source, candidate, verification, host-preflight, version, build, linux-packages, linux-sign, release-host, draft]
+    if: always() && github.repository == 'hebbianai/dure'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Report runner queue wait
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.source.outputs.source_sha }}
+        run: >-
+          timeout 90 node scripts/release-queue-wait.mjs "$GITHUB_RUN_ID" "$SOURCE_SHA" ||
+          echo "::warning::The runner queue wait report failed"

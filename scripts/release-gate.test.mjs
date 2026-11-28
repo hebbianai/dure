@@ -72,6 +72,8 @@ describe("release exact-base gate", () => {
     const green = {
       databaseId: 7,
       headSha: BASE,
+      event: "push",
+      headBranch: "main",
       status: "completed",
       conclusion: "success",
       url: "https://example.test/run/7",
@@ -87,11 +89,11 @@ describe("release exact-base gate", () => {
 
   test("does not substitute a green descendant for a missing or non-green exact run", () => {
     const runs = [
-      { headSha: OTHER, status: "completed", conclusion: "success" },
-      { headSha: BASE, status: "completed", conclusion: "cancelled" },
+      { headSha: OTHER, event: "push", headBranch: "main", status: "completed", conclusion: "success" },
+      { headSha: BASE, event: "push", headBranch: "main", status: "completed", conclusion: "cancelled" },
     ];
     expect(findExactSuccessfulCiRun(BASE, runs)).toBeNull();
-    expect(describeExactCiRuns(BASE, runs)).toBe("completed/cancelled");
+    expect(describeExactCiRuns(BASE, runs)).toBe("completed/cancelled push on main");
     expect(describeExactCiRuns(BASE, [])).toBe("missing");
   });
 
@@ -99,6 +101,8 @@ describe("release exact-base gate", () => {
     const run = (databaseId, overrides = {}) => ({
       databaseId,
       headSha: BASE,
+      event: "push",
+      headBranch: "main",
       status: "completed",
       conclusion: "success",
       ...overrides,
@@ -106,6 +110,26 @@ describe("release exact-base gate", () => {
     const runs = [run(1), run(2, { headSha: OTHER }), run(3, { conclusion: "failure" }), run(4)];
     expect(exactSuccessfulCiRuns(BASE, runs).map(({ databaseId }) => databaseId)).toEqual([1, 4]);
     expect(findExactSuccessfulCiRun(BASE, runs)).toBe(runs[0]);
+  });
+
+  test("never takes a pull request run at the exact SHA as evidence", () => {
+    // A pull request run checked a merge commit, planned from the PR base.
+    const run = (databaseId, event, headBranch) => ({
+      databaseId,
+      headSha: BASE,
+      event,
+      headBranch,
+      status: "completed",
+      conclusion: "success",
+    });
+    const pullRequest = run(1, "pull_request", "feature");
+    expect(exactSuccessfulCiRuns(BASE, [pullRequest])).toEqual([]);
+    expect(exactSuccessfulCiRuns(BASE, [run(2, "pull_request", "main")])).toEqual([]);
+    expect(exactSuccessfulCiRuns(BASE, [{ ...pullRequest, event: undefined }])).toEqual([]);
+    expect(describeExactCiRuns(BASE, [pullRequest])).toBe("completed/success pull_request on feature");
+    // A push to main, a dispatch on main and the release's exact-tag dispatch are evidence.
+    const evidence = [run(3, "push", "main"), run(4, "workflow_dispatch", "main"), run(5, "workflow_dispatch", "v0.2.73")];
+    expect(exactSuccessfulCiRuns(BASE, [pullRequest, ...evidence])).toEqual(evidence);
   });
 });
 

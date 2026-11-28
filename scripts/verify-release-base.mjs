@@ -41,7 +41,7 @@ try {
     "--limit",
     "20",
     "--json",
-    "databaseId,status,conclusion,headSha,url,createdAt",
+    "databaseId,status,conclusion,headSha,url,createdAt,event,headBranch",
   ]);
   const runs = JSON.parse(rawRuns);
   const green = findExactSuccessfulCiRun(base, runs);

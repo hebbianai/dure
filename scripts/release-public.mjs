@@ -19,10 +19,12 @@ import {
 } from "./lib/release-gate.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
+  LINUX_SIGNING_JOB,
   RELEASE_REPOSITORY,
   assembleReleaseFiles,
   expectedVersionFiles,
   inspectReleaseFiles,
+  isReleaseRunJob,
   missingReleaseAssets,
   releaseAdmission,
   releaseVersion,
@@ -220,11 +222,12 @@ function exactCi(sha) {
       "--limit",
       "30",
       "--json",
-      "headSha,status,conclusion,databaseId",
+      "headSha,status,conclusion,databaseId,event,headBranch",
     ),
   );
-  // Any successful exact run may carry the evidence; a documentation-only
-  // push run for the same commit concludes success with its code jobs skipped.
+  // Any successful exact push or dispatch run may carry the evidence; a
+  // documentation-only push run for the same commit concludes success with its
+  // code jobs skipped, and a pull request run checked a merge commit.
   const observed = [];
   for (const candidate of exactSuccessfulCiRuns(sha, runs)) {
     assert(
@@ -585,10 +588,6 @@ function reviewedRecoveryTooling(sha, operator) {
   exactCi(sha);
 }
 
-/** Jobs of the release run whose signed Linux packages belong to its draft. */
-const LINUX_SIGNING_JOB = "linux-sign";
-const LINUX_PACKAGE_JOB_PREFIX = "linux-packages / ";
-
 function stage() {
   assert(
     args.length === 4 || args.length === 5,
@@ -794,9 +793,7 @@ function promote() {
   assert.equal(draftJobs[0].conclusion, failedDraft ? "failure" : "success",
     "release_job_not_successful: draft");
   if (failedDraft) {
-    assert.deepEqual(jobs.jobs.filter((job) =>
-      ![...["source", "candidate", "verification", "host-preflight", "version", "build", "draft"], LINUX_SIGNING_JOB].includes(job.name) &&
-      !job.name.startsWith(LINUX_PACKAGE_JOB_PREFIX)),
+    assert.deepEqual(jobs.jobs.filter((job) => !isReleaseRunJob(job.name)),
       [], "release_recovery_unexpected_job");
     if (recovery) reviewedRecoveryTooling(recovery.toolingSha, recovery.operator);
   }

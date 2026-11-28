@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
 import YAML from "yaml";
+import { isReleaseRunJob, RELEASE_RUN_JOBS } from "./lib/public-release-contract.mjs";
 import {
   RELEASE_HOST_MAX_LOAD_PER_CORE,
   RELEASE_HOST_WAIT_MINUTES,
@@ -535,6 +536,21 @@ test.each(["build", "draft"])(
     }
   },
 );
+
+test("draft recovery knows every job a release run lists, and no other", () => {
+  // A job missing here makes recovery refuse every failed draft as an unexpected job.
+  const linux = YAML.parse(fs.readFileSync(".github/workflows/linux-desktop.yml", "utf8"));
+  const listed = Object.entries(workflow.jobs).flatMap(([key, job]) =>
+    key === "linux-packages"
+      ? Object.values(linux.jobs).map((called) => `linux-packages / ${called.name}`)
+      : [job.name ?? key],
+  );
+  for (const name of listed) expect(isReleaseRunJob(name), name).toBe(true);
+  expect([...RELEASE_RUN_JOBS].sort()).toEqual(
+    listed.filter((name) => !name.startsWith("linux-packages / ")).sort(),
+  );
+  expect(isReleaseRunJob("unreviewed")).toBe(false);
+});
 
 test("the workflow stops at immutable draft staging and never changes the client feed", () => {
   expect(workflow.jobs.draft.needs).toEqual(["source", "version", "build", "linux-packages", "linux-sign"]);
