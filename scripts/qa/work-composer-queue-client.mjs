@@ -70,6 +70,7 @@ const workingTurnReleased = new Promise((resolve) => { releaseWorkingTurn = reso
 /** The first turn runs its steps until the queued message arrives and then
  * answers it; the second asks to run a command. */
 function reply({ turn, step, queued }) {
+  if (turn === 1 && step > 0) return { content: [{ type: "text", text: fixture.approval.done }], stop: "end_turn" };
   if (turn === 1) {
     const { text, tool } = fixture.approval;
     return { content: [{ type: "text", text }, { type: "tool_use", id: "toolu_approval", ...tool }], stop: "tool_use" };
@@ -140,6 +141,65 @@ function terminal({ sessionId, workspaceId }) {
   return { rows: snapshot.rows, columns: snapshot.columns, screen };
 }
 
+/** Answers the provider's own dialog as the person would, in its terminal,
+ * fenced to the agent's exact generation. */
+function answerInTerminal({ sessionId, workspaceId, generation }, keys) {
+  const fence = JSON.stringify({
+    workspace_id: workspaceId,
+    session_id: sessionId,
+    runner_principal: generation.runnerPrincipal,
+    runner_instance: generation.runnerInstance,
+    channel_epoch: generation.channelEpoch,
+    host_instance_id: generation.hostInstanceId,
+    terminal_epoch: generation.terminalEpoch,
+  });
+  execFileSync(hmux, [
+    "send-keys", "-t", sessionId, "--workspace", workspaceId,
+    "--expected-fence-json", fence, ...keys,
+  ], { encoding: "utf8", timeout: 30_000 });
+}
+
+/** The queued message reached the agent at a later step, every phase was
+ * captured in both themes at one terminal size, and text typed during the
+ * approval never reached the provider's dialog. */
+function queueFailures(captures) {
+  const failures = [];
+  const sizes = new Set(Object.values(captures).map(({ terminal: { rows, columns } }) => `${columns}x${rows}`));
+  if (sizes.size !== 1) failures.push(`the terminal size changed: ${[...sizes].join(", ")}`);
+  const took = requests.find((entry) => entry.tookQueued);
+  if (!took) failures.push("Claude Code never passed the queued message to its next step");
+  else if (took.step < 2) failures.push(`the queued message reached the API at ${JSON.stringify(took)}`);
+  for (const phase of ["working", "queued", "taken-up", "approval"]) {
+    for (const theme of ["light", "dark"]) {
+      if (!captures[`${phase}-${theme}`]) failures.push(`no ${phase} capture in ${theme}`);
+    }
+  }
+  const asking = captures["approval-dark"]?.terminal.screen ?? "";
+  if (asking.includes(fixture.approval.typed)) failures.push("text typed in the composer reached the terminal during the approval");
+  if (!asking.includes("Do you want to proceed?")) failures.push("the terminal did not show the permission prompt");
+  return failures;
+}
+
+/** A dialog only the program reports reads as the agent's wait for the
+ * person everywhere, and ends once it is answered in the terminal (#882). */
+function terminalDialogFailures(captures) {
+  const failures = [];
+  for (const theme of ["light", "dark"]) {
+    const dialog = captures[`dialog-${theme}`];
+    const answered = captures[`answered-${theme}`];
+    if (!dialog || !answered) { failures.push(`a dialog capture is missing in ${theme}`); continue; }
+    if (dialog.attention !== "input_required" || dialog.display !== "input") failures.push(`the dialog read ${dialog.attention}/${dialog.display} in ${theme}`);
+    if (!dialog.needsYou || !dialog.awaitingInputShown) failures.push(`Needs you or Awaiting input missed the dialog in ${theme}`);
+    if (dialog.program?.state !== "blocked") failures.push(`the program did not report its dialog in ${theme}`);
+    if (!dialog.terminal.screen.includes("Auto mode")) failures.push(`the terminal did not show the auto mode dialog in ${theme}`);
+    if (answered.attention === "input_required") failures.push(`the answered dialog still waited in ${theme}`);
+    if (answered.attention !== "approval_required" || answered.episode !== "approval" || !answered.newEpisode) {
+      failures.push(`the approval after the dialog was no episode of its own in ${theme}: ${answered.attention}/${answered.episode}`);
+    }
+  }
+  return failures;
+}
+
 let started;
 try {
   started = await receipt("started", 480_000);
@@ -157,31 +217,22 @@ try {
       captures[`${facts.capture}-${facts.theme}`] = { ...facts, terminal: terminal(started.session) };
     } else if (facts.release) {
       releaseWorkingTurn();
+    } else if (facts.answer === "dialog-default") {
+      answerInTerminal(started.session, ["Enter"]);
     }
     writeFileSync(join(home, `work-composer-queue-step-${number}`), "");
     if (facts.done) break;
   }
 
-  const failures = [...errors];
-  const sizes = new Set(Object.values(captures).map(({ terminal: { rows, columns } }) => `${columns}x${rows}`));
-  if (sizes.size !== 1) failures.push(`the terminal size changed: ${[...sizes].join(", ")}`);
-  const took = requests.find((entry) => entry.tookQueued);
-  if (!took) failures.push("Claude Code never passed the queued message to its next step");
-  else if (took.step < 2) failures.push(`the queued message reached the API at ${JSON.stringify(took)}`);
-  for (const phase of ["working", "queued", "taken-up", "approval"]) {
-    for (const theme of ["light", "dark"]) {
-      if (!captures[`${phase}-${theme}`]) failures.push(`no ${phase} capture in ${theme}`);
-    }
-  }
-  const asking = captures["approval-dark"]?.terminal.screen ?? "";
-  if (asking.includes(fixture.approval.typed)) failures.push("text typed in the composer reached the terminal during the approval");
-  if (!asking.includes("Do you want to proceed?")) failures.push("the terminal did not show the permission prompt");
-
+  const dialogScenario = fixture.scenario === "terminal-dialog";
+  const failures = [...errors, ...(dialogScenario ? terminalDialogFailures(captures) : queueFailures(captures))];
   const report = { result: failures.length === 0 ? "passed" : "failed", failures, requests, captures };
   writeFileSync(join(evidence, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   writeFileSync(join(imageDir, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   assert.deepEqual(failures, [], JSON.stringify(failures));
-  console.log("PASS: the Work detail queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
+  console.log(dialogScenario
+    ? "PASS: a dialog only Claude Code reports reads as the agent's wait for the person, ends when answered, and the approval after it is its own episode"
+    : "PASS: the Work detail queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
 } catch (error) {
   // What the agent's terminal showed when the probe stopped.
   if (started) {

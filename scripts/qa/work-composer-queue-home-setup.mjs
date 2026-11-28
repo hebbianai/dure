@@ -38,9 +38,14 @@ writeFileSync(path.join(home, ".claude", ".claude.json"), claudeState, { mode: 0
 // Ask before each command, as a person's own settings do. Without a reachable
 // classifier, auto mode would open its own dialog instead of the approval, and
 // with auto mode available Claude Code offers it in a dialog at startup, where
-// the brief typed after SessionStart is lost (#865). Auto mode stays off.
-writeFileSync(path.join(home, ".claude", "settings.json"),
-  JSON.stringify({ permissions: { defaultMode: "default", disableAutoMode: "disable" } }), { mode: 0o600 });
+// the brief typed after SessionStart is lost (#865). Auto mode stays off,
+// except in the terminal-dialog scenario, which wants exactly the classifier's
+// dialog (#882); with no default mode set there is no startup offer either.
+const scenario = process.env.DURE_QA_WORK_COMPOSER_QUEUE_SCENARIO;
+if (scenario !== "terminal-dialog") {
+  writeFileSync(path.join(home, ".claude", "settings.json"),
+    JSON.stringify({ permissions: { defaultMode: "default", disableAutoMode: "disable" } }), { mode: 0o600 });
+}
 
 // What the stand-in API answers, step by step, and what the probe sends and
 // looks for in the Work detail. The first turn takes a message sent while it
@@ -66,5 +71,7 @@ writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringif
     tool: { name: "Bash", input: { command: "./scripts/build.sh", description: "Build the release archive" } },
     text: "Running the build script.",
     typed: "skip it and keep going",
+    done: "The build script ran.",
   },
+  ...(scenario ? { scenario } : {}),
 }), { mode: 0o600 });
