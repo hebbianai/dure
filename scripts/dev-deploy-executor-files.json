@@ -58,6 +58,7 @@
   "scripts/lib/build-storage-admission.mjs",
   "scripts/lib/build-storage-diagnostics.mjs",
   "scripts/lib/build-storage-reservation.mjs",
+  "scripts/lib/owner-only-state.mjs",
   "scripts/lib/disk-space.mjs",
   "scripts/lib/disk-reclaim.mjs",
   "scripts/lib/disk-gc-scope.mjs",
