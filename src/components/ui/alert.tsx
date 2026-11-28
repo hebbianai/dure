@@ -113,15 +113,21 @@ const TONE_GLYPH: Record<AlertTone, typeof CircleAlert | undefined> = {
 
 type AlertSurface = "card" | "outline" | "toast" | "dock" | "strip";
 
-/** Each surface's frame, and whether its tone colours the copy (shadcn's
- * form) or only the glyph. */
+/** Each surface's frame; whether its tone colours the copy (shadcn's form)
+ * or only the glyph; and whether its glyph and lines follow its own text or
+ * the bands' meta tier (a 12px glyph on a 15px line). */
 const SURFACES: Record<
 	AlertSurface,
-	{ frame: (tone: AlertTone) => string; toneOn: "copy" | "glyph" }
+	{
+		frame: (tone: AlertTone) => string;
+		toneOn: "copy" | "glyph";
+		scale: "text" | "meta";
+	}
 > = {
 	card: {
 		frame: () => "gap-3 rounded-lg border border-border bg-card px-4 py-3 text-xs",
 		toneOn: "copy",
+		scale: "text",
 	},
 	// The search field's anatomy (search-field.tsx: icon size-3 at left-3,
 	// text at pl-7, pr-3, rounded-md): 12px padding, a 12px glyph, 4px gap →
@@ -133,6 +139,7 @@ const SURFACES: Record<
 	outline: {
 		frame: () => "gap-1 rounded-md border border-glass-hairline px-3 py-2 text-meta",
 		toneOn: "copy",
+		scale: "meta",
 	},
 	dock: {
 		frame: (tone) =>
@@ -141,14 +148,17 @@ const SURFACES: Record<
 				TONE_BORDER[tone],
 			),
 		toneOn: "copy",
+		scale: "meta",
 	},
 	toast: {
 		frame: () => cn("gap-1 px-3 py-2 text-meta", FLOATING_SURFACE),
 		toneOn: "copy",
+		scale: "meta",
 	},
 	strip: {
 		frame: () => "gap-2 border-b border-glass-hairline px-1 pt-0.5 pb-1.5",
 		toneOn: "glyph",
+		scale: "text",
 	},
 };
 
@@ -182,7 +192,7 @@ function Alert({
 	children?: ReactNode;
 }) {
 	const Glyph = TONE_GLYPH[tone];
-	const { frame, toneOn } = SURFACES[surface];
+	const { frame, toneOn, scale } = SURFACES[surface];
 	return (
 		<div
 			data-slot="alert"
@@ -202,7 +212,7 @@ function Alert({
 					data-slot="alert-glyph"
 					className={cn(
 						"flex shrink-0",
-						surface === "card"
+						scale === "text"
 							? "items-start pt-0.5"
 							: // 12px glyph on the 15px first line: 2px down centres it.
 								"mt-0.5 size-3 items-center justify-center",
@@ -210,7 +220,7 @@ function Alert({
 					)}
 					aria-hidden="true"
 				>
-					<Glyph className={surface === "card" ? "size-3.5" : "size-3"} />
+					<Glyph className={scale === "text" ? "size-3.5" : "size-3"} />
 				</span>
 			)}
 			<div className="flex min-w-0 flex-1 flex-col gap-1 break-words">
@@ -222,7 +232,7 @@ function Alert({
 				{children !== undefined && children !== null && (
 					<div
 						data-slot="alert-description"
-						className={surface === "card" ? "leading-4" : "leading-[15px]"}
+						className={scale === "text" ? "leading-4" : "leading-[15px]"}
 					>
 						{children}
 					</div>
