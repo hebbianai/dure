@@ -9,6 +9,7 @@
  * "3분 전" stays "3분 전" however long the phone sits on a table.
  */
 
+import { HUB_AGENT_SETTING_KINDS } from "@/lib/hub/agentSettingWire";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { ServerReport } from "../census";
 import type {
@@ -45,6 +46,8 @@ export interface DemoSession {
   readonly agoMinutes: number;
   readonly cwd: string;
   readonly git?: { ahead: number; behind: number; committed: number; worktree: number };
+  /** Muted from the phone's row menu; the demo computer remembers it. */
+  readonly notificationsMuted?: true;
 }
 
 export interface DemoHub {
@@ -270,6 +273,12 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       activityAt: now - session.agoMinutes * MINUTE,
       displayState: session.display,
       ...(session.git ? { git: session.git } : {}),
+      // An agent row names its agent and the settings a computer applies, so
+      // the row menu offers the mute as a real computer's would.
+      ...(session.kind === "agent"
+        ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS }
+        : {}),
+      ...(session.notificationsMuted ? { notificationsMuted: true } : {}),
     },
   };
 }

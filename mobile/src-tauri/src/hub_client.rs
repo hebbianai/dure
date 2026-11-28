@@ -618,6 +618,29 @@ pub fn send_session_account(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
+/// Change one setting of an agent on the paired computer, such as muting its
+/// notifications. The same round trip as the others; the setting carries its
+/// value, so a retry sets the same value again.
+///
+/// # Errors
+/// When the pin is unusable, the computer is unreachable, or it answers in a
+/// version this build does not read.
+pub fn send_agent_setting(
+    endpoint: &str,
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    request: HubRequest,
+) -> Result<dure_hub_protocol::agent_setting::HubAgentSettingResult, HubClientError> {
+    if !fingerprint::is_fingerprint(pinned_fingerprint) {
+        return Err(HubClientError::UnusablePin);
+    }
+    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let _ack = handshake_for(&mut tls, token, request)?;
+    dure_hub_protocol::agent_setting::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
 pub(crate) fn dial_tls(
     endpoint: &str,
     relay: Option<(&str, &str)>,

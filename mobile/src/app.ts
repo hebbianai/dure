@@ -59,6 +59,11 @@ import {
   retryKeepsPress,
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
+import {
+  type AgentSettingAction,
+  agentSettingActions,
+  agentSettingRefusalText,
+} from "./agentSettings";
 import { renderLaunchScreen } from "./launchView";
 import {
   createFolderBrowserFlow,
@@ -2125,6 +2130,18 @@ export function startApp(root: HTMLElement): () => void {
         run: () => void openAccountSheet(row.sessionId, accounts.hubId, row.title),
       });
     }
+    // Only where the computer offers it for this row's agent (#729).
+    for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
+      items.push({
+        id: action.id,
+        label: action.label,
+        icon: action.icon,
+        run: () => {
+          close();
+          void changeAgentSetting(action);
+        },
+      });
+    }
     // Offered whatever the row's state: a session that will not open is the
     // one somebody most needs to identify (#227).
     items.push({
@@ -2289,6 +2306,24 @@ export function startApp(root: HTMLElement): () => void {
         ...current,
         stage: { kind: "ready", accounts, notice: { tone: "error", text: describeError(error) } },
       }));
+    }
+  }
+
+  /**
+   * Ask the computer to apply one setting, such as a mute. The row's state
+   * comes from the catalog, so it is read again once the change is applied.
+   */
+  async function changeAgentSetting(action: AgentSettingAction): Promise<void> {
+    try {
+      const answer = await ipc.hubSetAgentSetting(action.hubId, action.agentId, action.setting);
+      if (!answer.applied) {
+        setState({ banner: agentSettingRefusalText(answer.code) });
+        return;
+      }
+      report(action.done);
+      void census();
+    } catch (error) {
+      setState({ banner: describeError(error) });
     }
   }
 

@@ -29,6 +29,8 @@ let pairFromScanError: unknown;
 let rejectNextHubStart = false;
 /** Loses the next account switch's answer, as a dropped relay would. */
 let rejectNextAccountSwitch = false;
+/** Why the computer refuses the next agent setting; undefined applies it. */
+let refuseNextAgentSetting: string | undefined;
 let hubLaunchOffer: LaunchOffer | undefined;
 let hubStartedSessionId: string | null = null;
 let hubCatalogSessions: HubProbeSession[] | undefined;
@@ -580,6 +582,21 @@ vi.mock("@tauri-apps/api/core", () => ({
           detail: null,
           code: null,
         });
+      case "hub_set_agent_setting": {
+        if (refuseNextAgentSetting !== undefined) {
+          const code = refuseNextAgentSetting;
+          refuseNextAgentSetting = undefined;
+          return Promise.resolve({ applied: false, detail: null, code });
+        }
+        // The computer applies it to the agent its catalog row names.
+        const { agentId, setting } = args.input as { agentId: string; setting: { muted: boolean } };
+        hubCatalogSessions = hubCatalogSessions?.map((session) =>
+          session.presentation?.agentId === agentId
+            ? { ...session, presentation: { ...session.presentation, notificationsMuted: setting.muted } }
+            : session,
+        );
+        return Promise.resolve({ applied: true, detail: null, code: null });
+      }
       case "hub_switch_session_account":
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
@@ -989,6 +1006,7 @@ beforeEach(() => {
   pushActivationChannel = undefined;
   rejectNextHubStart = false;
   rejectNextAccountSwitch = false;
+  refuseNextAgentSetting = undefined;
   hubLaunchOffer = undefined;
   hubStartedSessionId = null;
   hubCatalogSessions = undefined;
@@ -6135,6 +6153,69 @@ describe("세션 화면의 데스크탑 묶음", () => {
       .toBe(t("account.notice.scheduled", { account: "Spare" }));
     expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
       .toContain(t("account.pendingDetail", { usage: t("account.usage.unknown") }));
+  });
+
+  /**
+   * #729: an agent is muted and unmuted from the phone, where the computer
+   * offers it for that row's agent. The row's state comes back in the
+   * catalog, so the next menu offers the opposite.
+   */
+  it("mutes and unmutes an agent's notifications from the row menu", async () => {
+    pairedLaptop();
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_id: "hub-live",
+      session_name: "배선",
+      workspace_id: "agent-ide",
+      provider_id: "claude-code",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { kind: "agent", agentId: "agent-7", agentSettings: ["notifications_muted"] },
+    }];
+    const root = await openAllSessions();
+    const liveRow = () =>
+      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+        node.textContent?.includes("배선"),
+      );
+    const pressInMenu = async (label: string): Promise<void> => {
+      await holdRow(liveRow());
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((item) => item.textContent === label)?.click();
+      await settle();
+    };
+    const settings = () =>
+      invocations.filter((entry) => entry.command === "hub_set_agent_setting").map((entry) => entry.args);
+
+    await holdRow(liveRow());
+    await settle();
+    expect([...root.querySelectorAll(".row-menu__label")].map((node) => node.textContent))
+      .toEqual([t("세션 열기"), t("agentSetting.notifications.mute"), t("sessionInfo.action")]);
+    root.querySelector<HTMLElement>(".row-menu")?.click();
+    await settle();
+
+    await pressInMenu(t("agentSetting.notifications.mute"));
+    expect(root.querySelector(".row-menu")).toBeNull();
+    expect(settings()).toEqual([{
+      id: HUB_ID,
+      input: { agentId: "agent-7", setting: { kind: "notifications_muted", muted: true } },
+    }]);
+    expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentSetting.notifications.muted"));
+
+    refuseNextAgentSetting = "screen_unreachable";
+    await pressInMenu(t("agentSetting.notifications.unmute"));
+    expect(root.querySelector(".toast--destructive")?.textContent)
+      .toContain(t("agentSetting.refused.screenUnreachable"));
+
+    await pressInMenu(t("agentSetting.notifications.unmute"));
+    expect(settings()[settings().length - 1]).toMatchObject({
+      input: { setting: { kind: "notifications_muted", muted: false } },
+    });
+    await holdRow(liveRow());
+    await settle();
+    expect([...root.querySelectorAll(".row-menu__label")].map((node) => node.textContent))
+      .toContain(t("agentSetting.notifications.mute"));
   });
 
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {

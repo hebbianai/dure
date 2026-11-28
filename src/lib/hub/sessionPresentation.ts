@@ -1,4 +1,5 @@
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
+import { HUB_AGENT_SETTING_KINDS } from "@/lib/hub/agentSettingWire";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 
 /** The catalog's account line. Mirrors `SessionAccountSummary` in the hub
@@ -28,7 +29,7 @@ export interface SessionPresentation
 	 * provider asks (`pendingApproval`): the wait `displayState: "blocked"`
 	 * names, with the attention id an answer quotes. */
 	readonly approval?: PendingApproval;
-	/** The person muted this agent's notifications on the desktop
+	/** The person muted this agent's notifications, here or from the phone
 	 * (`agentNotificationMute.ts`). The phone sends no local alert for it;
 	 * the desktop already sends it no push. Absent means not muted. */
 	readonly notificationsMuted?: boolean;
@@ -36,6 +37,11 @@ export interface SessionPresentation
 	 * never rebuilds this desktop's row keys. Absent for a row that is no
 	 * Agent. */
 	readonly agentId?: string;
+	/** The setting kinds the phone may change on that Agent
+	 * (`agentSettingWire.ts`). Words, since a phone may meet a newer
+	 * desktop's kind; absent for a row that is no Agent and from older
+	 * desktops. */
+	readonly agentSettings?: readonly string[];
 	/** Its display manager when that is an Agent, from the one relation owner
 	 * (`agentRelations.ts`). Absent when no fact names one: the phone then
 	 * lists the agent at the top level. */
@@ -99,7 +105,9 @@ export function sessionPresentation(
 		...(account ? { account } : {}),
 		...(row.approval ? { approval: row.approval } : {}),
 		...(row.notificationsMuted ? { notificationsMuted: true } : {}),
-		...(relation ? { agentId: relation.agentId } : {}),
+		...(relation
+			? { agentId: relation.agentId, agentSettings: HUB_AGENT_SETTING_KINDS }
+			: {}),
 		...(relation?.managerAgentId ? { managerAgentId: relation.managerAgentId } : {}),
 		...(relation?.managerSessionId
 			? { managerSessionId: relation.managerSessionId }

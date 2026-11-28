@@ -18,6 +18,7 @@ import type {
   AgentChatActionAnswer,
   AgentChatTimelineAnswer,
   AgentPromptAnswer,
+  AgentSettingOutcome,
   AttachedSession,
   CommandError,
   ConversationTranscriptAnswer,
@@ -648,6 +649,22 @@ const handlers: Record<string, Handler> = {
     demoAccountOf.set(sessionId, target);
     return { outcome: "switched", accounts: demoAccounts(sessionId), detail: null, code: null };
   },
+  // The demo computer applies a mute to its own agent row, the way the
+  // desktop applies it to the Agent record the row names.
+  hub_set_agent_setting: (args): AgentSettingOutcome => {
+    const state = hubState(str(args, "id"));
+    const input = record(args, "input");
+    const setting = record(input, "setting");
+    const index = state.sessions.findIndex(
+      (session) => session.id === str(input, "agentId") && session.kind === "agent",
+    );
+    if (index < 0 || setting.kind !== "notifications_muted") {
+      return { applied: false, detail: null, code: "agent_unknown" };
+    }
+    const { notificationsMuted: _previous, ...session } = state.sessions[index];
+    state.sessions[index] = setting.muted === true ? { ...session, notificationsMuted: true } : session;
+    return { applied: true, detail: null, code: null };
+  },
   hub_list: (): HubRow[] => hubs.map((state) => ({ ...state.hub.row })),
   hub_open: (args) => {
     const state = hubState(str(args, "id"));
@@ -762,6 +779,7 @@ const LATENCY_MS: Record<string, number> = {
   hub_start_agent: 1_200,
   hub_session_accounts: 300,
   hub_switch_session_account: 1_000,
+  hub_set_agent_setting: 300,
   attach_session: 420,
   attach_hub_session: 380,
   add_ssh_host: 900,

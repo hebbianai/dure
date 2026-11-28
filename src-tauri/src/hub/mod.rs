@@ -10,6 +10,7 @@
 //! 하나 더 배우는 것보다 단순하고, 폰 쪽 파서도 이미 있다.
 
 pub mod agent_chat;
+pub mod agent_setting;
 mod autostart;
 pub mod push;
 pub mod catalog;

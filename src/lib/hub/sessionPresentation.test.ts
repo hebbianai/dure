@@ -62,6 +62,14 @@ it("names the row's Agent and its manager only when the relation owner knows the
 	expect(JSON.stringify(sessionPresentation({ kind: "term" }))).not.toContain("agentId");
 });
 
+it("offers the phone the settings it may change on an Agent row and none on other rows", () => {
+	expect(
+		sessionPresentation({ kind: "agent" }, undefined, undefined, { agentId: "agent-1" })
+			.agentSettings,
+	).toEqual(["notifications_muted"]);
+	expect(sessionPresentation({ kind: "term" })).not.toHaveProperty("agentSettings");
+});
+
 it("carries the backend's recovery wait only while one is known", () => {
 	expect(
 		sessionPresentation({ kind: "agent", displayState: "error", continuesAtMs: 1_700_000_600_000 }),

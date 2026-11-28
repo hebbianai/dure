@@ -21,9 +21,7 @@
 
 use super::devices::DeviceRegistry;
 use super::identity::HubCertificate;
-use super::server::{
-    serve_tracked_paired_connection, CatalogSource, HubServices, LiveConnections, ServedHub,
-};
+use super::server::{serve_tracked_paired_connection, CatalogSource, HubServices, LiveConnections};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     decode_nonce, encode_bytes, registration_transcript, RelayAnswer, RelayChallenge,
@@ -510,19 +508,7 @@ fn serve_relayed_phone(
         data,
         Arc::clone(&service.tls),
         &service.registry,
-        ServedHub {
-            source: service.hub.source.as_ref(),
-            gateway: service.hub.gateway.as_ref(),
-            statuses: service.hub.statuses.as_deref(),
-            launches: service.hub.launches.as_deref(),
-            launch: service.hub.launch.as_deref(),
-            diffs: service.hub.diffs.as_deref(),
-            files: service.hub.files.as_deref(),
-            accounts: service.hub.accounts.as_deref(),
-            conversations: service.hub.conversations.as_deref(),
-            agent_chats: service.hub.agent_chats.as_deref(),
-            terminal_widths: service.hub.terminal_widths.as_ref(),
-        },
+        service.hub.served(),
         &service.connections,
     );
 }
