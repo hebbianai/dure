@@ -1153,6 +1153,7 @@ mod tests {
             approval_request: None,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         }
     }
 

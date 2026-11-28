@@ -294,6 +294,11 @@ pub struct AgentRuntimeStateDescriptor {
     /// never report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_failure: Option<hmux_session_protocol::AgentTurnFailure>,
+    /// The gate the provider is stopped at, such as an expired sign-in, when
+    /// its adapter reported it. Only beside `input_required`, for that
+    /// attention episode; older Hosts never report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_gate: Option<hmux_session_protocol::AgentStartupGate>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -843,6 +848,7 @@ pub fn project_agent_runtime_state(
         approval_request: projection.approval_request,
         held_prompts: projection.held_prompts,
         turn_failure: projection.turn_failure,
+        startup_gate: projection.startup_gate,
     })
 }
 
@@ -1471,6 +1477,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         });
         let hello = serve(
             fixture.socket_path.clone(),
@@ -1527,6 +1534,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         });
         let _hello = serve(
             fixture.socket_path.clone(),

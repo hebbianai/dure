@@ -605,6 +605,7 @@ function occurrenceStatus(occurrence) {
     stopped: "Stopped; no report received",
     exitedWithoutReport: "Provider exited; no report received",
     inputRequired: "Waiting for input; awaiting report",
+    signedOut: "Signed out; waiting for a sign-in or an account switch; awaiting report",
     approvalRequired: "Waiting for approval; awaiting report",
     providerError: "Provider needs attention; awaiting report",
     providerStarting: "Provider starting; inspect session for startup prompts",

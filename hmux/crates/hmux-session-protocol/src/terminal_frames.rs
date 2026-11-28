@@ -162,14 +162,16 @@ pub enum AgentRuntimeAttention {
     Error,
 }
 
-/// A first-run prompt the provider is stopped at before it starts any
-/// conversation. The provider adapter reads it from the provider's own state;
-/// it is never inferred from terminal output.
+/// A prompt the provider is stopped at that only a person can answer, and
+/// until then it runs no turn: at its start, before any conversation, or
+/// when its sign-in expires in the middle of one. The provider adapter reads
+/// it from the provider's own state; it is never inferred from terminal
+/// output.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStartupGate {
     /// The provider found no usable sign-in for its account, missing or
-    /// expired, and shows its sign-in screen.
+    /// expired, and asks the person to sign in.
     Login,
 }
 
@@ -405,6 +407,12 @@ pub struct AgentRuntimeStateProjection {
     /// so older decoders ignore it and older Hosts never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The prompt the provider is stopped at, such as its sign-in, when its
+    /// adapter reported it. Only beside a running `input_required`, and kept
+    /// for exactly that attention episode. Additive, so older decoders ignore
+    /// it; Hosts advertise it with `agent_runtime_sign_in_gate_v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_gate: Option<AgentStartupGate>,
 }
 
 /// How many agent prompts unsent input holds back, and since when. The Host
@@ -451,6 +459,20 @@ impl AgentRuntimeStateProjection {
             && !self.background_work
             && self.source == AgentRuntimeStateSource::ProviderEvent
     }
+
+    /// The provider is stopped at a gate its adapter reported, such as an
+    /// expired sign-in: nothing runs until a person answers it, and agent
+    /// prompts stay refused. Like a settled failure it is never idle; it only
+    /// admits a fenced managed stop, which ends nothing that was running.
+    #[must_use]
+    pub fn is_settled_startup_gate(&self) -> bool {
+        self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.activity == AgentRuntimeActivity::Waiting
+            && self.attention == AgentRuntimeAttention::InputRequired
+            && self.startup_gate.is_some()
+            && !self.background_work
+            && self.source == AgentRuntimeStateSource::ProviderEvent
+    }
 }
 
 impl fmt::Debug for AgentRuntimeStateProjection {
@@ -474,6 +496,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("approval_request", &self.approval_request)
             .field("held_prompts", &self.held_prompts)
             .field("turn_failure", &self.turn_failure)
+            .field("startup_gate", &self.startup_gate)
             .finish()
     }
 }
@@ -957,10 +980,10 @@ pub struct AgentStateReport {
     /// Capability-gated: older Hosts receive the plain `working` report.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_work: bool,
-    /// The provider is stopped at this first-run prompt before any
-    /// conversation, as its adapter read from provider state. Only beside
-    /// `waiting` with `input_required`. Capability-gated: older Hosts receive
-    /// the report without it.
+    /// The provider is stopped at this prompt, at its start or when its
+    /// sign-in expired mid-conversation, as its adapter read from provider
+    /// state. Only beside `waiting` with `input_required`. Capability-gated:
+    /// older Hosts receive the report without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_gate: Option<AgentStartupGate>,
     /// What the provider asks the person to approve. Only beside `waiting`

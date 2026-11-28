@@ -236,6 +236,17 @@ impl AgentRecoveryAttemptV1 {
         }
     }
 
+    /// Why recovery moves this conversation. Only recoverable failures
+    /// prepare an attempt, so a record without one was never prepared.
+    #[must_use]
+    pub fn cause(&self) -> Option<crate::AccountRecoveryCauseV1> {
+        match self {
+            Self::Conversation(record) => record.failure.reason,
+            Self::Native(record) => record.native_failure.reason,
+        }
+        .account_recovery_cause()
+    }
+
     /// When the failure happened, which a recovery policy must predate.
     #[must_use]
     pub fn failure_created_at_ms(&self) -> i64 {

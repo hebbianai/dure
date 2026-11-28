@@ -226,11 +226,18 @@ pub const AGENT_STATE_REPORT_CAUSALITY_CAPABILITY: &str = "agent_state_report_ca
 /// that do not select it.
 pub const AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY: &str =
     "agent_state_report_background_work_v1";
-/// Lets a reporter name the first-run prompt (such as a sign-in screen) a
-/// provider is stopped at before any conversation. The Host keeps it with the
-/// attention episode it arrived with, so a provider that exits there leaves a
-/// typed failure cause. Reporters omit it for Hosts that do not select it.
+/// Lets a reporter name the prompt a provider is stopped at, such as its
+/// sign-in, at its start or when the sign-in expires mid-conversation. The
+/// Host keeps it with the attention episode it arrived with, so a provider
+/// that exits there leaves a typed failure cause. Reporters omit it for Hosts
+/// that do not select it.
 pub const AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY: &str = "agent_state_report_startup_gate_v1";
+/// The Host projects the gate a provider reported it is stopped at as
+/// `agent_runtime_state.startup_gate`, and extends the quiescence-fenced
+/// managed stop to that settled gate: nothing runs there, so a stop that
+/// preserves the conversation loses no work. Older Hosts keep the gate to
+/// themselves and refuse that stop.
+pub const AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY: &str = "agent_runtime_sign_in_gate_v1";
 /// Lets a reporter carry what a provider asks the person to approve: the
 /// tool, a bounded summary of its input and the answers offered. The Host
 /// projects it beside `approval_required` for observers that answer the

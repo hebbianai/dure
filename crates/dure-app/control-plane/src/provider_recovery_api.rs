@@ -69,7 +69,19 @@ pub(crate) async fn invoke(
                 .provider_credential_profiles(&request.provider_id)
                 .await
                 .map_err(store_error)?;
-            Ok(json!({ "schemaVersion": 1, "policy": policy, "profiles": profiles }))
+            // Logins an Agent found signed out since their last usage
+            // reading, so an account picker can skip them as recovery does.
+            let signed_out = state
+                .store
+                .provider_recovery_signed_out(&request.provider_id)
+                .await
+                .map_err(store_error)?;
+            Ok(json!({
+                "schemaVersion": 1,
+                "policy": policy,
+                "profiles": profiles,
+                "signedOut": signed_out,
+            }))
         }
         "provider_recovery.put" => {
             let request: ProviderRecoveryPolicyPutV1 = serde_json::from_value(body.clone())

@@ -103,7 +103,7 @@ A Codex Run whose selected account has no usable login, missing or expired,
 stops the same way at Codex's sign-in screen. The receipt ends
 `prompt_delivery_uncertain` with `agent_spawn_prompt_behind_login` and a
 `startup_gate` of kind `login` (`summary.startupGate: "login"`), and `dure ls`
-shows `input_required`. Someone
+shows `signed_out`. Someone
 has to sign the account in, in that session or before the next Run; once
 signed in Codex submits the carried prompt itself, so never send it again.
 
@@ -112,6 +112,15 @@ the prompt and failed that turn at sign-in (`Not logged in`, `Login reached its
 time limit`). Claude does not retry it: after someone signs in with `/login` in
 the session, send the prompt again, or stop the Run and dispatch it on another
 account.
+
+A running Claude agent whose sign-in expires mid-conversation stops the same
+way: `dure ls` shows `signed_out` and `agentRuntimeState.startupGate: "login"`.
+It runs nothing, and prompts sent to it (inbox wakes, scheduled prompts) wait;
+`dure send` says the target is signed out. With account recovery on for the
+provider, Dure moves the conversation to the next allowed, signed-in account
+and sends it one prompt to continue; the login it left reads `signed out` in
+`dure recovery get` until a newer usage reading shows it signed in again.
+Without another account, someone signs it in with `/login` in the session.
 
 ## Choose a Run account
 

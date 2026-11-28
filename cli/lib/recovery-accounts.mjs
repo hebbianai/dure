@@ -315,6 +315,16 @@ function codexUsageReader({ appRoot, nowMs }) {
   };
 }
 
+/** Generations of the logins the backend saw an agent find signed out, newer
+ * than any usage reading; anything malformed names none. */
+function signedOutLogins(result, providerId) {
+  const logins = Array.isArray(result?.signedOut) ? result.signedOut : [];
+  return new Set(logins
+    .filter((login) => login?.profile?.providerId === providerId &&
+      isDureDomainIdV1(login.profile.credentialGeneration))
+    .map((login) => login.profile.credentialGeneration));
+}
+
 function validProfiles(result, providerId) {
   const profiles = result?.profiles;
   return Array.isArray(profiles) && profiles.every((profile) =>
@@ -331,6 +341,7 @@ export async function summarizeRegisteredAccounts({ providerId, result, local = 
   platform = process.platform, keychainLookup = findKeychainItem, authStatus = claudeAuthStatus }) {
   const profiles = validProfiles(result, providerId);
   if (!profiles) return null;
+  const signedOut = signedOutLogins(result, providerId);
   const names = new Map((Array.isArray(result.policy?.accounts) ? result.policy.accounts : [])
     .filter((account) => typeof account?.name === "string" && account.name.trim())
     .map((account) => [account.profile?.referenceId, account.name.trim()]));
@@ -355,7 +366,10 @@ export async function summarizeRegisteredAccounts({ providerId, result, local = 
       credentialGeneration,
       name: names.get(referenceId) ?? null,
       profileName,
-      signedIn: (await readSignIn?.({ profileName })) ?? null,
+      // An agent that found the sign-in expired outranks a stored login
+      // that still looks valid on disk.
+      signedIn: signedOut.has(credentialGeneration) ? false
+        : (await readSignIn?.({ profileName })) ?? null,
       usage: readUsage?.({ profileName, referenceIds: ids }) ?? null,
     };
   }));
@@ -457,7 +471,7 @@ export function formatRegisteredAccounts({ providerId, backend, policy, accounts
     }
   }
   if (!local) {
-    lines.push(`Profile names, sign-in and usage are read from this computer, so they are unknown for remote backend ${backend}.`);
+    lines.push(`Profile names, usage and local sign-in checks are read from this computer, so they are unknown for remote backend ${backend}.`);
   }
   lines.push(...signInLines({ providerId, accounts, environment, homeDirectory }));
   lines.push("Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.");

@@ -4915,6 +4915,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         };
         let expected = provider_identity(7);
         let (gateway_connection, _local_host) = structured_connection(
@@ -5099,6 +5100,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         };
         let identity = ProviderConversationIdentityProjection {
             fence: fence(),

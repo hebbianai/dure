@@ -214,6 +214,8 @@ class ClaudeConversationIdentityTest(unittest.TestCase):
         # Claude Code 2.1.325, signed out or with an expired login, fires
         # SessionStart, UserPromptSubmit, then StopFailure with this error and
         # no Stop. The transcript exists by then, so the conversation resumes.
+        # The report names the sign-in gate, so the Host holds prompts as
+        # signed out and recovery can move the conversation.
         self.transcript.write_text(json.dumps({"type": "user"}) + "\n")
         native = {
             "hook_event_name": "StopFailure",
@@ -227,6 +229,8 @@ class ClaudeConversationIdentityTest(unittest.TestCase):
             result = report(body)
             self.assertEqual(result["activity"], "waiting")
             self.assertEqual(result["attention"], "input_required")
+            self.assertEqual(result["startup_gate"], "login")
+            self.assertNotIn("turn_failure", result)
             self.assertFalse(result["turn_completed"])
             self.assertNotIn("working_ttl_ms", result)
             self.assertNotIn("turn_completion_id", result)
@@ -258,6 +262,7 @@ class ClaudeConversationIdentityTest(unittest.TestCase):
                 self.assertNotIn("working_ttl_ms", result)
                 self.assertNotIn("turn_completion_id", result)
                 self.assertNotIn("background_work", result)
+                self.assertNotIn("startup_gate", result)
                 self.assertEqual(result["causality"], {
                     "sequence": str(hook.HOOK_SOURCE_SEQUENCE),
                     "work_id": "fixture-parent-turn",

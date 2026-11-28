@@ -3148,6 +3148,30 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            55 => {
+                // Account recovery records a login an Agent found signed out.
+                let statements = if table_column_exists(
+                    pool,
+                    "provider_recovery_usage",
+                    "signed_out_at_ms",
+                )
+                .await?
+                {
+                    vec![]
+                } else {
+                    vec![crate::provider_recovery_usage::ADD_SIGNED_OUT]
+                };
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    55,
+                    56,
+                    &statements,
+                    "migrate_v55_to_v56",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

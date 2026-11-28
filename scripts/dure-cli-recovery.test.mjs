@@ -373,7 +373,28 @@ test("a remote backend's accounts are not matched against this computer's profil
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
   assert.match(human.output.join("\n"),
-    /Profile names, sign-in and usage are read from this computer, so they are unknown for remote backend shared\./);
+    /Profile names, usage and local sign-in checks are read from this computer, so they are unknown for remote backend shared\./);
+});
+
+test("a login an agent found signed out reads as signed out on any backend", async () => {
+  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" },
+    credentials: { "claude-work": "{}" } });
+  const result = { schemaVersion: 1, policy: null,
+    profiles: [claudeProfile("acc-work-a", "credential-v2-work"), claudeProfile("acc-other", "credential-v2-other")],
+    signedOut: [{ profile: claudeProfile("acc-work-a", "credential-v2-work"), signedOutAtMs: NOW - HOUR },
+      { profile: { providerId: "codex", credentialGeneration: "credential-v2-other" }, signedOutAtMs: NOW }] };
+  for (const kind of ["local", "ssh"]) {
+    const command = accountsCommand({ result, kind, home, environment, args: ["--json"] });
+    assert.equal(await command.run(), true);
+    assert.deepEqual(JSON.parse(command.output[0]).registeredAccounts.map(({ referenceId, signedIn }) =>
+      ({ referenceId, signedIn })), [
+      { referenceId: "acc-work-a", signedIn: false },
+      { referenceId: "acc-other", signedIn: null },
+    ], kind);
+  }
+  const human = accountsCommand({ result, kind: "ssh", home, environment });
+  assert.equal(await human.run(), true);
+  assert.match(human.output.join("\n"), /acc-work-a {2}name unknown {2}signed out · usage unknown/);
 });
 
 test("unreadable markers or usage caches leave the name or usage unknown", async () => {

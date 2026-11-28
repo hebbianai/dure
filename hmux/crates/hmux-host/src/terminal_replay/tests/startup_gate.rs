@@ -86,3 +86,92 @@ fn input_at_the_sign_in_screen_keeps_the_gate() {
     replay.record_controller_submit().unwrap();
     assert_eq!(replay.agent_startup_gate(), Some(AgentStartupGate::Login));
 }
+
+/// Observers read the gate from the published projection, beside the input
+/// request it arrived with, so they can tell a signed-out provider from one
+/// that asked a question.
+#[test]
+fn the_gate_is_projected_beside_its_input_request() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    let signed_out = applied(
+        replay
+            .apply_agent_state_report_at(sign_in_report(), now)
+            .unwrap(),
+    );
+    assert_eq!(signed_out.startup_gate, Some(AgentStartupGate::Login));
+    assert!(signed_out.is_settled_startup_gate());
+
+    // A question in a later turn is a new input request without the gate.
+    replay
+        .apply_agent_state_report_at(
+            state_report(
+                AgentRuntimeActivity::Working,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            now,
+        )
+        .unwrap();
+    let question = applied(
+        replay
+            .apply_agent_state_report_at(
+                state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::InputRequired,
+                    false,
+                ),
+                now,
+            )
+            .unwrap(),
+    );
+    assert_eq!(question.startup_gate, None);
+    assert_ne!(question.attention_id, signed_out.attention_id);
+}
+
+/// A provider stopped at an expired sign-in runs nothing until a person
+/// signs in, so a fenced managed stop that preserves its conversation, such
+/// as an account switch, loses no work. It is never idle time.
+#[test]
+fn a_settled_sign_in_gate_is_a_stop_boundary_but_never_idle() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sign_in_report(), now)
+        .unwrap();
+    assert!(replay.is_stop_boundary());
+    assert!(!replay.is_semantically_quiescent());
+    assert_eq!(
+        replay.semantic_idle_ms_at(now + Duration::from_secs(60)),
+        None
+    );
+}
+
+/// A question is answered by a person, never by a stop.
+#[test]
+fn an_input_request_without_a_gate_is_not_a_stop_boundary() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay
+        .apply_agent_state_report_at(
+            state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::InputRequired,
+                false,
+            ),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(!replay.is_stop_boundary());
+}
+
+/// A person typing at the sign-in prompt (for example `/login`) is signing
+/// in there, so the gate no longer admits an automatic stop.
+#[test]
+fn key_input_at_the_gate_keeps_the_session() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay
+        .apply_agent_state_report_at(sign_in_report(), Instant::now())
+        .unwrap();
+    replay.record_controller_key_input();
+    assert!(!replay.is_stop_boundary());
+}

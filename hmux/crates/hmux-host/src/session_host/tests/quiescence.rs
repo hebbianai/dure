@@ -363,3 +363,52 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         .unwrap()
     );
 }
+
+/// A provider stopped at an expired sign-in admits the exact fenced stop an
+/// account switch needs; a question from the provider does not, because a
+/// person answers it.
+#[test]
+fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() {
+    use crate::local_protocol::{
+        AgentRuntimeActivity, AgentRuntimeAttention, AgentStartupGate,
+        ManagedProviderStopQuiescenceFence,
+    };
+    use crate::terminal_replay::AgentStateReportObservation;
+    let input_request = |startup_gate| AgentStateReportObservation {
+        progress: None,
+        activity: AgentRuntimeActivity::Waiting,
+        attention: AgentRuntimeAttention::InputRequired,
+        turn_completed: false,
+        turn_completion_id: None,
+        causality: None,
+        working_ttl_ms: None,
+        expected_observation: None,
+        background_work: false,
+        startup_gate,
+        approval_request: None,
+        turn_failure: None,
+    };
+    let current = fence("runner-1", 1, "terminal-1");
+    for (startup_gate, admitted) in [(Some(AgentStartupGate::Login), true), (None, false)] {
+        let mut host = host();
+        let AgentStateReportFold::Applied(waiting) = host
+            .apply_agent_state_report(&current, input_request(startup_gate))
+            .unwrap()
+        else {
+            panic!("the input request must apply");
+        };
+        assert_eq!(waiting.startup_gate, startup_gate);
+        assert_eq!(
+            host.matches_agent_runtime_quiescence(
+                &current,
+                &ManagedProviderStopQuiescenceFence {
+                    terminal_epoch: waiting.terminal_epoch.clone(),
+                    runtime_revision: waiting.revision,
+                    observed_through_output_seq: host.current_output_seq(),
+                },
+            )
+            .unwrap(),
+            admitted
+        );
+    }
+}

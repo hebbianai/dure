@@ -77,6 +77,24 @@ function turnFailure(value) {
     : null;
 }
 
+// Gates a provider can be stopped at that a person must answer. A gate rides
+// only beside the running input request it arrived with.
+const STARTUP_GATES = new Set(["login"]);
+
+function startupGate(value) {
+  return value.lifecycle === "running" && value.attention === "input_required" &&
+    STARTUP_GATES.has(value.startup_gate)
+    ? value.startup_gate
+    : null;
+}
+
+/** Whether the provider is stopped at its sign-in, missing or expired, as
+ * its Host reports it. It runs nothing and holds prompts until a person signs
+ * in or account recovery moves the conversation to another account. */
+export function isSignedOut(state) {
+  return state?.startupGate === "login";
+}
+
 // Project the Host's observation; terminal output and client state never infer it.
 export function agentRuntimeState(value, generation, outputSequence) {
   if (
@@ -110,6 +128,7 @@ export function agentRuntimeState(value, generation, outputSequence) {
       ? { heldPrompts: heldPrompts(value.held_prompts, value.lifecycle) }
       : {}),
     ...(turnFailure(value) ? { turnFailure: turnFailure(value) } : {}),
+    ...(startupGate(value) ? { startupGate: startupGate(value) } : {}),
   };
 }
 

@@ -203,6 +203,7 @@ The fields that matter, under `session.` in `inspect` and `sessions[].` in `ls`:
 | `liveness.state` | `alive`, `exited` or `unknown`; unknown is a census problem, not an exit |
 | `runtime.agentRuntimeState.activity` | `working`, `waiting` (idle: finished, or asking) or `exited` |
 | `runtime.agentRuntimeState.attention` | `none`, or `input_required` / an approval attention / `error` (its turn failed): read the screen |
+| `runtime.agentRuntimeState.startupGate` | `login` beside `input_required` (`signed_out` in the table): its account's sign-in is missing or expired, and it runs nothing until someone signs in or recovery moves it |
 | `runtime.agentRuntimeState.turnCompletedCount` | rises once per finished turn; an autonomous worker usually needs one or two |
 | `runtime.agentRuntimeState.progress` | may say `progress_unconfirmed` after five quiet minutes of thinking: attention, not failure |
 | `idleSinceMs` | when a waiting worker went quiet (Unix ms); null while it works, needs input, or the Host cannot say |
@@ -294,6 +295,12 @@ the tracking issue still shows that item as in progress.
 - **Worker crashed before a pull request** (`exited`, nothing pushed). Resume
   it once as above. If that fails, dispatch the item again as `work-123-2` with
   a new worktree and say so in the issue; the old branch stays for inspection.
+- **Worker is signed out** (`signed_out`, `startupGate: "login"`). Its
+  account's sign-in expired. With account recovery on, Dure moves it to the
+  next signed-in account and it continues by itself; do not send it work
+  meanwhile. Otherwise resume it on another account, and do not pick a login
+  `dure recovery get` shows as `signed out` for new workers until it is
+  signed in again.
 - **Worker asks a question** (`attention: input_required` after it had been
   working, or a question in its final comment). Read the screen. Answer in one
   message only when the goal already answers it. Otherwise label the issue

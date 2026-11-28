@@ -330,12 +330,9 @@ where
                     notification_turn_id(method, params).and_then(provider_turn_identity);
                 // A turn stopped at a limit keeps when that limit resets, for
                 // backend recovery; the failure row is unchanged.
-                if matches!(
-                    failure_reason,
-                    Some(
-                        AgentTurnFailureReasonV1::UsageLimit | AgentTurnFailureReasonV1::RateLimit
-                    )
-                ) && let Some(resets_at_ms) =
+                if failure_reason.and_then(AgentTurnFailureReasonV1::account_recovery_cause)
+                    == Some(dure_app::AccountRecoveryCauseV1::Limit)
+                    && let Some(resets_at_ms) =
                     active.as_ref().and_then(|turn| turn.limit_resets_at_ms)
                 {
                     mutations.push(AgentTimelineMutationV1::Append {

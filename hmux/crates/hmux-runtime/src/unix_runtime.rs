@@ -372,6 +372,7 @@ fn managed_host_capabilities() -> Vec<String> {
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
         MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY,
+        hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
         hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
         MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
@@ -6379,6 +6380,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
 
@@ -6429,6 +6431,7 @@ mod tests {
                 background_work: false,
                 held_prompts: None,
                 turn_failure: None,
+                startup_gate: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 hmux_host::local_protocol::ProviderConversationIdentityProjection {

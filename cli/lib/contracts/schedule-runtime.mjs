@@ -49,6 +49,9 @@ export function scheduleRuntimeStatus(runtime) {
     return "runtimeUnavailable";
   }
   if (runtime.lifecycle === "exited") return "exitedWithoutReport";
+  // A provider stopped at its sign-in holds the scheduled prompt until a
+  // person signs in or account recovery moves the conversation.
+  if (runtime.attention === "input_required" && runtime.signedOut === true) return "signedOut";
   if (runtime.attention === "input_required") return "inputRequired";
   if (runtime.attention === "approval_required") return "approvalRequired";
   if (runtime.attention === "error") return "providerError";
