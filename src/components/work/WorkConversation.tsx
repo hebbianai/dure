@@ -169,16 +169,16 @@ function WorkNativeTranscript({
 	chat: NativeAgentChatState;
 	onOpenLargeWindow?: () => void;
 }) {
-	const { snapshot, setSnapshot, readFailure, setReadFailure, livePending } =
-		chat;
+	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
 	// An ended conversation has no count and never works: it is read once.
 	const { page, older } = useNativeAgentTranscriptPage({
 		source: record.source,
+		ownerKey,
+		snapshot,
 		terminalEpoch: record.terminalEpoch,
 		turnCompletedCount: live?.runtime.turnCompletedCount,
 		working: live?.working ?? false,
-		read: { snapshot, setSnapshot, setReadFailure },
 		// Only a running session has a sent prompt still to show.
 		pending: live ? livePending : undefined,
 	});
@@ -204,6 +204,8 @@ function WorkNativeTranscript({
 		>
 			<TranscriptContents
 				page={page}
+				active={page.activeTurn !== null}
+				shimmerTurn={page.activeTurn ?? undefined}
 				loadingOlder={older.loading}
 				olderHistoryError={
 					older.failed ? t("agents.chat.historyBoundary") : undefined

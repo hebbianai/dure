@@ -131,10 +131,10 @@ mod working_directory;
 mod windows_managed_provider_launch;
 
 use conversation_commands::{
-    list_conversations, list_provider_conversations, list_remote_provider_conversations,
-    provider_conversation_metadata, read_agent_background_work, read_provider_conversation_transcript,
-    ssh_list_conversations,
-    ssh_provider_conversation_metadata,
+    follow_provider_conversation_transcript, list_conversations, list_provider_conversations,
+    list_remote_provider_conversations, provider_conversation_metadata, read_agent_background_work,
+    read_provider_conversation_transcript, ssh_list_conversations,
+    ssh_provider_conversation_metadata, unfollow_provider_conversation_transcript,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -2260,10 +2260,12 @@ pub fn run() {
     let builder = hmux::configure_observer_webview_lifecycle(builder);
     let builder = dure_backend_transport::subscription::configure_window_lifecycle(builder);
     let builder = mobile_simulator::live::configure_window_lifecycle(builder);
+    let builder = conv::transcript_follow::configure_window_lifecycle(builder);
     let builder = presented_media::configure(builder);
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
+        conv::transcript_follow::close_window(webview.label());
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()
@@ -2549,6 +2551,8 @@ pub fn run() {
             list_provider_conversations,
             provider_conversation_metadata,
             read_provider_conversation_transcript,
+            follow_provider_conversation_transcript,
+            unfollow_provider_conversation_transcript,
             read_agent_background_work,
             conv::provider_conversation_details,
             list_remote_provider_conversations,

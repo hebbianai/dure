@@ -245,12 +245,11 @@ export function NativeAgentChatComposer({
 						<span
 							id={reasonId}
 							role="status"
+							// The transcript shows a working agent's one live line;
+							// here only a send in flight moves.
 							className={`min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground ${
 								composer.kind === "disabled" &&
-								(
-									composer.reason === "working" ||
-										composer.reason === "sending"
-								)
+								composer.reason === "sending"
 									? "chat-shimmer"
 									: ""
 							}`}

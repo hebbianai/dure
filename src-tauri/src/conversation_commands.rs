@@ -1,4 +1,6 @@
+use crate::conv::transcript_follow::{FollowError, FollowMessage, FollowedConversation};
 use crate::{accounts, conv, remote_accounts, ssh};
+use tauri::ipc::Channel;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,32 +143,93 @@ pub(crate) async fn list_provider_conversations() -> Vec<conv::ProviderConversat
 /// shape shared by pane copy and the local CLI server. `include_tools` adds
 /// the tool calls between the messages (`tools`) for the conversation view;
 /// the entries are the same either way. With tools, the answer names where
-/// older records begin (`olderCursor`), and `before` reads the older page that
-/// ends there.
+/// older records begin (`olderCursor`) and where newer ones will
+/// (`newerCursor`): `before` reads the older page that ends at the one,
+/// `after` what the provider appended since the other.
 #[tauri::command(async)]
 pub(crate) async fn read_provider_conversation_transcript(
     provider: String,
     conversation_id: String,
     include_tools: Option<bool>,
     before: Option<u64>,
+    after: Option<u64>,
 ) -> Result<conv::ProviderConversationActivity, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let page = match (before, after) {
+            (None, None) => conv::ActivityPage::Newest,
+            (Some(before), None) => conv::ActivityPage::Before(before),
+            (None, Some(after)) => conv::ActivityPage::After(after),
+            (Some(_), Some(_)) => {
+                return Err("a transcript page reads before or after a cursor".to_string());
+            }
+        };
         if include_tools == Some(true) {
-            conv::transcript_activity_any_account(&provider, &conversation_id, before)
-        } else if before.is_some() {
-            Err("an older transcript page needs the tool read".to_string())
+            conv::transcript_activity_any_account(&provider, &conversation_id, page)
+        } else if page != conv::ActivityPage::Newest {
+            Err("a transcript page needs the tool read".to_string())
         } else {
             conv::transcript_any_account(&provider, &conversation_id).map(|transcript| {
                 conv::ProviderConversationActivity {
                     transcript,
                     tools: Vec::new(),
                     older_cursor: None,
+                    newer_cursor: None,
+                    results: Vec::new(),
                 }
             })
         }
     })
     .await
     .map_err(|error| format!("provider transcript task failed: {error}"))?
+}
+
+/// Follow one exact provider-owned transcript while a conversation view
+/// shows it (see `conv::transcript_follow`): after each write to its file,
+/// `on_message` receives `changed` and the view reads from its
+/// `newerCursor`; `replaced` asks for a whole read and `ended` says nothing
+/// more comes. The follow belongs to the calling window, which ends it by
+/// reloading or closing, or sooner with
+/// `unfollow_provider_conversation_transcript`. A transcript only read
+/// whole (Pi's) is not followed; one its provider has not written yet is
+/// `transcript_follow_not_found`.
+#[tauri::command(async)]
+pub(crate) async fn follow_provider_conversation_transcript(
+    window: tauri::WebviewWindow,
+    provider: String,
+    conversation_id: String,
+    on_message: Channel<FollowMessage>,
+) -> Result<u64, FollowError> {
+    let window = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !dure_provider_profile::transcript::reads_appended(&provider) {
+            return Err(FollowError::new(
+                "transcript_follow_unsupported",
+                "this provider's transcript is only read whole",
+            ));
+        }
+        let path = conv::transcript_file_any_account(&provider, &conversation_id)
+            .and_then(|path| std::fs::canonicalize(path).map_err(|error| error.to_string()))
+            .map_err(|message| FollowError::new("transcript_follow_not_found", message))?;
+        conv::transcript_follow::follow(
+            path,
+            FollowedConversation {
+                provider,
+                conversation_id,
+            },
+            &window,
+            on_message,
+        )
+    })
+    .await
+    .map_err(|error| FollowError::new("transcript_follow_unavailable", error.to_string()))?
+}
+
+#[tauri::command(async)]
+pub(crate) async fn unfollow_provider_conversation_transcript(
+    window: tauri::WebviewWindow,
+    follow_id: u64,
+) {
+    conv::transcript_follow::unfollow(window.label(), follow_id);
 }
 
 /// The running background work of one local managed agent session, as the

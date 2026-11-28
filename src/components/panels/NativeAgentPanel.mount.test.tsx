@@ -322,6 +322,7 @@ function panelProps(agentId: string): AgentPanelDockProps {
 		api: {
 			id: `agent:${agentId}`,
 			isVisible: true,
+			onDidVisibilityChange: () => ({ dispose() {} }),
 			title: agentId,
 			close: vi.fn(),
 		},

@@ -1,5 +1,7 @@
 export const AGENT_TRANSCRIPT_SCHEMA_VERSION: 1;
 export const AGENT_TRANSCRIPT_ENTRY_LIMITS: readonly [20, 50];
+/** The most messages one provider read may hold to be projected. */
+export const AGENT_TRANSCRIPT_MAX_ENTRIES: 10_000;
 
 export type AgentTranscriptEntryLimit = number | null;
 

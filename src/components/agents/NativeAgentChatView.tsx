@@ -24,28 +24,32 @@ export function NativeAgentChatView({
 	record,
 	state,
 	chat,
+	shown,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
 	record: LiveNativeConversationRecordV1;
 	state: AgentDisplayState;
 	chat: NativeAgentChatState;
+	/** The pane is its group's shown tab. */
+	shown?: boolean;
 	onContinueInTerminal(): void;
 }) {
 	// The desktop reads background work for its own managed sessions; for a
 	// provider without readable records it answers an empty list.
 	const backgroundWorkTarget = backgroundWorkSession(agent.runtimeBinding);
-	const { snapshot, setSnapshot, readFailure, setReadFailure, livePending } =
-		chat;
+	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const { runtime } = record;
-	// The pane keeps the last read, so showing the view again at the same
-	// cursor reuses it.
+	// The pane keeps the conversation's read, so showing the view again at
+	// the same cursor reuses it.
 	const { page, older } = useNativeAgentTranscriptPage({
 		source: record.source,
+		ownerKey,
+		snapshot,
 		terminalEpoch: record.terminalEpoch,
 		turnCompletedCount: runtime.turnCompletedCount,
 		working: record.working,
-		read: { snapshot, setSnapshot, setReadFailure },
+		shown,
 		pending: livePending,
 	});
 
@@ -59,6 +63,8 @@ export function NativeAgentChatView({
 			) : page ? (
 				<TranscriptContents
 					page={page}
+					active={page.activeTurn !== null}
+					shimmerTurn={page.activeTurn ?? undefined}
 					loadingOlder={older.loading}
 					olderHistoryError={
 						older.failed ? t("agents.chat.historyBoundary") : undefined

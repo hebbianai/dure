@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/chatHandoverRuntime";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import { TerminalView } from "@/components/terminal/TerminalView";
+import { usePaneVisible } from "@/components/workspace/usePaneVisible";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import type { AgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
@@ -129,6 +130,7 @@ export function NativeAgentPanel({
   // pane-open 계측: mount → 첫 터미널 paint (프론트 표면 비용, provider별 분해).
   // 지배 비용(provider-ready)은 ensureManagedAgentRuntime이 별도 기록한다 (bd 6gy).
   const paneId = props.api.id;
+  const paneVisible = usePaneVisible(props.api);
   const paneProvider = agent?.provider;
   const paneDesktopId = useWorkspaceRuntimeDesktopId();
   useEffect(() => {
@@ -558,6 +560,7 @@ export function NativeAgentPanel({
           <NativeAgentResponseView
             agent={agent}
             disabled={responseViewDisabled}
+            shown={paneVisible}
             setView={viewPort.setView}
           >
             <TerminalView

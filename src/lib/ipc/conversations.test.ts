@@ -1,13 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	followProviderConversationTranscript,
 	listConversations,
 	providerConversationMetadata,
 	readProviderConversationTranscript,
 	sshListConversations,
 } from "./conversations";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+	invoke: vi.fn(),
+	Channel: class {
+		onmessage: (message: unknown) => void = () => {};
+	},
+}));
 
 const invokeMock = vi.mocked(invoke);
 const credentialProfile = {
@@ -84,6 +90,64 @@ describe("conversation credential profile IPC", () => {
 				before: 4096,
 			},
 		);
+	});
+
+	it("asks for what was appended since an earlier read's newer cursor", async () => {
+		await readProviderConversationTranscript("claude", "conversation-1", {
+			includeTools: true,
+			after: 8192,
+		});
+
+		expect(invokeMock).toHaveBeenCalledWith(
+			"read_provider_conversation_transcript",
+			{
+				provider: "claude",
+				conversationId: "conversation-1",
+				includeTools: true,
+				after: 8192,
+			},
+		);
+	});
+
+	it("follows a transcript's changes until the follow ends", async () => {
+		invokeMock.mockResolvedValueOnce(7);
+		const onMessage = vi.fn();
+		const end = await followProviderConversationTranscript(
+			"claude",
+			"conversation-1",
+			onMessage,
+		);
+		const [, request] = invokeMock.mock.calls[0] as [
+			string,
+			{ onMessage: { onmessage(message: unknown): void } },
+		];
+		expect(invokeMock).toHaveBeenCalledWith(
+			"follow_provider_conversation_transcript",
+			{
+				provider: "claude",
+				conversationId: "conversation-1",
+				onMessage: request.onMessage,
+			},
+		);
+		request.onMessage.onmessage({ kind: "changed" });
+		request.onMessage.onmessage({ kind: "replaced" });
+		// A message this client does not know is not passed on.
+		request.onMessage.onmessage({ kind: "rotated" });
+		expect(onMessage.mock.calls).toEqual([
+			[{ kind: "changed" }],
+			[{ kind: "replaced" }],
+		]);
+
+		invokeMock.mockResolvedValueOnce(undefined);
+		end();
+		end();
+		expect(invokeMock).toHaveBeenCalledTimes(2);
+		expect(invokeMock).toHaveBeenLastCalledWith(
+			"unfollow_provider_conversation_transcript",
+			{ followId: 7 },
+		);
+		request.onMessage.onmessage({ kind: "changed" });
+		expect(onMessage).toHaveBeenCalledTimes(2);
 	});
 
 	it("passes the selected local profile as one typed value", async () => {
