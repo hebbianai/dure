@@ -50,12 +50,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # Main pushes and dispatches check from the newest earlier main commit
-      # that a successful run checked. Any lookup error fails this job, and with
-      # it the run, so the base never moves past an unchecked range.
+      # Pushes and dispatches, also on a tag or another branch, check from the
+      # newest earlier main commit that a successful run checked. Any lookup
+      # error fails this job, and with it the run, so the base never moves past
+      # an unchecked range.
       - name: Find the last checked main commit
         id: push-base
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
@@ -71,8 +72,8 @@ jobs:
 
   documentation:
     name: Documentation checks
-    # A main push or dispatch checks whitespace from its push base, so a
-    # replaced run's range is checked too. Other dispatches check HEAD.
+    # A push or dispatch checks whitespace from its push base, so a replaced
+    # run's range is checked too.
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10

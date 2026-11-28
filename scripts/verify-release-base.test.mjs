@@ -41,7 +41,7 @@ function verify(target, runs, sha = target.base) {
 
 test("admits the dispatch source with exact green CI even after main advances", () => {
   const target = fixture();
-  const result = verify(target, [{ headSha: target.base, status: "completed", conclusion: "success" }]);
+  const result = verify(target, [{ headSha: target.base, event: "push", headBranch: "main", status: "completed", conclusion: "success" }]);
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const calls = fs.readFileSync(target.environment.GH_CALLS, "utf8");
   expect(calls).not.toContain("git/ref/heads/main");
@@ -49,7 +49,7 @@ test("admits the dispatch source with exact green CI even after main advances", 
 
 test("rejects a different checkout and refuses another SHA's green CI", () => {
   const target = fixture();
-  const runs = [{ headSha: "b".repeat(40), status: "completed", conclusion: "success" }];
+  const runs = [{ headSha: "b".repeat(40), event: "push", headBranch: "main", status: "completed", conclusion: "success" }];
   expect(verify(target, runs).status).toBe(1);
   expect(verify(target, runs, "b".repeat(40)).stderr).toContain("release_checkout_mismatch");
 });
@@ -62,6 +62,6 @@ const args = process.argv.slice(2);
 if (args[args.indexOf("--workflow") + 1] !== "public-repository.yml") process.exit(1);
 console.log(process.env.EXACT_CI_RUNS);
 `, { mode: 0o700 });
-  const result = verify(target, [{ headSha: target.base, status: "completed", conclusion: "success" }]);
+  const result = verify(target, [{ headSha: target.base, event: "push", headBranch: "main", status: "completed", conclusion: "success" }]);
   expect(result.status, result.stdout + result.stderr).toBe(0);
 });

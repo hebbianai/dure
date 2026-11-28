@@ -51,7 +51,7 @@ const ciRuns=commit=>(state.ciRuns?.[commit]??[{}]).map((run,index)=>{
   const key=commit+'/'+index;
   state.ciRunIds??={};
   state.ciRunIds[key]??=1000+Object.keys(state.ciRunIds).length;
-  return {id:state.ciRunIds[key],conclusion:run.conclusion??state.ciConclusions?.[commit]??state.ciConclusion??'success',jobs:{...state.ciJobs,...run.jobs}};
+  return {id:state.ciRunIds[key],event:run.event??'push',headBranch:run.headBranch??'main',conclusion:run.conclusion??state.ciConclusions?.[commit]??state.ciConclusion??'success',jobs:{...state.ciJobs,...run.jobs}};
 });
 if(argv[0]==='api'){
   const route=argv[1];
@@ -108,7 +108,7 @@ if(argv[0]==='api'){
 }else if(argv[0]==='run'&&argv[1]==='list'){
   if(arg('--workflow')!=='public-repository.yml')fail(404,'wrong workflow');
   const commit=arg('--commit');
-  answer(ciRuns(commit).map(run=>({databaseId:run.id,headSha:commit,status:'completed',conclusion:run.conclusion})));
+  answer(ciRuns(commit).map(run=>({databaseId:run.id,headSha:commit,event:run.event,headBranch:run.headBranch,status:'completed',conclusion:run.conclusion})));
 }else if(argv[0]==='run'&&argv[1]==='download'){
   timeout(arg('--name'));
   if(state.expiredArtifacts){save();console.error('no valid artifacts found to download');process.exit(1);}

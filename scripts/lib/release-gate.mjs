@@ -45,6 +45,13 @@ export function assertPinnedCheckout(baseInput, headInput) {
   return base;
 }
 
+// Only a run that checked the commit itself is evidence: a push (main only) or
+// a manual dispatch, which runs every check on its exact commit, on main or on
+// another same-repository ref such as the release tag. A pull request run at
+// the same SHA checked a merge commit, planned from the pull request's base
+// instead of the last checked main commit.
+const EVIDENCE_EVENTS = new Set(["push", "workflow_dispatch"]);
+
 export function exactSuccessfulCiRuns(baseInput, runs) {
   const base = normalizeFullCommitSha(baseInput, "release base");
   if (!Array.isArray(runs)) {
@@ -54,6 +61,7 @@ export function exactSuccessfulCiRuns(baseInput, runs) {
     (run) =>
       typeof run?.headSha === "string" &&
       run.headSha.toLowerCase() === base &&
+      EVIDENCE_EVENTS.has(run.event) &&
       run.status === "completed" &&
       run.conclusion === "success",
   );
@@ -106,6 +114,9 @@ export function describeExactCiRuns(baseInput, runs) {
   );
   if (exact.length === 0) return "missing";
   return exact
-    .map((run) => `${run.status ?? "unknown"}/${run.conclusion ?? "none"}`)
+    .map(
+      (run) =>
+        `${run.status ?? "unknown"}/${run.conclusion ?? "none"} ${run.event ?? "unknown"} on ${run.headBranch ?? "unknown"}`,
+    )
     .join(", ");
 }

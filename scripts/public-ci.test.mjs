@@ -174,14 +174,15 @@ describe("public CI main pushes", () => {
     expect(workflow.jobs.plan.if).toBeUndefined();
   });
 
-  it("looks up the base for main pushes and dispatches only", () => {
+  it("looks up the base for every push and dispatch, never for a pull request", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     const applies = (event_name, ref) => evaluateExpression(lookup.if, { github: { event_name, ref } });
     expect(applies("push", "refs/heads/main")).toBe(true);
     // A successful main dispatch becomes a base, so it checks the range too.
     expect(applies("workflow_dispatch", "refs/heads/main")).toBe(true);
-    expect(applies("workflow_dispatch", "refs/tags/v0.2.74")).toBe(false);
-    expect(applies("workflow_dispatch", "refs/heads/dependabot/cargo/serde")).toBe(false);
+    // Tag and branch dispatches also check from a checked main commit, not HEAD alone.
+    expect(applies("workflow_dispatch", "refs/tags/v0.2.74")).toBe(true);
+    expect(applies("workflow_dispatch", "refs/heads/dependabot/cargo/serde")).toBe(true);
     expect(applies("pull_request", "refs/pull/49/merge")).toBe(false);
   });
 
@@ -450,13 +451,13 @@ describe("public CI main push base", () => {
   });
 
   describe("push-base command", () => {
-    const route =
+    const route = (event) =>
       "repos/hebbianai/dure/actions/workflows/public-repository.yml/runs" +
-      "?branch=main&status=success&exclude_pull_requests=true&per_page=100";
+      `?branch=main&event=${event}&status=success&per_page=100`;
     const runCommand = (fixture, head, ghScript) => {
       const bin = join(fixture.cwd, ".fake-bin");
       mkdirSync(bin);
-      writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${bin}/args"\n${ghScript}\n`, {
+      writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${bin}/args"\n${ghScript}\n`, {
         mode: 0o755,
       });
       const output = join(fixture.cwd, ".github-output");
@@ -477,18 +478,21 @@ describe("public CI main push base", () => {
       return { result, output: readFileSync(output, "utf8"), args };
     };
 
-    it("writes the checked base found through the runs API", () => {
-      const { fixture, commits } = mainHistory(2);
-      const listing = JSON.stringify({
-        workflow_runs: [
-          { head_branch: "main", head_sha: commits[1], event: "push", status: "completed", conclusion: "success" },
-          { head_branch: "main", head_sha: commits[2], event: "push", status: "completed", conclusion: "success" },
-        ],
-      });
-      const { result, output, args } = runCommand(fixture, commits[2], `printf '%s' '${listing}'`);
+    it("writes the checked base found through the push and dispatch runs", () => {
+      const { fixture, commits } = mainHistory(3);
+      const success = (head, event) => ({ head_branch: "main", head_sha: head, event, status: "completed", conclusion: "success" });
+      // The push listing knows only commits[1]; the dispatch listing adds commits[2].
+      const listings = {
+        push: JSON.stringify({ workflow_runs: [success(commits[1], "push"), success(commits[3], "push")] }),
+        workflow_dispatch: JSON.stringify({ workflow_runs: [success(commits[2], "workflow_dispatch")] }),
+      };
+      const script = Object.entries(listings)
+        .map(([event, listing]) => `case "$2" in *event=${event}\\&*) printf '%s' '${listing}' ;; esac`)
+        .join("\n");
+      const { result, output, args } = runCommand(fixture, commits[3], script);
       expect(result.status, result.stderr).toBe(0);
-      expect(args).toBe(`api\n${route}\n`);
-      expect(output).toBe(`sha=${commits[1]}\nchecked=true\n`);
+      expect(args).toBe(`api\n${route("push")}\napi\n${route("workflow_dispatch")}\n`);
+      expect(output).toBe(`sha=${commits[2]}\nchecked=true\n`);
     });
 
     it("fails without writing a base when the runs API fails", () => {

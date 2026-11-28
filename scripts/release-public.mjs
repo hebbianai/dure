@@ -222,11 +222,12 @@ function exactCi(sha) {
       "--limit",
       "30",
       "--json",
-      "headSha,status,conclusion,databaseId",
+      "headSha,status,conclusion,databaseId,event,headBranch",
     ),
   );
-  // Any successful exact run may carry the evidence; a documentation-only
-  // push run for the same commit concludes success with its code jobs skipped.
+  // Any successful exact push or dispatch run may carry the evidence; a
+  // documentation-only push run for the same commit concludes success with its
+  // code jobs skipped, and a pull request run checked a merge commit.
   const observed = [];
   for (const candidate of exactSuccessfulCiRuns(sha, runs)) {
     assert(

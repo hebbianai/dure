@@ -87,8 +87,8 @@ describe("release queue wait summary", () => {
     const job = release.jobs["queue-wait"];
     const others = Object.keys(release.jobs).filter((name) => name !== "queue-wait");
     expect([...job.needs].sort()).toEqual(others.sort());
-    // Also after a cancelled release, whose stalled wait matters most.
-    expect(job.if).toBe("always()");
+    // Also after a cancelled release, whose stalled wait matters most; never in a fork.
+    expect(job.if).toBe("always() && github.repository == 'hebbianai/dure'");
     expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect(job.permissions).toEqual({ actions: "read", contents: "read" });
     // Publication requires a successful release run, and a job timeout ends as
