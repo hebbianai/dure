@@ -5051,74 +5051,94 @@ impl UnixAgentPromptFixture {
     }
 
     fn report_waiting_with_identity(&self, conversation_id: Option<&str>) {
-        let descriptor = self.created.session().descriptor();
-        let outcome = ManagedAgentStateReporter::new(self.runtime, &self.cwd)
-            .with_discovery_root(&self.discovery_root)
-            .report_agent_state(
-                ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
-                    .unwrap(),
-                AgentStateReport {
-                    approval_request: None,
-                    progress: None,
-                    identity_only: false,
-                    activity: hmux_client::AgentRuntimeActivity::Waiting,
-                    attention: hmux_client::AgentRuntimeAttention::None,
-                    turn_completed: false,
-                    turn_completion_id: None,
-                    causality: None,
-                    working_ttl_ms: None,
-                    conversation_identity: conversation_id.map(|conversation_id| {
-                        ProviderConversationIdentity {
-                            provider_id: "codex".into(),
-                            conversation_id: conversation_id.into(),
-                            previous_conversation_id: None,
-                            expected_fence: Some(self.expected_fence.clone()),
-                        }
-                    }),
-                    expected_observation: None,
-                    background_work: false,
-                    startup_gate: None,
-                    turn_failure: None,
-                },
-            )
-            .unwrap();
-        assert_eq!(outcome, AgentStateReportOutcome::Applied);
+        assert_eq!(
+            self.report(self.waiting_report(conversation_id)),
+            AgentStateReportOutcome::Applied
+        );
     }
 
     fn report_identified_completion(&self, conversation_id: &str, completion_id: &str) {
-        let descriptor = self.created.session().descriptor();
-        let outcome = ManagedAgentStateReporter::new(self.runtime, &self.cwd)
-            .with_discovery_root(&self.discovery_root)
-            .report_agent_state(
-                ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
-                    .unwrap(),
-                AgentStateReport {
-                    approval_request: None,
-                    progress: None,
-                    identity_only: false,
-                    activity: hmux_client::AgentRuntimeActivity::Waiting,
-                    attention: hmux_client::AgentRuntimeAttention::None,
-                    turn_completed: true,
-                    turn_completion_id: Some(completion_id.into()),
-                    causality: None,
-                    working_ttl_ms: None,
-                    conversation_identity: Some(ProviderConversationIdentity {
-                        provider_id: "codex".into(),
-                        conversation_id: conversation_id.into(),
-                        previous_conversation_id: None,
-                        expected_fence: Some(self.expected_fence.clone()),
-                    }),
-                    expected_observation: None,
-                    background_work: false,
-                    startup_gate: None,
-                    turn_failure: None,
-                },
-            )
-            .unwrap();
+        let outcome = self.report(AgentStateReport {
+            turn_completed: true,
+            turn_completion_id: Some(completion_id.into()),
+            ..self.waiting_report(Some(conversation_id))
+        });
         assert!(matches!(
             outcome,
             AgentStateReportOutcome::Applied | AgentStateReportOutcome::NoOp
         ));
+    }
+
+    /// Reports the provider stopped at `request`, as the managed hook does
+    /// for a permission prompt, and returns the attention id the Host named.
+    fn report_approval_request(
+        &self,
+        conversation_id: &str,
+        request: hmux_client::AgentApprovalRequest,
+    ) -> String {
+        let outcome = self.report(AgentStateReport {
+            attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
+            approval_request: Some(request),
+            ..self.waiting_report(Some(conversation_id))
+        });
+        assert_eq!(outcome, AgentStateReportOutcome::Applied);
+        self.projected_attention_id()
+            .expect("the Host must name the approval it projects")
+    }
+
+    fn projected_attention_id(&self) -> Option<String> {
+        let connection = self
+            .created
+            .session()
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::ReadOnly,
+                None,
+            ))
+            .unwrap();
+        let observer = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+        let attention_id = observer
+            .initial_agent_runtime_state()
+            .and_then(|runtime| runtime.attention_id.clone());
+        observer.detach().unwrap();
+        attention_id
+    }
+
+    fn waiting_report(&self, conversation_id: Option<&str>) -> AgentStateReport {
+        AgentStateReport {
+            approval_request: None,
+            progress: None,
+            identity_only: false,
+            activity: hmux_client::AgentRuntimeActivity::Waiting,
+            attention: hmux_client::AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: conversation_id.map(|conversation_id| {
+                ProviderConversationIdentity {
+                    provider_id: "codex".into(),
+                    conversation_id: conversation_id.into(),
+                    previous_conversation_id: None,
+                    expected_fence: Some(self.expected_fence.clone()),
+                }
+            }),
+            expected_observation: None,
+            background_work: false,
+            startup_gate: None,
+            turn_failure: None,
+        }
+    }
+
+    fn report(&self, report: AgentStateReport) -> AgentStateReportOutcome {
+        let descriptor = self.created.session().descriptor();
+        ManagedAgentStateReporter::new(self.runtime, &self.cwd)
+            .with_discovery_root(&self.discovery_root)
+            .report_agent_state(
+                ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
+                    .unwrap(),
+                report,
+            )
+            .unwrap()
     }
 
     fn stop(&self, label: &str) {
@@ -5153,6 +5173,56 @@ fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
         "a stale agent-prompt generation reached the PTY"
     );
     fixture.stop("stale-generation");
+}
+
+/// The approval card answers a managed agent's pending permission prompt
+/// through the person's input authority: the provider receives the offered
+/// choice's keys once, and the Host's attention fence refuses a second answer
+/// because key input has reached the PTY since the approval was raised.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
+    let fixture = UnixAgentPromptFixture::with_provider_script(
+        "approval-answer",
+        "stty raw -echo; answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' \"$answer\" > \"$1\"; printf 'APPROVAL_ANSWER:%s\\r\\n' \"$answer\"; exec sleep 30",
+    );
+    let conversation_id = "conversation-approval";
+    fixture.report_waiting(conversation_id);
+    let attention_id = fixture.report_approval_request(
+        conversation_id,
+        hmux_client::AgentApprovalRequest {
+            tool_name: "Bash".into(),
+            summary: "ls".into(),
+            choices: vec![
+                hmux_client::AgentApprovalChoice::Approve,
+                hmux_client::AgentApprovalChoice::Deny,
+            ],
+        },
+    );
+    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
+    let answer = || {
+        TerminalSurfaceAttachment::answer_local_approval(
+            &catalog,
+            &fixture.expected_fence,
+            &attention_id,
+            hmux_client::AgentApprovalChoice::Approve,
+            &[("1", "Digit1")],
+            Duration::from_secs(3),
+        )
+    };
+
+    answer().expect("the card's answer must reach the pending approval");
+    wait_for_screen_text(fixture.created.session(), &["APPROVAL_ANSWER:1"]);
+    assert_eq!(fs::read_to_string(&fixture.received_prompt).unwrap(), "1");
+
+    // The approval is still projected, so the client's seed check passes and
+    // the refusal is the Host's: a key reached the PTY since it was raised.
+    assert_eq!(fixture.projected_attention_id(), Some(attention_id.clone()));
+    let repeated = answer()
+        .err()
+        .expect("an approval is answered at most once");
+    assert_eq!(repeated.code(), "hmux_attention_response_changed");
+    fixture.stop("approval-answer");
 }
 
 #[cfg(feature = "terminal-state-stream")]

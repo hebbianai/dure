@@ -502,13 +502,12 @@ impl TerminalSurfaceAttachment {
         access: TerminalSurfaceAccess,
         authorization_proof_reference: Option<String>,
     ) -> ConnectionOptions {
-        Self::connection_options_with_capabilities(access, authorization_proof_reference, true, &[])
+        Self::connection_options_with_capabilities(access, authorization_proof_reference, &[])
     }
 
     fn connection_options_with_capabilities(
         access: TerminalSurfaceAccess,
         authorization_proof_reference: Option<String>,
-        request_authorization_grant: bool,
         additional_capabilities: &[&'static str],
     ) -> ConnectionOptions {
         let has_authorization_proof = authorization_proof_reference.is_some();
@@ -518,7 +517,7 @@ impl TerminalSurfaceAttachment {
             PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
             WORKING_DIRECTORY_FRAME_CAPABILITY,
         ];
-        if has_authorization_proof && request_authorization_grant {
+        if has_authorization_proof {
             optional_capabilities.push(MANAGED_AUTHORIZATION_GRANT_CAPABILITY);
         }
         optional_capabilities.extend_from_slice(additional_capabilities);
@@ -547,11 +546,9 @@ impl TerminalSurfaceAttachment {
     pub fn agent_prompt_connection_options(
         authorization_proof_reference: Option<String>,
     ) -> ConnectionOptions {
-        let request_authorization_grant = authorization_proof_reference.is_some();
         Self::connection_options_with_capabilities(
             TerminalSurfaceAccess::ReadOnly,
             authorization_proof_reference,
-            request_authorization_grant,
             &[
                 AGENT_PROMPT_CAPABILITY,
                 PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
@@ -615,8 +612,10 @@ impl TerminalSurfaceAttachment {
     }
 
     /// Opens one exact local managed generation to answer the attention it
-    /// is waiting on. The surface can write only what the Host admits as an
-    /// attention response for that generation.
+    /// is waiting on. An answer is the person's input, so it attaches as the
+    /// person's terminal surface does, without a managed authorization proof
+    /// (Hosts admit one only for a provider stop, a state report or an agent
+    /// prompt); the Host's attention fence decides whether it is written.
     #[cfg(feature = "local-runtime")]
     fn connect_local_attention_response(
         catalog: &LocalSessionCatalog,
@@ -628,14 +627,8 @@ impl TerminalSurfaceAttachment {
             "hmux_attention_response_requires_managed",
             "an attention response requires a managed session",
         )?;
-        let proof = session.managed_attach_authorization_proof()?;
-        let options = Self::connection_options_with_capabilities(
-            TerminalSurfaceAccess::ReadOnly,
-            Some(proof),
-            true,
-            &[],
-        )
-        .with_terminal_attention_response_input();
+        let options = Self::connection_options(TerminalSurfaceAccess::ReadOnly, None)
+            .with_terminal_attention_response_input();
         let connection = session.connect_with_options(options)?;
         Self::from_connection(connection)
     }
