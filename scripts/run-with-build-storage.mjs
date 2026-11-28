@@ -8,6 +8,7 @@ import {
   ensureHeadroom,
 } from "./lib/build-storage-admission.mjs";
 import { exposeBuildStorageReservation } from "./lib/build-storage-reservation.mjs";
+import { waitForReleaseHostLease } from "./lib/release-host-lease.mjs";
 import {
   BUILD_STORAGE_BUDGETS,
   buildStorageBudget,
@@ -116,10 +117,13 @@ export async function runBuildStorageCli(
   arguments_,
   {
     execute = runWithBuildStorage,
+    waitForLease = waitForReleaseHostLease,
     waitForResources = waitForHostResources,
   } = {},
 ) {
   const { kind } = parseBuildStorageCommand(arguments_);
+  // A release on this host goes first; its own builds carry its lease.
+  await waitForLease();
   await waitForResources({ label: `${kind} build` });
   return execute(arguments_);
 }

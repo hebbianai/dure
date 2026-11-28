@@ -230,6 +230,32 @@ on it, and its boot alone measured a load of 48 on 3 cores. The threshold comes 
 400–935 while the host swapped. The check refuses only before the version is
 reserved; the build job never refuses after tagging.
 
+On the self-hosted runner the release also leases its signing host (#836). The
+pre-tag job takes the lease before it waits for the host. `build` and
+`linux-sign` refresh it, and a final `release-host` job releases it however the
+run ended. Each job sets the expiry to cover its own deadline and the gap to the
+next job, so a run whose runner was lost frees the host within hours. The lease
+is one file per account,
+`~/.dure/release-host-lease-v1/lease.json` (`node scripts/release-host-lease.mjs
+path` prints it). Every build admitted through `run-with-build-storage.mjs`
+waits while another release holds it, which includes QA builds, push gates and
+`pnpm build:app`. The release's own builds carry the lease through
+`DURE_RELEASE_HOST_LEASE_V1` and never wait for it. An expired or unreadable
+lease never blocks anyone.
+
+Other self-hosted runners on the signing host honour the lease through a
+job-started hook that waits before each job starts. Save it as an executable
+`~/actions-runner-<name>/wait-for-release.sh`:
+
+```sh
+#!/bin/sh
+exec node /path/to/dure/scripts/release-host-lease.mjs wait
+```
+
+Set `ACTIONS_RUNNER_HOOK_JOB_STARTED` to that script's path in the runner's
+`.env`, then restart the runner service. The script must point at a checkout
+that stays on `main`.
+
 The build job runs `tauri build --bundles app`, which compiles, signs and
 notarizes the app and writes the signed updater archive, and then packages the
 DMG itself with `bundle-release-dmg.mjs` from that unchanged app, because the

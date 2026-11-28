@@ -23,9 +23,20 @@ describe("run-with-build-storage", () => {
     });
     await expect(Promise.resolve().then(() => runBuildStorageCli(
       ["full", "--", "fixture"],
-      { waitForResources, execute },
+      { waitForLease: async () => {}, waitForResources, execute },
     ))).rejects.toThrow("admission cancelled");
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("waits for a release's host lease before anything else", async () => {
+    const order = [];
+    const status = await runBuildStorageCli(["frontend", "--", "fixture"], {
+      waitForLease: async () => { order.push("lease"); },
+      waitForResources: async () => { order.push("resources"); },
+      execute: () => { order.push("build"); return 0; },
+    });
+    expect(status).toBe(0);
+    expect(order).toEqual(["lease", "resources", "build"]);
   });
 
   it.skipIf(
@@ -43,6 +54,7 @@ import { getPriority } from "node:os";
 import { runBuildStorageCli, runWithBuildStorage } from ${JSON.stringify(moduleUrl)};
 const observations = [];
 const status = await runBuildStorageCli(["full", "--", "fixture"], {
+  waitForLease: async () => {},
   waitForResources: async () => {},
   execute: (arguments_) => runWithBuildStorage(arguments_, {
     admit: () => {
