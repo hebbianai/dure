@@ -29,6 +29,12 @@ let pairFromScanError: unknown;
 let rejectNextHubStart = false;
 /** Loses the next account switch's answer, as a dropped relay would. */
 let rejectNextAccountSwitch = false;
+/** Why the computer refuses the next agent setting; undefined applies it. */
+let refuseNextAgentSetting: string | undefined;
+/** The computer answers an applied setting before its catalog carries it:
+ * the change lands after the next catalog read. */
+let catalogLagsAgentSetting = false;
+let lateCatalog: (() => void) | undefined;
 let hubLaunchOffer: LaunchOffer | undefined;
 let hubStartedSessionId: string | null = null;
 let hubCatalogSessions: HubProbeSession[] | undefined;
@@ -346,7 +352,12 @@ vi.mock("@tauri-apps/api/core", () => ({
         if (hubUnreachable) return Promise.reject(new Error("연결하지 못했습니다"));
         // 느린 연결을 흉내낸다. 참이면 `releaseHubOpen()`을 부를 때까지 답이
         // 오지 않는다 — 실제로 12초까지 걸리는 호출이다.
-        if (!holdHubOpen) return Promise.resolve(hubProbe());
+        if (!holdHubOpen) {
+          const catalog = hubProbe();
+          lateCatalog?.();
+          lateCatalog = undefined;
+          return Promise.resolve(catalog);
+        }
         return new Promise((resolve) => {
           releaseHubOpen = () => resolve(hubProbe());
         });
@@ -580,6 +591,25 @@ vi.mock("@tauri-apps/api/core", () => ({
           detail: null,
           code: null,
         });
+      case "hub_set_agent_setting": {
+        if (refuseNextAgentSetting !== undefined) {
+          const code = refuseNextAgentSetting;
+          refuseNextAgentSetting = undefined;
+          return Promise.resolve({ applied: false, detail: null, code });
+        }
+        // The computer applies it to the agent its catalog row names.
+        const { agentId, setting } = args.input as { agentId: string; setting: { muted: boolean } };
+        const publish = () => {
+          hubCatalogSessions = hubCatalogSessions?.map((session) =>
+            session.presentation?.agentId === agentId
+              ? { ...session, presentation: { ...session.presentation, notificationsMuted: setting.muted } }
+              : session,
+          );
+        };
+        if (catalogLagsAgentSetting) lateCatalog = publish;
+        else publish();
+        return Promise.resolve({ applied: true, detail: null, code: null });
+      }
       case "hub_switch_session_account":
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
@@ -989,6 +1019,9 @@ beforeEach(() => {
   pushActivationChannel = undefined;
   rejectNextHubStart = false;
   rejectNextAccountSwitch = false;
+  refuseNextAgentSetting = undefined;
+  catalogLagsAgentSetting = false;
+  lateCatalog = undefined;
   hubLaunchOffer = undefined;
   hubStartedSessionId = null;
   hubCatalogSessions = undefined;
@@ -6135,6 +6168,97 @@ describe("세션 화면의 데스크탑 묶음", () => {
       .toBe(t("account.notice.scheduled", { account: "Spare" }));
     expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
       .toContain(t("account.pendingDetail", { usage: t("account.usage.unknown") }));
+  });
+
+  /** A paired computer's agent row that offers the mute, opened on the phone. */
+  async function mutableAgentHome() {
+    pairedLaptop();
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_id: "hub-live",
+      session_name: "배선",
+      workspace_id: "agent-ide",
+      provider_id: "claude-code",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { kind: "agent", agentId: "agent-7", agentSettings: ["notifications_muted"] },
+    }];
+    const root = await openAllSessions();
+    const liveRow = () =>
+      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+        node.textContent?.includes("배선"),
+      );
+    const menuLabels = async (): Promise<(string | null)[]> => {
+      await holdRow(liveRow());
+      await settle();
+      const labels = [...root.querySelectorAll(".row-menu__label")].map((node) => node.textContent);
+      root.querySelector<HTMLElement>(".row-menu")?.click();
+      await settle();
+      return labels;
+    };
+    const pressInMenu = async (label: string): Promise<void> => {
+      await holdRow(liveRow());
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((item) => item.textContent === label)?.click();
+      await settle();
+    };
+    const settings = () =>
+      invocations.filter((entry) => entry.command === "hub_set_agent_setting").map((entry) => entry.args);
+    const catalogReads = () => invocations.filter((entry) => entry.command === "hub_open").length;
+    return { root, menuLabels, pressInMenu, settings, catalogReads };
+  }
+
+  /**
+   * #729: an agent is muted and unmuted from the phone, where the computer
+   * offers it for that row's agent. The row's state comes back in the
+   * catalog, so the next menu offers the opposite.
+   */
+  it("mutes and unmutes an agent's notifications from the row menu", async () => {
+    const { root, menuLabels, pressInMenu, settings, catalogReads } = await mutableAgentHome();
+
+    expect(await menuLabels())
+      .toEqual([t("세션 열기"), t("agentSetting.notifications.mute"), t("sessionInfo.action")]);
+
+    await pressInMenu(t("agentSetting.notifications.mute"));
+    expect(root.querySelector(".row-menu")).toBeNull();
+    expect(settings()).toEqual([{
+      id: HUB_ID,
+      input: { agentId: "agent-7", setting: { kind: "notifications_muted", muted: true } },
+    }]);
+    expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentSetting.notifications.muted"));
+
+    // A refusal still reads the row again: a silent screen may have applied it.
+    refuseNextAgentSetting = "screen_unreachable";
+    const beforeRefusal = catalogReads();
+    await pressInMenu(t("agentSetting.notifications.unmute"));
+    expect(root.querySelector(".toast--destructive")?.textContent)
+      .toContain(t("hub.refused.screenUnreachable"));
+    expect(catalogReads()).toBe(beforeRefusal + 1);
+
+    await pressInMenu(t("agentSetting.notifications.unmute"));
+    expect(settings()[settings().length - 1]).toMatchObject({
+      input: { setting: { kind: "notifications_muted", muted: false } },
+    });
+    expect(await menuLabels()).toContain(t("agentSetting.notifications.mute"));
+  });
+
+  /**
+   * The computer answers before it republishes its catalog. When the read
+   * after the answer still shows the old value, the phone reads once more,
+   * so the menu and the row's sign are not one census behind.
+   */
+  it("reads the catalog once more when the first read still shows the old value", async () => {
+    const { root, menuLabels, pressInMenu, catalogReads } = await mutableAgentHome();
+    catalogLagsAgentSetting = true;
+    const before = catalogReads();
+
+    await pressInMenu(t("agentSetting.notifications.mute"));
+
+    expect(catalogReads()).toBe(before + 2);
+    expect(root.querySelector(".session-row__muted")).not.toBeNull();
+    expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
   });
 
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {

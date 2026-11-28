@@ -174,7 +174,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   already_current: "account.refused.alreadyCurrent",
   session_missing: "account.refused.sessionMissing",
   unsupported: "account.refused.unsupported",
-  screen_unreachable: "account.refused.screenUnreachable",
+  screen_unreachable: "hub.refused.screenUnreachable",
   screen_silent: "account.refused.screenSilent",
 };
 

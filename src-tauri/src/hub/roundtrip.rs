@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
-/// 화면이 답할 때까지 기다리는 시간.
+/// 화면이 답할 때까지 기다리는 시간, 종류가 따로 정하지 않았을 때.
 ///
 /// 백엔드 왕복 하나에 넉넉하고, 사용자가 버튼을 누른 채 견딜 만한 길이다. 넘기면
 /// 실패로 돌려준다 — 영원히 기다리면 폰의 버튼은 영원히 회색으로 남고, 사용자는
@@ -36,6 +36,11 @@ pub trait RoundTrip: Sized {
 
     /// 화면이 듣는 이름. 종류마다 하나다.
     const EVENT: &'static str;
+
+    /// How long the hub waits for the screen. A kind the screen answers at
+    /// once sets a shorter one, below the phone's own read timeout, so the
+    /// phone hears this kind's `timed_out` instead of giving up first.
+    const DEADLINE: Duration = ROUND_TRIP_DEADLINE;
 
     fn timed_out() -> Self;
 
@@ -106,7 +111,7 @@ impl<T: RoundTrip> PendingRoundTrips<T> {
     /// 결과를 기다린다. 마감을 넘기면 그 왕복을 걷어 내고 실패로 답한다.
     #[must_use]
     pub fn wait(&self, request_id: &str, receiver: &Receiver<T>) -> T {
-        match receiver.recv_timeout(ROUND_TRIP_DEADLINE) {
+        match receiver.recv_timeout(T::DEADLINE) {
             Ok(result) => result,
             Err(_) => {
                 if let Ok(mut waiting) = self.waiting.lock() {
@@ -189,6 +194,40 @@ mod tests {
 
     /// 두 종류가 한 이름 공간을 쓰지 않는다. 쓰면 한 폰의 답이 다른 폰의 질문에
     /// 붙고, 그 사실은 어느 화면에도 나타나지 않는다.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Quick(&'static str);
+
+    impl RoundTrip for Quick {
+        const PREFIX: &'static str = "quick";
+        const EVENT: &'static str = "hub://quick";
+        const DEADLINE: Duration = Duration::from_millis(10);
+
+        fn undeliverable() -> Self {
+            Self("전달 실패")
+        }
+
+        fn timed_out() -> Self {
+            Self("시간 초과")
+        }
+    }
+
+    /// A kind waits its own deadline, not the default, and then gives up on
+    /// the screen: a later answer finds no seat.
+    #[test]
+    fn a_kind_waits_only_its_own_deadline() {
+        let pending = PendingRoundTrips::<Quick>::default();
+        let (request_id, receiver) = pending.open();
+        let started = std::time::Instant::now();
+
+        assert_eq!(pending.wait(&request_id, &receiver), Quick("시간 초과"));
+        assert!(
+            started.elapsed() < ROUND_TRIP_DEADLINE / 4,
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!pending.settle(&request_id, Quick("늦은 답")));
+    }
+
     #[test]
     fn each_kind_names_its_own_round_trips() {
         let (probe_id, _probe_slot) = PendingRoundTrips::<Probe>::default().open();

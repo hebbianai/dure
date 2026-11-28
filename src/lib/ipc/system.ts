@@ -6,6 +6,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { HubTerminalWidthSnapshot } from "@/lib/hub/terminalWidthStore";
+import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
 import type { HubGitStatusReply, RemoteGitStatus } from "@/lib/hub/gitStatusBridge";
 import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
@@ -589,6 +590,13 @@ export const hubSessionAccountResult = (
 	requestId: string,
 	result: HubSessionAccountReply,
 ) => invoke<boolean>("hub_session_account_result", { requestId, result });
+
+/** The answer to a phone's agent setting. An unknown `requestId` returns
+ * false, as for [`hubSessionAccountResult`]. */
+export const hubAgentSettingResult = (
+	requestId: string,
+	result: HubAgentSettingReply,
+) => invoke<boolean>("hub_agent_setting_result", { requestId, result });
 
 /**
  * 폰이 물은 "이 세션이 뭘 바꿨나" 에 대한 답.

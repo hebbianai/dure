@@ -442,6 +442,34 @@ describe("session row", () => {
   });
 
   /**
+   * A muted agent is quiet on purpose. Without a sign the quiet reads as
+   * idle, so the row carries the desktop's bell-off, from its computer's own
+   * word for it and only then.
+   */
+  it("marks an agent its computer says is muted, and no other", () => {
+    const home = (presentation: HubProbeSession["presentation"]) =>
+      renderHomeScreen(
+        model({
+          hubs: [{
+            hubId: "h1",
+            hubLabel: "맥북",
+            reachable: true,
+            sessions: [{ ...hubSession("s-9"), presentation }],
+          }],
+          layout: layout({ "s-9": { desktop: "Workspace", project: "agent-ide", order: 0 } }, ["Workspace"]),
+        }),
+        noActions,
+      );
+
+    const sign = home({ kind: "agent", notificationsMuted: true })
+      .querySelector(".session-row__meta > .session-row__muted:first-child");
+    expect(sign?.getAttribute("role")).toBe("img");
+    expect(sign?.getAttribute("aria-label")).toBe(t("agentSetting.notifications.mutedMarker"));
+    expect(home({ kind: "agent" }).querySelector(".session-row__muted")).toBeNull();
+    expect(home(null).querySelector(".session-row__muted")).toBeNull();
+  });
+
+  /**
    * Greying a row out without a reason reads as a dead session or a stuck app,
    * and the person keeps pressing it. The reason is the heading the row
    * stands under, said once, and the lifecycle word on the row's own line

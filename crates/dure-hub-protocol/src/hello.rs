@@ -429,6 +429,19 @@ pub enum HubRequest {
         /// `approve`, `approve_always` or `deny`, as the approval offers it.
         choice: String,
     },
+    /// Change one setting of the desktop's Agent, such as muting its
+    /// notifications (`agent_setting.rs`).
+    ///
+    /// A write, so a variant of its own (`CreatePullRequest`). Answered with
+    /// an `agent_setting::HubAgentSettingResult`. The phone sends it only
+    /// with a kind the row's `presentation.agent_settings` lists; a desktop
+    /// that predates it lists none and reads it as [`Self::Unsupported`].
+    SetAgentSettingV1 {
+        /// The row's `presentation.agent_id`: the desktop's Agent, not the
+        /// Hmux session, so the setting survives the agent's next session.
+        agent_id: String,
+        setting: crate::agent_setting::AgentSetting,
+    },
     /// 이 노트북이 모르는 요청.
     ///
     /// # 왜 갈래가 하나 더 있는가
@@ -712,6 +725,27 @@ mod tests {
                 account_id: None,
                 confirm_restart: false,
             }
+        );
+    }
+
+    #[test]
+    fn an_agent_setting_round_trips_with_its_kind() {
+        let request = HubRequest::SetAgentSettingV1 {
+            agent_id: "agent-1".to_string(),
+            setting: crate::agent_setting::AgentSetting::NotificationsMuted { muted: true },
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "set_agent_setting_v1",
+                "agent_id": "agent-1",
+                "setting": { "kind": "notifications_muted", "muted": true },
+            })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
         );
     }
 

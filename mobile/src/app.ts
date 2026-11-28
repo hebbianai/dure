@@ -59,6 +59,12 @@ import {
   retryKeepsPress,
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
+import {
+  type AgentSettingAction,
+  agentSettingActions,
+  agentSettingRefusalText,
+  agentSettingShown,
+} from "./agentSettings";
 import { renderLaunchScreen } from "./launchView";
 import {
   createFolderBrowserFlow,
@@ -2125,6 +2131,18 @@ export function startApp(root: HTMLElement): () => void {
         run: () => void openAccountSheet(row.sessionId, accounts.hubId, row.title),
       });
     }
+    // Only where the computer offers it for this row's agent (#729).
+    for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
+      items.push({
+        id: action.id,
+        label: action.label,
+        icon: action.icon,
+        run: () => {
+          close();
+          void changeAgentSetting(action);
+        },
+      });
+    }
     // Offered whatever the row's state: a session that will not open is the
     // one somebody most needs to identify (#227).
     items.push({
@@ -2289,6 +2307,34 @@ export function startApp(root: HTMLElement): () => void {
         ...current,
         stage: { kind: "ready", accounts, notice: { tone: "error", text: describeError(error) } },
       }));
+    }
+  }
+
+  /**
+   * Ask the computer to apply one setting, such as a mute. The row's state
+   * comes from the catalog, so it is read again whatever the answer: a
+   * refusal for a silent screen, or a lost answer, may still have applied it.
+   */
+  async function changeAgentSetting(action: AgentSettingAction): Promise<void> {
+    let applied = false;
+    let refusal: string | undefined;
+    try {
+      const answer = await ipc.hubSetAgentSetting(action.hubId, action.agentId, action.setting);
+      applied = answer.applied;
+      if (applied) report(action.done);
+      else refusal = agentSettingRefusalText(answer.code);
+    } catch (error) {
+      refusal = describeError(error);
+    }
+    try {
+      await census();
+      // The computer answers just before it republishes its catalog; when
+      // this read came first, the next one carries the change.
+      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await census();
+    } finally {
+      // A full read clears the banner, its own place for a failure, so the
+      // refusal is shown once the reads are done.
+      if (refusal !== undefined) setState({ banner: refusal });
     }
   }
 

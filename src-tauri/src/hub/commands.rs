@@ -16,6 +16,8 @@ use super::start_agent::{
 };
 use super::roundtrip::{PendingRoundTrips, RoundTrip};
 use super::session_account::{PendingSessionAccount, SessionAccountRequest, SessionAccountSink};
+use super::agent_setting::{AgentSettingRequest, AgentSettingSink, PendingAgentSetting};
+use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::session_account::{
     AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
     SessionAccountOutcome, UsageWindow,
@@ -68,6 +70,8 @@ pub struct HubState {
     /// Account reads and switches waiting for the screen. Their own namespace,
     /// like every other kind (`roundtrip.rs`).
     pub pending_account: Arc<PendingSessionAccount>,
+    /// Agent settings waiting for the screen to apply them.
+    pub pending_agent_setting: Arc<PendingAgentSetting>,
     pub terminal_widths: Arc<super::terminal_width::TerminalWidths>,
 }
 
@@ -144,6 +148,12 @@ impl SessionAccountSink for ScreenRoundTrip<HubSessionAccountResult> {
     }
 }
 
+impl AgentSettingSink for ScreenRoundTrip<HubAgentSettingResult> {
+    fn deliver(&self, request: AgentSettingRequest) -> HubAgentSettingResult {
+        self.ask(request)
+    }
+}
+
 /// Chat-owned agents the sidebar listed, served from their backend profile.
 fn agent_chats(
     app: &tauri::AppHandle,
@@ -156,6 +166,43 @@ fn agent_chats(
         // backend refuses the zero rather than ordering it.
         now_ms: || crate::dure_backend_transport::now_ms().unwrap_or(0),
     })
+}
+
+/// The screen's side of one kind of round trip.
+fn screen<T: RoundTrip>(
+    app: &tauri::AppHandle,
+    pending: &Arc<PendingRoundTrips<T>>,
+) -> Arc<ScreenRoundTrip<T>> {
+    Arc::new(ScreenRoundTrip {
+        app: app.clone(),
+        pending: Arc::clone(pending),
+    })
+}
+
+/// Everything a phone reaches on this desktop, the same over the local
+/// network and the relay: the local sessions, the gateway, and each request
+/// the screen answers through its own round trip table.
+fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServices, String> {
+    Ok(HubServices::with_gateway(
+        Arc::new(LocalSessions {
+            layout: Arc::clone(&state.layout),
+            box_id: THIS_BOX_ID.to_string(),
+            box_label: this_box_label(),
+        }),
+        gateway_process(app)?,
+    )
+    .observing_terminal_widths(state.terminal_widths(app))
+    .reporting_status(screen(app, &state.pending_status))
+    .launching(
+        screen(app, &state.pending_launch),
+        Arc::clone(&state.launch),
+    )
+    .reporting_diffs(screen(app, &state.pending_diff))
+    .receiving_files(screen(app, &state.pending_file))
+    .switching_accounts(screen(app, &state.pending_account))
+    .changing_agent_settings(screen(app, &state.pending_agent_setting))
+    .serving_conversations(Arc::new(super::conversation::LocalConversations))
+    .serving_agent_chats(agent_chats(app, state)))
 }
 
 impl HubState {
@@ -242,40 +289,7 @@ pub fn hub_start(app: tauri::AppHandle, address: String, port: u16) -> Result<Hu
         port,
         &certificate,
         registry,
-        HubServices::with_gateway(
-            Arc::new(LocalSessions {
-                layout: Arc::clone(&state.layout),
-                box_id: THIS_BOX_ID.to_string(),
-                box_label: this_box_label(),
-            }),
-            gateway_process(&app)?,
-        )
-        .observing_terminal_widths(state.terminal_widths(&app))
-        .reporting_status(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_status),
-        }))
-        .launching(
-            Arc::new(ScreenRoundTrip {
-                app: app.clone(),
-                pending: Arc::clone(&state.pending_launch),
-            }),
-            Arc::clone(&state.launch),
-        )
-        .reporting_diffs(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_diff),
-        }))
-        .receiving_files(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_file),
-        }))
-        .switching_accounts(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_account),
-        }))
-        .serving_conversations(Arc::new(super::conversation::LocalConversations))
-        .serving_agent_chats(agent_chats(&app, &state)),
+        screen_services(&app, &state)?,
     )?;
     status.device_count = device_count;
     // 켠 것을 기억한다. 이 기록이 없으면 앱을 다시 켤 때마다 폰 쪽에서는
@@ -332,40 +346,7 @@ pub fn hub_relay_start(
         Arc::new(certificate),
         tls,
         state.registry(&app)?,
-        HubServices::with_gateway(
-            Arc::new(LocalSessions {
-                layout: Arc::clone(&state.layout),
-                box_id: THIS_BOX_ID.to_string(),
-                box_label: this_box_label(),
-            }),
-            gateway_process(&app)?,
-        )
-        .observing_terminal_widths(state.terminal_widths(&app))
-        .reporting_status(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_status),
-        }))
-        .launching(
-            Arc::new(ScreenRoundTrip {
-                app: app.clone(),
-                pending: Arc::clone(&state.pending_launch),
-            }),
-            Arc::clone(&state.launch),
-        )
-        .reporting_diffs(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_diff),
-        }))
-        .receiving_files(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_file),
-        }))
-        .switching_accounts(Arc::new(ScreenRoundTrip {
-            app: app.clone(),
-            pending: Arc::clone(&state.pending_account),
-        }))
-        .serving_conversations(Arc::new(super::conversation::LocalConversations))
-        .serving_agent_chats(agent_chats(&app, &state)),
+        screen_services(&app, &state)?,
     );
     if let Err(error) = super::autostart::remember_relay(&root, &recorded_endpoint) {
         eprintln!("[hub] Could not save the relay automatic resume record: {error}");
@@ -702,6 +683,29 @@ mod tests {
         assert_eq!(spare.resets_in, None);
         assert!(result.accounts[2].pending);
         assert!(result.accounts[2].separate_limits.is_empty());
+    }
+
+    /// The bridge's reply as `agentSettingBridge.ts` writes it: an applied
+    /// setting carries nothing else, and a refusal keeps its code.
+    #[test]
+    fn the_agent_setting_reply_survives_the_window_boundary() {
+        let applied: HubAgentSettingReply =
+            serde_json::from_value(serde_json::json!({ "applied": true })).expect("applied");
+        assert_eq!(applied.into_result(), HubAgentSettingResult::applied());
+
+        let refused: HubAgentSettingReply = serde_json::from_value(serde_json::json!({
+            "applied": false,
+            "code": "agent_unknown",
+            "detail": "This computer has no such agent",
+        }))
+        .expect("refused");
+        let result = refused.into_result();
+        assert!(!result.applied);
+        assert_eq!(result.code, Some(AgentSettingRefusal::AgentUnknown));
+
+        let bare: HubAgentSettingReply =
+            serde_json::from_value(serde_json::json!({ "applied": false })).expect("bare");
+        assert_eq!(bare.into_result().code, Some(AgentSettingRefusal::Unknown));
     }
 
     #[test]
@@ -1198,6 +1202,44 @@ pub fn hub_session_account_result(
     state
         .pending_account
         .settle(&request_id, result.into_result())
+}
+
+/// The screen's answer to a phone's agent setting. An unknown `request_id`
+/// returns false, as for [`hub_session_account_result`].
+#[tauri::command]
+pub fn hub_agent_setting_result(
+    state: tauri::State<'_, HubState>,
+    request_id: String,
+    result: HubAgentSettingReply,
+) -> bool {
+    state
+        .pending_agent_setting
+        .settle(&request_id, result.into_result())
+}
+
+/// What the screen sends back. Not the protocol type, for the reason
+/// [`HubStartAgentReply`] gives.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubAgentSettingReply {
+    applied: bool,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    code: Option<AgentSettingRefusal>,
+}
+
+impl HubAgentSettingReply {
+    fn into_result(self) -> HubAgentSettingResult {
+        if self.applied {
+            return HubAgentSettingResult::applied();
+        }
+        HubAgentSettingResult::refused(
+            self.detail
+                .unwrap_or_else(|| "The desktop did not provide a reason".to_string()),
+            self.code.unwrap_or(AgentSettingRefusal::Unknown),
+        )
+    }
 }
 
 /// What the screen sends back.

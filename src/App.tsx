@@ -80,6 +80,7 @@ import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
 import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
+import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
 import { hubPublishLaunchOffer, hubSetSidebarLayout } from "@/lib/ipc/system";
 
 function useBackendCompatibility() {
@@ -166,6 +167,7 @@ export default function App() {
   useHubLaunchOffer(hubPublishLaunchOffer);
   useHubStartAgent();
   useHubSessionAccount();
+  useHubAgentSetting();
   useHubGitStatus();
   useHubFileDiff();
   useHubSessionFile();

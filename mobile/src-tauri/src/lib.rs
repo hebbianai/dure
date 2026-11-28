@@ -1818,6 +1818,62 @@ async fn hub_switch_session_account(
     .await
 }
 
+/// The computer's answer to a setting change. A refusal is a result, not an
+/// exception: `code` is what the phone branches on.
+#[derive(Debug, Serialize)]
+pub struct AgentSettingOutcome {
+    pub applied: bool,
+    pub detail: Option<String>,
+    pub code: Option<dure_hub_protocol::agent_setting::AgentSettingRefusal>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAgentSettingInput {
+    /// The row's `presentation.agentId`.
+    agent_id: String,
+    setting: dure_hub_protocol::agent_setting::AgentSetting,
+}
+
+/// Change one setting of an agent on the paired computer, where its row's
+/// `presentation.agentSettings` lists the kind.
+#[tauri::command]
+async fn hub_set_agent_setting(
+    app: AppHandle,
+    id: String,
+    input: SetAgentSettingInput,
+) -> Result<AgentSettingOutcome, CommandError> {
+    let SetAgentSettingInput { agent_id, setting } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_agent_setting(
+            &entry.endpoint,
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::SetAgentSettingV1 { agent_id, setting },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(AgentSettingOutcome {
+        applied: result.applied,
+        detail: result.detail,
+        code: result.code,
+    })
+}
+
 /// 세션 하나가 무엇을 바꿔 놓았는지 그 상자에 직접 묻는다.
 ///
 /// [`hub_git_status`] 와 같은 질문에 대한 두 번째 답이다. 짝지은 노트북이 그
@@ -3221,6 +3277,7 @@ pub fn run() {
             hub_start_agent,
             hub_session_accounts,
             hub_switch_session_account,
+            hub_set_agent_setting,
             hub_create_pull_request,
             ssh_git_status,
             ssh_create_session,

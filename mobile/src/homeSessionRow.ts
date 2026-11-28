@@ -3,10 +3,12 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { agentPathText, continuesText, managedText } from "./agentRowText";
-import { agentDot, element, loader } from "./dom";
+import iconBellOff from "./assets/icon-bell-off.svg";
+import { agentDot, element, glyph, loader } from "./dom";
 import type { CensusActions } from "./censusView";
 import type { HomeRow } from "./homeProjection";
 import { environmentLabel } from "./homeViewLabels";
+import { t } from "./i18n";
 import { relativeTime } from "./relativeTime";
 import { bindPressHold } from "./pressHold";
 import { providerGlyph } from "./providerGlyph";
@@ -26,6 +28,19 @@ function rowDisplayState(view: HomeRow): AgentDisplayState {
 export function isUnattachable(view: HomeRow): boolean {
 	const row = view.row;
 	return row.source.reachable && !row.source.session.ready;
+}
+
+/** The info line's sign that the person muted this agent's notifications,
+ * so a quiet agent reads as muted rather than idle: the desktop row's
+ * `AgentNotificationsMutedMarker`, at the same size and place. */
+function mutedMarker(): HTMLElement {
+	const label = t("agentSetting.notifications.mutedMarker");
+	const marker = element("span", "session-row__muted");
+	marker.setAttribute("role", "img");
+	marker.setAttribute("aria-label", label);
+	marker.title = label;
+	marker.append(glyph(iconBellOff, 12));
+	return marker;
 }
 
 export function renderHomeSessionRow(
@@ -70,8 +85,10 @@ export function renderHomeSessionRow(
 		body.append(element("span", "session-row__path", agentPathText(path)));
 	body.append(element("span", "session-row__title", row.title));
 	const metadata = element("span", "session-row__meta");
-	// What the agent does next on its own leads the line whatever the visible
-	// fields, as on the desktop's row.
+	// The mute sign stands before every word, as on the desktop's info line.
+	if (view.notificationsMuted) metadata.append(mutedMarker());
+	// What the agent does next on its own leads the words whatever the
+	// visible fields, as on the desktop's row.
 	const continuesAtMs = view.agent?.continuesAtMs;
 	if (continuesAtMs !== undefined)
 		metadata.append(

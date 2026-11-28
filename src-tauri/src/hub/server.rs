@@ -18,6 +18,7 @@
 //! 곳에 필요해진다. 논블로킹 + 짧은 잠은 끄기 지연이 조금 늘 뿐이고, 그 지연은
 //! 사람이 스위치를 누르는 시간에 묻힌다.
 
+use super::agent_setting;
 use super::conversation;
 use super::file_diff;
 use super::folder_browser;
@@ -107,6 +108,8 @@ pub(super) struct ServedHub<'a> {
     pub files: Option<&'a dyn super::session_file::SessionFileSink>,
     /// The side that reads and switches a session's provider account.
     pub accounts: Option<&'a dyn session_account::SessionAccountSink>,
+    /// The side that changes a setting of the desktop's Agent.
+    pub agent_settings: Option<&'a dyn agent_setting::AgentSettingSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -129,6 +132,8 @@ pub(super) struct HubServices {
     pub files: Option<Arc<dyn super::session_file::SessionFileSink>>,
     /// The side that reads and switches a session's provider account.
     pub accounts: Option<Arc<dyn session_account::SessionAccountSink>>,
+    /// The side that changes a setting of the desktop's Agent.
+    pub agent_settings: Option<Arc<dyn agent_setting::AgentSettingSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -160,6 +165,7 @@ impl HubServices {
             diffs: None,
             files: None,
             accounts: None,
+            agent_settings: None,
             conversations: None,
             agent_chats: None,
             terminal_widths: None,
@@ -168,17 +174,26 @@ impl HubServices {
 
     pub(super) fn with_gateway(source: Arc<dyn CatalogSource>, gateway: GatewayProcess) -> Self {
         Self {
-            source,
             gateway: Some(gateway),
-            statuses: None,
-            launches: None,
-            launch: None,
-            diffs: None,
-            files: None,
-            accounts: None,
-            conversations: None,
-            agent_chats: None,
-            terminal_widths: None,
+            ..Self::catalog_only(source)
+        }
+    }
+
+    /// What one connection reaches, borrowed for as long as it is served.
+    pub(super) fn served(&self) -> ServedHub<'_> {
+        ServedHub {
+            source: self.source.as_ref(),
+            gateway: self.gateway.as_ref(),
+            statuses: self.statuses.as_deref(),
+            launches: self.launches.as_deref(),
+            launch: self.launch.as_deref(),
+            diffs: self.diffs.as_deref(),
+            files: self.files.as_deref(),
+            accounts: self.accounts.as_deref(),
+            agent_settings: self.agent_settings.as_deref(),
+            conversations: self.conversations.as_deref(),
+            agent_chats: self.agent_chats.as_deref(),
+            terminal_widths: self.terminal_widths.as_ref(),
         }
     }
 
@@ -223,6 +238,17 @@ impl HubServices {
         accounts: Arc<dyn session_account::SessionAccountSink>,
     ) -> Self {
         self.accounts = Some(accounts);
+        self
+    }
+
+    /// Attach the side that changes a setting of the desktop's Agent.
+    /// Without it, setting requests are refused `screen_unreachable`.
+    #[must_use]
+    pub(super) fn changing_agent_settings(
+        mut self,
+        agent_settings: Arc<dyn agent_setting::AgentSettingSink>,
+    ) -> Self {
+        self.agent_settings = Some(agent_settings);
         self
     }
 
@@ -801,19 +827,7 @@ fn serve_loop(
                         stream,
                         config,
                         registry.as_ref(),
-                        ServedHub {
-                            source: services.source.as_ref(),
-                            gateway: services.gateway.as_ref(),
-                            statuses: services.statuses.as_deref(),
-                            launches: services.launches.as_deref(),
-                            launch: services.launch.as_deref(),
-                            diffs: services.diffs.as_deref(),
-                            files: services.files.as_deref(),
-                            accounts: services.accounts.as_deref(),
-                            conversations: services.conversations.as_deref(),
-                            agent_chats: services.agent_chats.as_deref(),
-                            terminal_widths: services.terminal_widths.as_ref(),
-                        },
+                        services.served(),
                         &registration.authenticated,
                         Some(registration.device_id.as_ref()),
                     );
@@ -1084,6 +1098,20 @@ fn serve_one(
             confirm_restart,
         );
         write_session_account(&mut tls, &result);
+        return;
+    }
+
+    if let HubRequest::SetAgentSettingV1 { agent_id, setting } = hello.request {
+        let result = agent_setting::answer(hub.agent_settings, agent_id, setting);
+        match dure_hub_protocol::agent_setting::encode(&result) {
+            Ok(framed) => {
+                let _ = tls.write_all(&framed);
+                let _ = tls.flush();
+            }
+            Err(error) => {
+                eprintln!("[hub] Could not encode the setting answer in a frame: {error}")
+            }
+        }
         return;
     }
 

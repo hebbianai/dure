@@ -1,4 +1,5 @@
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
+import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { demoInvoke } from "./demo/demoInvoke";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -212,6 +213,13 @@ export interface SessionAccountOutcome {
   accounts: SessionAccountChoice[];
   detail: string | null;
   code: string | null;
+}
+
+/** The computer's answer to a setting change. A refusal is a result: `code` says why. */
+export interface AgentSettingOutcome {
+  applied: boolean;
+  detail: string | null;
+  code: HubAgentSettingRefusal | null;
 }
 
 /** Rust `ConversationRefusal`: why the computer answered without a transcript or did not write a prompt. */
@@ -981,6 +989,17 @@ export const ipc = {
     invoke<SessionAccountOutcome>("hub_switch_session_account", {
       id: hubId,
       input: { sessionId, actionId, accountId, confirmRestart: true },
+    }),
+
+  /**
+   * Change one setting of an agent on the paired computer (`SetAgentSettingV1`),
+   * where its row's `presentation.agentSettings` lists the kind. The setting
+   * carries its value, so a retry is the same change.
+   */
+  hubSetAgentSetting: (hubId: string, agentId: string, setting: HubAgentSetting) =>
+    invoke<AgentSettingOutcome>("hub_set_agent_setting", {
+      id: hubId,
+      input: { agentId, setting },
     }),
 
   /**

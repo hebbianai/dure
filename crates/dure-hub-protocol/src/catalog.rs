@@ -139,12 +139,20 @@ pub struct SessionPresentation {
     /// Absent from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<SessionApproval>,
-    /// The person muted this agent's notifications on the desktop. The
-    /// desktop sends no push for it and the phone sends no local alert;
-    /// attention and the row itself are unchanged. Absent from older
-    /// desktops, which never mute; an older phone ignores it.
+    /// The person muted this agent's notifications, on the desktop or from
+    /// the phone (`SetAgentSettingV1`). The desktop sends no push for it and
+    /// the phone sends no local alert; attention and the row itself are
+    /// unchanged. Absent from older desktops, which never mute; an older
+    /// phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications_muted: Option<bool>,
+    /// The [`crate::agent_setting::AgentSetting`] kinds this desktop changes
+    /// for the row's Agent with `SetAgentSettingV1`, so it doubles as that
+    /// capability. Words rather than the enum, so an older phone skips a
+    /// kind it does not know instead of failing the catalog. Empty for a row
+    /// that is no Agent, and from older desktops, which take no setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_settings: Vec<String>,
     /// The desktop's Agent this row shows. The phone keys who manages whom
     /// by it, so it never rebuilds the desktop's row-key rule. Absent for a
     /// row that is not an Agent, and from older desktops.
@@ -500,6 +508,35 @@ mod tests {
             serde_json::to_value(older)
                 .unwrap()
                 .get("notificationsMuted")
+                .is_none()
+        );
+    }
+
+    /// The setting capability travels as words under the phone's shared
+    /// presentation name: a kind this build does not know stays a word, and
+    /// an older desktop's row offers no setting.
+    #[test]
+    fn the_agent_setting_capability_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            agent_settings: vec!["notifications_muted".into(), "a_later_kind".into()],
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "agentSettings": ["notifications_muted", "a_later_kind"] })
+        );
+
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"notificationsMuted":true}"#).unwrap();
+        assert!(older.agent_settings.is_empty());
+        assert!(
+            serde_json::to_value(older)
+                .unwrap()
+                .get("agentSettings")
                 .is_none()
         );
     }
