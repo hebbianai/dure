@@ -670,18 +670,12 @@ describe("Work detail", () => {
 		expect(mocks.read).toHaveBeenCalledWith("codex", "conversation-d", {
 			includeTools: true,
 		});
-		// In place of the composer, one line says the session ended and offers
-		// the large window.
+		// In place of the composer, one quiet line says the session ended.
 		expect(within(conversation).queryByRole("textbox")).toBeNull();
 		const line = conversation.querySelector<HTMLElement>(
 			'[data-slot="work-ended-session"]',
 		);
-		expect(line?.textContent).toContain(t("work.conversation.ended"));
-		expect(
-			within(line as HTMLElement).getByRole("button", {
-				name: t("work.detail.openLargeWindow"),
-			}),
-		).toBeTruthy();
+		expect(line?.textContent).toBe(t("work.conversation.ended"));
 		// Nothing moves an ended conversation's cursor: its own Host record
 		// changing, or anything around it, reads nothing new.
 		for (const revision of ["2", "3"]) {

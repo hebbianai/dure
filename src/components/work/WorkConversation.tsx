@@ -218,8 +218,7 @@ function WorkNativeTranscript({
 				</ChatAlert>
 			)}
 			{/* The terminal lives in the large window: what the composer cannot
-			    answer continues there, and an ended session's way back starts
-			    there too. */}
+			    answer continues there. */}
 			{live ? (
 				<NativeAgentChatComposer
 					agent={agent}
@@ -229,26 +228,20 @@ function WorkNativeTranscript({
 					onContinueInTerminal={onOpenLargeWindow}
 				/>
 			) : (
-				<WorkEndedSession agent={agent} onOpenLargeWindow={onOpenLargeWindow} />
+				<WorkEndedSession agent={agent} />
 			)}
 		</div>
 	);
 }
 
 /** In place of the composer: one quiet line that says the session ended and
- * when the agent was last active, with the way back to it, its large window,
- * where its pane offers to recover the conversation. */
-function WorkEndedSession({
-	agent,
-	onOpenLargeWindow,
-}: {
-	agent: Agent;
-	onOpenLargeWindow?: () => void;
-}) {
+ * when the agent was last active. The way back is the detail's own large
+ * window action, where its pane offers to recover the conversation. */
+function WorkEndedSession({ agent }: { agent: Agent }) {
 	const activityAt = useAgentActivityAt(agent);
 	return (
 		<div className="px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3">
-			<div
+			<p
 				data-slot="work-ended-session"
 				className="mx-auto flex min-h-7 max-w-3xl items-center gap-1.5 px-1 text-[0.85em] text-muted-foreground"
 			>
@@ -261,19 +254,7 @@ function WorkEndedSession({
 						</time>
 					</>
 				)}
-				{onOpenLargeWindow && (
-					<Button
-						type="button"
-						variant="ghost"
-						size="xs"
-						className="ml-auto"
-						onClick={onOpenLargeWindow}
-					>
-						<Expand />
-						{t("work.detail.openLargeWindow")}
-					</Button>
-				)}
-			</div>
+			</p>
 		</div>
 	);
 }
