@@ -16,6 +16,8 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_runtime.projection.inspect"
             | "agent_runtime.native_session.resolve.v1"
             | "agent_runtime.repair_intent.inspect.v1"
+            | "agent_runtime.final_response.read"
+            | "agent_spawn.child_result_policy.get"
             | "work_claim.list"
     )
 }
@@ -38,6 +40,8 @@ mod tests {
             "agent_runtime.projection.inspect",
             "agent_runtime.native_session.resolve.v1",
             "agent_runtime.repair_intent.inspect.v1",
+            "agent_runtime.final_response.read",
+            "agent_spawn.child_result_policy.get",
             "work_claim.list",
         ] {
             assert!(is_durable_agent_observation(operation), "{operation}");
@@ -49,6 +53,7 @@ mod tests {
             "agent_goal.put",
             "agent_runtime.transition",
             "provider_credential_profile.register",
+            "agent_spawn.child_result_policy.put",
             "work_claim.put",
             "work_claim.release",
         ] {

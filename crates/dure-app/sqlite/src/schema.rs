@@ -2182,6 +2182,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::EVENTS,
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
+    crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3132,6 +3133,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     54,
                     &[crate::work_claims::CREATE_CLAIMS],
                     "migrate_v53_to_v54",
+                )
+                .await?;
+            }
+            54 => {
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    54,
+                    55,
+                    &[crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES],
+                    "migrate_v54_to_v55",
                 )
                 .await?;
             }

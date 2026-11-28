@@ -10,6 +10,11 @@
 //! Each outcome has a stable ID per parent, so a restarted control plane
 //! replays an outcome it already delivered instead of sending it again.
 //!
+//! The Run's policy ([`crate::child_result_policy`]) decides which outcomes
+//! the parent hears about. A Message is short: what happened, the pull
+//! requests the child named and the first paragraph of its answer, with the
+//! command that prints the whole answer.
+//!
 //! A child is observed on whichever runtime it runs on now: a terminal child
 //! through its Host, a chat child through its committed conversation. A chat
 //! conversation is read again only after it changed, so an idle chat child
@@ -19,9 +24,10 @@ use std::sync::Arc;
 
 use dure_app::{
     AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1,
-    AgentSpawnJournalStore, AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1,
-    AgentTurnIdV1, DomainStoreErrorV1, OperationIdV1, ProviderIdV1, WorkflowSessionGenerationV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentSpawnJournalStore,
+    AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1, AgentTurnIdV1,
+    ChildResultNotifyV1, DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
+    WorkflowSessionGenerationV1,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::TryRecvError};
@@ -34,14 +40,16 @@ use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::{
     ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, read_tail,
 };
+use crate::agent_final_response::{
+    AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
+};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::hmux_session_inspection::{
     AgentRuntimeAttention, AgentRuntimeLifecycle, HmuxSessionInspection,
 };
 use crate::{
-    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, authority_stop_fence,
-    exact_orchestration_context, now_ms, open_exact_session_message,
-    query_hmux_for_runtime_transition, query_hmux_sessions,
+    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, exact_orchestration_context,
+    now_ms, open_exact_session_message, query_hmux_sessions,
 };
 
 const TICK: Duration = Duration::from_secs(5);
@@ -49,8 +57,9 @@ const LISTING_PAGE: u32 = 256;
 const MAX_LISTING_PAGES: usize = 16;
 const RETRY_BASE_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
-/// A response this long is cut; the parent can read the rest from the child.
-const MAX_RESPONSE_BYTES: usize = 16 * 1024;
+/// How much of an answer's first paragraph a Message quotes; the parent reads
+/// the rest with `dure runs response`.
+const SUMMARY_BYTES: usize = 512;
 const MAX_PULL_REQUESTS: usize = 8;
 const GITHUB: &str = "https://github.com/";
 /// The parent Agent can't receive now: it is stopped, changing runtime, or
@@ -160,7 +169,7 @@ pub(crate) enum ChildParent {
 impl ChildParent {
     /// The Agent names the manager exactly, so it is used when both are
     /// recorded.
-    fn of(request: &AgentSpawnPreviewRequestV1) -> Option<Self> {
+    pub(crate) fn of(request: &AgentSpawnPreviewRequestV1) -> Option<Self> {
         match (&request.parent_agent, &request.parent) {
             (Some(parent), _) => Some(Self::Agent(parent.agent_id.clone())),
             (None, Some(parent)) => Some(Self::Session(parent.clone())),
@@ -269,6 +278,20 @@ impl ChildOutcome {
         matches!(self, Self::Exited | Self::Stopped)
     }
 
+    /// Whether the parent has to act on it: everything but a finished turn.
+    fn needs_attention(self) -> bool {
+        self != Self::TurnCompleted
+    }
+
+    /// Whether a parent told under this policy hears about it.
+    pub(crate) fn reported_under(self, notify: ChildResultNotifyV1) -> bool {
+        match notify {
+            ChildResultNotifyV1::All => true,
+            ChildResultNotifyV1::Attention => self.needs_attention(),
+            ChildResultNotifyV1::None => false,
+        }
+    }
+
     fn code(self) -> &'static str {
         match self {
             Self::TurnCompleted => "turn_completed",
@@ -281,38 +304,14 @@ impl ChildOutcome {
     }
 }
 
-/// Which interface the child runs on, which decides how the parent reads it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ChildRuntime {
-    Terminal,
-    Chat,
-}
-
-impl ChildRuntime {
-    fn of(authority: &AgentRuntimeBindingAuthorityV1) -> Self {
-        match authority {
-            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => Self::Terminal,
-            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => Self::Chat,
-        }
-    }
-}
-
 #[derive(Clone)]
 struct ObservedOutcome {
     outcome: ChildOutcome,
-    runtime: ChildRuntime,
+    interface: AgentInterface,
     /// Distinguishes this outcome from every earlier one of the same Run.
     marker: String,
-    result: Option<ChildResult>,
-}
-
-/// Where a finished turn's answer comes from.
-#[derive(Clone)]
-enum ChildResult {
-    /// The newest answer in the terminal provider's own history.
-    Native(Box<AgentRuntimeSelectionV1>, String),
-    /// The turn's last answer in the chat conversation.
-    Timeline(String),
+    /// Where a finished turn's answer is kept.
+    result: Option<AnswerSource>,
 }
 
 async fn deliver_outcome(
@@ -320,11 +319,21 @@ async fn deliver_outcome(
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
 ) -> Result<(), BackendDispatchError> {
+    let notify = crate::child_result_policy::notify(state, operation_id).await?;
+    // A parent that hears nothing needs no observation of the child.
+    if notify == ChildResultNotifyV1::None {
+        return Ok(());
+    }
     let Some(observed) = observe_child(state, child).await? else {
         return Ok(());
     };
     if child.delivered.as_deref() == Some(observed.marker.as_str()) {
         child.finished = observed.outcome.ends_run();
+        return Ok(());
+    }
+    // An outcome held back is not recorded as delivered: a policy that
+    // reports it still does while it is the child's current outcome.
+    if !observed.outcome.reported_under(notify) {
         return Ok(());
     }
     let Some(inbox) = parent_inbox(state, &child.parent).await? else {
@@ -333,14 +342,7 @@ async fn deliver_outcome(
         return Ok(());
     };
     let final_response = match &observed.result {
-        // History is a convenience: the outcome is still worth reporting
-        // when the provider's history can't be read.
-        Some(ChildResult::Native(selection, conversation)) => {
-            crate::agent_runtime_native_io::native_final_response(state, selection, conversation)
-                .await
-                .unwrap_or(None)
-        }
-        Some(ChildResult::Timeline(response)) => Some(response.clone()),
+        Some(source) => source.read(state).await,
         None => None,
     };
     let (title, description_markdown) = result_message(
@@ -348,7 +350,7 @@ async fn deliver_outcome(
         &child.agent_id,
         operation_id,
         observed.outcome,
-        observed.runtime,
+        observed.interface,
         final_response.as_deref(),
     );
     match inbox {
@@ -503,7 +505,7 @@ async fn observe_child(
             return Ok((close.state == AgentRuntimeCloseStateV1::Stopped).then(|| {
                 ObservedOutcome {
                     outcome: ChildOutcome::Stopped,
-                    runtime: ChildRuntime::of(&close.intent.source_authority),
+                    interface: AgentInterface::of(&close.intent.source_authority),
                     marker: format!("stopped:{}", close.intent.operation_id.as_str()),
                     result: None,
                 }
@@ -521,19 +523,9 @@ async fn observe_child(
         // A transition is still choosing the runtime; observe it later.
         _ => return Ok(None),
     };
-    let inspection = query_hmux_for_runtime_transition(
-        &state.hmux_identity,
-        &authority.binding.session_id,
-        &authority.runtime_workspace_id,
-        &authority_stop_fence(&authority),
-    )
-    .await
-    .map_err(|failure| BackendDispatchError::from(failure.code()))?;
-    if inspection.provider_id != selection.provider_id.as_str() {
+    let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
         return Ok(None);
-    }
-    let conversation =
-        crate::agent_runtime_transition_apply::native_source_conversation(&authority, &inspection);
+    };
     let Some(outcome) = classify(&inspection) else {
         return Ok(None);
     };
@@ -543,12 +535,12 @@ async fn observe_child(
     // approval is the provider's prompt, not its result.
     let answered =
         matches!(outcome, ChildOutcome::TurnCompleted | ChildOutcome::Exited) && count > 0;
-    let result = conversation
-        .filter(|_| answered)
-        .map(|conversation| ChildResult::Native(Box::new(selection), conversation));
+    let result = answered
+        .then(|| terminal_source(&selection, &authority, Some(&inspection)))
+        .flatten();
     Ok(Some(ObservedOutcome {
         outcome,
-        runtime: ChildRuntime::Terminal,
+        interface: AgentInterface::Terminal,
         marker,
         result,
     }))
@@ -610,14 +602,14 @@ fn chat_outcome(
             (
                 ChildOutcome::TurnCompleted,
                 turn.item_id.as_str(),
-                turn.final_response.clone().map(ChildResult::Timeline),
+                chat_answer(reading),
             )
         }
         _ => return None,
     };
     Some(ObservedOutcome {
         outcome,
-        runtime: ChildRuntime::Chat,
+        interface: AgentInterface::Chat,
         marker: format!(
             "{}:{}:{id}",
             outcome.code(),
@@ -755,13 +747,13 @@ pub(crate) fn result_message(
     agent_id: &AgentIdV1,
     operation_id: &OperationIdV1,
     outcome: ChildOutcome,
-    runtime: ChildRuntime,
+    interface: AgentInterface,
     final_response: Option<&str>,
 ) -> (String, String) {
     // A chat child has no terminal; its conversation is the record.
-    let (record, command, target) = match runtime {
-        ChildRuntime::Terminal => ("terminal", "dure read", name),
-        ChildRuntime::Chat => ("conversation", "dure transcript", agent_id.as_str()),
+    let (record, command, target) = match interface {
+        AgentInterface::Terminal => ("terminal", "dure read", name),
+        AgentInterface::Chat => ("conversation", "dure transcript", agent_id.as_str()),
     };
     let (title, state) = match outcome {
         ChildOutcome::TurnCompleted => (
@@ -784,6 +776,7 @@ pub(crate) fn result_message(
     let response = final_response
         .map(str::trim)
         .filter(|text| !text.is_empty());
+    let mut more = false;
     if let Some(response) = response {
         let links = pull_request_links(response);
         if !links.is_empty() {
@@ -792,18 +785,25 @@ pub(crate) fn result_message(
                 body.push_str(&format!("- {link}\n"));
             }
         }
-        let (shown, cut) = truncate(response, MAX_RESPONSE_BYTES);
-        body.push_str("\nFinal response:\n\n");
-        for line in shown.lines() {
+        let summary;
+        (summary, more) = first_paragraph(response);
+        body.push_str(if more {
+            "\nFinal response, first paragraph:\n\n"
+        } else {
+            "\nFinal response:\n\n"
+        });
+        for line in summary.lines() {
             body.push_str(if line.is_empty() { ">" } else { "> " });
             body.push_str(line);
             body.push('\n');
         }
-        if cut {
-            body.push_str(&format!(
-                ">\n> (cut; read the rest with `{command}` below)\n"
-            ));
-        }
+    }
+    body.push('\n');
+    if more {
+        body.push_str(&format!(
+            "Read the full response with `dure runs response {}`.\n",
+            agent_id.as_str()
+        ));
     }
     let next = match outcome {
         ChildOutcome::Exited | ChildOutcome::Stopped => {
@@ -814,7 +814,7 @@ pub(crate) fn result_message(
         ),
     };
     body.push_str(&format!(
-        "\n{next}\nAgent `{}` · Run `{}` · outcome `{}`.\n",
+        "{next}\nAgent `{}` · Run `{}` · outcome `{}`.\n",
         agent_id.as_str(),
         operation_id.as_str(),
         outcome.code()
@@ -822,15 +822,25 @@ pub(crate) fn result_message(
     (title, body)
 }
 
-fn truncate(text: &str, max_bytes: usize) -> (&str, bool) {
-    if text.len() <= max_bytes {
-        return (text, false);
+/// The answer's first paragraph, cut to [`SUMMARY_BYTES`], and whether any
+/// of the answer was left out.
+fn first_paragraph(response: &str) -> (String, bool) {
+    let mut end = response.len();
+    let mut offset = 0;
+    for line in response.split_inclusive('\n') {
+        if offset > 0 && line.trim().is_empty() {
+            end = offset;
+            break;
+        }
+        offset += line.len();
     }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let paragraph = response[..end].trim_end();
+    let (shown, cut_short) = cut(paragraph, SUMMARY_BYTES);
+    let mut summary = shown.trim_end().to_owned();
+    if cut_short {
+        summary.push('…');
     }
-    (&text[..end], true)
+    (summary, cut_short || paragraph.len() < response.len())
 }
 
 /// GitHub pull request links named in a response, normalized and in order.
@@ -1127,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_turn_carries_its_response_and_pull_requests() {
+    fn a_finished_turn_quotes_its_first_paragraph_and_names_its_pull_requests() {
         let agent = AgentIdV1::new("agent-1").unwrap();
         let operation = OperationIdV1::new("operation-1").unwrap();
         let (title, body) = result_message(
@@ -1135,17 +1145,41 @@ mod tests {
             &agent,
             &operation,
             ChildOutcome::TurnCompleted,
-            ChildRuntime::Terminal,
-            Some("Done.\n\nPR: https://github.com/hebbianai/dure/pull/512\n"),
+            AgentInterface::Terminal,
+            Some(
+                "Done: fixed the race.\nTests pass.\n\nPR: https://github.com/hebbianai/dure/pull/512\n",
+            ),
         );
         assert_eq!(title, "fix-12 finished a turn");
         assert_eq!(
             body,
             "Your child Run **fix-12** finished a turn and is waiting for more work.\n\
              \nPull requests:\n- https://github.com/hebbianai/dure/pull/512\n\
-             \nFinal response:\n\n> Done.\n>\n> PR: https://github.com/hebbianai/dure/pull/512\n\
-             \nRead its terminal with `dure read fix-12`, or answer it with `dure send fix-12 <text>`.\n\
+             \nFinal response, first paragraph:\n\n> Done: fixed the race.\n> Tests pass.\n\
+             \nRead the full response with `dure runs response agent-1`.\n\
+             Read its terminal with `dure read fix-12`, or answer it with `dure send fix-12 <text>`.\n\
              Agent `agent-1` · Run `operation-1` · outcome `turn_completed`.\n"
+        );
+    }
+
+    #[test]
+    fn a_short_answer_is_quoted_whole_without_a_pointer_to_the_rest() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        let (_, body) = result_message(
+            "fix-12",
+            &agent,
+            &operation,
+            ChildOutcome::Exited,
+            AgentInterface::Terminal,
+            Some("  Done.\n"),
+        );
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** exited.\n\
+             \nFinal response:\n\n> Done.\n\
+             \nRead its terminal with `dure read fix-12`.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `exited`.\n"
         );
     }
 
@@ -1177,7 +1211,7 @@ mod tests {
                 &agent,
                 &operation,
                 outcome,
-                ChildRuntime::Terminal,
+                AgentInterface::Terminal,
                 None,
             );
             assert_eq!(shown, title);
@@ -1197,7 +1231,7 @@ mod tests {
             &agent,
             &operation,
             ChildOutcome::TurnCompleted,
-            ChildRuntime::Chat,
+            AgentInterface::Chat,
             Some("Done."),
         );
         assert_eq!(title, "fix-12 finished a turn");
@@ -1213,19 +1247,10 @@ mod tests {
             &agent,
             &operation,
             ChildOutcome::Stopped,
-            ChildRuntime::Chat,
+            AgentInterface::Chat,
             None,
         );
         assert!(stopped.contains("\nRead its conversation with `dure transcript agent-1`.\n"));
-        let (_, cut) = result_message(
-            "fix-12",
-            &agent,
-            &operation,
-            ChildOutcome::TurnCompleted,
-            ChildRuntime::Chat,
-            Some(&"a".repeat(MAX_RESPONSE_BYTES + 1)),
-        );
-        assert!(cut.contains("(cut; read the rest with `dure transcript` below)"));
     }
 
     #[test]
@@ -1261,7 +1286,7 @@ mod tests {
         let finished = chat_outcome(&session, &reading(ConversationAttention::None, true, None));
         assert!(matches!(
             finished.unwrap().result,
-            Some(ChildResult::Timeline(response)) if response == "Done."
+            Some(AnswerSource::Timeline(response)) if response == "Done."
         ));
         // A running turn, queued input or active goal reports nothing.
         assert_eq!(
@@ -1301,23 +1326,51 @@ mod tests {
     }
 
     #[test]
-    fn a_long_response_is_cut_on_a_character_boundary_within_the_message_limit() {
+    fn a_long_first_paragraph_is_cut_on_a_character_boundary() {
+        // The cut falls inside the last two-byte character, so it ends before it.
+        let (summary, more) = first_paragraph(&format!("x{}", "é".repeat(SUMMARY_BYTES / 2)));
+        assert!(more);
+        assert_eq!(summary, format!("x{}…", "é".repeat(SUMMARY_BYTES / 2 - 1)));
+        // A paragraph ends at the first blank line, even one with spaces.
+        assert_eq!(
+            first_paragraph("One\ntwo\n  \nthree"),
+            ("One\ntwo".to_owned(), true)
+        );
+        assert_eq!(first_paragraph("One\ntwo"), ("One\ntwo".to_owned(), false));
         let agent = AgentIdV1::new("agent-1").unwrap();
         let operation = OperationIdV1::new("operation-1").unwrap();
-        let response = "é".repeat(MAX_RESPONSE_BYTES);
         let (_, body) = result_message(
             "fix-12",
             &agent,
             &operation,
             ChildOutcome::TurnCompleted,
-            ChildRuntime::Terminal,
-            Some(&response),
+            AgentInterface::Chat,
+            Some(&"word ".repeat(64 * 1024)),
         );
-        assert!(body.contains("(cut; read the rest with `dure read` below)"));
-        assert!(body.len() < agent_orchestration::domain::MAX_MARKDOWN_BYTES);
-        let (shown, cut) = truncate(&response, MAX_RESPONSE_BYTES - 1);
-        assert!(cut);
-        assert_eq!(shown.len(), MAX_RESPONSE_BYTES - 2);
+        assert!(body.len() < SUMMARY_BYTES + 1024);
+        assert!(body.contains("Read the full response with `dure runs response agent-1`."));
+    }
+
+    #[test]
+    fn a_policy_reports_only_the_outcomes_it_names() {
+        let outcomes = [
+            ChildOutcome::TurnCompleted,
+            ChildOutcome::InputRequired,
+            ChildOutcome::ApprovalRequired,
+            ChildOutcome::Error,
+            ChildOutcome::Exited,
+            ChildOutcome::Stopped,
+        ];
+        let reported = |notify| {
+            outcomes
+                .iter()
+                .filter(|outcome| outcome.reported_under(notify))
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reported(ChildResultNotifyV1::All), outcomes);
+        assert_eq!(reported(ChildResultNotifyV1::Attention), outcomes[1..]);
+        assert!(reported(ChildResultNotifyV1::None).is_empty());
     }
 
     #[test]

@@ -13,6 +13,8 @@ import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
 import { exactRunRetry, formatRunCandidates, listRunRecords, resolveAgentWithoutRun, selectRunRecord } from "./run-agent-selection.mjs";
 import { collectRunConversationResume, formatRunConversationResume } from "./run-conversation-resume.mjs";
+import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
+  requestChildResultPolicy } from "./run-child-results.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -26,6 +28,8 @@ export const RUNS_HELP = `Usage:
   dure runs move <agent-id> --project ID --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent-id|operation-id|name> --account ACCOUNT_ID|default
                            [--confirm-restart] [--backend ID] [--json]
+  dure runs notify <agent-id|operation-id|name> [all|attention|none] [--backend ID] [--json]
+  dure runs response <agent-id|operation-id|name> [--backend ID] [--json]
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 launchState describes the original launch, not current process liveness. List is
@@ -103,7 +107,16 @@ A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
 For Claude it also lists the background work still running in the session.
 Keep the returned exact runtime switch command for retries after response loss.
-Automatic account recovery is separate: see dure recovery --help; it is opt-in.`;
+Automatic account recovery is separate: see dure recovery --help; it is opt-in.
+
+Notify shows, or with a mode sets, which outcomes of a child Run reach the agent that
+started it: all (the default: each finished turn, request for input or approval, error,
+exit and stop), attention (all of those but finished turns) or none. A change applies from
+the child's next reading; an outcome held back reaches the parent if a later policy covers
+it while it is still the child's current one. Only a Run with a parent has a policy.
+Response prints an Agent's newest finished answer in full: a terminal Agent's from its
+provider's history, a chat Agent's from its conversation, also after it stopped. The
+Message a parent gets quotes only the answer's first paragraph and names this command.`;
 
 export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,
@@ -135,8 +148,10 @@ export async function collectRunsCommand({
     return collectConversationResume({ opts, base, failure, resolveBackend, descriptor, requestBackend, currentDirectory });
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move"].includes(action) ||
-      opts.rest.length !== (action === "list" ? 1 : 2) ||
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "response"].includes(action) ||
+      (action === "notify" ? ![2, 3].includes(opts.rest.length) ||
+        (opts.rest.length === 3 && !CHILD_RESULT_NOTIFY_MODES.includes(opts.rest[2]))
+        : opts.rest.length !== (action === "list" ? 1 : 2)) ||
       (action !== "list" && !TOKEN.test(selector ?? "")) ||
       (opts.cursor !== undefined && (action !== "list" || !TOKEN.test(opts.cursor))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
@@ -159,6 +174,14 @@ export async function collectRunsCommand({
     const selection = await selectRunRecord({ page: listed.page, selector, backend, requestBackend,
       retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
     if (selection.error) return failure(selection.error);
+    if (action === "notify") {
+      // Only a Run started by another agent reports to anyone.
+      if (!selection.run) return failure({ code: "run_record_required", message: `${selector} has no Run record. ` +
+        "Only a Run started with dure run reports to the agent that started it." });
+      const { policy, error } = await requestChildResultPolicy({ backend, requestBackend,
+        operationId: selection.run.operationId, notify: opts.rest[2] });
+      return error ? failure(error, { run: selection.run }) : { ...base, ok: true, run: selection.run, policy };
+    }
     // App-launched, resumed and imported Agents have no spawn receipt; the
     // backend runtime projection still owns their account and recovery.
     let selected = selection.run;
@@ -170,6 +193,10 @@ export async function collectRunsCommand({
       if (resolved.error) return failure(resolved.error);
       selected = resolved.agent;
       observed = resolved.observation;
+    }
+    if (action === "response") {
+      const { answer, error } = await readFinalResponse({ backend, requestBackend, agentId: selected.agentId });
+      return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), answer };
     }
     if (action === "move") {
       const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: opts.project, backend, requestBackend });
@@ -270,6 +297,8 @@ export function formatRunsCommand(report) {
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
   if (report.action === "resume") return formatRecovery(report.recovery);
+  if (report.action === "notify") return formatChildResultPolicy(report.policy, report.run.name);
+  if (report.action === "response") return formatFinalResponse(report.answer, (report.run ?? report.agent).name);
   if (report.action === "open") {
     const opened = report.run ?? report.agent;
     return `${opened.name ?? opened.agentId}: ${report.presentation.state} ${report.presentation.pane?.spaceId}/${report.presentation.pane?.panelId}`;

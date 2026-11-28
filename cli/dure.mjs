@@ -20,6 +20,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
+import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { agentDisplayName, agentsInSession, matchingAgents } from "./lib/client-registry.mjs";
@@ -2201,7 +2202,8 @@ Usage:
            [--skip-permissions]
            [--space ID|NAME] [--idempotency-key KEY] [--backend ID] [--json] [--verbose]
            [--lead [--merge-policy auto|review]]
-           [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] <prompt>
+           [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
+           [--notify all|attention|none] <prompt>
   dure spawn [run options] [prompt]
   dure spawn --reuse --project ID|NAME --name AGENT
              [--agent PROVIDER | --provider PROVIDER]
@@ -2262,10 +2264,14 @@ tool shell, it records that agent's ID (summary.parentAgent). --no-parent record
 --parent links another agent on the same backend by name, Agent ID or Session ID through
 the app's Agent list; with --parent-workspace it takes an exact Session ID. An explicit
 parent the backend can't record is refused before anything starts. The parent waits for
-its children with dure wait --children all|any. Each time a terminal child finishes a turn,
-needs input or approval, exits or is stopped, the backend also opens one inbox Message with
-its final response and pull request links on the parent's Session and wakes it. The link
-grants no control over either Run.
+its children with dure wait --children all|any. Each time a child finishes a turn, needs
+input or approval, stops on an error, exits or is stopped, the backend also tells the parent
+in one short Message: what happened, the pull requests its answer names and the answer's
+first paragraph. dure runs response CHILD prints the whole answer. A terminal parent gets it
+in its Session's inbox and is woken; a Chat parent gets it as its next input.
+--notify chooses which of those reach the parent: all (default), attention (everything but
+finished turns) or none. It needs a parent; dure runs notify CHILD MODE changes it later.
+The link grants no control over either Run.
 spawn --reuse reuses an existing Agent without creating a new provider.`;
 
 /** Whether any of the parent flags a new Run takes is given. */
@@ -2450,6 +2456,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     opts.planToken !== undefined ||
     opts.expectedSequence !== undefined ||
     invalidRunParentOptions(opts) ||
+    (opts.notify !== undefined && !CHILD_RESULT_NOTIFY_MODES.includes(opts.notify)) ||
     (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
     (opts.permissionOverride !== undefined &&
       !["require_approvals", "auto_edit", "bypass_approvals"].includes(
@@ -2516,6 +2523,18 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const backend = await backendProfileQueryContext(opts);
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
   if (!runParent) return;
+  if (opts.notify !== undefined && runParent.parent === undefined) {
+    writeCliActionError(
+      Object.assign(new Error("--notify needs a parent, and this Run records none (--no-parent, " +
+        "or no calling agent on this backend). Name one with --parent, or drop --notify."), {
+        code: "run_notify_parent_missing",
+      }),
+      opts,
+      "dure.run-parent/v1",
+      "dure.run.error",
+    );
+    return;
+  }
   const explicitWorktreeName =
     typeof opts.worktree === "string" ? opts.worktree : undefined;
   const agentName =
@@ -2580,6 +2599,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     ...runInterface,
     parent: runParent.parent,
     sendDelivery: opts.sendDelivery,
+    notify: opts.notify,
     backend,
     deadlineMs,
     verbose: opts.verbose === true,

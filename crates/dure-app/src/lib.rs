@@ -21,6 +21,7 @@ mod agent_spawn;
 mod agent_timeline;
 mod backend_observation;
 mod browser_profile;
+mod child_result_policy;
 mod client_view_state;
 mod codegen;
 mod compatibility;
@@ -119,6 +120,7 @@ pub use browser_profile::{
     BrowserProfileIdV1, BrowserProfileRecordV1, BrowserProfileScopeV1, BrowserProfileSpecV1,
     BrowserProfileStateV1, BrowserProfileStore, BrowserProfileUserAgentModeV1,
 };
+pub use child_result_policy::*;
 pub use client_view_state::{
     CLIENT_VIEW_STATE_SCHEMA_VERSION_V1, ClientIdV1, ClientInstanceIdV1, ClientViewAuthorityV1,
     ClientViewFilterV1, ClientViewGenerationAdvanceRequestV1, ClientViewGenerationReceiptV1,

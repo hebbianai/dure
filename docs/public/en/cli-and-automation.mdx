@@ -38,7 +38,23 @@ dure wait --children any --json                 # the first child settles
 
 A child settles when it has finished a turn and is idle, needs input or approval, exited, or its launch failed. The JSON lists each child with its state; exit 1 means a settled child needs action. `dure runs show <agent>` shows a Run's parent. Pass `--no-parent` to start an unlinked Run, or `--parent <agent>` to link a Run to another agent on the same backend. Children on the chat runtime are followed through their conversation. To wait for one agent's next finished turn, on either runtime, run `dure wait <agent-id>`.
 
-The parent doesn't have to wait to hear back. Each time a terminal child finishes a turn, needs input or approval, exits or is stopped, Dure sends one message to the parent's inbox and wakes it. A finished turn or exit includes the child's final response and any GitHub pull request links in it. Each result is sent once, even if Dure restarts. If the parent's own session has ended, nothing is sent.
+The parent doesn't have to wait to hear back. Each time a child finishes a turn, needs input or approval, stops on an error, exits or is stopped, Dure sends one short message to the parent's inbox and wakes it. A parent in Chat gets it as its next input instead. The message says what happened and lists any GitHub pull request links in the child's answer. It also quotes the answer's first paragraph. To read the whole answer, run:
+
+```sh
+dure runs response <agent>
+```
+
+Each result is sent once, even if Dure restarts. If the parent's own session has ended, nothing is sent.
+
+A child that talks to other agents can finish many turns, and every one of them reaches the parent. Choose which results reach the parent when you start the child, or change it later:
+
+```sh
+dure run --notify attention "fix #12"   # only input, approval, errors, exit and stop
+dure runs notify fix-12 none            # nothing more from this child
+dure runs notify fix-12                 # show the current setting
+```
+
+`all` is the default and sends every result. `attention` skips finished turns. `none` sends nothing. Only a Run that has a parent has this setting.
 
 ## Keep automated messages out of an agent's terminal
 

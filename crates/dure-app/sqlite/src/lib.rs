@@ -47,6 +47,7 @@ mod agent_timeline;
 mod browser_profiles;
 mod checkpoint_bindings;
 mod checkpoints;
+mod child_result_policies;
 mod client_views;
 mod error;
 mod operations;
