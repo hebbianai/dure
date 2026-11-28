@@ -4,8 +4,6 @@ use hmux_host::terminal_replay::IngestedTerminalOutput;
 
 use super::*;
 
-/// What one PTY read takes at most.
-const PTY_READ_BUFFER_BYTES: usize = 64 * 1024;
 /// How many reads an input's settle applies to a program that keeps writing.
 /// One read takes everything readable, so a settle normally ends at its
 /// second read.
@@ -14,7 +12,6 @@ const MAX_SETTLE_READS: usize = 16;
 
 pub(super) fn output_loop(state: Arc<ServerState>) {
     const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
-    let mut buffer = vec![0_u8; PTY_READ_BUFFER_BYTES];
     loop {
         // Avoid spinning on POLLOUT while a compound user frame owns the
         // writer. A new input frame also drains earlier replies itself.
@@ -47,54 +44,56 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
         if input.is_some() {
             flush_replies(&mut pty_io);
         }
-        let read = read_pty_output(&state, &mut pty_io, &mut buffer, input.is_some());
+        let read = read_pty_output(&state, &mut pty_io, input.is_some());
         drop(pty_io);
         drop(input);
+        let mut reports = OutputReports::default();
         match read {
-            OutputRead::Applied(publication) => publication.publish(&state),
-            OutputRead::MutationStopped(stop) => stop.report(&state),
+            OutputRead::Applied(publication) => publication.publish(&state, &mut reports),
+            OutputRead::MutationStopped(stop) => reports.push(OutputReport::MutationStopped(stop)),
             OutputRead::Discarded | OutputRead::Idle => {}
             OutputRead::Closed => break,
         }
+        reports.report(&state);
     }
 }
 
-/// Applies the output the provider already wrote before an input whose
+/// Applies the output readable at decision time before an input whose
 /// admission reads it. A program draws a dialog and then reports it (OSC 7501
 /// `blocked`), so a decision taken while those bytes still sit in the PTY
 /// would type into the dialog. Returns holding the PTY I/O lock once a read
-/// finds nothing more, so the decision taken under it reads every byte the
-/// program wrote before it. A program that keeps writing is read
-/// `MAX_SETTLE_READS` times; the decision then misses only what it wrote
-/// during the last read.
+/// finds nothing more, so the decision taken under it reads what the PTY had
+/// for it. A program that keeps writing is read `MAX_SETTLE_READS` times; the
+/// decision then misses what it wrote during the last read.
+///
+/// The caller holds the input frame, so what the reads leave to report goes
+/// to `reports`, to report once it lets the frame go; see `OutputReport`.
 #[cfg(feature = "terminal-state-stream")]
 pub(super) fn settle_pty_output<'a>(
     state: &'a ServerState,
     mut pty_io: MutexGuard<'a, pty_io::PtyIo>,
+    reports: &mut OutputReports,
 ) -> MutexGuard<'a, pty_io::PtyIo> {
-    let mut buffer = vec![0_u8; PTY_READ_BUFFER_BYTES];
     for _ in 0..MAX_SETTLE_READS {
-        match read_pty_output(state, &mut pty_io, &mut buffer, true) {
+        match read_pty_output(state, &mut pty_io, true) {
             OutputRead::Idle | OutputRead::Closed => break,
             OutputRead::Discarded => {}
             OutputRead::Applied(publication) => {
                 drop(pty_io);
-                publication.publish(state);
+                publication.publish(state, reports);
                 pty_io = lock_pty_writer_preserving_liveness(&state.pty_io, "input settle");
             }
             OutputRead::MutationStopped(stop) => {
-                drop(pty_io);
-                stop.report(state);
-                pty_io = lock_pty_writer_preserving_liveness(&state.pty_io, "input settle");
+                reports.push(OutputReport::MutationStopped(stop));
             }
         }
     }
     pty_io
 }
 
-/// What one PTY read did. Publishing and reporting wait until the caller
-/// released the PTY I/O lock: viewport retirement takes the surface lock that
-/// resize holds while it waits for the PTY I/O lock.
+/// What one PTY read did. Publishing waits until the caller released the PTY
+/// I/O lock, and reporting until it holds no input frame either; see
+/// `OutputReport`.
 enum OutputRead<'a> {
     /// The Host applied the bytes; publish them.
     Applied(Box<OutputPublication<'a>>),
@@ -116,12 +115,11 @@ enum OutputRead<'a> {
 fn read_pty_output<'a>(
     state: &'a ServerState,
     pty_io: &mut pty_io::PtyIo,
-    buffer: &mut [u8],
     input_held: bool,
 ) -> OutputRead<'a> {
-    let count = match pty_io.read_output(buffer) {
-        Ok(0) => return OutputRead::Closed,
-        Ok(count) => count,
+    let bytes = match pty_io.read_output() {
+        Ok([]) => return OutputRead::Closed,
+        Ok(bytes) => bytes,
         Err(error)
             if matches!(
                 error.kind(),
@@ -152,7 +150,7 @@ fn read_pty_output<'a>(
             TerminalReplayError::TerminalStateRevisionExhausted,
         ))
     } else {
-        host.ingest_output(&state.fence, &buffer[..count])
+        host.ingest_output(&state.fence, bytes)
     } {
         Ok(ingested) => ingested,
         Err(error) => {
@@ -203,7 +201,11 @@ struct OutputPublication<'a> {
 }
 
 impl OutputPublication<'_> {
-    fn publish(self: Box<Self>, state: &ServerState) {
+    /// Publishes the read in order (its delta, the agent state it changed,
+    /// its terminal records and the viewport's dirty mark), then wakes a
+    /// write waiting on the program's status. Only leaf locks are taken, so
+    /// an input frame may be held. What the read degraded goes to `reports`.
+    fn publish(self: Box<Self>, state: &ServerState, reports: &mut OutputReports) {
         let Self {
             ingested,
             #[cfg(feature = "terminal-state-stream")]
@@ -233,13 +235,90 @@ impl OutputPublication<'_> {
                 .viewport_publication
                 .mark_output_dirty(output_sequence, observed_at);
         drop(publish_order);
-        // A write waiting for the person's terminal looks again.
         #[cfg(feature = "terminal-state-stream")]
-        if ingested.program_records_changed {
-            state.agent_prompt_admission.notify();
+        {
+            // A write waiting for the person's terminal looks again.
+            if ingested.program_records_changed {
+                state.agent_prompt_admission.notify();
+            }
+            let viewport = if terminal_publication_failed {
+                Some(ViewportFailure::EventPublication)
+            } else if let Some(degradation) = ingested.presentation_degradation {
+                Some(ViewportFailure::Presentation(degradation))
+            } else if viewport_publication_failed {
+                Some(ViewportFailure::Publication)
+            } else {
+                None
+            };
+            if ingested.history_degradation.is_some() || viewport.is_some() {
+                reports.push(OutputReport::Degraded(OutputDegradation {
+                    output_sequence,
+                    history: ingested.history_degradation,
+                    viewport,
+                }));
+            }
         }
-        #[cfg(feature = "terminal-state-stream")]
-        if let Some(degradation) = ingested.history_degradation {
+        #[cfg(not(feature = "terminal-state-stream"))]
+        let _ = reports;
+    }
+}
+
+/// What reads leave to report, in read order; see `OutputReport`.
+#[derive(Default)]
+#[must_use = "output reports retire viewport attachments once no input frame is held"]
+pub(super) struct OutputReports(Vec<OutputReport>);
+
+impl OutputReports {
+    fn push(&mut self, report: OutputReport) {
+        self.0.push(report);
+    }
+
+    /// Records each diagnostic and retires the viewport attachments it
+    /// affects. Called holding no input frame and no PTY I/O lock.
+    pub(super) fn report(self, state: &ServerState) {
+        for report in self.0 {
+            match report {
+                #[cfg(feature = "terminal-state-stream")]
+                OutputReport::Degraded(degradation) => degradation.report(state),
+                OutputReport::MutationStopped(stop) => stop.report(state),
+            }
+        }
+    }
+}
+
+/// What one read degraded: a diagnostic, and for a viewport the attachments
+/// it retires. Retiring takes the attach gate, which a conversation-fenced
+/// stop holds while it waits for the input frame
+/// (`complete_termination_barrier`). So a read applied under an input frame
+/// reports only after that frame is released, never under it.
+enum OutputReport {
+    #[cfg(feature = "terminal-state-stream")]
+    Degraded(OutputDegradation),
+    MutationStopped(MutationStop),
+}
+
+#[cfg(feature = "terminal-state-stream")]
+struct OutputDegradation {
+    output_sequence: u64,
+    history: Option<TerminalReplayError>,
+    viewport: Option<ViewportFailure>,
+}
+
+#[cfg(feature = "terminal-state-stream")]
+enum ViewportFailure {
+    /// A terminal event could not be published.
+    EventPublication,
+    /// The terminal model degraded presentation after committed output.
+    Presentation(TerminalPresentationDegradation),
+    /// The viewport publication closed.
+    Publication,
+}
+
+#[cfg(feature = "terminal-state-stream")]
+impl OutputDegradation {
+    fn report(self, state: &ServerState) {
+        let output_sequence = self.output_sequence;
+        if let Some(degradation) = self.history {
             let code = terminal_history_degradation_code(&degradation);
             state.diagnostics.record(
                 RuntimeDiagnosticEvent::TerminalHistoryDegraded,
@@ -249,42 +328,46 @@ impl OutputPublication<'_> {
                 "hmux-runtime: cold terminal history disabled after {code}; preserving the provider and viewport attachment"
             );
         }
-        #[cfg(feature = "terminal-state-stream")]
-        if terminal_publication_failed {
-            let retired = state.retire_terminal_viewport_attachments(
-                "terminal event publication is unavailable",
-                ViewportRetirement::Retryable,
-            );
-            if retired > 0 {
+        match self.viewport {
+            None => {}
+            Some(ViewportFailure::EventPublication) => {
+                let retired = state.retire_terminal_viewport_attachments(
+                    "terminal event publication is unavailable",
+                    ViewportRetirement::Retryable,
+                );
+                if retired > 0 {
+                    eprintln!(
+                        "hmux-runtime: retired {retired} viewport attachment(s) because terminal event publication is unavailable"
+                    );
+                }
+            }
+            Some(ViewportFailure::Presentation(degradation)) => {
+                let code = terminal_presentation_degradation_code(degradation);
+                state.diagnostics.record(
+                    RuntimeDiagnosticEvent::TerminalPresentationDegraded,
+                    RuntimeDiagnosticFields::terminal_presentation_degraded(code, output_sequence),
+                );
+                let retired = state.retire_terminal_viewport_attachments(
+                    &format!("terminal presentation degraded after committed output ({code})"),
+                    ViewportRetirement::Retryable,
+                );
                 eprintln!(
-                    "hmux-runtime: retired {retired} viewport attachment(s) because terminal event publication is unavailable"
+                    "hmux-runtime: terminal presentation degraded after committed output; retired {retired} viewport attachment(s) and preserved the provider"
                 );
             }
-        } else if let Some(degradation) = ingested.presentation_degradation {
-            let code = terminal_presentation_degradation_code(degradation);
-            state.diagnostics.record(
-                RuntimeDiagnosticEvent::TerminalPresentationDegraded,
-                RuntimeDiagnosticFields::terminal_presentation_degraded(code, output_sequence),
-            );
-            let retired = state.retire_terminal_viewport_attachments(
-                &format!("terminal presentation degraded after committed output ({code})"),
-                ViewportRetirement::Retryable,
-            );
-            eprintln!(
-                "hmux-runtime: terminal presentation degraded after committed output; retired {retired} viewport attachment(s) and preserved the provider"
-            );
-        } else if viewport_publication_failed {
-            let retired = state.retire_terminal_viewport_attachments(
-                "terminal viewport publication is unavailable",
-                // Final: mark_dirty only reports false once the publication
-                // is closed, poisoned, or its generation overflowed — none of
-                // which a reattach undoes.
-                ViewportRetirement::Final,
-            );
-            if retired > 0 {
-                eprintln!(
-                    "hmux-runtime: retired {retired} viewport attachment(s) because publication is unavailable"
+            Some(ViewportFailure::Publication) => {
+                let retired = state.retire_terminal_viewport_attachments(
+                    "terminal viewport publication is unavailable",
+                    // Final: mark_dirty only reports false once the publication
+                    // is closed, poisoned, or its generation overflowed — none of
+                    // which a reattach undoes.
+                    ViewportRetirement::Final,
                 );
+                if retired > 0 {
+                    eprintln!(
+                        "hmux-runtime: retired {retired} viewport attachment(s) because publication is unavailable"
+                    );
+                }
             }
         }
     }

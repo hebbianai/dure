@@ -4279,6 +4279,7 @@ Usage:
   dure notify <message...> [--json] Show the person a desktop notification from this agent
                                       Rate limited per sender; exit 1 when nothing was shown
   dure enter <name>                Send Enter to submit the current prompt
+                                      Not guarded: an open question, approval or dialog takes it as an answer
   dure send-keys <name> <key...> [--json]
   dure send-keys <session-id> <key...> --workspace ID [--json]
                                       Semantic keys (C-c, Up, Enter); local managed terminals

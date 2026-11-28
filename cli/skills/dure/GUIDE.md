@@ -1010,7 +1010,9 @@ Enter clears a draft; erased text does not. A prompt clears when the agent moves
 past it. Retry later or send a `--track` message; do not resend with
 `--ignore-draft` unless the user asks, since that text would answer the prompt.
 A target whose runtime predates the guard receives ordinary input with a stderr
-warning; restarting that session enables the guard.
+warning; restarting that session enables the guard. `dure enter` and `dure
+send-keys` are not guarded: an Enter they write answers an open question,
+approval prompt or dialog with whatever it has selected (#910).
 
 ## Tell the person something
 

@@ -203,3 +203,56 @@ fn no_prompt_is_typed_into_a_dialog_the_program_reports_open() {
         );
     }
 }
+
+/// A fresh agent's one-shot brief waits out a dialog the program reports
+/// open instead of answering it: a program may open one before its first
+/// turn (Claude Code's auto-mode offer). The brief is admitted once the
+/// program reports it moved on, whichever readiness the brief started from.
+#[test]
+fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
+    let mut provider_ready = replay_with_limits(TerminalReplayLimits::default());
+    provider_ready
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    let mut process_observed = replay_with_limits(TerminalReplayLimits::default());
+    process_observed
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+            AgentProvider::Codex,
+        )))
+        .unwrap();
+    process_observed
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    for (mut replay, target) in [
+        (provider_ready, fresh_agent_prompt_target()),
+        (
+            process_observed,
+            process_observed_fresh_agent_prompt_target("codex"),
+        ),
+    ] {
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible,
+            "{target:?}"
+        );
+
+        program_reports(&mut replay, "blocked");
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Pending,
+            "{target:?} waits, not refused: its one attempt is still ahead"
+        );
+        assert_eq!(replay.prepare_agent_prompt(&target), None, "{target:?}");
+
+        program_reports(&mut replay, "idle");
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible,
+            "{target:?}"
+        );
+    }
+}

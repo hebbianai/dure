@@ -188,15 +188,19 @@ fn runtime_agent_prompt_admission(
         AgentRuntimeAttention::Error => !target.is_fresh(),
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
     };
-    // So would a dialog the program itself reports open, whether or not its
-    // adapter reported it. A fresh brief keeps its own startup gate.
-    let dialog_admits_prompt = target.is_fresh() || !terminal.program_blocked;
     if runtime.lifecycle != AgentRuntimeLifecycle::Running
         || !attention_admits_prompt
-        || !dialog_admits_prompt
         || !prompt_accepts_input
     {
         return AgentPromptAdmission::Refused;
+    }
+    // So would a dialog the program itself reports open, whether or not its
+    // adapter reported it. A fresh agent's one-shot brief waits for the person
+    // to close it, as for a start still converging: a program may open one
+    // before its first turn (Claude Code's auto-mode offer). A prompt to a
+    // running conversation refuses, and its sender retries.
+    if terminal.program_blocked {
+        return target.unresolved_authority();
     }
     AgentPromptAdmission::Eligible
 }

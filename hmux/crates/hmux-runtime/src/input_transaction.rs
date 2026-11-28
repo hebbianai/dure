@@ -249,6 +249,76 @@ impl InputAdmission {
             Self::Ordinary | Self::AgentPrompt(_) | Self::AttentionResponse { .. } => None,
         }
     }
+
+    /// The sender's whole budget for waiting on the Host, when this write
+    /// waits for it at all: an agent prompt's or a draft guard's.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn host_wait(&self) -> Option<Duration> {
+        self.agent_prompt()
+            .map(|(_, wait)| wait)
+            .or_else(|| self.draft_guard_wait())
+    }
+
+    /// Whether the Host admits this write now, would after a wait, or
+    /// refuses it: an agent prompt reads its own admission, and a
+    /// draft-guarded write waits while the terminal's input is the person's.
+    /// The bounded wait outside the PTY writer and the check under it, once
+    /// the provider's output is settled, read this one answer.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn host_readiness(
+        &self,
+        host: &SessionHost,
+        fence: &SessionFence,
+    ) -> Result<hmux_host::terminal_replay::AgentPromptAdmission, SessionHostError> {
+        use hmux_host::terminal_replay::AgentPromptAdmission;
+
+        Ok(match self {
+            Self::AgentPrompt(prompt) => host.agent_prompt_admission(fence, &prompt.target)?,
+            Self::DraftGuarded { .. } if host.input_reserved_for_person(fence)? => {
+                AgentPromptAdmission::Pending
+            }
+            Self::Ordinary | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
+                AgentPromptAdmission::Eligible
+            }
+        })
+    }
+
+    /// Why a write whose Host wait did not end ready was not written, and the
+    /// projection to publish when an unsubmitted draft now holds the prompt.
+    /// A draft-guarded write that ran out of time names the person's input
+    /// (`UnsubmittedDraft`), the stable reason older clients retry.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn wait_refusal(
+        &self,
+        host: &mut SessionHost,
+        fence: &SessionFence,
+        waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
+        host_exiting: bool,
+    ) -> (OperationReceiptReason, Option<AgentRuntimeStateProjection>) {
+        use crate::agent_prompt_admission::AgentPromptWaitOutcome;
+
+        match self {
+            Self::AgentPrompt(prompt) => {
+                let host_exiting = host_exiting
+                    || matches!(
+                        host.agent_prompt_admission(fence, &prompt.target),
+                        Err(SessionHostError::SessionExited | SessionHostError::FenceMismatch)
+                    );
+                let reason = waited
+                    .not_written_reason(host_exiting)
+                    .expect("a wait that did not end ready has a refusal reason");
+                self.agent_prompt_refusal(host, fence, reason)
+            }
+            Self::DraftGuarded { .. }
+                if waited == AgentPromptWaitOutcome::TimedOut && !host_exiting =>
+            {
+                (OperationReceiptReason::UnsubmittedDraft, None)
+            }
+            Self::Ordinary | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
+                (OperationReceiptReason::HostExiting, None)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

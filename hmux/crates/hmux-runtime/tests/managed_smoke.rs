@@ -28,6 +28,10 @@ mod socket_owner;
 #[path = "managed_smoke/fresh_host.rs"]
 mod fresh_host;
 
+#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[path = "managed_smoke/program_dialog.rs"]
+mod program_dialog;
+
 use hmux_client::recovery_journal::{
     MANAGED_STOP_RECOVERY_ACTION, ManagedRehostResolutionLookup, RecoveryJournalGcPolicy,
     garbage_collect_completed_action, managed_create_ledger, resolve_managed_rehost_current,
@@ -4974,7 +4978,7 @@ struct UnixAgentPromptFixture {
     discovery_root: std::path::PathBuf,
     expected_fence: SessionFence,
     received_prompt: std::path::PathBuf,
-    runtime: &'static str,
+    runtime: std::path::PathBuf,
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -4987,14 +4991,24 @@ impl UnixAgentPromptFixture {
     }
 
     fn with_provider_script(label: &str, provider_script: &str) -> Self {
+        Self::with_runtime(
+            label,
+            provider_script,
+            std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        )
+    }
+
+    /// Started through `runtime`, such as a wrapper that hands the Host its
+    /// test hooks.
+    fn with_runtime(label: &str, provider_script: &str, runtime: &std::path::Path) -> Self {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let received_prompt = state.path().join("received-prompt");
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
+        let runtime = runtime.to_path_buf();
         let session_id = format!("agent-prompt-{label}");
         let workspace_id = format!("workspace-agent-prompt-{label}");
-        let created = ManagedSessionCreator::new(runtime)
+        let created = ManagedSessionCreator::new(&runtime)
             .with_discovery_root(&discovery_root)
             .create(
                 ManagedCreateRequest::new(
@@ -5131,7 +5145,7 @@ impl UnixAgentPromptFixture {
 
     fn report(&self, report: AgentStateReport) -> AgentStateReportOutcome {
         let descriptor = self.created.session().descriptor();
-        ManagedAgentStateReporter::new(self.runtime, &self.cwd)
+        ManagedAgentStateReporter::new(&self.runtime, &self.cwd)
             .with_discovery_root(&self.discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
@@ -5142,7 +5156,7 @@ impl UnixAgentPromptFixture {
     }
 
     fn stop(&self, label: &str) {
-        let stopped = ManagedSessionStopper::new(self.runtime, &self.cwd)
+        let stopped = ManagedSessionStopper::new(&self.runtime, &self.cwd)
             .with_discovery_root(&self.discovery_root)
             .stop(exact_managed_stop_request(
                 format!("agent-prompt-{label}-stop"),
@@ -5293,7 +5307,7 @@ fn concurrent_fresh_agent_prompts(conversation_id: Option<&str>) {
     reattached.detach().unwrap();
 
     let descriptor = fixture.created.session().descriptor();
-    let mut drain = ManagedSessionAttacher::new(fixture.runtime, &fixture.cwd)
+    let mut drain = ManagedSessionAttacher::new(&fixture.runtime, &fixture.cwd)
         .with_discovery_root(&fixture.discovery_root)
         .attach(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
@@ -5565,7 +5579,7 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     let conversation_id = "conversation-open-prompt";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let opened = ManagedAgentStateReporter::new(fixture.runtime, &fixture.cwd)
+    let opened = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
         .with_discovery_root(&fixture.discovery_root)
         .report_agent_state(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),

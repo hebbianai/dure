@@ -33,6 +33,11 @@ pub(crate) struct InputTimingCorrelation {
 /// Applies both legacy JSON and structured input through one PTY mutation
 /// authority. This module is intentionally release-dark capable: control-only
 /// and legacy clients still write input when terminal-state-stream is absent.
+///
+/// A write that waits for the Host (an agent prompt, a draft-guarded write)
+/// waits outside the PTY writer, then takes the input frame, settles the
+/// provider's output and decides again. If the settled output says it still
+/// waits, it goes back to waiting with what remains of its budget.
 pub(crate) fn apply_pty_input(
     state: &ServerState,
     input: PtyInput<'_>,
@@ -43,80 +48,123 @@ pub(crate) fn apply_pty_input(
     #[cfg(not(feature = "terminal-state-stream"))] _timing_correlation: Option<()>,
 ) -> Result<InputApplication> {
     #[cfg(feature = "terminal-state-stream")]
-    if let Some((target, wait)) = admission.agent_prompt() {
-        use hmux_host::terminal_replay::AgentPromptAdmission;
+    let started = std::time::Instant::now();
+    loop {
+        #[cfg(feature = "terminal-state-stream")]
+        if let Some(refused) = wait_for_host_admission(state, &admission, started)? {
+            return Ok(refused);
+        }
+        #[cfg(feature = "terminal-state-stream")]
+        let mut output_reports = super::pty_output::OutputReports::default();
+        let applied = apply_serialized_input(
+            state,
+            input,
+            input_effect,
+            &admission,
+            requested_controller_generation,
+            #[cfg(feature = "terminal-state-stream")]
+            timing_correlation,
+            #[cfg(feature = "terminal-state-stream")]
+            &mut output_reports,
+        );
+        // The input frame is released: what the settle degraded may now
+        // retire viewport attachments (see `OutputReport`).
+        #[cfg(feature = "terminal-state-stream")]
+        output_reports.report(state);
+        if let Some(application) = applied? {
+            return Ok(application);
+        }
+    }
+}
 
-        let waited = state.agent_prompt_admission.wait(wait, || {
-            if state.termination_requested.load(Ordering::Acquire)
-                || state.provider_exit_observed.load(Ordering::Acquire)
-            {
+/// Waits, outside the PTY writer and within what remains of the sender's
+/// budget, until the Host admits this write (`InputAdmission::host_readiness`),
+/// or returns why it was not written. For a draft-guarded write that is until
+/// the terminal's input is no longer the person's: no unsubmitted controller
+/// draft, no open question or approval the provider reported, and no dialog
+/// the program reports. Every accepted PTY write, runtime change and program
+/// status change wakes the waiter, and the Host fact is read again each time.
+/// The serialized writer reads the same fact before the first byte, so this
+/// wait only spares a sender an early refusal while a person finishes typing
+/// or answering.
+#[cfg(feature = "terminal-state-stream")]
+fn wait_for_host_admission(
+    state: &ServerState,
+    admission: &InputAdmission,
+    started: std::time::Instant,
+) -> Result<Option<InputApplication>> {
+    use crate::agent_prompt_admission::AgentPromptWaitOutcome;
+    use hmux_host::terminal_replay::AgentPromptAdmission;
+
+    let Some(wait) = admission.host_wait() else {
+        return Ok(None);
+    };
+    let host_exiting = || {
+        state.termination_requested.load(Ordering::Acquire)
+            || state.provider_exit_observed.load(Ordering::Acquire)
+    };
+    let waited = state
+        .agent_prompt_admission
+        .wait(wait.saturating_sub(started.elapsed()), || {
+            if host_exiting() {
                 return Ok(AgentPromptAdmission::Refused);
             }
             let host = lock(&state.host)?;
-            Ok(host
-                .agent_prompt_admission(&state.fence, target)
+            Ok(admission
+                .host_readiness(&host, &state.fence)
                 .unwrap_or(AgentPromptAdmission::Refused))
         })?;
-        if waited != crate::agent_prompt_admission::AgentPromptWaitOutcome::Ready {
-            let mut host = lock(&state.host)?;
-            let host_exiting = state.termination_requested.load(Ordering::Acquire)
-                || state.provider_exit_observed.load(Ordering::Acquire)
-                || matches!(
-                    host.agent_prompt_admission(&state.fence, target),
-                    Err(hmux_host::session_host::SessionHostError::SessionExited
-                        | hmux_host::session_host::SessionHostError::FenceMismatch)
-                );
-            let (reason, held) = admission.agent_prompt_refusal(
-                &mut host,
-                &state.fence,
-                waited
-                    .not_written_reason(host_exiting)
-                    .expect("a non-ready wait must have a refusal reason"),
-            );
-            let controller_generation = host.controller_generation();
-            if let Some(runtime_state) = held {
-                let _publish_order = lock(&state.publish_order)?;
-                drop(host);
-                state.broadcast_ordered(FrameBody::AgentRuntimeState(runtime_state));
-            }
-            return Ok(InputApplication {
-                controller_generation,
-                outcome: InputTransactionOutcome::NotWritten(reason),
-                detail: None,
-                input_baseline_output_sequence: None,
-                admitted_agent_runtime_revision: None,
-            });
-        }
+    if waited == AgentPromptWaitOutcome::Ready {
+        return Ok(None);
     }
-
-    #[cfg(feature = "terminal-state-stream")]
-    if let Some(reason) = admission
-        .draft_guard_wait()
-        .map(|wait| wait_for_submitted_controller_draft(state, wait))
-        .transpose()?
-        .flatten()
-    {
-        let controller_generation = lock(&state.host)?.controller_generation();
-        return Ok(InputApplication {
-            controller_generation,
-            outcome: InputTransactionOutcome::NotWritten(reason),
-            detail: None,
-            input_baseline_output_sequence: None,
-            admitted_agent_runtime_revision: None,
-        });
+    let mut host = lock(&state.host)?;
+    let (reason, held) = admission.wait_refusal(&mut host, &state.fence, waited, host_exiting());
+    let controller_generation = host.controller_generation();
+    if let Some(runtime_state) = held {
+        let _publish_order = lock(&state.publish_order)?;
+        drop(host);
+        state.broadcast_ordered(FrameBody::AgentRuntimeState(runtime_state));
     }
+    Ok(Some(failed_application(
+        controller_generation,
+        None,
+        reason,
+        None,
+    )))
+}
 
+/// Writes one input frame under the whole-frame serialization. Returns `None`
+/// when a write that waits for the Host finds, once the provider's output is
+/// settled and before its first byte, that it still waits: the caller goes
+/// back to its bounded wait. What the settle leaves to report goes to
+/// `output_reports`, which the caller reports once this frame is released.
+fn apply_serialized_input(
+    state: &ServerState,
+    input: PtyInput<'_>,
+    input_effect: ControllerInputEffect,
+    admission: &InputAdmission,
+    requested_controller_generation: Option<u64>,
+    #[cfg(feature = "terminal-state-stream")] timing_correlation: Option<InputTimingCorrelation>,
+    #[cfg(feature = "terminal-state-stream")] output_reports: &mut super::pty_output::OutputReports,
+) -> Result<Option<InputApplication>> {
     let _input = lock_pty_writer_preserving_liveness(&state.pty_input_serial, "input frame");
     let mut prepared: Option<PreparedInput<'_>> = None;
     let mut mutation_generation = requested_controller_generation;
+    // Only the frame's first pass settles: a later pass follows a partial
+    // write or a reply flush that waited for POLLOUT, and the output loop
+    // keeps applying output meanwhile.
+    #[cfg(feature = "terminal-state-stream")]
+    let mut settle = admission.settles_provider_output();
     loop {
         let before_first_byte = prepared
             .as_ref()
             .is_none_or(|input| input.bytes_written() == 0);
         let mut writer = lock_pty_writer_preserving_liveness(&state.pty_io, "input");
         #[cfg(feature = "terminal-state-stream")]
-        if before_first_byte && admission.settles_provider_output() {
-            writer = super::pty_output::settle_pty_output(state, writer);
+        let settled = std::mem::take(&mut settle);
+        #[cfg(feature = "terminal-state-stream")]
+        if settled {
+            writer = super::pty_output::settle_pty_output(state, writer, output_reports);
         }
         let mut host = lock(&state.host)?;
         let controller_generation = host.controller_generation();
@@ -131,12 +179,21 @@ pub(crate) fn apply_pty_input(
                 .map(|error| (input_operation_reason(&error), input_operation_detail(&error)))
         };
         if let Some((reason, detail)) = refusal {
-            return Ok(failed_application(
+            return Ok(Some(failed_application(
                 controller_generation,
                 prepared.as_ref(),
                 reason,
                 detail,
-            ));
+            )));
+        }
+        #[cfg(feature = "terminal-state-stream")]
+        if settled
+            && matches!(
+                admission.host_readiness(&host, &state.fence),
+                Ok(hmux_host::terminal_replay::AgentPromptAdmission::Pending)
+            )
+        {
+            return Ok(None);
         }
         // Previously generated replies precede the first byte of a later frame.
         // Replies generated during a partial frame wait behind that frame.
@@ -147,22 +204,22 @@ pub(crate) fn apply_pty_input(
                     drop(host);
                     drop(writer);
                     if wait_for_pty_input(state).is_err() {
-                        return Ok(failed_application(
+                        return Ok(Some(failed_application(
                             controller_generation,
                             prepared.as_ref(),
                             OperationReceiptReason::PtyWriteFailed,
                             None,
-                        ));
+                        )));
                     }
                     continue;
                 }
                 Err(_) => {
-                    return Ok(failed_application(
+                    return Ok(Some(failed_application(
                         controller_generation,
                         prepared.as_ref(),
                         OperationReceiptReason::PtyWriteFailed,
                         None,
-                    ));
+                    )));
                 }
             }
         }
@@ -177,12 +234,12 @@ pub(crate) fn apply_pty_input(
                 ) {
                     Ok(prepared) => prepared,
                     Err(failure) => {
-                        return Ok(failed_application(
+                        return Ok(Some(failed_application(
                             controller_generation,
                             None,
                             failure.operation_reason(),
                             failure.detail(),
-                        ));
+                        )));
                     }
                 },
             );
@@ -205,12 +262,12 @@ pub(crate) fn apply_pty_input(
                 (Some(transaction), runtime_state)
             }
             Err(failure) => {
-                return Ok(failure_projection(
+                return Ok(Some(failure_projection(
                     controller_generation,
                     Some(prepared),
                     failure.outcome(),
                     failure.detail(),
-                ));
+                )));
             }
         };
         #[cfg(feature = "terminal-state-stream")]
@@ -246,58 +303,20 @@ pub(crate) fn apply_pty_input(
             drop(host);
             drop(writer);
         }
-        if let Some(application) = application {
+        if application.is_some() {
             return Ok(application);
         }
         // Only whole-frame ordering is retained while waiting: output, resize,
         // exact observation and termination are free to acquire their locks.
         if wait_for_pty_input(state).is_err() {
-            return Ok(failed_application(
+            return Ok(Some(failed_application(
                 controller_generation,
                 Some(prepared),
                 OperationReceiptReason::PtyWriteFailed,
                 None,
-            ));
+            )));
         }
     }
-}
-
-/// Waits, outside the PTY writer, until the terminal's input is no longer the
-/// person's: no unsubmitted controller draft is pending, the provider reports
-/// no open question or approval prompt, and the program reports no dialog.
-/// Every accepted PTY write, runtime change and program status change wakes
-/// the waiter; the authoritative Host fact is re-read each time. The
-/// serialized writer rechecks the same fact before the first byte, so this
-/// wait only spares a sender an early refusal while a person finishes typing
-/// or answering.
-#[cfg(feature = "terminal-state-stream")]
-fn wait_for_submitted_controller_draft(
-    state: &ServerState,
-    wait: std::time::Duration,
-) -> Result<Option<OperationReceiptReason>> {
-    use crate::agent_prompt_admission::AgentPromptWaitOutcome;
-    use hmux_host::terminal_replay::AgentPromptAdmission;
-
-    let host_exiting = || {
-        state.termination_requested.load(Ordering::Acquire)
-            || state.provider_exit_observed.load(Ordering::Acquire)
-    };
-    let waited = state.agent_prompt_admission.wait(wait, || {
-        if host_exiting() {
-            return Ok(AgentPromptAdmission::Refused);
-        }
-        let host = lock(&state.host)?;
-        Ok(match host.input_reserved_for_person(&state.fence) {
-            Ok(true) => AgentPromptAdmission::Pending,
-            Ok(false) => AgentPromptAdmission::Eligible,
-            Err(_) => AgentPromptAdmission::Refused,
-        })
-    })?;
-    Ok(match waited {
-        AgentPromptWaitOutcome::Ready => None,
-        AgentPromptWaitOutcome::TimedOut => Some(OperationReceiptReason::UnsubmittedDraft),
-        AgentPromptWaitOutcome::Refused => Some(OperationReceiptReason::HostExiting),
-    })
 }
 
 fn wait_for_pty_input(state: &ServerState) -> std::io::Result<()> {

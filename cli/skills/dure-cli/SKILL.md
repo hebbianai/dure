@@ -351,7 +351,16 @@ and nothing written. Only their Enter clears the draft; erased text does not.
 Retry later or send a `--track` message instead. `--ignore-draft` writes anyway,
 and into an open prompt that text becomes the answer: use it only when the user
 asks for it. A session started before the guard gets ordinary input and a stderr
-warning; restarting it enables the guard.
+warning; restarting it enables the guard. A session started before the guard covered
+program dialogs still writes into one; restart it after updating Dure.
+
+A program stopped while it reports a dialog can leave that report standing in a
+shell without prompt marks, until a program reports again or the terminal
+resets. Every guarded send then waits and fails with `hmux_input_draft_pending`
+although nothing is open; `--ignore-draft` writes then. `dure enter`, `dure send-keys … Enter` and a send with `--ignore-draft`
+are not guarded at all: an Enter they write answers an open question, approval
+prompt or dialog with whatever it has selected. A guarded admission for keys is
+tracked in #910.
 
 ## Wait rather than poll `read`
 

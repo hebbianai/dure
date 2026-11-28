@@ -285,7 +285,7 @@ fn a_dialog_the_program_reports_open_reserves_the_terminal_for_its_person() {
     let blocked = replay
         .ingest_output(b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07")
         .unwrap();
-    assert!(blocked.program_status_changed);
+    assert!(blocked.program_records_changed);
     assert!(replay.program_reports_blocked());
     assert!(replay.input_reserved_for_person());
     assert!(
@@ -296,14 +296,14 @@ fn a_dialog_the_program_reports_open_reserves_the_terminal_for_its_person() {
         !replay
             .ingest_output(b"the dialog redraws")
             .unwrap()
-            .program_status_changed
+            .program_records_changed
     );
 
     let working = replay
         .ingest_output(b"\x1b]7501;state=working:app=claude-code\x07")
         .unwrap();
     assert!(
-        working.program_status_changed,
+        working.program_records_changed,
         "a waiting write looks again"
     );
     assert!(!replay.input_reserved_for_person());
@@ -328,6 +328,6 @@ fn a_dialog_reported_before_an_agent_is_observed_still_reserves_the_terminal() {
         ingested.agent_runtime_state.is_none(),
         "nothing is published"
     );
-    assert!(ingested.program_status_changed);
+    assert!(ingested.program_records_changed);
     assert!(replay.input_reserved_for_person());
 }

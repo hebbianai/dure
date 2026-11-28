@@ -48,7 +48,7 @@ fn existing_conversation_agent_prompt_reaches_a_turn_that_ended_with_background_
     let conversation_id = "conversation-background";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let ended = ManagedAgentStateReporter::new(fixture.runtime, &fixture.cwd)
+    let ended = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
         .with_discovery_root(&fixture.discovery_root)
         .report_agent_state(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
@@ -63,7 +63,7 @@ fn existing_conversation_agent_prompt_reaches_a_turn_that_ended_with_background_
     assert!(runtime.background_work);
     assert_eq!(snapshot.semantic_idle_ms, None);
 
-    let refused = ManagedSessionStopper::new(fixture.runtime, &fixture.cwd)
+    let refused = ManagedSessionStopper::new(&fixture.runtime, &fixture.cwd)
         .with_discovery_root(&fixture.discovery_root)
         .stop(
             exact_managed_stop_request("background-work-idle-stop", descriptor)

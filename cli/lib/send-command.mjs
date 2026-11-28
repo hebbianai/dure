@@ -49,7 +49,13 @@ reports a question or approval prompt it has not moved past, or shows a dialog i
 reports open, so a message never becomes the answer only the user should give. Retry
 later or use --track; --ignore-draft writes anyway and should be used only when the user
 asks. A session started before the guard existed receives ordinary input, with a warning
-on stderr; restart that session to guard it.
+on stderr; restart that session to guard it. A session started before the guard covered
+program dialogs still writes into one; restart it after updating Dure. A program stopped
+while it reports a dialog can leave that report standing in a shell without prompt marks,
+which holds every guarded send until a program reports again or the terminal resets;
+--ignore-draft writes then.
+dure enter and dure send-keys are never guarded: an Enter they write answers an open
+question, approval prompt or dialog with whatever it has selected.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
 inside a registered Agent's managed Session, or "[dure send · unregistered] " otherwise.
 There is no option to leave it off. --from adds " · label NAME" inside the header; NAME

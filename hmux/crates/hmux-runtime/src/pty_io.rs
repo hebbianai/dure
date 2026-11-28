@@ -3,6 +3,8 @@ use std::io::{self, Read, Write};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 const MAX_PENDING_REPLIES: usize = 64 * 1024;
+/// What one PTY read takes at most.
+const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 /// The short PTY I/O critical section: nonblocking reads and writes, and
 /// read/ingest vs resize ordering. Whoever holds it can apply the output the
@@ -11,6 +13,7 @@ const MAX_PENDING_REPLIES: usize = 64 * 1024;
 /// drainage or Host observation.
 pub(super) struct PtyIo {
     reader: Box<dyn Read + Send>,
+    read_buffer: Box<[u8]>,
     writer: Box<dyn Write + Send>,
     replies: VecDeque<u8>,
 }
@@ -19,15 +22,18 @@ impl PtyIo {
     pub(super) fn new(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Self {
         Self {
             reader,
+            read_buffer: vec![0; READ_BUFFER_BYTES].into_boxed_slice(),
             writer,
             replies: VecDeque::new(),
         }
     }
 
-    /// One nonblocking read of provider output: the PTY is nonblocking, so
-    /// nothing written yet reads as `WouldBlock`.
-    pub(super) fn read_output(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.reader.read(buffer)
+    /// One nonblocking read of provider output, into the one buffer every
+    /// reader shares under this lock: the PTY is nonblocking, so nothing
+    /// written yet reads as `WouldBlock`, and the PTY's end reads as empty.
+    pub(super) fn read_output(&mut self) -> io::Result<&[u8]> {
+        let count = self.reader.read(&mut self.read_buffer)?;
+        Ok(&self.read_buffer[..count])
     }
 
     pub(super) fn write_input(&mut self, bytes: &[u8]) -> io::Result<usize> {
