@@ -295,6 +295,10 @@ them. `--no-enter` differs by surface: structured chat leaves an unsubmitted
 draft for a human to Send, while a native PTY agent gets the bytes at once — so
 there a following `read` should change, and an unchanged screen means the send
 did not land. `send-keys` needs a local managed terminal, not SSH or chat.
+Nothing reports later whether the agent read terminal input: one stopped at a
+usage limit or signed out leaves it unread. When you need to know, send it with
+`--track` and wait for the read (Track a sent message, below) instead of asking
+for a "received" reply or sending twice.
 
 Every `send` starts with a header the CLI builds from the Session it runs in:
 `[dure send · from AGENT]` inside a registered Agent's managed Session, and
