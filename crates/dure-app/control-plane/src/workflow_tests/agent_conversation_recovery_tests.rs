@@ -372,15 +372,21 @@ impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
 
 /// A structured runtime whose `attach_existing` keeps a live provider and
 /// relaunches a gone one on a new runtime generation, as the Claude and
-/// Codex runtimes do. With `credential_unavailable`, a relaunch is refused
-/// the way a missing account is.
+/// Codex runtimes do. While `credential_unavailable` is set, a relaunch is
+/// refused the way a missing account is; clearing it is signing in again.
 struct RelaunchingRuntime {
     state_store: Arc<SqliteDomainStore>,
     registry: Arc<crate::agent_conversation_api::AgentConversationRuntimeRegistry>,
     commands: Arc<RecordingCommands>,
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
-    credential_unavailable: bool,
+    credential_unavailable: AtomicBool,
+}
+
+impl RelaunchingRuntime {
+    fn sign_in(&self) {
+        self.credential_unavailable.store(false, Ordering::SeqCst);
+    }
 }
 
 impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRuntime {
@@ -404,7 +410,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
                 return Ok(binding.clone());
             }
             let attempt = self.relaunch_attempts.fetch_add(1, Ordering::SeqCst) + 1;
-            if self.credential_unavailable {
+            if self.credential_unavailable.load(Ordering::SeqCst) {
                 return Err(
                     structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
                         structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
@@ -491,7 +497,7 @@ async fn headless_chat_fixture(
         commands: Arc::new(RecordingCommands::default()),
         kept_live: AtomicUsize::new(0),
         relaunch_attempts: AtomicUsize::new(0),
-        credential_unavailable,
+        credential_unavailable: AtomicBool::new(credential_unavailable),
     });
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -548,20 +554,27 @@ async fn provider_ends_then_input_is_queued(
         .unwrap();
 }
 
+/// Polls until `condition` holds; `what` names the wait that timed out.
+async fn eventually(within: std::time::Duration, what: &str, condition: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + within;
+    while !condition() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
     provider_ends_then_input_is_queued(&state, &binding, "continue the work").await;
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while runtime.commands.inputs.lock().unwrap().is_empty() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the queued input never reached a relaunched provider"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    eventually(
+        std::time::Duration::from_secs(5),
+        "the queued input never reached a relaunched provider",
+        || !runtime.commands.inputs.lock().unwrap().is_empty(),
+    )
+    .await;
     assert_eq!(
         *runtime.commands.inputs.lock().unwrap(),
         ["continue the work"]
@@ -583,28 +596,79 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     }
 }
 
-#[tokio::test]
-async fn a_relaunch_that_cannot_succeed_is_not_repeated_for_each_wake() {
-    let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
-
-    provider_ends_then_input_is_queued(&state, &binding, "continue the work").await;
-
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while runtime.relaunch_attempts.load(Ordering::SeqCst) == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the queued input never asked for a relaunch"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    // Each refused relaunch wakes the conversation loop, which finds the
-    // input still waiting. The same refusal is not asked for again.
+/// Queued input asks for a relaunch that is refused. Each refused relaunch
+/// wakes the conversation loop, which finds the input still waiting; the
+/// same refusal is not asked for again for each wake.
+async fn relaunch_is_refused_while_input_waits(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    runtime: &RelaunchingRuntime,
+) {
+    provider_ends_then_input_is_queued(state, binding, "continue the work").await;
+    eventually(
+        std::time::Duration::from_secs(5),
+        "the queued input never asked for a relaunch",
+        || runtime.relaunch_attempts.load(Ordering::SeqCst) > 0,
+    )
+    .await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     state.goal_wakeup.notify_one();
     state.agent_runtime_recovery_wake.notify_one();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+}
+
+/// The input that waits for a refused relaunch is not left without a wake:
+/// once the hold on that runtime ends, the relaunch is asked for again with
+/// no other event (hebbianai/dure#670).
+#[tokio::test]
+async fn a_refused_relaunch_is_asked_again_once_its_hold_ends() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
+    relaunch_is_refused_while_input_waits(&state, &binding, &runtime).await;
+
+    // The account is signed in again; nothing else happens.
+    runtime.sign_in();
+    eventually(
+        crate::agent_runtime_recovery::UNRECOVERED_RUNTIME_HOLD * 3,
+        "the waiting input was never asked for again after the hold",
+        || !runtime.commands.inputs.lock().unwrap().is_empty(),
+    )
+    .await;
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["continue the work"]
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A client's recover (the composer's Resume, `dure runs resume`) relaunches
+/// the provider outside runtime recovery. The input that waited for it
+/// starts then, not when the hold on the refused relaunch ends.
+#[tokio::test]
+async fn a_client_recover_starts_the_input_that_waited_for_the_runtime() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
+    relaunch_is_refused_while_input_waits(&state, &binding, &runtime).await;
+
+    runtime.sign_in();
+    dispatch(&state, &recovery_request(&state, &binding))
+        .await
+        .unwrap();
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+
+    eventually(
+        std::time::Duration::from_secs(1),
+        "the input did not start when the client recovered its runtime",
+        || !runtime.commands.inputs.lock().unwrap().is_empty(),
+    )
+    .await;
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["continue the work"]
+    );
     for task in loops {
         task.abort();
     }

@@ -208,8 +208,9 @@ pub(crate) async fn advance(
         return match state.agent_conversations.start_queued_turn(&binding).await {
             Ok(_) => Ok(wake_at_ms),
             // No provider takes the input and no effect was claimed. Runtime
-            // recovery relaunches the conversation, and its completion wakes
-            // this loop to start the input.
+            // recovery relaunches the conversation. Its completion, or the
+            // registration of a runtime launched by anyone, wakes this loop
+            // to start the input.
             Err(AgentConversationApiErrorV1::RuntimeUnavailable) => {
                 agent_runtime_recovery::request_stable(state, agent_id).await;
                 Ok(wake_at_ms)
@@ -308,6 +309,9 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                 }
             }
             _ = state.goal_wakeup.notified() => scan(&state, &mut pending, &mut wakes).await?,
+            // A provider that takes input now, possibly launched outside
+            // runtime recovery: input that waited for it starts.
+            () = state.agent_conversation_runtimes.registered() => scan(&state, &mut pending, &mut wakes).await?,
             Some(agent_id) = native_failures.recv() => {
                 pending.insert(agent_id);
             }

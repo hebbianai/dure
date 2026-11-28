@@ -40,6 +40,16 @@ const RECOVERY_RESCAN_INTERVAL: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30)
 };
+/// How long an ask waits when the last answered ask left the same runtime
+/// without a provider. Asking again sooner could only repeat that outcome (a
+/// missing credential, a recorded launch failure) while each completion wakes
+/// the asker again, so it waits out the longest recovery backoff. Tests
+/// shorten it so the wait is provable in real time.
+pub(crate) const UNRECOVERED_RUNTIME_HOLD: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    RECOVERY_RETRY_MAX
+};
 
 /// Restores selected structured runtimes once at startup, then owns recovery
 /// for lifecycle operations admitted during this service lifetime. A converged
@@ -102,16 +112,20 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
 /// input waits for it and no provider takes it, as when its provider process
 /// ended (hebbianai/dure#777). The relaunch goes through `attach_existing`,
 /// as a client's recover does, so input reaches an Agent no client watches;
-/// its completion wakes the conversation loop to start the input.
+/// its completion wakes the conversation loop to start the input. The ask is
+/// never dropped, since that wake is the input's only one
+/// (hebbianai/dure#670).
 pub(crate) async fn request_stable(state: &ServiceState, agent_id: &AgentIdV1) {
-    // An unreadable binding asks nothing: the waiting input's next wake asks
-    // again.
-    let Ok(Some(binding)) = state.store.agent_interaction_for_agent(agent_id).await else {
-        return;
+    // An Agent without a conversation has no input waiting. A binding that
+    // could not be read is asked for without a hold: the worker reads it.
+    let runtime = match state.store.agent_interaction_for_agent(agent_id).await {
+        Ok(Some(binding)) => Some(binding.runtime),
+        Ok(None) => return,
+        Err(_) => None,
     };
     if state
         .stable_runtime_requests
-        .ask(agent_id, &binding.runtime)
+        .ask(agent_id, runtime.as_ref())
     {
         state.agent_runtime_recovery_wake.notify_one();
     }
@@ -123,52 +137,68 @@ pub(crate) struct StableRuntimeRequests(Mutex<StableRuntimeRequestState>);
 
 #[derive(Default)]
 struct StableRuntimeRequestState {
-    /// When each Agent was first asked for. An ask is answered by the first
-    /// worker that starts after it: one already running may have decided
-    /// before the provider ended.
+    /// When each Agent's ask is due: when it was made, or when the hold on
+    /// its runtime ends. An ask is answered by the first worker that starts
+    /// once it is due: one already running may have decided before the
+    /// provider ended.
     asked: BTreeMap<AgentIdV1, Instant>,
     /// The exact runtime an Agent's last answered ask left without a
-    /// provider, and when. Asking again for it soon after could only repeat
-    /// that outcome (a missing credential, a recorded launch failure) while
-    /// each completion wakes the asker again, so it waits out the longest
-    /// recovery backoff.
+    /// provider, and when. An ask for it again is due once
+    /// `UNRECOVERED_RUNTIME_HOLD` has passed.
     unrecovered: BTreeMap<AgentIdV1, (AgentProviderRuntimeFenceV1, Instant)>,
 }
 
+impl StableRuntimeRequestState {
+    /// Whether a worker that started at `started` answers the Agent's ask.
+    fn answered_by(&self, agent_id: &AgentIdV1, started: Instant) -> bool {
+        self.asked.get(agent_id).is_some_and(|due| *due <= started)
+    }
+}
+
 impl StableRuntimeRequests {
-    /// True when this ask is new: the coordinator has to be woken.
-    fn ask(&self, agent_id: &AgentIdV1, runtime: &AgentProviderRuntimeFenceV1) -> bool {
+    /// Records the ask unless an outstanding one is due no later. True when
+    /// it is due now: the coordinator has to be woken. A held ask is due
+    /// later, and the coordinator's rescan starts its worker then. `None` is
+    /// a runtime that could not be read, which no hold applies to.
+    fn ask(&self, agent_id: &AgentIdV1, runtime: Option<&AgentProviderRuntimeFenceV1>) -> bool {
         let Ok(mut requests) = self.0.lock() else {
             return false;
         };
-        if requests
+        let now = Instant::now();
+        let due = requests
             .unrecovered
             .get(agent_id)
-            .is_some_and(|(left, at)| left == runtime && at.elapsed() < RECOVERY_RETRY_MAX)
-            || requests.asked.contains_key(agent_id)
-        {
+            .filter(|(left, _)| Some(left) == runtime)
+            .map_or(now, |(_, at)| (*at + UNRECOVERED_RUNTIME_HOLD).max(now));
+        // The worker that would answer this ask answers the outstanding one.
+        if requests.answered_by(agent_id, due) {
             return false;
         }
-        requests.asked.insert(agent_id.clone(), Instant::now());
-        true
+        requests.asked.insert(agent_id.clone(), due);
+        due == now
     }
 
-    /// Agents with an unanswered ask. They stay listed until answered.
-    fn asked(&self) -> Vec<AgentIdV1> {
+    /// Agents with an ask due now. They stay listed until answered.
+    fn due(&self) -> Vec<AgentIdV1> {
+        let now = Instant::now();
         self.0
             .lock()
-            .map(|requests| requests.asked.keys().cloned().collect())
+            .map(|requests| {
+                requests
+                    .asked
+                    .iter()
+                    .filter(|(_, due)| **due <= now)
+                    .map(|(agent_id, _)| agent_id.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     /// Whether a worker that started at `started` answers the Agent's ask.
     fn answers(&self, agent_id: &AgentIdV1, started: Instant) -> bool {
-        self.0.lock().is_ok_and(|requests| {
-            requests
-                .asked
-                .get(agent_id)
-                .is_some_and(|asked| *asked <= started)
-        })
+        self.0
+            .lock()
+            .is_ok_and(|requests| requests.answered_by(agent_id, started))
     }
 
     fn answer(
@@ -180,11 +210,7 @@ impl StableRuntimeRequests {
         let Ok(mut requests) = self.0.lock() else {
             return;
         };
-        if !requests
-            .asked
-            .get(agent_id)
-            .is_some_and(|asked| *asked <= started)
-        {
+        if !requests.answered_by(agent_id, started) {
             return;
         }
         requests.asked.remove(agent_id);
@@ -287,7 +313,7 @@ async fn wait_for_candidates(
                 parents.extend(
                     runtime
                         .into_iter()
-                        .chain(state.stable_runtime_requests.asked())
+                        .chain(state.stable_runtime_requests.due())
                         .filter(|agent_id| seen.insert(agent_id.as_str().to_owned())),
                 );
                 return parents;
@@ -653,8 +679,8 @@ mod tests {
         assert_eq!(backoff.failed(Some(advanced)), RECOVERY_RETRY_MIN);
     }
 
-    #[test]
-    fn an_ask_is_answered_only_by_a_worker_that_started_after_it() {
+    #[tokio::test(start_paused = true)]
+    async fn an_ask_is_answered_only_by_a_worker_that_started_once_it_is_due() {
         let agent = AgentIdV1::new("agent-asked").unwrap();
         let runtime = |generation: &str| AgentProviderRuntimeFenceV1 {
             runtime_generation: generation.into(),
@@ -662,29 +688,45 @@ mod tests {
         };
         let requests = StableRuntimeRequests::default();
         let before_ask = Instant::now();
-        std::thread::sleep(Duration::from_millis(2));
-        assert!(requests.ask(&agent, &runtime("runtime-1")));
+        tokio::time::advance(Duration::from_millis(2)).await;
+        assert!(requests.ask(&agent, Some(&runtime("runtime-1"))));
         assert!(
-            !requests.ask(&agent, &runtime("runtime-1")),
+            !requests.ask(&agent, Some(&runtime("runtime-1"))),
             "an unanswered ask does not wake the coordinator again"
         );
 
         // A worker already running may have decided before the provider
         // ended: the ask stays listed for a worker of its own.
         requests.answer(&agent, before_ask, Some(runtime("runtime-1")));
-        assert_eq!(requests.asked(), std::slice::from_ref(&agent));
+        assert_eq!(requests.due(), std::slice::from_ref(&agent));
 
-        // The next worker answers it. Asking again for the runtime it left
-        // without a provider would only repeat that outcome.
+        // The next worker answers it, leaving the runtime without a provider.
         let started = Instant::now();
         assert!(requests.answers(&agent, started));
         requests.answer(&agent, started, Some(runtime("runtime-1")));
-        assert!(requests.asked().is_empty());
-        assert!(!requests.ask(&agent, &runtime("runtime-1")));
+        assert!(requests.due().is_empty());
 
-        // Another runtime, or a recovery that left a provider, is asked for.
-        assert!(requests.ask(&agent, &runtime("runtime-2")));
+        // Asking again for that runtime could only repeat the outcome, so the
+        // ask waits out the hold. It is kept, not dropped: the input has no
+        // other wake, and a worker started before the hold ends does not
+        // answer it.
+        assert!(!requests.ask(&agent, Some(&runtime("runtime-1"))));
+        assert!(requests.due().is_empty());
+        assert!(!requests.answers(&agent, Instant::now()));
+        tokio::time::advance(UNRECOVERED_RUNTIME_HOLD).await;
+        assert_eq!(requests.due(), std::slice::from_ref(&agent));
+        assert!(requests.answers(&agent, Instant::now()));
+        requests.answer(&agent, Instant::now(), Some(runtime("runtime-1")));
+
+        // Another runtime, or one that could not be read, is asked for at
+        // once, even while a held ask waits; a recovery that left a provider
+        // ends the hold.
+        assert!(!requests.ask(&agent, Some(&runtime("runtime-1"))));
+        assert!(requests.ask(&agent, Some(&runtime("runtime-2"))));
+        assert_eq!(requests.due(), std::slice::from_ref(&agent));
+        requests.answer(&agent, Instant::now(), Some(runtime("runtime-1")));
+        assert!(requests.ask(&agent, None));
         requests.answer(&agent, Instant::now(), None);
-        assert!(requests.ask(&agent, &runtime("runtime-2")));
+        assert!(requests.ask(&agent, Some(&runtime("runtime-1"))));
     }
 }
