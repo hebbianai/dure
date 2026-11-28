@@ -5,7 +5,8 @@ export const AGENT_TRANSCRIPT_ENTRY_LIMITS = Object.freeze([20, 50]);
 
 const PAGE_ROWS = 128;
 const MAX_PAGES = 1_024;
-const MAX_ENTRIES = 10_000;
+/** The most messages one provider read may hold to be projected. */
+export const AGENT_TRANSCRIPT_MAX_ENTRIES = 10_000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/;
@@ -306,15 +307,15 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
 function validLimit(value) {
   return (
     value === null ||
-    (Number.isSafeInteger(value) && value > 0 && value <= MAX_ENTRIES)
+    (Number.isSafeInteger(value) && value > 0 && value <= AGENT_TRANSCRIPT_MAX_ENTRIES)
   );
 }
 
 function transcriptResult(bindingValue, entries, entryLimit) {
-  if (entries.length > MAX_ENTRIES) {
+  if (entries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
     fail(
       "agent_transcript_entry_limit",
-      `The transcript exceeds ${MAX_ENTRIES} entries.`,
+      `The transcript exceeds ${AGENT_TRANSCRIPT_MAX_ENTRIES} entries.`,
     );
   }
   return {
@@ -421,7 +422,7 @@ export function agentTranscriptFromProvider({
     transcript.conversationId !== source.conversationId ||
     typeof transcript.historyComplete !== "boolean" ||
     !Array.isArray(transcript.entries) ||
-    transcript.entries.length > MAX_ENTRIES
+    transcript.entries.length > AGENT_TRANSCRIPT_MAX_ENTRIES
   ) {
     fail(
       "agent_transcript_response_invalid",
@@ -505,10 +506,10 @@ export async function collectAgentTranscript({
     transcriptBinding ??= page.binding;
     if (request.direction === "tail") liveEntries = page.liveEntries;
     entries = [...page.entries, ...entries];
-    if (entryLimit === null && entries.length + liveEntries.length > MAX_ENTRIES) {
+    if (entryLimit === null && entries.length + liveEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
       fail(
         "agent_transcript_entry_limit",
-        `The transcript exceeds ${MAX_ENTRIES} entries.`,
+        `The transcript exceeds ${AGENT_TRANSCRIPT_MAX_ENTRIES} entries.`,
       );
     }
     const selectedCount = entries.length + liveEntries.length;

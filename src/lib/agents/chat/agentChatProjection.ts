@@ -147,7 +147,8 @@ export function transcriptTailFacts(
 			const { body } = row.timeline.item;
 			if (body.type === "message" && body.role === "user") {
 				lastUserKey = row.key;
-				lastUserAtMs = row.timeline.item.createdAtMs;
+				// A provider transcript records no time (0): nothing to count.
+				lastUserAtMs = row.timeline.item.createdAtMs || null;
 			}
 			if (
 				matchesActiveTurn &&

@@ -164,6 +164,11 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaShellLead")) {
 		void import("./qa/shellLead").then((probe) => probe.runShellLeadProbe());
 	}
+	if (qaParams.has("qaWorkViewLive")) {
+		void import("./qa/workViewLive").then((probe) =>
+			probe.runWorkViewLiveProbe(),
+		);
+	}
 	if (qaParams.has("qaFeedbackPanes")) {
 		void import("./qa/feedbackPanes").then(async (probe) => {
 			if (!(await cliServer))

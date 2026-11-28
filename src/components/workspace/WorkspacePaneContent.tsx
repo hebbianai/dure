@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { BriefToasts } from "@/components/Toaster";
+import { usePaneVisible } from "./usePaneVisible";
 import { useWorkspaceRuntimeActive } from "./WorkspaceRuntimeContext";
 
 /** The pane's own toast column, mounted only while the pane can be seen: a
@@ -9,14 +9,7 @@ import { useWorkspaceRuntimeActive } from "./WorkspaceRuntimeContext";
  * into a place nobody is looking (landing review 2026-09-13). Unmounted, the
  * claim is released and those toasts fall back to the workspace column. */
 function PaneToastColumn({ api }: { api: IDockviewPanelProps["api"] }) {
-	const [visible, setVisible] = useState(api.isVisible);
-	useEffect(() => {
-		setVisible(api.isVisible);
-		const subscription = api.onDidVisibilityChange(({ isVisible }) =>
-			setVisible(isVisible),
-		);
-		return () => subscription.dispose();
-	}, [api]);
+	const visible = usePaneVisible(api);
 	const desktopActive = useWorkspaceRuntimeActive();
 	if (!visible || !desktopActive) return null;
 	return (

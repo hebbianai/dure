@@ -424,30 +424,58 @@ export function nativeTranscriptToolCalls(
 	return calls.sort((left, right) => left.afterEntries - right.afterEntries);
 }
 
-/** Transcript reads joined oldest first, as one read: each is checked on its
- * own and its calls are placed after the messages of the reads before it. A
- * call a newer read records again keeps its place and takes the newer state,
- * as the reader does within one read. */
-function joinedTranscriptReads(
-	source: ProviderTranscriptSource,
-	reads: readonly ProviderConversationActivity[],
-) {
-	const entries: ReturnType<typeof agentTranscriptFromProvider>["entries"] = [];
+/** How calls an earlier read holds ended, by the results a read after its
+ * newer cursor holds, checked at the boundary like its calls: a malformed
+ * result is left out on its own, and the newer of two results for one call
+ * wins. */
+function nativeTranscriptToolResults(
+	results: unknown,
+): Map<string, ProviderToolCallState> {
+	const ended = new Map<string, ProviderToolCallState>();
+	if (!Array.isArray(results)) return ended;
+	for (const candidate of results) {
+		if (typeof candidate !== "object" || candidate === null) continue;
+		const { callId, state } = candidate as Record<string, unknown>;
+		if (
+			boundedToolText(callId) &&
+			typeof state === "string" &&
+			TOOL_CALL_STATES.has(state)
+		) {
+			ended.set(callId, state as ProviderToolCallState);
+		}
+	}
+	return ended;
+}
+
+/** One read's share of a join: how many messages it holds, its calls and
+ * the results it holds for earlier reads' calls (see `results`). */
+export interface NativeTranscriptReadCalls {
+	readonly entryCount: number;
+	readonly tools: unknown;
+	readonly results?: unknown;
+}
+
+/** The calls of consecutive transcript reads, oldest first, as one read
+ * holds them: each read is checked on its own and its calls sit after the
+ * messages of the reads before it; a call a later read records again keeps
+ * its place and takes the newer state, as the reader does within one read;
+ * and a later read's results end the earlier reads' calls. Every join of
+ * reads (older pages above the newest read, what was appended below it)
+ * goes through here. */
+export function joinedTranscriptToolCalls(
+	reads: readonly NativeTranscriptReadCalls[],
+): ProviderToolCall[] {
 	const tools: ProviderToolCall[] = [];
 	const position = new Map<string, number>();
+	let before = 0;
 	for (const read of reads) {
-		const before = entries.length;
-		for (const entry of agentTranscriptFromProvider({
-			source,
-			transcript: read,
-			entryLimit: null,
-		}).entries) {
-			entries.push(entry);
+		for (const [callId, state] of nativeTranscriptToolResults(read.results)) {
+			const earlier = position.get(callId);
+			if (earlier !== undefined) {
+				tools[earlier] = { ...(tools[earlier] as ProviderToolCall), state };
+			}
 		}
-		for (const call of nativeTranscriptToolCalls(
-			read.tools,
-			entries.length - before,
-		)) {
+		for (const call of nativeTranscriptToolCalls(read.tools, read.entryCount)) {
 			const earlier = position.get(call.callId);
 			if (earlier === undefined) {
 				position.set(call.callId, tools.length);
@@ -460,8 +488,36 @@ function joinedTranscriptReads(
 				};
 			}
 		}
+		before += read.entryCount;
 	}
-	return { entries, tools };
+	return tools;
+}
+
+/** Transcript reads joined oldest first, as one read (see
+ * `joinedTranscriptToolCalls`); each read's messages are checked on their
+ * own. */
+function joinedTranscriptReads(
+	source: ProviderTranscriptSource,
+	reads: readonly ProviderConversationActivity[],
+) {
+	const projected = reads.map((read) => ({
+		read,
+		entries: agentTranscriptFromProvider({
+			source,
+			transcript: read,
+			entryLimit: null,
+		}).entries,
+	}));
+	return {
+		entries: projected.flatMap(({ entries }) => entries),
+		tools: joinedTranscriptToolCalls(
+			projected.map(({ read, entries }) => ({
+				entryCount: entries.length,
+				tools: read.tools,
+				results: read.results,
+			})),
+		),
+	};
 }
 
 function row(
@@ -483,7 +539,8 @@ function row(
  * is shown once. Tool calls read with the transcript sit between the
  * messages they were made between, so the shared rows collapse each run of
  * them into one burst line; a call without a recorded result reads as
- * running only in the newest turn and as canceled in an earlier one. Provider
+ * running only in the newest turn and as canceled in an earlier one. While
+ * the Agent works its open turn is the page's `activeTurn`. Provider
  * entries carry no timestamps, so durations stay unset rather than
  * invented.
  *
@@ -616,6 +673,9 @@ export function nativeAgentChatPage({
 		});
 	}
 	if (!working && (!pendingRow || pendingRow.released)) closeTurn();
+	// The turn the agent works on is the live one the shared rows mark.
+	const activeTurn =
+		working && turnId !== null ? { turnId, clientMessageId: turnId } : null;
 
 	return {
 		binding: {
@@ -641,7 +701,7 @@ export function nativeAgentChatPage({
 		rows,
 		liveText: [],
 		pendingRequests: [],
-		activeTurn: null,
+		activeTurn,
 		latestFailure: null,
 		recovery: null,
 		goal: null,

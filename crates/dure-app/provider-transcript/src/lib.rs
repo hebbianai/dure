@@ -25,9 +25,10 @@ pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
 pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
-    MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, ProviderConversationActivity,
-    ProviderToolCall, ProviderToolState, ToolEvent, ToolEventParser, bounded_input,
-    claude_tool_events, codex_tool_events, pi_tool_events, tool_events_for,
+    ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
+    ProviderConversationActivity, ProviderToolCall, ProviderToolResult, ProviderToolState,
+    ToolEvent, ToolEventParser, bounded_input, claude_tool_events, codex_tool_events,
+    pi_tool_events, tool_events_for,
 };
 pub use transcript_file::{
     MAX_WINDOWS_DECODED_BYTES, TranscriptWindows, bounded_windows, transcript_name,
@@ -365,26 +366,81 @@ pub fn activity_from_file(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderConversationActivity, String> {
-    activity_page_from_file(path, provider, conversation_id, None)
+    activity_page_from_file(path, provider, conversation_id, ActivityPage::Newest)
 }
 
-/// One page of [`activity_from_file`]: the newest records, or with `before`
-/// the records that end just before an earlier page's `older_cursor`. Pages
-/// are whole records and never overlap, so an older page joins the newer one
-/// exactly where it stopped. An older page's calls still say how they ended
-/// when their results fall just past its end.
+/// Which records of a transcript one read of [`activity_page_from_file`]
+/// answers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ActivityPage {
+    /// The newest records, to the transcript's end.
+    Newest,
+    /// The records that end just before an earlier page's `older_cursor`.
+    /// Pages are whole records and never overlap, so an older page joins the
+    /// newer one exactly where it stopped. An older page's calls still say
+    /// how they ended when their results fall just past its end.
+    Before(u64),
+    /// What the provider appended since a read whose `newer_cursor` this is:
+    /// the records from there to the end, with how that read's calls ended
+    /// (`results`), within the newest read's bounds. A read that cannot reach
+    /// back to the cursor names an `older_cursor`, and the records between
+    /// are only in a whole read. Another file at the transcript's name (one
+    /// renamed over it), or one with no record starting at the cursor (cut or
+    /// rewritten), fails the read; so does a tree (Pi's), which is only read
+    /// whole.
+    After(NewerCursor),
+}
+
+/// One page of [`activity_from_file`].
 pub fn activity_page_from_file(
     path: &Path,
     provider: &str,
     conversation_id: &str,
-    before: Option<u64>,
+    page: ActivityPage,
 ) -> Result<ProviderConversationActivity, String> {
-    let limits = if before.is_some() {
-        Limits::PAGE
-    } else {
-        Limits::DEFAULT
-    };
-    activity_window(path, provider, conversation_id, limits, before, 0)
+    match page {
+        ActivityPage::Newest => {
+            activity_window(path, provider, conversation_id, Limits::NEWEST, None, 0)
+        }
+        ActivityPage::Before(before) => activity_window(
+            path,
+            provider,
+            conversation_id,
+            Limits::PAGE,
+            Some(before),
+            0,
+        ),
+        ActivityPage::After(_) if follows_branch(provider) => {
+            Err("provider transcript is only read whole".to_string())
+        }
+        ActivityPage::After(cursor) => {
+            if file_identity(path).map_err(|error| format!("read provider transcript: {error}"))?
+                != cursor.file
+            {
+                return Err("provider transcript was replaced since the newer read".to_string());
+            }
+            activity_window(
+                path,
+                provider,
+                conversation_id,
+                Limits::DEFAULT,
+                None,
+                cursor.offset,
+            )
+        }
+    }
+}
+
+/// An opaque identity of the file at `path`: the same for one file however
+/// it is appended to or renamed, another for a different file at the same
+/// name (one renamed over it). Its device and inode, or its volume and file
+/// index on Windows; comparable within one process.
+pub fn file_identity(path: &Path) -> std::io::Result<String> {
+    use std::hash::{Hash, Hasher};
+    let handle = same_file::Handle::from_path(path)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    handle.hash(&mut hasher);
+    Ok(format!("{:016x}", hasher.finish()))
 }
 
 fn activity_window(
@@ -406,10 +462,21 @@ fn activity_window(
         before,
         after,
     )?;
+    let newer_cursor = window
+        .newer_cursor
+        .map(|offset| {
+            file_identity(path)
+                .map(|file| NewerCursor { offset, file })
+                .map_err(|error| format!("read provider transcript: {error}"))
+        })
+        .transpose()?;
     Ok(ProviderConversationActivity {
         transcript: window.transcript,
         tools: window.tools,
         older_cursor: window.older_cursor,
+        size: newer_cursor.is_some().then_some(window.size),
+        newer_cursor,
+        results: window.results,
     })
 }
 
@@ -434,6 +501,14 @@ pub fn turn_parser(provider: &str) -> Option<TurnParser> {
     }
 }
 
+/// Whether a newer read can continue a provider's transcript from an earlier
+/// read's `newer_cursor` (see [`ActivityPage::After`]): every transcript this
+/// crate reads but a tree, which is only read whole.
+#[must_use]
+pub fn reads_appended(provider: &str) -> bool {
+    turn_parser(provider).is_some() && !follows_branch(provider)
+}
+
 /// Whether a provider's transcript is a tree whose reader shows one branch of
 /// it, the conversation's, rather than every record: Pi's (see [`pi`]).
 fn follows_branch(provider: &str) -> bool {
@@ -456,6 +531,17 @@ impl Limits {
         entries: MAX_TRANSCRIPT_ENTRIES,
         tool_bytes: MAX_TOOL_OUTPUT_BYTES,
         tool_calls: MAX_TOOL_CALLS,
+    };
+    /// The newest page of a view that follows the transcript: a fifth below
+    /// the bounds a view projects one read within (10,000 messages), so what
+    /// the agent appends during a turn joins it for a while before the view
+    /// needs a whole read again.
+    const NEWEST: Self = Self {
+        output: 12 * 1024 * 1024,
+        entries: 8_000,
+        tool_bytes: 6 * 1024 * 1024,
+        tool_calls: 8_000,
+        ..Self::DEFAULT
     };
     /// One older page a reader asks for on demand: small enough to answer
     /// quickly, large enough that a long conversation takes few pages.
@@ -517,6 +603,9 @@ struct TranscriptWindow {
     transcript: ProviderConversationTranscript,
     tools: Vec<ProviderToolCall>,
     older_cursor: Option<u64>,
+    newer_cursor: Option<u64>,
+    size: ActivitySize,
+    results: Vec<ProviderToolResult>,
 }
 
 /// The records of `path` that end by `before` (by default, its end) and start
@@ -574,6 +663,12 @@ fn read_window(
         (0, &bytes[..])
     };
     let records_start = offset;
+    // Just past the last record with its line break: a record the provider
+    // is still writing has none yet, and the next read starts with it. A last
+    // record whole without one is read here, and no newer read can tell
+    // where it ends, so only a whole read follows it.
+    let mut whole_through = records_start;
+    let mut unterminated_tail = false;
     // In a tree, only the conversation's branch: a branch left behind is no
     // part of what the conversation says.
     let branch = follows_branch(provider)
@@ -591,6 +686,10 @@ fn read_window(
     for raw in bytes.split_inclusive(|byte| *byte == b'\n') {
         let record_offset = offset;
         offset += raw.len() as u64;
+        let terminated = raw.last() == Some(&b'\n');
+        if terminated {
+            whole_through = offset;
+        }
         if branch
             .as_ref()
             .is_some_and(|branch| !branch.records.contains(&record_offset))
@@ -616,6 +715,7 @@ fn read_window(
                 continue;
             }
         };
+        unterminated_tail = !terminated;
         if let Some(text) =
             provider_final_response(provider, &value).filter(|text| !text.trim().is_empty())
         {
@@ -732,6 +832,13 @@ fn read_window(
             lossless = false;
         }
     }
+    // A read from a floor to the end continues the read that ended there,
+    // which holds the calls these results end.
+    let results = if before.is_none() && after > 0 {
+        window.take_earlier()
+    } else {
+        Vec::new()
+    };
     let mut tools = window.finish(0);
     if let (Some(end), Some(tool_events)) = (before, tool_events) {
         settle_last_turn(
@@ -755,6 +862,13 @@ fn read_window(
         },
         tools,
         older_cursor,
+        newer_cursor: (before.is_none() && !follows_branch(provider) && !unterminated_tail)
+            .then_some(whole_through),
+        size: ActivitySize {
+            text_bytes: output_bytes,
+            tool_bytes,
+        },
+        results,
     })
 }
 

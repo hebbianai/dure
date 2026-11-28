@@ -143,6 +143,9 @@ impl BackendActivityPage {
             },
             tools: window.finish(0),
             older_cursor,
+            newer_cursor: None,
+            size: None,
+            results: Vec::new(),
         }
     }
 }
