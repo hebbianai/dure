@@ -4894,6 +4894,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 expected_observation: None,
                 background_work: false,
                 startup_gate: None,
+                resolved_startup_gate: None,
                 turn_failure: None,
             },
         )
@@ -4945,6 +4946,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 expected_observation: None,
                 background_work: false,
                 startup_gate: None,
+                resolved_startup_gate: None,
                 turn_failure: None,
             },
         )
@@ -5140,6 +5142,7 @@ impl UnixAgentPromptFixture {
             expected_observation: None,
             background_work: false,
             startup_gate: None,
+            resolved_startup_gate: None,
             turn_failure: None,
         }
     }
@@ -5597,6 +5600,7 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
                 expected_observation: None,
                 background_work: false,
                 startup_gate: None,
+                resolved_startup_gate: None,
                 approval_request: None,
                 turn_failure: None,
             },
@@ -5723,6 +5727,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                     expected_observation: None,
                     background_work: false,
                     startup_gate: None,
+                    resolved_startup_gate: None,
                     turn_failure: None,
                 },
             )
@@ -7924,6 +7929,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
                     expected_observation: None,
                     background_work: false,
                     startup_gate: None,
+                    resolved_startup_gate: None,
                     turn_failure: None,
                 },
             )
