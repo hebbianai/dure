@@ -7,7 +7,7 @@ import {
 } from "@/lib/workspace/dock/dockRegistry";
 import {
 	type ShellRelationNode,
-	shellRowKey,
+	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { openAgentPanelOnDockview } from "@/lib/workspace/dock/openAgentPanel";
 import { useStore } from "@/store";
@@ -70,7 +70,10 @@ function fixture(width = 1600, height = 900) {
 			api,
 			desktopId,
 			agent,
-			relationFacts: { agents, shells },
+			relationFacts: {
+				agents,
+				shells: { nodes: shells, byKey: new Map(shells.map((node) => [node.key, node])) },
+			},
 			preferredPanelId,
 		});
 		expect(panelId).not.toBe(false);
@@ -84,13 +87,20 @@ function fixture(width = 1600, height = 900) {
 			title: panelId,
 			position: { referencePanel: besidePanelId, direction: "right" },
 		});
-		shells.push({
-			key: shellRowKey(desktopId, panelId),
-			desktopId,
-			panelId,
-			terminalSessionId: `term-${panelId}`,
+		const node: ShellRelationNode = {
+			key: shellNodeKey(leadSession),
 			session: leadSession,
-		});
+			panes: [
+				{
+					key: panelId,
+					desktopId,
+					sessionId: `term-${panelId}`,
+					kind: "term",
+					hmuxIdentity: { ...leadSession, runtime: "hmux_session_v1" },
+				},
+			],
+		};
+		shells.push(node);
 		return panel;
 	};
 	return { api, open, openShell };

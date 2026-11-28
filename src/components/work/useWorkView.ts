@@ -5,10 +5,7 @@
 // rows, which already find them. The list arrangement itself is
 // workViewList.
 import { useMemo } from "react";
-import {
-	useAgentManagedSummary,
-	useAgentRelations,
-} from "@/components/agents/useAgentRelations";
+import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import {
 	useAgentRevealSpaceNames,
 	useNextUp,
@@ -16,25 +13,35 @@ import {
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { type SpaceRow, useSpaces } from "@/components/spaces/useSpaces";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
+import type {
+	AgentRowFacts,
+	AgentRowManagedSummary,
+} from "@/lib/agents/agentRowModel";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
+import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { shellRowState } from "@/lib/spaces/shellRow";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
 
-/** A plain shell pane with a provider found running in it, or that agents
- * were started from. It has no Agent record, so it has no conversation or
- * large window: only its pane, and the agents it started. */
+/** A plain shell — the Hmux Session plain shell panes show — with a
+ * provider found running in it, or that agents were started from. It has
+ * no Agent record, so it has no conversation or large window: only its pane,
+ * and the agents it started. */
 export interface WorkShellEntry {
+	/** Its relation node (`shellNodeKey`). */
 	readonly key: string;
+	/** The first pane that shows it. */
 	readonly desktopId: string;
 	readonly panelId: string;
 	readonly title: string;
 	/** Its mark's state, which every shell row has (shellRowState). */
 	readonly state: AgentDisplayState;
+	/** Whether a provider runs in it. A shell without one is listed only for
+	 * the agents it started, so it has no state of its own to end with. */
+	readonly runsProvider: boolean;
 	readonly needsPerson?: NeedsPersonReason;
 	readonly projectId?: string;
 	readonly projectName?: string;
@@ -54,38 +61,43 @@ function shellEntries(
 	rows: readonly SpaceRow[],
 	relations: AgentRelations,
 ): WorkShellEntry[] {
-	return rows.flatMap((row) =>
-		row.agentId ||
-		!row.relationKey ||
-		row.hidden ||
-		(!row.provider && relations.managedBy(row.relationKey).length === 0)
-			? []
-			: [
-					{
-						key: row.relationKey,
-						desktopId: row.desktopId,
-						panelId: row.key,
-						title: row.title,
-						state: shellRowState({
-							displayState: row.displayState as AgentDisplayState | undefined,
-							sessionEnded: row.hmuxSessionEnded,
-						}),
-						...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
-						...(row.projectId ? { projectId: row.projectId } : {}),
-						...(row.projectId && row.projectName
-							? { projectName: row.projectName }
-							: {}),
-						...(row.desktopName ? { spaceName: row.desktopName } : {}),
-					},
-				],
-	);
+	const entries = new Map<string, WorkShellEntry>();
+	for (const row of rows) {
+		const key = row.relationKey;
+		// Two panes can show one shell; its first pane stands for it.
+		if (!key || !isShellNodeKey(key) || row.hidden || entries.has(key)) {
+			continue;
+		}
+		const runsProvider = Boolean(row.provider);
+		if (!runsProvider && relations.managedBy(key).length === 0) continue;
+		entries.set(key, {
+			key,
+			desktopId: row.desktopId,
+			panelId: row.key,
+			title: row.title,
+			state: shellRowState({
+				displayState: row.displayState as AgentDisplayState | undefined,
+				sessionEnded: row.hmuxSessionEnded,
+			}),
+			runsProvider,
+			...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
+			...(row.projectId ? { projectId: row.projectId } : {}),
+			...(row.projectId && row.projectName
+				? { projectName: row.projectName }
+				: {}),
+			...(row.desktopName ? { spaceName: row.desktopName } : {}),
+		});
+	}
+	return [...entries.values()];
 }
 
-/** What a plain shell pane's row reports, the way every row does: its
- * provider's state and, when the needs-person rule flags it, why, and what
- * the agents started from it amount to. */
-export function useWorkShellRowFacts(shell: WorkShellEntry): AgentRowFacts {
-	const managed = useAgentManagedSummary(shell.key);
+/** What a plain shell's row reports, the way every row does: its mark and,
+ * when the needs-person rule flags it, why, and what the agents started from
+ * it amount to when the row sums them up. */
+export function workShellRowFacts(
+	shell: WorkShellEntry,
+	managed?: AgentRowManagedSummary,
+): AgentRowFacts {
 	return {
 		agentId: shell.key,
 		title: shell.title,

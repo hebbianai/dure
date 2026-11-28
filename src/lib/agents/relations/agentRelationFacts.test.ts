@@ -4,10 +4,11 @@ import {
 	agentRelationEdges,
 	agentRelationsOf,
 	agentRelationsOfState,
+	isManagedByAnAgent,
 } from "@/lib/agents/relations/agentRelationFacts";
 import {
 	type ShellRelationNode,
-	shellRowKey,
+	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -16,17 +17,25 @@ function facts(
 	agents: readonly Agent[],
 	shells: readonly ShellRelationNode[] = [],
 ): AgentRelationFacts {
-	return { agents, shells };
+	return {
+		agents,
+		shells: { nodes: shells, byKey: new Map(shells.map((node) => [node.key, node])) },
+	};
 }
 
-/** A plain shell pane in Space `d1` holding Hmux Session `sessionId`. */
-function shell(panelId: string, sessionId: string): ShellRelationNode {
+/** Hmux Session `sessionId`, shown by plain shell panes in Space `d1`. */
+function shell(sessionId: string, ...panelIds: string[]): ShellRelationNode {
+	const session = { sessionId, workspaceId: "ws" };
 	return {
-		key: shellRowKey("d1", panelId),
-		desktopId: "d1",
-		panelId,
-		terminalSessionId: `term-${panelId}`,
-		session: { sessionId, workspaceId: "ws" },
+		key: shellNodeKey(session),
+		session,
+		panes: (panelIds.length > 0 ? panelIds : ["p-shell"]).map((panelId) => ({
+			key: panelId,
+			desktopId: "d1",
+			sessionId: `term-${panelId}`,
+			kind: "term",
+			hmuxIdentity: { ...session, runtime: "hmux_session_v1" },
+		})),
 	};
 }
 
@@ -173,9 +182,9 @@ describe("a lead in a plain shell pane", () => {
 	// `dure run` in a shell records the shell's own Hmux Session.
 	const fromShell = { sessionId: "s-shell", workspaceId: "ws" };
 
-	it("nests the Run under the one shell row holding its parent Session", () => {
+	it("nests the Run under the shell showing its parent Session", () => {
 		const worker = agent("worker", "s-worker", fromShell);
-		const lead = shell("p-shell", "s-shell");
+		const lead = shell("s-shell");
 		expect(agentRelationEdges(facts([worker], [lead]))).toEqual([
 			{ child: "worker", manager: lead.key, source: "run_parent_shell" },
 		]);
@@ -185,20 +194,18 @@ describe("a lead in a plain shell pane", () => {
 		expect(relations.roots).toEqual([lead.key]);
 	});
 
-	it("names no shell when none or several hold the Session", () => {
+	it("names no shell when none shows the Session, and one for two panes showing it", () => {
 		const worker = agent("worker", "s-worker", fromShell);
-		expect(agentRelationEdges(facts([worker], [shell("p-other", "s-other")]))).toEqual([]);
-		const twins = [shell("p-a", "s-shell"), shell("p-b", "s-shell")];
-		expect(agentRelationEdges(facts([worker], twins))).toEqual([]);
-		expect(agentRelationsOf(facts([worker], twins)).roots).toEqual([
-			"worker",
-			...twins.map((twin) => twin.key),
-		]);
+		expect(agentRelationEdges(facts([worker], [shell("s-other")]))).toEqual([]);
+		const twoPanes = shell("s-shell", "p-a", "p-b");
+		expect(agentRelationsOf(facts([worker], [twoPanes])).managerOf("worker")).toBe(
+			shellNodeKey(fromShell),
+		);
 	});
 
 	it("leaves the Session to an Agent bound to it, and a recorded lead outranks the shell", () => {
 		const worker = agent("worker", "s-worker", fromShell);
-		const terminal = shell("p-shell", "s-shell");
+		const terminal = shell("s-shell");
 		expect(
 			agentRelationEdges(facts([agent("lead", "s-shell"), worker], [terminal])),
 		).toEqual([
@@ -225,53 +232,76 @@ describe("a lead in a plain shell pane", () => {
 					agent("lead", "s-lead", fromShell),
 					agent("worker", "s-worker", { sessionId: "s-lead", workspaceId: "ws" }),
 				],
-				[shell("p-shell", "s-shell")],
+				[shell("s-shell")],
 			),
 		);
-		expect(relations.chain("worker")).toEqual([
-			shellRowKey("d1", "p-shell"),
-			"lead",
-		]);
+		expect(relations.chain("worker")).toEqual([shellNodeKey(fromShell), "lead"]);
 	});
 
-	it("keeps the forest while the shells' Sessions stay the same", () => {
+	it("keeps the forest while the shells' Sessions stay the same, wherever their panes move", () => {
 		const agents = [agent("worker", "s-worker", fromShell)];
-		const relations = agentRelationsOf(facts(agents, [shell("p-shell", "s-shell")]));
-		const moved = { ...shell("p-shell", "s-shell"), cwd: "/elsewhere" };
-		expect(agentRelationsOf(facts(agents, [moved]))).toBe(relations);
+		const relations = agentRelationsOf(facts(agents, [shell("s-shell", "p-shell")]));
+		expect(agentRelationsOf(facts(agents, [shell("s-shell", "p-moved")]))).toBe(
+			relations,
+		);
 		const closed = agentRelationsOf(facts(agents));
 		expect(closed).not.toBe(relations);
 		expect(closed.managerOf("worker")).toBeUndefined();
 	});
+});
 
-	it("reads the shells from every Space's saved layout", () => {
-		const layout = {
-			grid: {
-				root: {
-					type: "branch",
-					data: [{ type: "leaf", data: { views: ["p-shell"], id: "g" } }],
+describe("relation facts read from the store", () => {
+	const fromShell = { sessionId: "s-shell", workspaceId: "ws" };
+	const state = (patch: Partial<Parameters<typeof isManagedByAnAgent>[0]> = {}) => ({
+		agents: [
+			agent("lead", "s-lead"),
+			agent("managed", "s-managed", { sessionId: "s-lead", workspaceId: "ws" }),
+			agent("worker", "s-worker", fromShell),
+			agent("solo", "s-solo"),
+		],
+		layouts: {
+			d1: {
+				grid: {
+					root: {
+						type: "branch",
+						data: [{ type: "leaf", data: { views: ["p-shell"], id: "g" } }],
+					},
 				},
-			},
-			panels: {
-				"p-shell": {
-					id: "p-shell",
-					contentComponent: "terminal",
-					params: {
-						sessionId: "term-1",
-						binding: {
-							runtime: "hmux_session_v1",
-							sessionId: "s-shell",
-							workspaceId: "ws",
+				panels: {
+					"p-shell": {
+						id: "p-shell",
+						contentComponent: "terminal",
+						params: {
+							sessionId: "term-1",
+							binding: { runtime: "hmux_session_v1", ...fromShell },
 						},
 					},
 				},
 			},
-		};
-		const relations = agentRelationsOfState({
-			agents: [agent("worker", "s-worker", fromShell)],
-			layouts: { d1: layout },
-			spaces: [{ id: "d1", name: "Space" }],
-		});
-		expect(relations.managerOf("worker")).toBe(shellRowKey("d1", "p-shell"));
+		},
+		spaces: [{ id: "d1", name: "Space" }],
+		sessionAgentPin: {},
+		sessionAgent: {},
+		...patch,
+	});
+
+	it("reads the shells from every Space's saved layout", () => {
+		expect(agentRelationsOfState(state()).managerOf("worker")).toBe(
+			shellNodeKey(fromShell),
+		);
+	});
+
+	it("counts an agent as managed by an agent only when one follows it", () => {
+		expect(isManagedByAnAgent(state(), "managed")).toBe(true);
+		expect(isManagedByAnAgent(state(), "solo")).toBe(false);
+		// A person typed `dure run` into the plain shell: they lead it.
+		expect(isManagedByAnAgent(state(), "worker")).toBe(false);
+		// A provider running in the shell started it.
+		expect(
+			isManagedByAnAgent(state({ sessionAgent: { "term-1": "claude" } }), "worker"),
+		).toBe(true);
+		expect(
+			isManagedByAnAgent(state({ sessionAgentPin: { "term-1": "codex" } }), "worker"),
+		).toBe(true);
 	});
 });

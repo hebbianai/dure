@@ -3,6 +3,7 @@ import {
 	type AgentListRowVariant,
 	AgentRow,
 } from "@/components/agents/AgentRow";
+import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
@@ -10,10 +11,10 @@ import { Segmented } from "@/components/ui/segmented";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { Disclosure } from "@/components/ui/disclosure";
 import {
-	useWorkShellRowFacts,
 	useWorkView,
 	type WorkShellEntry,
 	type WorkView,
+	workShellRowFacts,
 } from "@/components/work/useWorkView";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
@@ -339,7 +340,7 @@ export function WorkAgentRow({
 	);
 }
 
-/** A plain shell pane's row in the list. */
+/** A plain shell's row in the list, summing up the agents it started. */
 function WorkShellRow({
 	shell,
 	selected,
@@ -349,9 +350,10 @@ function WorkShellRow({
 	selected: boolean;
 	onSelect: (key: string) => void;
 }) {
+	const managed = useAgentManagedSummary(shell.key);
 	return (
 		<AgentRow
-			row={agentRowModel(useWorkShellRowFacts(shell))}
+			row={agentRowModel(workShellRowFacts(shell, managed))}
 			selected={selected}
 			onSelect={onSelect}
 		/>

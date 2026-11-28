@@ -1,14 +1,13 @@
-// The client's relation facts, read from its Agents and its plain shell
-// rows, and the forest they build. Every edge today is a Run parent the
-// client recorded when it presented the Run (agentRunParent.ts) — the parent
-// Agent, the parent Session's lead, or the shell row that holds that Session
-// — so nothing here reads a backend or persists anything. The forest is
+// The client's relation facts, read from its Agents and its plain shells,
+// and the forest they build. Every edge today is a Run parent the client
+// recorded when it presented the Run (agentRunParent.ts) — the parent Agent,
+// the parent Session's lead, or the plain shell showing that Session — so
+// nothing here reads a backend or persists anything. The forest is
 // rebuilt only when what it reads changes — Agent ids and order, Run parents,
 // runtime Sessions and the shells' Sessions — so a title, attention or
 // output change never rebuilds it.
 import {
 	type AgentRunLead,
-	type AgentRunParentSessionV1,
 	agentRunParentKey,
 	createAgentRunLeadsResolver,
 	isAgentRunParentAgent,
@@ -21,49 +20,26 @@ import {
 	buildAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
 import {
-	type ShellRelationNode,
-	shellRelationNodesOf,
+	type ShellRelationNodeIndex,
+	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
+import { shellPaneProvider } from "@/lib/spaces/shellRow";
 import type { AppState } from "@/store";
 
 /** What the forest is built from: the Agents in start order, and the plain
- * shell rows that can be a lead. */
+ * shells that can be a lead. */
 export interface AgentRelationFacts {
 	readonly agents: readonly RunParentedAgent[];
-	readonly shells: readonly ShellRelationNode[];
+	readonly shells: ShellRelationNodeIndex;
 }
 
 const RUN_LEAD_SOURCE: Readonly<
-	Record<AgentRunLead<unknown>["by"], AgentRelationSource>
+	Record<AgentRunLead<unknown, unknown>["by"], AgentRelationSource>
 > = {
 	session: "run_parent_session",
 	recorded: "run_parent_recorded",
+	shell: "run_parent_shell",
 };
-
-/** The shell row a parent Session names: the one shell holding it, when no
- * Agent is bound to it. An Agent bound to the Session is its lead, and a
- * Session several shells hold names none of them. */
-function createShellLeadResolver({
-	agents,
-	shells,
-}: AgentRelationFacts): (parent: AgentRunParentSessionV1) => string | undefined {
-	const bound = new Set<string>();
-	for (const agent of agents) {
-		if (agent.runtimeBinding) bound.add(agentRunParentKey(agent.runtimeBinding));
-	}
-	const holders = new Map<string, string[]>();
-	for (const shell of shells) {
-		const key = agentRunParentKey(shell.session);
-		if (bound.has(key)) continue;
-		const rows = holders.get(key);
-		if (rows) rows.push(shell.key);
-		else holders.set(key, [shell.key]);
-	}
-	return (parent) => {
-		const rows = holders.get(agentRunParentKey(parent));
-		return rows?.length === 1 ? rows[0] : undefined;
-	};
-}
 
 /** Every relation fact these Agents record, with its source. A Run parent
  * that names an Agent is that fact as it is; an Agent outside this client's
@@ -71,8 +47,7 @@ function createShellLeadResolver({
 export function agentRelationEdges(
 	facts: AgentRelationFacts,
 ): AgentRelationEdge[] {
-	const leadsOf = createAgentRunLeadsResolver(facts.agents);
-	const shellOf = createShellLeadResolver(facts);
+	const leadsOf = createAgentRunLeadsResolver(facts.agents, facts.shells.nodes);
 	const edges: AgentRelationEdge[] = [];
 	for (const agent of facts.agents) {
 		const parent = agent.runParent;
@@ -83,17 +58,12 @@ export function agentRelationEdges(
 				source: "run_parent_agent",
 			});
 		}
-		for (const { lead, by } of leadsOf(agent)) {
+		for (const lead of leadsOf(agent)) {
 			edges.push({
 				child: agent.id,
-				manager: lead.id,
-				source: RUN_LEAD_SOURCE[by],
+				manager: lead.by === "shell" ? lead.lead.key : lead.lead.id,
+				source: RUN_LEAD_SOURCE[lead.by],
 			});
-		}
-		const shell =
-			parent && !isAgentRunParentAgent(parent) ? shellOf(parent) : undefined;
-		if (shell !== undefined) {
-			edges.push({ child: agent.id, manager: shell, source: "run_parent_shell" });
 		}
 	}
 	return edges;
@@ -118,11 +88,10 @@ function relationProjection({
 		);
 	}
 	// The count keeps an Agent's facts from ever reading as a shell's. A shell
-	// never has a parent, so its key and Session are all it adds.
+	// never has a parent, and its key is its Session, so the key is all it
+	// adds.
 	projection.push(String(agents.length));
-	for (const shell of shells) {
-		projection.push(shell.key, agentRunParentKey(shell.session));
-	}
+	for (const shell of shells.nodes) projection.push(shell.key);
 	return projection;
 }
 
@@ -152,7 +121,7 @@ export function agentRelationsOf(facts: AgentRelationFacts): AgentRelations {
 	const relations = buildAgentRelations(
 		[
 			...facts.agents.map((agent) => agent.id),
-			...facts.shells.map((shell) => shell.key),
+			...facts.shells.nodes.map((shell) => shell.key),
 		],
 		agentRelationEdges(facts),
 	);
@@ -165,7 +134,7 @@ export function agentRelationsOf(facts: AgentRelationFacts): AgentRelations {
 export function agentRelationFactsOf(
 	state: Pick<AppState, "agents" | "layouts" | "spaces">,
 ): AgentRelationFacts {
-	return { agents: state.agents, shells: shellRelationNodesOf(state) };
+	return { agents: state.agents, shells: shellRelationNodeIndexOf(state) };
 }
 
 /** The relations the store's facts make now, for code outside React. */
@@ -173,4 +142,23 @@ export function agentRelationsOfState(
 	state: Pick<AppState, "agents" | "layouts" | "spaces">,
 ): AgentRelations {
 	return agentRelationsOf(agentRelationFactsOf(state));
+}
+
+/** Whether an Agent's display manager is an agent that follows it: another
+ * Agent, or a provider running in the plain shell it was started from. A
+ * Run a person typed into a plain shell has that person for its lead. */
+export function isManagedByAnAgent(
+	state: Pick<
+		AppState,
+		"agents" | "layouts" | "spaces" | "sessionAgentPin" | "sessionAgent"
+	>,
+	agentId: string,
+): boolean {
+	const manager = agentRelationsOfState(state).managerOf(agentId);
+	if (manager === undefined) return false;
+	const shell = shellRelationNodeIndexOf(state).byKey.get(manager);
+	return (
+		!shell ||
+		shell.panes.some((pane) => shellPaneProvider(pane.sessionId, state) !== null)
+	);
 }

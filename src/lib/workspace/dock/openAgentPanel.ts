@@ -24,7 +24,10 @@ import type { Agent } from "@/types";
 
 const AGENT_PANE_MINIMUM_SIZE = { width: 480, height: 300 } as const;
 
-const NO_RELATION_FACTS: AgentRelationFacts = { agents: [], shells: [] };
+const NO_RELATION_FACTS: AgentRelationFacts = {
+	agents: [],
+	shells: { nodes: [], byKey: new Map() },
+};
 
 export function openAgentPanelOnDockview(
 	options: Parameters<typeof presentAgentPanelOnDockview>[0],

@@ -124,8 +124,8 @@ export function orderDesktopsWithPopouts<
 export interface LeadWorkerRow {
 	readonly key: string;
 	readonly desktopId?: string;
-	/** The row's node in the relation forest: its Agent, or the plain shell
-	 * row itself (`shellRowKey`). */
+	/** The row's node in the relation forest: its Agent, or the Hmux Session
+	 * a plain shell pane shows (`shellNodeKey`), which two panes can share. */
 	readonly relationKey?: string;
 	/** The node this row's Agent was started from, when resolved: its
 	 * display manager. */
@@ -161,18 +161,20 @@ export function nestLeadWorkers<Row extends LeadWorkerRow>(
 	if (!rows.some((row) => row.leadKey !== undefined)) {
 		return rows.map((row) => ({ row, workers: NO_WORKERS }));
 	}
+	// A node's first row in each space: two panes can show one shell.
+	const seat = (desktopId: string | undefined, node: string) =>
+		`${desktopId ?? ""}\u0000${node}`;
 	const rowByNode = new Map<string, Row>();
 	for (const row of rows) {
-		if (row.relationKey && !rowByNode.has(row.relationKey)) {
-			rowByNode.set(row.relationKey, row);
-		}
+		if (!row.relationKey) continue;
+		const key = seat(row.desktopId, row.relationKey);
+		if (!rowByNode.has(key)) rowByNode.set(key, row);
 	}
 	const leadRowOf = (row: Row): Row | undefined => {
 		if (row.leadKey === undefined || row.leadKey === row.relationKey) {
 			return undefined;
 		}
-		const lead = rowByNode.get(row.leadKey);
-		return lead?.desktopId === row.desktopId ? lead : undefined;
+		return rowByNode.get(seat(row.desktopId, row.leadKey));
 	};
 	const workersByLead = new Map<string, Row[]>();
 	const nested = new Set<string>();

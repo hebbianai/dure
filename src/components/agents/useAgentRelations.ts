@@ -17,7 +17,7 @@ import {
 	type AgentRelations,
 	summarizeAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
-import { shellRelationNodesOf } from "@/lib/agents/relations/shellRelationNodes";
+import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { useStore } from "@/store";
 
 /** Who manages whom among the window's Agents and plain shell rows. The
@@ -25,7 +25,7 @@ import { useStore } from "@/store";
  * until one changes, so the facts are compared only then. */
 export function useAgentRelations(): AgentRelations {
 	const agents = useStore((state) => state.agents);
-	const shells = useStore(shellRelationNodesOf);
+	const shells = useStore(shellRelationNodeIndexOf);
 	return useMemo(() => agentRelationsOf({ agents, shells }), [agents, shells]);
 }
 

@@ -27,11 +27,11 @@ import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkManagedList } from "@/components/work/WorkManagedList";
 import {
 	useWorkShell,
-	useWorkShellRowFacts,
+	workShellRowFacts,
 	type WorkShellEntry,
 } from "@/components/work/useWorkView";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
-import { isShellRowKey } from "@/lib/agents/relations/shellRelationNodes";
+import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -69,7 +69,7 @@ export function WorkDetailColumn({
 				marked && "bg-glass-tint",
 			)}
 		>
-			{isShellRowKey(column.key) ? (
+			{isShellNodeKey(column.key) ? (
 				<WorkShellColumn shellKey={column.key} dayStart={dayStart} />
 			) : (
 				<WorkAgentColumn
@@ -255,7 +255,7 @@ function WorkShellDetail({
 	const select = useWorkViewStore((state) => state.select);
 	const selected = useWorkViewStore((state) => state.selected);
 	// The managed fold below sums up what it manages, so the card does not.
-	const { managed: _summedUpBelow, ...cardFacts } = useWorkShellRowFacts(shell);
+	const cardFacts = workShellRowFacts(shell);
 	return (
 		<section aria-label={shell.title} className="flex min-h-0 flex-1 flex-col">
 			<header className="flex shrink-0 flex-col gap-1.5 p-3">

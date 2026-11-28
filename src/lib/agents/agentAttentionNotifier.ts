@@ -14,7 +14,7 @@ import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
-import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
+import { isManagedByAnAgent } from "@/lib/agents/relations/agentRelationFacts";
 import { agentSeatKey, chatOwnedAgent } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -250,14 +250,16 @@ export async function notifyAgentEvent(
   }
   const np = notifyPrefs();
   // Whether the event is the person's cue at all, decided once for both
-  // surfaces: the relation owner's display manager decides, an agent with no
-  // known manager tells the person as before, and the person's switch brings
-  // the old behavior back on both. Its unread dot stays.
+  // surfaces: an agent managed by another agent (the relation owner's display
+  // manager) is that agent's to follow; one with no known manager, or one a
+  // person started from a plain shell, tells the person as before; and the
+  // person's switch brings the old behavior back on both. Its unread dot
+  // stays.
   if (
     agent &&
     policy.managedAgents &&
     !np[policy.managedAgents] &&
-    agentRelationsOfState(useStore.getState()).managerOf(agent.id) !== undefined
+    isManagedByAnAgent(useStore.getState(), agent.id)
   ) {
     return skippedAgentNotification(sender, "managed_agent");
   }

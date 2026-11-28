@@ -27,9 +27,11 @@ interface WorkViewEntry {
 export interface WorkViewListFacts {
 	/** Registered Agents in start order, as the store holds them. */
 	readonly agents: readonly WorkViewEntry[];
-	/** Plain shell panes the list shows. A shell is started by no one, so
-	 * each is a top-level row, with the agents started from it below. */
-	readonly shells: readonly WorkViewEntry[];
+	/** Plain shells the list shows. A shell is started by no one, so each is
+	 * a top-level row, with the agents started from it below. One with no
+	 * provider running in it is listed only for those agents, so it has no
+	 * state of its own to end with: it is done with once they all are. */
+	readonly shells: readonly (WorkViewEntry & { readonly runsProvider: boolean })[];
 	readonly relations: AgentRelations;
 	/** Entries a person is needed for, at any depth, in Next up's order
 	 * (oldest wait first). */
@@ -151,7 +153,10 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	const waiting = new Set(needsYou);
 	// An entry is done with when it ended and is no news: nothing a person
 	// must answer and no result today. A tree folds only when all of it is.
-	const ended = new Set(facts.ended);
+	const ended = new Set([
+		...facts.ended,
+		...facts.shells.flatMap((shell) => (shell.runsProvider ? [] : [shell.key])),
+	]);
 	const results = new Set(facts.resultsToday);
 	const doneWith = (key: string) =>
 		ended.has(key) && !waiting.has(key) && !results.has(key);

@@ -189,7 +189,7 @@ describe("delegate-once intent", () => {
 		});
 		const relations = agentRelationsOf({
 			agents: [coordinator, first.agent],
-			shells: [],
+			shells: { nodes: [], byKey: new Map() },
 		});
 		expect(relations.managerOf(first.agent.id)).toBe(coordinator.id);
 		expect(relations.managersOf(first.agent.id)).toEqual([
@@ -211,7 +211,7 @@ describe("delegate-once intent", () => {
 		expect(
 			agentRelationsOf({
 				agents: [rehosted, first.agent],
-				shells: [],
+				shells: { nodes: [], byKey: new Map() },
 			}).managersOf(first.agent.id),
 		).toEqual([
 			{

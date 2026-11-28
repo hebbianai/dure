@@ -284,8 +284,8 @@ describe("workViewList", () => {
 		const list = workViewList(
 			facts([{ key: "agent", projectId: "p-app" }], [], {
 				shells: [
-					{ key: "pane:space-1:shell", projectId: "p-app" },
-					{ key: "pane:space-2:shell" },
+					{ key: "pane:space-1:shell", projectId: "p-app", runsProvider: true },
+					{ key: "pane:space-2:shell", runsProvider: true },
 				],
 			}),
 		);
@@ -298,7 +298,7 @@ describe("workViewList", () => {
 	});
 
 	it("lists the agents started from a plain shell under its row", () => {
-		const shell = { key: "pane:space-1:shell", projectId: "p-app" };
+		const shell = { key: "pane:space-1:shell", projectId: "p-app", runsProvider: false };
 		const agents = [
 			{ key: "lead", projectId: "p-app" },
 			{ key: "worker", projectId: "p-api" },
@@ -319,6 +319,31 @@ describe("workViewList", () => {
 			{ key: "lead", under: shell.key, level: 1 },
 			{ key: "worker", under: "lead", level: 2 },
 		]);
+	});
+
+	it("folds a shell with no provider as ended once everything it started has", () => {
+		const shell = { key: "shell:a", projectId: "p-app", runsProvider: false };
+		const agents = [
+			{ key: "lead", projectId: "p-app" },
+			{ key: "worker", projectId: "p-app" },
+		];
+		const relations = buildAgentRelations(
+			[...agents.map((agent) => agent.key), shell.key],
+			[edge("lead", shell.key), edge("worker", "lead")],
+		);
+		const list = (ended: string[], runsProvider = false) =>
+			workViewList(
+				facts(agents, [], {
+					shells: [{ ...shell, runsProvider }],
+					relations,
+					ended,
+				}),
+			).groups[0];
+		expect(keys(list(["worker"]).rows)).toEqual([shell.key]);
+		expect(keys(list(["lead", "worker"]).rows)).toEqual([]);
+		expect(keys(list(["lead", "worker"]).ended.rows)).toEqual([shell.key]);
+		// A provider running in it is the shell's own state, which has not ended.
+		expect(keys(list(["lead", "worker"], true).rows)).toEqual([shell.key]);
 	});
 
 	it("lists an agent at the top level when this list does not show its manager", () => {

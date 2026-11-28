@@ -8,7 +8,10 @@ import {
 } from "@/lib/agents/agentAttentionStore";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentContinuesAtMs } from "@/lib/agents/agentRowModel";
-import { shellRowKey } from "@/lib/agents/relations/shellRelationNodes";
+import {
+	shellNodeKey,
+	shellRelationNodeIndexOf,
+} from "@/lib/agents/relations/shellRelationNodes";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { needsPersonReason } from "@/lib/agents/needsPerson";
 import {
@@ -27,7 +30,7 @@ import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntim
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
-import { shellRowTitle } from "@/lib/spaces/shellRow";
+import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import {
 	createSpacesPaneProjection,
@@ -43,7 +46,6 @@ import {
 	agentRowPrompt,
 } from "@/lib/spaces/unopenedAgentPresentation";
 import {
-	getTerminalExecutionLocation,
 	getTerminalExecutionLocationRevision,
 	hasTerminalExecutionLocationObservation,
 	subscribeTerminalExecutionLocations,
@@ -111,6 +113,7 @@ export function useSpaces() {
 	// Spaces nest one level: a row's lead is its display manager, an Agent or
 	// a plain shell row.
 	const relations = useAgentRelations();
+	const shellNodes = useStore(shellRelationNodeIndexOf);
 	const desktopOrder = useMemo(
 		() => spaces.map((desktop) => desktop.id),
 		[spaces],
@@ -240,24 +243,28 @@ export function useSpaces() {
 			const agent = space.agentId ? agentById.get(space.agentId) : undefined;
 			const sessionId =
 				space.kind === "agent" ? (agent?.sessionId ?? "") : space.sessionId;
-			const executionLocation =
-				space.kind === "term"
-					? getTerminalExecutionLocation(sessionId)
-					: undefined;
-			const nestedSsh =
-				executionLocation?.kind === "ssh" ? executionLocation : undefined;
+			// A plain shell pane's facts, read as every surface naming it reads
+			// them.
+			const shell =
+				space.kind === "agent"
+					? undefined
+					: shellPaneSession(
+							{ ...space, kind: space.kind },
+							{ sessionCwd, sessionAgentPin, sessionAgent },
+						);
+			const executionLocation = shell?.executionLocation;
+			const nestedSsh = shell?.nestedSsh;
 			const executionLocationKnown =
 				!space.hmuxIdentity ||
 				(hasTerminalExecutionLocationObservation(sessionId) &&
 					executionLocation?.kind !== "unknown");
 			const effectiveKind = nestedSsh ? "ssh" : space.kind;
-			const cwd = nestedSsh
-				? ""
+			const cwd = shell
+				? shell.cwd
 				: sessionCwd[sessionId] || space.cwd || agent?.worktreePath || "";
-			const provider: Provider | null =
-				space.kind === "agent"
-					? (agent?.provider ?? null)
-					: (sessionAgentPin[sessionId] ?? sessionAgent[sessionId] ?? null);
+			const provider: Provider | null = shell
+				? shell.provider
+				: (agent?.provider ?? null);
 			const project = projectIndex.resolveByCwd(cwd);
 			const agentProject = agent
 				? projectIndex.byId.get(agent.projectId)
@@ -293,11 +300,17 @@ export function useSpaces() {
 			// Where a chosen title stands, the provider's moves to the info line.
 			const explicitAgentTitle = agent ? chosenAgentTitle(agent) : undefined;
 			// The row's node in the relation forest, and the node it nests under.
+			// A shell's node is the Hmux Session its pane shows, once the saved
+			// layout holds that pane.
+			const shellKey =
+				shell && space.hmuxIdentity
+					? shellNodeKey(space.hmuxIdentity)
+					: undefined;
 			const relationKey = agent
 				? agent.id
-				: space.agentId
-					? undefined
-					: shellRowKey(space.desktopId, space.key);
+				: shellKey && shellNodes.byKey.has(shellKey)
+					? shellKey
+					: undefined;
 			const leadKey = relationKey && relations.managerOf(relationKey);
 			const title = agent
 				? resolveAgentPaneTitle({
@@ -306,7 +319,7 @@ export function useSpaces() {
 						opaqueConversationId: agent.conversationId,
 						directoryCandidates: [cwd, agent.worktreePath],
 					})
-				: shellRowTitle({ sshTarget: nestedSsh?.target, provider, cwd });
+				: shellPaneTitle(shell ?? { cwd, provider });
 			// PaneChrome과 같은 제목 권위를 쓴다. 사용자가 지정한 이름이
 			// 있으면 그 이름을, 없으면 provider conversation title을 첫 줄에
 			// 둔다. 최근 prompt와 경로는 정보 줄에만 남는다.
@@ -464,6 +477,7 @@ export function useSpaces() {
 		agentById,
 		agentStartOrder,
 		relations,
+		shellNodes,
 		sessionCwd,
 		sessionTitle,
 		sessionAgentPin,

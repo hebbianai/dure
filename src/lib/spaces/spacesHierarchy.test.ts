@@ -263,7 +263,7 @@ describe("nestLeadWorkers", () => {
 	});
 
 	it("nests the Agents started from a plain shell under that shell's row", () => {
-		const shell = { key: "p-shell", desktopId: "d1", relationKey: "pane:d1:p-shell" };
+		const shell = { key: "p-shell", desktopId: "d1", relationKey: "shell:s-shell" };
 		const worker = { ...first, leadKey: shell.relationKey };
 		expect(
 			nestLeadWorkers([worker, shell, plain]).map(({ row, workers }) => [
@@ -276,6 +276,22 @@ describe("nestLeadWorkers", () => {
 		]);
 		const folded = { [leadWorkersFoldKey(shell.relationKey)]: true as const };
 		expect(leadWorkerRowKeys([worker, shell], folded)).toEqual(["p-shell"]);
+	});
+
+	it("nests a worker under the pane of its shell in its own space", () => {
+		// Two panes show one shell's Session: one node, a row in each space.
+		const here = { key: "p-here", desktopId: "d1", relationKey: "shell:s-shell" };
+		const there = { key: "p-there", desktopId: "d2", relationKey: "shell:s-shell" };
+		const worker = { ...first, desktopId: "d2", leadKey: "shell:s-shell" };
+		expect(
+			nestLeadWorkers([here, there, worker]).map(({ row, workers }) => [
+				row.key,
+				workers.map((entry) => entry.key),
+			]),
+		).toEqual([
+			["p-here", []],
+			["p-there", ["p-1"]],
+		]);
 	});
 
 	it("orders selection as drawn, and a closed fold keeps only the focused worker", () => {

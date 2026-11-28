@@ -49,21 +49,18 @@ function gridGroupOf(panel: IDockviewPanel | undefined) {
 		: undefined;
 }
 
-/** The pane of a relation node in this Space: an Agent's pane, or the shell
- * pane a shell node names when it is in this Space. */
+/** The pane of a relation node in this Space: an Agent's pane, or a pane
+ * here that shows a shell node's Session. */
 function relationNodePanel(
 	api: DockviewApi,
 	desktopId: string,
 	shells: AgentRelationFacts["shells"],
 ): (key: string) => IDockviewPanel | undefined {
-	const shellPanels = new Map(
-		shells.flatMap((shell) =>
-			shell.desktopId === desktopId ? [[shell.key, shell.panelId]] : [],
-		),
-	);
 	return (key) => {
-		const panelId = shellPanels.get(key);
-		return panelId === undefined ? findAgentPanel(api, key) : api.getPanel(panelId);
+		const shell = shells.byKey.get(key);
+		if (!shell) return findAgentPanel(api, key);
+		const pane = shell.panes.find((candidate) => candidate.desktopId === desktopId);
+		return pane ? api.getPanel(pane.key) : undefined;
 	};
 }
 

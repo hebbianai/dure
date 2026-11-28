@@ -22,6 +22,7 @@ import {
 	workGroupKey,
 } from "@/lib/work/workViewList";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
+import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
 import {
@@ -270,6 +271,20 @@ describe("ended agents", () => {
 	});
 });
 
+/** A plain shell pane's Hmux Session, and the key its shell is listed by. */
+const hmuxBinding = (sessionId: string) => ({
+	runtime: "hmux_session_v1",
+	sessionId,
+	workspaceId: "workspace-1",
+});
+const shellKeyOf = (sessionId: string) =>
+	shellNodeKey({ sessionId, workspaceId: "workspace-1" });
+/** A row by its key, which a shell's quotes keep out of a plain selector. */
+const rowOf = (key: string) =>
+	Array.from(document.querySelectorAll<HTMLElement>("[data-agent-row-key]")).find(
+		(row) => row.dataset.agentRowKey === key,
+	);
+
 describe("providers in plain shell panes", () => {
 	it("lists a provider found in a shell pane in its project and leaves plain shells to Spaces", () => {
 		useStore.setState({
@@ -279,11 +294,19 @@ describe("providers in plain shell panes", () => {
 					panels: {
 						"term:claude": {
 							contentComponent: "terminal",
-							params: { sessionId: "shell-claude", cwd: "/app" },
+							params: {
+								sessionId: "shell-claude",
+								cwd: "/app",
+								binding: hmuxBinding("hmux-claude"),
+							},
 						},
 						"term:plain": {
 							contentComponent: "terminal",
-							params: { sessionId: "shell-plain", cwd: "/app" },
+							params: {
+								sessionId: "shell-plain",
+								cwd: "/app",
+								binding: hmuxBinding("hmux-plain"),
+							},
 						},
 					},
 				},
@@ -293,10 +316,10 @@ describe("providers in plain shell panes", () => {
 		render(<WorkPane />);
 		const app = screen.getByRole("region", { name: "app" });
 		const shell = within(app).getByText(PROVIDERS.claude.label);
-		expect(rowTitles()).not.toContain("pane:space-a:term:plain");
+		expect(rowTitles()).not.toContain(shellKeyOf("hmux-plain"));
 
 		act(() => (shell.closest("button") as HTMLButtonElement).click());
-		expect(useWorkViewStore.getState().selected).toBe("pane:space-a:term:claude");
+		expect(useWorkViewStore.getState().selected).toBe(shellKeyOf("hmux-claude"));
 		cleanup();
 		render(<WorkMain />);
 		act(() =>
@@ -310,7 +333,7 @@ describe("providers in plain shell panes", () => {
 describe("a lead in a plain shell pane", () => {
 	// A person ran `dure run` in a plain shell: the Run records the shell's
 	// Hmux Session, which no Agent owns, and no provider runs in it now.
-	const shellKey = "pane:space-a:term:lead";
+	const shellKey = shellKeyOf("hmux-shell");
 	beforeEach(() => {
 		useStore.setState({
 			agents: [
@@ -334,11 +357,7 @@ describe("a lead in a plain shell pane", () => {
 							params: {
 								sessionId: "shell-lead",
 								cwd: "/app",
-								binding: {
-									runtime: "hmux_session_v1",
-									sessionId: "hmux-shell",
-									workspaceId: "workspace-1",
-								},
+								binding: hmuxBinding("hmux-shell"),
 							},
 						},
 					},
@@ -352,7 +371,7 @@ describe("a lead in a plain shell pane", () => {
 		render(<WorkPane />);
 		expect(rowTitles()).toContain(shellKey);
 		expect(rowTitles()).not.toContain("started");
-		const shellRow = document.querySelector(`[data-agent-row-key="${shellKey}"]`);
+		const shellRow = rowOf(shellKey);
 		expect(shellRow?.textContent).toContain(t("agents.row.manages", { n: 1 }));
 		act(() => useWorkViewStore.getState().setDepth("all"));
 		const order = rowTitles();
@@ -376,9 +395,7 @@ describe("a lead in a plain shell pane", () => {
 	// The shell's row and its card draw a mark from the status table, as
 	// every row does.
 	const shellMarks = (title = "app") => {
-		const row = document.querySelector(
-			`[data-agent-row-key="${shellKey}"] .agent-status-dot`,
-		);
+		const row = rowOf(shellKey)?.querySelector(".agent-status-dot");
 		const card = screen
 			.getByRole("region", { name: title })
 			.querySelector(".agent-status-dot");
