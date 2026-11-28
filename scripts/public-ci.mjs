@@ -7,11 +7,11 @@
 // path classifier.
 //
 // Pushes to main share one concurrency group: one push run runs, one waits, and
-// a newer push replaces the waiting run. A push run is therefore planned from
-// the newest earlier main commit that a successful run of this workflow already
-// checked, not from its own before..after range, so the range of a replaced run
-// is checked by the run that replaced it. A failed or cancelled run never
-// advances that base.
+// a newer push replaces the waiting run. Main push and dispatch runs therefore
+// check from the newest earlier main commit that a successful run of this
+// workflow already checked, not from their own before..after range, so the
+// range of a replaced run is checked by the run that replaced it. A failed or
+// cancelled run never advances that base, and a failed lookup fails the run.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
@@ -23,8 +23,8 @@ import {
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 const WORKFLOW_FILE = "public-repository.yml";
-// Both events plan their own complete change (a dispatch runs every check), so
-// a successful run of either is evidence for its head commit.
+// Both events check whitespace from the push base, and a dispatch runs every
+// code check, so a successful run of either is evidence for its head commit.
 const CHECKED_MAIN_EVENTS = new Set(["push", "workflow_dispatch"]);
 // How far back the first-parent history is searched for a checked commit.
 const PUSH_BASE_SEARCH_DEPTH = 500;
@@ -84,23 +84,32 @@ export function checkedMainCommits(listing) {
 }
 
 /**
- * The base a main push run plans from: the newest strict first-parent ancestor
- * of head with a successful run, or null when none is found, which plans every
- * check. A run never plans from its own commit, so rerunning a green run checks
- * its code again instead of erasing its release evidence.
+ * Where a main run's range starts: the newest strict first-parent ancestor of
+ * head with a successful run (checked: true). Without one in the searched
+ * window it is the oldest commit searched (checked: false), and the run plans
+ * every check. A run never starts from its own commit, so rerunning a green run
+ * checks its code again instead of erasing its release evidence.
  */
-export function findPushBase({ head, checked, cwd = process.cwd(), environment = process.env }) {
-  if (!COMMIT_SHA.test(head ?? "")) return null;
-  const history = gitIn(cwd, environment)([
+export function findPushBase({
+  head,
+  checkedCommits,
+  cwd = process.cwd(),
+  environment = process.env,
+  depth = PUSH_BASE_SEARCH_DEPTH,
+}) {
+  if (!COMMIT_SHA.test(head ?? "")) throw new Error("push base lookup needs the full head commit");
+  const ancestors = gitIn(cwd, environment)([
     "rev-list",
     "--first-parent",
-    `--max-count=${PUSH_BASE_SEARCH_DEPTH + 1}`,
+    `--max-count=${depth + 1}`,
     head,
   ])
     .toString()
     .trim()
-    .split("\n");
-  return history.slice(1).find((commit) => checked.has(commit)) ?? null;
+    .split("\n")
+    .slice(1);
+  const base = ancestors.find((commit) => checkedCommits.has(commit));
+  return base ? { base, checked: true } : { base: ancestors.at(-1) ?? null, checked: false };
 }
 
 function listSuccessfulMainRuns(environment) {
@@ -198,16 +207,15 @@ function main() {
     );
     console.log(JSON.stringify(plan));
   } else if (command === "push-base") {
+    // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
-    let base = null;
-    try {
-      base = findPushBase({ head, checked: checkedMainCommits(listSuccessfulMainRuns(process.env)) });
-    } catch (error) {
-      console.log(`::warning::No checked main commit found, so every check runs: ${error.message}`);
-    }
-    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\n`);
-    console.log(JSON.stringify({ head, base }));
+    const { base, checked } = findPushBase({
+      head,
+      checkedCommits: checkedMainCommits(listSuccessfulMainRuns(process.env)),
+    });
+    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\n`);
+    console.log(JSON.stringify({ head, base, checked }));
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");

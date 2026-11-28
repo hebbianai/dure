@@ -71,17 +71,39 @@ describe("release queue wait summary", () => {
     );
   });
 
-  it("runs last in every release, on Linux, read-only and without failing the release", () => {
+  it("refuses an unbounded job listing", () => {
+    const routes = { [`repos/${repository}/actions/runs/1`]: run(1) };
+    for (let page = 1; page <= 6; page += 1) {
+      routes[jobsRoute(1, page)] = { total_count: 1000, jobs: [macJob("2026-11-29T00:00:00Z", "2026-11-29T00:00:01Z")] };
+    }
+    const { api, requested } = fakeApi(routes);
+    expect(() => releaseQueueWaitSummary({ api, repository, releaseRunId: "1", sourceSha: "" })).toThrow(
+      /more than 5 pages/,
+    );
+    expect(requested).not.toContain(jobsRoute(1, 6));
+  });
+
+  it("runs last in every release, on Linux, read-only and never failing or cancelling the run", () => {
     const job = release.jobs["queue-wait"];
     const others = Object.keys(release.jobs).filter((name) => name !== "queue-wait");
     expect([...job.needs].sort()).toEqual(others.sort());
+    // Also after a cancelled release, whose stalled wait matters most.
     expect(job.if).toBe("always()");
     expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect(job.permissions).toEqual({ actions: "read", contents: "read" });
-    // Publication requires a successful release run.
+    // Publication requires a successful release run, and a job timeout ends as
+    // cancelled: every step is bounded below the job timeout and cannot fail.
     expect(job["continue-on-error"]).toBe(true);
+    for (const step of job.steps) {
+      expect(step["continue-on-error"], step.name ?? step.uses).toBe(true);
+      expect(step["timeout-minutes"], step.name ?? step.uses).toBeGreaterThan(0);
+    }
+    const stepMinutes = job.steps.reduce((total, step) => total + step["timeout-minutes"], 0);
+    expect(stepMinutes).toBeLessThan(job["timeout-minutes"]);
     const report = job.steps.at(-1);
-    expect(report.run).toBe('node scripts/release-queue-wait.mjs "$GITHUB_RUN_ID" "$SOURCE_SHA"');
+    expect(report.run).toMatch(
+      /^timeout 90 node scripts\/release-queue-wait\.mjs "\$GITHUB_RUN_ID" "\$SOURCE_SHA" \|\|\s+echo "::warning::/,
+    );
     expect(report.env).toEqual({
       GH_TOKEN: "${{ github.token }}",
       SOURCE_SHA: "${{ needs.source.outputs.source_sha }}",

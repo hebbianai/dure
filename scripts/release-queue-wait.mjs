@@ -10,10 +10,12 @@ const FULL_SHA = /^[0-9a-f]{40}$/i;
 const RUN_ID = /^[1-9]\d*$/;
 const PUBLIC_CI_WORKFLOW = "public-repository.yml";
 const PUBLIC_CI_RUN_LIMIT = 5;
+// A release lists about a dozen jobs and public CI about fifty.
+const JOB_PAGE_LIMIT = 5;
 
 function latestJobs(api, repository, runId) {
   const jobs = [];
-  for (let page = 1; ; page += 1) {
+  for (let page = 1; page <= JOB_PAGE_LIMIT; page += 1) {
     const listing = api(
       `repos/${repository}/actions/runs/${runId}/jobs?filter=latest&per_page=100&page=${page}`,
     );
@@ -21,6 +23,7 @@ function latestJobs(api, repository, runId) {
     jobs.push(...listing.jobs);
     if (listing.jobs.length === 0 || jobs.length >= listing.total_count) return jobs;
   }
+  throw new Error(`run ${runId} lists more than ${JOB_PAGE_LIMIT} pages of jobs`);
 }
 
 function runSection(api, repository, run, title, nowMs) {

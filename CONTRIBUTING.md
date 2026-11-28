@@ -403,11 +403,14 @@ app core, desktop and relay check. A failed classification or an unexpectedly sk
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. Pushes
 to `main` share one queue: the running push run always finishes, and a newer
-push replaces the push run waiting behind it. Each push run is planned from the
-newest earlier `main` commit that a successful run of this workflow checked,
-so it also covers the range of any run it replaced; a failed or cancelled run
-never moves that starting point, and without one the push runs the complete
-checks. Manual dispatches are never cancelled. Mobile web, app core and relay
+push replaces the push run waiting behind it, so push runs no longer overlap. A
+rerun of an older push run queues on its own and replaces nothing. Pushes and
+manual dispatches on `main` check from the newest earlier `main` commit that a
+successful run of this workflow checked, so they also cover the range of any run
+that was replaced; a failed or cancelled run never moves that starting point. If
+the lookup fails, the run fails. If none of the last 500 `main` commits was
+checked, the run starts from the oldest of them and runs the complete checks.
+Manual dispatches are never cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol is formatted, tested
 and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the

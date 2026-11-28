@@ -13,11 +13,14 @@ permissions:
 concurrency:
   # A newer PR update supersedes the older run of that PR. Pushes to main share
   # one group: the running push run finishes, and a newer push replaces the one
-  # waiting behind it. Each push run plans from the last main commit a
+  # waiting behind it. Each main run checks from the last main commit a
   # successful run checked (see the plan job), so a replaced run's range is
-  # checked by the run that replaced it. Every manual dispatch has its own group
-  # and keeps the full checks it requested.
-  group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.ref_name || github.run_id }}
+  # checked by the run that replaced it. The trade-off: push runs no longer
+  # overlap, so a push waits for the running push run, and the hosted macOS
+  # pool holds at most one push fan-out. A rerun of an older push run gets its
+  # own group, so it cannot replace HEAD's waiting run. Every manual dispatch
+  # has its own group and keeps the full checks it requested.
+  group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == '1' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -27,7 +30,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # Only the push base lookup reads this workflow's earlier runs.
+      # Only the push base step reads earlier runs. It stays a step: a separate
+      # job would be skipped on pull requests, and GitHub then also skips every
+      # job below it whose condition has no status function.
       actions: read
     outputs:
       push_base: ${{ steps.push-base.outputs.sha }}
@@ -45,27 +50,29 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # Without a checked earlier commit the output stays empty and the plan
-      # runs every check.
+      # Main pushes and dispatches check from the newest earlier main commit
+      # that a successful run checked. Any lookup error fails this job, and with
+      # it the run, so the base never moves past an unchecked range.
       - name: Find the last checked main commit
         id: push-base
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs push-base
+      # A push base that no successful run checked selects every check.
       - name: Classify the complete change
         id: plan
         env:
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || steps.push-base.outputs.sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
     name: Documentation checks
-    # A push checks the same range as its plan; before is the fallback when no
-    # checked earlier commit was found.
+    # A main push or dispatch checks whitespace from its push base, so a
+    # replaced run's range is checked too. Other dispatches check HEAD.
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -76,7 +83,7 @@ jobs:
           persist-credentials: false
       - name: Check diff whitespace
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || needs.plan.outputs.push_base || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || needs.plan.outputs.push_base }}
         run: |
           if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
             git show --format= --check HEAD
