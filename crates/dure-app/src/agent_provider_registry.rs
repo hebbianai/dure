@@ -38,10 +38,9 @@ pub struct AgentProviderSessionLaunchPlanV1 {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AgentProviderPromptTargetV1 {
-    /// The Host types the first prompt once the provider reports, through
-    /// its own events, that it can take input.
     #[default]
     ProviderEvent,
+    ProcessObserved,
     /// The provider CLI consumes the first prompt as part of its launch argv.
     /// The managed-create identity therefore owns both process creation and
     /// initial prompt at-most-once semantics.

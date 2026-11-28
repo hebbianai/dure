@@ -89,8 +89,8 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
 pub(crate) type StartupGateReportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
-/// What the Host's agent state says about the provider's first prompt, whether
-/// the launch command carried it or the Host typed it.
+/// What the Host's agent state says about a prompt the launch command handed
+/// the provider.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchPromptObservation {
     /// The provider started a turn: it took the prompt up.
@@ -100,7 +100,7 @@ pub(crate) enum LaunchPromptObservation {
     InputRequired,
 }
 
-/// What the start of a provider's first turn proves about its first prompt.
+/// What the start of a provider's first turn proves about its launch prompt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchPromptWatch {
     /// The turn start is the prompt taken up. Codex asks for sign-in before
@@ -672,6 +672,7 @@ mod permission_tests {
             "--settings".into(),
             r#"{"hooks":{"SessionStart":[]}}"#.into(),
         ];
+        request.initial_prompt = Some("keep this prompt".into());
         request.provider_resume = WorkflowSessionResumePlanV1::from_arguments(
             Some(vec![
                 "--settings".into(),
@@ -691,8 +692,7 @@ mod permission_tests {
         assert!(memory.is_dir());
         assert!(!memory.starts_with(&profile));
         assert_eq!(settings["hooks"]["SessionStart"], serde_json::json!([]));
-        // Claude's brief is typed once it is ready, never carried here (#865).
-        assert_eq!(managed.command().len(), 3);
+        assert_eq!(managed.command().last().unwrap(), "keep this prompt");
         assert_eq!(managed.provider_state_environment(), &environment);
         let recipe = ManagedRehostSourceRecipe::from_create_request(&managed)
             .unwrap()
@@ -1237,7 +1237,8 @@ fn deliver_agent_prompt(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,
                 ),
-            AgentProviderPromptTargetV1::LaunchArgument => surface
+            AgentProviderPromptTargetV1::ProcessObserved
+            | AgentProviderPromptTargetV1::LaunchArgument => surface
                 .send_process_observed_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,

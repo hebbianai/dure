@@ -295,22 +295,18 @@ mod tests {
             &plan.arguments[plan.arguments.len() - 4..],
             ["resume", "conversation-1", "--", "ship 'this' safely\nnow"]
         );
-        // Claude's brief is typed once it is ready, never carried on its
-        // command line (#865).
         let claude_command = fresh_command("claude", PermissionMode::Default).unwrap();
-        let (claude_plan, claude_accepted) = reviewed_create_plan(
-            "claude",
-            PermissionMode::Default,
-            None,
-            &claude_command,
-            Some("ship it"),
-        )
-        .unwrap();
-        assert!(!claude_accepted);
-        assert!(!claude_plan
-            .arguments
-            .iter()
-            .any(|argument| argument == "ship it"));
+        assert!(
+            reviewed_create_plan(
+                "claude",
+                PermissionMode::Default,
+                None,
+                &claude_command,
+                Some("ship it"),
+            )
+            .unwrap()
+            .1
+        );
 
         assert!(reviewed_command_accepts_launch_prompt(
             "codex",
