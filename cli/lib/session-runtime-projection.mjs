@@ -61,6 +61,22 @@ function heldPrompts(value, lifecycle) {
   return { count: Number(value.count), sinceMs: Number(value.since_unix_ms) };
 }
 
+// Why the provider's last turn ended on an API error, as its adapter reported
+// it to the Host (Claude reports its 5-hour, weekly and per-model limits as
+// rate_limit). The Host keeps it only beside that error episode at a waiting
+// prompt; any other pairing, or a reason this client does not know, is absent.
+const TURN_FAILURES = new Set(["usage_limit", "rate_limit", "provider_error"]);
+
+function turnFailure(value) {
+  return TURN_FAILURES.has(value.turn_failure) &&
+    value.lifecycle === "running" &&
+    value.activity === "waiting" &&
+    value.attention === "error" &&
+    value.attention_id !== null
+    ? value.turn_failure
+    : null;
+}
+
 // Project the Host's observation; terminal output and client state never infer it.
 export function agentRuntimeState(value, generation, outputSequence) {
   if (
@@ -93,6 +109,7 @@ export function agentRuntimeState(value, generation, outputSequence) {
     ...(heldPrompts(value.held_prompts, value.lifecycle)
       ? { heldPrompts: heldPrompts(value.held_prompts, value.lifecycle) }
       : {}),
+    ...(turnFailure(value) ? { turnFailure: turnFailure(value) } : {}),
   };
 }
 

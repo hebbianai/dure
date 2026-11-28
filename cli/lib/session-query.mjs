@@ -1064,10 +1064,13 @@ export function sessionQueryExitCode(report) {
 }
 
 // A provider that needs input or approval is not merely waiting: the Host's
-// attention is what the person has to act on, so it takes the column.
+// attention is what the person has to act on, so it takes the column. A failed
+// turn names why it failed when the Host knows, such as error:rate_limit.
 function activityColumn(state) {
   if (!state) return "-";
-  if (state.attention !== "none") return state.attention;
+  if (state.attention !== "none") {
+    return state.turnFailure ? `${state.attention}:${state.turnFailure}` : state.attention;
+  }
   return state.backgroundWork ? "waiting+background" : state.activity;
 }
 

@@ -1813,6 +1813,13 @@ IDLE and idleSinceMs say how long, and since when (Unix ms), the Host has seen a
 agent waiting at a quiet prompt; runtime.semanticIdleMs is the raw age. IDLE shows
 - and idleSinceMs is null while the agent works or needs input or approval, and
 when the Host cannot say.
+ACTIVITY shows error:usage_limit, error:rate_limit or error:provider_error, and
+runtime.agentRuntimeState.turnFailure the same reason, when the agent's last
+turn failed and its provider said why. Claude reports its 5-hour, weekly and
+per-model limits as rate_limit. The reason stays until another turn starts: the
+provider does not retry, a reset alone does not wake the agent, and a message
+sent before the reset starts a turn that stops the same way. Hosts that predate
+the reason show error.
 HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
 since when. They wait until that text is sent or cleared in the terminal; Dure

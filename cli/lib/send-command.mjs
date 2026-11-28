@@ -75,6 +75,9 @@ never stored fails with message_submission_refused, names the refusal code and k
 tracking file, and can be sent again. Only an unreadable outcome stays unknown; inspect
 it with 'dure wait --message' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
+A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
+stopped at its provider's limit: a message sent before the limit resets starts a
+turn that stops the same way, and the reset alone does not wake it.
 The provider owns whether Enter submits immediately or queues terminal input.
 Nothing reports later whether the agent read terminal input: a provider stopped at a
 usage limit or signed out leaves it unread. When you need to know, send with --track;

@@ -119,6 +119,27 @@ describe("Host runtime state in session inspection", () => {
     },
   );
 
+  const failed = { ...state, attention: "error", attention_id: "attention-2" };
+
+  it.each([
+    ["usage_limit", "local"], ["rate_limit", "ssh"], ["provider_error", "local"],
+  ])("says the failed turn stopped at %s through the %s backend", async (turnFailure, transport) => {
+    const session = await query(hmuxSession(1, { agentRuntimeState: { ...failed, turn_failure: turnFailure } }), transport);
+    expect(session.runtime.agentRuntimeState).toMatchObject({ attention: "error", turnFailure });
+  });
+
+  it.each([
+    ["an older Host", failed],
+    ["an unknown reason", { ...failed, turn_failure: "future_reason" }],
+    ["a pending approval", { ...state, turn_failure: "usage_limit" }],
+    ["a new turn", { ...failed, activity: "working", turn_failure: "usage_limit" }],
+    ["an error without its episode", { ...failed, attention_id: null, turn_failure: "usage_limit" }],
+  ])("reports no turn failure for %s", async (_, agentRuntimeState) => {
+    const session = await query(hmuxSession(1, { agentRuntimeState }));
+    expect(session.runtime.agentRuntimeState).not.toBeNull();
+    expect(session.runtime.agentRuntimeState).not.toHaveProperty("turnFailure");
+  });
+
   const quiet = { ...state, attention: "none", attention_id: null };
 
   it.each(["local", "ssh"])("says since when a quiet agent has been idle through the %s backend", async (transport) => {
