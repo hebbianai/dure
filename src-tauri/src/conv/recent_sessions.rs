@@ -2,7 +2,7 @@
 use dure_provider_profile::transcript::{provider_final_response, ProviderTranscriptEntry};
 use dure_provider_profile::background_work::{read_claude_background_work, BackgroundWorkList};
 pub use dure_provider_profile::transcript::{
-    ActivityPage, ConversationTurnRole, ProviderConversationActivity,
+    ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
     ProviderConversationTranscript,
 };
 use dure_provider_profile::transcript::{
@@ -3746,7 +3746,7 @@ mod tests {
             &profiles,
             "claude",
             conversation_id,
-            ActivityPage::After(activity.newer_cursor.unwrap()),
+            ActivityPage::After(activity.newer_cursor.clone().unwrap()),
         )
         .unwrap();
         assert!(newer.transcript.entries.is_empty());

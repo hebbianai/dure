@@ -10,10 +10,9 @@ import {
 
 const source = { provider: "claude", conversationId: "conversation-1" };
 
-function read(
-	texts: string[],
-	newerCursor?: number,
-): ProviderConversationActivity {
+const cursorAt = (offset: number) => ({ offset, file: "file-1" });
+
+function read(texts: string[], offset?: number): ProviderConversationActivity {
 	return {
 		schemaVersion: 1,
 		provider: "claude",
@@ -21,14 +20,15 @@ function read(
 		historyComplete: true,
 		finalResponse: null,
 		entries: texts.map((text) => ({ role: "agent" as const, text })),
-		newerCursor,
+		newerCursor: offset === undefined ? undefined : cursorAt(offset),
+		size: { textBytes: texts.join("").length, toolBytes: 0 },
 	};
 }
 
 /** A desktop whose reads answer when the test says. */
 function desktop() {
 	const answers: Array<{
-		after?: number;
+		after?: { offset: number; file: string };
 		answer(value: ProviderConversationActivity): void;
 		fail(): void;
 	}> = [];
@@ -127,7 +127,7 @@ describe("NativeTranscriptReads", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(io.follow).toHaveBeenCalledTimes(1);
 		// The follow's first read continues the newest read.
-		expect(answers[1]?.after).toBe(10);
+		expect(answers[1]?.after).toEqual(cursorAt(10));
 		answers[1]?.answer(read(["two"], 20));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(
@@ -137,7 +137,7 @@ describe("NativeTranscriptReads", () => {
 
 		report("changed");
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(answers[2]?.after).toBe(20);
+		expect(answers[2]?.after).toEqual(cursorAt(20));
 
 		pane();
 		expect(unfollow).not.toHaveBeenCalled();
@@ -160,6 +160,38 @@ describe("NativeTranscriptReads", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(reads.snapshot("owner")?.cursor).toBe("c1");
 		expect(reads.readFailure("owner")).toBeUndefined();
+	});
+
+	it("keeps the rows a follow joined when a whole read lands behind them", async () => {
+		const { reads, answers } = desktop();
+		reads.retain("owner");
+		reads.readAt("owner", at("c1"));
+		answers[0]?.answer(read(["one"], 10));
+		await vi.advanceTimersByTimeAsync(0);
+		reads.follow("owner", source);
+		await vi.advanceTimersByTimeAsync(0);
+		// The turn ends while the follow's read is on its way.
+		reads.readAt("owner", at("c2"));
+		answers[1]?.answer(read(["two"], 20));
+		await vi.advanceTimersByTimeAsync(0);
+		answers[2]?.answer(read(["one"], 10));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(reads.snapshot("owner")?.cursor).toBe("c2");
+		expect(
+			reads.snapshot("owner")?.transcript.entries.map((entry) => entry.text),
+		).toEqual(["one", "two"]);
+	});
+
+	it("starts a new follow after one ended on its own", async () => {
+		const { io, reads, report } = desktop();
+		reads.retain("owner");
+		const first = reads.follow("owner", source);
+		await vi.advanceTimersByTimeAsync(0);
+		report("ended");
+		first();
+		reads.follow("owner", source);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(io.follow).toHaveBeenCalledTimes(2);
 	});
 
 	it("ends the follow when the last surface lets the conversation go", async () => {

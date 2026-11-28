@@ -138,6 +138,10 @@ const agents: Agent[] = [
 	chatty,
 ];
 
+/** Where newer records begin in the fixture's transcript file. */
+const at = (offset: number) => ({ offset, file: "file-d" });
+const size = { textBytes: 40, toolBytes: 0 };
+
 const transcript = {
 	schemaVersion: 1,
 	provider: "codex",
@@ -570,16 +574,21 @@ describe("Work detail", () => {
 			},
 		);
 		mocks.read.mockImplementation(
-			async (_provider: string, _id: string, options: { after?: number }) =>
+			async (
+				_provider: string,
+				_id: string,
+				options: { after?: { offset: number; file: string } },
+			) =>
 				options.after === undefined
-					? { ...transcript, finalResponse: null, newerCursor: 100 }
-					: options.after === 100
+					? { ...transcript, finalResponse: null, newerCursor: at(100), size }
+					: options.after.offset === 100
 						? {
 								...transcript,
 								entries: [{ role: "agent", text: "Running the suite" }],
-								newerCursor: 160,
+								newerCursor: at(160),
+								size,
 							}
-						: { ...transcript, entries: [], newerCursor: options.after },
+						: { ...transcript, entries: [], newerCursor: options.after, size },
 		);
 		runtimeOfD({ activity: "working" }, "working");
 		useWorkViewStore.getState().select("d");
@@ -604,11 +613,11 @@ describe("Work detail", () => {
 		// Only what was appended is read again, never the whole transcript.
 		expect(mocks.read).toHaveBeenCalledWith("codex", "conversation-d", {
 			includeTools: true,
-			after: 100,
+			after: at(100),
 		});
 		expect(
 			mocks.read.mock.calls.filter(
-				([, , options]) => (options as { after?: number }).after === undefined,
+				([, , options]) => (options as { after?: unknown }).after === undefined,
 			),
 		).toHaveLength(1);
 
@@ -623,7 +632,7 @@ describe("Work detail", () => {
 		let written = false;
 		mocks.read.mockImplementation(async () => {
 			if (!written) throw new Error("provider transcript is not written yet");
-			return { ...transcript, finalResponse: null, newerCursor: 80 };
+			return { ...transcript, finalResponse: null, newerCursor: at(80), size };
 		});
 		mocks.follow.mockImplementation(async () => {
 			if (!written) {

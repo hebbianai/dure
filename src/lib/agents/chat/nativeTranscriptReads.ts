@@ -6,9 +6,11 @@ import {
 import {
 	followNativeTranscript,
 	readFollowedTranscript,
+	readsFurther,
 } from "@/lib/agents/chat/nativeTranscriptFollow";
 import {
 	followProviderConversationTranscript,
+	type NewerTranscriptCursor,
 	type ProviderConversationActivity,
 	type ProviderTranscriptFollowMessage,
 	readProviderConversationTranscript,
@@ -24,7 +26,7 @@ export interface NativeTranscriptSource {
 export interface NativeTranscriptReadIo {
 	read(
 		source: NativeTranscriptSource,
-		after?: number,
+		after?: NewerTranscriptCursor,
 	): Promise<ProviderConversationActivity>;
 	follow(
 		source: NativeTranscriptSource,
@@ -119,10 +121,18 @@ export class NativeTranscriptReads {
 		const entry = this.entries.get(ownerKey);
 		if (!entry) return () => {};
 		entry.followers += 1;
-		entry.endFollow ??= followNativeTranscript({
-			follow: (onMessage) => this.io.follow(source, onMessage),
-			read: (whole) => this.readFollowed(ownerKey, entry, source, whole),
-		});
+		if (!entry.endFollow) {
+			const endFollow = followNativeTranscript({
+				follow: (onMessage) => this.io.follow(source, onMessage),
+				read: (whole) => this.readFollowed(ownerKey, entry, source, whole),
+				// A follow that ended on its own (its file went away, the
+				// desktop refused it) leaves room for the next view's.
+				onEnded: () => {
+					if (entry.endFollow === endFollow) entry.endFollow = undefined;
+				},
+			});
+			entry.endFollow = endFollow;
+		}
 		return once(() => {
 			entry.followers -= 1;
 			if (entry.followers > 0) return;
@@ -138,8 +148,12 @@ export class NativeTranscriptReads {
 		const current = () =>
 			this.entries.get(ownerKey) === entry && entry.reading === wanted.cursor;
 		try {
-			const transcript = await this.io.read(wanted.source);
+			const read = await this.io.read(wanted.source);
 			if (!current()) return;
+			// A follow may have joined past this read while it was on its way:
+			// the rows already shown stay, at the cursor this read answers.
+			const shown = entry.snapshot?.transcript;
+			const transcript = shown && readsFurther(shown, read) ? shown : read;
 			this.update(entry, {
 				snapshot: {
 					transcript,
@@ -173,7 +187,7 @@ export class NativeTranscriptReads {
 			if (entry.reading === undefined) await this.readWhole(ownerKey, entry);
 			return;
 		}
-		const read = (after?: number) => this.io.read(source, after);
+		const read = (after?: NewerTranscriptCursor) => this.io.read(source, after);
 		const transcript = whole
 			? await read()
 			: await readFollowedTranscript(base.transcript, read);

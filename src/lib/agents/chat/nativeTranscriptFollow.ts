@@ -1,5 +1,6 @@
 import { joinedTranscriptToolCalls } from "@/lib/agents/chat/nativeAgentChat";
 import type {
+	NewerTranscriptCursor,
 	ProviderConversationActivity,
 	ProviderTranscriptFollowMessage,
 } from "@/lib/ipc/conversations";
@@ -12,14 +13,41 @@ import { AGENT_TRANSCRIPT_MAX_ENTRIES } from "../../../../cli/lib/agent-transcri
  * moves (see `nativeAgentChatRefreshCursor`). */
 const NATIVE_TRANSCRIPT_FOLLOW_INTERVAL_MS = 1_000;
 
-/** The reader's bounds of one read (dure-provider-transcript): a join that
- * would pass them, or the messages a view projects from one read, is read
- * whole instead, which the reader bounds again. */
+/** The reader's bounds of one read (dure-provider-transcript), in its own
+ * units: a join that would pass them, or the messages a view projects from
+ * one read, is read whole instead, which the reader bounds again. */
 const MAX_JOINED_TOOL_CALLS = 10_000;
-const MAX_JOINED_TEXT_LENGTH = 16 * 1024 * 1024;
+const MAX_JOINED_TEXT_BYTES = 16 * 1024 * 1024;
+const MAX_JOINED_TOOL_BYTES = 8 * 1024 * 1024;
 
-function transcriptCursor(value: unknown): value is number {
-	return Number.isSafeInteger(value) && (value as number) >= 0;
+function transcriptCursor(value: unknown): value is NewerTranscriptCursor {
+	const cursor = value as Partial<NewerTranscriptCursor> | null | undefined;
+	return (
+		Number.isSafeInteger(cursor?.offset) &&
+		(cursor?.offset as number) >= 0 &&
+		typeof cursor?.file === "string" &&
+		cursor.file.length > 0
+	);
+}
+
+function sameCursor(
+	left: NewerTranscriptCursor | undefined,
+	right: NewerTranscriptCursor | undefined,
+): boolean {
+	return left?.offset === right?.offset && left?.file === right?.file;
+}
+
+/** Whether `read` holds records past where `than` ends, in the same file. */
+export function readsFurther(
+	read: ProviderConversationActivity,
+	than: ProviderConversationActivity,
+): boolean {
+	return (
+		transcriptCursor(read.newerCursor) &&
+		transcriptCursor(than.newerCursor) &&
+		read.newerCursor.file === than.newerCursor.file &&
+		read.newerCursor.offset > than.newerCursor.offset
+	);
 }
 
 function holdsAny(values: unknown): boolean {
@@ -38,36 +66,48 @@ function joinedFinalResponse(
 		: base.finalResponse;
 }
 
-function withinOneRead(
-	entries: ProviderConversationActivity["entries"],
+/** The joined read's size, when it stays within one read's bounds. */
+function joinedSize(
+	base: ProviderConversationActivity,
+	newer: ProviderConversationActivity,
+	entries: number,
 	toolCalls: number,
-): boolean {
-	let text = 0;
-	for (const entry of entries) text += entry.text.length;
-	return (
-		entries.length <= AGENT_TRANSCRIPT_MAX_ENTRIES &&
+): ProviderConversationActivity["size"] {
+	if (!base.size || !newer.size) return undefined;
+	const size = {
+		textBytes: base.size.textBytes + newer.size.textBytes,
+		toolBytes: base.size.toolBytes + newer.size.toolBytes,
+	};
+	return entries <= AGENT_TRANSCRIPT_MAX_ENTRIES &&
 		toolCalls <= MAX_JOINED_TOOL_CALLS &&
-		text <= MAX_JOINED_TEXT_LENGTH
-	);
+		size.textBytes <= MAX_JOINED_TEXT_BYTES &&
+		size.toolBytes <= MAX_JOINED_TOOL_BYTES
+		? size
+		: undefined;
 }
 
 /** `newer`, read after `base`'s newer cursor, joined onto `base` as one read
  * (see `joinedTranscriptToolCalls`). `base` itself when nothing was
  * appended; undefined when only a whole read continues: `newer` does not
- * reach back to where `base` ended (it names an older cursor) or names no
- * newer cursor, or the joined read would pass the bounds of one read. */
+ * reach back to where `base` ended (it names an older cursor), names no
+ * newer cursor or another file's, or the joined read would pass the bounds
+ * of one read (counted in the reader's units, from each read's `size`). */
 export function appendNewerTranscriptRead(
 	base: ProviderConversationActivity,
 	newer: ProviderConversationActivity,
 ): ProviderConversationActivity | undefined {
-	if (newer.olderCursor !== undefined || !transcriptCursor(newer.newerCursor)) {
+	if (
+		newer.olderCursor !== undefined ||
+		!transcriptCursor(newer.newerCursor) ||
+		newer.newerCursor.file !== base.newerCursor?.file
+	) {
 		return undefined;
 	}
 	if (
 		newer.entries.length === 0 &&
 		!holdsAny(newer.tools) &&
 		!holdsAny(newer.results) &&
-		newer.newerCursor === base.newerCursor
+		sameCursor(newer.newerCursor, base.newerCursor)
 	) {
 		return base;
 	}
@@ -80,24 +120,28 @@ export function appendNewerTranscriptRead(
 			results: newer.results,
 		},
 	]);
-	if (!withinOneRead(entries, tools.length)) return undefined;
+	const size = joinedSize(base, newer, entries.length, tools.length);
+	if (!size) return undefined;
 	return {
 		...base,
 		entries,
 		finalResponse: joinedFinalResponse(base, newer),
 		tools,
 		newerCursor: newer.newerCursor,
+		size,
 	};
 }
 
 /** The next read of a followed transcript: what was appended since `base`,
  * joined onto it, when `base` names where that starts; otherwise, or when
- * that read fails or cannot join (the file was rewritten or grew past one
- * read), the whole newest read. `read(after)` reads after a newer cursor,
- * `read()` the newest read. */
+ * that read fails or cannot join (the file was replaced or rewritten, or
+ * grew past one read), the whole newest read. `read(after)` reads after a
+ * newer cursor, `read()` the newest read. */
 export async function readFollowedTranscript(
 	base: ProviderConversationActivity,
-	read: (after?: number) => Promise<ProviderConversationActivity>,
+	read: (
+		after?: NewerTranscriptCursor,
+	) => Promise<ProviderConversationActivity>,
 ): Promise<ProviderConversationActivity> {
 	if (transcriptCursor(base.newerCursor)) {
 		const newer = await read(base.newerCursor).catch(() => undefined);
@@ -122,13 +166,15 @@ function notWrittenYet(error: unknown): boolean {
  * follow begins (for what was written before it did), then after each
  * change, at most once per `intervalMs` and never two reads at once; a
  * change during a read is read after it. `read(true)` reads it whole, as a
- * replaced file asks; after `ended` nothing more is read. A follow of a
- * transcript not written yet is tried again a few times (see
- * FOLLOW_RETRY_WAITS_MS); nothing is read until it starts. Returns the
+ * replaced file asks. A follow of a transcript not written yet is tried
+ * again a few times (see FOLLOW_RETRY_WAITS_MS); nothing is read until it
+ * starts. A follow that ends on its own (`ended`, a final refusal, the last
+ * try) says so through `onEnded`, so a later one can start. Returns the
  * function that ends the follow. */
 export function followNativeTranscript({
 	follow,
 	read,
+	onEnded = () => {},
 	intervalMs = NATIVE_TRANSCRIPT_FOLLOW_INTERVAL_MS,
 	retryWaitsMs = FOLLOW_RETRY_WAITS_MS,
 	now = Date.now,
@@ -138,6 +184,7 @@ export function followNativeTranscript({
 		onMessage: (message: ProviderTranscriptFollowMessage) => void,
 	) => Promise<() => void>;
 	read: (whole: boolean) => Promise<void>;
+	onEnded?: () => void;
 	intervalMs?: number;
 	retryWaitsMs?: readonly number[];
 	now?: () => number;
@@ -175,7 +222,7 @@ export function followNativeTranscript({
 	};
 	const onMessage = ({ kind }: ProviderTranscriptFollowMessage) => {
 		if (kind === "ended") {
-			end();
+			endOnItsOwn();
 			return;
 		}
 		whole ||= kind === "replaced";
@@ -193,8 +240,12 @@ export function followNativeTranscript({
 				onMessage({ kind: "changed" });
 			},
 			(error: unknown) => {
+				if (ended) return;
 				const wait = retryWaitsMs[attempt];
-				if (ended || wait === undefined || !notWrittenYet(error)) return;
+				if (wait === undefined || !notWrittenYet(error)) {
+					endOnItsOwn();
+					return;
+				}
 				retry = setTimeout(() => start(attempt + 1), wait);
 			},
 		);
@@ -204,6 +255,11 @@ export function followNativeTranscript({
 		if (timer !== undefined) clearTimeout(timer);
 		if (retry !== undefined) clearTimeout(retry);
 		unfollow?.();
+	};
+	const endOnItsOwn = () => {
+		if (ended) return;
+		end();
+		onEnded();
 	};
 	start(0);
 	return end;

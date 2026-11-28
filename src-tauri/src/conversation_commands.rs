@@ -1,4 +1,6 @@
-use crate::conv::transcript_follow::{FollowError, FollowMessage, FollowedConversation};
+use crate::conv::transcript_follow::{
+    FollowError, FollowMessage, FollowPage, FollowedConversation,
+};
 use crate::{accounts, conv, remote_accounts, ssh};
 use tauri::ipc::Channel;
 
@@ -152,7 +154,7 @@ pub(crate) async fn read_provider_conversation_transcript(
     conversation_id: String,
     include_tools: Option<bool>,
     before: Option<u64>,
-    after: Option<u64>,
+    after: Option<conv::NewerCursor>,
 ) -> Result<conv::ProviderConversationActivity, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let page = match (before, after) {
@@ -174,6 +176,7 @@ pub(crate) async fn read_provider_conversation_transcript(
                     tools: Vec::new(),
                     older_cursor: None,
                     newer_cursor: None,
+                    size: None,
                     results: Vec::new(),
                 }
             })
@@ -187,19 +190,23 @@ pub(crate) async fn read_provider_conversation_transcript(
 /// shows it (see `conv::transcript_follow`): after each write to its file,
 /// `on_message` receives `changed` and the view reads from its
 /// `newerCursor`; `replaced` asks for a whole read and `ended` says nothing
-/// more comes. The follow belongs to the calling window, which ends it by
-/// reloading or closing, or sooner with
-/// `unfollow_provider_conversation_transcript`. A transcript only read
-/// whole (Pi's) is not followed; one its provider has not written yet is
-/// `transcript_follow_not_found`.
+/// more comes. The follow belongs to the calling window's page (`page`, from
+/// `transcript_follow_page`), which ends it by reloading, or its window by
+/// closing, or sooner `unfollow_provider_conversation_transcript`. A
+/// transcript only read whole (Pi's) is not followed; one its provider has
+/// not written yet is `transcript_follow_not_found`.
 #[tauri::command(async)]
 pub(crate) async fn follow_provider_conversation_transcript(
     window: tauri::WebviewWindow,
+    page: u64,
     provider: String,
     conversation_id: String,
     on_message: Channel<FollowMessage>,
 ) -> Result<u64, FollowError> {
-    let window = window.label().to_string();
+    let page = FollowPage {
+        window: window.label().to_string(),
+        generation: page,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         if !dure_provider_profile::transcript::reads_appended(&provider) {
             return Err(FollowError::new(
@@ -216,12 +223,24 @@ pub(crate) async fn follow_provider_conversation_transcript(
                 provider,
                 conversation_id,
             },
-            &window,
+            page,
             on_message,
         )
     })
     .await
     .map_err(|error| FollowError::new("transcript_follow_unavailable", error.to_string()))?
+}
+
+/// The calling window's page generation, which its follows carry: one asked
+/// for by a page that has since reloaded is refused.
+#[tauri::command(async)]
+pub(crate) async fn transcript_follow_page(
+    window: tauri::WebviewWindow,
+) -> Result<u64, FollowError> {
+    let window = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || conv::transcript_follow::page_generation(&window))
+        .await
+        .map_err(|error| FollowError::new("transcript_follow_unavailable", error.to_string()))?
 }
 
 #[tauri::command(async)]

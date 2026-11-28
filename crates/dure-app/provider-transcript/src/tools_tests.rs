@@ -127,6 +127,7 @@ fn the_text_only_read_is_unchanged_by_tool_records() {
         tools: Vec::new(),
         older_cursor: None,
         newer_cursor: None,
+        size: None,
         results: Vec::new(),
     };
     assert_eq!(serde_json::to_value(&without_tools).unwrap(), encoded);

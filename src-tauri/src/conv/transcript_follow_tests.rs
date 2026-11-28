@@ -1,4 +1,8 @@
 use super::*;
+use notify::{
+    event::{Flag, ModifyKind, RemoveKind},
+    EventKind,
+};
 use std::{
     io::Write,
     time::{Duration, Instant},
@@ -8,6 +12,13 @@ fn conversation(id: &str) -> FollowedConversation {
     FollowedConversation {
         provider: "claude".into(),
         conversation_id: id.into(),
+    }
+}
+
+fn page(window: &str) -> FollowPage {
+    FollowPage {
+        window: window.into(),
+        generation: 0,
     }
 }
 
@@ -23,8 +34,7 @@ fn subscriber() -> (Sender<FollowMessage>, Receiver<FollowMessage>) {
     mpsc::channel()
 }
 
-/// The messages that arrive within `wait`, after the watch's own setup
-/// settles.
+/// The messages that arrive within `wait`.
 fn received(receiver: &Receiver<FollowMessage>, wait: Duration) -> Vec<FollowMessage> {
     let deadline = Instant::now() + wait;
     let mut messages = Vec::new();
@@ -37,8 +47,12 @@ fn received(receiver: &Receiver<FollowMessage>, wait: Duration) -> Vec<FollowMes
     messages
 }
 
-fn event(kind: EventKind, path: &Path) -> notify::Event {
-    notify::Event::new(kind).add_path(path.to_path_buf())
+fn event(kind: EventKind, path: &Path) -> notify::Result<notify::Event> {
+    Ok(notify::Event::new(kind).add_path(path.to_path_buf()))
+}
+
+fn written(path: &Path) -> notify::Result<notify::Event> {
+    event(EventKind::Modify(ModifyKind::Any), path)
 }
 
 /// A registry driven directly, without its thread, for its bookkeeping.
@@ -57,7 +71,7 @@ fn views_of_one_file_share_its_watch_and_each_ends_only_its_own() {
         .follow(
             path.clone(),
             conversation("c"),
-            "main".into(),
+            page("main"),
             Box::new(pane),
         )
         .unwrap();
@@ -65,20 +79,20 @@ fn views_of_one_file_share_its_watch_and_each_ends_only_its_own() {
         .follow(
             path.clone(),
             conversation("c"),
-            "main".into(),
+            page("main"),
             Box::new(work),
         )
         .unwrap();
     assert_eq!(registry.followed.len(), 1, "one watch for one file");
 
-    registry.report(&event(EventKind::Modify(ModifyKind::Any), &path));
+    registry.report(written(&path));
     assert_eq!(pane_messages.try_recv(), Ok(FollowMessage::Changed));
     assert_eq!(work_messages.try_recv(), Ok(FollowMessage::Changed));
 
     // Another window cannot end this one's follow.
     registry.unfollow("other", first);
     registry.unfollow("main", first);
-    registry.report(&event(EventKind::Modify(ModifyKind::Any), &path));
+    registry.report(written(&path));
     assert!(pane_messages.try_recv().is_err());
     assert_eq!(work_messages.try_recv(), Ok(FollowMessage::Changed));
 
@@ -91,6 +105,10 @@ fn views_of_one_file_share_its_watch_and_each_ends_only_its_own() {
         registry.followed.is_empty(),
         "the last view stops the watch"
     );
+    assert!(
+        registry.watcher.is_none(),
+        "nothing followed keeps no watcher"
+    );
     assert_eq!(
         registry.path_of(&conversation("c")),
         None,
@@ -99,7 +117,7 @@ fn views_of_one_file_share_its_watch_and_each_ends_only_its_own() {
 }
 
 #[test]
-fn a_window_that_closes_ends_only_its_own_follows() {
+fn a_page_that_reloads_or_closes_ends_its_follows_and_a_late_ask_is_refused() {
     let (_directory, path) = transcript("windows.jsonl");
     let mut registry = registry_under_test();
     let (main, main_messages) = subscriber();
@@ -108,7 +126,7 @@ fn a_window_that_closes_ends_only_its_own_follows() {
         .follow(
             path.clone(),
             conversation("c"),
-            "main".into(),
+            page("main"),
             Box::new(main),
         )
         .unwrap();
@@ -116,15 +134,38 @@ fn a_window_that_closes_ends_only_its_own_follows() {
         .follow(
             path.clone(),
             conversation("c"),
-            "large".into(),
+            page("large"),
             Box::new(large),
         )
         .unwrap();
 
-    registry.close_window("large");
-    registry.report(&event(EventKind::Modify(ModifyKind::Any), &path));
+    registry.end_page("large", true);
+    registry.report(written(&path));
     assert_eq!(main_messages.try_recv(), Ok(FollowMessage::Changed));
     assert!(large_messages.try_recv().is_err());
+
+    // A follow asked for by the page before the reload arrives late.
+    let (late, _) = subscriber();
+    let refused = registry
+        .follow(
+            path.clone(),
+            conversation("c"),
+            page("large"),
+            Box::new(late),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, "transcript_follow_stale_page");
+    let (fresh, _) = subscriber();
+    let reloaded = FollowPage {
+        window: "large".into(),
+        generation: registry.page("large"),
+    };
+    assert!(registry
+        .follow(path.clone(), conversation("c"), reloaded, Box::new(fresh))
+        .is_ok());
+
+    registry.end_page("main", false);
+    assert_eq!(registry.page("main"), 0);
 }
 
 #[test]
@@ -138,7 +179,7 @@ fn a_full_registry_refuses_a_new_follow_and_keeps_every_live_one() {
             .follow(
                 path.clone(),
                 conversation("c"),
-                "main".into(),
+                page("main"),
                 Box::new(sink),
             )
             .unwrap();
@@ -149,19 +190,83 @@ fn a_full_registry_refuses_a_new_follow_and_keeps_every_live_one() {
         .follow(
             path.clone(),
             conversation("c"),
-            "main".into(),
+            page("main"),
             Box::new(sink),
         )
         .unwrap_err();
     assert_eq!(refused.code, "transcript_follow_capacity");
-    registry.report(&event(EventKind::Modify(ModifyKind::Any), &path));
+    registry.report(written(&path));
     assert!(receivers
         .iter()
         .all(|messages| messages.try_recv() == Ok(FollowMessage::Changed)));
 }
 
 #[test]
-fn a_view_nobody_receives_ends_and_a_removed_transcript_ends_its_follows() {
+fn another_file_at_the_name_is_replaced_and_no_file_ends_the_follow() {
+    let (_directory, path) = transcript("identity.jsonl");
+    let mut registry = registry_under_test();
+    let (sink, messages) = subscriber();
+    registry
+        .follow(
+            path.clone(),
+            conversation("c"),
+            page("main"),
+            Box::new(sink),
+        )
+        .unwrap();
+
+    // Whatever the platform reported, another file at the name is a
+    // replacement.
+    let replacement = path.with_file_name("replacement.jsonl");
+    std::fs::write(&replacement, "{}\n{}\n").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    registry.report(written(&path));
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Replaced));
+    registry.report(written(&path));
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Changed));
+
+    std::fs::remove_file(&path).unwrap();
+    registry.report(event(EventKind::Remove(RemoveKind::File), &path));
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Ended));
+    assert!(registry.followed.is_empty() && registry.watcher.is_none());
+}
+
+#[test]
+fn reports_the_os_may_have_dropped_send_every_follow_a_whole_read() {
+    let (_first_directory, first) = transcript("first.jsonl");
+    let (_second_directory, second) = transcript("second.jsonl");
+    let mut registry = registry_under_test();
+    let (first_sink, first_messages) = subscriber();
+    let (second_sink, second_messages) = subscriber();
+    registry
+        .follow(
+            first.clone(),
+            conversation("a"),
+            page("main"),
+            Box::new(first_sink),
+        )
+        .unwrap();
+    registry
+        .follow(
+            second,
+            conversation("b"),
+            page("main"),
+            Box::new(second_sink),
+        )
+        .unwrap();
+
+    registry.report(Ok(
+        notify::Event::new(EventKind::Other).set_flag(Flag::Rescan)
+    ));
+    assert_eq!(first_messages.try_recv(), Ok(FollowMessage::Replaced));
+    assert_eq!(second_messages.try_recv(), Ok(FollowMessage::Replaced));
+    registry.report(Err(notify::Error::generic("queue overflow")));
+    assert_eq!(first_messages.try_recv(), Ok(FollowMessage::Replaced));
+    assert_eq!(second_messages.try_recv(), Ok(FollowMessage::Replaced));
+}
+
+#[test]
+fn a_view_nobody_receives_ends_its_follow() {
     let (_directory, path) = transcript("gone.jsonl");
     let mut registry = registry_under_test();
     let (closed, closed_messages) = subscriber();
@@ -170,29 +275,26 @@ fn a_view_nobody_receives_ends_and_a_removed_transcript_ends_its_follows() {
         .follow(
             path.clone(),
             conversation("c"),
-            "main".into(),
+            page("main"),
             Box::new(closed),
         )
         .unwrap();
-    registry.report(&event(EventKind::Modify(ModifyKind::Any), &path));
+    registry.report(written(&path));
     assert!(registry.followed.is_empty());
+}
 
-    let (sink, messages) = subscriber();
-    registry
-        .follow(
-            path.clone(),
-            conversation("c"),
-            "main".into(),
-            Box::new(sink),
-        )
-        .unwrap();
-    std::fs::remove_file(&path).unwrap();
-    registry.report(&event(
-        EventKind::Remove(notify::event::RemoveKind::File),
-        &path,
-    ));
-    assert_eq!(messages.try_recv(), Ok(FollowMessage::Ended));
-    assert!(registry.followed.is_empty());
+fn follow_from(path: &Path, id: &str, window: &str, sink: Sender<FollowMessage>) -> u64 {
+    let generation = page_generation(window).unwrap();
+    follow(
+        path.to_path_buf(),
+        conversation(id),
+        FollowPage {
+            window: window.into(),
+            generation,
+        },
+        sink,
+    )
+    .unwrap()
 }
 
 /// Codex appends through a handle it keeps open and flushes; each write is
@@ -201,7 +303,7 @@ fn a_view_nobody_receives_ends_and_a_removed_transcript_ends_its_follows() {
 fn an_append_through_an_open_handle_is_reported_and_its_neighbours_are_not() {
     let (_directory, path) = transcript("open-handle.jsonl");
     let (sink, messages) = subscriber();
-    let id = follow(path.clone(), conversation("open-handle"), "test-open", sink).unwrap();
+    let id = follow_from(&path, "open-handle", "test-open", sink);
     assert_eq!(
         followed_path(conversation("open-handle")).as_deref(),
         Some(path.as_path())
@@ -246,13 +348,7 @@ fn an_append_through_an_open_handle_is_reported_and_its_neighbours_are_not() {
 fn a_transcript_renamed_over_is_followed_in_its_new_file() {
     let (_directory, path) = transcript("replaced.jsonl");
     let (sink, messages) = subscriber();
-    let id = follow(
-        path.clone(),
-        conversation("replaced"),
-        "test-replaced",
-        sink,
-    )
-    .unwrap();
+    let id = follow_from(&path, "replaced", "test-replaced", sink);
     received(&messages, Duration::from_millis(500));
 
     let replacement = path.with_file_name("replacement.jsonl");

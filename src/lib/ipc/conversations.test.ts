@@ -93,9 +93,10 @@ describe("conversation credential profile IPC", () => {
 	});
 
 	it("asks for what was appended since an earlier read's newer cursor", async () => {
+		const after = { offset: 8192, file: "0123456789abcdef" };
 		await readProviderConversationTranscript("claude", "conversation-1", {
 			includeTools: true,
-			after: 8192,
+			after,
 		});
 
 		expect(invokeMock).toHaveBeenCalledWith(
@@ -104,26 +105,29 @@ describe("conversation credential profile IPC", () => {
 				provider: "claude",
 				conversationId: "conversation-1",
 				includeTools: true,
-				after: 8192,
+				after,
 			},
 		);
 	});
 
 	it("follows a transcript's changes until the follow ends", async () => {
-		invokeMock.mockResolvedValueOnce(7);
+		invokeMock.mockResolvedValueOnce(3).mockResolvedValueOnce(7);
 		const onMessage = vi.fn();
 		const end = await followProviderConversationTranscript(
 			"claude",
 			"conversation-1",
 			onMessage,
 		);
-		const [, request] = invokeMock.mock.calls[0] as [
+		expect(invokeMock.mock.calls[0]).toEqual(["transcript_follow_page"]);
+		const [, request] = invokeMock.mock.calls[1] as [
 			string,
 			{ onMessage: { onmessage(message: unknown): void } },
 		];
+		// The follow carries this page's generation.
 		expect(invokeMock).toHaveBeenCalledWith(
 			"follow_provider_conversation_transcript",
 			{
+				page: 3,
 				provider: "claude",
 				conversationId: "conversation-1",
 				onMessage: request.onMessage,
@@ -141,7 +145,7 @@ describe("conversation credential profile IPC", () => {
 		invokeMock.mockResolvedValueOnce(undefined);
 		end();
 		end();
-		expect(invokeMock).toHaveBeenCalledTimes(2);
+		expect(invokeMock).toHaveBeenCalledTimes(3);
 		expect(invokeMock).toHaveBeenLastCalledWith(
 			"unfollow_provider_conversation_transcript",
 			{ followId: 7 },

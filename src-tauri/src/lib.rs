@@ -134,7 +134,8 @@ use conversation_commands::{
     follow_provider_conversation_transcript, list_conversations, list_provider_conversations,
     list_remote_provider_conversations, provider_conversation_metadata, read_agent_background_work,
     read_provider_conversation_transcript, ssh_list_conversations,
-    ssh_provider_conversation_metadata, unfollow_provider_conversation_transcript,
+    ssh_provider_conversation_metadata, transcript_follow_page,
+    unfollow_provider_conversation_transcript,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -2265,7 +2266,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
-        conv::transcript_follow::close_window(webview.label());
+        conv::transcript_follow::end_page(webview.label(), true);
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()
@@ -2552,6 +2553,7 @@ pub fn run() {
             provider_conversation_metadata,
             read_provider_conversation_transcript,
             follow_provider_conversation_transcript,
+            transcript_follow_page,
             unfollow_provider_conversation_transcript,
             read_agent_background_work,
             conv::provider_conversation_details,

@@ -25,9 +25,10 @@ pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
 pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
-    MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, ProviderConversationActivity,
-    ProviderToolCall, ProviderToolResult, ProviderToolState, ToolEvent, ToolEventParser,
-    bounded_input, claude_tool_events, codex_tool_events, pi_tool_events, tool_events_for,
+    ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
+    ProviderConversationActivity, ProviderToolCall, ProviderToolResult, ProviderToolState,
+    ToolEvent, ToolEventParser, bounded_input, claude_tool_events, codex_tool_events,
+    pi_tool_events, tool_events_for,
 };
 pub use transcript_file::{
     MAX_WINDOWS_DECODED_BYTES, TranscriptWindows, bounded_windows, transcript_name,
@@ -370,7 +371,7 @@ pub fn activity_from_file(
 
 /// Which records of a transcript one read of [`activity_page_from_file`]
 /// answers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ActivityPage {
     /// The newest records, to the transcript's end.
     Newest,
@@ -383,10 +384,11 @@ pub enum ActivityPage {
     /// the records from there to the end, with how that read's calls ended
     /// (`results`), within the newest read's bounds. A read that cannot reach
     /// back to the cursor names an `older_cursor`, and the records between
-    /// are only in a whole read. A transcript with no record starting at the
-    /// cursor was replaced or rewritten, and the read fails; so does a tree
-    /// (Pi's), which is only read whole.
-    After(u64),
+    /// are only in a whole read. Another file at the transcript's name (one
+    /// renamed over it), or one with no record starting at the cursor (cut or
+    /// rewritten), fails the read; so does a tree (Pi's), which is only read
+    /// whole.
+    After(NewerCursor),
 }
 
 /// One page of [`activity_from_file`].
@@ -411,15 +413,34 @@ pub fn activity_page_from_file(
         ActivityPage::After(_) if follows_branch(provider) => {
             Err("provider transcript is only read whole".to_string())
         }
-        ActivityPage::After(after) => activity_window(
-            path,
-            provider,
-            conversation_id,
-            Limits::DEFAULT,
-            None,
-            after,
-        ),
+        ActivityPage::After(cursor) => {
+            if file_identity(path).map_err(|error| format!("read provider transcript: {error}"))?
+                != cursor.file
+            {
+                return Err("provider transcript was replaced since the newer read".to_string());
+            }
+            activity_window(
+                path,
+                provider,
+                conversation_id,
+                Limits::DEFAULT,
+                None,
+                cursor.offset,
+            )
+        }
     }
+}
+
+/// An opaque identity of the file at `path`: the same for one file however
+/// it is appended to or renamed, another for a different file at the same
+/// name (one renamed over it). Its device and inode, or its volume and file
+/// index on Windows; comparable within one process.
+pub fn file_identity(path: &Path) -> std::io::Result<String> {
+    use std::hash::{Hash, Hasher};
+    let handle = same_file::Handle::from_path(path)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    handle.hash(&mut hasher);
+    Ok(format!("{:016x}", hasher.finish()))
 }
 
 fn activity_window(
@@ -441,11 +462,20 @@ fn activity_window(
         before,
         after,
     )?;
+    let newer_cursor = window
+        .newer_cursor
+        .map(|offset| {
+            file_identity(path)
+                .map(|file| NewerCursor { offset, file })
+                .map_err(|error| format!("read provider transcript: {error}"))
+        })
+        .transpose()?;
     Ok(ProviderConversationActivity {
         transcript: window.transcript,
         tools: window.tools,
         older_cursor: window.older_cursor,
-        newer_cursor: window.newer_cursor,
+        size: newer_cursor.is_some().then_some(window.size),
+        newer_cursor,
         results: window.results,
     })
 }
@@ -574,6 +604,7 @@ struct TranscriptWindow {
     tools: Vec<ProviderToolCall>,
     older_cursor: Option<u64>,
     newer_cursor: Option<u64>,
+    size: ActivitySize,
     results: Vec<ProviderToolResult>,
 }
 
@@ -833,6 +864,10 @@ fn read_window(
         older_cursor,
         newer_cursor: (before.is_none() && !follows_branch(provider) && !unterminated_tail)
             .then_some(whole_through),
+        size: ActivitySize {
+            text_bytes: output_bytes,
+            tool_bytes,
+        },
         results,
     })
 }

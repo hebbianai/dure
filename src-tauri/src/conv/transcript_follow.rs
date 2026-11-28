@@ -5,14 +5,18 @@
 //! `read_provider_conversation_transcript` from where its newest read ended.
 //! Nothing is read or polled here.
 //!
-//! One thread owns one watcher for the whole app. Each followed file is
-//! watched once, however many views follow it, and each view's follow is a
-//! subscriber that belongs to its window: a window that reloads or closes
-//! ends its follows. The file itself is watched, so a writer that keeps it
-//! open (Codex) is reported write by write and its neighbours never are; a
-//! file the provider replaces is watched again and reported as `replaced`,
-//! and one that goes away is reported as `ended`. At capacity a new follow is
-//! refused, never a live one ended.
+//! One thread owns one watcher for the whole app, made for the first follow
+//! and dropped with the last. Each followed file is watched once, however
+//! many views follow it, and each view's follow is a subscriber that belongs
+//! to its window's page: a page that reloads, or a window that closes, ends
+//! its follows, and a follow asked for by a page that has since reloaded is
+//! refused. The file itself is watched, so a writer that keeps it open
+//! (Codex) is reported write by write and its neighbours never are. Every
+//! report checks the file's identity at the followed name, the same way on
+//! every platform: another file there (one renamed over it) is watched
+//! instead and reported as `replaced`, no file as `ended`. When the OS may
+//! have dropped reports (a rescan, a watcher error), every follow is told
+//! `replaced`. At capacity a new follow is refused, never a live one ended.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -23,7 +27,8 @@ use std::{
     },
 };
 
-use notify::{event::ModifyKind, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use dure_provider_profile::transcript::file_identity;
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 
 /// The most follows the desktop holds at once, across its windows.
@@ -35,7 +40,8 @@ const MAX_FOLLOWS: usize = 64;
 pub enum FollowMessage {
     /// The provider wrote to the transcript: read what it appended.
     Changed,
-    /// The transcript is a new file now: read it whole.
+    /// The transcript is another file now, or reports may have been lost:
+    /// read it whole.
     Replaced,
     /// The transcript went away; nothing more is reported.
     Ended,
@@ -81,6 +87,14 @@ pub struct FollowedConversation {
     pub conversation_id: String,
 }
 
+/// The page a follow is asked for from: its window and that window's page
+/// generation (see [`page_generation`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FollowPage {
+    pub window: String,
+    pub generation: u64,
+}
+
 struct Subscriber {
     window: String,
     sink: Box<dyn FollowSink>,
@@ -88,6 +102,8 @@ struct Subscriber {
 
 struct Followed {
     conversation: FollowedConversation,
+    /// The file at the followed name when it was last watched.
+    identity: String,
     subscribers: BTreeMap<u64, Subscriber>,
 }
 
@@ -95,7 +111,7 @@ enum Command {
     Follow {
         path: PathBuf,
         conversation: FollowedConversation,
-        window: String,
+        page: FollowPage,
         sink: Box<dyn FollowSink>,
         reply: Sender<Result<u64, FollowError>>,
     },
@@ -103,8 +119,15 @@ enum Command {
         window: String,
         id: u64,
     },
-    CloseWindow {
+    /// The window's page starts loading again (`reloaded`) or the window
+    /// closed.
+    EndPage {
         window: String,
+        reloaded: bool,
+    },
+    PageGeneration {
+        window: String,
+        reply: Sender<u64>,
     },
     PathOf {
         conversation: FollowedConversation,
@@ -133,12 +156,12 @@ fn unavailable() -> FollowError {
     )
 }
 
-/// Starts following the file at `path` (canonical) for `window`. Returns
-/// the follow's id for [`unfollow`].
+/// Starts following the file at `path` (canonical) for `page`. Returns the
+/// follow's id for [`unfollow`].
 pub fn follow(
     path: PathBuf,
     conversation: FollowedConversation,
-    window: &str,
+    page: FollowPage,
     sink: impl FollowSink,
 ) -> Result<u64, FollowError> {
     let (reply, answer) = mpsc::channel();
@@ -146,7 +169,7 @@ pub fn follow(
         .send(Command::Follow {
             path,
             conversation,
-            window: window.into(),
+            page,
             sink: Box::new(sink),
             reply,
         })
@@ -163,11 +186,26 @@ pub fn unfollow(window: &str, id: u64) {
     });
 }
 
-/// Ends every follow of a window that reloads or closes.
-pub fn close_window(window: &str) {
-    let _ = registry().send(Command::CloseWindow {
+/// Ends every follow of a window whose page starts loading again
+/// (`reloaded`) or that closed.
+pub fn end_page(window: &str, reloaded: bool) {
+    let _ = registry().send(Command::EndPage {
         window: window.into(),
+        reloaded,
     });
+}
+
+/// The generation of `window`'s page now: a follow asked for with another
+/// came from a page that has since reloaded.
+pub fn page_generation(window: &str) -> Result<u64, FollowError> {
+    let (reply, answer) = mpsc::channel();
+    registry()
+        .send(Command::PageGeneration {
+            window: window.into(),
+            reply,
+        })
+        .map_err(|_| unavailable())?;
+    answer.recv().map_err(|_| unavailable())
 }
 
 /// The file a follow of `conversation` watches, so a read of what was
@@ -191,27 +229,16 @@ pub(crate) fn configure_window_lifecycle(
             tauri::plugin::Builder::<tauri::Wry>::new("dure-transcript-follows")
                 .on_page_load(|webview, payload| {
                     if payload.event() == tauri::webview::PageLoadEvent::Started {
-                        close_window(webview.label());
+                        end_page(webview.label(), true);
                     }
                 })
                 .build(),
         )
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                close_window(window.label());
+                end_page(window.label(), false);
             }
         })
-}
-
-/// What a reported event means for the file it names.
-fn message_for(kind: &EventKind) -> Option<FollowMessage> {
-    match kind {
-        EventKind::Access(_) => None,
-        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
-            Some(FollowMessage::Replaced)
-        }
-        _ => Some(FollowMessage::Changed),
-    }
 }
 
 struct Registry {
@@ -219,6 +246,7 @@ struct Registry {
     watcher: Option<RecommendedWatcher>,
     followed: HashMap<PathBuf, Followed>,
     paths: HashMap<u64, PathBuf>,
+    pages: HashMap<String, u64>,
     next_id: u64,
 }
 
@@ -229,6 +257,7 @@ impl Registry {
             watcher: None,
             followed: HashMap::new(),
             paths: HashMap::new(),
+            pages: HashMap::new(),
             next_id: 0,
         }
     }
@@ -239,26 +268,30 @@ impl Registry {
                 Command::Follow {
                     path,
                     conversation,
-                    window,
+                    page,
                     sink,
                     reply,
                 } => {
-                    let _ = reply.send(self.follow(path, conversation, window, sink));
+                    let _ = reply.send(self.follow(path, conversation, page, sink));
                 }
                 Command::Unfollow { window, id } => self.unfollow(&window, id),
-                Command::CloseWindow { window } => self.close_window(&window),
+                Command::EndPage { window, reloaded } => self.end_page(&window, reloaded),
+                Command::PageGeneration { window, reply } => {
+                    let _ = reply.send(self.page(&window));
+                }
                 Command::PathOf {
                     conversation,
                     reply,
                 } => {
                     let _ = reply.send(self.path_of(&conversation));
                 }
-                Command::Event(Ok(event)) => self.report(&event),
-                // A watcher error says nothing about one file; views still
-                // read when their refresh cursor moves.
-                Command::Event(Err(_)) => {}
+                Command::Event(event) => self.report(event),
             }
         }
+    }
+
+    fn page(&self, window: &str) -> u64 {
+        self.pages.get(window).copied().unwrap_or(0)
     }
 
     fn watcher(&mut self) -> Result<&mut RecommendedWatcher, FollowError> {
@@ -277,9 +310,15 @@ impl Registry {
         &mut self,
         path: PathBuf,
         conversation: FollowedConversation,
-        window: String,
+        page: FollowPage,
         sink: Box<dyn FollowSink>,
     ) -> Result<u64, FollowError> {
+        if page.generation != self.page(&page.window) {
+            return Err(FollowError::new(
+                "transcript_follow_stale_page",
+                "the page that asked for this follow has reloaded",
+            ));
+        }
         if self.paths.len() >= MAX_FOLLOWS {
             return Err(FollowError::new(
                 "transcript_follow_capacity",
@@ -287,13 +326,22 @@ impl Registry {
             ));
         }
         if !self.followed.contains_key(&path) {
-            self.watcher()?
+            let identity = file_identity(&path).map_err(|error| {
+                FollowError::new("transcript_follow_not_found", error.to_string())
+            })?;
+            let watched = self
+                .watcher()?
                 .watch(&path, RecursiveMode::NonRecursive)
-                .map_err(|error| FollowError::new("transcript_follow_failed", error.to_string()))?;
+                .map_err(|error| FollowError::new("transcript_follow_failed", error.to_string()));
+            if let Err(error) = watched {
+                self.drop_idle_watcher();
+                return Err(error);
+            }
             self.followed.insert(
                 path.clone(),
                 Followed {
                     conversation,
+                    identity,
                     subscribers: BTreeMap::new(),
                 },
             );
@@ -304,7 +352,13 @@ impl Registry {
             .get_mut(&path)
             .expect("the followed file was just added")
             .subscribers
-            .insert(id, Subscriber { window, sink });
+            .insert(
+                id,
+                Subscriber {
+                    window: page.window,
+                    sink,
+                },
+            );
         self.paths.insert(id, path);
         Ok(id)
     }
@@ -330,7 +384,12 @@ impl Registry {
         }
     }
 
-    fn close_window(&mut self, window: &str) {
+    fn end_page(&mut self, window: &str, reloaded: bool) {
+        if reloaded {
+            *self.pages.entry(window.into()).or_default() += 1;
+        } else {
+            self.pages.remove(window);
+        }
         let ids = self
             .followed
             .values()
@@ -359,31 +418,56 @@ impl Registry {
         if let Some(watcher) = self.watcher.as_mut() {
             let _ = watcher.unwatch(path);
         }
+        self.drop_idle_watcher();
     }
 
-    fn report(&mut self, event: &notify::Event) {
-        let Some(kind) = message_for(&event.kind) else {
-            return;
+    /// With nothing followed the watcher goes too: some backends wake on a
+    /// timer for as long as one exists.
+    fn drop_idle_watcher(&mut self) {
+        if self.followed.is_empty() {
+            self.watcher = None;
+        }
+    }
+
+    fn report(&mut self, event: notify::Result<notify::Event>) {
+        let (paths, lost) = match &event {
+            Ok(event) if event.kind.is_access() => return,
+            Ok(event) if !event.need_rescan() => (event.paths.clone(), false),
+            // Reports may have been dropped: every follow reads whole.
+            _ => (self.followed.keys().cloned().collect(), true),
         };
-        for path in &event.paths {
-            if !self.followed.contains_key(path) {
+        for path in paths {
+            let Some(followed) = self.followed.get(&path) else {
                 continue;
-            }
-            let mut message = kind;
-            if message == FollowMessage::Replaced {
-                // The name now holds another file, or none: watch the new
-                // one, or end the follow.
-                let rewatched = self.watcher.as_mut().is_some_and(|watcher| {
-                    let _ = watcher.unwatch(path);
-                    path.exists() && watcher.watch(path, RecursiveMode::NonRecursive).is_ok()
-                });
-                if !rewatched {
-                    message = FollowMessage::Ended;
+            };
+            let message = match file_identity(&path) {
+                Ok(identity) if identity == followed.identity => {
+                    if lost {
+                        FollowMessage::Replaced
+                    } else {
+                        FollowMessage::Changed
+                    }
                 }
-            }
-            self.deliver(path, message);
+                // Another file at the name: watch it instead.
+                Ok(identity) => {
+                    let rewatched = self.watcher.as_mut().is_some_and(|watcher| {
+                        let _ = watcher.unwatch(&path);
+                        watcher.watch(&path, RecursiveMode::NonRecursive).is_ok()
+                    });
+                    if let Some(followed) = self.followed.get_mut(&path) {
+                        followed.identity = identity;
+                    }
+                    if rewatched {
+                        FollowMessage::Replaced
+                    } else {
+                        FollowMessage::Ended
+                    }
+                }
+                Err(_) => FollowMessage::Ended,
+            };
+            self.deliver(&path, message);
             if message == FollowMessage::Ended {
-                self.stop_watching(path);
+                self.stop_watching(&path);
             }
         }
     }

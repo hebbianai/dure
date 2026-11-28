@@ -15,7 +15,7 @@
 //! provider's tool name, how it ended and a bounded copy of its input. Tool
 //! output stays in the terminal.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ProviderConversationTranscript;
@@ -94,17 +94,42 @@ pub struct ProviderConversationActivity {
     /// read reaches the transcript's start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub older_cursor: Option<u64>,
-    /// Where newer records begin: the offset just past the last whole record
-    /// of a read that reaches the transcript's end, where the next read of
-    /// what the provider appends starts (`after`). Absent on older pages and
-    /// on a transcript read as a tree (Pi's), whose newer records may extend
-    /// any branch, so only a whole read follows it.
+    /// Where newer records begin: just past the last whole record of a read
+    /// that reaches the transcript's end, in the file it read, where the next
+    /// read of what the provider appends starts (`after`). Absent on older
+    /// pages and on a transcript read as a tree (Pi's), whose newer records
+    /// may extend any branch, so only a whole read follows it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub newer_cursor: Option<u64>,
+    pub newer_cursor: Option<NewerCursor>,
+    /// What a read to the end holds in the units of a read's bounds, so a
+    /// view that joins reads keeps their sum within one read's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<ActivitySize>,
     /// How calls made before a newer read's first record ended, by the
     /// results it holds: the calls themselves are in the read before it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<ProviderToolResult>,
+}
+
+/// Where newer records begin in a transcript file (see
+/// [`ProviderConversationActivity::newer_cursor`]).
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewerCursor {
+    /// Just past the last whole record the read holds.
+    pub offset: u64,
+    /// The file it read (see [`crate::file_identity`]): a read after the
+    /// cursor of another file fails.
+    pub file: String,
+}
+
+/// What a read holds, in the units of a read's bounds: its messages' text
+/// in UTF-8 bytes and its calls' bytes (id, name and serialized input).
+#[derive(Serialize, Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivitySize {
+    pub text_bytes: usize,
+    pub tool_bytes: usize,
 }
 
 /// How a call that an earlier read holds ended, by a result a newer read

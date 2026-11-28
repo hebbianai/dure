@@ -9,16 +9,24 @@ import {
 	readFollowedTranscript,
 } from "./nativeTranscriptFollow";
 
+/** Where newer records begin in the test's one transcript file. */
+const at = (offset: number, file = "file-1") => ({ offset, file });
+
 function read(
 	fields: Partial<ProviderConversationActivity> = {},
 ): ProviderConversationActivity {
+	const entries = fields.entries ?? [];
 	return {
 		schemaVersion: 1,
 		provider: "claude",
 		conversationId: "conversation-1",
 		historyComplete: true,
 		finalResponse: null,
-		entries: [],
+		entries,
+		size: {
+			textBytes: entries.reduce((bytes, entry) => bytes + entry.text.length, 0),
+			toolBytes: 0,
+		},
 		...fields,
 	};
 }
@@ -39,7 +47,7 @@ describe("appendNewerTranscriptRead", () => {
 		tools: [call("call-1", 2), call("call-2", 2)],
 		olderCursor: 512,
 		historyComplete: false,
-		newerCursor: 4096,
+		newerCursor: at(4096),
 	});
 
 	it("joins what was appended after the newest read as one read", () => {
@@ -49,7 +57,7 @@ describe("appendNewerTranscriptRead", () => {
 				entries: [{ role: "agent", text: "Found it." }],
 				tools: [call("call-3", 1)],
 				results: [{ callId: "call-1", state: "completed" }],
-				newerCursor: 6144,
+				newerCursor: at(6144),
 			}),
 		);
 		expect(joined).toEqual({
@@ -60,7 +68,11 @@ describe("appendNewerTranscriptRead", () => {
 				call("call-2", 2),
 				call("call-3", 3),
 			],
-			newerCursor: 6144,
+			newerCursor: at(6144),
+			size: {
+				textBytes: "Fix the bug".length + "Reading the code.".length + 9,
+				toolBytes: 0,
+			},
 		});
 		// Where older records begin and whether the history is whole stay the
 		// newest read's.
@@ -69,9 +81,9 @@ describe("appendNewerTranscriptRead", () => {
 	});
 
 	it("keeps the newest read itself when nothing was appended", () => {
-		expect(appendNewerTranscriptRead(base, read({ newerCursor: 4096 }))).toBe(
-			base,
-		);
+		expect(
+			appendNewerTranscriptRead(base, read({ newerCursor: at(4096) })),
+		).toBe(base);
 	});
 
 	it("gives a call recorded again its newer state in its place", () => {
@@ -79,7 +91,7 @@ describe("appendNewerTranscriptRead", () => {
 			base,
 			read({
 				tools: [call("call-2", 0, "failed", { file_path: "b" })],
-				newerCursor: 5000,
+				newerCursor: at(5000),
 			}),
 		);
 		expect(joined?.tools).toEqual([
@@ -97,7 +109,7 @@ describe("appendNewerTranscriptRead", () => {
 					{ callId: 7, state: "completed" },
 					{ callId: "call-2", state: "canceled" },
 				],
-				newerCursor: 5000,
+				newerCursor: at(5000),
 			}),
 		);
 		expect(joined?.tools).toEqual([
@@ -111,21 +123,71 @@ describe("appendNewerTranscriptRead", () => {
 		expect(
 			appendNewerTranscriptRead(
 				answered,
-				read({ entries: [{ role: "agent", text: "…" }], newerCursor: 5000 }),
+				read({
+					entries: [{ role: "agent", text: "…" }],
+					newerCursor: at(5000),
+				}),
 			)?.finalResponse,
 		).toBe("Done.");
 		expect(
 			appendNewerTranscriptRead(
 				answered,
-				read({ entries: [{ role: "user", text: "Next" }], newerCursor: 5000 }),
+				read({
+					entries: [{ role: "user", text: "Next" }],
+					newerCursor: at(5000),
+				}),
 			)?.finalResponse,
 		).toBeNull();
 		expect(
 			appendNewerTranscriptRead(
 				answered,
-				read({ finalResponse: "Fixed.", newerCursor: 5000 }),
+				read({ finalResponse: "Fixed.", newerCursor: at(5000) }),
 			)?.finalResponse,
 		).toBe("Fixed.");
+	});
+
+	it("never joins a read of another file", () => {
+		expect(
+			appendNewerTranscriptRead(
+				read({ newerCursor: at(100) }),
+				read({
+					entries: [{ role: "agent", text: "elsewhere" }],
+					newerCursor: at(160, "file-2"),
+				}),
+			),
+		).toBeUndefined();
+	});
+
+	it("counts the joined read in the reader's units", () => {
+		const base = read({
+			newerCursor: at(100),
+			size: { textBytes: 16 * 1024 * 1024 - 2, toolBytes: 0 },
+		});
+		// Three characters, nine UTF-8 bytes: past the bound in bytes.
+		const korean = read({
+			entries: [{ role: "agent", text: "한국어" }],
+			newerCursor: at(120),
+			size: { textBytes: 9, toolBytes: 0 },
+		});
+		expect(appendNewerTranscriptRead(base, korean)).toBeUndefined();
+		const tools = read({
+			newerCursor: at(120),
+			size: { textBytes: 0, toolBytes: 8 * 1024 * 1024 + 1 },
+		});
+		expect(
+			appendNewerTranscriptRead(read({ newerCursor: at(100) }), tools),
+		).toBeUndefined();
+		const small = read({
+			entries: [{ role: "agent", text: "ok" }],
+			newerCursor: at(120),
+			size: { textBytes: 2, toolBytes: 30 },
+		});
+		expect(
+			appendNewerTranscriptRead(
+				read({ newerCursor: at(100), size: { textBytes: 5, toolBytes: 10 } }),
+				small,
+			)?.size,
+		).toEqual({ textBytes: 7, toolBytes: 40 });
 	});
 
 	it("leaves a join past the bounds of one read to a whole read", () => {
@@ -134,14 +196,14 @@ describe("appendNewerTranscriptRead", () => {
 				role: "agent" as const,
 				text: `step ${index}`,
 			})),
-			newerCursor: 100,
+			newerCursor: at(100),
 		});
 		expect(
 			appendNewerTranscriptRead(
 				full,
 				read({
 					entries: [{ role: "agent", text: "one more" }],
-					newerCursor: 120,
+					newerCursor: at(120),
 				}),
 			),
 		).toBeUndefined();
@@ -151,7 +213,7 @@ describe("appendNewerTranscriptRead", () => {
 		expect(
 			appendNewerTranscriptRead(
 				base,
-				read({ olderCursor: 5000, newerCursor: 9000 }),
+				read({ olderCursor: 5000, newerCursor: at(9000) }),
 			),
 		).toBeUndefined();
 		expect(appendNewerTranscriptRead(base, read())).toBeUndefined();
@@ -161,32 +223,35 @@ describe("appendNewerTranscriptRead", () => {
 describe("readFollowedTranscript", () => {
 	const base = read({
 		entries: [{ role: "user", text: "Go" }],
-		newerCursor: 100,
+		newerCursor: at(100),
 	});
 
 	it("reads only what was appended after the newest read", async () => {
 		const reader = vi.fn(async () =>
-			read({ entries: [{ role: "agent", text: "On it." }], newerCursor: 180 }),
+			read({
+				entries: [{ role: "agent", text: "On it." }],
+				newerCursor: at(180),
+			}),
 		);
 		const next = await readFollowedTranscript(base, reader);
-		expect(reader).toHaveBeenCalledExactlyOnceWith(100);
+		expect(reader).toHaveBeenCalledExactlyOnceWith(at(100));
 		expect(next.entries.map((entry) => entry.text)).toEqual(["Go", "On it."]);
-		expect(next.newerCursor).toBe(180);
+		expect(next.newerCursor).toEqual(at(180));
 	});
 
 	it("reads the whole transcript again when the appended read fails or cannot join", async () => {
 		const whole = read({ entries: [{ role: "user", text: "Replaced" }] });
-		const failing = vi.fn(async (after?: number) => {
+		const failing = vi.fn(async (after?: { offset: number; file: string }) => {
 			if (after !== undefined) throw new Error("provider transcript changed");
 			return whole;
 		});
 		await expect(readFollowedTranscript(base, failing)).resolves.toBe(whole);
-		expect(failing.mock.calls).toEqual([[100], []]);
+		expect(failing.mock.calls).toEqual([[at(100)], []]);
 
-		const gap = vi.fn(async (after?: number) =>
+		const gap = vi.fn(async (after?: { offset: number; file: string }) =>
 			after === undefined
 				? whole
-				: read({ olderCursor: 140, newerCursor: 900 }),
+				: read({ olderCursor: 140, newerCursor: at(900) }),
 		);
 		await expect(readFollowedTranscript(base, gap)).resolves.toBe(whole);
 	});

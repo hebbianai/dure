@@ -75,10 +75,12 @@ export interface ProviderConversationActivity
 	 * reaches the transcript's start. */
 	olderCursor?: number;
 	/** Where newer records begin: just past the last whole record of a read
-	 * that reaches the transcript's end, where a read `after` it continues.
-	 * Absent on older pages, on older desktops and on a transcript only read
-	 * whole (Pi's). */
-	newerCursor?: number;
+	 * that reaches the transcript's end, in the file it read, where a read
+	 * `after` it continues. Absent on older pages and on a transcript only
+	 * read whole (Pi's). */
+	newerCursor?: NewerTranscriptCursor;
+	/** What a read to the end holds in the units of one read's bounds. */
+	size?: { textBytes: number; toolBytes: number };
 	/** How calls an earlier read holds ended, by the results a read `after`
 	 * its `newerCursor` holds (`{ callId, state }`); checked where shown. */
 	results?: unknown;
@@ -150,11 +152,18 @@ export function readProviderConversationTranscript(
 	);
 }
 
+/** Where newer records begin in a transcript file: an offset in the file
+ * the read was taken from. */
+export interface NewerTranscriptCursor {
+	offset: number;
+	file: string;
+}
+
 /** A tool read: the newest records, the older page `before` an earlier
  * answer's `olderCursor`, or what was appended `after` its `newerCursor`. */
 export type ProviderTranscriptToolRead =
 	| { includeTools: true; before?: number; after?: never }
-	| { includeTools: true; after?: number; before?: never };
+	| { includeTools: true; after?: NewerTranscriptCursor; before?: never };
 
 /** What a followed transcript tells its view: read what was appended, read
  * it whole (the provider replaced the file), or nothing more comes. */
@@ -186,7 +195,11 @@ function followMessage(
 		: undefined;
 }
 
-/** Follows the provider's transcript file for this window (see
+/** This page's generation, which its follows carry so that one asked for
+ * by a page that has since reloaded is refused. Asked once per page. */
+let followPage: Promise<number> | undefined;
+
+/** Follows the provider's transcript file for this page (see
  * `follow_provider_conversation_transcript`): `onMessage` hears each change
  * until the follow ends. Resolves to the function that ends it; rejects with
  * a `ProviderTranscriptFollowError`. */
@@ -195,6 +208,11 @@ export async function followProviderConversationTranscript(
 	conversationId: string,
 	onMessage: (message: ProviderTranscriptFollowMessage) => void,
 ): Promise<() => void> {
+	followPage ??= invoke<number>("transcript_follow_page").catch((error) => {
+		followPage = undefined;
+		throw error;
+	});
+	const page = await followPage;
 	let open = true;
 	const channel = new Channel<unknown>();
 	channel.onmessage = (value) => {
@@ -203,7 +221,7 @@ export async function followProviderConversationTranscript(
 	};
 	const followId = await invoke<number>(
 		"follow_provider_conversation_transcript",
-		{ provider, conversationId, onMessage: channel },
+		{ page, provider, conversationId, onMessage: channel },
 	);
 	return () => {
 		if (!open) return;

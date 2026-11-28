@@ -1595,6 +1595,7 @@ name = "dure-provider-transcript"
 version = "0.1.0"
 dependencies = [
  "ruzstd",
+ "same-file",
  "serde",
  "serde_json",
 ]

@@ -23,8 +23,8 @@ pub(crate) mod transcript_follow;
 pub use recent_sessions::{
     background_work_any_account, details_global, details_remote, list_global, list_remote,
     transcript_activity_any_account, transcript_any_account, transcript_file_any_account,
-    transcript_global, ActivityPage, ProviderConversationActivity, ProviderConversationDetails,
-    ProviderConversationRecord,
+    transcript_global, ActivityPage, NewerCursor, ProviderConversationActivity,
+    ProviderConversationDetails, ProviderConversationRecord,
 };
 
 #[tauri::command(async)]

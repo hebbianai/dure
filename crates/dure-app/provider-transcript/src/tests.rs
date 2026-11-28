@@ -1222,31 +1222,56 @@ fn a_claude_message_ends_after_the_last_record_that_carries_it() {
     assert!(claude_message_end_cursor(root.path(), "missing", "u-0", 0).is_err());
 }
 
+fn offset(read: &ProviderConversationActivity) -> Option<u64> {
+    read.newer_cursor.as_ref().map(|cursor| cursor.offset)
+}
+
+fn cursor_at(path: &Path, offset: u64) -> ActivityPage {
+    ActivityPage::After(NewerCursor {
+        offset,
+        file: file_identity(path).unwrap(),
+    })
+}
+
 /// A read to the end names where the next read of what the provider appends
-/// starts; a record the provider is still writing is left for that read.
+/// starts, in which file, and what it holds; a record the provider is still
+/// writing is left for that read.
 #[test]
 fn a_newest_read_names_where_newer_records_begin() {
     let mut file = tempfile::NamedTempFile::new().unwrap();
     write!(file, "{}{}", record("one"), record("two")).unwrap();
     let whole = std::fs::metadata(file.path()).unwrap().len();
     let read = activity_from_file(file.path(), "claude", "test").unwrap();
-    assert_eq!(read.newer_cursor, Some(whole));
+    assert_eq!(offset(&read), Some(whole));
+    let encoded = serde_json::to_value(&read).unwrap();
+    assert_eq!(encoded["newerCursor"]["offset"], serde_json::json!(whole));
     assert_eq!(
-        serde_json::to_value(&read).unwrap()["newerCursor"],
-        serde_json::json!(whole)
+        encoded["newerCursor"]["file"],
+        serde_json::json!(file_identity(file.path()).unwrap())
+    );
+    // A view hands the cursor back as it got it.
+    let returned: NewerCursor = serde_json::from_value(encoded["newerCursor"].clone()).unwrap();
+    assert_eq!(Some(returned), read.newer_cursor.clone());
+    assert_eq!(
+        read.size,
+        Some(ActivitySize {
+            text_bytes: "onetwo".len(),
+            tool_bytes: 0
+        })
     );
 
     let partial = record("three");
     write!(file, "{}", &partial[..partial.len() / 2]).unwrap();
     let read = activity_from_file(file.path(), "claude", "test").unwrap();
     assert_eq!(read.transcript.entries.len(), 2);
-    assert_eq!(read.newer_cursor, Some(whole), "the partial record is next");
+    assert_eq!(offset(&read), Some(whole), "the partial record is next");
 
     let first = record("one").len() as u64;
     let older = activity_page_from_file(file.path(), "claude", "test", ActivityPage::Before(first))
         .unwrap();
     assert_eq!(
-        older.newer_cursor, None,
+        (older.newer_cursor, older.size),
+        (None, None),
         "an older page ends inside the file"
     );
 
@@ -1256,6 +1281,16 @@ fn a_newest_read_names_where_newer_records_begin() {
     let read = activity_from_file(file.path(), "claude", "test").unwrap();
     assert_eq!(read.transcript.entries.len(), 3);
     assert_eq!(read.newer_cursor, None);
+}
+
+/// A read's size counts its text in UTF-8 bytes, the unit of its bound.
+#[test]
+fn a_read_counts_its_text_in_utf8_bytes() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    write!(file, "{}", record("한국어")).unwrap();
+    let read = activity_from_file(file.path(), "claude", "test").unwrap();
+    assert_eq!(read.size.unwrap().text_bytes, "한국어".len());
+    assert_eq!("한국어".len(), 9);
 }
 
 /// The records after an earlier read's newer cursor, and how the calls that
@@ -1272,12 +1307,17 @@ fn a_read_after_the_newer_cursor_holds_only_what_was_appended() {
     .unwrap();
     let earlier = activity_from_file(file.path(), "claude", "test").unwrap();
     assert_eq!(earlier.tools[0].state, ProviderToolState::Running);
-    let after = earlier.newer_cursor.unwrap();
+    let after = earlier.newer_cursor.clone().unwrap();
 
-    let nothing =
-        activity_page_from_file(file.path(), "claude", "test", ActivityPage::After(after)).unwrap();
+    let nothing = activity_page_from_file(
+        file.path(),
+        "claude",
+        "test",
+        ActivityPage::After(after.clone()),
+    )
+    .unwrap();
     assert!(nothing.transcript.entries.is_empty() && nothing.tools.is_empty());
-    assert_eq!(nothing.newer_cursor, Some(after));
+    assert_eq!(nothing.newer_cursor.as_ref(), Some(&after));
     assert_eq!(nothing.older_cursor, None);
 
     write!(
@@ -1310,7 +1350,7 @@ fn a_read_after_the_newer_cursor_holds_only_what_was_appended() {
     );
     assert_eq!(newer.older_cursor, None);
     assert_eq!(
-        newer.newer_cursor,
+        offset(&newer),
         Some(std::fs::metadata(file.path()).unwrap().len())
     );
     let encoded = serde_json::to_value(&newer).unwrap();
@@ -1328,32 +1368,39 @@ fn a_read_after_the_newer_cursor_holds_only_what_was_appended() {
 }
 
 /// A transcript with no record starting at the cursor is not the one the
-/// cursor was read in: it was replaced, cut or rewritten.
+/// cursor was read in: it was cut or rewritten.
 #[test]
 fn a_read_after_a_cursor_the_transcript_no_longer_has_fails() {
     let mut file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_path_buf();
     write!(file, "{}{}", record("one"), record("two")).unwrap();
-    let length = std::fs::metadata(file.path()).unwrap().len();
-    assert!(
-        activity_page_from_file(
-            file.path(),
-            "claude",
-            "test",
-            ActivityPage::After(length + 1)
-        )
-        .is_err()
-    );
-    assert!(
-        activity_page_from_file(file.path(), "claude", "test", ActivityPage::After(3)).is_err()
-    );
+    let length = std::fs::metadata(&path).unwrap().len();
+    let read = |page| activity_page_from_file(&path, "claude", "test", page);
+    assert!(read(cursor_at(&path, length + 1)).is_err());
+    assert!(read(cursor_at(&path, 3)).is_err());
 
     file.as_file().set_len(0).unwrap();
     file.seek(SeekFrom::Start(0)).unwrap();
     write!(file, "{}", record("replaced")).unwrap();
-    assert!(
-        activity_page_from_file(file.path(), "claude", "test", ActivityPage::After(length))
-            .is_err()
-    );
+    assert!(read(cursor_at(&path, length)).is_err());
+}
+
+/// Another file renamed over the transcript is never joined, even where its
+/// records line up with the cursor.
+#[test]
+fn a_read_after_the_cursor_of_another_file_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.jsonl");
+    std::fs::write(&path, record("one")).unwrap();
+    let earlier = activity_from_file(&path, "claude", "test").unwrap();
+    let cursor = earlier.newer_cursor.unwrap();
+
+    let replacement = directory.path().join("replacement.jsonl");
+    std::fs::write(&replacement, format!("{}{}", record("one"), record("two"))).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert!(activity_page_from_file(&path, "claude", "test", ActivityPage::After(cursor)).is_err());
+    let whole = activity_from_file(&path, "claude", "test").unwrap();
+    assert_eq!(whole.transcript.entries.len(), 2);
 }
 
 /// A tree's newer records may extend any of its branches, so only a whole
@@ -1362,13 +1409,9 @@ fn a_read_after_a_cursor_the_transcript_no_longer_has_fails() {
 fn a_tree_transcript_names_no_newer_cursor() {
     assert!(reads_appended("claude") && reads_appended("codex"));
     assert!(!reads_appended("pi") && !reads_appended("unknown"));
-    assert!(
-        activity_page_from_file(
-            Path::new("/nonexistent"),
-            "pi",
-            "test",
-            ActivityPage::After(1)
-        )
-        .is_err()
-    );
+    let cursor = ActivityPage::After(NewerCursor {
+        offset: 1,
+        file: "any".into(),
+    });
+    assert!(activity_page_from_file(Path::new("/nonexistent"), "pi", "test", cursor).is_err());
 }
