@@ -5,18 +5,18 @@ use hebbian_process_sampler::SharedProcessSampler;
 use hmux_client::ConnectionRecord;
 use hmux_client::{
     AgentStateReport, AgentStateReportObservationFence, AgentStateReportOutcome,
-    CatalogCensusWorker, ConnectionOptions, ControllerEvent, ControllerReceiptState, HostErrorCode,
-    LocalAttachRole, LocalConnection, LocalProcessGenerationStatus, LocalSession,
-    LocalSessionCatalog, LocalSessionController, LocalSessionObserver, ObserverAttachOptions,
-    ObserverEvent, PresentationCheckpointPredecessor, ProcessDescriptor,
-    SESSION_RETIREMENT_ADMIN_CAPABILITY, SESSION_RETIREMENT_CAPABILITY, SessionDescriptor,
-    SessionLifecycle, SessionProbeStatus, SessionRetirementPolicy, SessionRetirementReceipt,
-    SessionRetirementReceiptReason, SessionRetirementReceiptState, SessionSelector,
-    StandaloneCreateRequest, StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity,
-    StandaloneResurrectionRecipe, StandaloneResurrectionReplayPolicy, StandaloneSessionCreator,
-    TerminalEnvironment, WorkingDirectorySource, list_local_sessions_isolated,
-    probe_local_process_generation, probe_local_session, probe_local_session_exact,
-    standalone_create_idempotency_key,
+    CatalogCensusWorker, ConnectionOptions, ControllerEvent, ControllerReceiptState,
+    CreatedStandaloneSession, HostErrorCode, LocalAttachRole, LocalConnection,
+    LocalProcessGenerationStatus, LocalSession, LocalSessionCatalog, LocalSessionController,
+    LocalSessionObserver, ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor,
+    ProcessDescriptor, SESSION_RETIREMENT_ADMIN_CAPABILITY, SESSION_RETIREMENT_CAPABILITY,
+    SessionDescriptor, SessionLifecycle, SessionProbeStatus, SessionRetirementPolicy,
+    SessionRetirementReceipt, SessionRetirementReceiptReason, SessionRetirementReceiptState,
+    SessionSelector, StandaloneCreateRequest, StandaloneRecipeRequirement,
+    StandaloneRecoveryCreateIdentity, StandaloneResurrectionRecipe,
+    StandaloneResurrectionReplayPolicy, StandaloneSessionCreator, TerminalEnvironment,
+    WorkingDirectorySource, list_local_sessions_isolated, probe_local_process_generation,
+    probe_local_session, probe_local_session_exact, standalone_create_idempotency_key,
 };
 #[cfg(feature = "terminal-state-stream")]
 use hmux_client::{
@@ -156,6 +156,43 @@ impl IdleRetirementFixture {
         runtime: &std::path::Path,
         retirement_policy: Option<SessionRetirementPolicy>,
     ) -> Self {
+        Self::launch_at_discovery_root(
+            state,
+            discovery_root,
+            name,
+            command,
+            runtime,
+            retirement_policy,
+        )
+        .0
+    }
+
+    /// Launch an idle shell whose launch owner still holds the one-shot
+    /// creation authority, so a test can abandon it before any attach.
+    fn launch_unpresented(
+        state: &tempfile::TempDir,
+        name: &str,
+        runtime: &std::path::Path,
+        retirement_policy: Option<SessionRetirementPolicy>,
+    ) -> (Self, CreatedStandaloneSession) {
+        Self::launch_at_discovery_root(
+            state,
+            state.path().join("discovery"),
+            name,
+            vec!["/bin/sh".into()],
+            runtime,
+            retirement_policy,
+        )
+    }
+
+    fn launch_at_discovery_root(
+        state: &tempfile::TempDir,
+        discovery_root: std::path::PathBuf,
+        name: &str,
+        command: Vec<String>,
+        runtime: &std::path::Path,
+        retirement_policy: Option<SessionRetirementPolicy>,
+    ) -> (Self, CreatedStandaloneSession) {
         let creator = StandaloneSessionCreator::new(runtime).with_discovery_root(&discovery_root);
         let request = StandaloneCreateRequest::new(
             state.path().canonicalize().unwrap(),
@@ -171,13 +208,14 @@ impl IdleRetirementFixture {
         let session = created.session().clone();
         let descriptor = session.descriptor().clone();
         assert_eq!(descriptor.retirement_policy, retirement_policy);
-        Self {
+        let fixture = Self {
             session,
             catalog: LocalSessionCatalog::new(discovery_root),
             descriptor,
             tracked_process_groups: Vec::new(),
             cleaned: false,
-        }
+        };
+        (fixture, created)
     }
 
     fn create_idle_shell(state: &tempfile::TempDir, name: &str) -> Self {
@@ -4566,42 +4604,74 @@ fn opted_in_idle_shell_retires_only_after_graceful_last_client_departure() {
 #[test]
 fn launch_owner_can_abandon_an_idle_creation_before_any_other_attach() {
     let state = tempfile::tempdir().unwrap();
-    let discovery_root = state.path().join("discovery");
-    let creator = StandaloneSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
-        .with_discovery_root(&discovery_root);
-    let created = creator
-        .create(
-            StandaloneCreateRequest::new(
-                state.path().canonicalize().unwrap(),
-                Some("unpresented-create-abandon".into()),
-                vec!["/bin/sh".into()],
-                24,
-                80,
-            )
-            .unwrap()
-            .with_retirement_policy(idle_retirement_policy())
-            .unwrap(),
-        )
-        .unwrap();
-    let descriptor = created.session().descriptor().clone();
+    let (mut fixture, created) = IdleRetirementFixture::launch_unpresented(
+        &state,
+        "unpresented-create-abandon",
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        Some(idle_retirement_policy()),
+    );
 
     // Launch-owner authority is intentionally one-shot: the first handshake
     // consumes its proof and attachment generation. Retrying this operation
-    // would test an impossible contract rather than transient observation.
+    // would test an impossible contract; the Host itself retries transient
+    // process observation.
     let receipt = created.abandon_unpresented_creation().unwrap();
 
     assert_eq!(
         (receipt.state, receipt.reason),
         (SessionRetirementReceiptState::RetirementArmed, None)
     );
-    assert!(wait_for_process_generation_exit_with_timeout(
-        &descriptor.provider_process,
-        Duration::from_secs(7),
-    ));
-    assert!(wait_for_process_generation_exit_with_timeout(
-        &descriptor.host_process,
-        Duration::from_secs(8),
-    ));
+    fixture.wait_for_retirement();
+}
+
+#[test]
+fn launch_owner_abandon_retries_a_transient_process_observation_failure() {
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, observed_marker) = guardian_readiness_fault_runtime(&state, "exit-once");
+    // No lifetime policy: the retry must keep the creation authority alone.
+    let (mut fixture, created) = IdleRetirementFixture::launch_unpresented(
+        &state,
+        "unpresented-create-transient",
+        &runtime,
+        None,
+    );
+
+    let receipt = created.abandon_unpresented_creation().unwrap();
+
+    assert_eq!(
+        (receipt.state, receipt.reason),
+        (SessionRetirementReceiptState::RetirementArmed, None)
+    );
+    wait_for_exact_file(&observed_marker, b"exit-once");
+    fixture.wait_for_retirement();
+}
+
+#[test]
+fn launch_owner_abandon_preserves_when_process_observation_never_recovers() {
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, observed_marker) = guardian_readiness_fault_runtime(&state, "exit");
+    let (mut fixture, created) = IdleRetirementFixture::launch_unpresented(
+        &state,
+        "unpresented-create-unobservable",
+        &runtime,
+        None,
+    );
+
+    let receipt = created.abandon_unpresented_creation().unwrap();
+
+    assert_eq!(
+        (receipt.state, receipt.reason),
+        (SessionRetirementReceiptState::RetirementArmed, None)
+    );
+    wait_for_exact_file(&observed_marker, b"exit");
+    // Outlast the bounded timer retries (0.25 + 0.25 + 0.5 + 1 s).
+    std::thread::sleep(Duration::from_millis(2_500));
+    fixture.assert_preserved();
+    assert!(
+        !process_is_stopped(fixture.descriptor.provider_process.process_id),
+        "provider remained frozen after abandon retries were exhausted"
+    );
+    fixture.terminate_and_verify();
 }
 
 #[test]
@@ -8934,7 +9004,7 @@ fn guardian_readiness_fault_runtime(
 ) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    assert!(matches!(fault, "exit" | "timeout"));
+    assert!(matches!(fault, "exit" | "exit-once" | "timeout"));
     let wrapper = state
         .path()
         .join(format!("idle-retirement-guardian-{fault}-hook"));

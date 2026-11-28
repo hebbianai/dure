@@ -176,7 +176,7 @@ use recovery::{
     RecipePublicationFailureStage, prepare_resurrection_recipe, read_resurrection_recipe,
     rebuild_resurrection_recipe_with_policy, save_resurrection_recipe,
 };
-use retirement_timer::{RetirementSchedule, RetirementTimer};
+use retirement_timer::{RetirementAuthority, RetirementSchedule, RetirementTimer};
 use runtime_diagnostics::{
     RuntimeDiagnosticContext, RuntimeDiagnosticEvent, RuntimeDiagnosticFields, RuntimeDiagnostics,
 };
@@ -1977,16 +1977,23 @@ fn pause_or_exit_before_idle_retirement_guardian_ready_for_test() -> io::Result<
                 "guardian readiness fault marker must be absolute",
             ));
         }
-        let mut marker = OpenOptions::new()
+        let mut marker = match OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(marker_path)?;
+            .open(marker_path)
+        {
+            // A transient fault fires once per marker; later guardians proceed.
+            Err(error) if fault == "exit-once" && error.kind() == io::ErrorKind::AlreadyExists => {
+                return Ok(());
+            }
+            marker => marker?,
+        };
         marker.write_all(fault.as_bytes())?;
         marker.sync_all()?;
     }
     match fault {
-        "exit" => Err(io::Error::other(
+        "exit" | "exit-once" => Err(io::Error::other(
             "fault-injected guardian exit before readiness",
         )),
         "timeout" => loop {
@@ -2979,6 +2986,38 @@ struct RetirementHandling {
 }
 
 impl RetirementHandling {
+    fn retirement_armed(request_id: String, policy: Option<SessionRetirementPolicy>) -> Self {
+        Self {
+            receipt: Some(SessionRetirementReceipt {
+                request_id,
+                state: SessionRetirementReceiptState::RetirementArmed,
+                reason: None,
+                policy,
+            }),
+            close_after_receipt: true,
+        }
+    }
+
+    /// Answer a retirement that was attempted in the request itself.
+    /// `Ok(true)` means termination is enqueued; the caller completes the
+    /// termination barrier after releasing the transition gates.
+    fn immediate(
+        request_id: String,
+        policy: Option<SessionRetirementPolicy>,
+        outcome: std::result::Result<bool, SessionRetirementReceiptReason>,
+    ) -> Self {
+        match outcome {
+            Ok(true) => Self::retirement_armed(request_id, policy),
+            Ok(false) => Self::refused(
+                request_id,
+                policy,
+                SessionRetirementReceiptReason::HostExiting,
+                true,
+            ),
+            Err(reason) => Self::preserved(request_id, policy, reason, false),
+        }
+    }
+
     fn preserved(
         request_id: String,
         policy: Option<SessionRetirementPolicy>,
@@ -3547,16 +3586,41 @@ impl ServerState {
         Ok(true)
     }
 
-    fn arm_idle_retirement_locked(&self, grace_period_ms: u64) -> Result<()> {
-        {
-            let mut schedule = self
-                .retirement_timer
-                .lock_schedule()
-                .map_err(|_| "retirement timer schedule lock is poisoned")?;
-            schedule.arm_after(Duration::from_millis(grace_period_ms));
+    /// Retire the session now if one census proves it idle. `Ok(true)` means
+    /// termination is enqueued; an error names why the session is preserved.
+    fn retire_idle_session_locked(
+        &self,
+        other_attachments: usize,
+        authorized: bool,
+    ) -> std::result::Result<bool, SessionRetirementReceiptReason> {
+        match self.idle_retirement_decision_locked(other_attachments, authorized) {
+            IdleRetirementDecision::Eligible => self.enqueue_idle_retirement_locked(),
+            IdleRetirementDecision::Preserve(reason) => Err(reason),
         }
+    }
+
+    /// Arm the retirement timer and answer with its receipt. When the timer
+    /// fires it re-evaluates the session under the same gates and owns the
+    /// bounded retries of transient process observation.
+    fn arm_idle_retirement_locked(
+        &self,
+        request_id: String,
+        policy: Option<SessionRetirementPolicy>,
+        delay: Duration,
+        authority: RetirementAuthority,
+    ) -> RetirementHandling {
+        let Ok(mut schedule) = self.retirement_timer.lock_schedule() else {
+            return RetirementHandling::refused(
+                request_id,
+                policy,
+                SessionRetirementReceiptReason::HostExiting,
+                true,
+            );
+        };
+        schedule.arm_after(delay, authority);
+        drop(schedule);
         self.retirement_timer.notify_changed();
-        Ok(())
+        RetirementHandling::retirement_armed(request_id, policy)
     }
 
     fn finish_armed_idle_retirement(&self, generation: u64) {
@@ -3564,11 +3628,15 @@ impl ServerState {
             return;
         };
         let attach = lock_attach_gate(&self.attach_gate);
-        let armed = self
+        let authority = self
             .retirement_timer
             .lock_schedule()
-            .is_ok_and(|schedule| schedule.is_armed(generation));
-        if !armed || self.termination_requested.load(Ordering::Acquire) {
+            .ok()
+            .and_then(|schedule| schedule.armed_authority(generation));
+        let Some(authority) = authority else {
+            return;
+        };
+        if self.termination_requested.load(Ordering::Acquire) {
             return;
         }
         let attachment_count = match self.attachments.lock() {
@@ -3579,18 +3647,11 @@ impl ServerState {
             .retirement_policy
             .lock()
             .is_ok_and(|policy| policy.is_some());
-        let decision = self.idle_retirement_decision_locked(attachment_count, policy_configured);
-        let mut complete_barrier = false;
-        let mut retry_observation = match decision {
-            IdleRetirementDecision::Preserve(reason) => retryable_idle_retirement_reason(reason),
-            IdleRetirementDecision::Eligible => false,
-        };
-        if decision == IdleRetirementDecision::Eligible {
-            match self.enqueue_idle_retirement_locked() {
-                Ok(complete) => complete_barrier = complete,
-                Err(reason) => retry_observation = retryable_idle_retirement_reason(reason),
-            }
-        }
+        let outcome = self
+            .retire_idle_session_locked(attachment_count, authority.permits(policy_configured));
+        let complete_barrier = outcome == Ok(true);
+        let retry_observation =
+            matches!(outcome, Err(reason) if retryable_idle_retirement_reason(reason));
         if let Ok(mut schedule) = self.retirement_timer.lock_schedule() {
             let retried = retry_observation
                 && schedule.retry_after_if_armed(
@@ -3715,28 +3776,21 @@ impl ServerState {
                         false,
                     )
                 } else {
-                    match self.idle_retirement_decision_locked(0, true) {
-                        IdleRetirementDecision::Eligible => {
-                            match self.enqueue_idle_retirement_locked() {
-                                Ok(true) => {
-                                    complete_barrier = true;
-                                    RetirementHandling {
-                                        receipt: Some(SessionRetirementReceipt {
-                                            request_id: request.request_id,
-                                            state: SessionRetirementReceiptState::RetirementArmed,
-                                            reason: None,
-                                            policy,
-                                        }),
-                                        close_after_receipt: true,
-                                    }
-                                }
-                                Ok(false) => RetirementHandling::refused(
+                    let outcome = self.retire_idle_session_locked(0, true);
+                    match outcome {
+                        // The launch proof is one-shot, so the creator cannot
+                        // retry a transient observation failure. Hand its
+                        // departure to the retirement timer instead: it retries
+                        // under the creation authority, and any attach cancels.
+                        Err(reason) if retryable_idle_retirement_reason(reason) => {
+                            match self.remove_attachment_locked(client_id) {
+                                Ok(_) => self.arm_idle_retirement_locked(
                                     request.request_id,
                                     policy,
-                                    SessionRetirementReceiptReason::HostExiting,
-                                    true,
+                                    RETIREMENT_OBSERVATION_RETRY_BASE,
+                                    RetirementAuthority::UnpresentedCreation,
                                 ),
-                                Err(reason) => RetirementHandling::preserved(
+                                Err(_) => RetirementHandling::preserved(
                                     request.request_id,
                                     policy,
                                     reason,
@@ -3744,8 +3798,9 @@ impl ServerState {
                                 ),
                             }
                         }
-                        IdleRetirementDecision::Preserve(reason) => {
-                            RetirementHandling::preserved(request.request_id, policy, reason, false)
+                        _ => {
+                            complete_barrier = outcome == Ok(true);
+                            RetirementHandling::immediate(request.request_id, policy, outcome)
                         }
                     }
                 }
@@ -3779,33 +3834,20 @@ impl ServerState {
                     .remove_attachment_locked(client_id)
                     .unwrap_or(usize::MAX);
                 match self.idle_retirement_decision_locked(remaining, policy.is_some()) {
-                    IdleRetirementDecision::Eligible
-                    | IdleRetirementDecision::Preserve(
-                        SessionRetirementReceiptReason::ProcessObservationUnavailable,
-                    ) => {
-                        let grace_period_ms =
-                            policy.map_or(0, SessionRetirementPolicy::grace_period_ms);
-                        match self.arm_idle_retirement_locked(grace_period_ms) {
-                            Ok(()) => RetirementHandling {
-                                receipt: Some(SessionRetirementReceipt {
-                                    request_id: request.request_id,
-                                    state: SessionRetirementReceiptState::RetirementArmed,
-                                    reason: None,
-                                    policy,
-                                }),
-                                close_after_receipt: true,
-                            },
-                            Err(_) => RetirementHandling::refused(
-                                request.request_id,
-                                policy,
-                                SessionRetirementReceiptReason::HostExiting,
-                                true,
-                            ),
-                        }
-                    }
-                    IdleRetirementDecision::Preserve(reason) => {
+                    IdleRetirementDecision::Preserve(reason)
+                        if !retryable_idle_retirement_reason(reason) =>
+                    {
                         RetirementHandling::preserved(request.request_id, policy, reason, true)
                     }
+                    IdleRetirementDecision::Eligible | IdleRetirementDecision::Preserve(_) => self
+                        .arm_idle_retirement_locked(
+                            request.request_id,
+                            policy,
+                            Duration::from_millis(
+                                policy.map_or(0, SessionRetirementPolicy::grace_period_ms),
+                            ),
+                            RetirementAuthority::LifetimePolicy,
+                        ),
                 }
             }
             SessionRetirementAction::Sweep { apply } => {
@@ -3825,32 +3867,9 @@ impl ServerState {
                         close_after_receipt: false,
                     },
                     IdleRetirementDecision::Eligible => {
-                        match self.enqueue_idle_retirement_locked() {
-                            Ok(true) => {
-                                complete_barrier = true;
-                                RetirementHandling {
-                                    receipt: Some(SessionRetirementReceipt {
-                                        request_id: request.request_id,
-                                        state: SessionRetirementReceiptState::RetirementArmed,
-                                        reason: None,
-                                        policy,
-                                    }),
-                                    close_after_receipt: true,
-                                }
-                            }
-                            Ok(false) => RetirementHandling::refused(
-                                request.request_id,
-                                policy,
-                                SessionRetirementReceiptReason::HostExiting,
-                                true,
-                            ),
-                            Err(reason) => RetirementHandling::preserved(
-                                request.request_id,
-                                policy,
-                                reason,
-                                false,
-                            ),
-                        }
+                        let outcome = self.enqueue_idle_retirement_locked();
+                        complete_barrier = outcome == Ok(true);
+                        RetirementHandling::immediate(request.request_id, policy, outcome)
                     }
                     IdleRetirementDecision::Preserve(reason) => {
                         RetirementHandling::preserved(request.request_id, policy, reason, false)
