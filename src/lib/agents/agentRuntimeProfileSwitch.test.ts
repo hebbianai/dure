@@ -826,7 +826,7 @@ describe("agent runtime profile switch", () => {
 				conversationIdentity,
 			},
 		};
-		const project_ = (fence: typeof stopFence, agent: Agent = source) =>
+		const projected = (fence: typeof stopFence, agent: Agent = source) =>
 			projectRuntimeTransition(
 				agent,
 				{
@@ -835,7 +835,8 @@ describe("agent runtime profile switch", () => {
 					interactionProfile: "native_cli",
 					launchSelection: defaultLaunchSelection,
 					executionProfile: { kind: "provider_default" },
-					providerConversationRef: "conversation-1",
+					// The backend's reference lags the Host's projection.
+					providerConversationRef: "conversation-0",
 					sessionId: "runtime-native-2",
 					workspaceId: "workspace-1",
 					launchIdempotencyKey: "launch-exact-2",
@@ -844,9 +845,22 @@ describe("agent runtime profile switch", () => {
 				"local",
 				project,
 				localRecoveryOptions(),
-			).runtimeBinding;
+			);
+		const project_ = (fence: typeof stopFence, agent: Agent = source) =>
+			projected(fence, agent).runtimeBinding;
 
 		expect(project_(stopFence)).toMatchObject({ conversationIdentity });
+		// The Agent records the conversation its binding keeps.
+		expect(projected(stopFence)).toMatchObject({
+			conversationId: "conversation-1",
+			conversationIdentity: {
+				state: "ready",
+				conversationId: "conversation-1",
+			},
+		});
+		const successor = projected({ ...stopFence, terminalEpoch: "terminal-3" });
+		expect(successor.conversationId).toBe("conversation-0");
+		expect(successor.conversationIdentity).toBe(undefined);
 		// A successor generation starts without one until its Host projects it.
 		expect(
 			project_({ ...stopFence, terminalEpoch: "terminal-3" }),

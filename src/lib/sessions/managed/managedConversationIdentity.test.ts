@@ -5,6 +5,7 @@ import {
 	applyProjectedConversationIdentity,
 	conversationIdentityFromHook,
 	hookSessionFenceEvidence,
+	managedConversationId,
 } from "@/lib/sessions/managed/managedConversationIdentity";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -51,6 +52,38 @@ function remoteManagedAgent(patch: Partial<Agent> = {}): Agent {
 }
 
 describe("managed conversation identity", () => {
+	it("names the Agent's own provider's conversation only", () => {
+		const projected = (providerId: "codex" | "claude") =>
+			managedAgent({
+				conversationId: "recorded",
+				runtimeBinding: managedBindingFixture({
+					sessionId: "managed-1",
+					workspaceId: "workspace-1",
+					conversationIdentity: {
+						schemaVersion: 1,
+						sessionId: "managed-1",
+						workspaceId: "workspace-1",
+						revision: "1",
+						observedThroughOutputSeq: "1",
+						source: "provider_event",
+						providerId,
+						conversationId: "host-owned",
+						runnerPrincipal: "principal-1",
+						runnerInstance: "runner-1",
+						channelEpoch: "7",
+						hostInstanceId: "host-instance-1",
+						terminalEpoch: "terminal-epoch-1",
+					},
+				}),
+			});
+		expect(managedConversationId(projected("codex"))).toBe("host-owned");
+		// Another provider's projection says nothing of this one's.
+		expect(managedConversationId(projected("claude"))).toBe(undefined);
+		expect(
+			managedConversationId(managedAgent({ conversationId: " recorded " })),
+		).toBe("recorded");
+	});
+
 	it("persists reviewed evidence against the exact live binding", () => {
 		const agents = [managedAgent()];
 		const next = applyManagedConversationIdentity(agents, {

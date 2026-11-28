@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	exactGenerationConversationIdentity,
 	HMUX_MANAGED_GENERATION_FIELDS,
 	parseHmuxManagedGenerationV1,
 	sameExactHmuxManagedSession,
@@ -26,6 +27,31 @@ describe("exact Hmux managed generation identity", () => {
 			).toBe(false);
 		},
 	);
+
+	it("keeps a conversation identity only for its exact session generation", () => {
+		const session = {
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			providerId: "codex",
+			...generation,
+		};
+		const identity = { ...session, conversationId: "conversation-1" };
+		expect(exactGenerationConversationIdentity(identity, session)).toBe(
+			identity,
+		);
+		for (const other of [
+			{ ...session, terminalEpoch: "terminal-2" },
+			{ ...session, sessionId: "session-2" },
+			{ ...session, providerId: "claude" },
+		]) {
+			expect(exactGenerationConversationIdentity(identity, other)).toBe(
+				undefined,
+			);
+		}
+		expect(exactGenerationConversationIdentity(undefined, session)).toBe(
+			undefined,
+		);
+	});
 
 	it("defines missing-generation equality explicitly", () => {
 		expect(sameHmuxManagedGeneration(undefined, undefined)).toBe(true);

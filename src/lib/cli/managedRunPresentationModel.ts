@@ -26,6 +26,7 @@ import {
 import { containsCliControlCharacter } from "@/lib/cli/cliTextBoundary";
 import { parseRunPresentationWorktree } from "@/lib/cli/runPresentationWorktree";
 import {
+	exactGenerationConversationIdentity,
 	isHmuxManagedGenerationV1,
 	sameHmuxManagedGeneration,
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
@@ -604,13 +605,17 @@ export function projectManagedRunPresentationAgent(
 			previousBinding?.runtime === "hmux_managed_v1"
 				? previousBinding.conversationIdentity
 				: undefined;
+		const sameGenerationIdentity = binding.stopFence
+			? exactGenerationConversationIdentity(previousIdentity, {
+					sessionId: binding.sessionId,
+					workspaceId: binding.workspaceId,
+					providerId: request.providerId,
+					...binding.stopFence,
+				})
+			: undefined;
 		const currentIdentity =
-			previousIdentity &&
-			binding.stopFence &&
-			previousIdentity.providerId === request.providerId &&
-			previousIdentity.conversationId === existing.conversationId &&
-			sameHmuxManagedGeneration(previousIdentity, binding.stopFence)
-				? previousIdentity
+			sameGenerationIdentity?.conversationId === existing.conversationId
+				? sameGenerationIdentity
 				: undefined;
 		if (
 			existing.id !== request.agentId ||

@@ -25,4 +25,5 @@ export const work: Record<string, string> = {
 	"work.detail.removed": "이 에이전트는 제거되었습니다.",
 	"work.conversation.label": "대화",
 	"work.conversation.none": "여기에 표시할 대화 기록이 없습니다.",
+	"work.conversation.ended": "이 세션은 종료되었습니다",
 };

@@ -1,6 +1,6 @@
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import {
-	sameExactHmuxManagedSession,
+	exactGenerationConversationIdentity,
 	sameHmuxManagedGeneration,
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type {
@@ -17,6 +17,7 @@ import {
 	resolveExactDureBackendSshHost,
 	sameDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackendRoute";
+import { readinessFromEvidence } from "@/lib/sessions/managed/conversationIdentityReadiness";
 import {
 	hmuxManagedBinding,
 	remoteHmuxManagedBinding,
@@ -419,32 +420,34 @@ function applyNativeCliProjection(
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
 	// The same exact generation keeps the conversation its Host already
-	// projected; a successor has none until its own Host projects one.
-	const conversationIdentity = exactExistingBinding?.conversationIdentity;
-	const sameGenerationIdentity =
-		conversationIdentity &&
-		sameExactHmuxManagedSession(conversationIdentity, {
+	// projected, and the Agent records that one; a successor has none until
+	// its own Host projects one.
+	const kept = exactGenerationConversationIdentity(
+		exactExistingBinding?.conversationIdentity,
+		{
 			sessionId: transition.sessionId,
 			workspaceId: transition.workspaceId,
 			providerId: transition.providerId,
 			...transition.stopFence,
-		})
-			? conversationIdentity
-			: undefined;
+		},
+	);
 	return {
 		...agent,
 		sessionId: transition.sessionId,
 		sessionKind: project.kind === "local" ? "pty" : "ssh",
-		runtimeBinding: sameGenerationIdentity
-			? { ...runtimeBinding, conversationIdentity: sameGenerationIdentity }
+		runtimeBinding: kept
+			? { ...runtimeBinding, conversationIdentity: kept }
 			: runtimeBinding,
 		interactionProfile: undefined,
 		executionProfile: transition.executionProfile,
 		started: true,
 		accountId: credentialId ?? null,
 		credentialId,
-		conversationId: transition.providerConversationRef ?? undefined,
-		conversationIdentity: undefined,
+		conversationId:
+			kept?.conversationId ?? transition.providerConversationRef ?? undefined,
+		conversationIdentity: kept
+			? readinessFromEvidence(kept.conversationId)
+			: undefined,
 		pendingCredentialSwitch: undefined,
 		skipPermissions:
 			transition.launchSelection.permissionMode === "skip_permissions",

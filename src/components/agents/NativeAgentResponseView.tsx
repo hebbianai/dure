@@ -12,12 +12,11 @@ import {
 	nativeAgentChatOwnerKey,
 } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
-import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
+import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { nativeFinalResponse } from "@/lib/agents/nativeFinalResponse";
 import { t } from "@/lib/i18n";
 import { readProviderConversationTranscript } from "@/lib/ipc/conversations";
 import type { Agent } from "@/types";
-import { nativeAgentTranscriptSource } from "../../../cli/lib/agent-transcript.mjs";
 
 /** Both docked and detached panes keep the same native terminal mounted and
  * sized. Only its presentation is covered; input/recovery never changes owners.
@@ -37,10 +36,11 @@ export function NativeAgentResponseView({
 }) {
 	const mode = useInterfaceMode();
 	const { enabled, runtime, state, view } = useNativeAgentResponseState(agent);
-	const source = nativeAgentTranscriptSource(agent, agent.runtimeBinding);
-	const provider = source.kind === "local" ? source.provider : undefined;
-	const conversationId =
-		source.kind === "local" ? source.conversationId : undefined;
+	// The pane shows only the running session's conversation.
+	const record = nativeConversationRecord(agent, runtime, state, disabled);
+	const live = record?.kind === "live" ? record : undefined;
+	const provider = live?.source.provider;
+	const conversationId = live?.source.conversationId;
 	const count = runtime?.turnCompletedCount;
 	const ownerKey = JSON.stringify([
 		agentRuntimePresentationOwnerKey(agent),
@@ -58,22 +58,11 @@ export function NativeAgentResponseView({
 		nativeAgentChatOwnerKey(agent),
 		nativeAgentChatIdle({ runtime, state }),
 	);
-	const conversationAvailable = nativeConversationViewAvailability(
-		agent,
-		runtime,
-		disabled,
-	).available;
-	const conversation =
-		conversationAvailable &&
-		view === "conversation" &&
-		source.kind === "local" &&
-		runtime
-			? { source, runtime }
-			: undefined;
+	const conversation = view === "conversation" ? live : undefined;
 	// The final-response presentation stays a Pro setting; the Conversation
 	// view itself is offered in Basic and Pro alike.
 	const eligible =
-		conversationAvailable &&
+		live !== undefined &&
 		mode === "pro" &&
 		enabled &&
 		runtime?.attention === "none" &&
@@ -141,8 +130,7 @@ export function NativeAgentResponseView({
 				{conversation && (
 					<NativeAgentChatView
 						agent={agent}
-						source={conversation.source}
-						runtime={conversation.runtime}
+						record={conversation}
 						state={state}
 						chat={chat}
 						onContinueInTerminal={() => {

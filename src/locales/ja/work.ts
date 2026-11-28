@@ -25,4 +25,5 @@ export const work: Record<string, string> = {
 	"work.detail.removed": "このエージェントは削除されました。",
 	"work.conversation.label": "会話",
 	"work.conversation.none": "ここに表示できる会話の記録はありません。",
+	"work.conversation.ended": "このセッションは終了しました",
 };

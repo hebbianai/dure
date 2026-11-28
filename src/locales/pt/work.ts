@@ -25,4 +25,5 @@ export const work: Record<string, string> = {
 	"work.detail.removed": "Este agente foi removido.",
 	"work.conversation.label": "Conversa",
 	"work.conversation.none": "Nenhum registro de conversa para mostrar aqui.",
+	"work.conversation.ended": "Esta sessão terminou",
 };

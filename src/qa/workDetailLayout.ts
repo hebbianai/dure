@@ -1,3 +1,4 @@
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
@@ -14,7 +15,7 @@ interface Fixture {
 	agents: Agent[];
 	leads: [few: string, five: string, many: string];
 	solo: string;
-	ended: [few: string, many: string];
+	ended: [solo: string, few: string, many: string];
 }
 
 /** What each ended agent's last conversation shows: the short one from its
@@ -149,6 +150,13 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 			none: Boolean(
 				conversation?.textContent?.includes(t("work.conversation.none")),
 			),
+			/** The line an ended session shows in place of the composer. */
+			endedLine:
+				conversation?.querySelector('[data-slot="work-ended-session"]')
+					?.textContent ?? null,
+			/** The space, in CSS pixels, between each answer's last line and
+			 * the next prompt: the transcript's turn rhythm. */
+			turnGaps: turnGaps(conversation),
 		},
 		managed: managed
 			? {
@@ -191,6 +199,36 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 	};
 }
 
+/** The gap between each prompt and the last line of text rendered above
+ * it, in rendered (not virtualized-away) order. */
+function turnGaps(conversation: Element | null): number[] {
+	if (!conversation) return [];
+	const gaps: number[] = [];
+	let lastBottom: number | undefined;
+	const walker = document.createTreeWalker(
+		conversation,
+		NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+	);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (node instanceof HTMLElement && node.tagName === "ARTICLE") {
+			if (lastBottom !== undefined) {
+				gaps.push(Math.round(node.getBoundingClientRect().top - lastBottom));
+			}
+			lastBottom = node.getBoundingClientRect().bottom;
+		} else if (
+			node instanceof Text &&
+			node.textContent?.trim() &&
+			!node.parentElement?.closest("article")
+		) {
+			const range = document.createRange();
+			range.selectNodeContents(node);
+			const { bottom, height } = range.getBoundingClientRect();
+			if (height > 0) lastBottom = bottom;
+		}
+	}
+	return gaps;
+}
+
 function facts(key: string, beside: string, expected?: readonly string[]) {
 	return {
 		dark: document.documentElement.classList.contains("dark"),
@@ -199,6 +237,7 @@ function facts(key: string, beside: string, expected?: readonly string[]) {
 			document.querySelectorAll<HTMLElement>("[data-work-column]"),
 		).map((element) => element.dataset.workColumn),
 		shown: columnFacts(key, expected),
+		displayState: useAgentAttention.getState().displayStates[key] ?? null,
 		beside: key !== beside && column(beside) ? columnFacts(beside) : undefined,
 		background: getComputedStyle(document.body).backgroundColor,
 	};
@@ -258,7 +297,17 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useWindowSidebarStore.getState().setTab("work");
 	const [few, five, many] = fixture.leads;
 	const { solo } = fixture;
-	const [endedFew, endedMany] = fixture.ended;
+	const [, endedFew, endedMany] = fixture.ended;
+	// The ended agents read Exited the way a gone session does: the main
+	// window's observer meets the Host's not-found and the census agrees.
+	await waitFor(
+		"The ended agents did not read Exited",
+		() =>
+			fixture.ended.every(
+				(id) => useAgentAttention.getState().displayStates[id] === "exited",
+			),
+		180_000,
+	);
 	const show = (selected: string, theme: "light" | "dark") => () => {
 		useWorkViewStore.getState().select(selected);
 		useStore.getState().setUiPrefs({ theme });

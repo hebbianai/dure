@@ -45,21 +45,23 @@ const source = (conversationId: string) => ({
 describe("nativeConversationRecord", () => {
 	it("is the live conversation, with its runtime, while the pane could show it", () => {
 		expect(nativeConversationRecord(recorded, running, "working")).toEqual({
+			kind: "live",
 			source: source("conversation-1"),
-			terminalEpoch: "epoch-1",
-			turnCompletedCount: "3",
-			working: true,
 			runtime: running,
+			terminalEpoch: "epoch-1",
+			working: true,
 		});
+		// A pane that cannot show it now has none, as its View menu says.
+		expect(
+			nativeConversationRecord(recorded, running, "working", true),
+		).toBe(undefined);
 	});
 
 	it("is the last recorded conversation, read only, once the session has ended", () => {
-		// Nothing reads it again: no count, never working.
 		const ended = {
+			kind: "ended",
 			source: source("conversation-1"),
 			terminalEpoch: "epoch-1",
-			turnCompletedCount: undefined,
-			working: false,
 		};
 		// Gone from the Host, or still there as an exited generation.
 		expect(nativeConversationRecord(recorded, undefined, "exited")).toEqual(
@@ -90,11 +92,10 @@ describe("nativeConversationRecord", () => {
 	it("reads an ended Agent's own recorded id only when its binding records none", () => {
 		const unbound = (patch: Partial<Agent>) =>
 			managedAgentFixture({ conversationId: "conversation-0", ...patch });
+		// Its record names no generation, so it has none.
 		expect(nativeConversationRecord(unbound({}), undefined, "exited")).toEqual({
+			kind: "ended",
 			source: source("conversation-0"),
-			terminalEpoch: "ended",
-			turnCompletedCount: undefined,
-			working: false,
 		});
 		// Never for a live session, and never past a record for another
 		// provider.

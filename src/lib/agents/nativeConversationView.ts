@@ -1,5 +1,6 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
+import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 import {
 	type NativeAgentTranscriptSource,
@@ -17,6 +18,31 @@ export interface NativeConversationViewAvailabilityV1 {
 	available: boolean;
 }
 
+/** The one place the conversation an Agent's record names, and whether a
+ * view can show it, is read: the exact source, whether the Conversation is
+ * offered at all, and whether its running generation is the recorded one. */
+function conversationView(
+	agent: Agent,
+	runtime: HmuxAgentRuntimeState | undefined,
+	disabled: boolean,
+) {
+	const binding = agent.runtimeBinding;
+	const source = nativeAgentTranscriptSource(agent, binding);
+	const offered =
+		(source.kind === "local" || source.kind === "identity_unavailable") &&
+		binding?.runtime !== "hmux_standalone_v1";
+	const live =
+		offered &&
+		source.kind === "local" &&
+		binding?.runtime === "hmux_managed_v1" &&
+		!disabled &&
+		runtime?.lifecycle === "running" &&
+		recordedConversationEpoch(binding) === runtime.terminalEpoch
+			? { source, runtime }
+			: undefined;
+	return { offered, live };
+}
+
 /** One authority for the pane's View menu and the view it presents, in Basic
  * and Pro alike. The Conversation never switches the runtime. */
 export function nativeConversationViewAvailability(
@@ -24,83 +50,64 @@ export function nativeConversationViewAvailability(
 	runtime: HmuxAgentRuntimeState | undefined,
 	disabled = false,
 ): NativeConversationViewAvailabilityV1 {
-	const source = nativeAgentTranscriptSource(agent, agent.runtimeBinding);
-	const binding = agent.runtimeBinding;
-	const conversationEpoch =
-		binding?.runtime === "hmux_managed_v1"
-			? binding.conversationIdentity?.terminalEpoch
-			: undefined;
-	const offered =
-		(source.kind === "local" || source.kind === "identity_unavailable") &&
-		binding?.runtime !== "hmux_standalone_v1";
-	const available =
-		offered &&
-		source.kind === "local" &&
-		binding?.runtime === "hmux_managed_v1" &&
-		!disabled &&
-		runtime?.lifecycle === "running" &&
-		conversationEpoch === runtime.terminalEpoch;
-	return { offered, available };
+	const { offered, live } = conversationView(agent, runtime, disabled);
+	return { offered, available: live !== undefined };
 }
 
 /** The conversation a native terminal Agent's record shows. */
-export interface NativeConversationRecordV1 {
-	source: NativeAgentTranscriptSource;
-	/** The terminal generation the conversation belongs to. */
-	terminalEpoch: string;
-	/** What reads it again (`nativeAgentChatRefreshCursor`): the Host's
-	 * completed-turn count, and whether the agent works. */
-	turnCompletedCount: string | undefined;
-	working: boolean;
-	/** The running session, whose conversation follows the terminal and takes
-	 * input. Absent once the session has ended: the record is then the last
-	 * conversation it recorded, read once and only read. */
-	runtime?: HmuxAgentRuntimeState;
-}
+export type NativeConversationRecordV1 =
+	| {
+			/** The running session's conversation, which follows the terminal
+			 * and takes input. It is read again when the Host completes a turn
+			 * and when work starts or stops. */
+			kind: "live";
+			source: NativeAgentTranscriptSource;
+			runtime: HmuxAgentRuntimeState;
+			terminalEpoch: string;
+			working: boolean;
+	  }
+	| {
+			/** The last conversation an ended session recorded: read once and
+			 * only read. Its generation, when the record names one. */
+			kind: "ended";
+			source: NativeAgentTranscriptSource;
+			terminalEpoch?: string;
+	  };
 
-/** The generation an ended conversation is read under when its record names
- * none. */
-const ENDED_TERMINAL_EPOCH = "ended";
+export type LiveNativeConversationRecordV1 = Extract<
+	NativeConversationRecordV1,
+	{ kind: "live" }
+>;
 
-/** Which conversation a view outside the pane shows for a native terminal
- * Agent: the live one when the pane's Conversation view could show it, or,
- * once the session has ended, the last conversation the Agent recorded,
- * from its provider's own history. Nothing for a remote session, an
- * unsupported provider, or one with no recorded conversation. The pane's
- * own Conversation view stays live only (see
- * `nativeConversationViewAvailability`). */
+/** Which conversation a native terminal Agent shows: the live one when the
+ * pane's Conversation view could show it, or, once the Agent reads Exited,
+ * the last conversation it recorded, from its provider's own history.
+ * Nothing for a remote session, an unsupported provider, or one with no
+ * recorded conversation. The pane shows only the live one; a view outside
+ * the pane (the Work view) shows both. */
 export function nativeConversationRecord(
 	agent: Agent,
 	runtime: HmuxAgentRuntimeState | undefined,
 	state: AgentDisplayState,
+	disabled = false,
 ): NativeConversationRecordV1 | undefined {
-	const { offered, available } = nativeConversationViewAvailability(
-		agent,
-		runtime,
-	);
-	const binding = agent.runtimeBinding;
-	if (available && runtime) {
-		const source = nativeAgentTranscriptSource(agent, binding);
-		return source.kind === "local"
-			? {
-					source,
-					terminalEpoch: runtime.terminalEpoch,
-					turnCompletedCount: runtime.turnCompletedCount,
-					working: state === "working",
-					runtime,
-				}
-			: undefined;
+	const { offered, live } = conversationView(agent, runtime, disabled);
+	if (live) {
+		return {
+			kind: "live",
+			source: live.source,
+			runtime: live.runtime,
+			terminalEpoch: live.runtime.terminalEpoch,
+			working: state === "working",
+		};
 	}
 	if (!offered || state !== "exited") return undefined;
 	const source = recordedAgentTranscriptSource(agent);
 	if (source.kind !== "local") return undefined;
+	const terminalEpoch = recordedConversationEpoch(agent.runtimeBinding);
 	return {
+		kind: "ended",
 		source,
-		terminalEpoch:
-			(binding?.runtime === "hmux_managed_v1"
-				? binding.conversationIdentity?.terminalEpoch
-				: undefined) ?? ENDED_TERMINAL_EPOCH,
-		turnCompletedCount: undefined,
-		working: false,
+		...(terminalEpoch === undefined ? {} : { terminalEpoch }),
 	};
 }

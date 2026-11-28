@@ -13,6 +13,7 @@ import type {
 	ProviderConversationIdentityBindingV1,
 } from "@/types";
 import { PROVIDERS } from "@/types";
+import { recordedConversationId } from "../../../../cli/lib/agent-transcript.mjs";
 
 export interface ManagedConversationIdentityEvidence {
 	sessionId: string;
@@ -41,15 +42,11 @@ export type ProjectedConversationIdentity = Omit<
 	"schemaVersion"
 >;
 
-/** The Host projection carried by the managed binding is canonical. The
- * top-level value remains only as the durable pre-projection legacy source. */
+/** The Host projection carried by the managed binding is canonical, for the
+ * Agent's own provider only. The top-level value remains only as the durable
+ * pre-projection legacy source (`recordedConversationId`). */
 export function managedConversationId(agent: Agent): string | undefined {
-	const binding = agent.runtimeBinding;
-	const projected =
-		binding?.runtime === "hmux_managed_v1"
-			? binding.conversationIdentity?.conversationId.trim()
-			: undefined;
-	return projected || agent.conversationId?.trim() || undefined;
+	return recordedConversationId(agent);
 }
 
 export function conversationIdentityFromHook(

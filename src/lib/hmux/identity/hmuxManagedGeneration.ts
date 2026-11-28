@@ -103,3 +103,17 @@ export function sameExactHmuxManagedSession(
 		sameHmuxManagedGeneration(left, right)
 	);
 }
+
+/** The conversation identity a binding keeps for exactly `session`: the one
+ * its Host projected for that session's own generation. A successor
+ * generation, another session or another provider keeps none. */
+export function exactGenerationConversationIdentity<
+	Identity extends ExactHmuxManagedSessionV1,
+>(
+	identity: Identity | undefined,
+	session: ExactHmuxManagedSessionV1,
+): Identity | undefined {
+	return identity && sameExactHmuxManagedSession(identity, session)
+		? identity
+		: undefined;
+}

@@ -1,17 +1,16 @@
 import { AgentTeamLine } from "@/components/agents/AgentTeamLine";
-import { NativeAgentBackgroundWork } from "@/components/agents/NativeAgentBackgroundWork";
-import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { NativeAgentBackgroundWork } from "@/components/agents/NativeAgentBackgroundWork";
+import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
+import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
-import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
-import type { NativeAgentTranscriptSource } from "../../../cli/lib/agent-transcript.mjs";
 
 /** The conversation view of a native terminal Agent: the provider transcript,
  * with the tool calls between its messages as collapsed bursts, rendered with
@@ -22,15 +21,13 @@ import type { NativeAgentTranscriptSource } from "../../../cli/lib/agent-transcr
  * neither is lost when this view unmounts. */
 export function NativeAgentChatView({
 	agent,
-	source,
-	runtime,
+	record,
 	state,
 	chat,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
-	source: NativeAgentTranscriptSource;
-	runtime: HmuxAgentRuntimeState;
+	record: LiveNativeConversationRecordV1;
 	state: AgentDisplayState;
 	chat: NativeAgentChatState;
 	onContinueInTerminal(): void;
@@ -38,16 +35,17 @@ export function NativeAgentChatView({
 	// The desktop reads background work for its own managed sessions; for a
 	// provider without readable records it answers an empty list.
 	const backgroundWorkTarget = backgroundWorkSession(agent.runtimeBinding);
-	const { snapshot, setSnapshot, readFailed, setReadFailed, livePending } =
+	const { snapshot, setSnapshot, readFailure, setReadFailure, livePending } =
 		chat;
+	const { runtime } = record;
 	// The pane keeps the last read, so showing the view again at the same
 	// cursor reuses it.
 	const { page, older } = useNativeAgentTranscriptPage({
-		source,
-		terminalEpoch: runtime.terminalEpoch,
+		source: record.source,
+		terminalEpoch: record.terminalEpoch,
 		turnCompletedCount: runtime.turnCompletedCount,
-		working: state === "working",
-		read: { snapshot, setSnapshot, setReadFailed },
+		working: record.working,
+		read: { snapshot, setSnapshot, setReadFailure },
 		pending: livePending,
 	});
 
@@ -56,7 +54,7 @@ export function NativeAgentChatView({
 			aria-label={t("agents.nativeChat.conversation")}
 			className="@container/chat absolute inset-0 flex min-h-0 flex-col bg-surface-terminal text-sm leading-relaxed"
 		>
-			{page === undefined && !readFailed ? (
+			{page === undefined && !readFailure ? (
 				<PanelStatus role="status">{t("common.loading")}</PanelStatus>
 			) : page ? (
 				<TranscriptContents
@@ -89,7 +87,7 @@ export function NativeAgentChatView({
 				chat={chat}
 				notices={
 					page &&
-					readFailed && (
+					readFailure && (
 						<ChatAlert className="mb-2 items-center">
 							<span className="min-w-0 flex-1">
 								{t("agents.nativeChat.transcriptUnavailable")}

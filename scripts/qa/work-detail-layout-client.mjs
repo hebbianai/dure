@@ -42,6 +42,7 @@ function verifyLayout(phase, facts) {
   assert.equal(shown.cardSaysManaged, false, `${phase}: the card repeats what it manages`);
   if (phase.startsWith("empty") || phase.startsWith("ended")) {
     assert.equal(shown.managed, null, `${phase}: an agent that manages nobody shows a managed part`);
+    assert.equal(facts.displayState, "exited", `${phase}: the agent reads ${facts.displayState}, not Exited`);
     verifyEnded(phase, shown.transcript);
     return;
   }
@@ -74,9 +75,10 @@ function verifyLayout(phase, facts) {
   }
 }
 
-/** An ended agent shows its last conversation, from its first message to its
- * last in view, with no composer and nothing reported failed; one whose
- * history is gone (the solo agent) says it has no record, as before. */
+/** An ended agent, which reads Exited through the real observer, shows its
+ * last conversation with its last message in view, no composer, nothing
+ * reported failed and one line saying the session ended; one whose history
+ * is gone (the solo agent) says it has no record, as before. */
 function verifyEnded(phase, transcript) {
   assert.equal(transcript.composer, false, `${phase}: an ended agent offers a composer`);
   assert.equal(transcript.alert, false, `${phase}: the conversation reports a failure`);
@@ -85,6 +87,8 @@ function verifyEnded(phase, transcript) {
     return;
   }
   assert.equal(transcript.none, false, `${phase}: the ended conversation says there is no record`);
+  assert.ok(transcript.endedLine?.startsWith("This session ended"),
+    `${phase}: no line says the session ended (${transcript.endedLine})`);
   assert.ok(transcript.shows.length > 0 && transcript.shows.every(Boolean),
     `${phase}: the conversation misses a message (${transcript.shows})`);
   assert.equal(transcript.lastVisible, true, `${phase}: the last message is out of view`);

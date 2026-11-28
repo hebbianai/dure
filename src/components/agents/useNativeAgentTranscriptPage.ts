@@ -1,12 +1,14 @@
 import { useEffect, useMemo } from "react";
 import { useOlderProviderHistory } from "@/components/agents/chat/useOlderProviderHistory";
+import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	type NativeAgentChatPendingPrompt,
 	type NativeAgentChatSnapshot,
+	type NativeTranscriptReadFailure,
 	nativeAgentChatPage,
 	nativeAgentChatRefreshCursor,
+	nativeTranscriptReadFailure,
 } from "@/lib/agents/chat/nativeAgentChat";
-import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import { readProviderConversationTranscript } from "@/lib/ipc/conversations";
 import type { NativeAgentTranscriptSource } from "../../../cli/lib/agent-transcript.mjs";
 
@@ -17,7 +19,8 @@ import type { NativeAgentTranscriptSource } from "../../../cli/lib/agent-transcr
 export interface NativeAgentTranscriptRead {
 	readonly snapshot: NativeAgentChatSnapshot | undefined;
 	setSnapshot(snapshot: NativeAgentChatSnapshot): void;
-	setReadFailed(failed: boolean): void;
+	/** Why the newest read failed; cleared by a read that succeeds. */
+	setReadFailure(failure: NativeTranscriptReadFailure | undefined): void;
 }
 
 /** A native terminal Agent's provider transcript as the shared chat page,
@@ -35,7 +38,8 @@ export function useNativeAgentTranscriptPage({
 	pending,
 }: {
 	source: NativeAgentTranscriptSource;
-	terminalEpoch: string;
+	/** Absent for an ended conversation whose record names no generation. */
+	terminalEpoch: string | undefined;
 	turnCompletedCount: string | undefined;
 	working: boolean;
 	read: NativeAgentTranscriptRead;
@@ -43,7 +47,7 @@ export function useNativeAgentTranscriptPage({
 	pending?: NativeAgentChatPendingPrompt;
 }) {
 	const { agentId, provider, conversationId } = source;
-	const { snapshot, setSnapshot, setReadFailed } = read;
+	const { snapshot, setSnapshot, setReadFailure } = read;
 	const cursor = nativeAgentChatRefreshCursor({
 		conversationId,
 		terminalEpoch,
@@ -64,16 +68,16 @@ export function useNativeAgentTranscriptPage({
 			(transcript) => {
 				if (!current) return;
 				setSnapshot({ transcript, turnCompletedCount, cursor });
-				setReadFailed(false);
+				setReadFailure(undefined);
 			},
-			() => {
-				if (current) setReadFailed(true);
+			(error: unknown) => {
+				if (current) setReadFailure(nativeTranscriptReadFailure(error));
 			},
 		);
 		return () => {
 			current = false;
 		};
-	}, [cursor, setSnapshot, setReadFailed]);
+	}, [cursor, setSnapshot, setReadFailure]);
 
 	// Older history loads on request above the newest read, from where that
 	// read starts; a newer read that starts elsewhere starts the pages again.

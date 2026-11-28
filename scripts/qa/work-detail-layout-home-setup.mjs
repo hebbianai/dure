@@ -84,14 +84,61 @@ for (const lead of LEADS) {
     );
   }
 }
-// The solo agent recorded a conversation whose history is gone: an ended
-// agent with nothing left to read.
-agents.push(agent(SOLO.id, SOLO.title, "codex"));
+/** A Host binding, with its published generation, to a session this
+ * discovery root never had: the main window's observer meets a real
+ * not-found, the census agrees, and the agent reads Exited the way an agent
+ * whose session the hygiene GC removed does. `identity` records the
+ * conversation its Host projected; without it, the agent's own recorded id
+ * is all that names it. */
+function ended(id, title, provider, { identity = true, ...patch } = {}) {
+  const seeded = agent(id, title, provider, patch);
+  const generation = {
+    runnerPrincipal: "qa-principal",
+    runnerInstance: "qa-runner",
+    channelEpoch: "7",
+    hostInstanceId: "qa-host",
+    terminalEpoch: `qa-terminal-${id}`,
+  };
+  const session = { sessionId: seeded.sessionId, workspaceId: "qa-work-workspace" };
+  return {
+    ...seeded,
+    started: true,
+    runtimeBinding: {
+      schemaVersion: 1,
+      runtime: "hmux_managed_v1",
+      source: "local",
+      hostId: "local",
+      ...session,
+      createIdempotencyKey: `qa-create-${id}`,
+      stopFence: generation,
+      ...(identity
+        ? {
+            conversationIdentity: {
+              schemaVersion: 1,
+              ...session,
+              revision: "1",
+              observedThroughOutputSeq: "1",
+              source: "provider_event",
+              providerId: provider,
+              conversationId: seeded.conversationId,
+              ...generation,
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+// The solo agent ended, and the conversation it recorded is gone: nothing is
+// left to read.
+agents.push(ended(SOLO.id, SOLO.title, "codex"));
 
 // Ended agents whose provider still keeps their last conversation: a short
-// Claude one, and a long Codex one Codex has since compressed.
-const ENDED_FEW = agent("qa-ended-few", "Rename the billing flags", "claude");
-const ENDED_MANY = agent("qa-ended-many", "Speed up the test suite", "codex", {
+// Claude one its Host projected, and a long Codex one, since compressed by
+// Codex, that only the agent's own record names.
+const ENDED_FEW = ended("qa-ended-few", "Rename the billing flags", "claude");
+const ENDED_MANY = ended("qa-ended-many", "Speed up the test suite", "codex", {
+  identity: false,
   conversationId: "019f0000-0000-7000-8000-000000000820",
 });
 agents.push(ENDED_FEW, ENDED_MANY);
@@ -162,7 +209,7 @@ writeFileSync(
     agents,
     leads: LEADS.map(({ id }) => id),
     solo: SOLO.id,
-    ended: [ENDED_FEW.id, ENDED_MANY.id],
+    ended: [SOLO.id, ENDED_FEW.id, ENDED_MANY.id],
   }),
   { mode: 0o600 },
 );

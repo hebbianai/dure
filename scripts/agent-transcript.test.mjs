@@ -5,6 +5,7 @@ import {
   formatAgentTranscript,
   nativeAgentTranscriptSource,
   recordedAgentTranscriptSource,
+  recordedConversationId,
 } from "../cli/lib/agent-transcript.mjs";
 
 const binding = {
@@ -157,6 +158,11 @@ describe("agent transcript policy", () => {
     expect(
       recordedAgentTranscriptSource({ ...agent, conversationId: "../escape" }),
     ).toEqual({ kind: "identity_unavailable" });
+    // The same rule names the id for any provider, transcript or not.
+    expect(recordedConversationId(projected("codex"))).toBe("host-thread");
+    expect(recordedConversationId(projected("claude"))).toBe(undefined);
+    expect(recordedConversationId(agent)).toBe("recorded-thread");
+    expect(recordedConversationId(null)).toBe(undefined);
   });
 
   it("reads Pi's own session as it reads Claude's and Codex's transcripts", () => {

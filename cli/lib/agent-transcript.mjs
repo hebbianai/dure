@@ -369,26 +369,34 @@ export function nativeAgentTranscriptSource(agent, runtimeBinding) {
   };
 }
 
+/** The conversation an Agent records for its own provider: its binding's
+ * projection when that names the Agent's provider, or, when its binding
+ * records no conversation for any provider, the id the Agent recorded. A
+ * projection for another provider means the Agent's recorded id may be that
+ * provider's too, so there is none. */
+export function recordedConversationId(agent) {
+  if (!record(agent)) return undefined;
+  const identity = agent.runtimeBinding?.conversationIdentity;
+  const conversationId = identity
+    ? identity.providerId === agent.provider
+      ? identity.conversationId
+      : undefined
+    : agent.conversationId;
+  return typeof conversationId === "string"
+    ? conversationId.trim() || undefined
+    : undefined;
+}
+
 /** The conversation an Agent last recorded, for reading after its session
- * ended: the exact record above, or, when its binding records no
- * conversation for any provider, the id the Agent recorded for its own
- * provider. A live session reads only its binding's record, which this
- * never replaces. */
+ * ended: the exact record above, or else its recorded conversation
+ * (`recordedConversationId`). A live session reads only its binding's
+ * record, which this never replaces. */
 export function recordedAgentTranscriptSource(agent) {
   const source = nativeAgentTranscriptSource(agent);
-  if (
-    source.kind !== "identity_unavailable" ||
-    agent.runtimeBinding?.conversationIdentity ||
-    !domainId(agent.conversationId)
-  ) {
-    return source;
-  }
-  return {
-    kind: "local",
-    agentId: agent.id,
-    provider: agent.provider,
-    conversationId: agent.conversationId,
-  };
+  const conversationId = recordedConversationId(agent);
+  return source.kind === "identity_unavailable" && domainId(conversationId)
+    ? { kind: "local", agentId: agent.id, provider: agent.provider, conversationId }
+    : source;
 }
 
 /** Converts a provider-owned transcript into the shared model: a native CLI

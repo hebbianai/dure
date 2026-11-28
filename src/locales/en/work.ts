@@ -26,4 +26,5 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.detail.removed": "This agent was removed.",
 	"work.conversation.label": "Conversation",
 	"work.conversation.none": "No conversation record to show here.",
+	"work.conversation.ended": "This session ended",
 };
