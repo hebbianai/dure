@@ -119,6 +119,23 @@ impl SessionHost {
         Ok(replay.input_reserved_for_person())
     }
 
+    /// Whether the program reports a dialog open; see
+    /// `TerminalReplay::program_reports_blocked`. A write the Host does not
+    /// admit for a sender reads it before the PTY I/O lock, to settle the
+    /// provider's output first: its keys may be read as that dialog's answer.
+    pub fn program_reports_blocked(
+        &self,
+        expected_fence: &SessionFence,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.program_reports_blocked())
+    }
+
     /// Records a bare Escape that reached the PTY. During a provider-reported
     /// working turn it is the only sign of a person interrupting that turn,
     /// so the Host admits agent prompts while the pane stays busy for idle

@@ -436,7 +436,7 @@ impl TerminalReplay {
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
         if acknowledges_input {
-            self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+            self.acknowledge_provider_report(working_observation);
         }
         // A repeated controller-submit remains a fresh acknowledgement even
         // when the projection is a no-op. Commit these related mutations only
@@ -760,8 +760,19 @@ impl TerminalReplay {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
-        // Nor does an Enter that answers the program's dialog.
-        if submitted != SubmittedInput::DialogAnswer {
+        let provider_reports_turns = self.pending_turn_completion.is_some()
+            || self.agent_runtime_state.as_ref().is_some_and(|state| {
+                matches!(
+                    state.source,
+                    AgentRuntimeStateSource::ProviderEvent
+                        | AgentRuntimeStateSource::OrchestrationEvent
+                )
+            });
+        // Nor does an Enter that answers the program's dialog, where the
+        // provider reports any turn it does start (see
+        // `acknowledge_provider_report`). Elsewhere the submit becomes the
+        // runtime's working state, which no fresh brief waits through.
+        if !(submitted == SubmittedInput::DialogAnswer && provider_reports_turns) {
             self.record_controller_write();
         }
         // The submit bytes already crossed the PTY boundary, so the draft is
@@ -772,15 +783,7 @@ impl TerminalReplay {
         // next attempts meet the turn it starts instead.
         let released = self.held_agent_prompts.release();
         self.interrupt_requested = false;
-        if self.pending_turn_completion.is_some()
-            || self.agent_runtime_state.as_ref().is_some_and(|state| {
-                matches!(
-                    state.source,
-                    AgentRuntimeStateSource::ProviderEvent
-                        | AgentRuntimeStateSource::OrchestrationEvent
-                )
-            })
-        {
+        if provider_reports_turns {
             // A submit starts a new work boundary even if its provider begin
             // report is lost. An older completion cannot acknowledge it, but
             // the turn's own end must still be able to say it stopped.
@@ -847,5 +850,20 @@ impl TerminalReplay {
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
+    }
+
+    /// A provider or orchestration report applied after the submit, which
+    /// acknowledges it. When a dialog answer is what waits, a report of a
+    /// turn (working, or a turn completed) says that Enter started one after
+    /// all: the dialog had closed, so the person began a conversation, and
+    /// the authority the answer left a fresh brief is consumed.
+    pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool) {
+        if reports_turn
+            && self.pending_controller_input.unacknowledged_submit()
+                == Some(SubmittedInput::DialogAnswer)
+        {
+            self.record_controller_write();
+        }
+        self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
     }
 }

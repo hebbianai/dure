@@ -10,8 +10,8 @@ const BLOCKED: &str = "\\033]7501;state=blocked:kind=question:app=fixture\\007";
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
 
 /// Draws a dialog and reports it open once `$1.open` appears, writes
-/// `$1.drawn`, reports it closed once `$1.close` appears, then reads prompts
-/// as the agent-prompt fixture does. It reads nothing while the dialog is
+/// `$1.drawn`, reports it closed once `$1.close` appears and writes
+/// `$1.closed`, then reads prompts as the agent-prompt fixture does. It reads nothing while the dialog is
 /// open, so a prompt written then would wait in the PTY and be consumed
 /// after the dialog closes.
 fn dialog_provider() -> String {
@@ -20,7 +20,7 @@ fn dialog_provider() -> String {
          while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
          printf 'DIALOG_OPEN{BLOCKED}\\r\\n'; : > \"$1.drawn\"; \
          while [ ! -e \"$1.close\" ]; do sleep 0.02; done; \
-         printf '{IDLE}DIALOG_CLOSED\\r\\n'; \
+         printf '{IDLE}DIALOG_CLOSED\\r\\n'; : > \"$1.closed\"; \
          while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
          printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
     )
@@ -146,6 +146,60 @@ fn a_fresh_brief_outlasts_the_keys_that_answer_the_dialog() {
         "the brief\n"
     );
     fixture.stop("fresh-answer");
+}
+
+/// The program closed its dialog and reported rest, but the Host's output
+/// reader has not applied that yet, so the Host still sees the dialog. The
+/// person's Up and Enter then reach the program's prompt and may start a
+/// turn, so they must not count as the dialog's answer. The person's write
+/// settles first, and the waiting brief is refused instead of being typed
+/// into that turn.
+#[test]
+fn keys_after_a_dialog_closed_unseen_are_not_its_answer() {
+    let hooks = tempfile::tempdir().unwrap();
+    let hold = hooks.path().join("output.hold");
+    let runtime = hooked_runtime(
+        hooks.path(),
+        &[("HMUX_RUNTIME_TEST_PTY_OUTPUT_HOLD_MARKER", &hold)],
+    );
+    let fixture =
+        UnixAgentPromptFixture::with_runtime("closed-unseen", &dialog_provider(), &runtime);
+    fixture.report_waiting_with_identity(None);
+    fs::write(marker(&fixture, "open"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
+
+    let mut surface = fixture.surface();
+    let sender = thread::spawn(move || {
+        let outcome =
+            surface.send_fresh_agent_prompt_confirmed("the brief".into(), Duration::from_secs(10));
+        let _ = surface.detach();
+        outcome
+    });
+    thread::sleep(Duration::from_millis(300));
+    fs::write(&hold, b"hold").unwrap();
+    fs::write(marker(&fixture, "close"), b"").unwrap();
+    wait_for_path(&marker(&fixture, "closed"));
+    let session = fixture.created.session();
+    session.send_input(b"\x1b[A".to_vec()).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    session.send_input(b"\r".to_vec()).unwrap();
+    fs::remove_file(&hold).unwrap();
+
+    let refused = sender
+        .join()
+        .unwrap()
+        .expect_err("keys after the dialog closed start the person's turn");
+    assert_eq!(refused.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(refused.delivery_state(), "not_written");
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_CLOSED"]);
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        !fs::read_to_string(&fixture.received_prompt)
+            .unwrap_or_default()
+            .contains("the brief"),
+        "the brief never reached the person's turn"
+    );
+    fixture.stop("closed-unseen");
 }
 
 /// A dialog nobody closes holds a fresh brief until its budget runs out. It

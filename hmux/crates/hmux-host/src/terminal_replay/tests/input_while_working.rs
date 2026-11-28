@@ -258,13 +258,16 @@ fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
 }
 
 /// The person's keys that answer a dialog the program reports open (an arrow
-/// choosing an option, then a bare Enter) begin no conversation, so a fresh
-/// brief waiting out that dialog keeps its one attempt and is admitted once
-/// the program rests. Text the person types is a conversation the brief no
+/// choosing an option, then a bare Enter) begin no conversation. Where the
+/// provider reports its turns, a fresh brief waiting out that dialog keeps
+/// its one attempt and is admitted once the program rests. Where only the
+/// agent's process is observed, the Enter becomes the runtime's working
+/// state, as before, and refuses the brief at once instead of leaving it to
+/// wait out its budget. Text the person types is a conversation the brief no
 /// longer starts.
 #[test]
-fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting() {
-    let fresh = || {
+fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_reported() {
+    let provider_ready = || {
         let mut replay = replay_with_limits(TerminalReplayLimits::default());
         replay
             .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -272,40 +275,69 @@ fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting() {
             ))
             .unwrap();
         program_reports(&mut replay, "blocked");
-        replay
+        (replay, fresh_agent_prompt_target())
     };
-    let target = fresh_agent_prompt_target();
+    let process_observed = || {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                AgentProvider::Codex,
+            )))
+            .unwrap();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        program_reports(&mut replay, "blocked");
+        (replay, process_observed_fresh_agent_prompt_target("codex"))
+    };
 
-    let mut answered = fresh();
-    answered
-        .record_controller_draft_edit(ControllerDraftEdit::InsertedUncounted)
-        .unwrap();
-    assert_eq!(
-        answered.agent_prompt_admission(&target),
-        AgentPromptAdmission::Pending,
-        "an arrow choosing an option"
-    );
-    answered
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
-        .unwrap();
-    assert_eq!(
-        answered.agent_prompt_admission(&target),
-        AgentPromptAdmission::Pending,
-        "the Enter that answers the dialog"
-    );
-    program_reports(&mut answered, "idle");
-    assert_eq!(
-        answered.agent_prompt_admission(&target),
-        AgentPromptAdmission::Eligible
-    );
+    for (start, after_enter) in [
+        (
+            provider_ready as fn() -> (TerminalReplay, AgentPromptTarget),
+            AgentPromptAdmission::Pending,
+        ),
+        (process_observed, AgentPromptAdmission::Refused),
+    ] {
+        let (mut answered, target) = start();
+        answered
+            .record_controller_draft_edit(ControllerDraftEdit::InsertedUncounted)
+            .unwrap();
+        assert_eq!(
+            answered.agent_prompt_admission(&target),
+            AgentPromptAdmission::Pending,
+            "{target:?}: an arrow choosing an option"
+        );
+        answered
+            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .unwrap();
+        assert_eq!(
+            answered.agent_prompt_admission(&target),
+            after_enter,
+            "{target:?}: the Enter that answers the dialog"
+        );
+        program_reports(&mut answered, "idle");
+        let at_rest = if after_enter == AgentPromptAdmission::Pending {
+            AgentPromptAdmission::Eligible
+        } else {
+            AgentPromptAdmission::Refused
+        };
+        assert_eq!(
+            answered.agent_prompt_admission(&target),
+            at_rest,
+            "{target:?}"
+        );
 
-    let mut typed = fresh();
-    typed
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
-        .unwrap();
-    program_reports(&mut typed, "idle");
-    assert_eq!(
-        typed.agent_prompt_admission(&target),
-        AgentPromptAdmission::Refused
-    );
+        let (mut typed, target) = start();
+        typed
+            .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
+            .unwrap();
+        program_reports(&mut typed, "idle");
+        assert_eq!(
+            typed.agent_prompt_admission(&target),
+            AgentPromptAdmission::Refused,
+            "{target:?}"
+        );
+    }
 }

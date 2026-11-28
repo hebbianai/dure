@@ -168,7 +168,8 @@ impl TerminalReplay {
     /// still answers the dialog: what the person types, and also `dure
     /// enter` and `hmux send-keys` (#910). It reads the record whether or not
     /// an agent is observed, since holding writes back is its only use here.
-    pub(super) fn program_reports_blocked(&self) -> bool {
+    #[must_use]
+    pub fn program_reports_blocked(&self) -> bool {
         self.program_state() == Some(ProgramStatusState::Blocked)
     }
 

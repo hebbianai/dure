@@ -9,6 +9,10 @@ unread input, because while it holds one it refuses every agent prompt: a send
 from the Work detail and an inbox wake alike. A prompt the person submits at
 Claude's own prompt must still wait for its provider report.
 
+A fresh agent's brief sent while the dialog is open waits it out (#887): the
+person's Down and Enter answer the dialog and use up nothing, so the brief is
+written once, after Claude rests, as Claude's first prompt.
+
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
 credential is used. Provider reports come from this script in place of the
@@ -33,6 +37,7 @@ SESSION = 'claude-dialog-answer'
 WORKSPACE = 'claude-dialog-answer-workspace'
 API_KEY = 'qa-no-real-provider-access'
 OFFER = 'Make auto mode your default'
+BRIEF = 'You are the release-tools worker. Say hi.'
 FENCE_KEYS = ('workspace_id', 'session_id', 'runner_principal', 'runner_instance',
               'channel_epoch', 'host_instance_id', 'terminal_epoch')
 
@@ -70,7 +75,7 @@ class Messages(BaseHTTPRequestHandler):
             return self.send(200, 'application/json', b'{}')
         body = json.loads(raw or b'{}')
         if body.get('tools'):
-            Messages.prompts.append(json.dumps(body.get('messages', []))[-400:])
+            Messages.prompts.append(json.dumps(body.get('messages', [])))
         Messages.replies += 1
         message = {'id': f'msg_fixture_{Messages.replies}', 'type': 'message', 'role': 'assistant',
                    'model': body.get('model'), 'content': [], 'stop_reason': None,
@@ -178,6 +183,18 @@ def main():
         command('send-keys', '-t', SESSION, '--workspace', WORKSPACE,
                 '--expected-fence-json', json.dumps(fence), *keys)
 
+    def send_brief(outcome):
+        """A fresh agent's brief through the Host's agent-prompt admission, as the app's spawn sends it."""
+        result = subprocess.run([cli, '--discovery-root', env['HMUX_DISCOVERY_ROOT'], '--json', 'command-input',
+                                 '--target', SESSION, '--workspace', WORKSPACE,
+                                 '--expected-fence-json', json.dumps(fence), '--text', BRIEF,
+                                 '--fresh-agent-prompt-ms', '20000'],
+                                env=env, cwd=root, capture_output=True, text=True, timeout=30)
+        try:
+            outcome['result'] = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            outcome['result'] = {'exit': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+
     steps = {}
     try:
         report('waiting')  # Claude's SessionStart, as the app's endpoint reports it.
@@ -185,6 +202,13 @@ def main():
         steps['dialogOpen'] = wait(lambda: (taken if (taken := snapshot())['programStatus'] == 'blocked'
                                             and taken['offerOnScreen'] else None),
                                    'Claude did not report its own dialog open')
+        # The brief waits out the dialog instead of being typed into it.
+        brief = {}
+        sender = threading.Thread(target=send_brief, args=(brief,), daemon=True)
+        sender.start()
+        time.sleep(1.5)
+        steps['briefWhileDialogOpen'] = {'waiting': sender.is_alive(), 'apiPrompts': len(Messages.prompts),
+                                         **snapshot()}
         # Keep manual mode: Down to the second option, then Enter, at a
         # person's pace (Claude drops an Enter that follows Down too closely).
         press('Down')
@@ -192,8 +216,22 @@ def main():
         press('Enter')
         wait(lambda: snapshot()['programStatus'] not in (None, 'blocked'),
              'Claude did not report its dialog closed', 10)
-        time.sleep(1)
+        sender.join(25)
+        steps['brief'] = brief.get('result')
+        deadline = time.monotonic() + 20
+        while not Messages.prompts and time.monotonic() < deadline:
+            time.sleep(.05)
+        first = json.loads(Messages.prompts[0]) if Messages.prompts else []
+        user_texts = [block.get('text', '') if isinstance(block, dict) else str(block)
+                      for message in first if message.get('role') == 'user'
+                      for block in (message['content'] if isinstance(message['content'], list)
+                                    else [message['content']])]
+        steps['firstPrompt'] = {'briefTimes': sum(text.count(BRIEF) for text in user_texts),
+                                'promptsSoFar': len(Messages.prompts)}
         steps['dialogAnswered'] = snapshot()
+        report('working')  # Claude's UserPromptSubmit for the brief.
+        time.sleep(2)
+        report('waiting')  # Its Stop, once Claude answered.
         # A prompt the person submits at Claude's own prompt waits for its
         # provider report, even after Claude says its turn is done.
         press('-l', 'Say hi.')
@@ -207,10 +245,15 @@ def main():
         failures = []
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
+        if not steps['briefWhileDialogOpen']['waiting'] or steps['briefWhileDialogOpen']['apiPrompts']:
+            failures.append('the brief did not wait while the dialog was open')
         if steps['dialogAnswered']['offerOnScreen']:
             failures.append('the dialog stayed on screen after the answer')
-        if steps['dialogAnswered']['controllerInputPending'] is not False:
-            failures.append('the Host still holds the Enter that answered the dialog as unread input')
+        if not (steps['brief'] or {}).get('ok'):
+            failures.append('the brief was not written after the dialog closed: the answer used it up '
+                            'or the Host still held the Enter that answered the dialog')
+        if steps['firstPrompt']['briefTimes'] != 1:
+            failures.append("Claude's first prompt is not the brief, exactly once")
         if steps['promptBeforeReport']['controllerInputPending'] is not True:
             failures.append("the person's prompt stopped waiting before its provider report")
         if steps['promptAfterReport']['controllerInputPending'] is not False:

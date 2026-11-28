@@ -229,14 +229,33 @@ impl InputAdmission {
         })
     }
 
-    /// Whether a sender writes this for the person, so its admission must
-    /// first read the output the provider already wrote: a program draws a
-    /// dialog before it reports it, and those bytes may still sit in the PTY.
-    /// Ordinary input is the person's own, and an attention response answers
-    /// the attention it names.
+    /// Whether a pass of this write applies the provider's readable output
+    /// before it decides: every pass before the first byte, since each one
+    /// decides again. A sender's write always does: a program draws a
+    /// dialog before it reports it, and those bytes may still sit in the
+    /// PTY. Any other write does while the Host sees a dialog
+    /// (`program_reports_blocked`, read only then): its keys count as that
+    /// dialog's answer, which a report of rest still in the PTY would
+    /// correct.
     #[cfg(all(unix, feature = "terminal-state-stream"))]
-    pub(crate) fn settles_provider_output(&self) -> bool {
-        matches!(self, Self::AgentPrompt(_) | Self::DraftGuarded { .. })
+    pub(crate) fn settles_before_write(
+        &self,
+        before_first_byte: bool,
+        program_reports_blocked: impl FnOnce() -> bool,
+    ) -> bool {
+        before_first_byte
+            && (matches!(self, Self::AgentPrompt(_) | Self::DraftGuarded { .. })
+                || program_reports_blocked())
+    }
+
+    /// What remains of the sender's Host wait after `elapsed`, for a write
+    /// the settled output still holds back. `None` once it is spent: the
+    /// write then refuses as a wait that ran out instead of waiting again.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn remaining_host_wait(&self, elapsed: Duration) -> Option<Duration> {
+        self.host_wait()?
+            .checked_sub(elapsed)
+            .filter(|remaining| !remaining.is_zero())
     }
 
     /// The bounded Host wait for an unsubmitted draft, when this write is

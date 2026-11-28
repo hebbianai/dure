@@ -50,6 +50,18 @@ pub(super) struct CommandInputArgs {
     /// Named key (repeat for an ordered batch of up to 64). Host chooses the encoding.
     #[arg(long = "key", conflicts_with_all = ["text", "submit"])]
     pub(super) keys: Vec<String>,
+
+    /// QA: send `--text` as a fresh agent's one-shot brief through the
+    /// Host's agent-prompt admission instead, as the app's spawn does, within
+    /// MS (the Host waits all but the receipt margin of it for the agent).
+    #[arg(
+        long,
+        value_name = "MS",
+        hide = true,
+        requires = "expected_fence_json",
+        conflicts_with_all = ["keys", "submit", "draft_guard_wait_ms"]
+    )]
+    pub(super) fresh_agent_prompt_ms: Option<u32>,
 }
 
 pub(super) fn execute(
@@ -76,6 +88,9 @@ pub(super) fn execute(
             return managed_mutation_failure(json, "hmux_key_name_invalid", message, "not_written");
         }
     };
+    if let Some(timeout_ms) = args.fresh_agent_prompt_ms {
+        return send_fresh_agent_prompt(args, catalog, json, timeout_ms);
+    }
     let prepared = (|| -> Result<_, Box<dyn std::error::Error>> {
         let expected_fence = args
             .expected_fence_json
@@ -188,6 +203,71 @@ pub(super) fn execute(
     Ok(())
 }
 
+/// Sends `--text` as a fresh agent's brief to the exact managed generation
+/// the fence names, through the same client call as the app's spawn.
+fn send_fresh_agent_prompt(
+    args: CommandInputArgs,
+    catalog: &LocalSessionCatalog,
+    json: bool,
+    timeout_ms: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let connected = (|| -> Result<_, Box<dyn std::error::Error>> {
+        let expected =
+            parse_expected_fence(args.expected_fence_json.as_deref().unwrap_or_default())?;
+        if args.session != expected.session_id
+            || args
+                .workspace
+                .as_deref()
+                .is_some_and(|workspace| workspace != expected.workspace_id)
+        {
+            return Err(Box::new(ClientError::Transport {
+                code: "hmux_expected_generation_mismatch",
+                message: "--target and --workspace must name the expected fence's exact session"
+                    .into(),
+            }));
+        }
+        Ok(TerminalSurfaceAttachment::connect_local_agent_prompt(
+            catalog, &expected,
+        )?)
+    })();
+    let mut surface = match connected {
+        Ok(surface) => surface,
+        Err(error) => {
+            let code = error
+                .downcast_ref::<ClientError>()
+                .map_or("hmux_command_input_not_started", |error| error.code());
+            return managed_mutation_failure(json, code, error.to_string(), "not_written");
+        }
+    };
+    let sent = surface
+        .send_fresh_agent_prompt_confirmed(args.text, Duration::from_millis(u64::from(timeout_ms)));
+    let _ = surface.detach();
+    match sent {
+        Ok(receipt) => {
+            if json {
+                crate::output::writeln(format_args!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "schemaVersion": 1,
+                        "ok": true,
+                        "receipt": {
+                            "state": "written_to_pty",
+                            "agentRuntimeRevision": receipt.admitted_agent_runtime_revision(),
+                        },
+                    }))?
+                ))?;
+            }
+            Ok(())
+        }
+        Err(error) => managed_mutation_failure(
+            json,
+            error.code(),
+            error.to_string(),
+            error.delivery_state(),
+        ),
+    }
+}
+
 fn command_input_receipt_json(
     receipt: &TerminalCommandInputReceipt,
     draft_guard_requested: bool,
@@ -239,6 +319,7 @@ mod tests {
                 submit: false,
                 draft_guard_wait_ms: None,
                 keys,
+                fresh_agent_prompt_ms: None,
             };
             assert!(
                 execute(args, &catalog, false)

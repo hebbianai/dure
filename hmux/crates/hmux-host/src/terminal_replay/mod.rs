@@ -47,9 +47,7 @@ pub use agent_runtime::{
     AgentPromptKey, AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
     ControllerDraftEdit, SubmitWrite,
 };
-use agent_runtime::{
-    ControllerDraft, HeldAgentPrompts, InputAcknowledgement, PendingControllerInput,
-};
+use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
 pub use execution_location::ExecutionLocationObservation;
 use std::time::{Duration, Instant};
@@ -1506,7 +1504,7 @@ impl TerminalReplay {
                     report,
                 });
                 if acknowledges_input {
-                    self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+                    self.acknowledge_provider_report(true);
                 }
                 // A completed turn is past any question or approval it
                 // asked. Its projected gate ends when the completion settles.
@@ -1571,6 +1569,8 @@ impl TerminalReplay {
         let acknowledges_input = settle_identified_completion
             && report.expected_observation.is_none()
             && (!report.background_work || report.activity != AgentRuntimeActivity::Working);
+        let reports_turn =
+            report.activity == AgentRuntimeActivity::Working || report.turn_completed;
         let previous_progress = self.agent_progress.clone();
         self.observe_progress(report.progress.as_ref(), now)?;
         let projection = self
@@ -1603,7 +1603,7 @@ impl TerminalReplay {
         // A snapshot-fenced read or delayed settlement cannot acknowledge input
         // accepted since the original observation. Only a new semantic event can.
         if acknowledges_input {
-            self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+            self.acknowledge_provider_report(reports_turn);
         }
         if projection.is_some() {
             if let Some(completion_id) = completion_id {

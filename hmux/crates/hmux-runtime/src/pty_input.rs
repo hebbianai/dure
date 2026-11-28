@@ -76,11 +76,13 @@ pub(crate) fn apply_pty_input(
             return Ok(application);
         }
         // Still waiting once the settled output was read. A spent budget
-        // refuses as a wait that ran out, so no write outlasts its deadline.
+        // refuses as a wait that ran out, so the wait never runs past the
+        // sender's budget. A pass that found the write admitted still writes,
+        // even when that pass itself ends after the budget.
         #[cfg(feature = "terminal-state-stream")]
         if admission
-            .host_wait()
-            .is_none_or(|wait| started.elapsed() >= wait)
+            .remaining_host_wait(started.elapsed())
+            .is_none()
         {
             return refuse_wait(
                 state,
@@ -178,10 +180,17 @@ fn apply_serialized_input(
         let before_first_byte = prepared
             .as_ref()
             .is_none_or(|input| input.bytes_written() == 0);
-        let mut writer = lock_pty_writer_preserving_liveness(&state.pty_io, "input");
-        // Every pass before the first byte decides again, so each settles.
+        // A short read of the Host, before the PTY I/O lock.
         #[cfg(feature = "terminal-state-stream")]
-        let settled = before_first_byte && admission.settles_provider_output();
+        let settled = admission.settles_before_write(before_first_byte, || {
+            state
+                .host
+                .lock()
+                .ok()
+                .and_then(|host| host.program_reports_blocked(&state.fence).ok())
+                .unwrap_or(false)
+        });
+        let mut writer = lock_pty_writer_preserving_liveness(&state.pty_io, "input");
         #[cfg(feature = "terminal-state-stream")]
         if settled {
             writer = super::pty_output::settle_pty_output(state, writer, output_reports);
