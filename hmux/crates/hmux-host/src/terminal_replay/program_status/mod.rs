@@ -3,16 +3,25 @@
 //! A program asks whether its terminal speaks the protocol (`OSC 7501;?`) and,
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
-//! itself, as trustworthy as the screen it draws: they never change Host-owned
-//! agent semantics, and they are published only beside a running agent. Agent
-//! prompt admission uses them in one way only, to refuse (see
-//! `TerminalReplay::program_state`).
+//! itself, as trustworthy as the screen it draws: they never change the
+//! provider's lifecycle, activity, attention or completed turns, and they are
+//! published only beside a running agent. The Host reads them in three places,
+//! all through `TerminalReplay::program_state`:
+//! - agent prompt admission refuses every prompt to a running conversation
+//!   while the program reports `blocked`;
+//! - during a turn it admits a prompt only while the program says `working`;
+//! - the person's bare Enter while the program reports `blocked` answers that
+//!   dialog, and the program reporting itself at rest afterwards ends that
+//!   Enter's wait (`TerminalReplay::program_status_changed`).
 mod records;
 mod report;
 
-use super::TerminalReplay;
+use super::agent_runtime::InputAcknowledgement;
 use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
-use crate::local_protocol::{AgentRuntimeLifecycle, ProgramStatusProjection, ProgramStatusState};
+use super::{TerminalReplay, TerminalReplayError};
+use crate::local_protocol::{
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
+};
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 
@@ -106,6 +115,10 @@ impl ProgramStatus {
         self.records.root()
     }
 
+    fn state(&self) -> Option<ProgramStatusState> {
+        self.records.root_state()
+    }
+
     /// An agent started or exited, so nothing reported before belongs to the
     /// agent that runs now. Returns whether any record was removed.
     pub(super) fn clear(&mut self) -> bool {
@@ -114,12 +127,39 @@ impl ProgramStatus {
 }
 
 impl TerminalReplay {
-    /// What the program last reported about itself, if anything. Agent
-    /// prompt admission reads it only to refuse: a program blocked on a
-    /// dialog, or one that does not say it is working during a turn, takes no
-    /// prompt. It never changes Host-owned agent semantics.
+    /// What the program last reported about itself, if anything.
     pub(super) fn program_state(&self) -> Option<ProgramStatusState> {
-        self.program_status.root().map(|status| status.state)
+        self.program_status.state()
+    }
+
+    /// Whether the program's own status says a dialog is open.
+    pub(super) fn program_reports_blocked(&self) -> bool {
+        self.program_state() == Some(ProgramStatusState::Blocked)
+    }
+
+    /// Publishes the program's changed records. A program that reports
+    /// itself at rest (idle, done or failed: neither working nor waiting on
+    /// the person) has closed the dialog it reported open, so the person's
+    /// Enter that answered that dialog was taken up. The dialog was open when
+    /// that Enter arrived and these records were ingested after it, but that
+    /// is the order the Host ingests, not the order the program wrote: a rest
+    /// written just before the program read the Enter can settle it too. That
+    /// is why only a bare Enter, with no text the Host counted, answers a
+    /// dialog: had the dialog already closed, it submitted an empty prompt.
+    /// One the program goes on working from may have started a turn, and a
+    /// cleared or unchanged record says nothing, so neither settles it.
+    /// Nothing the provider reported changes, so semantic idle age stays put.
+    pub(super) fn program_status_changed(
+        &mut self,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let projection = self.republish_presentation()?;
+        if matches!(
+            self.program_state(),
+            Some(ProgramStatusState::Idle | ProgramStatusState::Done | ProgramStatusState::Error)
+        ) {
+            self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
+        }
+        Ok(projection)
     }
 
     /// Program status is published only beside a running agent.

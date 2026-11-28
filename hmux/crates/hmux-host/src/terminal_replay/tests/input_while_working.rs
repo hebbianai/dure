@@ -141,7 +141,9 @@ fn input_while_working_waits_for_the_persons_draft_and_unread_submit() {
     );
 
     // The admitted prompt's own Enter is input submitted over this turn.
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted)
+        .unwrap();
     assert!(replay.has_pending_controller_input());
     assert_eq!(
         replay.agent_prompt_admission(&target),

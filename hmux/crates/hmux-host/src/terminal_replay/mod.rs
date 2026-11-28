@@ -45,9 +45,11 @@ use crate::local_protocol::{
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
     AgentPromptKey, AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
-    ControllerDraftEdit,
+    ControllerDraftEdit, SubmitWrite,
 };
-use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
+use agent_runtime::{
+    ControllerDraft, HeldAgentPrompts, InputAcknowledgement, PendingControllerInput,
+};
 pub use canonical_snapshot::TerminalProjections;
 pub use execution_location::ExecutionLocationObservation;
 use std::time::{Duration, Instant};
@@ -479,7 +481,9 @@ pub struct TerminalReplay {
     #[cfg(feature = "ghostty-core-proof")]
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
     // Input delivery and provider activity are independent. A submitted input
-    // awaits a provider observation; an unsubmitted draft must survive it.
+    // awaits a provider observation (the person's answer to a dialog the
+    // program reported open, also the program's rest); an unsubmitted draft
+    // must survive it.
     pending_controller_input: PendingControllerInput,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
@@ -1023,7 +1027,7 @@ impl TerminalReplay {
         self.output_seq = output_seq;
         self.retained.push(delta.clone());
         let agent_runtime_state = if program_status.records_changed {
-            self.republish_presentation()?
+            self.program_status_changed()?
         } else {
             None
         };
@@ -1435,24 +1439,23 @@ impl TerminalReplay {
                 let ends_submitted_over_turn = self.completion_ends_submitted_over_turn(&report);
                 let acknowledges_input =
                     !ends_submitted_over_turn && report.expected_observation.is_none();
-                let input_projection = if acknowledges_input
-                    && self.pending_controller_input == PendingControllerInput::Submitted
-                {
-                    self.agent_runtime_state
-                        .clone()
-                        .map(|current| {
-                            self.fold_agent_runtime_observation(
-                                AgentRuntimeObservation::of(&current),
-                                false,
-                                true,
-                                now,
-                            )
-                        })
-                        .transpose()?
-                        .flatten()
-                } else {
-                    None
-                };
+                let input_projection =
+                    if acknowledges_input && self.pending_controller_input.is_submitted() {
+                        self.agent_runtime_state
+                            .clone()
+                            .map(|current| {
+                                self.fold_agent_runtime_observation(
+                                    AgentRuntimeObservation::of(&current),
+                                    false,
+                                    true,
+                                    now,
+                                )
+                            })
+                            .transpose()?
+                            .flatten()
+                    } else {
+                        None
+                    };
                 // A distinct later completion supersedes the candidate. Retire
                 // its identity so a delayed retry cannot resurrect it after
                 // this newer boundary has been observed.
@@ -1484,7 +1487,7 @@ impl TerminalReplay {
                     report,
                 });
                 if acknowledges_input {
-                    self.acknowledge_controller_submit();
+                    self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
                 }
                 // A completed turn is past any question or approval it
                 // asked. Its projected gate ends when the completion settles.
@@ -1581,7 +1584,7 @@ impl TerminalReplay {
         // A snapshot-fenced read or delayed settlement cannot acknowledge input
         // accepted since the original observation. Only a new semantic event can.
         if acknowledges_input {
-            self.acknowledge_controller_submit();
+            self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
         }
         if projection.is_some() {
             if let Some(completion_id) = completion_id {
@@ -1916,8 +1919,7 @@ impl TerminalReplay {
         // A new input acknowledgement ends the old semantic idle epoch even
         // when activity is waiting on both sides. Advance before clearing the
         // pending input so revision exhaustion cannot revalidate an old fence.
-        let input_acknowledged = acknowledges_input
-            && self.pending_controller_input == PendingControllerInput::Submitted;
+        let input_acknowledged = acknowledges_input && self.pending_controller_input.is_submitted();
         if unchanged && !turn_completed && !input_acknowledged {
             return Ok(None);
         }

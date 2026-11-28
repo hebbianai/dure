@@ -114,7 +114,12 @@ fn an_accepted_submit_ends_the_interrupt_request() {
         AgentPromptAdmission::Eligible
     );
 
-    assert_eq!(replay.record_controller_submit().unwrap(), None);
+    assert_eq!(
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .unwrap(),
+        None
+    );
     assert!(!replay.has_interrupt_request());
     assert!(replay.has_pending_controller_input());
     assert!(!replay.is_semantically_quiescent());

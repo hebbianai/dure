@@ -1081,6 +1081,7 @@ mod tests {
     mod quiescence;
     use super::*;
     use crate::provider_epoch::ProviderExitKind;
+    use crate::terminal_replay::SubmitWrite;
 
     fn fence(runner: &str, channel: u64, terminal: &str) -> SessionFence {
         SessionFence {

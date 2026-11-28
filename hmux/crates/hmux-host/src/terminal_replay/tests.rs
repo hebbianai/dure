@@ -2,6 +2,7 @@ mod approval_request;
 mod background_work;
 mod causal_reports;
 mod controller_input;
+mod dialog_answer;
 mod input_while_working;
 mod interrupt_request;
 mod startup_gate;

@@ -1,0 +1,513 @@
+use super::*;
+use crate::local_protocol::{AgentStateReportCausality, ProgramStatusState};
+
+const DIALOG_OPEN: &[u8] = b"\x1b]7501;state=blocked:app=claude-code\x07";
+const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
+const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
+
+fn report(sequence: u64, work: &str, completed: bool) -> AgentStateReportObservation {
+    let mut report = state_report(
+        if completed {
+            AgentRuntimeActivity::Waiting
+        } else {
+            AgentRuntimeActivity::Working
+        },
+        AgentRuntimeAttention::None,
+        completed,
+    );
+    report.turn_completion_id = completed.then(|| work.to_string());
+    report.causality = Some(AgentStateReportCausality {
+        sequence,
+        work_id: Some(work.to_string()),
+    });
+    report
+}
+
+/// A provider whose first turn has ended: it waits at its prompt with no
+/// attention, and nothing holds prompts back.
+fn turn_ended() -> (TerminalReplay, Instant) {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(report(1, "turn-1", false), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(report(2, "turn-1", true), now)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+    assert_eq!(state.turn_completed_count, 1);
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Eligible
+    );
+    (replay, now)
+}
+
+fn admission(replay: &TerminalReplay) -> AgentPromptAdmission {
+    replay.agent_prompt_admission(&existing_conversation_prompt_target())
+}
+
+/// The person picks an option with Down and confirms it with Enter. Down
+/// may recall history in a line editor, so the Host cannot count what it
+/// did; only the submit after it clears that.
+fn answer_in_terminal(replay: &mut TerminalReplay) {
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
+}
+
+/// After its turn the provider opens its own dialog, which no provider
+/// report announces. The person answers it in the terminal; the answer
+/// starts no turn, so no provider report follows it. The program's own
+/// status says the dialog closed, and that is what lets prompts in again.
+#[test]
+fn an_enter_that_answers_a_program_dialog_stops_holding_prompts_once_the_program_rests() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+
+    answer_in_terminal(&mut replay);
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    let before = replay.agent_runtime_state().cloned().unwrap();
+    let changed_at = replay.agent_runtime_changed_at;
+
+    let closed = replay
+        .ingest_output(DONE)
+        .unwrap()
+        .agent_runtime_state
+        .expect("the program's new status is published");
+    assert!(!replay.has_pending_controller_input());
+    assert!(replay.is_semantically_quiescent());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+    assert_eq!(
+        replay.prepare_agent_prompt(&existing_conversation_prompt_target()),
+        Some(closed.revision)
+    );
+    assert_eq!(
+        (
+            closed.activity,
+            closed.attention,
+            closed.turn_completed_count,
+            closed.program_status.map(|status| status.state),
+        ),
+        (
+            before.activity,
+            before.attention,
+            before.turn_completed_count,
+            Some(ProgramStatusState::Done),
+        ),
+        "the closed dialog changes no provider fact"
+    );
+    assert_eq!(
+        replay.agent_runtime_changed_at, changed_at,
+        "semantic idle age runs on from the turn's end"
+    );
+}
+
+/// Enter at the provider's own prompt submits input only the provider can
+/// acknowledge, whatever the program says about itself afterwards.
+#[test]
+fn an_enter_at_the_prompt_still_waits_for_its_provider_report() {
+    for status_at_enter in [None, Some(DONE), Some(WORKING)] {
+        let (mut replay, now) = turn_ended();
+        if let Some(status) = status_at_enter {
+            replay.ingest_output(status).unwrap();
+        }
+        replay.record_controller_input();
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .unwrap();
+        for later in [DIALOG_OPEN, DONE, b"\x1b]7501;state=idle\x07"] {
+            replay.ingest_output(later).unwrap();
+            assert_eq!(
+                admission(&replay),
+                AgentPromptAdmission::Refused,
+                "{status_at_enter:?} then {later:?}"
+            );
+        }
+
+        replay
+            .apply_agent_state_report_at(report(3, "turn-2", false), now)
+            .unwrap();
+        assert!(!replay.has_pending_controller_input());
+    }
+}
+
+/// Automation never answers a dialog: an agent prompt or a draft-guarded
+/// write that lands in one is a prompt, and only a provider report ends its
+/// wait. A brief typed into a dialog Claude Code ignores stays unread.
+#[test]
+fn an_automated_submit_into_an_open_dialog_waits_for_its_provider_report() {
+    let (mut replay, now) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted)
+        .unwrap();
+    for later in [DONE, b"\x1b]7501;state=idle\x07".as_slice()] {
+        replay.ingest_output(later).unwrap();
+        assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    }
+
+    // The person's answer to the same dialog does not release it either.
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted)
+        .unwrap();
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .apply_agent_state_report_at(report(3, "turn-2", false), now)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
+/// An answer never shortens the wait of input submitted before it that no
+/// provider report has acknowledged yet.
+#[test]
+fn a_dialog_answer_keeps_an_earlier_unread_prompt_waiting() {
+    let (mut replay, now) = turn_ended();
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+
+    replay
+        .apply_agent_state_report_at(report(3, "turn-2", false), now)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
+/// An answer the program goes on working from may have started a turn, so
+/// it still waits; a provider report or the program's rest ends the wait.
+#[test]
+fn a_dialog_answer_waits_while_the_program_works_from_it() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(WORKING).unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    let (mut replay, now) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay
+        .apply_agent_state_report_at(report(3, "turn-2", false), now)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
+/// A record the program clears says nothing about where it stopped, so it
+/// does not end the wait; only a report of rest does.
+#[test]
+fn a_cleared_program_status_is_not_rest() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    for rest in [
+        b"\x1b]7501;state=idle\x07".as_slice(),
+        b"\x1b]7501;state=error\x07",
+    ] {
+        let (mut replay, _) = turn_ended();
+        replay.ingest_output(DIALOG_OPEN).unwrap();
+        answer_in_terminal(&mut replay);
+        replay.ingest_output(rest).unwrap();
+        assert_eq!(
+            admission(&replay),
+            AgentPromptAdmission::Eligible,
+            "{rest:?}"
+        );
+    }
+}
+
+/// Text typed after the answer is the person's own draft and holds prompts
+/// on its own; erasing it returns to whatever the answer still waits for.
+#[test]
+fn a_draft_typed_after_a_dialog_answer_keeps_its_own_hold() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .unwrap();
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(3))
+        .unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .unwrap();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(3))
+        .unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
+
+/// Text the Enter submits may have reached the provider's prompt rather than
+/// the dialog, and the program's rest may have been written before it read
+/// that Enter. Only a provider report ends its wait.
+#[test]
+fn an_enter_that_submits_text_is_never_a_dialog_answer() {
+    // Text and its Enter in one write.
+    let (mut replay, now) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryText)
+        .unwrap();
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .apply_agent_state_report_at(report(3, "turn-2", false), now)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+
+    // Text the Host counted, typed before a bare Enter.
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+}
+
+/// The person answers, and text with an Enter follows before the program's
+/// rest is ingested: that text may start a turn, so the rest settles neither.
+#[test]
+fn text_submitted_before_the_rest_arrives_keeps_both_waiting() {
+    let (mut replay, now) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryText)
+        .unwrap();
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .apply_agent_state_report_at(report(3, "turn-2", false), now)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
+/// One dialog can follow another: the rest between them settles the first
+/// answer, and the second dialog refuses prompts until it is answered too.
+#[test]
+fn chained_dialogs_each_need_their_own_answer() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(IDLE).unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=blocked:app=claude-code:msg=YWdhaW4=\x07")
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(IDLE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// Only a change of the program's own record to rest settles an answer: the
+/// same `blocked` reported again, or another record going idle, does not.
+#[test]
+fn an_unchanged_or_child_record_settles_nothing() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=working:id=task\x07")
+        .unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:id=task\x07")
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    replay.ingest_output(DONE).unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
+/// A provider in a turn whose program has a dialog open, answered by the
+/// person in the terminal. Its Enter lands in the turn, so the turn's own
+/// completion cannot acknowledge it.
+fn answered_during_a_turn() -> (TerminalReplay, Instant) {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(report(1, "turn-1", false), now)
+        .unwrap();
+    replay.ingest_output(WORKING).unwrap();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    (replay, now)
+}
+
+fn turn_stops(replay: &mut TerminalReplay, now: Instant) {
+    replay
+        .apply_agent_state_report_at(report(2, "turn-1", true), now)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().activity,
+        AgentRuntimeActivity::Waiting
+    );
+}
+
+/// The program rests before the provider's turn reports its end: the answer
+/// is settled, but prompts wait for the turn to stop.
+#[test]
+fn an_answer_during_a_turn_settled_at_rest_still_waits_for_the_stop() {
+    let (mut replay, now) = answered_during_a_turn();
+    replay.ingest_output(DONE).unwrap();
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    turn_stops(&mut replay, now);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// The provider's turn stops before the program rests: the stop cannot
+/// acknowledge input submitted during the turn, so prompts wait for the rest.
+#[test]
+fn an_answer_during_a_turn_that_stops_first_waits_for_the_rest() {
+    let (mut replay, now) = answered_during_a_turn();
+    turn_stops(&mut replay, now);
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// The person answers and then interrupts the turn with Escape, which no
+/// provider report follows. Once the program rests, prompts are admitted as
+/// after any Escape, while the pane stays busy.
+#[test]
+fn an_answer_then_escape_admits_prompts_once_the_program_rests() {
+    let (mut replay, _) = answered_during_a_turn();
+    replay.record_controller_interrupt_request();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay.ingest_output(IDLE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().activity,
+        AgentRuntimeActivity::Working
+    );
+    assert!(!replay.is_semantically_quiescent());
+}
+
+/// A settled answer never opens a running turn to input on its own: a
+/// provider that takes input while working still needs the program to say it
+/// is working.
+#[test]
+fn a_settled_answer_never_admits_mid_turn_input_without_working() {
+    let while_working = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+    };
+    let (mut replay, _) = answered_during_a_turn();
+    for rest in [IDLE, DONE] {
+        replay.ingest_output(rest).unwrap();
+        assert!(!replay.has_pending_controller_input());
+        assert_eq!(
+            replay.agent_prompt_admission(&while_working),
+            AgentPromptAdmission::Refused,
+            "{rest:?}"
+        );
+    }
+    replay.ingest_output(WORKING).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&while_working),
+        AgentPromptAdmission::Eligible
+    );
+}
+
+/// Down then Enter answers; Up then Enter, before the program's rest is
+/// ingested, may be a recalled history entry reaching the provider's prompt
+/// after the dialog closed. Only the first answers, and the rest settles
+/// neither.
+#[test]
+fn a_second_enter_after_uncounted_keys_is_a_prompt() {
+    let (mut replay, now) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .apply_agent_state_report_at(report(3, "turn-2", false), now)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
+/// Text the Host counted stays in the line through keys it cannot follow:
+/// typed text then Left or Tab, or Down then typed text, is never an answer.
+#[test]
+fn counted_text_behind_uncounted_keys_is_never_an_answer() {
+    let typed = ControllerDraftEdit::Inserted(3);
+    for edits in [
+        [typed, ControllerDraftEdit::EditedUncounted],
+        [typed, ControllerDraftEdit::InsertedUncounted],
+        [ControllerDraftEdit::InsertedUncounted, typed],
+    ] {
+        let (mut replay, _) = turn_ended();
+        replay.ingest_output(DIALOG_OPEN).unwrap();
+        for edit in edits {
+            replay.record_controller_draft_edit(edit).unwrap();
+        }
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .unwrap();
+        replay.ingest_output(DONE).unwrap();
+        assert_eq!(
+            admission(&replay),
+            AgentPromptAdmission::Refused,
+            "{edits:?}"
+        );
+    }
+}
+
+/// A bare Enter on an empty line submits nothing wherever it lands, so each
+/// one answers, however many follow each other.
+#[test]
+fn bare_enters_on_an_empty_line_each_answer() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    for _ in 0..2 {
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .unwrap();
+    }
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}

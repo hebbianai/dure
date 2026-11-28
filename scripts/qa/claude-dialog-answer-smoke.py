@@ -1,0 +1,232 @@
+"""A Claude Code dialog answered in a real Hmux Host's terminal leaves no unread input (#880).
+
+Claude Code 2.1.332 opens "Make auto mode your default permission mode?" as it
+starts when the person's settings ask before each command. No hook reports
+that dialog; Claude reports it only through its program status (OSC 7501
+`blocked`). The person answers it with Down and Enter, which starts no turn.
+Once Claude reports itself at rest, the Host must stop holding that Enter as
+unread input, because while it holds one it refuses every agent prompt: a send
+from the Work detail and an inbox wake alike. A prompt the person submits at
+Claude's own prompt must still wait for its provider report.
+
+Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
+`claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
+credential is used. Provider reports come from this script in place of the
+app's managed Claude endpoint, through the same Host broker. The first one is
+sent before Claude starts. That order keeps Claude's startup dialog report
+from being dropped as an earlier program's (#901).
+"""
+import base64
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+SESSION = 'claude-dialog-answer'
+WORKSPACE = 'claude-dialog-answer-workspace'
+API_KEY = 'qa-no-real-provider-access'
+OFFER = 'Make auto mode your default'
+FENCE_KEYS = ('workspace_id', 'session_id', 'runner_principal', 'runner_instance',
+              'channel_epoch', 'host_instance_id', 'terminal_epoch')
+
+
+def wait(predicate, what, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(.05)
+    raise AssertionError(what)
+
+
+class Messages(BaseHTTPRequestHandler):
+    """Answers every request at once with one short text message."""
+    prompts = []
+    replies = 0
+
+    def log_message(self, *_):
+        pass
+
+    def send(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header('content-type', content_type)
+        self.send_header('content-length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get('content-length') or 0))
+        if self.path.startswith('/v1/messages/count_tokens'):
+            return self.send(200, 'application/json', b'{"input_tokens":1}')
+        if not self.path.startswith('/v1/messages') or self.headers.get('x-api-key') != API_KEY:
+            return self.send(200, 'application/json', b'{}')
+        body = json.loads(raw or b'{}')
+        if body.get('tools'):
+            Messages.prompts.append(json.dumps(body.get('messages', []))[-400:])
+        Messages.replies += 1
+        message = {'id': f'msg_fixture_{Messages.replies}', 'type': 'message', 'role': 'assistant',
+                   'model': body.get('model'), 'content': [], 'stop_reason': None,
+                   'stop_sequence': None, 'usage': {'input_tokens': 1, 'output_tokens': 1}}
+        text = 'Noted.'
+        if not body.get('stream'):
+            done = {**message, 'content': [{'type': 'text', 'text': text}], 'stop_reason': 'end_turn'}
+            return self.send(200, 'application/json', json.dumps(done).encode())
+        events = [('message_start', {'message': message}),
+                  ('content_block_start', {'index': 0, 'content_block': {'type': 'text', 'text': ''}}),
+                  ('content_block_delta', {'index': 0, 'delta': {'type': 'text_delta', 'text': text}}),
+                  ('content_block_stop', {'index': 0}),
+                  ('message_delta', {'delta': {'stop_reason': 'end_turn', 'stop_sequence': None},
+                                     'usage': {'output_tokens': 1}}),
+                  ('message_stop', {})]
+        stream = ''.join(f'event: {kind}\ndata: {json.dumps({"type": kind, **data})}\n\n'
+                         for kind, data in events)
+        self.send(200, 'text/event-stream', stream.encode())
+
+
+def main():
+    state_root = Path(os.environ['DURE_HMUX_TEST_STATE_ROOT']).resolve(strict=True)
+    assert state_root.name.startswith('dure-hmux-test.')
+    cli = str(Path(os.environ['DURE_QA_HMUX_BIN']).resolve(strict=True))
+    runtime = str(Path(os.environ['DURE_QA_HMUX_RUNTIME']).resolve(strict=True))
+    claude = str(Path(shutil.which('claude') or 'claude').resolve(strict=True))
+    root = state_root / 'claude-dialog-answer'
+    home = root / 'home'
+    project = home / 'release-tools'
+    (home / '.claude').mkdir(parents=True, mode=0o700)
+    project.mkdir(mode=0o700)
+    (project / 'README.md').write_text('# Release tools\n')
+    # Claude starts without first-run questions, and asks before each command.
+    state = json.dumps({
+        'hasCompletedOnboarding': True, 'theme': 'light', 'autoUpdates': False,
+        'customApiKeyResponses': {'approved': [API_KEY[-20:]], 'rejected': []},
+        'projects': {str(project): {'hasTrustDialogAccepted': True,
+                                    'hasCompletedProjectOnboarding': True, 'allowedTools': []}},
+    })
+    (home / '.claude.json').write_text(state)
+    (home / '.claude' / '.claude.json').write_text(state)
+    (home / '.claude' / 'settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Messages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = {'PATH': os.environ.get('PATH', os.defpath), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
+           'HOME': str(home), 'DURE_HOME': str(root / 'dure'), 'TMPDIR': str(root),
+           'HMUX_DISCOVERY_ROOT': os.environ['HMUX_DISCOVERY_ROOT'],
+           'DURE_HMUX_TEST_STATE_ROOT': str(state_root),
+           'ANTHROPIC_API_KEY': API_KEY, 'ANTHROPIC_BASE_URL': f'http://127.0.0.1:{server.server_port}',
+           'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'DISABLE_AUTOUPDATER': '1'}
+    evidence = Path(tempfile.mkdtemp(prefix='dure-claude-dialog-answer-evidence-', dir=state_root.parent))
+    print(json.dumps({'evidence': str(evidence)}), flush=True)
+
+    def command(*arguments):
+        result = subprocess.run([cli, '--discovery-root', env['HMUX_DISCOVERY_ROOT'], '--json', *arguments],
+                                env=env, cwd=root, capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return json.loads(result.stdout)
+
+    def broker(name, body):
+        encoded = json.dumps(body).encode()
+        done = subprocess.run([runtime, '--no-autostart', f'internal-hmux-managed-{name}'],
+                              input=len(encoded).to_bytes(4, 'big') + encoded,
+                              env=env, cwd=root, capture_output=True, timeout=20)
+        assert done.returncode == 0, done.stderr.decode()
+        receipt = json.loads(done.stdout[4:])
+        assert receipt['state'] == 'completed', receipt
+        return receipt
+
+    def snapshot():
+        taken = command('session', 'snapshot', SESSION, '--workspace', WORKSPACE)
+        screen = base64.b64decode(taken['data']).decode('utf8', 'replace')
+        screen = re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]', ' ', screen)
+        state = taken['agentRuntimeState'] or {}
+        return {'controllerInputPending': taken['controllerInputPending'],
+                'semanticIdleMs': taken['semanticIdleMs'],
+                'activity': state.get('activity'), 'attention': state.get('attention'),
+                'programStatus': (state.get('program_status') or {}).get('state'),
+                'offerOnScreen': OFFER in re.sub(r'\s+', ' ', screen)}
+
+    # The provider waits at this gate, so Claude starts only once the Host
+    # holds the first provider report.
+    gate = root / 'start-claude'
+    provider = root / 'provider'
+    provider.write_text('#!/bin/sh\nwhile [ ! -e ' + shlex.quote(str(gate)) + ' ]; do sleep 0.05; done\n'
+                        'exec ' + shlex.quote(claude) + '\n')
+    provider.chmod(0o700)
+    broker('create', {'schema': 'hmux-managed-create-v1', 'schemaVersion': 1, 'idempotencyKey': SESSION,
+                      'sessionId': SESSION, 'workspaceId': WORKSPACE, 'providerId': 'claude',
+                      'permissionMode': 'default', 'providerCwd': str(project), 'command': [str(provider)],
+                      'initialRows': 30, 'initialColumns': 100})
+    session = command('session', 'show', SESSION, '--workspace', WORKSPACE)
+    fence = {key: session[key] for key in FENCE_KEYS}
+
+    def report(activity):
+        report = {'request_id': f'claude-dialog-answer-{activity}-{time.monotonic_ns()}', 'identity_only': False,
+                  'activity': activity, 'attention': 'none', 'turn_completed': False}
+        if activity == 'working':
+            report['working_ttl_ms'] = '86400000'
+        broker('agent-state-report', {'schema': 'hmux-managed-agent-state-report-v1', 'schemaVersion': 1,
+                                      'expectedFence': fence, 'report': report})
+
+    def press(*keys):
+        """Keys in the agent's terminal, one write per call, as a person types them."""
+        command('send-keys', '-t', SESSION, '--workspace', WORKSPACE,
+                '--expected-fence-json', json.dumps(fence), *keys)
+
+    steps = {}
+    try:
+        report('waiting')  # Claude's SessionStart, as the app's endpoint reports it.
+        gate.touch()
+        steps['dialogOpen'] = wait(lambda: (taken if (taken := snapshot())['programStatus'] == 'blocked'
+                                            and taken['offerOnScreen'] else None),
+                                   'Claude did not report its own dialog open')
+        # Keep manual mode: Down to the second option, then Enter, at a
+        # person's pace (Claude drops an Enter that follows Down too closely).
+        press('Down')
+        time.sleep(.5)
+        press('Enter')
+        wait(lambda: snapshot()['programStatus'] not in (None, 'blocked'),
+             'Claude did not report its dialog closed', 10)
+        time.sleep(1)
+        steps['dialogAnswered'] = snapshot()
+        # A prompt the person submits at Claude's own prompt waits for its
+        # provider report, even after Claude says its turn is done.
+        press('-l', 'Say hi.')
+        time.sleep(.5)
+        press('Enter')
+        time.sleep(3)
+        steps['promptBeforeReport'] = snapshot()
+        report('working')  # Claude's UserPromptSubmit.
+        steps['promptAfterReport'] = snapshot()
+
+        failures = []
+        if steps['dialogOpen']['attention'] != 'none':
+            failures.append('a provider report announced the dialog')
+        if steps['dialogAnswered']['offerOnScreen']:
+            failures.append('the dialog stayed on screen after the answer')
+        if steps['dialogAnswered']['controllerInputPending'] is not False:
+            failures.append('the Host still holds the Enter that answered the dialog as unread input')
+        if steps['promptBeforeReport']['controllerInputPending'] is not True:
+            failures.append("the person's prompt stopped waiting before its provider report")
+        if steps['promptAfterReport']['controllerInputPending'] is not False:
+            failures.append("the provider report did not acknowledge the person's prompt")
+        result = {'ok': not failures, 'failures': failures, 'realCredentialsUsed': False,
+                  'claudeVersion': subprocess.run([claude, '--version'], capture_output=True, text=True,
+                                                  env=env, timeout=20).stdout.strip(),
+                  'steps': steps, 'apiPrompts': len(Messages.prompts)}
+        (evidence / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+        print(json.dumps(result), flush=True)
+        assert not failures, failures
+    finally:
+        command('kill', SESSION, '--workspace', WORKSPACE, '--expected-fence-json', json.dumps(fence),
+                '--runtime', runtime)
+        server.shutdown()
+
+
+if __name__ == '__main__':
+    main()

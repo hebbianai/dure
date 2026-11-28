@@ -153,13 +153,110 @@ pub enum AgentStateReportFold {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PendingControllerInput {
     None,
-    /// Draft-capable input was accepted. When it followed a submit the
-    /// provider has not acknowledged yet, erasing the draft again returns to
-    /// that submit's wait instead of admitting a prompt into the new turn.
+    /// Draft-capable input was accepted. When it followed a submit nothing
+    /// has acknowledged yet, erasing the draft again returns to that
+    /// submit's wait instead of admitting a prompt into the new turn.
     Draft {
-        after_unacknowledged_submit: bool,
+        after_unacknowledged_submit: Option<SubmittedInput>,
     },
-    Submitted,
+    Submitted(SubmittedInput),
+}
+
+/// The write that carried an accepted Enter, as far as the Host can tell.
+///
+/// Ordinary input is unguarded. It is what a person types in an attached
+/// terminal, but `hmux send-keys`, `dure enter` and a `dure send` that skips
+/// or falls back from its draft guard write it too; the Host cannot tell
+/// them apart. Only input written through an admission check is known to be
+/// a sender's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SubmitWrite {
+    /// Ordinary input whose write put no text into the line before its
+    /// Enter, as a key pressed on its own does.
+    OrdinaryEnter,
+    /// Ordinary input whose write also carried text before its Enter.
+    OrdinaryText,
+    /// Input admitted for a sender: an agent prompt (a Work detail send, an
+    /// inbox wake, a brief) or a draft-guarded write.
+    Admitted,
+}
+
+/// What an accepted Enter answered, which decides what proves it was taken
+/// up. Ordered by how much that takes: a later submit never shortens the
+/// wait of an earlier one nothing has acknowledged.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum SubmittedInput {
+    /// A dialog the program itself reported open (OSC 7501 `blocked`),
+    /// answered by an ordinary Enter that submits no text the Host counted,
+    /// as choosing an option does. The answer may start no turn, so no
+    /// provider report need follow it: the program reporting itself back at
+    /// rest acknowledges it as well.
+    DialogAnswer,
+    /// The provider's own prompt, typed text, or anything admitted for a
+    /// sender. Only a provider report proves the provider read it.
+    Prompt,
+}
+
+/// What proves that submitted input was taken up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InputAcknowledgement {
+    /// A provider or orchestration report applied after the submit.
+    ProviderReport,
+    /// The program reported itself at rest after the dialog an Enter answered.
+    ProgramAtRest,
+}
+
+impl SubmittedInput {
+    fn acknowledged_by(self, acknowledgement: InputAcknowledgement) -> bool {
+        match acknowledgement {
+            InputAcknowledgement::ProviderReport => true,
+            InputAcknowledgement::ProgramAtRest => self == Self::DialogAnswer,
+        }
+    }
+}
+
+impl PendingControllerInput {
+    pub(super) fn is_submitted(self) -> bool {
+        matches!(self, Self::Submitted(_))
+    }
+
+    /// The submit still waiting for its acknowledgement, if any.
+    fn unacknowledged_submit(self) -> Option<SubmittedInput> {
+        match self {
+            Self::Submitted(submit)
+            | Self::Draft {
+                after_unacknowledged_submit: Some(submit),
+            } => Some(submit),
+            Self::None
+            | Self::Draft {
+                after_unacknowledged_submit: None,
+            } => None,
+        }
+    }
+
+    /// Another Enter crossed the PTY: whatever stood at the prompt is
+    /// submitted, and it waits at least as long as an earlier submit nothing
+    /// has acknowledged.
+    fn submitted(self, submit: SubmittedInput) -> Self {
+        Self::Submitted(
+            self.unacknowledged_submit()
+                .map_or(submit, |earlier| earlier.max(submit)),
+        )
+    }
+
+    /// Ends the wait of a submit `acknowledgement` proves was taken up. A
+    /// draft typed after it stays pending on its own.
+    fn acknowledged(self, acknowledgement: InputAcknowledgement) -> Self {
+        match self.unacknowledged_submit() {
+            Some(submit) if submit.acknowledged_by(acknowledgement) => match self {
+                Self::Submitted(_) => Self::None,
+                _ => Self::Draft {
+                    after_unacknowledged_submit: None,
+                },
+            },
+            _ => self,
+        }
+    }
 }
 
 /// One change to the provider's unsubmitted line, derived from accepted
@@ -245,7 +342,10 @@ pub(super) enum ControllerDraft {
     /// the cursor after them.
     Counted(usize),
     /// Text whose length the Host cannot follow. Only a submit clears it.
-    Uncounted,
+    /// Keys the Host cannot count, such as an arrow choosing a dialog option
+    /// or recalling history, may have put it there; `with_counted_text` says
+    /// characters the Host counted are in it too.
+    Uncounted { with_counted_text: bool },
 }
 
 impl ControllerDraft {
@@ -260,10 +360,18 @@ impl ControllerDraft {
     #[must_use]
     pub(super) fn apply(self, edit: ControllerDraftEdit) -> Self {
         match (self, edit) {
-            (_, ControllerDraftEdit::Inserted(0) | ControllerDraftEdit::Erased(0))
-            | (Self::Uncounted, _) => self,
-            (_, ControllerDraftEdit::InsertedUncounted)
-            | (Self::Counted(_), ControllerDraftEdit::EditedUncounted) => Self::Uncounted,
+            (_, ControllerDraftEdit::Inserted(0) | ControllerDraftEdit::Erased(0)) => self,
+            (Self::Uncounted { .. }, ControllerDraftEdit::Inserted(_))
+            | (
+                Self::Counted(_),
+                ControllerDraftEdit::InsertedUncounted | ControllerDraftEdit::EditedUncounted,
+            ) => Self::Uncounted {
+                with_counted_text: true,
+            },
+            (Self::Uncounted { .. }, _) => self,
+            (Self::Empty, ControllerDraftEdit::InsertedUncounted) => Self::Uncounted {
+                with_counted_text: false,
+            },
             (
                 Self::Empty,
                 ControllerDraftEdit::Erased(_) | ControllerDraftEdit::EditedUncounted,
@@ -321,7 +429,7 @@ impl TerminalReplay {
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
         if acknowledges_input {
-            self.acknowledge_controller_submit();
+            self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
         }
         // A repeated controller-submit remains a fresh acknowledgement even
         // when the projection is a no-op. Commit these related mutations only
@@ -394,23 +502,20 @@ impl TerminalReplay {
         self.unsubmitted_controller_draft = after;
         self.pending_controller_input = match (self.pending_controller_input, after.is_empty()) {
             (PendingControllerInput::None, false) => PendingControllerInput::Draft {
-                after_unacknowledged_submit: false,
+                after_unacknowledged_submit: None,
             },
-            (PendingControllerInput::Submitted, false) => PendingControllerInput::Draft {
-                after_unacknowledged_submit: true,
+            (PendingControllerInput::Submitted(submit), false) => PendingControllerInput::Draft {
+                after_unacknowledged_submit: Some(submit),
             },
             (
                 PendingControllerInput::Draft {
                     after_unacknowledged_submit,
                 },
                 true,
-            ) if !before.is_empty() => {
-                if after_unacknowledged_submit {
-                    PendingControllerInput::Submitted
-                } else {
-                    PendingControllerInput::None
-                }
-            }
+            ) if !before.is_empty() => after_unacknowledged_submit.map_or(
+                PendingControllerInput::None,
+                PendingControllerInput::Submitted,
+            ),
             (pending, _) => pending,
         };
     }
@@ -626,7 +731,11 @@ impl TerminalReplay {
     /// the legacy bounded estimate only until a semantic reporter owns state.
     pub fn record_controller_submit(
         &mut self,
+        write: SubmitWrite,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        // What the Enter answered depends on the line it submits, so read it
+        // before the submit empties it.
+        let submitted = self.submitted_input(write);
         self.record_controller_write();
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
@@ -655,7 +764,7 @@ impl TerminalReplay {
             {
                 self.submitted_over_work_id = Some(work_id);
             }
-            self.pending_controller_input = PendingControllerInput::Submitted;
+            self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             return if released {
                 self.republish_presentation()
             } else {
@@ -673,15 +782,43 @@ impl TerminalReplay {
         }
     }
 
-    pub(super) fn acknowledge_controller_submit(&mut self) {
-        self.pending_controller_input = match self.pending_controller_input {
-            PendingControllerInput::Submitted => PendingControllerInput::None,
-            PendingControllerInput::Draft {
-                after_unacknowledged_submit: true,
-            } => PendingControllerInput::Draft {
-                after_unacknowledged_submit: false,
-            },
-            pending => pending,
+    /// What an Enter accepted now answers. While the program reports a
+    /// dialog open, an ordinary Enter on its own answers it, as choosing an
+    /// option does, when the line it submits could not start a turn had the
+    /// dialog already closed:
+    /// - an empty line submits nothing;
+    /// - a line only uncounted keys changed (an arrow choosing an option)
+    ///   may hold a recalled history entry instead, so it answers only as
+    ///   the first Enter since everything earlier was acknowledged. A second
+    ///   one, Up and Enter after an answer, may be that recall reaching the
+    ///   provider's prompt before the program's rest is ingested;
+    /// - a line with text the Host counted never answers.
+    ///
+    /// Text written with the Enter and anything admitted for a sender are a
+    /// prompt, whatever the program reports. A program that has not drawn
+    /// its dialog yet, or never reports one, leaves the stricter answer.
+    fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
+        let line_answers = match self.unsubmitted_controller_draft {
+            ControllerDraft::Empty => true,
+            ControllerDraft::Uncounted {
+                with_counted_text: false,
+            } => self
+                .pending_controller_input
+                .unacknowledged_submit()
+                .is_none(),
+            ControllerDraft::Uncounted {
+                with_counted_text: true,
+            }
+            | ControllerDraft::Counted(_) => false,
         };
+        if write == SubmitWrite::OrdinaryEnter && line_answers && self.program_reports_blocked() {
+            SubmittedInput::DialogAnswer
+        } else {
+            SubmittedInput::Prompt
+        }
+    }
+
+    pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
+        self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
     }
 }
