@@ -1,30 +1,16 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { agentRowManagedText } from "@/components/agents/AgentRow";
+import { ActivityDot } from "@/components/agents/StatusBits";
 import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { FoldLine } from "@/components/ui/pane-line";
-import { StatusDot } from "@/components/ui/status-dot";
-import {
-	type AgentRowManagedUrgency,
-	agentRowManagedUrgency,
-} from "@/lib/agents/agentRowModel";
+import { agentRowManagedState } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
 
-/** The dot before a team's summary, by its most urgent member. A quiet team
- * has none: the words already say what it manages. */
-const MANAGED_DOT: Record<
-	AgentRowManagedUrgency,
-	Pick<ComponentProps<typeof StatusDot>, "tone"> | null
-> = {
-	needs_person: { tone: "blocked" },
-	working: { tone: "warn" },
-	quiet: null,
-};
-
 /** What an agent manages, folded to one line under a hairline: the words
- * every row uses for it, after a dot when someone below needs a person or is
- * working. Unfolded, it holds the caller's rows, mounted only while open so a
- * folded line subscribes to no row. Whether it is open is the caller's.
- * Absent when it manages none. */
+ * every row uses for it, after the status mark of someone below who needs a
+ * person or is working. Unfolded, it holds the caller's rows, mounted only
+ * while open so a folded line subscribes to no row. Whether it is open is the
+ * caller's. Absent when it manages none. */
 export function AgentManagedFold({
 	agentId,
 	slot,
@@ -44,12 +30,14 @@ export function AgentManagedFold({
 }) {
 	const managed = useAgentManagedSummary(agentId);
 	if (!managed) return null;
-	const dot = MANAGED_DOT[agentRowManagedUrgency(managed)];
+	const state = agentRowManagedState(managed);
 	return (
 		<FoldLine
 			aria-label={t("agents.team.label")}
 			data-slot={slot}
-			dot={dot && <StatusDot {...dot} />}
+			// The status mark of its most urgent member, still: it stands for
+			// several agents, and the summary beside it names them.
+			dot={state && <ActivityDot activity={state} still decorative />}
 			summary={agentRowManagedText(managed)}
 			open={open}
 			onOpenChange={onOpenChange}

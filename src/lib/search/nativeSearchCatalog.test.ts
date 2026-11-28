@@ -103,7 +103,7 @@ describe("buildNativeSearchCatalog", () => {
 		);
 
 		expect(catalog.find(({ id }) => id === "agent:agent-1")).toMatchObject({
-			status: "working",
+			status: { kind: "agent", state: "working" },
 			action: {
 				type: "focus-panel",
 				desktopId: "desk-1",
@@ -114,7 +114,7 @@ describe("buildNativeSearchCatalog", () => {
 			catalog.find(({ id }) => id === "session:term:shell-1"),
 		).toMatchObject({
 			title: "Tests",
-			status: "waiting",
+			status: { kind: "agent", state: "waiting" },
 			detail: expect.stringContaining("/repo"),
 		});
 		expect(
@@ -129,9 +129,22 @@ describe("buildNativeSearchCatalog", () => {
 				agentDisplayStates: { "agent-1": "blocked" },
 			}),
 		);
-		expect(catalog.find(({ id }) => id === "agent:agent-1")?.status).toBe(
-			"blocked",
-		);
+		expect(catalog.find(({ id }) => id === "agent:agent-1")?.status).toEqual({
+			kind: "agent",
+			state: "blocked",
+		});
+	});
+
+	it("keeps input and error apart from approval, for the status mark to name", () => {
+		for (const state of ["input", "error"] as const) {
+			const catalog = buildNativeSearchCatalog(
+				input({ agentDisplayStates: { "agent-1": state } }),
+			);
+			expect(catalog.find(({ id }) => id === "agent:agent-1")?.status).toEqual({
+				kind: "agent",
+				state,
+			});
+		}
 	});
 
 	it("reports a terminal session the Host has seen exit as exited, not by its last activity", () => {
@@ -156,7 +169,7 @@ describe("buildNativeSearchCatalog", () => {
 		);
 		expect(
 			catalog.find(({ id }) => id === "session:term:shell-1")?.status,
-		).toBe("exited");
+		).toEqual({ kind: "agent", state: "exited" });
 	});
 
 	it("keeps external worktrees searchable without pretending they are live agents", () => {

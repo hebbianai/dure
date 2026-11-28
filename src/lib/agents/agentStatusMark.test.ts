@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	AGENT_BREATH_MS,
+	AGENT_STATUS_MARK,
+	agentBreathStyle,
+	agentStatusMarkData,
+} from "@/lib/agents/agentStatusMark";
+
+const STATES = Object.keys(AGENT_STATUS_MARK) as AgentDisplayState[];
+const statesWhere = (match: (state: AgentDisplayState) => boolean) =>
+	STATES.filter(match).sort();
+
+describe("agent status mark", () => {
+	it("makes working the one green state and the one that breathes", () => {
+		expect(
+			statesWhere((state) => AGENT_STATUS_MARK[state].tone === "live"),
+		).toEqual(["working"]);
+		expect(
+			statesWhere((state) => AGENT_STATUS_MARK[state].motion === "breathe"),
+		).toEqual(["working"]);
+	});
+
+	it("spends the accent only on what waits for the person, and red on failure", () => {
+		expect(
+			statesWhere((state) => AGENT_STATUS_MARK[state].tone === "attention"),
+		).toEqual(["blocked", "input"]);
+		expect(
+			statesWhere((state) => AGENT_STATUS_MARK[state].tone === "danger"),
+		).toEqual(["error"]);
+	});
+
+	it("keeps a finished turn quiet, connecting a passing pulse and exited hollow", () => {
+		expect(AGENT_STATUS_MARK.waiting).toMatchObject({
+			tone: "rest",
+			fill: "solid",
+			motion: "still",
+			onGlyph: false,
+		});
+		expect(AGENT_STATUS_MARK.connecting.motion).toBe("pulse");
+		// Half-filled, so reduced motion still tells it from unknown.
+		expect(AGENT_STATUS_MARK.connecting.fill).toBe("half");
+		expect(AGENT_STATUS_MARK.unknown.fill).toBe("solid");
+		expect(
+			statesWhere((state) => AGENT_STATUS_MARK[state].fill === "hollow"),
+		).toEqual(["exited"]);
+		expect(AGENT_STATUS_MARK.unknown.tone).toBe("neutral");
+	});
+
+	it("puts every state but the resting one on an agent's glyph", () => {
+		expect(statesWhere((state) => !AGENT_STATUS_MARK[state].onGlyph)).toEqual([
+			"waiting",
+		]);
+	});
+
+	it("names every state, each with its own words", () => {
+		const keys = STATES.map((state) => AGENT_STATUS_MARK[state].labelKey);
+		expect(new Set(keys).size).toBe(STATES.length);
+		expect(AGENT_STATUS_MARK.unknown.labelKey).toBe("agents.status.unknown");
+	});
+
+	it("stills a summary mark without changing its colour", () => {
+		expect(agentStatusMarkData("working", { still: true })).toEqual({
+			"data-agent-tone": "live",
+			"data-agent-fill": "solid",
+			"data-agent-motion": "still",
+		});
+	});
+
+	it("locks a breath to the document clock", () => {
+		expect(agentBreathStyle(AGENT_BREATH_MS * 3 + 700)).toEqual({
+			"--agent-status-breath-period": `${AGENT_BREATH_MS}ms`,
+			"--agent-status-breath-delay": "-700ms",
+		});
+	});
+
+	it("hands the stylesheet the mark as data attributes", () => {
+		expect(agentStatusMarkData("working")).toEqual({
+			"data-agent-tone": "live",
+			"data-agent-fill": "solid",
+			"data-agent-motion": "breathe",
+		});
+		expect(agentStatusMarkData("exited")).toEqual({
+			"data-agent-tone": "neutral",
+			"data-agent-fill": "hollow",
+			"data-agent-motion": "still",
+		});
+	});
+});

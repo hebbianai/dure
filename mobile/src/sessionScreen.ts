@@ -31,12 +31,13 @@ import iconChevronsLeft from "./assets/icon-chevrons-left.svg";
 import iconCommand from "./assets/icon-command.svg";
 import iconHistory from "./assets/icon-history.svg";
 import iconKeyboard from "./assets/icon-keyboard.svg";
-import { element, fadeWhileScrollable, glyph, loader, statusDot } from "./dom";
+import { agentDot, element, fadeWhileScrollable, glyph } from "./dom";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { keyTapFeedback } from "./haptics";
 import { t } from "./i18n";
 import { KEY_CATEGORIES, TERMINAL_KEYS, type TerminalKey } from "./terminalKeys";
-import { lifecycleState, runState } from "./sessionRows";
+import { lifecycleDisplayState } from "./sessionRows";
+import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 import { attachDoubleTap } from "./doubleTap";
 import { attachHoldDrag } from "./holdDrag";
 import type { TrackpadDirection } from "./spaceTrackpad";
@@ -232,14 +233,16 @@ function header(model: SessionModel, actions: SessionActions): HTMLElement {
 
 type SessionStateModel = Pick<SessionModel, "session" | "runtime" | "unavailable">;
 
+/** The header's status mark: what the attached agent's runtime says, read
+ * the way every desktop session surface reads it, or the session's lifecycle
+ * until the first runtime record arrives. */
 function sessionStateMark(model: SessionStateModel): HTMLElement {
   const { runtime, unavailable } = model;
-  const state = unavailable !== undefined ? "unknown"
-    : runtime ? lifecycleState(runtime.lifecycle) : runState(model.session);
-  const working = unavailable === undefined && runtime?.lifecycle === "running" &&
-    runtime.activity === "working" && runtime.attention === "none";
-  const mark = working ? loader(12) : statusDot(state);
-  if (working) mark.setAttribute("aria-label", t("common.working"));
+  const mark = agentDot(
+    unavailable !== undefined ? "unknown"
+      : runtime ? sessionRuntimeDisplayState(runtime) ?? "unknown"
+        : lifecycleDisplayState(model.session.lifecycle),
+  );
   mark.classList.add("session__state");
   return mark;
 }

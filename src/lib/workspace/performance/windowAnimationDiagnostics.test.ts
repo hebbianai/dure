@@ -162,6 +162,26 @@ describe("window animation diagnostics", () => {
 		expect(computedStyleRead).not.toHaveBeenCalled();
 	});
 
+	it("counts the status mark's breath and connecting pulse", () => {
+		const dot = document.createElement("span");
+		document.body.append(dot);
+
+		expect(
+			readWindowAnimationDiagnostics({
+				activeElement: null,
+				getAnimations: () => [
+					animation({ name: "agent-status-breathe", playState: "running", target: dot, duration: 2_800 }),
+					animation({ name: "agent-status-pulse", playState: "running", target: dot, duration: 2_000 }),
+				],
+				hasFocus: () => true,
+				visibilityState: "visible",
+			}).groups.map(({ category, count }) => [category, count]),
+		).toEqual([
+			["agent-breath", 1],
+			["pulse", 1],
+		]);
+	});
+
 	it("marks a missing animation capability as unsupported", () => {
 		Reflect.deleteProperty(document, "getAnimations");
 

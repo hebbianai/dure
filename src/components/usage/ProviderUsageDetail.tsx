@@ -82,7 +82,7 @@ function Bar({ pct, color }: { pct: number; color: string }) {
 					width: `${clamped}%`,
 					backgroundColor:
 						clamped >= 85
-							? "var(--status-blocked)"
+							? "var(--status-error)"
 							: clamped >= 60
 								? "var(--status-warn)"
 								: color,

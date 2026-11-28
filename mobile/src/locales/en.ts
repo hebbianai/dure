@@ -53,9 +53,11 @@ export const en: Record<string, string> = {
   "agents.status.awaitingInput": "Awaiting input",
   "agents.status.awaitingResponse": "Waiting for response",
   "agents.status.error": "Error",
+  "agents.status.unknown": "Status unavailable",
   "common.back": "Back",
   "common.close": "Close",
   "common.connecting": "Connecting",
+  "common.disconnected": "Disconnected",
   "common.exited": "Exited",
   "common.space": "Space",
   "common.unknown": "Unknown",
@@ -412,26 +414,12 @@ export const en: Record<string, string> = {
 
   // 컴퓨터 한 대의 세션 목록
   "연결 중…": "Connecting…",
-  "아직 연결하지 않았습니다": "Not connected yet",
-  "이 컴퓨터에 세션이 없습니다": "This computer is running no sessions",
-  "대답하지 못한 상자 {count}개": "{count} boxes did not answer",
   "터미널 열기": "Open terminal",
-  "살아 있음 · 터미널은 아직 열 수 없습니다": "Live · no terminal on this route yet",
-  "이 컴퓨터의 세션을 여기서 볼 수 있습니다. 터미널을 여는 것은 아직 SSH로 등록한 서버에서만 됩니다.":
-    "You can see this computer's sessions here. Opening a terminal still works only for servers registered over SSH.",
-  "컴퓨터에서 만든 묶음을 아직 받지 못했습니다. 컴퓨터별로 보여줍니다.":
-    "The desktops you made on the computer haven't arrived yet. Grouping by machine for now.",
   "열리지 않은 에이전트": "Unopened agents",
-  "이 컴퓨터의 세션은 아직 열 수 없습니다": "This computer's sessions cannot be opened yet",
-  "이 컴퓨터의 세션 {count}개가 모두 사이드바 밖에 있습니다":
-    "All {count} of this computer's sessions sit outside its sidebar",
-  "노트북 앱에서 데스크탑에 올려 둔 세션이 여기 보입니다.":
-    "Sessions you put on a desktop in the laptop app show up here.",
   "세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다":
     "All {count} sessions sit outside the sidebar — what you put on a desktop in the laptop app shows up here",
   "컴퓨터가 꺼져 있어 로컬 세션에 닿을 수 없습니다":
     "This local session is out of reach because the computer is off",
-  "{server}에 연결하지 못했습니다": "Could not reach {server}",
   // v2(오프라인) 페어링 코드 입력
   "QR을 읽었습니다. 노트북 화면의 QR 옆에 있는 6글자를 입력하세요.":
     "QR read. Type the six characters shown beside the QR on your laptop.",

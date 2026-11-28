@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-	agentRowManagedUrgency,
+	agentRowManagedState,
 	agentRowModel,
 	agentRowStatus,
 } from "@/lib/agents/agentRowModel";
@@ -111,17 +111,17 @@ describe("agentRowModel", () => {
 	});
 });
 
-describe("agentRowManagedUrgency", () => {
+describe("agentRowManagedState", () => {
 	it("leads with someone who needs a person, then someone working", () => {
 		expect(
-			agentRowManagedUrgency({ count: 5, needsPerson: 1, working: 3 }),
-		).toBe("needs_person");
+			agentRowManagedState({ count: 5, needsPerson: 1, working: 3 }),
+		).toBe("blocked");
 		expect(
-			agentRowManagedUrgency({ count: 5, needsPerson: 0, working: 3 }),
+			agentRowManagedState({ count: 5, needsPerson: 0, working: 3 }),
 		).toBe("working");
 		expect(
-			agentRowManagedUrgency({ count: 5, needsPerson: 0, working: 0 }),
-		).toBe("quiet");
+			agentRowManagedState({ count: 5, needsPerson: 0, working: 0 }),
+		).toBeUndefined();
 	});
 });
 

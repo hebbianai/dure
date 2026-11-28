@@ -1,20 +1,56 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { paintedBackground, statusDot } from "./dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { agentDot, lifecycleDot, paintedBackground, serverDot } from "./dom";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 describe("localized status announcements", () => {
   afterEach(() => localStorage.clear());
 
-  it("resolves every status in the current language when rendered", () => {
+  it("names each lifecycle's mark by the state it draws, in the current language", () => {
     for (const [language, labels] of [
-      ["en", ["Running", "Needs attention", "Blocked", "Exited", "Status unknown"]],
-      ["ko", ["실행 중", "주의", "차단됨", "종료됨", "상태를 알 수 없음"]],
-      ["en", ["Running", "Needs attention", "Blocked", "Exited", "Status unknown"]],
+      ["en", ["Waiting for response", "Connecting", "Status unavailable", "Error", "Exited", "Status unavailable"]],
+      ["ko", ["응답 대기", "연결 중", "상태 확인 불가", "오류", "종료됨", "상태 확인 불가"]],
     ] as const) {
       saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
-      expect((["run", "warn", "blocked", "done", "unknown"] as const)
-        .map(state => statusDot(state).getAttribute("aria-label"))).toEqual(labels);
+      expect((["running", "starting", "degraded", "failed", "exited", "something-new"] as const)
+        .map(lifecycle => lifecycleDot(lifecycle).getAttribute("aria-label"))).toEqual(labels);
     }
+  });
+});
+
+describe("lifecycleDot", () => {
+  it("draws a lifecycle with the shared status mark and never as work", () => {
+    const look = (lifecycle: string) => {
+      const { agentTone, agentFill, agentMotion } = lifecycleDot(lifecycle).dataset;
+      return [agentTone, agentFill, agentMotion];
+    };
+    // Green and breathing belong to an agent the desktop reports at work;
+    // a session the phone only knows as running rests.
+    expect(look("running")).toEqual(["rest", "solid", "still"]);
+    expect(look("starting")).toEqual(["neutral", "half", "pulse"]);
+    expect(look("degraded")).toEqual(["neutral", "solid", "still"]);
+    expect(look("failed")).toEqual(["danger", "solid", "still"]);
+    expect(look("exited")).toEqual(["neutral", "hollow", "still"]);
+  });
+});
+
+describe("agentDot", () => {
+  it("joins a working mark to the breath already under way, so a rebuilt row does not restart it", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(4_000);
+    const dot = agentDot("working");
+    expect(dot.style.getPropertyValue("--agent-status-breath-delay")).toBe("-1200ms");
+    expect(dot.style.getPropertyValue("--agent-status-breath-period")).toBe("2800ms");
+    expect(agentDot("waiting").style.getPropertyValue("--agent-status-breath-delay")).toBe("");
+    now.mockRestore();
+  });
+});
+
+describe("serverDot", () => {
+  it("keeps an SSH server's reachability apart from the agent status marks", () => {
+    const reachable = serverDot(true);
+    expect(reachable.className).toBe("connection-dot");
+    expect(reachable.dataset.tone).toBe("run");
+    expect(reachable.dataset.agentTone).toBeUndefined();
+    expect(serverDot(false).dataset.tone).toBe("muted");
   });
 });
 

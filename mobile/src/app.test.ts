@@ -6,6 +6,7 @@ import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
 import { t } from "./i18n";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL } from "./openExternal";
@@ -1296,7 +1297,7 @@ describe("세션 출력 배선", () => {
     // 시안 스펙: 점 여섯 개, 12시부터 60°씩.
     expect(spinning?.querySelectorAll("i")).toHaveLength(6);
     // 로더는 상태 점을 **대신한다** — 둘 다 서면 한 줄이 두 가지를 주장한다.
-    expect(root.querySelector(".list__open .dot")).toBeNull();
+    expect(root.querySelector(".list__open .agent-status-dot")).toBeNull();
 
     releaseHeldWritableAttach?.("success");
     await settle();
@@ -1425,8 +1426,8 @@ describe("세션 출력 배선", () => {
   });
 
   it.each([
-    ["en", "Enable input", "Running"],
-    ["ko", "입력 켜기", "실행 중"],
+    ["en", "Enable input", "Waiting for response"],
+    ["ko", "입력 켜기", "응답 대기"],
   ] as const)("localizes the watch-only action and announcements in %s", async (language, action, status) => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
     refuseWritableAttach = true;
@@ -2396,7 +2397,7 @@ describe("terminal unavailability", () => {
       const root = await openTerminal();
       const previous = activeAttachmentId!;
       const grid = root.querySelector(".structured-terminal__grid");
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.running"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.waiting.labelKey));
       type(root, "already sent");
       const oldField = root.querySelector<HTMLTextAreaElement>(".tray__box")!;
       pressReturn(oldField);
@@ -2417,7 +2418,7 @@ describe("terminal unavailability", () => {
       }
       await settle();
       expect(root.querySelector<HTMLTextAreaElement>(".tray__box")?.disabled).toBe(true);
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.unknown"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.unknown.labelKey));
       expect(root.querySelector(".structured-terminal__grid")).toBe(grid);
       expect(grid?.textContent).toContain("ready");
       expect(root.querySelector(".session .banner")?.textContent).toContain(
@@ -2460,12 +2461,12 @@ describe("terminal unavailability", () => {
       expect(root.querySelector<HTMLTextAreaElement>(".tray__box")?.disabled).toBe(true);
       expect(root.querySelector(".session .banner")).not.toBeNull();
       expect(root.querySelector<HTMLButtonElement>(".session .banner__action")?.disabled).toBe(true);
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.unknown"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.unknown.labelKey));
       releaseHeldWritableAttach?.("success");
       await settle();
       expect(activeAttachmentId).not.toBe(previous);
       expect(root.querySelector(".session .banner")).toBeNull();
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.running"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.waiting.labelKey));
       expect(root.querySelector<HTMLTextAreaElement>(".tray__box")?.disabled).toBe(false);
       expect(sentInputIntents().filter((intent) => intent.case !== "resize")).toEqual(beforeReconnect);
       type(root, "new input after explicit reconnect");
@@ -2588,7 +2589,7 @@ describe("terminal unavailability", () => {
     pendingTerminalReads.get(previous)?.reject({ code: "old_failure", message: "Old read failed" });
     await settle();
     expect(root.querySelector(".session .banner")).toBeNull();
-    expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.running"));
+    expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.waiting.labelKey));
     oldField.value = "retired attachment input";
     oldField.dispatchEvent(new InputEvent("input", { bubbles: true }));
     pressReturn(oldField);
@@ -3378,7 +3379,9 @@ describe("session header activity", () => {
     censusReports = [{ server_id: "lab", server_label: "Loopback lab",
       outcome: { state: "listed", sessions: [remoteSession()] } }];
   });
-  const spinner = (root: HTMLElement) => root.querySelector(".session__state.dure-loader");
+  // Working is the shared status mark's green breathing dot, as on the desktop.
+  const workingMark = (root: HTMLElement) =>
+    root.querySelector('.session__state.agent-status-dot[data-agent-motion="breathe"]');
   async function observe(payload: Record<string, unknown>, attachmentId = activeAttachmentId!) {
     const record = new TextEncoder().encode(JSON.stringify({
       kind: "control", body: { kind: "agent_runtime_state", payload: {
@@ -3393,9 +3396,9 @@ describe("session header activity", () => {
 
   it("does not animate a live session before work is observed or while waiting", async () => {
     const root = await openTerminal();
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
     await observe({ activity: "waiting" });
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
   });
 
   it("follows working and waiting without replacing the focused input or transcript", async () => {
@@ -3408,8 +3411,8 @@ describe("session header activity", () => {
     const value = field.value;
     for (const activity of ["working", "waiting", "working", "waiting"]) {
       await observe({ activity });
-      expect(spinner(root) !== null).toBe(activity === "working");
-      if (activity === "working") expect(spinner(root)?.getAttribute("aria-label")).toBe(t("common.working"));
+      expect(workingMark(root) !== null).toBe(activity === "working");
+      if (activity === "working") expect(workingMark(root)?.getAttribute("aria-label")).toBe(t("common.working"));
       expect(document.activeElement).toBe(field);
       expect(field.value).toBe(value);
       expect(root.querySelector(".structured-terminal__grid")).toBe(grid);
@@ -3419,43 +3422,55 @@ describe("session header activity", () => {
     expect(root.querySelector(".history-item__text")?.textContent).toBe("unfinished draft");
   });
 
+  // The header reads the runtime as every desktop session surface does
+  // (sessionRuntimeDisplayState): an exit ends the work, a wait on the person
+  // takes the accent, and a starting session shows its activity.
   it.each([
-    { lifecycle: "starting" }, { lifecycle: "exited" },
-    { attention: "approval_required" }, { attention: "input_required" }, { attention: "error" },
-  ])("stops motion for %j even if activity still says working", async (payload) => {
+    [{ lifecycle: "exited" }, "neutral"],
+    [{ attention: "approval_required" }, "attention"],
+    [{ attention: "input_required" }, "attention"],
+    [{ attention: "error" }, "attention"],
+  ] as const)("stops motion for %j even if activity still says working", async (payload, tone) => {
     const root = await openTerminal();
     await observe({ activity: "working" });
-    expect(spinner(root)).not.toBeNull();
+    expect(workingMark(root)).not.toBeNull();
     await observe({ activity: "working", ...payload });
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
+    expect(root.querySelector<HTMLElement>(".session__state")?.dataset.agentTone).toBe(tone);
+  });
+
+  it("keeps a starting session's work breathing, as the desktop does", async () => {
+    const root = await openTerminal();
+    await observe({ activity: "working", lifecycle: "starting" });
+    expect(workingMark(root)).not.toBeNull();
   });
 
   it("retains the last runtime observation through drawer renders", async () => {
     const root = await openTerminal();
     await observe({ activity: "working" });
     pick(root, ".tray__toggle--history").click();
-    expect(spinner(root)).not.toBeNull();
+    expect(workingMark(root)).not.toBeNull();
     const drawer = root.querySelector(".tray__panel");
     expect(drawer).not.toBeNull();
     await observe({ activity: "waiting" });
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
     expect(root.querySelector(".tray__panel")).toBe(drawer);
     pick(root, ".tray__toggle--history").click();
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
   });
 
   it("stops motion on an unavailable attachment and does not inherit it on reconnect", async () => {
     const root = await openTerminal();
     await observe({ activity: "working" });
-    expect(spinner(root)).not.toBeNull();
+    expect(workingMark(root)).not.toBeNull();
     pendingTerminalReads.get(activeAttachmentId!)!.reject(new Error("Connection lost"));
     await settle();
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
     pick(root, ".session__header .icon-tap").click();
     await settle();
     pick(root, ".list__open").click();
     await settle();
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
   });
 
   it("ignores runtime records from a retired attachment", async () => {
@@ -3468,7 +3483,7 @@ describe("session header activity", () => {
     await settle();
     await observe({ activity: "waiting" });
     await observe({ activity: "working" }, retired);
-    expect(spinner(root)).toBeNull();
+    expect(workingMark(root)).toBeNull();
   });
 });
 

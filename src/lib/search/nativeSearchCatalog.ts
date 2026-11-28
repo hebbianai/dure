@@ -1,6 +1,5 @@
 import { pathBasename } from "@/lib/files/paths";
 import {
-	attentionEquivalentState,
 	type AgentDisplayState,
 	presentedAgentDisplayState,
 } from "@/lib/agents/agentStateModel";
@@ -10,11 +9,11 @@ import type { SerializedPanelRef } from "@/lib/workspace/layout/layoutLifecycle"
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { terminalSessionFromPanel } from "@/lib/workspace/layout/terminalSessionRefs";
 import { bindingFromPane } from "@/lib/terminal/terminalBinding";
-import {
-	type NativeSearchItem,
-	type NativeSearchStatus,
-	nativeSearchStatus,
+import type {
+	NativeSearchItem,
+	NativeSearchStatus,
 } from "@/lib/search/nativeSearch";
+import { sshConnection } from "@/lib/ssh/sshConnectionMark";
 import {
 	type Agent,
 	type AgentActivity,
@@ -172,6 +171,8 @@ function worktreeCandidates(
 	return [...byLocation.values()];
 }
 
+/** A pane's status: what the Host observes of the agent in it, otherwise,
+ * for an SSH session, its transport. */
 function panelStatus(
 	input: NativeSearchCatalogInput,
 	sessionId: string,
@@ -180,14 +181,27 @@ function panelStatus(
 	const observed = sessionRuntimeDisplayState(
 		input.sessionAgentRuntimeState[sessionId],
 	);
-	if (observed) {
-		return observed === "blocked" ? "blocked" : nativeSearchStatus(observed);
-	}
+	if (observed) return { kind: "agent", state: observed };
 	if (source === "ssh") {
 		const sshState = input.sshStates[sessionId];
-		if (sshState) return nativeSearchStatus(sshState);
+		if (sshState)
+			return { kind: "connection", state: sshConnection(sshState) };
 	}
 	return undefined;
+}
+
+/** A registered agent's status, presented as every agent surface does. */
+function agentStatus(
+	input: NativeSearchCatalogInput,
+	agentId: string,
+): NativeSearchStatus {
+	return {
+		kind: "agent",
+		state: presentedAgentDisplayState(
+			input.agentDisplayStates[agentId],
+			input.agentActivity[agentId],
+		),
+	};
 }
 
 export function buildNativeSearchCatalog(
@@ -229,16 +243,7 @@ export function buildNativeSearchCatalog(
 				agent.worktreePath,
 				project?.path ?? "",
 			],
-			// 검색 결과 상태 칩은 error를 blocked(주의 필요)로 정규화한다 —
-			// nativeSearchStatus의 "error"는 SSH 연결 오류(→exited) 의미다.
-			status: nativeSearchStatus(
-				attentionEquivalentState(
-					presentedAgentDisplayState(
-						input.agentDisplayStates[agent.id],
-						input.agentActivity[agent.id],
-					),
-				),
-			),
+			status: agentStatus(input, agent.id),
 			action: panel
 				? { type: "focus-panel", desktopId: panel.desktopId, panelId: panel.id }
 				: {
@@ -318,16 +323,7 @@ export function buildNativeSearchCatalog(
 					(provider): provider is string => !!provider,
 				),
 			],
-			status: worktree.agent
-				? nativeSearchStatus(
-						attentionEquivalentState(
-							presentedAgentDisplayState(
-								input.agentDisplayStates[worktree.agent.id],
-								input.agentActivity[worktree.agent.id],
-							),
-						),
-					)
-				: undefined,
+			status: worktree.agent ? agentStatus(input, worktree.agent.id) : undefined,
 			action:
 				worktree.agent && panel
 					? {

@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import { AgentRow } from "@/components/agents/AgentRow";
+import { ActivityDot } from "@/components/agents/StatusBits";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import {
 	useAgentRevealSpaceNames,
@@ -83,12 +84,11 @@ function MainWindowNextUp() {
 						)}
 						aria-label={`${t("agents.nextUp.open")} · ${heading} ${count}`}
 					>
-						<span
-							aria-hidden="true"
-							className={cn(
-								"size-1.5 shrink-0 rounded-full",
-								needsYou > 0 ? "bg-status-blocked" : "bg-muted-foreground/60",
-							)}
+						<ActivityDot
+							activity={needsYou > 0 ? "blocked" : "waiting"}
+							still
+							decorative
+							className="size-1.5"
 						/>
 						{heading}
 						<span className="tabular-nums">{count}</span>

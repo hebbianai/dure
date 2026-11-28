@@ -1,6 +1,8 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Bot, File, FolderGit2, History, Search, TerminalSquare, Waypoints } from "lucide-react";
+import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { DureLoader } from "@/components/ui/dure-loader";
+import { StatusDot } from "@/components/ui/status-dot";
 import { Kbd, ShortcutKeys } from "@/components/ui/kbd";
 import { Titled } from "@/components/ui/tooltip";
 import {
@@ -60,6 +62,7 @@ import type {
 } from "@/lib/commands/appCommands";
 import { chordToLabels, shortcutChord } from "@/lib/settings/shortcutBindings";
 import { runWorkspaceCommand } from "@/lib/workspace/workspaceCommand";
+import { SSH_CONNECTION_MARK } from "@/lib/ssh/sshConnectionMark";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
@@ -86,22 +89,28 @@ function kindLabel(kind: NativeSearchKind): string {
 	return t("search.kind.repository");
 }
 
-function statusLabel(status: NativeSearchStatus): string {
-	if (status === "working") return t("common.working");
-	if (status === "waiting") return t("common.waiting");
-	if (status === "done") return t("common.done");
-	if (status === "connecting") return t("common.connecting");
-	if (status === "blocked") return t("common.confirmationRequired");
-	if (status === "connected") return t("common.connected");
-	return t("common.exited");
-}
-
-function statusClass(status: NativeSearchStatus): string {
-	if (status === "working" || status === "connected") return "bg-status-run";
-	if (status === "done") return "bg-status-done";
-	if (status === "blocked") return "bg-status-blocked";
-	if (status === "waiting" || status === "connecting") return "bg-status-warn";
-	return "bg-muted-foreground/45";
+/** A result's status: an agent's mark from the shared status table, or an
+ * SSH session's own connection dot, with the words that name it. */
+function SearchStatusChip({ status }: { status: NativeSearchStatus }) {
+	const label =
+		status.kind === "agent"
+			? activityLabel(status.state)
+			: t(SSH_CONNECTION_MARK[status.state].labelKey);
+	return (
+		<Titled title={label}>
+			<span className="flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
+				{status.kind === "agent" ? (
+					<ActivityDot activity={status.state} decorative className="size-1.5" />
+				) : (
+					<StatusDot
+						tone={SSH_CONNECTION_MARK[status.state].tone}
+						pulse={SSH_CONNECTION_MARK[status.state].pulse}
+					/>
+				)}
+				{label}
+			</span>
+		</Titled>
+	);
 }
 
 function snapshotLivePanels(): NativeSearchPanelSnapshot[] {
@@ -432,21 +441,7 @@ export function NativeSearchDialog({
 										</span>
 									)}
 								</span>
-								{item.status && (
-									<Titled title={statusLabel(item.status)}>
-										<span
-											className="flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground"
-										>
-											<span
-												className={cn(
-													"size-1.5 rounded-full",
-													statusClass(item.status),
-												)}
-											/>
-											{statusLabel(item.status)}
-										</span>
-									</Titled>
-								)}
+								{item.status && <SearchStatusChip status={item.status} />}
 								{item.shortcut && (
 									<span className="flex shrink-0 items-center gap-1">
 										<ShortcutKeys keys={item.shortcut} size="sm" />
