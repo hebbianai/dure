@@ -42,7 +42,7 @@ export interface SpaceMenuContext {
   /** 등록된 에이전트 행인가 — 마지막 항목 문구('삭제' vs '종료')를 가른다 */
   isAgent?: boolean;
   /** 프로바이더가 돌고 있는가 (등록 에이전트 + 감지된 터미널).
-   *  재시작·계정 전환은 '프로바이더가 도는 모든 행'에 있다 — 사용자에겐
+   *  계정 전환은 '프로바이더가 도는 모든 행'에 있다 — 사용자에겐
    *  Claude를 띄운 터미널도 에이전트로 보인다. */
   hasProvider?: boolean;
   /** 이 에이전트 프로바이더로 쓸 수 있는 계정들 (단일 선택일 때만) */
@@ -80,7 +80,6 @@ export type SpaceMenuEntry =
         | { type: "view-diff" }
         | { type: "move-to-desktop"; desktopId: string }
         | { type: "move-to-new-desktop" }
-        | { type: "restart" }
         | { type: "fork"; provider: Provider }
         | { type: "promote-managed" }
         | { type: "switch-account"; accountId: string | null }
@@ -117,15 +116,6 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
         ? t("agents.notifications.unmute")
         : t("agents.notifications.mute"),
       action: { type: context.notificationsMuted ? "unmute" : "mute" },
-    });
-  }
-  // Restart resumes the agent's existing conversation.
-  if (context.hasProvider && context.count === 1) {
-    entries.push({
-      kind: "item",
-      id: "restart",
-      label: t("spaces.actions.restartAgent"),
-      action: { type: "restart" },
     });
   }
   if (

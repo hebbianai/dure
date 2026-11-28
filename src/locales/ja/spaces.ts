@@ -80,7 +80,6 @@ export const spaces: Record<string, string> = {
 	"spaces.pane.expandAll": "すべて展開",
 	"spaces.pane.collapseAll": "すべて折りたたむ",
 	"spaces.empty.noFolders": "作業するフォルダがまだありません",
-	"spaces.actions.restartAgent": "エージェントを再起動",
 	"spaces.actions.removeAgent": "エージェントを削除（セッション終了）",
 	"spaces.actions.closeAgent": "エージェントを閉じる",
 	"spaces.locations.removeAgentsWarning": "連結された {n} 個のエージェントと実行中のセッションを終了します。",

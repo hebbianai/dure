@@ -16,7 +16,6 @@ import {
 	Pin,
 	PinOff,
 	Play,
-	RotateCw,
 	ShieldCheck,
 	Trash2,
 } from "lucide-react";
@@ -56,7 +55,6 @@ const MENU_ICONS: Partial<Record<string, React.ReactNode>> = {
 	unpin: <PinOff />,
 	mute: <BellOff />,
 	unmute: <Bell />,
-	restart: <RotateCw />,
 	fork: <GitFork />,
 	"promote-managed": <ShieldCheck />,
 	kill: <Trash2 />,
@@ -102,7 +100,6 @@ function renderMenuEntries(
 				handlers.onMoveToDesktop(spaceKey, action.desktopId);
 			else if (action.type === "move-to-new-desktop")
 				handlers.onMoveToNewDesktop(spaceKey);
-			else if (action.type === "restart") handlers.onRestart(spaceKey);
 			else if (action.type === "fork")
 				handlers.onFork(spaceKey, action.provider);
 			else if (action.type === "promote-managed")

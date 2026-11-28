@@ -68,7 +68,6 @@ describe("settleDurableAppState", () => {
 			diffComments: { "agent-1": [] },
 			gitStatuses: { "agent-1": [] },
 			gitStatusErrors: { "agent-1": "error" },
-			restartRequests: { "agent-1": true },
 			sessionAgentRuntimeState: { "session-old": "working" },
 			sessionAgentRuntimeObservers: { "session-old": { "view-1": "epoch-old" } },
 			sessionCwd: { "session-old": "/repo" },

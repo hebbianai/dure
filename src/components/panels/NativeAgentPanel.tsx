@@ -119,7 +119,6 @@ export function NativeAgentPanel({
     accounts,
     sshHosts,
     project,
-    restartReq,
     getActiveSpaceId,
     getProjectSshHost,
   } = useNativeAgentPanelState(agent);
@@ -576,7 +575,6 @@ export function NativeAgentPanel({
               inputDisabled={runtimeTransitioning || activity === "exited"}
               onFirstPaint={() => workspacePerformance.markPaneReady(paneId)}
               runtimeWorkingDirectory={agent.worktreePath}
-              epoch={restartReq}
               paneApi={props.api}
               onHmuxSessionExit={terminalFallback.onHmuxSessionExit}
               onAttachRecoveryPresentationChange={setStructuredAttachRecoveryVisible}

@@ -80,7 +80,6 @@ export const spaces: Record<string, string> = {
 	"spaces.pane.expandAll": "全部展开",
 	"spaces.pane.collapseAll": "全部折叠",
 	"spaces.empty.noFolders": "还没有可用的工作文件夹",
-	"spaces.actions.restartAgent": "重启代理",
 	"spaces.actions.removeAgent": "移除代理（终止会话）",
 	"spaces.actions.closeAgent": "关闭代理",
 	"spaces.locations.removeAgentsWarning": "将终止 {n} 个关联代理及其正在运行的会话。",

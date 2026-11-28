@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  type ProviderRowActionDeps,
-  restartProviderRow,
+  type ProviderRowAccountDeps,
   switchProviderRowAccount,
-} from "@/lib/terminal/terminalProviderRestart";
+} from "@/lib/terminal/terminalProviderAccountSwitch";
 
 function deps() {
   const calls: string[] = [];
-  const value: ProviderRowActionDeps = {
-    requestAgentRestart: (id) => calls.push(`restart-agent:${id}`),
+  const value: ProviderRowAccountDeps = {
     switchAgentCredential: async (id, accountId, panelId) => {
       calls.push(`agent-credential:${id}:${accountId}:${panelId}`);
     },
@@ -18,34 +16,11 @@ function deps() {
   return { value, calls };
 }
 
-describe("restartProviderRow", () => {
-  it("등록 에이전트는 세션을 다시 만든다", async () => {
-    const d = deps();
-    await restartProviderRow(
-      { key: "agent:a1", agentId: "a1", provider: "claude", sessionId: "s1", kind: "agent" },
-      d.value,
-    );
-    expect(d.calls).toEqual(["restart-agent:a1"]);
-  });
-
-  it("등록 레코드가 없는 행은 재시작 authority가 없다", async () => {
-    // legacy 키 시퀀스 재시작은 데몬 은퇴(2026-08-16)와 함께 제거됐다.
-    const d = deps();
-    expect(
-      await restartProviderRow(
-        { key: "pane-terminal", provider: "claude", sessionId: "s1", kind: "term" },
-        d.value,
-      ),
-    ).toBe(false);
-    expect(d.calls).toEqual([]);
-  });
-});
-
 describe("switchProviderRowAccount", () => {
   it("에이전트는 실행 중 runtime의 credential을 전환한다", async () => {
     const d = deps();
     await switchProviderRowAccount(
-      { key: "agent:a1", agentId: "a1", provider: "claude", kind: "agent" },
+      { key: "agent:a1", agentId: "a1", provider: "claude" },
       "acc",
       d.value,
     );
@@ -57,7 +32,7 @@ describe("switchProviderRowAccount", () => {
     async (key) => {
       const d = deps();
       await switchProviderRowAccount(
-        { key, agentId: "a1", provider: "claude", kind: "agent" }, "acc", d.value,
+        { key, agentId: "a1", provider: "claude" }, "acc", d.value,
       );
       expect(d.calls).toEqual([`agent-credential:a1:acc:${key}`]);
     },
@@ -66,7 +41,7 @@ describe("switchProviderRowAccount", () => {
   it("터미널은 프로바이더의 활성 계정을 바꾼다 — 세션별 계정 개념이 없다", async () => {
     const d = deps();
     await switchProviderRowAccount(
-      { key: "pane-terminal", provider: "claude", sessionId: "s1", kind: "term" },
+      { key: "pane-terminal", provider: "claude" },
       "acc",
       d.value,
     );
@@ -76,10 +51,18 @@ describe("switchProviderRowAccount", () => {
   it("'기본'(null)은 활성 계정을 비운다", async () => {
     const d = deps();
     await switchProviderRowAccount(
-      { key: "pane-terminal", provider: "claude", sessionId: "s1", kind: "term" },
+      { key: "pane-terminal", provider: "claude" },
       null,
       d.value,
     );
     expect(d.calls).toEqual(["active-account:claude:null"]);
+  });
+
+  it("leaves a row with neither an Agent nor a provider unchanged", async () => {
+    const d = deps();
+    expect(
+      await switchProviderRowAccount({ key: "pane-shell" }, "acc", d.value),
+    ).toBe(false);
+    expect(d.calls).toEqual([]);
   });
 });

@@ -98,7 +98,6 @@ describe("OpenSpaceRow managed promotion", () => {
       onViewDiff: vi.fn(),
       onMoveToDesktop: vi.fn(),
       onMoveToNewDesktop: vi.fn(),
-      onRestart: vi.fn(),
       onFork: vi.fn(),
       onPromoteManaged,
       onSwitchAccount: vi.fn(),
