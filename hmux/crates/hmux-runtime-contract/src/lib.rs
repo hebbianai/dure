@@ -1,3 +1,4 @@
+use hmux_session_protocol::AGENT_PROMPT_WHILE_WORKING_CAPABILITY;
 pub use hmux_session_protocol::TerminalDefaultColors;
 use hmux_session_protocol::discovery::SessionRetirementPolicy;
 use hmux_session_protocol::{
@@ -272,13 +273,16 @@ pub fn terminal_capability_permitted_for_agent_prompt(
             AGENT_PROMPT_CAPABILITY
                 | LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY
                 | PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY
+                | AGENT_PROMPT_WHILE_WORKING_CAPABILITY
         ),
         Some(AgentPromptCapabilitySelection::Targeted) => {
             capability != LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY
         }
         Some(AgentPromptCapabilitySelection::LegacyFresh) => !matches!(
             capability,
-            AGENT_PROMPT_CAPABILITY | PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY
+            AGENT_PROMPT_CAPABILITY
+                | PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY
+                | AGENT_PROMPT_WHILE_WORKING_CAPABILITY
         ),
     }
 }
@@ -6277,6 +6281,17 @@ mod tests {
             (None, AGENT_PROMPT_CAPABILITY, false),
             (None, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, false),
             (None, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, false),
+            (None, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, false),
+            (
+                Some(AgentPromptCapabilitySelection::Targeted),
+                AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+                true,
+            ),
+            (
+                Some(AgentPromptCapabilitySelection::LegacyFresh),
+                AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+                false,
+            ),
             (
                 Some(AgentPromptCapabilitySelection::Targeted),
                 AGENT_PROMPT_CAPABILITY,

@@ -6110,6 +6110,16 @@ mod tests {
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
 
+    #[cfg(feature = "terminal-state-stream")]
+    #[test]
+    fn managed_hosts_advertise_the_prompt_while_working() {
+        assert!(
+            effective_managed_host_capabilities()
+                .iter()
+                .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY)
+        );
+    }
+
     fn managed_failure_fence() -> SessionFence {
         SessionFence {
             workspace_id: "workspace-1".into(),

@@ -572,6 +572,19 @@ describe("Pro conversation view", () => {
 		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
 		expect(composer().value).toBe("Also check the logs");
 		expect(send().disabled).toBe(true);
+
+		// It did arrive: once the conversation shows it, the kept draft goes,
+		// so one click cannot queue it a second time.
+		mocks.read.mockResolvedValue(
+			history([
+				{ role: "user", text: "Also check the logs" },
+				{ role: "agent", text: "The logs are clean" },
+			]),
+		);
+		runtime("waiting", "2");
+		await screen.findByText("The logs are clean");
+		await waitFor(() => expect(composer().value).toBe(""));
+		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
 	});
 
 	it("queues a message the Host admitted after the turn started, though the view showed it idle", async () => {

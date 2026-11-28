@@ -57,6 +57,9 @@ export interface NativeAgentChatPendingPrompt {
 	 * steer the turn with it, so it shows queued at the end of the running
 	 * turn until a read shows where the agent took it up. */
 	readonly whileWorking?: boolean;
+	/** The send came back unconfirmed, so the composer kept its draft; the
+	 * draft is cleared once the prompt is seen (`nativeAgentChatSeenUnconfirmed`). */
+	readonly unconfirmed?: boolean;
 }
 
 /** A prompt sent while the agent works that it has not taken up yet. */
@@ -227,6 +230,20 @@ export function nativeAgentChatPendingSettled(
 	);
 }
 
+/** The text of a send that came back unconfirmed and has since been seen:
+ * the draft the composer kept for it goes, so one click cannot queue it
+ * twice. A prompt the grace period released was not seen; its draft stays. */
+export function nativeAgentChatSeenUnconfirmed(
+	pending: NativeAgentChatPendingPrompt | undefined,
+	snapshot: NativeAgentChatSnapshot | undefined,
+): string | undefined {
+	return pending?.unconfirmed &&
+		!pending.released &&
+		nativeAgentChatPendingSettled(pending, snapshot)
+		? pending.text
+		: undefined;
+}
+
 /** The sent prompt while the newest read has not shown it yet. */
 export function nativeAgentChatLivePending(
 	pending: NativeAgentChatPendingPrompt | undefined,
@@ -387,7 +404,23 @@ export function nativeAgentInputFailure(
  * token shows the message its error carried; a bare unknown token renders
  * verbatim. The token stays as the diagnostic detail whenever it is not
  * already the message. */
+/** Failures after which the prompt may already be in the terminal: the
+ * request was sent and its answer lost. */
+const UNCONFIRMED_INPUT: ReadonlySet<string> = new Set([
+	"agent_runtime_native_input_unconfirmed",
+	"backend_request_deadline_exceeded",
+	"backend_request_worker_failed",
+	"backend_transport_eof",
+	"backend_transport_timeout",
+]);
+
 const INPUT_ERROR_COPY: Record<string, string> = {
+	...Object.fromEntries(
+		[...UNCONFIRMED_INPUT].map((code) => [
+			code,
+			"agents.nativeChat.error.unconfirmed",
+		]),
+	),
 	agent_runtime_native_changed: "agents.nativeChat.error.changed",
 	hmux_agent_prompt_runtime_changed: "agents.nativeChat.error.changed",
 	// The Host inspection the send reads its conversation from: nothing was
@@ -407,15 +440,7 @@ const INPUT_ERROR_COPY: Record<string, string> = {
 		"agents.nativeChat.error.requestInvalid",
 	hmux_agent_prompt_refused: "agents.nativeChat.error.refused",
 	hmux_input_draft_pending: "agents.nativeChat.error.terminalDraft",
-	agent_runtime_native_input_unconfirmed: "agents.nativeChat.error.unconfirmed",
-	backend_request_deadline_exceeded: "agents.nativeChat.error.unconfirmed",
 };
-
-/** Failures after which the prompt may already be in the terminal. */
-const UNCONFIRMED_INPUT: ReadonlySet<string> = new Set([
-	"agent_runtime_native_input_unconfirmed",
-	"backend_request_deadline_exceeded",
-]);
 
 /** Whether a failed send may still have reached the terminal: the composer
  * then holds it like a sent prompt, so the provider never queues it twice,

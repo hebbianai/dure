@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useEffect, useId } from "react";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import {
@@ -21,6 +21,7 @@ import {
 	nativeAgentChatComposerReason,
 	nativeAgentChatComposerState,
 	nativeAgentChatDraftIdentity,
+	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
 	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
@@ -69,6 +70,7 @@ export function NativeAgentChatComposer({
 	const count = runtime.turnCompletedCount;
 	const {
 		snapshot,
+		pending,
 		livePending,
 		setPending,
 		sendError,
@@ -81,6 +83,15 @@ export function NativeAgentChatComposer({
 	const chatDraft = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
 	const acceptsInputWhileWorking = useNativeAgentInputWhileWorking(agent);
 	const draft = chatDraft.draft.text;
+
+	// A send that came back unconfirmed kept its draft; once the prompt is
+	// seen the draft goes, so Send cannot queue it a second time.
+	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending, snapshot);
+	useEffect(() => {
+		if (seenUnconfirmed === undefined || !pending) return;
+		chatDraft.setText((current) => (current === seenUnconfirmed ? "" : current));
+		setPending({ ...pending, unconfirmed: false });
+	}, [seenUnconfirmed]);
 
 	const approval = pendingApproval(runtime);
 	const showsApproval = approvalShown(approval, approvalAnswer);
@@ -150,7 +161,9 @@ export function NativeAgentChatComposer({
 		} catch (cause) {
 			const failure = nativeAgentInputFailure(cause);
 			setSendError(failure);
-			if (nativeAgentInputMayHaveBeenWritten(failure)) setPending(sent);
+			if (nativeAgentInputMayHaveBeenWritten(failure)) {
+				setPending({ ...sent, unconfirmed: true });
+			}
 		} finally {
 			setSending(undefined);
 		}

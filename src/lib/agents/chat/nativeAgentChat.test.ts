@@ -18,7 +18,9 @@ import {
 	nativeAgentChatPendingIdleDeadline,
 	nativeAgentChatPendingSettled,
 	nativeAgentChatRefreshCursor,
+	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
+	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptReadFailure,
 	nativeTranscriptToolCalls,
@@ -712,6 +714,55 @@ describe("native conversation refresh and pending prompt", () => {
 		expect(
 			nativeAgentChatPendingIdleDeadline({ ...sent, released: true }, 4_000),
 		).toBeUndefined();
+	});
+});
+
+describe("an unconfirmed send", () => {
+	const snapshot = (entries: number, turnCompletedCount = "2") => ({
+		transcript: transcript(
+			Array.from({ length: entries }, (_, index) => ({
+				role: "user" as const,
+				text: `entry ${index}`,
+			})),
+		),
+		turnCompletedCount,
+	});
+
+	it("clears its kept draft once seen, and only then", () => {
+		const held = pending({ unconfirmed: true });
+		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(2))).toBeUndefined();
+		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(3))).toBe(
+			"Third question",
+		);
+		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(2, "3"))).toBe(
+			"Third question",
+		);
+		// Released unseen, or confirmed all along: the draft is not touched.
+		expect(
+			nativeAgentChatSeenUnconfirmed({ ...held, released: true }, snapshot(3)),
+		).toBeUndefined();
+		expect(
+			nativeAgentChatSeenUnconfirmed(pending(), snapshot(3)),
+		).toBeUndefined();
+	});
+
+	it.each([
+		"agent_runtime_native_input_unconfirmed",
+		"backend_request_deadline_exceeded",
+		"backend_request_worker_failed",
+		"backend_transport_eof",
+		"backend_transport_timeout",
+	])("treats %s as possibly written and says so", (code) => {
+		expect(nativeAgentInputMayHaveBeenWritten({ code })).toBe(true);
+		expect(presentNativeAgentInputError({ code }).message).toBe(
+			t("agents.nativeChat.error.unconfirmed"),
+		);
+	});
+
+	it("treats a refusal as not written", () => {
+		expect(
+			nativeAgentInputMayHaveBeenWritten({ code: "hmux_agent_prompt_refused" }),
+		).toBe(false);
 	});
 });
 

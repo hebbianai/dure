@@ -69,14 +69,18 @@ fn permission_modes() -> Value {
     serde_json::to_value(providers).expect("serialize permission modes")
 }
 
-/// The providers whose prompt takes typed input while a turn runs.
+/// The providers whose prompt takes typed input while a turn runs, and the
+/// Host capability that admits a prompt to them during a turn.
 fn input_while_working() -> Value {
     let mut providers = reviewed_providers()
         .filter(|(_, provider)| native_provider_accepts_input_while_working(provider))
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     providers.sort_unstable();
-    serde_json::to_value(providers).expect("serialize providers")
+    serde_json::json!({
+        "hostCapability": hmux_session_protocol::AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+        "providers": providers,
+    })
 }
 
 fn output_path(file: &str) -> PathBuf {

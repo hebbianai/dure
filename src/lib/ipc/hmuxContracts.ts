@@ -44,7 +44,9 @@ export interface HmuxAgentProgress {
 }
 
 /** What the running program reported about itself through OSC 7501.
- * Presentation beside Host semantics, never a semantic fact. */
+ * Presentation beside Host semantics, never a semantic fact; prompt
+ * admission reads it only to refuse (`blocked`, or a turn not reported as
+ * `working`), and the composer mirrors that. */
 export interface HmuxProgramStatus {
 	state: "idle" | "working" | "blocked" | "done" | "error";
 	blocked_kind?: "permission" | "question" | "auth";

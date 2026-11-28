@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import {
-	AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
-	agentAcceptsInputWhileWorking,
-} from "./providerInputWhileWorking";
+import { agentAcceptsInputWhileWorking } from "./providerInputWhileWorking";
 
 describe("sending to a terminal agent while it works", () => {
-	const host = ["agent_prompt_v1", AGENT_PROMPT_WHILE_WORKING_CAPABILITY];
+	// The capability Hmux generates into the projection.
+	const host = ["agent_prompt_v1", "agent_prompt_while_working_v1"];
 
 	it("needs both the provider's prompt and a Host that negotiates it", () => {
 		expect(agentAcceptsInputWhileWorking("claude", host)).toBe(true);

@@ -7,6 +7,12 @@ use hmux_client::recovery_journal::managed_create_ledger::{
     ManagedCreateLedgerState, ManagedStartingGeneration, ManagedStartingProviderContainment,
 };
 use hmux_client::recovery_journal::{managed_create_ledger, request_fingerprint};
+#[cfg(feature = "terminal-state-stream")]
+use hmux_client::{
+    AGENT_PROMPT_WHILE_WORKING_CAPABILITY, CreatedManagedSession,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, ProviderConversationIdentity, SessionFence,
+    TerminalSurfaceAttachment,
+};
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, AgentStateReportOutcome,
     ControllerReceiptState, EndpointKind, LocalProcessGenerationStatus, LocalSessionCatalog,
@@ -14,11 +20,6 @@ use hmux_client::{
     ManagedSessionAttacher, ManagedSessionCreator, ManagedSessionStopper,
     ManagedStopQuiescenceFence, ObserverAttachOptions, ProcessDescriptor, ProviderStateEnvironment,
     SessionLifecycle, SessionSelector, StandaloneSessionCreator, probe_local_process_generation,
-};
-#[cfg(feature = "terminal-state-stream")]
-use hmux_client::{
-    CreatedManagedSession, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, ProviderConversationIdentity,
-    SessionFence, TerminalSurfaceAttachment,
 };
 use hmux_host::local_discovery::{DiscoveryRoot, LocalEndpoint, LocalEndpointKind};
 use hmux_runtime_contract::{
@@ -914,6 +915,16 @@ fn process_observed_fresh_agent_prompt_writes_once_on_native_windows() {
             .iter()
             .any(|capability| capability == PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY),
         "a direct provider executable must advertise process-observed prompt authority"
+    );
+    assert!(
+        fixture
+            .created
+            .session()
+            .descriptor()
+            .capabilities
+            .iter()
+            .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY),
+        "a managed Host must advertise the prompt while working"
     );
 
     let mut strict = fixture.surface();
