@@ -36,9 +36,11 @@ writeFileSync(path.join(home, ".claude.json"), claudeState, { mode: 0o600 });
 mkdirSync(path.join(home, ".claude"), { recursive: true, mode: 0o700 });
 writeFileSync(path.join(home, ".claude", ".claude.json"), claudeState, { mode: 0o600 });
 // Ask before each command, as a person's own settings do. Without a reachable
-// classifier, auto mode would open its own dialog instead of the approval.
+// classifier, auto mode would open its own dialog instead of the approval, and
+// with auto mode available Claude Code offers it in a dialog at startup, where
+// the brief typed after SessionStart is lost (#865). Auto mode stays off.
 writeFileSync(path.join(home, ".claude", "settings.json"),
-  JSON.stringify({ permissions: { defaultMode: "default" } }), { mode: 0o600 });
+  JSON.stringify({ permissions: { defaultMode: "default", disableAutoMode: "disable" } }), { mode: 0o600 });
 
 // What the stand-in API answers, step by step, and what the probe sends and
 // looks for in the Work detail. The first turn takes a message sent while it

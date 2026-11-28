@@ -1,8 +1,8 @@
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { runCanonicalAddAgentInBackground } from "@/lib/agents/addAgentCanonicalRun";
-import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -103,8 +103,8 @@ function column(agentId: string) {
 		// The app moves a control's `title` into its own tooltip once it
 		// mounts; the composer has one submit button.
 		send: composer?.querySelector<HTMLButtonElement>('button[type="submit"]'),
-		status: composer?.querySelector<HTMLElement>('[role="status"]')
-			?.textContent,
+		status:
+			composer?.querySelector<HTMLElement>('[role="status"]')?.textContent,
 	};
 }
 
@@ -267,11 +267,7 @@ async function run(report: Report) {
 		"The agent is not managed",
 	);
 	report("started", {
-		session: {
-			sessionId: binding.sessionId,
-			workspaceId: binding.workspaceId,
-			generation: binding.stopFence,
-		},
+		session: { sessionId: binding.sessionId, workspaceId: binding.workspaceId },
 	});
 	const step = stepper(home, report);
 	const queuedCaption = t("agents.chat.queuedInput");
@@ -324,9 +320,7 @@ async function run(report: Report) {
 	await captureBoth(step, "queued", () => ({ working: working(id) }));
 	await step({ release: "working-turn" });
 
-	// The agent took it up at its next step and answered it. Claude Code may
-	// then ask, in its terminal, about its own permission mode: nothing is
-	// typed into that dialog, and the person answers it there.
+	// The agent took it up at its next step and answered it.
 	const answer = fixture.working.answer.split("`").join("");
 	await waitFor(
 		"The agent did not take up the queued message",
@@ -338,22 +332,6 @@ async function run(report: Report) {
 		180_000,
 		() => describe(id),
 	);
-	const attention = t("agents.nativeChat.reason.attention");
-	const dialog = await waitFor(
-		"",
-		() => column(id).status === attention,
-		8_000,
-	).then(
-		() => true,
-		() => false,
-	);
-	if (dialog) {
-		await captureBoth(step, "dialog", () => ({
-			status: column(id).status,
-			program: runtimeOf(id)?.programStatus ?? null,
-		}));
-		await step({ answer: "keep-manual-mode" });
-	}
 	await waitFor(
 		"The composer did not open after the turn",
 		() => !column(id).status && Boolean(column(id).input),
@@ -365,11 +343,8 @@ async function run(report: Report) {
 	}));
 
 	// A command to approve: the card offers the answer, and text typed with
-	// Enter never reaches the provider's dialog. A person who just answered
-	// a dialog in the terminal goes on there (the Host still holds that Enter
-	// as unread input, #880); otherwise the composer sends the next turn.
-	if (dialog) await step({ typeInTerminal: fixture.approval.prompt });
-	else type(id, fixture.approval.prompt, "click")();
+	// Enter never reaches the provider's dialog.
+	type(id, fixture.approval.prompt, "click")();
 	const title = t("agents.nativeChat.approval.title", { tool: "Bash" });
 	await waitFor(
 		"The approval card did not show",

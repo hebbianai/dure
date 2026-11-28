@@ -140,32 +140,13 @@ function terminal({ sessionId, workspaceId }) {
   return { rows: snapshot.rows, columns: snapshot.columns, screen };
 }
 
-/** Answers the provider's own dialog as the person would, in its terminal,
- * fenced to the agent's exact generation. */
-function answerInTerminal({ sessionId, workspaceId, generation }, keys, { literal = false } = {}) {
-  const fence = JSON.stringify({
-    workspace_id: workspaceId,
-    session_id: sessionId,
-    runner_principal: generation.runnerPrincipal,
-    runner_instance: generation.runnerInstance,
-    channel_epoch: generation.channelEpoch,
-    host_instance_id: generation.hostInstanceId,
-    terminal_epoch: generation.terminalEpoch,
-  });
-  execFileSync(hmux, [
-    "send-keys", ...(literal ? ["-l"] : []), "-t", sessionId, "--workspace", workspaceId,
-    "--expected-fence-json", fence, ...keys,
-  ], { encoding: "utf8", timeout: 30_000 });
-}
-
 let started;
 try {
   started = await receipt("started", 480_000);
   const windowId = appWindowId();
   const captures = {};
-  // The probe numbers its steps: a capture, releasing the held API step,
-  // answering a dialog in the terminal, or the end. Each leaves a marker it
-  // waits for.
+  // The probe numbers its steps: a capture, releasing the held API step, or
+  // the end. Each leaves a marker it waits for.
   for (let number = 1; ; number += 1) {
     const facts = await receipt(`step-${number}`, 300_000);
     if (facts.capture) {
@@ -176,11 +157,6 @@ try {
       captures[`${facts.capture}-${facts.theme}`] = { ...facts, terminal: terminal(started.session) };
     } else if (facts.release) {
       releaseWorkingTurn();
-    } else if (facts.answer === "keep-manual-mode") {
-      answerInTerminal(started.session, ["Down", "Enter"]);
-    } else if (facts.typeInTerminal) {
-      answerInTerminal(started.session, [facts.typeInTerminal], { literal: true });
-      answerInTerminal(started.session, ["Enter"]);
     }
     writeFileSync(join(home, `work-composer-queue-step-${number}`), "");
     if (facts.done) break;
@@ -200,8 +176,6 @@ try {
   const asking = captures["approval-dark"]?.terminal.screen ?? "";
   if (asking.includes(fixture.approval.typed)) failures.push("text typed in the composer reached the terminal during the approval");
   if (!asking.includes("Do you want to proceed?")) failures.push("the terminal did not show the permission prompt");
-  const offer = captures["dialog-dark"]?.terminal.screen;
-  if (offer !== undefined && offer.includes(fixture.approval.prompt)) failures.push("a prompt was typed into the provider's own dialog");
 
   const report = { result: failures.length === 0 ? "passed" : "failed", failures, requests, captures };
   writeFileSync(join(evidence, "work-composer-queue.json"), JSON.stringify(report, null, 2));
