@@ -173,6 +173,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # From here until the release-host job the release leases its signing
+      # host, so storage-admitted builds and the host's other runners wait
+      # instead of competing with it; its own builds carry the lease (#836).
+      # Each signing-host job refreshes it to cover itself and the next gap.
+      - name: Hold the release host lease
+        if: runner.environment != 'github-hosted'
+        run: node scripts/release-host-lease.mjs hold --ttl-minutes 270
       # Before hours of verification on the signing host, wait up to 25
       # minutes for the load to drop under the one at which the later DMG step
       # fails (#308), then refuse it while the version is still unused (#836).
@@ -270,6 +277,11 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           osascript -e 'tell application "Finder" to get version'
+      # From here until the release-host job the release leases this host
+      # (see the verification job).
+      - name: Hold the release host lease
+        if: runner.environment != 'github-hosted'
+        run: node scripts/release-host-lease.mjs hold --ttl-minutes 120
       # Wait up to 25 minutes for the load at which the DMG step fails (#308)
       # to drop, and for the build's storage, then refuse while the version is
       # still unused (#836). A disposable hosted VM shares neither its load nor
@@ -368,6 +380,9 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: node ../scripts/verify-release-state.mjs "$TAG"
+      - name: Refresh the release host lease
+        if: runner.environment != 'github-hosted'
+        run: node ../scripts/release-host-lease.mjs hold --ttl-minutes 600
       - name: Isolate Cargo home
         env:
           CARGO_HOME: ${{ runner.temp }}/hebbian-cargo-home
@@ -553,6 +568,9 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: node ../scripts/verify-release-state.mjs "$TAG"
+      - name: Refresh the release host lease
+        if: runner.environment != 'github-hosted'
+        run: node ../scripts/release-host-lease.mjs hold --ttl-minutes 75
       - name: Install the pinned Tauri CLI
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
       # This host's download speed swings from 77 KB/s to 4 MB/s, and one
@@ -603,6 +621,26 @@ jobs:
           else
             echo 'No release checkout from this job to clean'
           fi
+
+  # However the run ended, hand the signing host back once nothing of this
+  # release runs there any more. A lease that is never released (a lost
+  # runner) expires on its own.
+  release-host:
+    needs: [source, verification, host-preflight, build, linux-sign]
+    if: always() && needs.source.result == 'success' && inputs.macos_runner != 'github-hosted'
+    runs-on: ${{ fromJSON(needs.source.outputs.macos_runner) }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Release the release host lease
+        run: node scripts/release-host-lease.mjs release
 
   # With Linux switched on, the draft waits for both platforms and carries one
   # latest.json for all of them; with it off, both Linux jobs are skipped and

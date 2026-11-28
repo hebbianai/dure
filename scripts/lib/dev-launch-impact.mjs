@@ -74,6 +74,7 @@ export const DEV_PARENT_SOURCE_PATHS = Object.freeze([
   "scripts/lib/git-environment.mjs",
   "scripts/lib/hmux-dev-build-inputs.mjs",
   "scripts/lib/dev-node-tool.mjs",
+  "scripts/lib/owner-only-state.mjs",
   "scripts/lib/process-group-authority.mjs",
   "scripts/lib/dev-launch-retirement.mjs",
   "scripts/lib/process-group-witness.mjs",

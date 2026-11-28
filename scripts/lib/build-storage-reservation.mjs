@@ -1,7 +1,5 @@
 import { randomBytes } from "node:crypto";
 import {
-  lstatSync,
-  mkdirSync,
   readFileSync,
   readdirSync,
   statSync,
@@ -13,6 +11,11 @@ import { buildStorageReservationDiagnostics } from "./build-storage-diagnostics.
 import { BUILD_STORAGE_BUDGETS } from "./disk-space.mjs";
 import { appRootUnder } from "./dure-home.mjs";
 import { writeExclusiveFile } from "./durable-file.mjs";
+import {
+  assertOwnerOnlyDirectory as assertOwnerOnlyStateDirectory,
+  ownerOnlyFileStat,
+  safeLstat,
+} from "./owner-only-state.mjs";
 import {
   processIdentity,
   processLivenessFromObservation,
@@ -52,48 +55,14 @@ function positiveInteger(value, field) {
   return value;
 }
 
-function ownerOnly(stat) {
-  return typeof process.getuid !== "function" || stat.uid === process.getuid();
-}
+const DESCRIPTION = "build storage reservation";
 
-function ownerOnlyMode(stat) {
-  return process.platform === "win32" || (stat.mode & 0o077) === 0;
-}
-
-function safeLstat(pathname) {
-  try {
-    return lstatSync(pathname);
-  } catch (error) {
-    if (error?.code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-function assertOwnerOnlyDirectory(pathname) {
-  mkdirSync(pathname, { recursive: true, mode: 0o700 });
-  const stat = safeLstat(pathname);
-  if (
-    !stat?.isDirectory() ||
-    stat.isSymbolicLink() ||
-    !ownerOnly(stat) ||
-    !ownerOnlyMode(stat)
-  ) {
-    throw new Error(`build storage reservation directory is unsafe: ${pathname}`);
-  }
+function assertOwnerOnlyDirectory(pathname, options = {}) {
+  assertOwnerOnlyStateDirectory(pathname, { description: DESCRIPTION, ...options });
 }
 
 function reservationFile(pathname) {
-  const stat = lstatSync(pathname);
-  if (
-    !stat?.isFile() ||
-    stat.isSymbolicLink() ||
-    !ownerOnly(stat) ||
-    !ownerOnlyMode(stat) ||
-    stat.size > MAX_RECORD_BYTES
-  ) {
-    throw new Error(`build storage reservation file is unsafe: ${pathname}`);
-  }
-  return stat;
+  return ownerOnlyFileStat(pathname, { description: DESCRIPTION, maxBytes: MAX_RECORD_BYTES });
 }
 
 export function buildStorageReservationRoot(
@@ -298,18 +267,7 @@ export function inspectBuildStorageReservations({
       volumeId,
     };
   }
-  if (reclaimStale) assertOwnerOnlyDirectory(directory);
-  else {
-    const stat = safeLstat(directory);
-    if (
-      !stat?.isDirectory() ||
-      stat.isSymbolicLink() ||
-      !ownerOnly(stat) ||
-      !ownerOnlyMode(stat)
-    ) {
-      throw new Error(`build storage reservation directory is unsafe: ${directory}`);
-    }
-  }
+  assertOwnerOnlyDirectory(directory, { create: reclaimStale });
   return {
     directory,
     volumeId,

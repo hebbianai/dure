@@ -644,6 +644,49 @@ test("an overloaded signing host is refused before any version ref exists, never
   expect(workflow.jobs.build.steps.some((step) => /check-release-host/.test(step.run ?? ""))).toBe(false);
 });
 
+test("the release leases its signing host from pre-tag admission until a final job hands it back", () => {
+  const selfHostedOnly = "runner.environment != 'github-hosted'";
+  const holds = (name) => workflow.jobs[name].steps.filter((step) => /release-host-lease\.mjs hold /.test(step.run ?? ""));
+  const ttl = (step) => Number(step.run.match(/--ttl-minutes (\d+)$/)[1]);
+  for (const name of SIGNING_RUNNER_JOBS) {
+    const steps = workflow.jobs[name].steps;
+    const [hold, ...extra] = holds(name);
+    expect(extra, name).toEqual([]);
+    expect(hold.if, name).toBe(selfHostedOnly);
+    // Protected helpers run from ../scripts wherever a job has both checkouts.
+    expect(hold.run, name).toMatch(["build", "linux-sign"].includes(name)
+      ? /^node \.\.\/scripts\/release-host-lease\.mjs hold --ttl-minutes \d+$/
+      : /^node scripts\/release-host-lease\.mjs hold --ttl-minutes \d+$/);
+    // The lease outlives its job, so it never lapses while the job still runs.
+    expect(ttl(hold), name).toBeGreaterThanOrEqual(workflow.jobs[name]["timeout-minutes"] + 15);
+    expect(steps.indexOf(hold), name).toBeGreaterThan(steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@")));
+    // Held before the job waits for the host, builds or downloads anything.
+    const heavy = steps.findIndex((step) =>
+      /check-release-host|run-with-build-storage|tauri build|pnpm/.test(step.run ?? "") ||
+      step.uses?.startsWith("dtolnay/") || step.uses?.startsWith("actions/download-artifact@"));
+    expect(steps.indexOf(hold), name).toBeLessThan(heavy);
+  }
+  const job = workflow.jobs["release-host"];
+  expect(job.needs).toEqual(["source", ...SIGNING_RUNNER_JOBS]);
+  expect(job["runs-on"]).toEqual(workflow.jobs.build["runs-on"]);
+  expect(job.environment).toBeUndefined();
+  expect(JSON.stringify(job)).not.toMatch(/secrets\.|GH_TOKEN|github\.token/);
+  expect(job.steps.filter((step) => step.uses?.startsWith("actions/checkout@")).map((step) => step.with.ref)).toEqual(["${{ github.sha }}"]);
+  expect(job.steps.at(-1).run).toBe("node scripts/release-host-lease.mjs release");
+  const runs = (sourceResult, results, macosRunner = "self-hosted") => new Function(
+    "needs", "inputs", "always", "cancelled",
+    `return (${job.if.replaceAll(/needs\.([a-z]+(?:-[a-z]+)+)/g, 'needs["$1"]')});`,
+  )(
+    { source: { result: sourceResult }, ...Object.fromEntries(SIGNING_RUNNER_JOBS.map((name) => [name, { result: results }])) },
+    { macos_runner: macosRunner },
+    () => true,
+    () => results === "cancelled",
+  );
+  for (const results of ["success", "failure", "cancelled", "skipped"]) expect(runs("success", results), results).toBe(true);
+  expect(runs("failure", "skipped")).toBe(false);
+  expect(runs("success", "success", "github-hosted")).toBe(false);
+});
+
 const linuxWorkflow = YAML.parse(
   fs.readFileSync(".github/workflows/linux-desktop.yml", "utf8"),
 );
