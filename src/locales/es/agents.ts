@@ -51,6 +51,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.transcriptUnavailable": "La transcripción de la conversación no está disponible. El terminal conserva la sesión completa.",
 	"agents.nativeChat.reason.sending": "Enviando…",
 	"agents.nativeChat.reason.pending": "Enviado. Esperando a que aparezca en la conversación…",
+	"agents.nativeChat.reason.queued": "En cola para el agente. Aparecerá en la conversación cuando el agente lo reciba.",
 	"agents.nativeChat.reason.working": "El agente está trabajando. Podrás enviar cuando esté inactivo.",
 	"agents.nativeChat.reason.attention": "El agente necesita atención en el terminal.",
 	"agents.nativeChat.reason.unavailable": "El envío no está disponible en este momento.",

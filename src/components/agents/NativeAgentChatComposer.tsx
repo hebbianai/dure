@@ -2,6 +2,7 @@ import { type ReactNode, useId } from "react";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import {
+	ChatComposerQueue,
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
@@ -20,11 +21,13 @@ import {
 	nativeAgentChatComposerReason,
 	nativeAgentChatComposerState,
 	nativeAgentChatDraftIdentity,
+	nativeAgentChatPendingQueued,
 	nativeAgentInputFailure,
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
+import { providerAcceptsInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
@@ -34,11 +37,13 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
- * Host's idle prompt path: a prompt is written only at an idle prompt of the
- * runtime's terminal generation, and an approval whose provider said what it
- * asks shows as the shared pending-request card, answered through the Host's
- * attention response. Everything else waits with its reason and the way to
- * the terminal. The caller owns the runtime-owned state (`chat`), so a sent
+ * Host's prompt path: a prompt is written to the runtime's terminal
+ * generation at an idle prompt, or during a turn when the provider's prompt
+ * takes typed input then (it is queued in the composer until the agent takes
+ * it up), and an approval whose provider said what it asks shows as the
+ * shared pending-request card, answered through the Host's attention
+ * response. Everything else waits with its reason and the way to the
+ * terminal. The caller owns the runtime-owned state (`chat`), so a sent
  * prompt outlives this composer; the draft lives in the shared chat draft
  * store. */
 export function NativeAgentChatComposer({
@@ -91,15 +96,20 @@ export function NativeAgentChatComposer({
 		runtime,
 		state,
 		sending,
-		pending: livePending !== undefined && !livePending.released,
+		pending: livePending,
+		acceptsInputWhileWorking: providerAcceptsInputWhileWorking(agent.provider),
 		approvalShown: showsApproval,
 	});
+	const queued =
+		livePending && nativeAgentChatPendingQueued(livePending)
+			? livePending
+			: undefined;
 	const reason = nativeAgentChatComposerReason(composer);
 	const error = sendError ? presentNativeAgentInputError(sendError) : undefined;
 
-	// Drafting is always open; only submission waits for an idle prompt. The
-	// draft is read-only for the short in-flight send so the text that clears
-	// on success is exactly the text that was written.
+	// Drafting is always open; only submission waits for a prompt that takes
+	// it. The draft is read-only for the short in-flight send so the text that
+	// clears on success is exactly the text that was written.
 	const submit = async () => {
 		const text = draft;
 		if (
@@ -128,6 +138,7 @@ export function NativeAgentChatComposer({
 					? nativeTranscriptUserEntries(snapshot.transcript)
 					: null,
 				turnCompletedCountAtSend: count,
+				whileWorking: state === "working",
 			});
 			chatDraft.setText((current) => (current === text ? "" : current));
 		} catch (cause) {
@@ -222,6 +233,11 @@ export function NativeAgentChatComposer({
 						</ChatAlert>
 					)}
 				</>
+			}
+			header={
+				queued && (
+					<ChatComposerQueue rows={[{ key: "queued", preview: queued.text }]} />
+				)
 			}
 			input={{
 				value: draft,

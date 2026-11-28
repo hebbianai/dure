@@ -191,6 +191,38 @@ describe("native conversation timeline", () => {
 		});
 	});
 
+	it("keeps a prompt queued while the agent works out of the conversation until it is released", () => {
+		const queued = pending({ whileWorking: true });
+		const working = blocks(
+			nativeAgentChatPage({
+				source,
+				transcript: conversation,
+				terminalEpoch: "epoch-one",
+				working: true,
+				pending: queued,
+			}),
+		);
+		// The agent's own turn stays open; the queued text waits in the composer.
+		expect(working.map((block) => "state" in block && block.state)).toEqual([
+			"completed",
+			"active",
+		]);
+		expect(JSON.stringify(working)).not.toContain("Third question");
+		const released = blocks(
+			nativeAgentChatPage({
+				source,
+				transcript: conversation,
+				terminalEpoch: "epoch-one",
+				working: false,
+				pending: { ...queued, released: true },
+			}),
+		);
+		expect(released[released.length - 1]).toMatchObject({
+			state: "completed",
+			messages: ["user:Third question"],
+		});
+	});
+
 	it("shows a prompt sent before any transcript loaded once when the transcript ends with it", () => {
 		const repeated = transcript([
 			{ role: "user", text: "continue" },
@@ -694,9 +726,51 @@ describe("native conversation composer", () => {
 				runtime: idle,
 				state: "waiting",
 				sending: false,
-				pending: false,
+				pending: undefined,
 			}),
 		).toEqual({ kind: "ready" });
+	});
+
+	it("takes a message while the agent works when its provider's prompt queues typed input", () => {
+		const working = {
+			runtime: idle,
+			state: "working",
+			sending: false,
+			acceptsInputWhileWorking: true,
+		} as const;
+		expect(nativeAgentChatComposerState({ ...working, pending: undefined })).toEqual({
+			kind: "ready",
+		});
+		// A queued message the agent has not taken up holds the next one.
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				pending: { whileWorking: true },
+			}),
+		).toEqual({ kind: "disabled", reason: "queued" });
+		// A prompt sent at the idle prompt that the agent now works on.
+		expect(nativeAgentChatComposerState({ ...working, pending: {} })).toEqual({
+			kind: "disabled",
+			reason: "pending",
+		});
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				pending: { whileWorking: true, released: true },
+			}),
+		).toEqual({ kind: "ready" });
+		// Typed text and Enter would answer an approval: the card answers it.
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				runtime: { ...idle, attention: "approval_required" },
+				state: "blocked",
+				pending: undefined,
+				approvalShown: true,
+			}),
+		).toEqual({ kind: "disabled", reason: "approval" });
+		// The working turn is never an idle prompt for idle-only rules.
+		expect(nativeAgentChatIdle({ runtime: idle, state: "working" })).toBe(false);
 	});
 
 	it.each([
@@ -724,8 +798,9 @@ describe("native conversation composer", () => {
 		[{ state: "input" }, "attention"],
 		[{ state: "error" }, "attention"],
 		[{ state: "working" }, "working"],
-		[{ state: "working", pending: true }, "working"],
-		[{ state: "waiting", pending: true }, "pending"],
+		[{ state: "working", pending: {} }, "working"],
+		[{ state: "waiting", pending: {} }, "pending"],
+		[{ state: "waiting", pending: { whileWorking: true } }, "queued"],
 		[{ state: "unknown" }, "unavailable"],
 		[{ state: "connecting" }, "unavailable"],
 	] as const)("explains a closed composer (%o → %s)", (input, reason) => {
@@ -733,7 +808,7 @@ describe("native conversation composer", () => {
 			runtime: "runtime" in input ? input.runtime : idle,
 			state: input.state,
 			sending: "sending" in input ? input.sending : false,
-			pending: "pending" in input ? input.pending : false,
+			pending: "pending" in input ? input.pending : undefined,
 			approvalShown: "approvalShown" in input ? input.approvalShown : false,
 		});
 		expect(state).toEqual({ kind: "disabled", reason });

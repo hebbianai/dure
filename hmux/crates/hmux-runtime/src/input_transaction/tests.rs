@@ -90,10 +90,25 @@ fn existing_prompt(prompt: &[u8], conversation_id: &str) -> InputIntent {
                 ExistingConversationPromptTarget {
                     expected_provider_id: "codex".into(),
                     expected_conversation_id: conversation_id.into(),
+                    accepts_input_while_working: false,
                 },
             )),
         })),
     }
+}
+
+/// A prompt whose provider adapter declares that its prompt takes typed
+/// input while a turn runs.
+fn while_working_prompt(prompt: &[u8]) -> InputIntent {
+    let mut intent = existing_prompt(prompt, "conversation-1");
+    if let Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+        target: Some(agent_prompt_input_intent::Target::ExistingConversation(target)),
+        ..
+    })) = intent.intent.as_mut()
+    {
+        target.accepts_input_while_working = true;
+    }
+    intent
 }
 
 fn process_observed_fresh_prompt(prompt: &[u8]) -> InputIntent {
@@ -656,6 +671,74 @@ fn escape_during_a_provider_working_turn_admits_the_existing_conversation_prompt
             InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
         );
     }
+}
+
+#[test]
+fn a_prompt_for_a_provider_that_takes_input_while_working_is_written_during_the_turn() {
+    let mut host = ready_host(false);
+    let mut scanner = SubmitScanner::default();
+    host.observe_agent_runtime_state(
+        &fence(),
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    )
+    .unwrap();
+    let idle_only = existing_prompt(b"read your inbox", "conversation-1");
+    let refused = apply_input_transaction(
+        &mut host,
+        &fence(),
+        &mut scanner,
+        PtyInput::Structured(&idle_only),
+        ControllerInputEffect::DraftCapable,
+        admission(&idle_only),
+        |_| panic!("an idle-only prompt must wait for the turn to end"),
+    )
+    .unwrap();
+    assert_eq!(
+        refused.outcome,
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+    );
+
+    let prompt = while_working_prompt(b"also check the logs");
+    let mut writes = Vec::new();
+    let admitted = apply_input_transaction(
+        &mut host,
+        &fence(),
+        &mut scanner,
+        PtyInput::Structured(&prompt),
+        ControllerInputEffect::DraftCapable,
+        admission(&prompt),
+        |bytes| {
+            writes.push(bytes.to_vec());
+            PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(admitted.outcome, InputTransactionOutcome::Written);
+    assert!(admitted.admitted_agent_runtime_revision.is_some());
+    let written = writes.concat();
+    assert!(
+        written
+            .windows(b"also check the logs".len())
+            .any(|window| window == b"also check the logs")
+    );
+    assert!(written.ends_with(b"\r"), "body and submit are one write");
+
+    // Its submit is input the provider has not read yet: a second prompt
+    // waits for the provider's next report, as after a person's Enter.
+    let second = apply_input_transaction(
+        &mut host,
+        &fence(),
+        &mut scanner,
+        PtyInput::Structured(&prompt),
+        ControllerInputEffect::DraftCapable,
+        admission(&prompt),
+        |_| panic!("unread submitted input must refuse the next prompt"),
+    )
+    .unwrap();
+    assert_eq!(
+        second.outcome,
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+    );
 }
 
 #[test]

@@ -39,8 +39,8 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Sends one prompt through `agent_runtime.native.input`: the Host admits it
- * only at an idle prompt for the observed conversation, in one body+submit
- * write. The exact selection revision is read fresh first, so a replaced
+ * for the observed conversation at an idle prompt, or during a turn when the
+ * provider's prompt takes typed input then, in one body+submit write. The exact selection revision is read fresh first, so a replaced
  * runtime or terminal generation refuses instead of typing into another one.
  * There is no retry: an uncertain PTY write must never be sent twice. */
 export async function sendNativeAgentPrompt(

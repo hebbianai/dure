@@ -25,8 +25,8 @@ import {
 } from "../../../../cli/lib/agent-transcript.mjs";
 
 /** Observer chat for a native terminal Agent (Claude Code / Codex TUI). The
- * provider-owned transcript is the only source of rows and the Host's idle
- * prompt admission the only input path; nothing here owns the process. */
+ * provider-owned transcript is the only source of rows and the Host's prompt
+ * admission the only input path; nothing here owns the process. */
 
 const TIMELINE_EPOCH = "provider-transcript-v1";
 const PENDING_ITEM_ID = "native-pending-prompt";
@@ -52,6 +52,17 @@ export interface NativeAgentChatPendingPrompt {
 	 * the row stays as a sent message until a read or a newer send replaces
 	 * it. */
 	readonly released?: boolean;
+	/** Sent while the agent worked: its provider queued the text or will
+	 * steer the turn with it, so it waits in the composer, not the
+	 * conversation, until a read shows where the agent took it up. */
+	readonly whileWorking?: boolean;
+}
+
+/** A prompt sent while the agent works that it has not taken up yet. */
+export function nativeAgentChatPendingQueued(
+	pending: Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">,
+): boolean {
+	return pending.whileWorking === true && !pending.released;
 }
 
 /** The transcript is re-read when the Host completes a turn and when work
@@ -227,27 +238,35 @@ export type NativeAgentChatComposerState =
 			readonly reason:
 				| "sending"
 				| "pending"
+				| "queued"
 				| "working"
 				| "attention"
 				| "approval"
 				| "unavailable";
 	  };
 
-/** Input is offered only while the Host reports an idle prompt with no
- * attention. The Host still decides admission; this only explains why the
- * composer is closed: an approval the chat shows is answered there, any
- * other attention in the terminal. */
+/** Input is offered while the Host reports a prompt that takes it with no
+ * attention: an idle prompt, or a working turn when the provider's prompt
+ * takes typed input during a turn (`providerAcceptsInputWhileWorking`). The
+ * Host still decides admission; this only explains why the composer is
+ * closed: an approval the chat shows is answered there, any other attention
+ * in the terminal, and one sent prompt waits to be seen before the next. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
 	sending,
 	pending,
+	acceptsInputWhileWorking = false,
 	approvalShown = false,
 }: {
 	runtime: Pick<HmuxAgentRuntimeState, "lifecycle" | "attention"> | undefined;
 	state: AgentDisplayState;
 	sending: boolean;
-	pending: boolean;
+	/** The sent prompt the newest read has not shown yet. */
+	pending:
+		| Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">
+		| undefined;
+	acceptsInputWhileWorking?: boolean;
 	approvalShown?: boolean;
 }): NativeAgentChatComposerState {
 	if (runtime?.lifecycle !== "running") {
@@ -265,16 +284,23 @@ export function nativeAgentChatComposerState({
 			reason: approvalShown ? "approval" : "attention",
 		};
 	}
-	if (state === "working") return { kind: "disabled", reason: "working" };
-	if (pending) return { kind: "disabled", reason: "pending" };
-	return state === "waiting"
+	if (state === "working" && !acceptsInputWhileWorking) {
+		return { kind: "disabled", reason: "working" };
+	}
+	if (pending && !pending.released) {
+		return {
+			kind: "disabled",
+			reason: nativeAgentChatPendingQueued(pending) ? "queued" : "pending",
+		};
+	}
+	return state === "waiting" || state === "working"
 		? { kind: "ready" }
 		: { kind: "disabled", reason: "unavailable" };
 }
 
-/** The Host reports an idle prompt with no attention, the only state in
- * which it admits a prompt: the composer would be ready with nothing sent or
- * in flight. */
+/** The Host reports an idle prompt with no attention: the composer would be
+ * ready with nothing sent or in flight, whatever the provider does with input
+ * during a turn. */
 export function nativeAgentChatIdle({
 	runtime,
 	state,
@@ -287,7 +313,7 @@ export function nativeAgentChatIdle({
 			runtime,
 			state,
 			sending: false,
-			pending: false,
+			pending: undefined,
 		}).kind === "ready"
 	);
 }
@@ -298,6 +324,7 @@ const COMPOSER_REASON_COPY: Record<
 > = {
 	sending: "agents.nativeChat.reason.sending",
 	pending: "agents.nativeChat.reason.pending",
+	queued: "agents.nativeChat.reason.queued",
 	working: "agents.nativeChat.reason.working",
 	attention: "agents.nativeChat.reason.attention",
 	approval: "agents.nativeChat.reason.approval",
@@ -536,11 +563,13 @@ function row(
  * does not yet hold closes that turn and opens a pending one, which stays
  * open until the prompt is released (then it reads as a sent message). A
  * prompt the transcript already ends with (see `nativeAgentChatPendingEchoed`)
- * is shown once. Tool calls read with the transcript sit between the
- * messages they were made between, so the shared rows collapse each run of
- * them into one burst line; a call without a recorded result reads as
- * running only in the newest turn and as canceled in an earlier one. While
- * the Agent works its open turn is the page's `activeTurn`. Provider
+ * is shown once. A prompt queued while the agent worked waits in the
+ * composer instead (`nativeAgentChatPendingQueued`) until the transcript
+ * shows where the agent took it up. Tool calls read with the transcript sit
+ * between the messages they were made between, so the shared rows collapse
+ * each run of them into one burst line; a call without a recorded result
+ * reads as running only in the newest turn and as canceled in an earlier
+ * one. While the Agent works its open turn is the page's `activeTurn`. Provider
  * entries carry no timestamps, so durations stay unset rather than
  * invented.
  *
@@ -659,7 +688,9 @@ export function nativeAgentChatPage({
 	});
 	pushToolsThrough(entries.length);
 	const pendingRow =
-		pending && !nativeAgentChatPendingEchoed(pending, transcript)
+		pending &&
+		!nativeAgentChatPendingQueued(pending) &&
+		!nativeAgentChatPendingEchoed(pending, transcript)
 			? pending
 			: undefined;
 	if (pendingRow) {

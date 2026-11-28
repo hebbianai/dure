@@ -1,0 +1,120 @@
+//! Generate the UI projections from the reviewed adapter table, never a
+//! second list.
+use std::{collections::BTreeMap, env, fs, path::PathBuf};
+
+use serde_json::Value;
+
+use dure_app::{ProviderIdV1, ProviderPermissionModeV1};
+use dure_provider_adapter::{
+    NativeProviderConversationReference, native_provider_accepts_input_while_working,
+    native_provider_launch_plan, reviewed_native_provider_ids,
+};
+
+/// One generated file under `src/contracts/generated` and its content.
+struct Projection {
+    file: &'static str,
+    value: fn() -> Value,
+}
+
+const PROJECTIONS: &[Projection] = &[
+    Projection {
+        file: "providerPermissionModes.json",
+        value: permission_modes,
+    },
+    Projection {
+        file: "providerInputWhileWorking.json",
+        value: input_while_working,
+    },
+];
+
+fn reviewed_providers() -> impl Iterator<Item = (&'static str, ProviderIdV1)> {
+    reviewed_native_provider_ids()
+        .map(|id| (id, ProviderIdV1::new(id).expect("reviewed provider ID")))
+}
+
+impl Projection {
+    fn render(&self) -> String {
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&(self.value)()).expect("serialize projection")
+        )
+    }
+}
+
+/// The launch permission modes each provider's accepted plans support.
+fn permission_modes() -> Value {
+    let providers = reviewed_providers()
+        .map(|(id, provider)| {
+            let modes = [
+                ProviderPermissionModeV1::Default,
+                ProviderPermissionModeV1::AutoEdit,
+                ProviderPermissionModeV1::Plan,
+                ProviderPermissionModeV1::SkipPermissions,
+            ]
+            .into_iter()
+            .filter(|mode| {
+                native_provider_launch_plan(
+                    &provider,
+                    mode,
+                    None,
+                    None,
+                    NativeProviderConversationReference::Fresh,
+                )
+                .is_ok_and(|plan| plan.is_some())
+            })
+            .collect::<Vec<_>>();
+            (id, modes)
+        })
+        .collect::<BTreeMap<_, _>>();
+    serde_json::to_value(providers).expect("serialize permission modes")
+}
+
+/// The providers whose prompt takes typed input while a turn runs.
+fn input_while_working() -> Value {
+    let mut providers = reviewed_providers()
+        .filter(|(_, provider)| native_provider_accepts_input_while_working(provider))
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    providers.sort_unstable();
+    serde_json::to_value(providers).expect("serialize providers")
+}
+
+fn output_path(file: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../src/contracts/generated")
+        .join(file)
+}
+
+fn stale() -> impl Iterator<Item = &'static str> {
+    PROJECTIONS
+        .iter()
+        .filter(|projection| {
+            fs::read_to_string(output_path(projection.file)).unwrap_or_default()
+                != projection.render()
+        })
+        .map(|projection| projection.file)
+}
+
+fn main() {
+    match env::args().nth(1).as_deref() {
+        Some("--write") => {
+            for projection in PROJECTIONS {
+                fs::write(output_path(projection.file), projection.render())
+                    .expect("write projection");
+            }
+        }
+        None | Some("--check") => {
+            let stale = stale().collect::<Vec<_>>();
+            assert!(
+                stale.is_empty(),
+                "Stale frontend projections {stale:?}; run cargo run --manifest-path crates/dure-app/Cargo.toml -p dure-provider-adapter --bin export_frontend_projections -- --write"
+            );
+        }
+        _ => panic!("usage: export_frontend_projections [--check|--write]"),
+    }
+}
+
+#[test]
+fn frontend_projections_match_the_reviewed_adapter_table() {
+    assert_eq!(stale().collect::<Vec<_>>(), Vec::<&str>::new());
+}

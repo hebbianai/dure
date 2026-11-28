@@ -3593,60 +3593,70 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         encode_record, input_intent, input_receipt, terminal_state_record,
     };
 
-    let (mut surface, mut host) = agent_prompt_surface();
-    let host_task = thread::spawn(move || {
-        let hello = host.read_frame(&codec()).unwrap().unwrap();
-        assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
-        let encoded = read_agent_prompt_payload(&mut host);
-        let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
-        let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
-            panic!("existing-conversation prompt did not send an input intent");
-        };
-        let Some(input_intent::Intent::AgentPrompt(prompt)) = intent.intent else {
-            panic!("existing-conversation prompt used ordinary terminal input");
-        };
-        assert_eq!(prompt.utf8, b"continue");
-        assert_eq!(prompt.admission_wait_ms, 0);
-        let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) = prompt.target
-        else {
-            panic!("existing-conversation prompt did not carry its exact target");
-        };
-        assert_eq!(target.expected_provider_id, "codex");
-        assert_eq!(target.expected_conversation_id, "conversation-1");
-        write_opaque_payload(
-            &mut host,
-            &encode_record(
-                101,
-                &TerminalStateRecord {
-                    schema_minor: u32::from(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
-                    terminal_epoch: fence().terminal_epoch,
-                    through_output_seq: 8,
-                    state_revision: 3,
-                    body: Some(terminal_state_record::Body::InputReceipt(InputReceipt {
-                        in_reply_to_record_id: decoded.metadata.record_id,
-                        outcome: Some(input_receipt::Outcome::WrittenToPty(InputWrittenToPty {
-                            input_baseline_output_sequence: Some(8),
-                            agent_runtime_revision: Some(3),
+    for accepts_input_while_working in [false, true] {
+        let (mut surface, mut host) = agent_prompt_surface();
+        let host_task = thread::spawn(move || {
+            let hello = host.read_frame(&codec()).unwrap().unwrap();
+            assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
+            let encoded = read_agent_prompt_payload(&mut host);
+            let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
+            let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
+                panic!("existing-conversation prompt did not send an input intent");
+            };
+            let Some(input_intent::Intent::AgentPrompt(prompt)) = intent.intent else {
+                panic!("existing-conversation prompt used ordinary terminal input");
+            };
+            assert_eq!(prompt.utf8, b"continue");
+            assert_eq!(prompt.admission_wait_ms, 0);
+            let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) =
+                prompt.target
+            else {
+                panic!("existing-conversation prompt did not carry its exact target");
+            };
+            assert_eq!(target.expected_provider_id, "codex");
+            assert_eq!(target.expected_conversation_id, "conversation-1");
+            assert_eq!(
+                target.accepts_input_while_working,
+                accepts_input_while_working
+            );
+            write_opaque_payload(
+                &mut host,
+                &encode_record(
+                    101,
+                    &TerminalStateRecord {
+                        schema_minor: u32::from(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
+                        terminal_epoch: fence().terminal_epoch,
+                        through_output_seq: 8,
+                        state_revision: 3,
+                        body: Some(terminal_state_record::Body::InputReceipt(InputReceipt {
+                            in_reply_to_record_id: decoded.metadata.record_id,
+                            outcome: Some(input_receipt::Outcome::WrittenToPty(
+                                InputWrittenToPty {
+                                    input_baseline_output_sequence: Some(8),
+                                    agent_runtime_revision: Some(3),
+                                },
+                            )),
                         })),
-                    })),
-                },
-            )
-            .unwrap(),
-        );
-    });
+                    },
+                )
+                .unwrap(),
+            );
+        });
 
-    let expected = crate::ProviderConversationIdentitySeed::new("codex", "conversation-1")
-        .expect("fixture identity is valid");
-    let receipt = surface
-        .send_existing_idle_agent_prompt_confirmed(
-            "continue".into(),
-            &expected,
-            Duration::from_secs(1),
-        )
-        .unwrap();
-    assert_eq!(receipt.input_baseline_output_sequence(), 8);
-    assert_eq!(receipt.admitted_agent_runtime_revision(), Some(3));
-    host_task.join().unwrap();
+        let expected = crate::ProviderConversationIdentitySeed::new("codex", "conversation-1")
+            .expect("fixture identity is valid");
+        let receipt = surface
+            .send_existing_agent_prompt_confirmed(
+                "continue".into(),
+                &expected,
+                accepts_input_while_working,
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(receipt.input_baseline_output_sequence(), 8);
+        assert_eq!(receipt.admitted_agent_runtime_revision(), Some(3));
+        host_task.join().unwrap();
+    }
 }
 
 #[cfg(feature = "terminal-state-stream")]

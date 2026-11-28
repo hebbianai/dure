@@ -120,6 +120,44 @@ export function ChatComposerShell({
 	);
 }
 
+/** One message waiting for the agent: its preview and its own controls. */
+interface ChatComposerQueueRow {
+	readonly key: string;
+	readonly preview: string;
+	readonly controls?: ReactNode;
+}
+
+/** Messages waiting for the agent's current turn, inside the composer box
+ * above the input: each row's preview with its controls (revealed on hover),
+ * then what happens to them. */
+export function ChatComposerQueue({
+	rows,
+	footer,
+}: {
+	rows: readonly ChatComposerQueueRow[];
+	footer?: ReactNode;
+}) {
+	return (
+		<div className="flex flex-col gap-1 border-b border-glass-hairline px-1 pt-0.5 pb-1.5">
+			{rows.map((row) => (
+				<div
+					key={row.key}
+					className="group/queued flex items-baseline gap-1.5 text-[0.92em]"
+				>
+					<span
+						data-selectable
+						className="min-w-0 flex-1 truncate text-muted-foreground"
+					>
+						{row.preview}
+					</span>
+					{row.controls}
+				</div>
+			))}
+			{footer}
+		</div>
+	);
+}
+
 export function ChatComposerSendButton({ disabled }: { disabled: boolean }) {
 	return (
 		<Button

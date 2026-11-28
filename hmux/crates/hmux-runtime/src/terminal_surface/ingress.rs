@@ -386,6 +386,7 @@ mod tests {
             ExistingConversationPromptTarget {
                 expected_provider_id: "codex".into(),
                 expected_conversation_id: "conversation-1".into(),
+                accepts_input_while_working: true,
             },
         ));
         let mut legacy = permissions(false);
@@ -402,6 +403,7 @@ mod tests {
                 hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation {
                     expected_provider_id,
                     expected_conversation_id,
+                    accepts_input_while_working: true,
                 },
                 _,
             )) if expected_provider_id == "codex"

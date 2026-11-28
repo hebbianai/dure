@@ -51,6 +51,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.transcriptUnavailable": "无法读取对话记录。完整会话仍保留在终端中。",
 	"agents.nativeChat.reason.sending": "正在发送…",
 	"agents.nativeChat.reason.pending": "已发送，正在等待其出现在对话中…",
+	"agents.nativeChat.reason.queued": "已加入代理的队列，代理接收后会显示在对话中。",
 	"agents.nativeChat.reason.working": "代理正在工作，空闲后即可发送。",
 	"agents.nativeChat.reason.attention": "代理需要你在终端中处理。",
 	"agents.nativeChat.reason.unavailable": "当前无法发送。",

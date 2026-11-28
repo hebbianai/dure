@@ -168,6 +168,10 @@ struct NativeProviderAdapter {
     effort_argument: Option<EffortArgument>,
     resume: ResumeArgument,
     exact_identity_is_uuid: bool,
+    /// The provider's own prompt takes typed input while a turn runs: it
+    /// queues the text or steers the turn with it, so a prompt need not wait
+    /// for the turn to end. Reviewed per provider; unknown stays idle-only.
+    accepts_input_while_working: bool,
 }
 
 const ADAPTERS: &[NativeProviderAdapter] = &[
@@ -189,6 +193,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: Some(EffortArgument::Flag("--effort", CLAUDE_EFFORT_MODES)),
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: true,
     },
     NativeProviderAdapter {
         provider_id: "codex",
@@ -207,6 +212,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: Some(EffortArgument::CodexConfig),
         resume: ResumeArgument::Adjacent(&["resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: true,
     },
     NativeProviderAdapter {
         provider_id: "kimi",
@@ -220,6 +226,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["-S"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "gemini",
@@ -233,6 +240,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "cursor",
@@ -246,6 +254,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Inline("--resume"),
         exact_identity_is_uuid: true,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "copilot",
@@ -259,6 +268,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Inline("--resume"),
         exact_identity_is_uuid: true,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "opencode",
@@ -272,6 +282,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--session"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "grok",
@@ -285,6 +296,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: true,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "pi",
@@ -298,6 +310,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: Some(EffortArgument::Flag("--thinking", &[])),
         resume: ResumeArgument::Adjacent(&["--session"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "amp",
@@ -311,6 +324,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["threads", "continue"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "droid",
@@ -324,6 +338,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "auggie",
@@ -337,6 +352,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "qwen-code",
@@ -350,6 +366,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "cline",
@@ -363,6 +380,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--id"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "continue",
@@ -376,6 +394,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Unsupported,
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "codebuff",
@@ -389,6 +408,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--continue"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "kilocode",
@@ -402,6 +422,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--session"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "mistral-vibe",
@@ -415,6 +436,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "antigravity",
@@ -428,6 +450,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--conversation"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "openclaude",
@@ -441,6 +464,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
@@ -454,6 +478,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "command-code",
@@ -467,6 +492,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "goose",
@@ -480,6 +506,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume", "--session-id"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "hermes",
@@ -493,6 +520,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
+        accepts_input_while_working: false,
     },
 ];
 
@@ -522,6 +550,14 @@ pub fn native_provider_preflight_plan(
     adapter(provider_id).map(|adapter| AgentProviderPreflightPlanV1 {
         executable: adapter.executable.to_string(),
     })
+}
+
+/// Whether the provider's own prompt takes typed input while a turn runs,
+/// queueing it or steering the turn with it, so the Host may admit a prompt
+/// to its conversation during a turn. Unknown providers wait for a ready
+/// prompt.
+pub fn native_provider_accepts_input_while_working(provider_id: &ProviderIdV1) -> bool {
+    adapter(provider_id).is_some_and(|adapter| adapter.accepts_input_while_working)
 }
 
 pub fn native_provider_prompt_target(

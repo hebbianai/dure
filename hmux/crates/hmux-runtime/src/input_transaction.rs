@@ -113,6 +113,7 @@ impl InputAdmission {
                     hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation {
                         expected_provider_id: target.expected_provider_id.clone(),
                         expected_conversation_id: target.expected_conversation_id.clone(),
+                        accepts_input_while_working: target.accepts_input_while_working,
                     },
                     Duration::ZERO,
                 )

@@ -83,6 +83,10 @@ pub enum AgentPromptTarget {
     ExistingConversation {
         expected_provider_id: String,
         expected_conversation_id: String,
+        /// The sender's provider adapter declares that the provider's own
+        /// prompt takes typed input while a turn runs, queueing it or
+        /// steering the turn with it, as typing in its terminal does.
+        accepts_input_while_working: bool,
     },
 }
 
@@ -91,6 +95,16 @@ impl AgentPromptTarget {
         matches!(
             self,
             Self::FreshAgent | Self::ProcessObservedFreshAgent { .. }
+        )
+    }
+
+    fn accepts_input_while_working(&self) -> bool {
+        matches!(
+            self,
+            Self::ExistingConversation {
+                accepts_input_while_working: true,
+                ..
+            }
         )
     }
 
@@ -138,10 +152,13 @@ fn runtime_agent_prompt_admission(
     // Background work after an ended turn keeps the session busy for idle
     // operations, but the provider's prompt itself accepts input. So does a
     // turn a person interrupted with Escape, which the provider never reports;
-    // see `TerminalReplay::record_controller_interrupt_request`.
+    // see `TerminalReplay::record_controller_interrupt_request`. A provider
+    // whose prompt takes input during a turn accepts it while working too;
+    // its submit is then input submitted over that turn, as a person's is.
     let prompt_accepts_input = runtime.activity == AgentRuntimeActivity::Waiting
         || runtime.background_work
-        || interrupt_requested;
+        || interrupt_requested
+        || target.accepts_input_while_working();
     // A question or an approval would take the prompt as its answer. A failed
     // turn is over instead: the provider is back at its own prompt and does
     // not retry, so another message is how its conversation continues, just

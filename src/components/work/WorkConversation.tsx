@@ -39,7 +39,7 @@ import type { Agent } from "@/types";
  * has elsewhere: a Chat Agent's committed timeline, goal and composer
  * through the window's shared session, and a local terminal's provider
  * transcript (`nativeConversationRecord`): while it runs, with the native
- * composer on the Host's idle prompt path, and once its session has ended,
+ * composer on the Host's prompt path, and once its session has ended,
  * the last conversation it recorded, read only. Otherwise a note that there
  * is none. It never mounts a terminal, so showing it or sending from it
  * never changes a terminal's size, and it never takes focus on its own:

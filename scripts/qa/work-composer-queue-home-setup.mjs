@@ -1,0 +1,65 @@
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+// The project a real Claude Code agent works in, and the Claude state that
+// lets it start without first-run questions, written into the disposable
+// HOME before the app starts.
+
+const required = (name) => {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is required`);
+  return value;
+};
+
+const home = realpathSync(required("HOME"));
+if (home !== realpathSync(path.join(required("DURE_QA_STATE_ROOT"), "home"))) {
+  throw new Error("Work composer queue QA HOME escaped its isolated root");
+}
+
+const project = path.join(home, "release-tools");
+mkdirSync(path.join(project, "scripts"), { recursive: true, mode: 0o700 });
+writeFileSync(path.join(project, "README.md"), "# Release tools\n\nReleases run `scripts/release.sh`.\n");
+writeFileSync(path.join(project, "scripts", "release.sh"),
+  "#!/bin/sh\nset -eu\n./scripts/build.sh\ngit tag \"v$1\"\n./scripts/upload.sh \"v$1\"\n");
+writeFileSync(path.join(project, "scripts", "upload.sh"), "#!/bin/sh\nset -eu\ncurl -fsS -T dist.tar.gz \"$UPLOAD_URL/$1\"\n");
+writeFileSync(path.join(project, "scripts", "build.sh"), "#!/bin/sh\nset -eu\ntar -czf dist.tar.gz src\n");
+
+const apiKey = required("ANTHROPIC_API_KEY");
+const claudeState = JSON.stringify({
+  hasCompletedOnboarding: true,
+  theme: "light",
+  autoUpdates: false,
+  customApiKeyResponses: { approved: [apiKey.slice(-20)], rejected: [] },
+  projects: { [project]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, allowedTools: [] } },
+});
+writeFileSync(path.join(home, ".claude.json"), claudeState, { mode: 0o600 });
+mkdirSync(path.join(home, ".claude"), { recursive: true, mode: 0o700 });
+writeFileSync(path.join(home, ".claude", ".claude.json"), claudeState, { mode: 0o600 });
+
+// What the stand-in API answers, step by step, and what the probe sends and
+// looks for in the Work detail. The first turn takes a message sent while it
+// works; the second asks to run a command, which Claude Code asks the person
+// to approve.
+const read = (file) => ({ name: "Read", input: { file_path: path.join(project, file) } });
+writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringify({
+  project,
+  working: {
+    prompt: "Walk me through how a release runs here.",
+    steps: [
+      { text: "Starting with the README to find the entry point.", tool: read("README.md") },
+      { text: "The README points at scripts/release.sh. Reading the build step it starts with.",
+        tool: read("scripts/build.sh") },
+      { text: "Reading the release script itself.", tool: read("scripts/release.sh") },
+      { text: "A release builds the archive, tags it and uploads it." },
+    ],
+    queued: "Also tell me what the upload step needs before it can run.",
+    answer: "The upload step needs `UPLOAD_URL`: it sends `dist.tar.gz` there with curl, after the tag.",
+  },
+  approval: {
+    prompt: "Run the build script so we know it works.",
+    tool: { name: "Bash", input: { command: "./scripts/build.sh", description: "Build the release archive" } },
+    text: "Running the build script.",
+    typed: "skip it and keep going",
+    after: "The build script ran; its result is above.",
+  },
+}), { mode: 0o600 });

@@ -979,6 +979,75 @@ fn records_claude_code_writes_on_the_person_side_are_not_their_messages() {
     );
 }
 
+/// A message the person typed while Claude Code worked is steered into the
+/// running turn and recorded as a `queued_command` attachment. It reads as
+/// their message where the turn took it up; queued task notifications and a
+/// subagent's message do not, and the reply after it is the final response.
+#[test]
+fn a_message_typed_during_a_claude_turn_reads_where_the_turn_took_it_up() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let queued = |origin: serde_json::Value, mode: &str, prompt: serde_json::Value| {
+        serde_json::json!({"type":"attachment","attachment":{
+            "type":"queued_command","commandMode":mode,"origin":origin,"prompt":prompt}})
+    };
+    let records = [
+        serde_json::json!({"type":"user","origin":{"kind":"human"},
+            "message":{"content":"run the tests"}}),
+        serde_json::json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":"running them"},
+            {"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"make test"}}
+        ]}}),
+        serde_json::json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"call-1","content":"ok"}
+        ]}}),
+        queued(
+            serde_json::json!({"kind":"human"}),
+            "prompt",
+            serde_json::json!("also check the logs"),
+        ),
+        queued(
+            serde_json::json!({"kind":"task-notification","producer":"session-task"}),
+            "task-notification",
+            serde_json::json!("<task-notification>\n<task-id>a1</task-id>\n</task-notification>"),
+        ),
+        queued(
+            serde_json::json!({"kind":"peer","name":"general-purpose"}),
+            "prompt",
+            serde_json::json!("the review is ready"),
+        ),
+        queued(
+            serde_json::json!({"kind":"human"}),
+            "prompt",
+            serde_json::json!([{"type":"text","text":"[Image #1] and this one"},
+                {"type":"image","source":{"type":"base64","data":""}}]),
+        ),
+        serde_json::json!({"type":"attachment","attachment":{"type":"hook_success",
+            "hookName":"PostToolUse:Bash","content":""}}),
+        serde_json::json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":"the logs are clean"}
+        ],"stop_reason":"end_turn"}}),
+    ];
+    for record in &records {
+        writeln!(file, "{record}").unwrap();
+    }
+
+    let read = transcript_from_file(file.path(), "claude", "test", claude_turn).unwrap();
+    assert_eq!(
+        read.entries
+            .iter()
+            .map(|entry| (entry.role, entry.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (ConversationTurnRole::User, "run the tests"),
+            (ConversationTurnRole::Agent, "running them"),
+            (ConversationTurnRole::User, "also check the logs"),
+            (ConversationTurnRole::User, "[Image #1] and this one"),
+            (ConversationTurnRole::Agent, "the logs are clean"),
+        ]
+    );
+    assert_eq!(read.final_response.as_deref(), Some("the logs are clean"));
+}
+
 #[test]
 fn input_the_person_ran_in_claude_code_reads_as_the_command_line() {
     let mut file = tempfile::NamedTempFile::new().unwrap();

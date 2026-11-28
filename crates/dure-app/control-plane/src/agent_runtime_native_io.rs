@@ -179,6 +179,11 @@ async fn send(
             .ok_or("agent_runtime_native_conversation_missing")?,
     )
     .map_err(|_| "agent_runtime_native_conversation_missing")?;
+    // A provider whose prompt takes typed input during a turn is sent to while
+    // it works, as typing in its terminal would; the Host still refuses while
+    // a question, an approval or the person's unsent input is open.
+    let accepts_input_while_working =
+        dure_provider_adapter::native_provider_accepts_input_while_working(&selection.provider_id);
     let root = state.hmux_identity.discovery_root.clone();
     let text = text.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -187,9 +192,10 @@ async fn send(
             .map_err(|error| BackendDispatchError::from(error.code()))?;
         // Host admission and the single body+submit write share one transaction.
         // Raw PTY writes can be lost while a provider initializes its terminal.
-        let delivery = surface.send_existing_idle_agent_prompt_confirmed(
+        let delivery = surface.send_existing_agent_prompt_confirmed(
             text,
             &expected,
+            accepts_input_while_working,
             std::time::Duration::from_secs(30),
         );
         let result = delivery

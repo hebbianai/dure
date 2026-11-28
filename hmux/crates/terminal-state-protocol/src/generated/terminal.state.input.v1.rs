@@ -84,6 +84,13 @@ pub struct ExistingConversationPromptTarget {
     pub expected_provider_id: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub expected_conversation_id: ::prost::alloc::string::String,
+    /// The sender's provider adapter declares that this provider's own prompt
+    /// takes typed input while a turn runs, queueing it or steering the turn
+    /// with it. The Host then also admits the prompt during a running turn; an
+    /// open question, approval or other attention and the person's unsent input
+    /// still refuse it. Hosts that predate the field admit only a ready prompt.
+    #[prost(bool, tag = "3")]
+    pub accepts_input_while_working: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]

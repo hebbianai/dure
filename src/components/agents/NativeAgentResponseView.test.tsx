@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
 	answer: vi.fn(),
 	mounted: vi.fn(),
 	unmounted: vi.fn(),
+	// What the provider adapter declares about typed input during a turn.
+	acceptsInputWhileWorking: false,
 }));
 vi.mock("@/lib/ipc/conversations", () => ({
 	readProviderConversationTranscript: (...args: unknown[]) =>
@@ -48,6 +50,9 @@ vi.mock("@/lib/ipc/conversations", () => ({
 		counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
 		truncated: false,
 	}),
+}));
+vi.mock("@/lib/agents/providerInputWhileWorking", () => ({
+	providerAcceptsInputWhileWorking: () => mocks.acceptsInputWhileWorking,
 }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
@@ -138,6 +143,7 @@ function runtime(
 }
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.acceptsInputWhileWorking = false;
 	vi.stubEnv("PROD", false);
 	vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "");
 	useStore
@@ -501,6 +507,62 @@ describe("Pro conversation view", () => {
 		expect(alert.textContent).toContain(t("agents.nativeChat.error.refused"));
 		expect(alert.textContent).toContain("hmux_agent_prompt_refused");
 		expect(composer().value).toBe("Try now");
+	});
+
+	it("queues a message while the agent works when its provider's prompt takes typed input", async () => {
+		mocks.acceptsInputWhileWorking = true;
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		expect(
+			screen.queryByText(t("agents.nativeChat.reason.working")),
+		).toBeNull();
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		expect(send().disabled).toBe(false);
+		fireEvent.click(send());
+
+		await screen.findByText(t("agents.nativeChat.reason.queued"));
+		expect(mocks.send).toHaveBeenCalledWith(
+			expect.objectContaining({ agentId: "agent-one" }),
+			"Also check the logs",
+		);
+		// Queued in the composer, once, not yet in the conversation.
+		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+		expect(composer().value).toBe("");
+		fireEvent.change(composer(), { target: { value: "One more" } });
+		expect(send().disabled).toBe(true);
+
+		// The turn took it up; the next read shows it where the agent did.
+		mocks.read.mockResolvedValue(
+			history([
+				{ role: "user", text: "Also check the logs" },
+				{ role: "agent", text: "The logs are clean" },
+			]),
+		);
+		runtime("waiting", "2");
+		await screen.findByText("The logs are clean");
+		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+		expect(
+			screen.queryByText(t("agents.nativeChat.reason.queued")),
+		).toBeNull();
+		await waitFor(() => expect(send().disabled).toBe(false));
+	});
+
+	it("never types into an approval while the agent works: the card answers it", async () => {
+		mocks.acceptsInputWhileWorking = true;
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "keep going" } });
+		expect(send().disabled).toBe(false);
+
+		runtime("blocked", "1");
+		await screen.findByText(t("agents.nativeChat.reason.attention"));
+		expect(send().disabled).toBe(true);
+		fireEvent.keyDown(composer(), { key: "Enter" });
+		expect(mocks.send).not.toHaveBeenCalled();
 	});
 
 	it("shows a pending approval with its command and answers it from the card", async () => {

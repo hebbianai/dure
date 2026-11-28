@@ -1424,10 +1424,28 @@ impl TerminalSurfaceAttachment {
         self.send_agent_prompt_target_confirmed(prompt, target, admission_wait_ms, timeout)
     }
 
+    /// A prompt to the conversation the provider reported, admitted only at
+    /// its ready prompt.
     pub fn send_existing_idle_agent_prompt_confirmed(
         &mut self,
         prompt: String,
         expected: &crate::ProviderConversationIdentitySeed,
+        timeout: Duration,
+    ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+        self.send_existing_agent_prompt_confirmed(prompt, expected, false, timeout)
+    }
+
+    /// A prompt to the conversation the provider reported. When the
+    /// provider's adapter declares that its prompt takes typed input while a
+    /// turn runs (`accepts_input_while_working`), the Host also admits it
+    /// during the turn, as typing in the terminal would; otherwise only at a
+    /// ready prompt. A Host that predates the declaration refuses it during
+    /// a turn with nothing written.
+    pub fn send_existing_agent_prompt_confirmed(
+        &mut self,
+        prompt: String,
+        expected: &crate::ProviderConversationIdentitySeed,
+        accepts_input_while_working: bool,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
         self.send_agent_prompt_target_confirmed(
@@ -1436,6 +1454,7 @@ impl TerminalSurfaceAttachment {
                 ExistingConversationPromptTarget {
                     expected_provider_id: expected.provider_id().to_string(),
                     expected_conversation_id: expected.conversation_id().to_string(),
+                    accepts_input_while_working,
                 },
             ),
             0,

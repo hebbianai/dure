@@ -51,6 +51,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.transcriptUnavailable": "会話の記録を読み込めません。ターミナルにはセッション全体が残っています。",
 	"agents.nativeChat.reason.sending": "送信中…",
 	"agents.nativeChat.reason.pending": "送信しました。会話に表示されるのを待っています…",
+	"agents.nativeChat.reason.queued": "エージェントのキューに入りました。エージェントが取り込むと会話に表示されます。",
 	"agents.nativeChat.reason.working": "エージェントが作業中です。待機状態になると送信できます。",
 	"agents.nativeChat.reason.attention": "ターミナルでエージェントへの対応が必要です。",
 	"agents.nativeChat.reason.unavailable": "現在は送信できません。",

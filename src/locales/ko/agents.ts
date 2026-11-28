@@ -51,6 +51,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.transcriptUnavailable": "대화 기록을 불러올 수 없습니다. 전체 세션은 터미널에 그대로 있습니다.",
 	"agents.nativeChat.reason.sending": "보내는 중…",
 	"agents.nativeChat.reason.pending": "보냈습니다. 대화에 나타나기를 기다리는 중…",
+	"agents.nativeChat.reason.queued": "에이전트 대기열에 들어갔습니다. 에이전트가 받아들이면 대화에 표시됩니다.",
 	"agents.nativeChat.reason.working": "에이전트가 작업 중입니다. 대기 상태가 되면 보낼 수 있습니다.",
 	"agents.nativeChat.reason.attention": "터미널에서 에이전트 확인이 필요합니다.",
 	"agents.nativeChat.reason.unavailable": "지금은 보낼 수 없습니다.",
