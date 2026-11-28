@@ -6,8 +6,10 @@ import {
   collectAgentSpawnQuery,
   formatAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
+import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage } from "./registered-account-profiles.mjs";
+import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
@@ -167,9 +169,24 @@ export async function collectAgentRun({
   chatFallback = false,
   parent,
   sendDelivery,
+  notify,
   verbose = false,
 } = {}) {
   const startedAt = Date.now();
+  const failed = (action, code, details = {}) => {
+    const observedAtMs = Date.now();
+    return agentSpawnErrorReport(action, code, observedAtMs, Math.max(0, observedAtMs - startedAt), {
+      ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      ...(backend?.profile ? { profileId: backend.profile.id } : {}),
+      ...details,
+    });
+  };
+  // A policy the backend can't record is refused before anything is planned.
+  const policyRefused = notify === undefined ? null : childResultPolicyUnsupported(backend);
+  if (policyRefused) {
+    const { code, ...details } = policyRefused;
+    return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
+  }
   const preview = (selectedPreference) => collectAgentSpawnQuery({
     action: "preview",
     projectId,
@@ -207,19 +224,37 @@ export async function collectAgentRun({
     return { report: previewReport, presentationProject: null, interactionFallback };
   }
   if (runtime === "chat" && plannedInteractionProfile(previewReport.receipt) !== "structured_protocol") {
-    const observedAtMs = Date.now();
     return {
-      report: agentSpawnErrorReport("preview", "agent_run_chat_runtime_unavailable", observedAtMs,
-        Math.max(0, observedAtMs - startedAt), {
-          ...(deadlineMs === undefined ? {} : { deadlineMs }),
-          ...(backend?.profile ? { profileId: backend.profile.id } : {}),
-          disposition: "terminal",
-          message: `The execution host has no chat runtime for ${providerId} with these options, so nothing was started. ` +
-            "Retry with --runtime terminal to start a terminal session instead.",
-        }),
+      report: failed("preview", "agent_run_chat_runtime_unavailable", {
+        disposition: "terminal",
+        message: `The execution host has no chat runtime for ${providerId} with these options, so nothing was started. ` +
+          "Retry with --runtime terminal to start a terminal session instead.",
+      }),
       presentationProject: null,
       interactionFallback,
     };
+  }
+  // The planned Run records its policy before its child can finish a turn;
+  // the same command retries a plan that stopped here.
+  if (notify !== undefined) {
+    let recorded;
+    try {
+      recorded = await requestChildResultPolicy({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+        operationId: previewReport.receipt.operationId, notify });
+    } catch (error) {
+      recorded = { error: error?.code === "runs_response_invalid" ? { code: error.code, message: error.message }
+        : backendRequestFailure(error, backend?.profile) };
+    }
+    if (recorded.error) {
+      const { code, message, ...details } = recorded.error;
+      return {
+        report: failed("preview", code, { ...details,
+          message: "The Run was planned but not started: the backend did not record its notify policy " +
+            `(${details.remoteCode ?? message ?? code}). Retry the same command with the same --idempotency-key.` }),
+        presentationProject: null,
+        interactionFallback,
+      };
+    }
   }
 
   const report = await collectAgentSpawnQuery({

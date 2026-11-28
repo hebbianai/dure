@@ -47,6 +47,7 @@ export function parseOpts(args) {
     else if (a === "--parent") opts.parent = args[++i] ?? "";
     else if (a === "--parent-workspace") opts.parentWorkspace = args[++i] ?? "";
     else if (a === "--no-parent") opts.noParent = true;
+    else if (a === "--notify") opts.notify = args[++i] ?? "";
     else if (a === "--merge-policy") opts.mergePolicy = args[++i] ?? "";
     else if (a === "--permission-override") opts.permissionOverride = args[++i] ?? "";
     else if (a === "--idle") opts.idle = true;

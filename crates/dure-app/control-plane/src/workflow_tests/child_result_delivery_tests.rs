@@ -11,8 +11,8 @@ use dure_app::{
     AgentTimelineStore, AgentTurnIdV1,
 };
 
-const PARENT_SESSION: &str = "coordinator-session";
-const PARENT_WORKSPACE: &str = "coordinator-workspace";
+pub(super) const PARENT_SESSION: &str = "coordinator-session";
+pub(super) const PARENT_WORKSPACE: &str = "coordinator-workspace";
 
 /// Starts a native child through the public spawn path, linked to the
 /// fixture's coordinator Session as its parent. The repository it runs in is
@@ -29,7 +29,7 @@ pub(super) async fn spawn_linked_child(
 
 /// Starts a native child through the public spawn path with the given parent
 /// fields (`parent` or `parentAgent`) on its request.
-async fn spawn_child_linked_to(
+pub(super) async fn spawn_child_linked_to(
     state: &ServiceState,
     parent: Value,
 ) -> (AgentSpawnJournalReceiptV1, TempDir) {
@@ -89,7 +89,7 @@ async fn spawn_child_linked_to(
 
 /// What the fixture Host reports for the child's exact Session. A pending
 /// attention carries the ID the Host gave that request.
-fn report_child(
+pub(super) fn report_child(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     lifecycle: &str,
@@ -135,7 +135,11 @@ fn report_child(
     .unwrap();
 }
 
-async fn parent_message(state: &ServiceState, context: &Value, interaction_id: &str) -> Value {
+pub(super) async fn parent_message(
+    state: &ServiceState,
+    context: &Value,
+    interaction_id: &str,
+) -> Value {
     invoke_orchestration(
         state,
         &format!("read-{interaction_id}"),

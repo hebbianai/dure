@@ -230,10 +230,16 @@ workers alike. A worker that has
 finished a turn stays settled, so once you have handled it, go back to the
 per-worker `dure wait` above for the ones still working. Each linked worker's
 finished turn, request for input or approval, exit or stop also reaches your
-inbox as one Message (`fix-12 finished a turn`) with its final response and the
-pull request links in it; when you run in Chat it arrives as your next input
-instead, after your current turn. Treat it like a risen turn count: a reason to
-look, not proof that the item is done.
+inbox as one short Message (`fix-12 finished a turn`). It lists the pull request
+links in the worker's answer and quotes the answer's first paragraph. When you
+run in Chat, it arrives as your next input instead, after your current turn.
+Read the whole answer with `dure runs response AGENT_ID` only when you need it.
+Treat the Message like a risen turn count: a reason to look, not proof that the
+item is done. For a worker that finishes many turns you don't need to see,
+start it with `--notify attention`, or run `dure runs notify AGENT_ID attention`
+later. You then hear only when it needs input or approval, fails, exits or is
+stopped. Keep the default `all` for ordinary workers, because their finished
+turn is how you learn that a pull request is ready.
 
 **Completion is a GitHub fact, not a session state.** A worker is done when
 its pull request is merged (or open and handed back with a reason) **and** its

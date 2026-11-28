@@ -8,6 +8,7 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 #[cfg(unix)]
 mod agent_dispatch_stop_apply;
+mod agent_final_response;
 mod agent_operation_lock;
 #[cfg(unix)]
 mod agent_runtime_api;
@@ -54,6 +55,7 @@ pub mod browser_engine;
 #[cfg(unix)]
 mod browser_service;
 mod child_result_delivery;
+mod child_result_policy;
 #[cfg(unix)]
 pub mod claude_conversation_host;
 #[cfg(unix)]
@@ -3912,6 +3914,15 @@ async fn dispatch_authorized(
         }
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
+        }
+        child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
+            boxed_operation(|| {
+                child_result_policy::invoke(state, &request.operation, &request.body)
+            })
+            .await
+        }
+        agent_final_response::READ_OPERATION => {
+            boxed_operation(|| agent_final_response::read(state, &request.body)).await
         }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {

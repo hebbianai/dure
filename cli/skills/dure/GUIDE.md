@@ -180,13 +180,31 @@ approval, stops on an error, exits or is stopped, the backend opens one inbox
 Message on the parent's Session and wakes it, as `dure send --track` does
 (`agent_spawn.child_result_delivery.v1`). Its title says what happened (`fix-12
 finished a turn`, `fix-12 needs approval`, `fix-12 exited`). A finished turn or
-exit carries the child's final response and any GitHub pull request links in it;
-every Message names the child's Agent and Run and how to read it (`dure read` for
-a terminal child, `dure transcript AGENT_ID` for a chat child). Read it with the
-installed dure-orchestration tools. Each outcome is sent once, also across a
-backend restart. Only a parent whose managed Session is still running and
-enrolled in the inbox receives Messages; a parent that restarted into a new
-Session is not covered yet.
+exit lists any GitHub pull request links in the child's answer and quotes the
+answer's first paragraph (about 500 bytes). When there is more,
+`dure runs response AGENT_ID` prints the whole answer
+(`agent_runtime.final_response.read.v1`): from the provider's history for a
+terminal child, from the conversation for a chat child, also after the child
+stopped. Every Message names the child's Agent and Run and how to read it
+(`dure read` for a terminal child, `dure transcript AGENT_ID` for a chat child).
+Read it with the installed dure-orchestration tools. Each outcome is sent once,
+also across a backend restart. Only a parent whose managed Session is still
+running and enrolled in the inbox receives Messages; a parent that restarted
+into a new Session is not covered yet.
+
+A chatty child, such as one that also talks to other agents, finishes many
+turns. Choose which outcomes reach the parent with `dure run --notify MODE` or
+later with `dure runs notify CHILD MODE`
+(`agent_spawn.child_result_delivery.policy.v1`). The modes are:
+
+- `all` (the default): every outcome.
+- `attention`: input, approval, error, exit and stop, but no finished turns.
+- `none`: nothing.
+
+`dure runs notify CHILD` with no mode shows the current one. A change applies
+from the child's next reading. An outcome held back reaches the parent if a
+later mode covers it while it is still the child's current outcome. Only a Run
+with a parent has a mode. `--notify` is refused when the Run records no parent.
 
 A parent on the chat runtime (a Run linked by `parentAgent`) gets the same text
 as queued input in its conversation instead

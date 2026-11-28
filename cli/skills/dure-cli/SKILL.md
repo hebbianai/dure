@@ -371,8 +371,11 @@ finished a turn and is idle, needs input or approval, exited, or failed to
 launch. Name another parent with `dure wait --children all <agent>` or
 `<session> --workspace ID`. The `dure` skill covers the states and exit codes.
 The parent does not have to wait: each finished turn, request for input or
-approval, exit or stop of a terminal child also arrives in its inbox as one
-Message with the child's final response and pull request links.
+approval, error, exit or stop of a child also arrives in its inbox as one short
+Message. It carries the pull request links and the first paragraph of the
+child's answer. `dure runs response AGENT_ID` prints the whole answer, and
+`dure run --notify attention|none` or `dure runs notify AGENT_ID MODE` limits
+which outcomes are sent.
 
 ## If `dure` does not recognize something here
 
