@@ -14,6 +14,27 @@ describe("Spaces session metadata projection", () => {
 		expect(first.sessionNameByMetadataKey).toEqual({ first: undefined });
 	});
 
+	it("flags the sessions the Host lists as ended, and only those", () => {
+		const select = createSpacesSessionMetadataSelector();
+		const live = select({
+			hmuxSessionMetadata: {
+				running: hmuxSessionSummaryFixture(),
+				ended: hmuxSessionSummaryFixture({ lifecycle: "exited" }),
+				manifest: hmuxSessionSummaryFixture({ manifestLifecycle: "exited" }),
+				unavailable: hmuxSessionSummaryFixture({ lifecycle: "unavailable" }),
+			},
+		});
+		expect(live.endedByMetadataKey).toEqual({ ended: true, manifest: true });
+
+		const ending = select({
+			hmuxSessionMetadata: {
+				running: hmuxSessionSummaryFixture({ health: "exited" }),
+			},
+		});
+		expect(ending).not.toBe(live);
+		expect(ending.endedByMetadataKey).toEqual({ running: true });
+	});
+
 	it("advances its source after output-only updates and isolates subscribers", () => {
 		const select = createSpacesSessionMetadataSelector();
 		const other = createSpacesSessionMetadataSelector();

@@ -161,6 +161,9 @@ if (import.meta.env.DEV) {
 			probe.runAgentStatusMarksProbe(),
 		);
 	}
+	if (qaParams.has("qaShellLead")) {
+		void import("./qa/shellLead").then((probe) => probe.runShellLeadProbe());
+	}
 	if (qaParams.has("qaFeedbackPanes")) {
 		void import("./qa/feedbackPanes").then(async (probe) => {
 			if (!(await cliServer))

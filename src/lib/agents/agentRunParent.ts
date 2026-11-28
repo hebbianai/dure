@@ -109,40 +109,59 @@ export function agentRunParentKey(parent: AgentRunParentRefV1): string {
 
 /** How a Run parent names a lead: `session` is the Agent bound to the parent
  * Session now, `recorded` the Agent that owned it when this client first
- * projected the Run. */
-export interface AgentRunLead<A> {
-	readonly lead: A;
-	readonly by: "session" | "recorded";
+ * projected the Run, and `shell` a plain shell showing the Session, which
+ * no Agent is bound to. */
+export type AgentRunLead<A, S = never> =
+	| { readonly lead: A; readonly by: "session" | "recorded" }
+	| { readonly lead: S; readonly by: "shell" };
+
+/** A plain shell that shows an Hmux Session: a lead below every Agent. */
+export interface AgentRunShellHolder {
+	readonly session: AgentRunParentSessionV1;
 }
 
-/** Index the Agents once; list each worker's leads against it, most direct
- * first. A lead is the one other Agent whose runtime binding is the parent
- * Session; the Agent recorded at first projection follows, so the link
- * survives the lead being rehosted. A Session two other Agents claim names
- * no lead at all: which of them started the worker is unknown. An Agent
- * parent names its manager directly, and the relation facts read it as it is
- * (agentRelationFacts.ts), so it lists no Session leads here. */
-export function createAgentRunLeadsResolver<A extends RunParentedAgent>(
+/** Index who holds each Session once; list each worker's leads against it,
+ * most direct first. A lead is the one other Agent whose runtime binding is
+ * the parent Session; the Agent recorded at first projection follows, so the
+ * link survives the lead being rehosted; a shell showing the Session comes
+ * last, and only when no Agent is bound to it. A Session two other Agents
+ * claim names no Agent lead: which of them started the worker is unknown. An
+ * Agent parent names its manager directly, and the relation facts read it as
+ * it is (agentRelationFacts.ts), so it lists no Session leads here. */
+export function createAgentRunLeadsResolver<
+	A extends RunParentedAgent,
+	S extends AgentRunShellHolder = never,
+>(
 	agents: readonly A[],
-): (agent: Pick<RunParentedAgent, "id" | "runParent">) => readonly AgentRunLead<A>[] {
-	const bySession = new Map<string, A[]>();
+	shells: readonly S[] = [],
+): (
+	agent: Pick<RunParentedAgent, "id" | "runParent">,
+) => readonly AgentRunLead<A, S>[] {
+	const holders = new Map<string, { agents: A[]; shell?: S }>();
+	const holderOf = (session: AgentRunParentSessionV1) => {
+		const key = agentRunParentKey(session);
+		let holder = holders.get(key);
+		if (!holder) {
+			holder = { agents: [] };
+			holders.set(key, holder);
+		}
+		return holder;
+	};
 	const byId = new Map<string, A>();
 	for (const agent of agents) {
 		byId.set(agent.id, agent);
-		if (!agent.runtimeBinding) continue;
-		const key = agentRunParentKey(agent.runtimeBinding);
-		const owners = bySession.get(key);
-		if (owners) owners.push(agent);
-		else bySession.set(key, [agent]);
+		if (agent.runtimeBinding) holderOf(agent.runtimeBinding).agents.push(agent);
 	}
+	for (const shell of shells) holderOf(shell.session).shell ??= shell;
 	return (agent) => {
 		const parent = agent.runParent;
 		if (!parent || isAgentRunParentAgent(parent)) return [];
-		const owners = (bySession.get(agentRunParentKey(parent)) ?? []).filter(
+		const holder = holders.get(agentRunParentKey(parent));
+		const owners = (holder?.agents ?? []).filter(
 			(owner) => owner.id !== agent.id,
 		);
 		if (owners.length > 1) return [];
-		const leads: AgentRunLead<A>[] = owners.map((lead) => ({
+		const leads: AgentRunLead<A, S>[] = owners.map((lead) => ({
 			lead,
 			by: "session",
 		}));
@@ -152,6 +171,10 @@ export function createAgentRunLeadsResolver<A extends RunParentedAgent>(
 				: byId.get(parent.leadAgentId);
 		if (recorded && recorded.id !== agent.id && recorded !== owners[0]) {
 			leads.push({ lead: recorded, by: "recorded" });
+		}
+		// A Session an Agent is bound to stays that Agent's.
+		if (holder?.shell && holder.agents.length === 0) {
+			leads.push({ lead: holder.shell, by: "shell" });
 		}
 		return leads;
 	};

@@ -8,6 +8,10 @@ import {
 } from "@/lib/agents/agentAttentionStore";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentContinuesAtMs } from "@/lib/agents/agentRowModel";
+import {
+	shellNodeKey,
+	shellRelationNodeIndexOf,
+} from "@/lib/agents/relations/shellRelationNodes";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { needsPersonReason } from "@/lib/agents/needsPerson";
 import {
@@ -17,7 +21,6 @@ import {
 	conversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
-import { pathBasename } from "@/lib/files/paths";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -27,6 +30,7 @@ import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntim
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
+import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import {
 	createSpacesPaneProjection,
@@ -42,7 +46,6 @@ import {
 	agentRowPrompt,
 } from "@/lib/spaces/unopenedAgentPresentation";
 import {
-	getTerminalExecutionLocation,
 	getTerminalExecutionLocationRevision,
 	hasTerminalExecutionLocationObservation,
 	subscribeTerminalExecutionLocations,
@@ -60,9 +63,7 @@ import {
 } from "@/lib/workspace/pane/paneTitle";
 import { excludeHiddenAgentPanes } from "@/lib/workspace/pane/paneVisibility";
 import { useStore } from "@/store";
-import { PROVIDERS, type Provider } from "@/types";
-
-const spaceBasename = (path: string) => pathBasename(path);
+import type { Provider } from "@/types";
 
 const REMOTE_SESSION_KINDS = new Set(["ssh"]);
 
@@ -92,7 +93,11 @@ export function useSpaces() {
 	const spaces = useStore((state) => state.spaces);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
-	const { hostBuildByMetadataKey, sessionNameByMetadataKey } = useStore(
+	const {
+		hostBuildByMetadataKey,
+		sessionNameByMetadataKey,
+		endedByMetadataKey,
+	} = useStore(
 		useMemo(createSpacesSessionMetadataSelector, []),
 	);
 
@@ -105,8 +110,10 @@ export function useSpaces() {
 		() => new Map(agents.map((agent, index) => [agent.id, index])),
 		[agents],
 	);
-	// Spaces nest one level: a row's lead is its display manager.
+	// Spaces nest one level: a row's lead is its display manager, an Agent or
+	// a plain shell row.
 	const relations = useAgentRelations();
+	const shellNodes = useStore(shellRelationNodeIndexOf);
 	const desktopOrder = useMemo(
 		() => spaces.map((desktop) => desktop.id),
 		[spaces],
@@ -236,24 +243,28 @@ export function useSpaces() {
 			const agent = space.agentId ? agentById.get(space.agentId) : undefined;
 			const sessionId =
 				space.kind === "agent" ? (agent?.sessionId ?? "") : space.sessionId;
-			const executionLocation =
-				space.kind === "term"
-					? getTerminalExecutionLocation(sessionId)
-					: undefined;
-			const nestedSsh =
-				executionLocation?.kind === "ssh" ? executionLocation : undefined;
+			// A plain shell pane's facts, read as every surface naming it reads
+			// them.
+			const shell =
+				space.kind === "agent"
+					? undefined
+					: shellPaneSession(
+							{ ...space, kind: space.kind },
+							{ sessionCwd, sessionAgentPin, sessionAgent },
+						);
+			const executionLocation = shell?.executionLocation;
+			const nestedSsh = shell?.nestedSsh;
 			const executionLocationKnown =
 				!space.hmuxIdentity ||
 				(hasTerminalExecutionLocationObservation(sessionId) &&
 					executionLocation?.kind !== "unknown");
 			const effectiveKind = nestedSsh ? "ssh" : space.kind;
-			const cwd = nestedSsh
-				? ""
+			const cwd = shell
+				? shell.cwd
 				: sessionCwd[sessionId] || space.cwd || agent?.worktreePath || "";
-			const provider: Provider | null =
-				space.kind === "agent"
-					? (agent?.provider ?? null)
-					: (sessionAgentPin[sessionId] ?? sessionAgent[sessionId] ?? null);
+			const provider: Provider | null = shell
+				? shell.provider
+				: (agent?.provider ?? null);
 			const project = projectIndex.resolveByCwd(cwd);
 			const agentProject = agent
 				? projectIndex.byId.get(agent.projectId)
@@ -288,7 +299,19 @@ export function useSpaces() {
 				: undefined;
 			// Where a chosen title stands, the provider's moves to the info line.
 			const explicitAgentTitle = agent ? chosenAgentTitle(agent) : undefined;
-			const leadAgentId = agent ? relations.managerOf(agent.id) : undefined;
+			// The row's node in the relation forest, and the node it nests under.
+			// A shell's node is the Hmux Session its pane shows, once the saved
+			// layout holds that pane.
+			const shellKey =
+				shell && space.hmuxIdentity
+					? shellNodeKey(space.hmuxIdentity)
+					: undefined;
+			const relationKey = agent
+				? agent.id
+				: shellKey && shellNodes.byKey.has(shellKey)
+					? shellKey
+					: undefined;
+			const leadKey = relationKey && relations.managerOf(relationKey);
 			const title = agent
 				? resolveAgentPaneTitle({
 						agent,
@@ -296,10 +319,7 @@ export function useSpaces() {
 						opaqueConversationId: agent.conversationId,
 						directoryCandidates: [cwd, agent.worktreePath],
 					})
-				: nestedSsh?.target ||
-					(provider ? PROVIDERS[provider].label : "") ||
-					spaceBasename(cwd) ||
-					t("spaces.session.shell");
+				: shellPaneTitle(shell ?? { cwd, provider });
 			// PaneChrome과 같은 제목 권위를 쓴다. 사용자가 지정한 이름이
 			// 있으면 그 이름을, 없으면 provider conversation title을 첫 줄에
 			// 둔다. 최근 prompt와 경로는 정보 줄에만 남는다.
@@ -401,6 +421,10 @@ export function useSpaces() {
 				hmuxSessionName: metadataKey
 					? sessionNameByMetadataKey[metadataKey]
 					: undefined,
+				/** Whether the Host lists the pane's own session as ended. */
+				hmuxSessionEnded: metadataKey
+					? endedByMetadataKey[metadataKey] === true
+					: false,
 				managedPromotion,
 				/** hmux host 빌드(version+git12) — 다중 빌드 공존 가시화 (tooltip용) */
 				hostBuild: metadataKey
@@ -430,11 +454,12 @@ export function useSpaces() {
 						)
 					: undefined,
 				unread: agent ? isAgentUnread(episodes, acks, agent.id) : false,
-				/** The lead Agent this worker nests under, and its start order
-				 *  among that lead's workers. */
-				leadAgentId,
+				/** The row's relation node, the lead node it nests under, and
+				 *  its start order among that lead's workers. */
+				relationKey,
+				leadKey,
 				workerOrder:
-					leadAgentId && agent ? agentStartOrder.get(agent.id) : undefined,
+					leadKey && agent ? agentStartOrder.get(agent.id) : undefined,
 				...(space.hidden ? { hidden: true as const } : {}),
 				...(agent && agentNotificationsMuted(agent)
 					? { notificationsMuted: true as const }
@@ -452,6 +477,7 @@ export function useSpaces() {
 		agentById,
 		agentStartOrder,
 		relations,
+		shellNodes,
 		sessionCwd,
 		sessionTitle,
 		sessionAgentPin,
@@ -469,6 +495,7 @@ export function useSpaces() {
 		recoveryWaits,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,
+		endedByMetadataKey,
 	]);
 
 	// 재계산은 허용하되 내용이 같으면 이전 참조를 재사용 — 배열·행 정체성이

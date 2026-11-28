@@ -15,8 +15,11 @@ const mocks = vi.hoisted(() => ({
       { id: string; name: string; projectId: string } & Record<string, unknown>
     >,
     layouts: {},
+    spaces: [{ id: "desktop-a", name: "Desktop A" }],
     projects: [{ id: "project-a", name: "Workspace" }],
     sessionAgentRuntimeState: {} as Record<string, unknown>,
+    sessionAgent: {} as Record<string, string | null>,
+    sessionAgentPin: {} as Record<string, string>,
   },
 }));
 
@@ -73,6 +76,8 @@ beforeEach(() => {
   mocks.mountedDockviewEntries.mockReturnValue([["desktop-a", api]]);
   mocks.storeState.layouts = {};
   mocks.storeState.sessionAgentRuntimeState = {};
+  mocks.storeState.sessionAgent = {};
+  mocks.storeState.sessionAgentPin = {};
   mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a" }];
   mocks.notifyPrefs.mockReturnValue({
     enabled: true,
@@ -470,6 +475,41 @@ describe("an agent another agent manages", () => {
       .toMatchObject({ desktop: { status: "shown" }, phone: { status: "queued" } });
     expect(mocks.pushAgentNotification.mock.calls.map(([event]) => event.kind))
       .toEqual(["approval", "input", "done"]);
+  });
+
+  describe("an agent started from a plain shell pane", () => {
+    beforeEach(() => {
+      mocks.storeState.layouts = {
+        "desktop-a": {
+          panels: {
+            "term:lead": {
+              contentComponent: "terminal",
+              params: {
+                sessionId: "term-lead",
+                binding: { runtime: "hmux_session_v1", sessionId: "hmux-shell", workspaceId: "ws" },
+              },
+            },
+          },
+        },
+      };
+      mocks.storeState.agents = [
+        { ...worker, runParent: { sessionId: "hmux-shell", workspaceId: "ws" } },
+      ];
+    });
+
+    it("tells the person its turn finished when they typed the Run there", async () => {
+      expect(await notifyAgentEvent("worker", "done", "Turn finished", { eventId: "turn-worker" }))
+        .toMatchObject({ desktop: { status: "shown" }, phone: { status: "queued" } });
+    });
+
+    it("leaves it to the provider running in the shell, which started it", async () => {
+      mocks.storeState.sessionAgent = { "term-lead": "claude" };
+      expect(await notifyAgentEvent("worker", "done", "Turn finished", { eventId: "turn-worker" }))
+        .toMatchObject({
+          desktop: { status: "not_sent", reason: "managed_agent" },
+          phone: { status: "not_sent", reason: "managed_agent" },
+        });
+    });
   });
 
   it("notifies as before when the manager it names is not one of this computer's agents", async () => {

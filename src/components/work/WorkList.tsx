@@ -3,6 +3,7 @@ import {
 	type AgentListRowVariant,
 	AgentRow,
 } from "@/components/agents/AgentRow";
+import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
@@ -13,6 +14,7 @@ import {
 	useWorkView,
 	type WorkShellEntry,
 	type WorkView,
+	workShellRowFacts,
 } from "@/components/work/useWorkView";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
@@ -338,32 +340,20 @@ export function WorkAgentRow({
 	);
 }
 
-/** A provider found in a plain shell pane, reported by the same row: its
- * state and, when the needs-person rule flags it, why. */
-export function WorkShellRow({
+/** A plain shell's row in the list, summing up the agents it started. */
+function WorkShellRow({
 	shell,
-	selected = false,
-	variant = "list",
+	selected,
 	onSelect,
 }: {
 	shell: WorkShellEntry;
-	selected?: boolean;
-	variant?: AgentListRowVariant;
-	onSelect?: (key: string) => void;
+	selected: boolean;
+	onSelect: (key: string) => void;
 }) {
+	const managed = useAgentManagedSummary(shell.key);
 	return (
 		<AgentRow
-			row={agentRowModel({
-				agentId: shell.key,
-				title: shell.title,
-				...(shell.state ? { state: shell.state } : {}),
-				...(shell.needsPerson
-					? { needsPerson: { reason: shell.needsPerson } }
-					: {}),
-				...(shell.projectName ? { projectName: shell.projectName } : {}),
-				...(shell.spaceName ? { spaceName: shell.spaceName } : {}),
-			})}
-			variant={variant}
+			row={agentRowModel(workShellRowFacts(shell, managed))}
 			selected={selected}
 			onSelect={onSelect}
 		/>

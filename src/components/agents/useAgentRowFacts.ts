@@ -20,8 +20,14 @@ import {
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { programStatusNotice } from "@/lib/agents/programStatus";
+import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
+import {
+	getTerminalExecutionLocationRevision,
+	subscribeTerminalExecutionLocations,
+} from "@/lib/terminal/terminalExecutionLocationStore";
 import { observedTitle, resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { type AppState, useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -57,17 +63,28 @@ function agentRowTitle(
 	});
 }
 
-/** The title every row shows for each of `agentIds`, in the same order;
- * undefined for an id no registered Agent has. */
+/** The title every row shows for each relation node in `keys` — an Agent,
+ * or a plain shell, named by its first pane as its Spaces row is — in the
+ * same order; undefined for a key that names neither. */
 export function useAgentRowTitles(
-	agentIds: readonly string[],
+	keys: readonly string[],
 ): readonly (string | undefined)[] {
+	// A shell's SSH location is not store state: a new one re-renders, and
+	// the selector reads it.
+	useSyncExternalStore(
+		subscribeTerminalExecutionLocations,
+		getTerminalExecutionLocationRevision,
+		getTerminalExecutionLocationRevision,
+	);
 	return useStore(
 		useShallow((state) => {
 			const agents = agentIndexOf(state.agents);
-			return agentIds.map((id) => {
-				const agent = agents.get(id);
-				return agent ? agentRowTitle(agent, state) : undefined;
+			const shells = shellRelationNodeIndexOf(state).byKey;
+			return keys.map((key) => {
+				const agent = agents.get(key);
+				if (agent) return agentRowTitle(agent, state);
+				const pane = shells.get(key)?.panes[0];
+				return pane ? shellPaneTitle(shellPaneSession(pane, state)) : undefined;
 			});
 		}),
 	);

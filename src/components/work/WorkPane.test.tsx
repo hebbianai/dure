@@ -22,9 +22,11 @@ import {
 	workGroupKey,
 } from "@/lib/work/workViewList";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
+import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
@@ -269,6 +271,20 @@ describe("ended agents", () => {
 	});
 });
 
+/** A plain shell pane's Hmux Session, and the key its shell is listed by. */
+const hmuxBinding = (sessionId: string) => ({
+	runtime: "hmux_session_v1",
+	sessionId,
+	workspaceId: "workspace-1",
+});
+const shellKeyOf = (sessionId: string) =>
+	shellNodeKey({ sessionId, workspaceId: "workspace-1" });
+/** A row by its key, which a shell's quotes keep out of a plain selector. */
+const rowOf = (key: string) =>
+	Array.from(document.querySelectorAll<HTMLElement>("[data-agent-row-key]")).find(
+		(row) => row.dataset.agentRowKey === key,
+	);
+
 describe("providers in plain shell panes", () => {
 	it("lists a provider found in a shell pane in its project and leaves plain shells to Spaces", () => {
 		useStore.setState({
@@ -278,11 +294,19 @@ describe("providers in plain shell panes", () => {
 					panels: {
 						"term:claude": {
 							contentComponent: "terminal",
-							params: { sessionId: "shell-claude", cwd: "/app" },
+							params: {
+								sessionId: "shell-claude",
+								cwd: "/app",
+								binding: hmuxBinding("hmux-claude"),
+							},
 						},
 						"term:plain": {
 							contentComponent: "terminal",
-							params: { sessionId: "shell-plain", cwd: "/app" },
+							params: {
+								sessionId: "shell-plain",
+								cwd: "/app",
+								binding: hmuxBinding("hmux-plain"),
+							},
 						},
 					},
 				},
@@ -292,10 +316,10 @@ describe("providers in plain shell panes", () => {
 		render(<WorkPane />);
 		const app = screen.getByRole("region", { name: "app" });
 		const shell = within(app).getByText(PROVIDERS.claude.label);
-		expect(rowTitles()).not.toContain("pane:space-a:term:plain");
+		expect(rowTitles()).not.toContain(shellKeyOf("hmux-plain"));
 
 		act(() => (shell.closest("button") as HTMLButtonElement).click());
-		expect(useWorkViewStore.getState().selected).toBe("pane:space-a:term:claude");
+		expect(useWorkViewStore.getState().selected).toBe(shellKeyOf("hmux-claude"));
 		cleanup();
 		render(<WorkMain />);
 		act(() =>
@@ -303,6 +327,133 @@ describe("providers in plain shell panes", () => {
 		);
 		// Going to its pane brings the Spaces deck forward.
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
+	});
+});
+
+describe("a lead in a plain shell pane", () => {
+	// A person ran `dure run` in a plain shell: the Run records the shell's
+	// Hmux Session, which no Agent owns, and no provider runs in it now.
+	const shellKey = shellKeyOf("hmux-shell");
+	beforeEach(() => {
+		useStore.setState({
+			agents: [
+				...agents,
+				managedAgentFixture({
+					id: "started",
+					name: "started",
+					displayName: "Agent started",
+					projectId: "p-app",
+					sessionId: "s-started",
+					runtimeBinding: managedBindingFixture({ sessionId: "s-started" }),
+					runParent: { sessionId: "hmux-shell", workspaceId: "workspace-1" },
+				}),
+			],
+			layouts: {
+				"space-a": {
+					grid: { width: 1200, height: 800 },
+					panels: {
+						"term:lead": {
+							contentComponent: "terminal",
+							params: {
+								sessionId: "shell-lead",
+								cwd: "/app",
+								binding: hmuxBinding("hmux-shell"),
+							},
+						},
+					},
+				},
+			},
+			sessionAgent: { "shell-lead": null },
+		});
+	});
+
+	it("lists the shell with what it started, under it when expanded", () => {
+		render(<WorkPane />);
+		expect(rowTitles()).toContain(shellKey);
+		expect(rowTitles()).not.toContain("started");
+		const shellRow = rowOf(shellKey);
+		expect(shellRow?.textContent).toContain(t("agents.row.manages", { n: 1 }));
+		act(() => useWorkViewStore.getState().setDepth("all"));
+		const order = rowTitles();
+		expect(order.indexOf("started")).toBe(order.indexOf(shellKey) + 1);
+	});
+
+	it("names the shell above the agent and the agent in the shell's detail", () => {
+		useWorkViewStore.getState().select("started");
+		render(<WorkMain />);
+		const crumbs = screen.getByRole("navigation", {
+			name: t("work.detail.managers"),
+		});
+		act(() => within(crumbs).getByRole("button", { name: "app" }).click());
+		expect(useWorkViewStore.getState().selected).toBe(shellKey);
+		const detail = screen.getByRole("region", { name: t("work.detail.label") });
+		expect(
+			detail.querySelector('[data-agent-row-key="started"]'),
+		).toBeTruthy();
+	});
+
+	// The shell's row and its card draw a mark from the status table, as
+	// every row does.
+	const shellMarks = (title = "app") => {
+		const row = rowOf(shellKey)?.querySelector(".agent-status-dot");
+		const card = screen
+			.getByRole("region", { name: title })
+			.querySelector(".agent-status-dot");
+		return [row, card].map((mark) => [
+			mark?.getAttribute("data-agent-tone"),
+			mark?.getAttribute("data-agent-fill"),
+		]);
+	};
+	const renderShellDetail = () => {
+		useWorkViewStore.getState().select(shellKey);
+		render(<WorkMain />);
+	};
+
+	it("shows a live shell nothing reports on with the quiet mark", () => {
+		renderShellDetail();
+		expect(shellMarks()).toEqual([
+			["rest", "solid"],
+			["rest", "solid"],
+		]);
+	});
+
+	it("shows the Host's state for the provider running in the shell", () => {
+		useStore.setState({
+			sessionAgent: { "shell-lead": "claude" },
+			sessionAgentRuntimeState: {
+				"shell-lead": {
+					terminalEpoch: "terminal-1",
+					revision: "3",
+					observedThroughOutputSeq: "9",
+					lifecycle: "running",
+					activity: "working",
+					attention: "none",
+					source: "provider_event",
+				},
+			},
+		});
+		renderShellDetail();
+		// A provider found in the shell names its row.
+		expect(shellMarks(PROVIDERS.claude.label)).toEqual([
+			["live", "solid"],
+			["live", "solid"],
+		]);
+	});
+
+	it("shows the hollow mark once the Host lists the shell's session ended", () => {
+		useStore.setState({
+			hmuxSessionMetadata: hmuxSessionMetadataFixture({
+				sessionId: "hmux-shell",
+				workspaceId: "workspace-1",
+				sessionClass: "standalone",
+				lifecycle: "exited",
+			}),
+		});
+		renderShellDetail();
+		expect(shellMarks()).toEqual([
+			["neutral", "hollow"],
+			["neutral", "hollow"],
+		]);
 	});
 });
 
