@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
-use tokio::sync::{OwnedSemaphorePermit, broadcast};
+use tokio::sync::{Notify, OwnedSemaphorePermit, broadcast};
 use tokio::time::timeout;
 
 use crate::agent_conversation::{
@@ -106,6 +106,10 @@ struct BoundRuntime {
 pub struct AgentConversationRuntimeRegistry {
     runtimes: RwLock<BTreeMap<AgentInteractionSessionIdV1, BoundRuntime>>,
     command_blocks: RwLock<BTreeMap<AgentInteractionSessionIdV1, BTreeSet<OperationIdV1>>>,
+    /// Signalled by each registration: input that waits for a runtime can
+    /// start, whoever launched it (runtime recovery, a client's recover,
+    /// startup restore).
+    registered: Notify,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -144,7 +148,15 @@ impl AgentConversationRuntimeRegistry {
             binding.interaction_session_id.clone(),
             BoundRuntime { binding, commands },
         );
+        drop(runtimes);
+        self.registered.notify_one();
         Ok(())
+    }
+
+    /// Resolves once a runtime has been registered. A registration while
+    /// nobody waits is kept for the next wait, so none is missed.
+    pub(crate) async fn registered(&self) {
+        self.registered.notified().await;
     }
 
     pub fn retire(
