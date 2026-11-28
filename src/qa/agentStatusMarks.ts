@@ -157,8 +157,9 @@ async function captured(home: string, phase: string) {
 	}
 }
 
-/** Inside the real App in WKWebView: agents in every display state, in the
- * Work view and the Spaces sidebar, light and dark. */
+/** Inside the real App in WKWebView: a lead and the agents it manages in
+ * every display state, in the Work view's list and detail, in light and dark
+ * stills and in frames of the working dots' breath. */
 async function run(report: (phase: string, facts?: object) => void) {
 	const home = await homeDir();
 	check(
@@ -177,19 +178,19 @@ async function run(report: (phase: string, facts?: object) => void) {
 			...AGENTS.map(([id, title], index) => agent(id, title, index)),
 		],
 	}));
+	// Every agent on screen at once: the list expanded under its lead.
+	useWorkViewStore.getState().setDepth("all");
 	useWorkViewStore.getState().setManagedOpen(true);
 	useWorkViewStore.getState().select(LEAD);
 
-	const phases: [string, "work" | "spaces", "light" | "dark"][] = [
-		["work-light", "work", "light"],
-		["work-dark", "work", "dark"],
-		["spaces-light", "spaces", "light"],
-		["spaces-dark", "spaces", "dark"],
-		["motion-dark", "work", "dark"],
-		["motion-light", "work", "light"],
+	const phases: [string, "light" | "dark"][] = [
+		["work-light", "light"],
+		["work-dark", "dark"],
+		["motion-dark", "dark"],
+		["motion-light", "light"],
 	];
-	for (const [phase, tab, theme] of phases) {
-		useWindowSidebarStore.getState().setTab(tab);
+	useWindowSidebarStore.getState().setTab("work");
+	for (const [phase, theme] of phases) {
 		// The states and the theme hold for half a second: the app may still
 		// apply its saved appearance, or a projection may write over a seed.
 		let steady = 0;

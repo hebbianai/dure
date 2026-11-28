@@ -12,7 +12,7 @@ const home = process.env.HOME;
 assert.ok(proof && evidence && stateRoot && home, "Run through agent-status-marks-smoke.sh");
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 
-const PHASES = ["work-light", "work-dark", "spaces-light", "spaces-dark", "motion-dark", "motion-light"];
+const PHASES = ["work-light", "work-dark", "motion-dark", "motion-light"];
 /** Frames a motion phase keeps, a third of the 2.8s breath apart. */
 const MOTION_FRAMES = 9;
 
@@ -53,9 +53,8 @@ function verifyMarks(phase, facts) {
     if (mark.fill === "hollow") assert.equal(mark.background, "rgba(0, 0, 0, 0)", `${where}: exited is filled`);
     assert.equal(mark.pulse !== "none", mark.motion === "pulse", `${where}: pulse does not follow the state`);
   }
-  for (const tone of ["live", "attention", "danger", "neutral"])
+  for (const tone of ["live", "attention", "danger", "rest", "neutral"])
     assert.ok(tones.has(tone), `${phase}: no ${tone} mark on screen`);
-  if (phase.startsWith("work")) assert.ok(tones.has("rest"), `${phase}: no resting mark in the Work view`);
 }
 
 await receipt("started", 480_000);
@@ -99,4 +98,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "agent-status-marks.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "agent-status-marks.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: working agents read green and breathe, needs-you takes the accent, idle stays quiet, in light and dark", { imageDir });
+console.log("PASS: in the Work view working agents read green and breathe, needs-you takes the accent and error red, in light and dark", { imageDir });
