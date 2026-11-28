@@ -3150,17 +3150,14 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             }
             55 => {
                 // Account recovery records a login an Agent found signed out.
-                let statements = if table_column_exists(
-                    pool,
-                    "provider_recovery_usage",
-                    "signed_out_at_ms",
-                )
-                .await?
-                {
-                    vec![]
-                } else {
-                    vec![crate::provider_recovery_usage::ADD_SIGNED_OUT]
-                };
+                let statements =
+                    if table_column_exists(pool, "provider_recovery_usage", "signed_out_at_ms")
+                        .await?
+                    {
+                        vec![]
+                    } else {
+                        vec![crate::provider_recovery_usage::ADD_SIGNED_OUT]
+                    };
                 migrate_schema(
                     pool,
                     path,

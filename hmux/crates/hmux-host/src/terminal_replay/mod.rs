@@ -1485,9 +1485,9 @@ impl TerminalReplay {
         let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
             && report.attention == AgentRuntimeAttention::None
             && !report.turn_completed;
-        let startup_gate = report
-            .startup_gate
-            .or(self.agent_startup_gate().filter(|_| keeps_attention_episode));
+        let startup_gate = report.startup_gate.or(self
+            .agent_startup_gate()
+            .filter(|_| keeps_attention_episode));
         let observation = AgentRuntimeObservation {
             background_work,
             turn_failure: report.turn_failure,

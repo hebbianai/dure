@@ -389,7 +389,9 @@ impl AgentRuntimeState {
     /// Host's typed facts alone, with the capability under which a Host
     /// reports that fact: a turn that settled on a typed failure, or a
     /// provider stopped at its sign-in. Terminal output never counts.
-    pub(crate) fn settled_reason(&self) -> Option<(dure_app::AgentTurnFailureReasonV1, &'static str)> {
+    pub(crate) fn settled_reason(
+        &self,
+    ) -> Option<(dure_app::AgentTurnFailureReasonV1, &'static str)> {
         if self.lifecycle != AgentRuntimeLifecycle::Running
             || self.activity != AgentRuntimeActivity::Waiting
             || self.attention_id.is_none()

@@ -13,9 +13,9 @@ mod native_scan;
 pub(crate) use native_scan::scan_native_failures;
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionProfileV1,
-    AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-    AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore,
+    AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
+    AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
+    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
     AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1,
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1,

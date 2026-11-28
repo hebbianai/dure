@@ -364,7 +364,10 @@ async fn a_chat_sign_in_failure_retries_on_the_next_account_and_records_the_sign
     let store = initialized_with(
         &root.path().join("chat-signed-out.sqlite"),
         policy(),
-        vec![super::failure::failure_row(1, Some("authentication_failed"))],
+        vec![super::failure::failure_row(
+            1,
+            Some("authentication_failed"),
+        )],
     )
     .await;
     let record = prepare(&store).await;
@@ -1006,7 +1009,10 @@ mod native {
         let provider_id = profiles[0].profile.provider_id.clone();
         let record = prepare_native(
             &store,
-            &failure(AgentTurnFailureReasonV1::AuthenticationFailed, "attention-3"),
+            &failure(
+                AgentTurnFailureReasonV1::AuthenticationFailed,
+                "attention-3",
+            ),
         )
         .await
         .unwrap();
@@ -1016,7 +1022,10 @@ mod native {
         );
         assert_eq!(record.stopped, None);
         assert_eq!(
-            store.provider_recovery_signed_out(&provider_id).await.unwrap(),
+            store
+                .provider_recovery_signed_out(&provider_id)
+                .await
+                .unwrap(),
             vec![dure_app::ProviderRecoverySignedOutV1 {
                 profile: profiles[0].profile.clone(),
                 signed_out_at_ms: 200,
@@ -1034,10 +1043,16 @@ mod native {
             let from_b = from_b.clone();
             async move {
                 let mut connection = pool.acquire().await.unwrap();
-                crate::provider_recovery_usage::select_on(&mut connection, &profiles, &from_b, &[], 300)
-                    .await
-                    .unwrap()
-                    .map(|account| account.profile.reference_id)
+                crate::provider_recovery_usage::select_on(
+                    &mut connection,
+                    &profiles,
+                    &from_b,
+                    &[],
+                    300,
+                )
+                .await
+                .unwrap()
+                .map(|account| account.profile.reference_id)
             }
         };
         assert_eq!(pick(&store).await.as_deref(), Some("credential.account-c"));
@@ -1084,7 +1099,10 @@ mod native {
             &store,
             &AgentNativeTurnFailureV1 {
                 limit_resets_at_ms: Some(10_000),
-                ..failure(AgentTurnFailureReasonV1::AuthenticationFailed, "attention-3")
+                ..failure(
+                    AgentTurnFailureReasonV1::AuthenticationFailed,
+                    "attention-3",
+                )
             },
         )
         .await

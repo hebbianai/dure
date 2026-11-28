@@ -2,8 +2,8 @@ use dure_app::{
     AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1, AgentInteractionProfileV1,
     AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
     AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1,
-    DomainStoreErrorV1, DomainStoreFuture, ProviderCredentialProfileV1, ProviderRecoveryPolicyV1,
+    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
+    DomainStoreFuture, ProviderCredentialProfileV1, ProviderRecoveryPolicyV1,
     WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};

@@ -76,19 +76,25 @@ pub(crate) async fn report_on(
         AccountRecoveryCauseV1::Limit => "reported_at_ms",
         AccountRecoveryCauseV1::SignedOut => "signed_out_at_ms",
     };
-    sqlx::query(AssertSqlSafe(format!("INSERT INTO provider_recovery_usage \
+    sqlx::query(AssertSqlSafe(format!(
+        "INSERT INTO provider_recovery_usage \
         (provider_id, reference_id, credential_generation, {column}) VALUES (?1, ?2, ?3, ?4) \
         ON CONFLICT(provider_id, reference_id, credential_generation) DO UPDATE SET \
-        {column} = MAX(COALESCE(provider_recovery_usage.{column}, 0), excluded.{column})")))
-        .bind(provider_id.as_str()).bind(reference_id).bind(generation).bind(observed_at_ms)
-        .execute(&mut *connection).await.map_err(|error| map_sqlx("report_provider_recovery_account", error))?;
+        {column} = MAX(COALESCE(provider_recovery_usage.{column}, 0), excluded.{column})"
+    )))
+    .bind(provider_id.as_str())
+    .bind(reference_id)
+    .bind(generation)
+    .bind(observed_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("report_provider_recovery_account", error))?;
     Ok(())
 }
 
 /// A sign-out report stands until a usage reading at or after it, which only
 /// a signed-in login produces.
-const SIGNED_OUT: &str =
-    "signed_out_at_ms IS NOT NULL AND (observed_at_ms IS NULL OR signed_out_at_ms >= observed_at_ms)";
+const SIGNED_OUT: &str = "signed_out_at_ms IS NOT NULL AND (observed_at_ms IS NULL OR signed_out_at_ms >= observed_at_ms)";
 
 /// The provider's logins an Agent found signed out that no later reading
 /// shows signed in again.
@@ -167,7 +173,10 @@ pub(crate) async fn select_on(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| map_sqlx("select_provider_recovery_account", error))?;
-        if row.as_ref().is_some_and(|row| row.get::<bool, _>("signed_out")) {
+        if row
+            .as_ref()
+            .is_some_and(|row| row.get::<bool, _>("signed_out"))
+        {
             continue;
         }
         let usage = row.and_then(|row| {

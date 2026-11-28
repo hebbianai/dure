@@ -333,7 +333,7 @@ where
                 if failure_reason.and_then(AgentTurnFailureReasonV1::account_recovery_cause)
                     == Some(dure_app::AccountRecoveryCauseV1::Limit)
                     && let Some(resets_at_ms) =
-                    active.as_ref().and_then(|turn| turn.limit_resets_at_ms)
+                        active.as_ref().and_then(|turn| turn.limit_resets_at_ms)
                 {
                     mutations.push(AgentTimelineMutationV1::Append {
                         item: self.item(
