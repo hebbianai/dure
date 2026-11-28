@@ -50,19 +50,30 @@ export const RUN_STATE_LABEL: Readonly<Record<RunState, string>> = {
 };
 
 /**
- * How a lifecycle draws when no desktop reports the agent's own state, in the
- * status mark vocabulary the desktop shares (`@/lib/agents/agentStatusMark`).
- * Green means an agent at work, so a running session the phone knows only as
- * running rests; starting is a transition; blocked or failed is a failure;
- * ended is gone.
+ * The status mark a session the phone knows only by its lifecycle draws, in
+ * the vocabulary the desktop shares (`@/lib/agents/agentStatusMark`), and so
+ * the word that names it. Green means an agent the desktop reports at work, so
+ * a session the phone knows only as running rests. Starting is a transition;
+ * blocked or failed is a failure; ended is gone. `degraded` stands on its
+ * own: the session's Host can no longer vouch for it, which is not the same
+ * as starting. A lifecycle the phone does not know is unknown.
  */
-export const RUN_STATE_DISPLAY: Readonly<Record<RunState, AgentDisplayState>> = {
-  run: "waiting",
-  warn: "connecting",
+const LIFECYCLE_DISPLAY: Readonly<Record<string, AgentDisplayState>> = {
+  ready: "waiting",
+  running: "waiting",
+  starting: "connecting",
+  restoring: "connecting",
+  degraded: "unknown",
   blocked: "error",
-  done: "exited",
-  unknown: "unknown",
+  failed: "error",
+  ended: "exited",
+  exited: "exited",
+  stopped: "exited",
 };
+
+export function lifecycleDisplayState(lifecycle: string): AgentDisplayState {
+  return LIFECYCLE_DISPLAY[lifecycle.trim().toLowerCase()] ?? "unknown";
+}
 
 export function runState(session: RemoteSession): RunState {
   return lifecycleState(session.lifecycle);
@@ -94,7 +105,7 @@ export interface SessionRow {
   session: RemoteSession;
   /** 굵은 제목 — 세션 이름, 없으면 세션 id. */
   title: string;
-  /** The lifecycle axis; the dot draws it through `RUN_STATE_DISPLAY`. */
+  /** The lifecycle axis that filters and groups read. */
   state: RunState;
   /** 제공자 뱃지 색을 고르는 축. */
   agent: AgentKind;

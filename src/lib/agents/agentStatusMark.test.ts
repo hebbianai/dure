@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { AGENT_STATUS_MARK, agentStatusMarkData } from "@/lib/agents/agentStatusMark";
+import {
+	AGENT_BREATH_MS,
+	AGENT_STATUS_MARK,
+	agentBreathStyle,
+	agentStatusMarkData,
+} from "@/lib/agents/agentStatusMark";
 
 const STATES = Object.keys(AGENT_STATUS_MARK) as AgentDisplayState[];
 const statesWhere = (match: (state: AgentDisplayState) => boolean) =>
@@ -26,13 +31,16 @@ describe("agent status mark", () => {
 	});
 
 	it("keeps a finished turn quiet, connecting a passing pulse and exited hollow", () => {
-		expect(AGENT_STATUS_MARK.waiting).toEqual({
+		expect(AGENT_STATUS_MARK.waiting).toMatchObject({
 			tone: "rest",
 			fill: "solid",
 			motion: "still",
 			onGlyph: false,
 		});
 		expect(AGENT_STATUS_MARK.connecting.motion).toBe("pulse");
+		// Half-filled, so reduced motion still tells it from unknown.
+		expect(AGENT_STATUS_MARK.connecting.fill).toBe("half");
+		expect(AGENT_STATUS_MARK.unknown.fill).toBe("solid");
 		expect(
 			statesWhere((state) => AGENT_STATUS_MARK[state].fill === "hollow"),
 		).toEqual(["exited"]);
@@ -43,6 +51,27 @@ describe("agent status mark", () => {
 		expect(statesWhere((state) => !AGENT_STATUS_MARK[state].onGlyph)).toEqual([
 			"waiting",
 		]);
+	});
+
+	it("names every state, each with its own words", () => {
+		const keys = STATES.map((state) => AGENT_STATUS_MARK[state].labelKey);
+		expect(new Set(keys).size).toBe(STATES.length);
+		expect(AGENT_STATUS_MARK.unknown.labelKey).toBe("agents.status.unknown");
+	});
+
+	it("stills a summary mark without changing its colour", () => {
+		expect(agentStatusMarkData("working", { still: true })).toEqual({
+			"data-agent-tone": "live",
+			"data-agent-fill": "solid",
+			"data-agent-motion": "still",
+		});
+	});
+
+	it("locks a breath to the document clock", () => {
+		expect(agentBreathStyle(AGENT_BREATH_MS * 3 + 700)).toEqual({
+			"--agent-status-breath-period": `${AGENT_BREATH_MS}ms`,
+			"--agent-status-breath-delay": "-700ms",
+		});
 	});
 
 	it("hands the stylesheet the mark as data attributes", () => {

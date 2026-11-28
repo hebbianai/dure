@@ -20,17 +20,15 @@ export type AgentRowStatus =
  * relation owner counts them. */
 export type AgentRowManagedSummary = AgentRelationSummary;
 
-/** The most urgent of the agents a row's agent manages, for the dot beside
- * their summary: someone who needs a person, then someone working, otherwise
- * quiet. */
-export type AgentRowManagedUrgency = "needs_person" | "working" | "quiet";
-
-export function agentRowManagedUrgency(
+/** The state the mark beside a team's summary shows: its most urgent
+ * member's — someone who needs a person (the accent), then someone working.
+ * A quiet team draws no mark; the words already say what it manages. */
+export function agentRowManagedState(
 	managed: AgentRowManagedSummary,
-): AgentRowManagedUrgency {
-	if (managed.needsPerson > 0) return "needs_person";
+): AgentDisplayState | undefined {
+	if (managed.needsPerson > 0) return "blocked";
 	if (managed.working > 0) return "working";
-	return "quiet";
+	return undefined;
 }
 
 /** The row's one-line activity. It comes only from structured facts: a

@@ -1,8 +1,7 @@
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Bot, MessageSquareText } from "lucide-react";
 import { useEffect, useState } from "react";
-import { DureLoader } from "@/components/ui/dure-loader";
-import { StatusDot } from "@/components/ui/status-dot";
+import { ActivityDot } from "@/components/agents/StatusBits";
 import {
 	BACKGROUND_WORK_REFRESH_MS,
 	type BackgroundWorkSession,
@@ -11,35 +10,14 @@ import {
 import {
 	loadProviderConversationDetails,
 	type ProviderConversationDetails,
-	type ProviderConversationSubagent,
 	type ProviderConversationTurn,
 } from "@/lib/agents/providerConversationDiscovery";
+import { SUBAGENT_STATUS } from "@/lib/agents/subagentStatus";
 import { t } from "@/lib/i18n";
 import { readAgentBackgroundWork } from "@/lib/ipc/conversations";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider, type SshHostConfig } from "@/types";
-
-/** The app's status vocabulary (owner rule, restated 2026-09-10): running is
- *  a spinner, never a green dot; done is blue; an error is red; a state with
- *  nothing to report shows no mark at all — the label alone says "Unknown". */
-function subagentStatusPresentation(
-	status: ProviderConversationSubagent["status"],
-): {
-	label: string;
-	glyph: "spinner" | "done" | "error" | null;
-} {
-	switch (status) {
-		case "running":
-			return { label: t("sessions.status.running"), glyph: "spinner" };
-		case "completed":
-			return { label: t("common.done"), glyph: "done" };
-		case "failed":
-			return { label: t("common.failed"), glyph: "error" };
-		default:
-			return { label: t("common.unknown"), glyph: null };
-	}
-}
 
 export function ProviderConversationHistory({
 	provider,
@@ -232,7 +210,7 @@ export function ProviderConversationHistory({
 					{!loading && visibleSubagents.length > 0 && (
 						<div className="mt-1 divide-y divide-glass-hairline overflow-hidden rounded-md bg-glass-tint-hover">
 							{visibleSubagents.map((subagent) => {
-								const status = subagentStatusPresentation(subagent.status);
+								const status = SUBAGENT_STATUS[subagent.status];
 								return (
 									<div
 										key={subagent.id}
@@ -248,12 +226,12 @@ export function ProviderConversationHistory({
 											)}
 										</div>
 										<div className="mt-0.5 flex items-center gap-1.5 text-meta text-muted-foreground">
-											{status.glyph === "spinner" ? (
-												<DureLoader decorative size={10} className="shrink-0" />
-											) : status.glyph ? (
-												<StatusDot tone={status.glyph} className="size-1" />
-											) : null}
-											<span>{status.label}</span>
+											<ActivityDot
+												activity={status.state}
+												decorative
+												className="size-[5px]"
+											/>
+											<span>{t(status.labelKey)}</span>
 											<span aria-hidden="true">·</span>
 											<span className="font-mono">{formatRelativeAge(subagent.mtime * 1000)}</span>
 										</div>

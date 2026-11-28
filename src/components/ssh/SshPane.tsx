@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { StatusDot } from "@/components/ui/status-dot";
+import { SSH_CONNECTION_MARK } from "@/lib/ssh/sshConnectionMark";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SshConfigHost, SshConfigScan, SshHostConfig } from "@/types";
@@ -473,12 +474,12 @@ export function SshPane() {
                     {state && (
                       <span className="flex shrink-0 items-center gap-1">
                         <StatusDot
-                          tone={state === "connected" ? "run" : "warn"}
-                          pulse={state !== "connected"}
+                          tone={SSH_CONNECTION_MARK[state].tone}
+                          pulse={SSH_CONNECTION_MARK[state].pulse}
                           className="size-[5px]"
                         />
                         <span className="text-[10px] leading-4 text-muted-foreground">
-                          {state === "connected" ? t("common.connected") : t("common.connecting")}
+                          {t(SSH_CONNECTION_MARK[state].labelKey)}
                         </span>
                       </span>
                     )}

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	type NativeSearchItem,
-	nativeSearchStatus,
 	parseNativeSearchQuery,
 	rankNativeSearchItems,
 } from "@/lib/search/nativeSearch";
@@ -69,8 +68,8 @@ describe("rankNativeSearchItems", () => {
 
 	it("honors scopes, limits, stable ordering, and live-status boosts", () => {
 		const candidates: NativeSearchItem[] = [
-			{ ...item("idle", "agent", "same"), status: "exited" },
-			{ ...item("live", "agent", "same"), status: "working" },
+			{ ...item("idle", "agent", "same"), status: { kind: "agent", state: "exited" } },
+			{ ...item("live", "agent", "same"), status: { kind: "agent", state: "working" } },
 			item("file", "file", "same"),
 		];
 		expect(
@@ -82,12 +81,17 @@ describe("rankNativeSearchItems", () => {
 	});
 });
 
-describe("nativeSearchStatus", () => {
-	it("normalizes transport liveness without guessing absent state", () => {
-		expect(nativeSearchStatus("working")).toBe("working");
-		expect(nativeSearchStatus("reconnecting")).toBe("connecting");
-		expect(nativeSearchStatus("done")).toBe("done");
-		expect(nativeSearchStatus("error")).toBe("exited");
-		expect(nativeSearchStatus(undefined)).toBeUndefined();
+describe("live-status boosts", () => {
+	it("lifts what waits on the person above work, and work above an open SSH stream", () => {
+		const ranked = rankNativeSearchItems(
+			[
+				{ ...item("ssh", "session", "same"), status: { kind: "connection", state: "connected" } },
+				{ ...item("work", "agent", "same"), status: { kind: "agent", state: "working" } },
+				{ ...item("input", "agent", "same"), status: { kind: "agent", state: "input" } },
+			],
+			"same",
+			3,
+		);
+		expect(ranked.map(({ id }) => id)).toEqual(["input", "work", "ssh"]);
 	});
 });

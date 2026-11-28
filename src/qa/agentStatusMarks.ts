@@ -10,20 +10,31 @@ import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** A lead and the agents it manages, one per display state the status mark
- * draws, the working ones several so a Space reads like a busy one. */
+ * draws, the working ones several so a Space reads like a busy one; and a
+ * second lead whose whole team is at work, so its summary shows work. */
 const LEAD = "qa-status-lead";
-const AGENTS: [id: string, title: string, state: AgentDisplayState][] = [
+const TEAM_LEAD = "qa-status-team";
+const AGENTS: [
+	id: string,
+	title: string,
+	state: AgentDisplayState,
+	manager?: string,
+][] = [
 	[LEAD, "Lead: release 0.3 checks", "working"],
-	["qa-status-auth", "Fix the auth token refresh", "working"],
-	["qa-status-index", "Search index rebuild", "working"],
-	["qa-status-queue", "Migrate orders to the new queue", "working"],
-	["qa-status-approval", "Payments webhook retries", "blocked"],
-	["qa-status-input", "Docs for the CLI", "input"],
-	["qa-status-error", "Inventory sync", "error"],
-	["qa-status-done", "Update the changelog", "waiting"],
-	["qa-status-idle", "Analytics events", "waiting"],
-	["qa-status-starting", "Mobile push registration", "connecting"],
-	["qa-status-exited", "Rate limiter", "exited"],
+	["qa-status-auth", "Fix the auth token refresh", "working", LEAD],
+	["qa-status-index", "Search index rebuild", "working", LEAD],
+	["qa-status-queue", "Migrate orders to the new queue", "working", LEAD],
+	["qa-status-approval", "Payments webhook retries", "blocked", LEAD],
+	["qa-status-input", "Docs for the CLI", "input", LEAD],
+	["qa-status-error", "Inventory sync", "error", LEAD],
+	["qa-status-done", "Update the changelog", "waiting", LEAD],
+	["qa-status-idle", "Analytics events", "waiting", LEAD],
+	["qa-status-starting", "Mobile push registration", "connecting", LEAD],
+	["qa-status-exited", "Rate limiter", "exited", LEAD],
+	[TEAM_LEAD, "Lead: migrate the queue", "waiting"],
+	["qa-status-team-orders", "Move the orders consumer", "working", TEAM_LEAD],
+	["qa-status-team-emails", "Move the emails consumer", "working", TEAM_LEAD],
+	["qa-status-team-billing", "Move the billing consumer", "working", TEAM_LEAD],
 ];
 
 /** The Host triple each state resolves from (resolveAgentState). */
@@ -56,7 +67,12 @@ async function waitFor(message: string, ready: () => boolean, timeoutMs = 30_000
 	}
 }
 
-function agent(id: string, title: string, index: number): Agent {
+function agent(
+	id: string,
+	title: string,
+	index: number,
+	manager: string | undefined,
+): Agent {
 	return {
 		id,
 		name: id,
@@ -67,7 +83,7 @@ function agent(id: string, title: string, index: number): Agent {
 		branch: id,
 		sessionId: `qa-session-${id}`,
 		sessionKind: "pty",
-		...(id === LEAD ? {} : { runParent: { agentId: LEAD } }),
+		...(manager ? { runParent: { agentId: manager } } : {}),
 	} as Agent;
 }
 
@@ -107,6 +123,9 @@ function marks() {
 			const ring = getComputedStyle(dot, "::after");
 			return {
 				label: dot.getAttribute("aria-label"),
+				// A summary's mark: still, and named by the words beside it.
+				summary: dot.getAttribute("aria-hidden") === "true",
+				breathDelay: dot.style.getPropertyValue("--agent-status-breath-delay"),
 				row:
 					dot.closest("[data-agent-row-key]")?.getAttribute("data-agent-row-key") ??
 					null,
@@ -126,7 +145,13 @@ function marks() {
 function tokens() {
 	const style = getComputedStyle(document.documentElement);
 	return Object.fromEntries(
-		["--status-run", "--status-blocked", "--status-error", "--muted-foreground"].map(
+		[
+			"--status-run",
+			"--status-blocked",
+			"--status-error",
+			"--muted-foreground",
+			"--agent-status-rest",
+		].map(
 			(name) => [name, style.getPropertyValue(name).trim()],
 		),
 	);
@@ -175,22 +200,26 @@ async function run(report: (phase: string, facts?: object) => void) {
 		notifyPrefs: { ...state.notifyPrefs, enabled: false, appIconBadge: false },
 		agents: [
 			...state.agents.filter((entry) => !AGENTS.some(([id]) => id === entry.id)),
-			...AGENTS.map(([id, title], index) => agent(id, title, index)),
+			...AGENTS.map(([id, title, , manager], index) =>
+				agent(id, title, index, manager),
+			),
 		],
 	}));
 	// Every agent on screen at once: the list expanded under its lead.
 	useWorkViewStore.getState().setDepth("all");
 	useWorkViewStore.getState().setManagedOpen(true);
-	useWorkViewStore.getState().select(LEAD);
 
-	const phases: [string, "light" | "dark"][] = [
-		["work-light", "light"],
-		["work-dark", "dark"],
-		["motion-dark", "dark"],
-		["motion-light", "light"],
+	const phases: [string, "light" | "dark", string][] = [
+		["work-light", "light", LEAD],
+		["work-dark", "dark", LEAD],
+		["team-light", "light", TEAM_LEAD],
+		["team-dark", "dark", TEAM_LEAD],
+		["motion-dark", "dark", LEAD],
+		["motion-light", "light", LEAD],
 	];
 	useWindowSidebarStore.getState().setTab("work");
-	for (const [phase, theme] of phases) {
+	for (const [phase, theme, selected] of phases) {
+		useWorkViewStore.getState().select(selected);
 		// The states and the theme hold for half a second: the app may still
 		// apply its saved appearance, or a projection may write over a seed.
 		let steady = 0;

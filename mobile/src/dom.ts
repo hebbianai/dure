@@ -8,14 +8,14 @@
 
 import { t } from "./i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { agentStatusMarkData } from "@/lib/agents/agentStatusMark";
-import { DURE_LOADER_DOT_COUNT, dureLoaderGeometry } from "@/lib/ui/dureLoader";
 import {
-  type AgentKind,
-  RUN_STATE_DISPLAY,
-  RUN_STATE_LABEL,
-  type RunState,
-} from "./sessionRows";
+  AGENT_STATUS_MARK,
+  agentBreathStyle,
+  agentStatusMarkData,
+} from "@/lib/agents/agentStatusMark";
+import { SSH_CONNECTION_MARK } from "@/lib/ssh/sshConnectionMark";
+import { DURE_LOADER_DOT_COUNT, dureLoaderGeometry } from "@/lib/ui/dureLoader";
+import { type AgentKind, lifecycleDisplayState } from "./sessionRows";
 
 export function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -51,21 +51,43 @@ export function glyph(source: string, size: number, className?: string): HTMLEle
  * An agent's status mark, from the table and stylesheet the desktop draws its
  * own with (`@/lib/agents/agentStatusMark`, `agent-status-mark.css`): working
  * green and breathing, needs-you in the accent, a finished turn quiet, exited
- * hollow. The same state is the same mark on both apps.
+ * hollow — named by the state it draws. The same state is the same mark on
+ * both apps.
+ *
+ * A breathing mark joins the breath already under way (`agentBreathStyle`):
+ * lists here are rebuilt on every poll, and a mark that started its breath
+ * afresh each time would blink.
  */
-export function agentDot(state: AgentDisplayState, label: string): HTMLElement {
+export function agentDot(state: AgentDisplayState): HTMLElement {
   const dot = element("span", "agent-status-dot");
-  for (const [name, value] of Object.entries(agentStatusMarkData(state))) {
-    dot.setAttribute(name, value);
+  const data = agentStatusMarkData(state);
+  for (const [name, value] of Object.entries(data)) dot.setAttribute(name, value);
+  if (data["data-agent-motion"] === "breathe") {
+    for (const [name, value] of Object.entries(agentBreathStyle(performance.now()))) {
+      dot.style.setProperty(name, value);
+    }
   }
   dot.setAttribute("role", "img");
-  dot.setAttribute("aria-label", label);
+  dot.setAttribute("aria-label", t(AGENT_STATUS_MARK[state].labelKey));
   return dot;
 }
 
-/** A session's lifecycle as a status mark, named by its lifecycle word. */
-export function statusDot(state: RunState): HTMLElement {
-  return agentDot(RUN_STATE_DISPLAY[state], t(RUN_STATE_LABEL[state]));
+/** A session the phone knows only by its lifecycle, as a status mark. */
+export function lifecycleDot(lifecycle: string): HTMLElement {
+  return agentDot(lifecycleDisplayState(lifecycle));
+}
+
+/**
+ * Whether an SSH server answers: the transport's own small dot
+ * (`@/lib/ssh/sshConnectionMark`), never an agent status mark.
+ */
+export function serverDot(reachable: boolean): HTMLElement {
+  const mark = SSH_CONNECTION_MARK[reachable ? "connected" : "closed"];
+  const dot = element("span", "connection-dot");
+  dot.dataset.tone = mark.tone;
+  dot.setAttribute("role", "img");
+  dot.setAttribute("aria-label", t(mark.labelKey));
+  return dot;
 }
 
 /**
@@ -96,8 +118,8 @@ export function loader(size: 8 | 12 | 16 | 20 = 12): HTMLElement {
  * only place a person can see that their tap was received, and every list that
  * opens a session owes them that.
  */
-export function rowLead(state: RunState, opening: boolean): HTMLElement {
-  return opening ? loader(8) : statusDot(state);
+export function rowLead(lifecycle: string, opening: boolean): HTMLElement {
+  return opening ? loader(8) : lifecycleDot(lifecycle);
 }
 
 /**

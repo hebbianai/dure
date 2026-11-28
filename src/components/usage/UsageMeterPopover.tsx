@@ -19,7 +19,7 @@ function UsageMeter({
 	const indicator = compactUsageIndicator(pct);
 	const ringColor =
 		indicator.level === "danger"
-			? "var(--status-blocked)"
+			? "var(--status-error)"
 			: indicator.level === "warning"
 				? "var(--status-warn)"
 				: "var(--muted-foreground)";
@@ -74,7 +74,7 @@ function UsageMeter({
 					className={cn(
 						"font-mono text-[11px] leading-none tabular-nums",
 						indicator.level === "danger"
-							? "text-status-blocked"
+							? "text-status-error"
 							: "text-status-warn",
 					)}
 				>

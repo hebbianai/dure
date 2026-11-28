@@ -1,5 +1,6 @@
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AppCommandRequest } from "@/lib/commands/appCommands";
-import type { AgentActivity } from "@/types";
+import type { SshConnection } from "@/lib/ssh/sshConnectionMark";
 
 const NATIVE_SEARCH_KINDS = [
 	"agent",
@@ -12,14 +13,11 @@ const NATIVE_SEARCH_KINDS = [
 
 export type NativeSearchKind = (typeof NATIVE_SEARCH_KINDS)[number];
 
+/** What a result's status chip shows: an agent's display state, drawn with
+ * the shared status mark and named by it, or an SSH transport state. */
 export type NativeSearchStatus =
-	| "working"
-	| "waiting"
-	| "done"
-	| "connecting"
-	| "blocked"
-	| "connected"
-	| "exited";
+	| { readonly kind: "agent"; readonly state: AgentDisplayState }
+	| { readonly kind: "connection"; readonly state: SshConnection };
 
 type NativeSearchAction =
 	| {
@@ -97,15 +95,30 @@ const KIND_ORDER: Record<NativeSearchKind, number> = {
 	repository: 5,
 };
 
-const STATUS_BOOST: Partial<Record<NativeSearchStatus, number>> = {
+/** How far a live status lifts a result: what waits on the person first,
+ * then work in progress, then what is merely open. */
+const AGENT_STATUS_BOOST: Record<AgentDisplayState, number> = {
 	blocked: 24,
+	input: 24,
+	error: 24,
 	working: 20,
 	waiting: 16,
-	done: 14,
 	connecting: 12,
-	connected: 8,
+	unknown: 0,
 	exited: 0,
 };
+const CONNECTION_STATUS_BOOST: Record<SshConnection, number> = {
+	connecting: 12,
+	connected: 8,
+	closed: 0,
+};
+
+function statusBoost(status: NativeSearchStatus | undefined): number {
+	if (!status) return 0;
+	return status.kind === "agent"
+		? AGENT_STATUS_BOOST[status.state]
+		: CONNECTION_STATUS_BOOST[status.state];
+}
 
 function normalized(value: string): string {
 	return value.normalize("NFKC").toLowerCase().trim();
@@ -161,7 +174,7 @@ function itemScore(item: NativeSearchItem, query: string): number | null {
 	const detail = normalized(item.detail ?? "");
 	const keywords = normalized(item.keywords?.join(" ") ?? "");
 	const tokens = normalized(query).split(/\s+/).filter(Boolean);
-	let score = STATUS_BOOST[item.status ?? "exited"] ?? 0;
+	let score = statusBoost(item.status);
 
 	for (const token of tokens) {
 		const candidates = [
@@ -214,32 +227,4 @@ export function rankNativeSearchItems(
 		)
 		.slice(0, limit)
 		.map(({ item }) => item);
-}
-
-export function nativeSearchStatus(
-	activity:
-		| AgentActivity
-		| "blocked"
-		| "done"
-		| "connected"
-		| "reconnecting"
-		| "error"
-		| "closed"
-		| "unknown"
-		| undefined,
-): NativeSearchStatus | undefined {
-	if (activity === "reconnecting") return "connecting";
-	if (activity === "error" || activity === "closed") return "exited";
-	if (
-		activity === "working" ||
-		activity === "waiting" ||
-		activity === "done" ||
-		activity === "connecting" ||
-		activity === "blocked" ||
-		activity === "connected" ||
-		activity === "exited"
-	) {
-		return activity;
-	}
-	return undefined;
 }

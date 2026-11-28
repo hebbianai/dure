@@ -1,59 +1,66 @@
+import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { Titled } from "@/components/ui/tooltip";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { agentStatusMarkData } from "@/lib/agents/agentStatusMark";
+import {
+  AGENT_STATUS_MARK,
+  agentBreathStyle,
+  agentStatusMarkData,
+} from "@/lib/agents/agentStatusMark";
 import { t } from "@/lib/i18n";
 
 /** An agent's status dot — every surface's, drawn from the one state → mark
  *  table (agentStatusMark.ts) and its stylesheet (agent-status-mark.css):
  *  working green and breathing, a finished turn quiet, needs-you in the
- *  accent, error red, connecting a grey pulse, exited hollow. Unread rings a
- *  live state the person has not looked at yet. An undefined activity
- *  renders a colorless placeholder that only keeps row alignment — the
- *  non-agent-row contract Spaces rows relied on in the former SpaceRowDot. */
+ *  accent, error red, connecting half-filled and pulsing, exited hollow.
+ *  Unread rings a live state the person has not looked at yet.
+ *  - `still`: a summary standing for several agents keeps the colour and
+ *    drops the motion.
+ *  - `decorative`: the words beside the dot already name the state, so the
+ *    dot is hidden from assistive tech and draws no tooltip.
+ *  An undefined activity renders a colorless placeholder that only keeps row
+ *  alignment — the non-agent-row contract Spaces rows relied on in the
+ *  former SpaceRowDot. */
 export function ActivityDot({
   activity,
   unread,
+  still = false,
+  decorative = false,
   className,
 }: {
   activity: AgentDisplayState | undefined;
   unread?: boolean;
+  still?: boolean;
+  decorative?: boolean;
   className?: string;
 }) {
-  const label = activity ? activityLabel(activity) : undefined;
+  const data = activity && agentStatusMarkData(activity, { still });
+  const breathing = data?.["data-agent-motion"] === "breathe";
+  // Taken when the dot starts breathing, so a re-render keeps its phase.
+  const breath = useMemo(
+    () => (breathing ? agentBreathStyle(performance.now()) : undefined),
+    [breathing],
+  );
+  const label = activity && !decorative ? activityLabel(activity) : undefined;
   return (
     <Titled title={label}>
       <span
-        {...(activity && agentStatusMarkData(activity))}
+        {...data}
+        style={breath}
         className={cn(
           "agent-status-dot",
           activity && activity !== "exited" && unread && "ring-2 ring-ring/50",
           className,
         )}
         aria-label={label}
-        role={activity ? "img" : undefined}
+        aria-hidden={decorative || undefined}
+        role={label ? "img" : undefined}
       />
     </Titled>
   );
 }
 
-export function activityLabel(a: AgentDisplayState): string {
-  switch (a) {
-    case "unknown":
-      return t("agents.status.unknown");
-    case "working":
-      return t("common.working");
-    case "error":
-      return t("agents.status.error");
-    case "input":
-      return t("agents.status.awaitingInput");
-    case "blocked":
-      return t("agents.status.approvalRequired");
-    case "waiting":
-      return t("agents.status.awaitingResponse");
-    case "connecting":
-      return t("common.connecting");
-    case "exited":
-      return t("common.exited");
-  }
+/** The words for a display state, from the same table as its mark. */
+export function activityLabel(state: AgentDisplayState): string {
+  return t(AGENT_STATUS_MARK[state].labelKey);
 }

@@ -6,18 +6,20 @@ import { agentPathText, continuesText, managedText } from "./agentRowText";
 import { agentDot, element, loader } from "./dom";
 import type { CensusActions } from "./censusView";
 import type { HomeRow } from "./homeProjection";
-import { environmentLabel, statusLabel } from "./homeViewLabels";
+import { environmentLabel } from "./homeViewLabels";
 import { relativeTime } from "./relativeTime";
 import { bindPressHold } from "./pressHold";
 import { providerGlyph } from "./providerGlyph";
-import { RUN_STATE_DISPLAY } from "./sessionRows";
+import { lifecycleDisplayState } from "./sessionRows";
 
-/** The state a row's mark shows: the desktop's own word for the agent while
- * the row's computer answers, otherwise what its lifecycle alone can say. A
- * computer that went quiet no longer vouches for cached work. */
+/** The state a row's mark shows: exited for a session its computer answers
+ * for but cannot attach, the desktop's own word for the agent while the
+ * computer answers, otherwise what its lifecycle alone can say. A computer
+ * that went quiet no longer vouches for cached work. */
 function rowDisplayState(view: HomeRow): AgentDisplayState {
+	if (isUnattachable(view)) return "exited";
 	const reported = view.row.source.reachable ? view.displayState : undefined;
-	return reported ?? RUN_STATE_DISPLAY[view.row.state];
+	return reported ?? lifecycleDisplayState(view.row.source.session.lifecycle);
 }
 
 /** Reachable computer, session that cannot be attached: the rows the list gathers under "연결할 수 없음". */
@@ -52,9 +54,10 @@ export function renderHomeSessionRow(
 			: providerGlyph(view.provider ?? row.source.session.provider_id),
 	);
 	// The state rides on the mark's corner, as on the desktop's glyph
-	// (AgentActivityGlyph): the same table says which states do.
-	if (AGENT_STATUS_MARK[state].onGlyph) {
-		const badge = agentDot(state, statusLabel(state));
+	// (AgentActivityGlyph): the same table says which states do. While the
+	// loader answers a tap it is the slot's one motion, so no badge.
+	if (!opening && AGENT_STATUS_MARK[state].onGlyph) {
+		const badge = agentDot(state);
 		badge.classList.add("session-row__badge");
 		lead.append(badge);
 	}

@@ -6,6 +6,7 @@ import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
 import { t } from "./i18n";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL } from "./openExternal";
@@ -1425,8 +1426,8 @@ describe("세션 출력 배선", () => {
   });
 
   it.each([
-    ["en", "Enable input", "Running"],
-    ["ko", "입력 켜기", "실행 중"],
+    ["en", "Enable input", "Waiting for response"],
+    ["ko", "입력 켜기", "응답 대기"],
   ] as const)("localizes the watch-only action and announcements in %s", async (language, action, status) => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
     refuseWritableAttach = true;
@@ -2396,7 +2397,7 @@ describe("terminal unavailability", () => {
       const root = await openTerminal();
       const previous = activeAttachmentId!;
       const grid = root.querySelector(".structured-terminal__grid");
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.running"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.waiting.labelKey));
       type(root, "already sent");
       const oldField = root.querySelector<HTMLTextAreaElement>(".tray__box")!;
       pressReturn(oldField);
@@ -2417,7 +2418,7 @@ describe("terminal unavailability", () => {
       }
       await settle();
       expect(root.querySelector<HTMLTextAreaElement>(".tray__box")?.disabled).toBe(true);
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.unknown"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.unknown.labelKey));
       expect(root.querySelector(".structured-terminal__grid")).toBe(grid);
       expect(grid?.textContent).toContain("ready");
       expect(root.querySelector(".session .banner")?.textContent).toContain(
@@ -2460,12 +2461,12 @@ describe("terminal unavailability", () => {
       expect(root.querySelector<HTMLTextAreaElement>(".tray__box")?.disabled).toBe(true);
       expect(root.querySelector(".session .banner")).not.toBeNull();
       expect(root.querySelector<HTMLButtonElement>(".session .banner__action")?.disabled).toBe(true);
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.unknown"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.unknown.labelKey));
       releaseHeldWritableAttach?.("success");
       await settle();
       expect(activeAttachmentId).not.toBe(previous);
       expect(root.querySelector(".session .banner")).toBeNull();
-      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.running"));
+      expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.waiting.labelKey));
       expect(root.querySelector<HTMLTextAreaElement>(".tray__box")?.disabled).toBe(false);
       expect(sentInputIntents().filter((intent) => intent.case !== "resize")).toEqual(beforeReconnect);
       type(root, "new input after explicit reconnect");
@@ -2588,7 +2589,7 @@ describe("terminal unavailability", () => {
     pendingTerminalReads.get(previous)?.reject({ code: "old_failure", message: "Old read failed" });
     await settle();
     expect(root.querySelector(".session .banner")).toBeNull();
-    expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t("session.status.running"));
+    expect(root.querySelector(".session__header .session__state")?.getAttribute("aria-label")).toBe(t(AGENT_STATUS_MARK.waiting.labelKey));
     oldField.value = "retired attachment input";
     oldField.dispatchEvent(new InputEvent("input", { bubbles: true }));
     pressReturn(oldField);
@@ -3421,15 +3422,27 @@ describe("session header activity", () => {
     expect(root.querySelector(".history-item__text")?.textContent).toBe("unfinished draft");
   });
 
+  // The header reads the runtime as every desktop session surface does
+  // (sessionRuntimeDisplayState): an exit ends the work, a wait on the person
+  // takes the accent, and a starting session shows its activity.
   it.each([
-    { lifecycle: "starting" }, { lifecycle: "exited" },
-    { attention: "approval_required" }, { attention: "input_required" }, { attention: "error" },
-  ])("stops motion for %j even if activity still says working", async (payload) => {
+    [{ lifecycle: "exited" }, "neutral"],
+    [{ attention: "approval_required" }, "attention"],
+    [{ attention: "input_required" }, "attention"],
+    [{ attention: "error" }, "attention"],
+  ] as const)("stops motion for %j even if activity still says working", async (payload, tone) => {
     const root = await openTerminal();
     await observe({ activity: "working" });
     expect(workingMark(root)).not.toBeNull();
     await observe({ activity: "working", ...payload });
     expect(workingMark(root)).toBeNull();
+    expect(root.querySelector<HTMLElement>(".session__state")?.dataset.agentTone).toBe(tone);
+  });
+
+  it("keeps a starting session's work breathing, as the desktop does", async () => {
+    const root = await openTerminal();
+    await observe({ activity: "working", lifecycle: "starting" });
+    expect(workingMark(root)).not.toBeNull();
   });
 
   it("retains the last runtime observation through drawer renders", async () => {

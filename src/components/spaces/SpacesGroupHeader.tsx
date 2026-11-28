@@ -14,6 +14,7 @@
 // 21px column, no add menu (the repository row above already starts sessions
 // in that repository), still a switch target and a drop target.
 
+import { ActivityDot } from "@/components/agents/StatusBits";
 import { confirmAndCloseDesktop } from "@/lib/workspace/desktop/desktopClose";
 import {
 	ContextMenu,
@@ -81,7 +82,7 @@ export function SpacesAttentionRollup({
           className="ml-1.5 flex shrink-0 items-center gap-1 font-mono text-meta text-muted-foreground"
           aria-label={t("spaces.group.attentionCount", { n: count })}
         >
-          <span className="block size-[5px] rounded-full bg-status-blocked" />
+          <ActivityDot activity="blocked" still decorative className="block size-[5px]" />
           {count}
         </span>
       )}

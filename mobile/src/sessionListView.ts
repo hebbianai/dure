@@ -56,7 +56,7 @@ function sessionItem(
 
   const head = element("span", "card__row-meta");
   head.style.marginTop = "0";
-  head.append(rowLead(row.state, opening), element("span", "card__row-title", row.title));
+  head.append(rowLead(row.session.lifecycle, opening), element("span", "card__row-title", row.title));
   open.append(head);
 
   // 한 줄에 하나만. 제공자와 실행 프로그램을 나란히 적으면 `local-shell · ssh`가

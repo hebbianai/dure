@@ -1,7 +1,8 @@
 @import "../../src/components/ui/dure-loader.css";
 @import "../../src/components/agents/agent-status-mark.css";
 
-/* Tokens copied from the desktop app's `src/index.css` dark theme, by value.
+/* Tokens copied from the desktop app's `src/index.css` dark theme, by value,
+ * except where a comment names the phone's own (the Needs you accent).
  *
  * Copied rather than imported: the two apps are separate Vite builds with no
  * shared package, and reaching across that boundary for a stylesheet would make
@@ -55,6 +56,12 @@
   --status-warn: #f59e0b;
   --status-blocked: var(--warn-ink);
   --status-error: #ef4444;
+  /* The status mark's tuning, the desktop's dark values; the dot is a step
+     larger at arm's length. */
+  --agent-status-dot-size: 8px;
+  --agent-status-breath: 0.14;
+  --agent-status-breath-scale: 2;
+  --agent-status-rest: 55%;
 
   --agent-claude-icon: #e08769;
   --agent-claude-fill: #e0876924;
@@ -793,11 +800,18 @@ body {
   font-size: 18px;
 }
 
-/* Status dots are the status mark both apps share (agent-status-mark.css),
-   a step larger at arm's length, breathing at the desktop dark theme's peak. */
-:root {
-  --agent-status-dot-size: 8px;
-  --agent-status-breath: 0.3;
+/* Whether an SSH server answers: the transport's own dot
+   (sshConnectionMark.ts), kept apart from the agent status marks. */
+.connection-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+
+.connection-dot[data-tone="run"] {
+  background: var(--status-run);
 }
 
 /* 제공자 뱃지. 알려진 에이전트만 색을 갖고, 나머지는 회색으로 남는다. */
@@ -2534,34 +2548,16 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 
 /* A session that cannot be attached (2026-09-15 승연, 안 3). It stands under
    the list's "연결할 수 없음" heading, so the row itself only dims: muted title,
-   the mark at 45% with a hollow dot at its corner — the desktop's own signal
-   for a session that has exited — and its lifecycle word on the metadata
-   line. No sentence. */
+   the mark at 45% with the status table's exited mark at its corner
+   (homeSessionRow draws it) and its lifecycle word on the metadata line. No
+   sentence. */
 .session-row--unattachable .session-row__title,
 .card__row--unattachable .card__row-title {
   color: var(--muted-foreground);
 }
 
-.session-row--unattachable .session-row__lead {
-  position: relative;
-}
-
 .session-row--unattachable .session-row__provider {
   opacity: 0.45;
-}
-
-.session-row--unattachable .session-row__lead::after {
-  content: "";
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 7px;
-  height: 7px;
-  box-sizing: border-box;
-  border-radius: 50%;
-  border: 1.5px solid var(--muted-foreground);
-  background: var(--glass-pane);
-  box-shadow: none;
 }
 
 /* The heading is a list item so the list stays a list; the heading itself

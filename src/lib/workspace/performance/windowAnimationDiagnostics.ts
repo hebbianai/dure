@@ -1,4 +1,5 @@
 const ANIMATION_CATEGORIES = [
+	"agent-breath",
 	"chat-shimmer",
 	"other",
 	"pulse",
@@ -18,6 +19,10 @@ type WindowAnimationPlayState = (typeof ANIMATION_PLAY_STATES)[number];
 type WindowAnimationScope = (typeof ANIMATION_SCOPES)[number];
 
 const CATEGORY_BY_ANIMATION_NAME = new Map<string, WindowAnimationCategory>([
+	// The working agent's status mark: the one ongoing motion besides the
+	// shimmer (agent-status-mark.css), and its connecting pulse.
+	["agent-status-breathe", "agent-breath"],
+	["agent-status-pulse", "pulse"],
 	["chat-shimmer-sweep", "chat-shimmer"],
 	["pulse", "pulse"],
 	["spin", "spin"],

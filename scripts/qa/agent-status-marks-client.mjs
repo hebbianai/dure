@@ -12,7 +12,7 @@ const home = process.env.HOME;
 assert.ok(proof && evidence && stateRoot && home, "Run through agent-status-marks-smoke.sh");
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 
-const PHASES = ["work-light", "work-dark", "motion-dark", "motion-light"];
+const PHASES = ["work-light", "work-dark", "team-light", "team-dark", "motion-dark", "motion-light"];
 /** Frames a motion phase keeps, a third of the 2.8s breath apart. */
 const MOTION_FRAMES = 9;
 
@@ -31,30 +31,39 @@ function rgb(value) {
   return `rgb(${r},${g},${b})`;
 }
 
-/** Working is green and breathes; needs-you takes the accent, error red; a
- * finished turn is quiet and still; exited is hollow; nothing else moves
- * but connecting's pulse. */
+/** Working is green and breathes, its breath locked to the document clock;
+ * a team's summary mark keeps the colour and stays still; needs-you takes the
+ * accent, error red; a finished turn is quiet; connecting is half-filled and
+ * pulses; exited is hollow. */
 function verifyMarks(phase, facts) {
   const marks = facts.marks;
-  assert.ok(marks.length >= 8, `${phase}: only ${marks.length} marks on screen`);
+  assert.ok(marks.length >= 4, `${phase}: only ${marks.length} marks on screen`);
   const tones = new Set(marks.map((mark) => mark.tone));
   for (const mark of marks) {
-    const where = `${phase}: ${mark.label} (${mark.row ?? "glyph"})`;
+    const where = `${phase}: ${mark.label ?? "summary"} (${mark.row ?? "fold"})`;
     assert.equal(mark.ring === "agent-status-breathe", mark.motion === "breathe", `${where}: breathing does not follow the state`);
-    assert.equal(mark.motion === "breathe", mark.tone === "live", `${where}: only working breathes`);
-    if (mark.tone === "live") {
-      assert.equal(mark.background.replaceAll(" ", ""), rgb(facts.tokens["--status-run"]), `${where}: working is not the green token`);
+    assert.equal(mark.motion === "breathe", mark.tone === "live" && !mark.summary, `${where}: only a working agent's own mark breathes`);
+    if (mark.motion === "breathe") {
+      assert.match(mark.breathDelay, /^-?\d+ms$/u, `${where}: the breath is not locked to the document clock`);
       assert.equal(mark.ringState, "running", `${where}: the breath is paused on screen`);
     }
+    if (mark.tone === "live")
+      assert.equal(mark.background.replaceAll(" ", ""), rgb(facts.tokens["--status-run"]), `${where}: working is not the green token`);
     if (mark.tone === "attention")
       assert.equal(mark.background.replaceAll(" ", ""), rgb(facts.tokens["--status-blocked"]), `${where}: needs-you is not the accent`);
     if (mark.tone === "danger")
       assert.equal(mark.background.replaceAll(" ", ""), rgb(facts.tokens["--status-error"]), `${where}: error is not red`);
     if (mark.fill === "hollow") assert.equal(mark.background, "rgba(0, 0, 0, 0)", `${where}: exited is filled`);
     assert.equal(mark.pulse !== "none", mark.motion === "pulse", `${where}: pulse does not follow the state`);
+    if (mark.motion === "pulse") assert.equal(mark.fill, "half", `${where}: connecting is not half-filled`);
   }
-  for (const tone of ["live", "attention", "danger", "rest", "neutral"])
-    assert.ok(tones.has(tone), `${phase}: no ${tone} mark on screen`);
+  const required = phase.startsWith("team")
+    ? ["live"]
+    : ["live", "attention", "danger", "rest", "neutral"];
+  for (const tone of required) assert.ok(tones.has(tone), `${phase}: no ${tone} mark on screen`);
+  if (phase.startsWith("team"))
+    assert.ok(marks.some((mark) => mark.summary && mark.tone === "live" && mark.motion === "still"),
+      `${phase}: the working team's summary has no still green mark`);
 }
 
 await receipt("started", 480_000);
@@ -98,4 +107,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "agent-status-marks.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "agent-status-marks.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: in the Work view working agents read green and breathe, needs-you takes the accent and error red, in light and dark", { imageDir });
+console.log("PASS: in the Work view working agents read green and breathe in step, a working team's summary is a still green mark, needs-you takes the accent and error red, in light and dark", { imageDir });

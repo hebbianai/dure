@@ -36,6 +36,7 @@ function draw(
 	displayState?: NonNullable<HubProbeSession["presentation"]>["displayState"],
 	reachable = true,
 	opening?: string,
+	overrides: Partial<HubProbeSession> = {},
 ) {
 	const model: CensusModel = {
 		census: [],
@@ -44,7 +45,7 @@ function draw(
 				hubId: "qa",
 				hubLabel: "QA Mac",
 				reachable,
-				sessions: [{ ...session, presentation: { displayState } }],
+				sessions: [{ ...session, ...overrides, presentation: { displayState } }],
 			},
 		],
 		layout: {
@@ -83,7 +84,7 @@ describe("Home live activity", () => {
 		["error", "danger", "agents.status.error"],
 		["connecting", "neutral", "common.connecting"],
 		["exited", "neutral", "common.exited"],
-		["unknown", "neutral", "common.unknown"],
+		["unknown", "neutral", "agents.status.unknown"],
 	] as const)(
 		"reads the desktop's %s state for the badge, not the lifecycle",
 		(state, tone, label) => {
@@ -96,6 +97,11 @@ describe("Home live activity", () => {
 	it("rests a ready session the desktop says nothing about", () => {
 		expect(badge(draw(undefined))).toBeNull();
 	});
+	it("marks a session its computer cannot attach with the table's exited mark", () => {
+		const mark = badge(draw("working", true, undefined, { ready: false, lifecycle: "exited" }));
+		expect(mark?.dataset.agentFill).toBe("hollow");
+		expect(mark?.getAttribute("aria-label")).toBe(t("common.exited"));
+	});
 	it("stops claiming cached work after the computer goes offline", () => {
 		expect(badge(draw("working", false))).toBeNull();
 	});
@@ -104,6 +110,8 @@ describe("Home live activity", () => {
 		(state) => {
 			const lead = draw(state, true, session.session_id);
 			expect(lead.querySelectorAll(".dure-loader")).toHaveLength(1);
+			// The loader is the slot's one motion while it answers the tap.
+			expect(badge(lead)).toBeNull();
 			expect(
 				lead.querySelector(".dure-loader")?.getAttribute("aria-label"),
 			).toBe(t("연결 중…"));

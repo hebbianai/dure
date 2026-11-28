@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityDot } from "@/components/agents/StatusBits";
 
 describe("ActivityDot", () => {
@@ -30,11 +30,33 @@ describe("ActivityDot", () => {
     );
   });
 
+  it("locks a working dot's breath to the document clock and keeps it across re-renders", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(4_000);
+    const { rerender } = render(<ActivityDot activity="working" />);
+    const dot = screen.getByRole("img", { name: "작업 중" });
+    expect(dot.style.getPropertyValue("--agent-status-breath-delay")).toBe("-1200ms");
+    now.mockReturnValue(5_000);
+    rerender(<ActivityDot activity="working" unread />);
+    expect(dot.style.getPropertyValue("--agent-status-breath-delay")).toBe("-1200ms");
+    now.mockRestore();
+  });
+
+  it("stills a summary and hides a dot the words beside it already name", () => {
+    const { container } = render(<ActivityDot activity="working" still decorative />);
+    const dot = container.firstElementChild as HTMLElement;
+    expect(dot.dataset.agentTone).toBe("live");
+    expect(dot.dataset.agentMotion).toBe("still");
+    expect(dot.getAttribute("role")).toBeNull();
+    expect(dot.getAttribute("aria-label")).toBeNull();
+    expect(dot.getAttribute("aria-hidden")).toBe("true");
+    expect(dot.style.getPropertyValue("--agent-status-breath-delay")).toBe("");
+  });
+
   it("reserves the passing pulse for connecting", () => {
     render(<ActivityDot activity="connecting" />);
-    expect(
-      screen.getByRole("img", { name: "연결 중" }).dataset.agentMotion,
-    ).toBe("pulse");
+    const dot = screen.getByRole("img", { name: "연결 중" });
+    expect(dot.dataset.agentMotion).toBe("pulse");
+    expect(dot.dataset.agentFill).toBe("half");
   });
 
   it("종료는 속 빈 점으로 남고 unread 링을 받지 않는다", () => {

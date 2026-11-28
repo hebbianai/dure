@@ -53,6 +53,7 @@
     --color-status-run: var(--status-run);
     --color-status-warn: var(--status-warn);
     --color-status-blocked: var(--status-blocked);
+    --color-status-blocked-foreground: var(--status-blocked-foreground);
     --color-status-error: var(--status-error);
     --color-status-done: var(--status-done);
     --color-vcs-added: var(--vcs-added);
@@ -205,16 +206,23 @@
     --sidebar-ring: oklch(0.708 0 0);
     --status-run: #15803d;
     --status-warn: #b45309;
-    /* blocked는 사용자가 해소할 수 있는 승인 대기, error만 실제 오류다. */
-    --status-blocked: #c2410c;
+    /* amber-600: what waits on the person (error alone is a real failure). Orange-700 sat ΔE00 ≈ 10 from the
+       error red (≈ 6 under deuteranopia); amber keeps the two apart and still
+       clears 3:1 on white as a mark. */
+    --status-blocked: #d97706;
+    /* Ink on a filled accent (the rail's Needs you count). */
+    --status-blocked-foreground: oklch(0.205 0 0);
     /* red-700, not red-600. The light ramp is uniformly 700 (run #15803d,
        warn #b45309), and 600 lost luminance contrast against the achromatic
        light surfaces this dot and the status warning glyph sit on. */
     --status-error: #b91c1c;
     --status-done: #2563eb;
-    /* The working dot's breathing ring at its fullest (agent-status-mark.css):
-       softer on light surfaces, where the same green halo reads stronger. */
+    /* The status mark (agent-status-mark.css), tuned per mode for the same
+       emphasis: the working ring's peak opacity and size, and how strongly a
+       finished turn shows (≈ 3:1 on the light surfaces). */
     --agent-status-breath: 0.22;
+    --agent-status-breath-scale: 2.3;
+    --agent-status-rest: 75%;
     /* VCS 상태 — git/diff 축. status-*(에이전트 실행 상태)와 의미가 달라
        따로 둔다: '삭제된 파일'은 '차단됨'이 아니다. 값은 불변이되 모드별로
        대비를 맞춘다 — 라이트는 600 계열, 다크는 500(sky만 400) 계열. */
@@ -571,9 +579,12 @@
     --status-run: #22c55e;
     --status-warn: #f59e0b;
     --status-blocked: #f97316;
+    --status-blocked-foreground: #0a0a0a;
     --status-error: #ef4444;
     --status-done: #3b82f6;
-    --agent-status-breath: 0.3;
+    --agent-status-breath: 0.14;
+    --agent-status-breath-scale: 2;
+    --agent-status-rest: 55%;
     --vcs-added: #10b981;
     --vcs-deleted: #ef4444;
     --vcs-modified: #eab308;
@@ -1271,7 +1282,9 @@
     animation: chat-shimmer-sweep 2.4s steps(24, end) infinite;
 }
 [role="tabpanel"][aria-hidden="true"] .chat-shimmer,
-[role="tabpanel"][aria-hidden="true"] .dure-loader > i > span {
+[role="tabpanel"][aria-hidden="true"] .dure-loader > i > span,
+[role="tabpanel"][aria-hidden="true"] .agent-status-dot,
+[role="tabpanel"][aria-hidden="true"] .agent-status-dot::after {
     animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {

@@ -256,7 +256,7 @@ export function ActivityRail({
 								<Icon className={RAIL_ICON_SIZE} />
 								{id === attentionTab && attentionCount > 0 ? (
 									<span
-										className="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-status-blocked px-1 text-center text-[9px] leading-3.5 font-semibold text-background"
+										className="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-status-blocked px-1 text-center text-[9px] leading-3.5 font-semibold text-status-blocked-foreground"
 										aria-hidden="true"
 									>
 										{Math.min(attentionCount, 99)}

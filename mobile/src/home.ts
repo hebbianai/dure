@@ -18,7 +18,7 @@ import { failures, mergeSessions } from "./census";
 import { hubReach, hubTitle, sortHubs } from "./hubs";
 import type { HubRow, ServerRow } from "./ipc";
 import type { RecentVisit } from "./recents";
-import { card, cardRow, element, section, statusDot } from "./dom";
+import { card, cardRow, element, section, serverDot } from "./dom";
 import { t } from "./i18n";
 import { appLogo } from "./logo";
 import { runState, summarize, toRow } from "./sessionRows";
@@ -238,7 +238,7 @@ export function renderHome(model: HomeModel, actions: HomeActions): HTMLElement 
         card(
           ...summaries.map((summary) =>
             cardRow({
-              lead: statusDot(summary.reachable ? "run" : "blocked"),
+              lead: serverDot(summary.reachable),
               title: summary.server.label || summary.server.host,
               meta: [
                 element(

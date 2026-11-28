@@ -1,5 +1,5 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import type { HmuxAgentRuntimeState } from "@/lib/ipc";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 
 /** What a session surface shows for a Host-observed session. */
 export type SessionRuntimeDisplayState = Extract<
