@@ -4,10 +4,39 @@ use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// What authorized an armed retirement. The Host re-checks it when the timer
+/// fires, so a retirement keeps the authority it was armed with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RetirementAuthority {
+    /// The session's lifetime policy, after its last graceful departure.
+    LifetimePolicy,
+    /// The launch owner abandoned a creation that no other client attached to.
+    UnpresentedCreation,
+}
+
+impl RetirementAuthority {
+    /// Whether this authority still permits retirement when the timer fires.
+    #[must_use]
+    pub(crate) fn permits(self, policy_configured: bool) -> bool {
+        match self {
+            Self::LifetimePolicy => policy_configured,
+            // Creation authority was proven when the timer was armed. Any
+            // later attach advances the generation, which cancels this arm.
+            Self::UnpresentedCreation => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ArmedRetirement {
+    generation: u64,
+    authority: RetirementAuthority,
+}
+
 #[derive(Default)]
 pub(crate) struct RetirementSchedule {
     generation: u64,
-    armed_generation: Option<u64>,
+    armed: Option<ArmedRetirement>,
     deadline: Option<Instant>,
     retry_attempts: u32,
     shutdown: bool,
@@ -19,22 +48,33 @@ impl RetirementSchedule {
         self.generation
     }
 
+    /// The authority of the retirement armed at `generation`, if it is still
+    /// the armed one.
     #[must_use]
-    pub(crate) fn is_armed(&self, generation: u64) -> bool {
-        self.armed_generation == Some(generation)
+    pub(crate) fn armed_authority(&self, generation: u64) -> Option<RetirementAuthority> {
+        self.armed
+            .filter(|armed| armed.generation == generation)
+            .map(|armed| armed.authority)
+    }
+
+    fn armed_generation(&self) -> Option<u64> {
+        self.armed.map(|armed| armed.generation)
     }
 
     pub(crate) fn cancel_and_advance(&mut self) {
         self.generation = self.generation.saturating_add(1);
-        self.armed_generation = None;
+        self.armed = None;
         self.deadline = None;
         self.retry_attempts = 0;
     }
 
-    pub(crate) fn arm_after(&mut self, delay: Duration) -> u64 {
+    pub(crate) fn arm_after(&mut self, delay: Duration, authority: RetirementAuthority) -> u64 {
         self.generation = self.generation.saturating_add(1);
         let generation = self.generation;
-        self.armed_generation = Some(generation);
+        self.armed = Some(ArmedRetirement {
+            generation,
+            authority,
+        });
         self.deadline = Some(Instant::now() + delay);
         self.retry_attempts = 0;
         generation
@@ -46,7 +86,7 @@ impl RetirementSchedule {
         base_delay: Duration,
         max_retries: u32,
     ) -> bool {
-        if self.armed_generation != Some(generation) || self.retry_attempts >= max_retries {
+        if self.armed_generation() != Some(generation) || self.retry_attempts >= max_retries {
             return false;
         }
         let multiplier = 1_u32
@@ -58,8 +98,8 @@ impl RetirementSchedule {
     }
 
     pub(crate) fn clear_if_armed(&mut self, generation: u64) {
-        if self.armed_generation == Some(generation) {
-            self.armed_generation = None;
+        if self.armed_generation() == Some(generation) {
+            self.armed = None;
             self.deadline = None;
             self.retry_attempts = 0;
         }
@@ -130,7 +170,7 @@ impl RetirementTimer {
                 .lock()
                 .map_err(|_| io::Error::other("retirement timer schedule lock is poisoned"))?;
             schedule.shutdown = true;
-            schedule.armed_generation = None;
+            schedule.armed = None;
             schedule.deadline = None;
             schedule.retry_attempts = 0;
         }
@@ -165,7 +205,7 @@ where
         if schedule.shutdown {
             return;
         }
-        let Some((generation, deadline)) = schedule.armed_generation.zip(schedule.deadline) else {
+        let Some((generation, deadline)) = schedule.armed_generation().zip(schedule.deadline) else {
             let Ok(next) = core.wake.wait(schedule) else {
                 return;
             };
@@ -182,9 +222,9 @@ where
         }
 
         // Consume this deadline before invoking Host code. The callback still
-        // validates `armed_generation` under the Host transition gates, but a
+        // validates the armed generation under the Host transition gates, but a
         // poisoned Host lock must not make this worker spin on a past deadline.
-        if schedule.armed_generation == Some(generation) && schedule.deadline == Some(deadline) {
+        if schedule.armed_generation() == Some(generation) && schedule.deadline == Some(deadline) {
             schedule.deadline = None;
         }
         drop(schedule);
@@ -213,7 +253,7 @@ mod tests {
 
         for _ in 0..10_000 {
             let mut schedule = timer.lock_schedule().unwrap();
-            schedule.arm_after(Duration::from_secs(300));
+            schedule.arm_after(Duration::from_secs(300), RetirementAuthority::LifetimePolicy);
             schedule.cancel_and_advance();
             drop(schedule);
             timer.notify_changed();
@@ -228,7 +268,7 @@ mod tests {
 
         let expected = {
             let mut schedule = timer.lock_schedule().unwrap();
-            schedule.arm_after(Duration::from_millis(1))
+            schedule.arm_after(Duration::from_millis(1), RetirementAuthority::LifetimePolicy)
         };
         timer.notify_changed();
         assert_eq!(
@@ -240,20 +280,31 @@ mod tests {
     }
 
     #[test]
+    fn only_a_lifetime_policy_arm_needs_a_configured_policy_when_it_fires() {
+        assert!(RetirementAuthority::LifetimePolicy.permits(true));
+        assert!(!RetirementAuthority::LifetimePolicy.permits(false));
+        assert!(RetirementAuthority::UnpresentedCreation.permits(false));
+    }
+
+    #[test]
     fn transient_retries_keep_one_generation_and_cancel_atomically() {
         let mut schedule = RetirementSchedule::default();
-        let generation = schedule.arm_after(Duration::from_secs(30));
+        let generation =
+            schedule.arm_after(Duration::from_secs(30), RetirementAuthority::UnpresentedCreation);
 
         for expected_attempts in 1..=3 {
             assert!(schedule.retry_after_if_armed(generation, Duration::from_millis(10), 3,));
-            assert!(schedule.is_armed(generation));
+            assert_eq!(
+                schedule.armed_authority(generation),
+                Some(RetirementAuthority::UnpresentedCreation)
+            );
             assert_eq!(schedule.retry_attempts, expected_attempts);
             assert!(schedule.deadline.is_some());
         }
         assert!(!schedule.retry_after_if_armed(generation, Duration::from_millis(10), 3,));
 
         schedule.cancel_and_advance();
-        assert!(!schedule.is_armed(generation));
+        assert_eq!(schedule.armed_authority(generation), None);
         assert!(!schedule.retry_after_if_armed(generation, Duration::from_millis(10), 3,));
         assert_eq!(schedule.retry_attempts, 0);
     }
