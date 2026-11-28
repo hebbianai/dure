@@ -153,10 +153,13 @@ for (const theme of ["light", "dark"]) {
   const work = await receipt(`work-${theme}`);
   assert.equal(work.dark, theme === "dark", `work-${theme}: theme`);
   assert.equal(work.selected, shellKey);
-  const listed = work.rows.map((row) => row.key);
-  assert.ok(listed.includes(shellKey), "Work lists the shell");
+  // Needs you lists every agent that waits for a person, at any depth, with
+  // its path; the project group is where Top level shows who stands where.
+  const grouped = work.rows.filter((entry) => entry.section !== work.needsYouHeading && !entry.folded);
+  const listed = grouped.map((entry) => entry.key);
+  assert.ok(listed.includes(shellKey), "Work lists the shell in its project");
   for (const id of agentIds) assert.ok(!listed.includes(id), "at Top level the workers sit under the shell, not beside it");
-  const row = work.rows.find((entry) => entry.key === shellKey);
+  const row = grouped.find((entry) => entry.key === shellKey);
   assert.ok(row.tone, "the shell's row carries a mark");
   assert.match(row.text, /3/, "the shell's row sums up the three agents it manages");
   assert.ok(work.detail.tone, "the shell's card carries a mark");

@@ -8,7 +8,10 @@ import { homeDir, readFile } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import {
+	getDockview,
+	mountedDockviewEntries,
+} from "@/lib/workspace/dock/dockRegistry";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
@@ -49,14 +52,23 @@ async function settle(message: string, ready: () => boolean, timeoutMs = 120_000
 	}
 }
 
-/** A fresh home raises a first-run notice that would cover the captures. */
+/** A fresh home raises a first-run notice and the getting-started guide,
+ * which would cover the captures. */
 function dismissNotices() {
 	for (const button of document.querySelectorAll<HTMLButtonElement>(
 		`section > div > button[aria-label="${t("common.close")}"]`,
 	)) {
 		button.click();
 	}
+	for (const [, api] of mountedDockviewEntries()) {
+		for (const panel of api.panels) {
+			if (panel.api.component === "onboarding") panel.api.close();
+		}
+	}
 }
+
+/** What the last settle saw, for the failure report. */
+let lastFacts: unknown;
 
 async function readText(path: string): Promise<string | undefined> {
 	try {
@@ -153,6 +165,9 @@ function workFacts(shellKey: string) {
 		const dot = row.querySelector(".agent-status-dot");
 		return {
 			key: row.dataset.agentRowKey,
+			// Needs you, a project group, or a fold within one.
+			section: row.closest("section")?.querySelector("h3")?.textContent?.trim(),
+			folded: Boolean(row.closest("details")),
 			text: row.textContent?.trim(),
 			tone: dot?.getAttribute("data-agent-tone") ?? null,
 			fill: dot?.getAttribute("data-agent-fill") ?? null,
@@ -165,14 +180,19 @@ function workFacts(shellKey: string) {
 	return {
 		selected: useWorkViewStore.getState().selected,
 		shellKey,
+		needsYouHeading: t("agents.nextUp.needsYou"),
 		rows,
 		detail: {
 			text: detail?.querySelector("header")?.textContent?.trim(),
 			tone: card?.getAttribute("data-agent-tone") ?? null,
 			fill: card?.getAttribute("data-agent-fill") ?? null,
+			// The card above is the shell's own row; the rows below it are the
+			// agents it manages.
 			managed: Array.from(
 				detail?.querySelectorAll<HTMLElement>("[data-agent-row-key]") ?? [],
-			).map((row) => row.dataset.agentRowKey),
+			)
+				.map((row) => row.dataset.agentRowKey)
+				.filter((key) => key !== shellKey),
 		},
 	};
 }
@@ -192,6 +212,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useStore.setState((state) => ({
 		notifyPrefs: { ...state.notifyPrefs, enabled: false, appIconBadge: false },
 	}));
+	// The person already knows Dure: no getting-started guide in new Spaces.
+	useStore.getState().setUiPrefs({ onboardingDismissed: true });
 	await durableAppStorage.flush();
 	useWindowSidebarStore.setState({ open: true });
 	useWindowSidebarStore.getState().setTab("spaces");
@@ -241,7 +263,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 
 		useWindowSidebarStore.getState().setTab("spaces");
 		await settle(`The ${theme} Spaces list did not settle`, () => {
-			const { rows, workerPanels } = spacesFacts(started);
+			const facts = spacesFacts(started);
+			lastFacts = facts;
+			const { rows, workerPanels } = facts;
 			return (
 				themed() &&
 				Object.values(workerPanels).every((panel) =>
@@ -258,6 +282,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		useWindowSidebarStore.getState().setTab("work");
 		await settle(`The ${theme} Work view did not settle`, () => {
 			const facts = workFacts(shellKey);
+			lastFacts = facts;
 			return (
 				themed() &&
 				facts.rows.some((row) => row.key === shellKey) &&
@@ -299,6 +324,7 @@ export async function runShellLeadProbe() {
 	} catch (error) {
 		report("failed", {
 			error: error instanceof Error ? error.message : String(error),
+			lastFacts,
 		});
 	}
 }
