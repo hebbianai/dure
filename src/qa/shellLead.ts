@@ -1,3 +1,4 @@
+import { activityLabel } from "@/components/agents/StatusBits";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import {
 	isShellNodeKey,
@@ -181,6 +182,8 @@ function workFacts(shellKey: string) {
 		selected: useWorkViewStore.getState().selected,
 		shellKey,
 		needsYouHeading: t("agents.nextUp.needsYou"),
+		// The quiet mark's name, which a plain shell's card must not say.
+		quietLabel: activityLabel("waiting"),
 		rows,
 		detail: {
 			text: detail?.querySelector("header")?.textContent?.trim(),

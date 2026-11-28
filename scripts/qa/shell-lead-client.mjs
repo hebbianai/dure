@@ -163,6 +163,7 @@ for (const theme of ["light", "dark"]) {
   assert.ok(row.tone, "the shell's row carries a mark");
   assert.match(row.text, /3/, "the shell's row sums up the three agents it manages");
   assert.ok(work.detail.tone, "the shell's card carries a mark");
+  assert.ok(work.quietLabel && !work.detail.text.includes(work.quietLabel), `a plain shell's card does not say it waits for a response: ${work.detail.text}`);
   assert.deepEqual([...work.detail.managed].sort(), [...agentIds].sort(), "the shell's detail lists its agents");
   results[`work-${theme}`] = work;
   images.push(capture(`work-${theme}.png`));
