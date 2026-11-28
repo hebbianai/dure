@@ -48,9 +48,20 @@ function verify(phase, facts) {
   if (outcome) assert.equal(colors.outcome, tokens.muted, `${phase}: the outcome is not muted`);
 }
 
-// A cold worktree spends minutes in Vite dependency reloads; the window
-// exists once the probe has started.
-await receipt("started", 480_000);
+/** The probe's page load once no newer one replaced it: a cold worktree
+ * spends minutes in Vite dependency reloads, and each restarts the probe. */
+async function settledStart() {
+  let started = await receipt("started", 480_000);
+  for (;;) {
+    await delay(15_000);
+    const latest = await receipt("started");
+    if (latest.run === started.run) return started;
+    started = latest;
+  }
+}
+
+const { run } = await settledStart();
+writeFileSync(join(home, `chat-provider-exit-go-${run}`), "");
 const windowId = appWindowId();
 const artifacts = process.env.DURE_QA_ARTIFACT_ROOT ?? "artifacts/qa";
 const imageDir = join(artifacts, `chat-provider-exit-${proof}`);
@@ -59,6 +70,7 @@ const reports = {};
 const images = [];
 for (const phase of PHASES) {
   reports[phase] = await receipt(phase);
+  assert.equal(reports[phase].run, run, `${phase}: reported by another page load`);
   const name = `${phase}.png`;
   // An off-screen WKWebView window composites after the DOM settles; a
   // theme switch can still be on its way to the window's backing store.
@@ -66,7 +78,7 @@ for (const phase of PHASES) {
   captureAppWindow(windowId, join(evidence, name));
   copyFileSync(join(evidence, name), join(imageDir, name));
   images.push(name);
-  writeFileSync(join(home, `chat-provider-exit-captured-${phase}`), "");
+  writeFileSync(join(home, `chat-provider-exit-captured-${run}-${phase}`), "");
 }
 await receipt("done");
 

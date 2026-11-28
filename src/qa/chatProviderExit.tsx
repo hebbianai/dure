@@ -275,17 +275,16 @@ function noticeFacts() {
 	};
 }
 
-async function captured(home: string, phase: string) {
-	const deadline = performance.now() + 180_000;
+/** Waits for the client's marker file. Markers name this page load, so a
+ * load that Vite's dependency optimizer replaced cannot answer for the next. */
+async function marker(home: string, name: string) {
+	const deadline = performance.now() + 480_000;
 	for (;;) {
 		try {
-			await readFile(`${home}/chat-provider-exit-captured-${phase}`);
+			await readFile(`${home}/chat-provider-exit-${name}`);
 			return;
 		} catch {
-			check(
-				performance.now() < deadline,
-				`The client did not capture ${phase}`,
-			);
+			check(performance.now() < deadline, `The client did not write ${name}`);
 			await new Promise((done) => setTimeout(done, 100));
 		}
 	}
@@ -307,15 +306,18 @@ async function run(report: (phase: string, facts?: object) => void) {
 	const element = document.createElement("div");
 	document.body.append(element);
 	createRoot(element).render(<ProbeSurface />);
-	report("started");
+	const run = crypto.randomUUID();
+	report("started", { run });
+	// The client starts once no newer load has replaced this one.
+	await marker(home, `go-${run}`);
 	for (const theme of ["light", "dark"] as const) {
 		for (const [name, resume] of PHASES) {
 			const phase = `${name}-${theme}`;
 			show(resume);
 			await holdTheme(theme);
 			await painted();
-			report(phase, noticeFacts());
-			await captured(home, phase);
+			report(phase, { run, ...noticeFacts() });
+			await marker(home, `captured-${run}-${phase}`);
 		}
 	}
 	report("done");
