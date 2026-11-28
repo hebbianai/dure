@@ -345,7 +345,7 @@ pub(super) async fn preflight_transition_target(
         .resolve(&source.provider_id, target_execution_profile)
         .await
         .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
-    match runtime_workspace(state, source).await {
+    match runtime_workspace(state, source).await.map_err(String::from) {
         Ok(_) => {}
         // A target start, terminal or chat, restores a checkout the schedule
         // removed.

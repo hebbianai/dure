@@ -298,3 +298,216 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
         assert!(launcher.requests().is_empty());
     }
 }
+
+/// Seeds what #653 found on a real Mac: a native Agent ran in its own worktree
+/// of a project checkout, hibernated, and its wake was requested. No schedule
+/// started it, so nothing owns restoring the worktree. Returns the woken
+/// transition, the recovery fixture and the worktree folder.
+async fn requested_native_wake(
+    agent: &str,
+) -> (
+    TempDir,
+    ServiceState,
+    FakeLauncher,
+    AgentRuntimeTransitionRecordV1,
+    PathBuf,
+) {
+    let agent_id = AgentIdV1::new(agent).unwrap();
+    let (root, state, launcher, _, _) = fixture_with_source_launch_authority(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed],
+        vec![ActivityOutcome::Observed("9")],
+        HmuxPermissionMode::Default,
+        "coordinator-terminal",
+        SourceLaunchAuthorityFixture {
+            agent_id: agent_id.clone(),
+            conversation_id: Some("conversation-asleep".into()),
+            agent_provider_id: ProviderIdV1::new("codex").unwrap(),
+            ..SourceLaunchAuthorityFixture::default()
+        },
+    )
+    .await;
+    let checkout = root.path().join("project-checkout");
+    let worktree = checkout.join(".worktrees").join(agent);
+    fs::create_dir_all(&worktree).unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: checkout.to_string_lossy().into_owned(),
+            display_name: "Fixture project".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: worktree.to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let source = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .initialize_agent_runtime_selection(&source)
+        .await
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let operation_id = OperationIdV1::new(format!("{agent}-hibernate")).unwrap();
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: operation_id.clone(),
+        idempotency_key: format!("{agent}-hibernate-key"),
+        source,
+        source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+            "conversation-asleep",
+        )
+        .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms: 20,
+    };
+    state
+        .store
+        .admit_deferred_agent_runtime_transition(&intent)
+        .await
+        .unwrap();
+    // This journal stands in for an actual stop, as the issue's Agents were.
+    let asleep = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            expected_journal_revision: 1,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: intent.requested_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    let dure_app::AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) = state
+        .store
+        .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
+            schema_version: 1,
+            operation_id,
+            expected_journal_revision: asleep.journal_revision,
+            wake_operation_id: OperationIdV1::new(format!("{agent}-wake")).unwrap(),
+            woken_at_ms: asleep.updated_at_ms + 1,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("a first wake is authorized")
+    };
+    assert_eq!(woken.state, AgentRuntimeTransitionStateV1::SourceStopped);
+    assert_eq!(woken.journal_revision, 3, "as recorded in #653");
+    (root, state, launcher, woken, worktree)
+}
+
+async fn is_recovery_candidate(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
+    state
+        .store
+        .agent_runtime_incomplete_recovery_candidates()
+        .await
+        .unwrap()
+        .contains(agent_id)
+}
+
+/// #653: the worktree was removed while the Agent slept, and the project
+/// checkout is still there. One start attempt records the typed failure, so
+/// the Agent shows its repair path and recovery stops retrying it.
+#[tokio::test]
+async fn a_woken_native_agent_whose_worktree_was_removed_needs_repair() {
+    let (_root, state, launcher, woken, worktree) =
+        requested_native_wake("native-wake-removed-worktree").await;
+    let agent_id = woken.intent.source.agent_id.clone();
+    fs::remove_dir(&worktree).unwrap();
+    assert!(is_recovery_candidate(&state, &agent_id).await);
+
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, woken.clone())
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
+    ));
+    let needs_repair = state
+        .store
+        .agent_runtime_transition(&woken.intent.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        needs_repair.state,
+        AgentRuntimeTransitionStateV1::RepairRequired
+    );
+    assert_eq!(
+        needs_repair.target_failure,
+        Some(AgentRuntimeTargetFailureV1 {
+            kind: AgentRuntimeTargetFailureKindV1::TargetInvalid,
+            provider_code: "agent_runtime_workspace_unavailable".into(),
+        })
+    );
+    assert!(launcher.requests().is_empty(), "nothing was launched");
+    assert!(!is_recovery_candidate(&state, &agent_id).await);
+}
+
+/// A folder that may come back keeps the wake retrying: when the project
+/// checkout is gone too, as on an unmounted volume, nothing proves the
+/// worktree was removed.
+#[tokio::test]
+async fn a_woken_native_agent_retries_while_its_project_checkout_is_out_of_reach() {
+    let (_root, state, launcher, woken, worktree) =
+        requested_native_wake("native-wake-unmounted-project").await;
+    let agent_id = woken.intent.source.agent_id.clone();
+    let checkout = worktree.parent().unwrap().parent().unwrap();
+    fs::remove_dir_all(checkout).unwrap();
+
+    let refused = agent_runtime_transition_apply::drive_locked(&state, woken.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "agent_runtime_workspace_unavailable: the Agent's folder {} no longer exists",
+            worktree.display()
+        )
+    );
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition(&woken.intent.operation_id)
+            .await
+            .unwrap(),
+        Some(woken),
+        "the journal waits for the folder"
+    );
+    assert!(launcher.requests().is_empty());
+    assert!(is_recovery_candidate(&state, &agent_id).await);
+}

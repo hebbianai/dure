@@ -21,9 +21,9 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    HmuxSessionInspection, ServiceState, TargetStartFailure, advance, clock_at_least,
-    inspect_native_source, quiescent_stop_identity, runtime_workspace, stop_identity, store_error,
-    validate_source_observation,
+    HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
+    clock_at_least, inspect_native_source, quiescent_stop_identity, runtime_workspace,
+    stop_identity, store_error, validate_source_observation,
 };
 use crate::agent_runtime_stop_boundary::SourceStopFailure;
 use crate::hmux_session_inspection::HmuxSessionInspectionFailure;
@@ -89,7 +89,7 @@ pub(super) async fn stop_source(
     }
     let (_, workspace) = runtime_workspace(state, &transition.intent.source)
         .await
-        .map_err(source_context_failure)?;
+        .map_err(|error| source_context_failure(error.into()))?;
     let conversation = ManagedStopConversationFence::new(
         transition.intent.source.provider_id.as_str(),
         authority.binding.provider_conversation_id.clone(),
@@ -558,18 +558,32 @@ async fn wake_workspace(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     source: &AgentRuntimeSelectionV1,
-) -> Result<(String, std::path::PathBuf), String> {
+) -> Result<(String, std::path::PathBuf), TargetStartFailure> {
     match runtime_workspace(state, source).await {
-        Err(code) if super::is_workspace_unavailable(&code) => {
+        Err(error) if super::is_workspace_unavailable(error.message()) => {
             crate::schedule_runtime::lifecycle::restore_checkout_for_wake(
                 state,
                 &source.agent_id,
                 &transition.intent.operation_id,
             )
-            .await?;
+            .await
+            .map_err(TargetStartFailure::retryable)?;
             runtime_workspace(state, source).await
         }
         result => result,
+    }
+    .map_err(wake_workspace_failure)
+}
+
+/// A folder that was removed and that no owner restored stays gone, so the
+/// start needs repair instead of a retry. Anything else may come back.
+fn wake_workspace_failure(error: RuntimeWorkspaceError) -> TargetStartFailure {
+    match error {
+        RuntimeWorkspaceError::FolderRemoved(_) => native_repair(
+            AgentRuntimeTargetFailureKindV1::TargetInvalid,
+            super::WORKSPACE_UNAVAILABLE,
+        ),
+        RuntimeWorkspaceError::Other(message) => TargetStartFailure::retryable(message),
     }
 }
 
@@ -632,9 +646,7 @@ pub(super) async fn start_target(
             std::path::PathBuf::from(&movement.target_workspace.root_path),
         )
     } else {
-        wake_workspace(state, transition, source)
-            .await
-            .map_err(TargetStartFailure::retryable)?
+        wake_workspace(state, transition, source).await?
     };
     let working_directory = workspace
         .to_str()
