@@ -105,12 +105,13 @@ export function AgentRow({
 	const now = useNowTick();
 	const meta = [
 		// Why the row is listed. A card stands in for a whole pane, so without
-		// a reason it still says what its dot shows, in words.
+		// a reason it still says what its dot shows, in words — when that is
+		// a reported state, not only a mark.
 		row.status
 			? agentRowStatusLabel(row.status)
 			: row.continuesAtMs !== undefined
 				? agentContinuesText(row.continuesAtMs, now)
-				: variant === "card" && row.dot.state
+				: variant === "card" && row.dot.state && !row.dot.unnamed
 					? activityLabel(row.dot.state)
 					: undefined,
 		row.sinceMs === undefined ? undefined : formatRelativeAge(row.sinceMs, now),

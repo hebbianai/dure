@@ -84,7 +84,7 @@ function shellRowTitle({
 }
 
 /** What a plain shell row's mark is drawn from. */
-export interface ShellRowStateFacts {
+export interface ShellRowMarkFacts {
 	/** The Host's state for the provider running in it; none while nothing
 	 * the Host reports on runs there. */
 	readonly displayState?: AgentDisplayState;
@@ -92,14 +92,23 @@ export interface ShellRowStateFacts {
 	readonly sessionEnded?: boolean;
 }
 
-/** The state a plain shell row's mark shows, from the status table every
- * row draws from: hollow once its session ended, else the Host's state for
- * what runs in it, else the quiet mark of a session known only to be
- * running. */
-export function shellRowState({
+/** A plain shell row's mark, from the status table every row draws from. */
+export interface ShellRowMark {
+	readonly state: AgentDisplayState;
+	/** Whether anything reported that state. The quiet mark of a session
+	 * known only to be running is drawn but never named: a plain shell is
+	 * not waiting for a response. */
+	readonly reported: boolean;
+}
+
+/** Hollow once its session ended, else the Host's state for what runs in
+ * it, else the quiet mark. */
+export function shellRowMark({
 	displayState,
 	sessionEnded,
-}: ShellRowStateFacts): AgentDisplayState {
-	if (sessionEnded) return "exited";
-	return displayState ?? "waiting";
+}: ShellRowMarkFacts): ShellRowMark {
+	if (sessionEnded) return { state: "exited", reported: true };
+	return displayState
+		? { state: displayState, reported: true }
+		: { state: "waiting", reported: false };
 }

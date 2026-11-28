@@ -21,7 +21,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
-import { shellRowState } from "@/lib/spaces/shellRow";
+import { type ShellRowMark, shellRowMark } from "@/lib/spaces/shellRow";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -37,8 +37,8 @@ export interface WorkShellEntry {
 	readonly desktopId: string;
 	readonly panelId: string;
 	readonly title: string;
-	/** Its mark's state, which every shell row has (shellRowState). */
-	readonly state: AgentDisplayState;
+	/** Its mark, which every shell row has. */
+	readonly mark: ShellRowMark;
 	/** Whether a provider runs in it. A shell without one is listed only for
 	 * the agents it started, so it has no state of its own to end with. */
 	readonly runsProvider: boolean;
@@ -75,7 +75,7 @@ function shellEntries(
 			desktopId: row.desktopId,
 			panelId: row.key,
 			title: row.title,
-			state: shellRowState({
+			mark: shellRowMark({
 				displayState: row.displayState as AgentDisplayState | undefined,
 				sessionEnded: row.hmuxSessionEnded,
 			}),
@@ -101,7 +101,8 @@ export function workShellRowFacts(
 	return {
 		agentId: shell.key,
 		title: shell.title,
-		state: shell.state,
+		state: shell.mark.state,
+		...(shell.mark.reported ? {} : { stateUnreported: true }),
 		...(shell.needsPerson ? { needsPerson: { reason: shell.needsPerson } } : {}),
 		...(shell.projectName ? { projectName: shell.projectName } : {}),
 		...(shell.spaceName ? { spaceName: shell.spaceName } : {}),
@@ -140,7 +141,7 @@ export function useWorkView(): WorkView {
 	// does not rebuild the list.
 	const endedKeys = [
 		...agentIds.filter((id) => displayStates[id] === "exited"),
-		...shells.flatMap((shell) => (shell.state === "exited" ? [shell.key] : [])),
+		...shells.flatMap((shell) => (shell.mark.state === "exited" ? [shell.key] : [])),
 	].join("\n");
 	const ended = useMemo(
 		() => (endedKeys ? endedKeys.split("\n") : []),
