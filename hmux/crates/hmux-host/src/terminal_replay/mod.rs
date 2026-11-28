@@ -1295,10 +1295,18 @@ impl TerminalReplay {
 
     #[must_use]
     pub fn agent_prompt_admission(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
-        if self.has_pending_controller_input()
-            || (target.is_fresh() && self.fresh_agent_prompt_consumed)
-        {
+        if target.is_fresh() && self.fresh_agent_prompt_consumed {
             return AgentPromptAdmission::Refused;
+        }
+        if self.has_pending_controller_input() {
+            // While the program reports a dialog, the person's keys answer it,
+            // and its rest settles a bare Enter that did. A fresh brief waits
+            // through that instead of giving up its one attempt.
+            return if target.is_fresh() && self.program_reports_blocked() {
+                AgentPromptAdmission::Pending
+            } else {
+                AgentPromptAdmission::Refused
+            };
         }
         if self.provider_conversation_identity.is_none() {
             if let AgentPromptTarget::ProcessObservedFreshAgent {

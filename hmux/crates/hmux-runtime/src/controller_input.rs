@@ -317,10 +317,15 @@ pub(crate) fn fold_written_input_prefix(
         }
     }
     let scan = scanner.observe_chunk(bytes, continues_frame);
+    // A submit and each draft edit record their own write, and the Host
+    // decides whether it consumes fresh-prompt authority (a key answering a
+    // program's dialog does not). Only a write with neither is recorded here.
     let mut runtime_state = if scan.submitted {
         host.record_controller_submit(fence, admission.submit_write(scan.text_before_submit))?
     } else {
-        host.record_controller_write(fence)?;
+        if scan.edits.is_empty() {
+            host.record_controller_write(fence)?;
+        }
         None
     };
     // Each projection is the Host's whole current state, so the newest one

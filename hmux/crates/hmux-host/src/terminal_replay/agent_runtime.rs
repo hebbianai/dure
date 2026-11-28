@@ -278,6 +278,13 @@ pub enum ControllerDraftEdit {
     EditedUncounted,
 }
 
+impl ControllerDraftEdit {
+    /// A key whose effect the Host cannot count, such as an arrow.
+    fn is_uncounted(self) -> bool {
+        matches!(self, Self::InsertedUncounted | Self::EditedUncounted)
+    }
+}
+
 /// One agent prompt across the attempts that send it again. A sender that
 /// retries a refused prompt, such as the Backend waking a worker for an inbox
 /// message, writes the same text each time, so the text identifies it.
@@ -496,7 +503,12 @@ impl TerminalReplay {
     }
 
     fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit) {
-        self.record_controller_write();
+        // An uncounted key while the program reports a dialog chooses in that
+        // dialog (an arrow picking an option), which begins no conversation,
+        // so a fresh agent's brief keeps its one attempt.
+        if !(edit.is_uncounted() && self.program_reports_blocked()) {
+            self.record_controller_write();
+        }
         let before = self.unsubmitted_controller_draft;
         let after = before.apply(edit);
         self.unsubmitted_controller_draft = after;
@@ -748,7 +760,10 @@ impl TerminalReplay {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
-        self.record_controller_write();
+        // Nor does an Enter that answers the program's dialog.
+        if submitted != SubmittedInput::DialogAnswer {
+            self.record_controller_write();
+        }
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
         // the turn it starts has its own reports to answer an earlier Escape.
