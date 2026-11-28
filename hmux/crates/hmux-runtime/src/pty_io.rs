@@ -1,23 +1,39 @@
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 const MAX_PENDING_REPLIES: usize = 64 * 1024;
+/// What one PTY read takes at most.
+const READ_BUFFER_BYTES: usize = 64 * 1024;
 
-/// The short PTY I/O critical section: nonblocking writes and read/ingest vs
-/// resize ordering. Whole input frames are serialized separately so readiness
-/// waits never prevent provider output drainage or Host observation.
+/// The short PTY I/O critical section: nonblocking reads and writes, and
+/// read/ingest vs resize ordering. Whoever holds it can apply the output the
+/// provider already wrote before deciding on input. Whole input frames are
+/// serialized separately so readiness waits never prevent provider output
+/// drainage or Host observation.
 pub(super) struct PtyIo {
+    reader: Box<dyn Read + Send>,
+    read_buffer: Box<[u8]>,
     writer: Box<dyn Write + Send>,
     replies: VecDeque<u8>,
 }
 
 impl PtyIo {
-    pub(super) fn new(writer: Box<dyn Write + Send>) -> Self {
+    pub(super) fn new(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Self {
         Self {
+            reader,
+            read_buffer: vec![0; READ_BUFFER_BYTES].into_boxed_slice(),
             writer,
             replies: VecDeque::new(),
         }
+    }
+
+    /// One nonblocking read of provider output, into the one buffer every
+    /// reader shares under this lock: the PTY is nonblocking, so nothing
+    /// written yet reads as `WouldBlock`, and the PTY's end reads as empty.
+    pub(super) fn read_output(&mut self) -> io::Result<&[u8]> {
+        let count = self.reader.read(&mut self.read_buffer)?;
+        Ok(&self.read_buffer[..count])
     }
 
     pub(super) fn write_input(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -121,7 +137,7 @@ mod tests {
     fn replies_keep_their_unwritten_suffix_and_precede_later_input() {
         let budget = Arc::new(AtomicUsize::new(3));
         let written = Arc::new(Mutex::new(Vec::new()));
-        let mut io = PtyIo::new(Box::new(BudgetWriter {
+        let mut io = PtyIo::new(Box::new(io::empty()), Box::new(BudgetWriter {
             budget: budget.clone(),
             written: written.clone(),
         }));
@@ -141,7 +157,7 @@ mod tests {
     fn pending_reply_budget_refuses_a_whole_batch_without_losing_prior_replies() {
         let budget = Arc::new(AtomicUsize::new(0));
         let written = Arc::new(Mutex::new(Vec::new()));
-        let mut io = PtyIo::new(Box::new(BudgetWriter {
+        let mut io = PtyIo::new(Box::new(io::empty()), Box::new(BudgetWriter {
             budget: budget.clone(),
             written: written.clone(),
         }));

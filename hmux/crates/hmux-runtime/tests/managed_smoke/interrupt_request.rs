@@ -37,7 +37,7 @@ fn escape_during_a_reported_working_turn_admits_the_inbox_wake() {
     let conversation_id = "conversation-interrupt";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let working = ManagedAgentStateReporter::new(fixture.runtime, &fixture.cwd)
+    let working = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
         .with_discovery_root(&fixture.discovery_root)
         .report_agent_state(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
@@ -90,7 +90,7 @@ fn escape_during_a_reported_working_turn_admits_the_inbox_wake() {
     assert_eq!(runtime.activity, hmux_client::AgentRuntimeActivity::Working);
     assert!(!runtime.background_work);
     assert_eq!(snapshot.semantic_idle_ms, None);
-    let refused_stop = ManagedSessionStopper::new(fixture.runtime, &fixture.cwd)
+    let refused_stop = ManagedSessionStopper::new(&fixture.runtime, &fixture.cwd)
         .with_discovery_root(&fixture.discovery_root)
         .stop(
             exact_managed_stop_request("interrupt-request-idle-stop", descriptor)

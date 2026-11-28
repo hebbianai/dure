@@ -613,9 +613,10 @@ function draftGuardGuidance(code, draftGuard) {
     return ` The target terminal is still reserved for its user` +
       `${draftGuard ? ` after waiting ${draftGuard.waitMs / 1000}s` : ""}, so nothing was sent:` +
       " either they typed text they have not submitted, or the agent there shows a question" +
-      " or approval prompt that only they should answer. The guard clears when the user" +
-      " submits (presses Enter) or erases every typed character with Backspace, and when the" +
-      " agent moves past its prompt; input Dure cannot count stays a draft until Enter." +
+      " or approval prompt, or another dialog, that only they should answer. The guard clears" +
+      " when the user submits (presses Enter) or erases every typed character with Backspace," +
+      " and when the agent moves past its prompt or dialog; input Dure cannot count stays a" +
+      " draft until Enter." +
       " Retry later (raise --draft-wait to wait longer) or use --track to queue a durable" +
       " message. --ignore-draft writes anyway, even into an open prompt as its answer;" +
       " use it only when the user asks for that.";
@@ -4278,6 +4279,7 @@ Usage:
   dure notify <message...> [--json] Show the person a desktop notification from this agent
                                       Rate limited per sender; exit 1 when nothing was shown
   dure enter <name>                Send Enter to submit the current prompt
+                                      Not guarded: an open question, approval or dialog takes it as an answer
   dure send-keys <name> <key...> [--json]
   dure send-keys <session-id> <key...> --workspace ID [--json]
                                       Semantic keys (C-c, Up, Enter); local managed terminals

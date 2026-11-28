@@ -624,6 +624,18 @@ impl TerminalReplay {
             })
     }
 
+    /// Whether the terminal's input is its person's right now: they typed
+    /// text they have not submitted, the provider reports a question or
+    /// approval prompt it has not moved past, or the program reports a dialog
+    /// of its own open. Text and Enter written now would merge into their
+    /// draft or answer for them, so draft-guarded input waits for this.
+    #[must_use]
+    pub fn input_reserved_for_person(&self) -> bool {
+        self.has_unsubmitted_controller_draft()
+            || self.has_open_provider_prompt()
+            || self.program_reports_blocked()
+    }
+
     /// Records that a bare Escape reached the PTY. While the provider reports
     /// an unfinished turn, that keypress is the only sign the Host can see of
     /// a person interrupting it: Claude Code runs no hook for an interrupt,

@@ -1346,6 +1346,55 @@ fn draft_guarded_input_never_answers_an_open_question_or_approval() {
     }
 }
 
+/// `dure send` never types into a dialog the program reports open (OSC 7501
+/// `blocked`), on a plain shell as beside a reported agent: Claude Code's
+/// auto-mode offer is never reported by a hook, and Enter would confirm its
+/// preselected answer. Once the program reports it moved on, the same send
+/// is written.
+#[test]
+fn draft_guarded_input_never_answers_a_dialog_the_program_reports_open() {
+    for mut session in [host(true), ready_host(true)] {
+        let mut scanner = SubmitScanner::default();
+        let mut writes = Vec::new();
+        session
+            .ingest_output(
+                &fence(),
+                b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07",
+            )
+            .unwrap();
+        assert!(session.input_reserved_for_person(&fence()).unwrap());
+
+        let report = draft_guarded(b"lane report", true);
+        assert_eq!(
+            apply_recorded(
+                &mut session,
+                &mut scanner,
+                PtyInput::Structured(&report),
+                guarded_admission(&report),
+                &mut writes,
+            ),
+            InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft),
+            "the dialog keeps automation out"
+        );
+        assert!(writes.is_empty(), "nothing reached the PTY");
+
+        session
+            .ingest_output(&fence(), b"\x1b]7501;state=idle:app=claude-code\x07")
+            .unwrap();
+        assert_eq!(
+            apply_recorded(
+                &mut session,
+                &mut scanner,
+                PtyInput::Structured(&report),
+                guarded_admission(&report),
+                &mut writes,
+            ),
+            InputTransactionOutcome::Written
+        );
+        assert_eq!(writes, vec![b"\x1b[200~lane report\x1b[201~\r".to_vec()]);
+    }
+}
+
 #[test]
 fn a_provider_error_does_not_hold_draft_guarded_input() {
     let mut host = ready_host(true);

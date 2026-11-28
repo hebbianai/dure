@@ -149,9 +149,11 @@ struct TerminalPromptFacts {
     /// A bare Escape reached a provider-reported working turn; see
     /// `TerminalReplay::record_controller_interrupt_request`.
     interrupt_requested: bool,
-    /// What the program last reported about itself through its own status
-    /// (OSC 7501), if anything.
-    program_state: Option<ProgramStatusState>,
+    /// The program says through its own status (OSC 7501) that it works.
+    program_working: bool,
+    /// The program reports a dialog open; see
+    /// `TerminalReplay::program_reports_blocked`.
+    program_blocked: bool,
 }
 
 fn runtime_agent_prompt_admission(
@@ -175,8 +177,7 @@ fn runtime_agent_prompt_admission(
     let prompt_accepts_input = runtime.activity == AgentRuntimeActivity::Waiting
         || runtime.background_work
         || terminal.interrupt_requested
-        || (target.accepts_input_while_working()
-            && terminal.program_state == Some(ProgramStatusState::Working));
+        || (target.accepts_input_while_working() && terminal.program_working);
     // A question or an approval would take the prompt as its answer. A failed
     // turn is over instead: the provider is back at its own prompt and does
     // not retry, so another message is how its conversation continues, just
@@ -187,16 +188,19 @@ fn runtime_agent_prompt_admission(
         AgentRuntimeAttention::Error => !target.is_fresh(),
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
     };
-    // So would a dialog the program itself reports open, whether or not its
-    // adapter reported it. A fresh brief keeps its own startup gate.
-    let dialog_admits_prompt =
-        target.is_fresh() || terminal.program_state != Some(ProgramStatusState::Blocked);
     if runtime.lifecycle != AgentRuntimeLifecycle::Running
         || !attention_admits_prompt
-        || !dialog_admits_prompt
         || !prompt_accepts_input
     {
         return AgentPromptAdmission::Refused;
+    }
+    // So would a dialog the program itself reports open, whether or not its
+    // adapter reported it. A fresh agent's one-shot brief waits for the person
+    // to close it, as for a start still converging: a program may open one
+    // before its first turn (Claude Code's auto-mode offer). A prompt to a
+    // running conversation refuses, and its sender retries.
+    if terminal.program_blocked {
+        return target.unresolved_authority();
     }
     AgentPromptAdmission::Eligible
 }
@@ -365,6 +369,10 @@ pub struct IngestedTerminalOutput {
     /// Republished when the running program reported a new status in this
     /// read. Broadcast after `delta`, which it observes.
     pub agent_runtime_state: Option<AgentRuntimeStateProjection>,
+    /// The program reported or cleared a status in this read. Input
+    /// admission reads it (`TerminalReplay::program_reports_blocked`), so a
+    /// write waiting for the person's terminal looks again.
+    pub program_records_changed: bool,
 }
 
 impl fmt::Debug for IngestedTerminalOutput {
@@ -383,6 +391,7 @@ impl fmt::Debug for IngestedTerminalOutput {
             .field("presentation_degradation", &self.presentation_degradation)
             .field("history_degradation", &self.history_degradation)
             .field("agent_runtime_state", &self.agent_runtime_state)
+            .field("program_records_changed", &self.program_records_changed)
             .finish()
     }
 }
@@ -1068,6 +1077,7 @@ impl TerminalReplay {
             presentation_degradation: core_write.presentation_degradation,
             history_degradation,
             agent_runtime_state,
+            program_records_changed: program_status.records_changed,
         })
     }
 
@@ -1278,7 +1288,8 @@ impl TerminalReplay {
     fn terminal_prompt_facts(&self) -> TerminalPromptFacts {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
-            program_state: self.program_state(),
+            program_working: self.program_state() == Some(ProgramStatusState::Working),
+            program_blocked: self.program_reports_blocked(),
         }
     }
 

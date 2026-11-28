@@ -1,0 +1,299 @@
+//! A dialog the agent's program reports open (OSC 7501 `blocked`): sends
+//! never answer it, even while its bytes still sit in the PTY, and the settle
+//! that reads those bytes never wedges a managed stop.
+
+use std::sync::mpsc;
+
+use super::*;
+
+const BLOCKED: &str = "\\033]7501;state=blocked:kind=question:app=fixture\\007";
+const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
+
+/// Draws a dialog and reports it open once `$1.open` appears, writes
+/// `$1.drawn`, reports it closed once `$1.close` appears, then reads prompts
+/// as the agent-prompt fixture does. It reads nothing while the dialog is
+/// open, so a prompt written then would wait in the PTY and be consumed
+/// after the dialog closes.
+fn dialog_provider() -> String {
+    format!(
+        "stty -echo; \
+         while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
+         printf 'DIALOG_OPEN{BLOCKED}\\r\\n'; : > \"$1.drawn\"; \
+         while [ ! -e \"$1.close\" ]; do sleep 0.02; done; \
+         printf '{IDLE}DIALOG_CLOSED\\r\\n'; \
+         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+    )
+}
+
+/// A runtime that hands each test hook's marker path to the Host it starts.
+fn hooked_runtime(
+    directory: &std::path::Path,
+    hooks: &[(&str, &std::path::Path)],
+) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let wrapper = directory.join("hooked-runtime");
+    let exports = hooks
+        .iter()
+        .map(|(name, marker)| format!("export {name}='{}'\n", marker.display()))
+        .collect::<String>();
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n{exports}exec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_hmux-runtime")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    wrapper
+}
+
+fn marker(fixture: &UnixAgentPromptFixture, extension: &str) -> std::path::PathBuf {
+    let mut path = fixture.received_prompt.clone().into_os_string();
+    path.push(".");
+    path.push(extension);
+    path.into()
+}
+
+/// A fresh agent's one-shot brief waits out a dialog the program reports
+/// open instead of answering it, and is written once the program reports it
+/// closed, within the brief's own budget.
+#[test]
+fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
+    let fixture = UnixAgentPromptFixture::with_provider_script("fresh-dialog", &dialog_provider());
+    fixture.report_waiting_with_identity(None);
+    fs::write(marker(&fixture, "open"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
+
+    let mut surface = fixture.surface();
+    let sender = thread::spawn(move || {
+        let outcome =
+            surface.send_fresh_agent_prompt_confirmed("the brief".into(), Duration::from_secs(10));
+        let _ = surface.detach();
+        outcome
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        !sender.is_finished(),
+        "the brief must wait while the program reports its dialog open"
+    );
+
+    fs::write(marker(&fixture, "close"), b"").unwrap();
+    sender
+        .join()
+        .unwrap()
+        .expect("the brief is written once the program reports the dialog closed");
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["DIALOG_CLOSED", "AGENT_PROMPT_CONSUMED:the brief"],
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.received_prompt).unwrap(),
+        "the brief\n"
+    );
+    fixture.stop("fresh-dialog");
+}
+
+/// The program drew its dialog and reported it, but the Host's output reader
+/// has not run yet: the bytes still sit in the PTY. A prompt to the running
+/// conversation reads them before it decides, so it is refused instead of
+/// answering the dialog, and is written once the program reports it closed.
+#[test]
+fn an_agent_prompt_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
+    let hooks = tempfile::tempdir().unwrap();
+    let hold = hooks.path().join("output.hold");
+    let runtime = hooked_runtime(
+        hooks.path(),
+        &[("HMUX_RUNTIME_TEST_PTY_OUTPUT_HOLD_MARKER", &hold)],
+    );
+    let fixture =
+        UnixAgentPromptFixture::with_runtime("pending-dialog", &dialog_provider(), &runtime);
+    let conversation_id = "conversation-pending-dialog";
+    fixture.report_waiting(conversation_id);
+    let expected = ProviderConversationIdentitySeed::new("codex", conversation_id).unwrap();
+
+    fs::write(&hold, b"hold").unwrap();
+    fs::write(marker(&fixture, "open"), b"").unwrap();
+    wait_for_path(&marker(&fixture, "drawn"));
+    let mut surface = fixture.surface();
+    let refused = surface
+        .send_existing_idle_agent_prompt_confirmed(
+            "must not answer the dialog".into(),
+            &expected,
+            Duration::from_secs(3),
+        )
+        .expect_err("a dialog still unread in the PTY must refuse the prompt");
+    assert_eq!(refused.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(refused.delivery_state(), "not_written");
+    surface.detach().unwrap();
+
+    fs::remove_file(&hold).unwrap();
+    fs::write(marker(&fixture, "close"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_CLOSED"]);
+    let mut surface = fixture.surface();
+    surface
+        .send_existing_idle_agent_prompt_confirmed(
+            "after the dialog".into(),
+            &expected,
+            Duration::from_secs(3),
+        )
+        .expect("the prompt is admitted once the program reports the dialog closed");
+    surface.detach().unwrap();
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:after the dialog"],
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.received_prompt).unwrap(),
+        "after the dialog\n",
+        "the refused prompt never reached the program"
+    );
+    fixture.stop("pending-dialog");
+}
+
+/// A guarded send settles output the reader has not applied yet, and the
+/// terminal model fails on it. That failure retires viewport attachments,
+/// which takes the attach gate. A conversation-fenced stop holds that gate
+/// while it waits for the input frame, so the send reports the failure only
+/// after it releases the frame, and both return.
+#[test]
+fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
+    let hooks = tempfile::tempdir().unwrap();
+    let hold = hooks.path().join("output.hold");
+    let pause = hooks.path().join("read.pause");
+    let fault = hooks.path().join("mutation.fault");
+    let runtime = hooked_runtime(
+        hooks.path(),
+        &[
+            ("HMUX_RUNTIME_TEST_PTY_OUTPUT_HOLD_MARKER", &hold),
+            (
+                "HMUX_RUNTIME_TEST_PTY_READ_BEFORE_INGEST_PAUSE_MARKER",
+                &pause,
+            ),
+            ("HMUX_RUNTIME_TEST_TERMINAL_MUTATION_FAULT_MARKER", &fault),
+        ],
+    );
+    let fixture = UnixAgentPromptFixture::with_runtime(
+        "settle-stop",
+        "stty -echo; while [ ! -e \"$1.go\" ]; do sleep 0.02; done; \
+         printf 'UNREAD_OUTPUT\\r\\n'; : > \"$1.written\"; exec sleep 30",
+        &runtime,
+    );
+    let conversation_id = "conversation-settle-stop";
+    fixture.report_waiting(conversation_id);
+    let mut viewport = TerminalSurfaceAttachment::from_connection(
+        fixture
+            .created
+            .session()
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::ReadOnly,
+                None,
+            ))
+            .unwrap(),
+    )
+    .unwrap();
+    let mut agent = TerminalSurfaceAttachment::from_connection(
+        fixture
+            .created
+            .session()
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+            .unwrap(),
+    )
+    .unwrap();
+
+    // The provider writes while the output reader is held, then the guarded
+    // send's settle reads those bytes and pauses before applying them.
+    fs::write(&hold, b"hold").unwrap();
+    fs::write(marker(&fixture, "go"), b"").unwrap();
+    wait_for_path(&marker(&fixture, "written"));
+    fs::write(&fault, b"fail-next-mutation").unwrap();
+    fs::write(pause.with_extension("arm"), b"arm").unwrap();
+    let (send_done, send_finished) = mpsc::channel();
+    let sender = thread::spawn(move || {
+        let outcome = agent
+            .send_draft_guarded_command_input_confirmed(
+                "lane report".into(),
+                true,
+                Duration::ZERO,
+                Duration::from_secs(20),
+            )
+            .map(|receipt| receipt.draft_guarded())
+            .map_err(|error| error.code().to_string());
+        let _ = send_done.send(outcome);
+        let _ = agent.detach();
+    });
+    wait_for_path(&pause);
+    fs::remove_file(&hold).unwrap();
+
+    // The fenced stop takes the attach gate and waits behind the paused send.
+    let descriptor = fixture.created.session().descriptor().clone();
+    let stopper = ManagedSessionStopper::new(&fixture.runtime, &fixture.cwd)
+        .with_discovery_root(&fixture.discovery_root);
+    let (stop_done, stop_finished) = mpsc::channel();
+    let stop = thread::spawn(move || {
+        let outcome = stopper
+            .stop(
+                exact_managed_stop_request("settle-stop-fenced", &descriptor)
+                    .with_expected_conversation(
+                        ManagedStopConversationFence::new(
+                            "codex",
+                            Some(conversation_id.to_string()),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap(),
+            )
+            .map(|receipt| receipt.outcome())
+            .map_err(|error| error.to_string());
+        let _ = stop_done.send(outcome);
+    });
+    thread::sleep(Duration::from_secs(1));
+    fs::write(pause.with_extension("release"), b"release").unwrap();
+
+    let sent = send_finished
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the guarded send wedged behind the fenced stop");
+    let stopped = stop_finished
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the fenced stop wedged behind the guarded send");
+    sender.join().unwrap();
+    stop.join().unwrap();
+    // The send held the PTY I/O lock from its settle through its write, so
+    // the stop's termination came after it. Every surface is a viewport
+    // attachment, so the failure retired the sender's own as well and its
+    // receipt may not have arrived: either way, the send returned.
+    assert!(
+        matches!(
+            sent.as_ref().map_err(String::as_str),
+            Ok(true) | Err("hmux_terminal_input_outcome_unknown")
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(stopped, Ok(ManagedStopOutcome::Stopped));
+    assert!(
+        !fault.exists(),
+        "the terminal model failed on the settled read"
+    );
+    // The settle's report ran once the frame was released: it retired the
+    // viewport attachment, for good, with its reason.
+    let retirement = loop {
+        if let Err(error) = viewport.read_event() {
+            break error;
+        }
+    };
+    assert!(
+        matches!(
+            retirement,
+            hmux_client::ClientError::HostRefused {
+                code: hmux_client::HostErrorCode::TransportClosed,
+                ..
+            }
+        ),
+        "{retirement}"
+    );
+}

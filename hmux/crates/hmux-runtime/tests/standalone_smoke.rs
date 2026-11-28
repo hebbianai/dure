@@ -1064,6 +1064,120 @@ fn draft_guarded_command_input_passes_keys_that_cannot_insert_text() {
     fixture.terminate_and_verify();
 }
 
+/// A program draws its dialog and reports it (OSC 7501 `blocked`) a moment
+/// later, so a send decided before the Host read those bytes would type into
+/// the dialog, and Enter would confirm its preselected answer. A guarded send
+/// first applies the output the program already wrote: with the dialog and its
+/// status still unread in the PTY, it is refused and nothing reaches the
+/// program. A send waiting while the dialog is open is written once the
+/// program reports it moved on.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_guarded_send_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
+    let state = tempfile::tempdir().unwrap();
+    let drawn_marker = state.path().join("pending-dialog.drawn");
+    let (runtime, hold_marker) = runtime_fault_wrapper(
+        &state,
+        "pty-output-hold-hook",
+        "HMUX_RUNTIME_TEST_PTY_OUTPUT_HOLD_MARKER",
+        "hold",
+        Some((
+            "HMUX_TEST_PENDING_DIALOG_DRAWN_MARKER",
+            drawn_marker.to_str().unwrap(),
+        )),
+    );
+    let mut fixture = IdleRetirementFixture::create_with_runtime(
+        &state,
+        "standalone-pending-dialog",
+        vec![
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            "--ignored".into(),
+            "--exact".into(),
+            "standalone_pending_dialog_fixture_provider".into(),
+            "--nocapture".into(),
+        ],
+        &runtime,
+    );
+    wait_for_replay_snapshot(&fixture.session, b"PENDING_DIALOG_READY");
+    let writer = |session: &LocalSession| {
+        let connection = session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+            .unwrap();
+        TerminalSurfaceAttachment::from_connection(connection).unwrap()
+    };
+    let mut person = writer(&fixture.session);
+    let mut agent = writer(&fixture.session);
+
+    // The output reader stays behind, as one the scheduler has not run yet:
+    // the person's command opens the dialog, and its bytes stay in the PTY.
+    fs::write(&hold_marker, b"hold").unwrap();
+    person
+        .send_text_confirmed("open\r".into(), Duration::from_secs(2))
+        .unwrap();
+    wait_for_exact_file(&drawn_marker, b"drawn");
+
+    let refused = agent
+        .send_draft_guarded_command_input_confirmed(
+            "lane report".into(),
+            true,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code(), "hmux_input_draft_pending");
+    assert_eq!(refused.delivery_state(), "not_written");
+    fs::remove_file(&hold_marker).unwrap();
+    wait_for_replay_snapshot(&fixture.session, br"INPUT[open\r]");
+
+    // The person answers the dialog while the agent's send waits.
+    let discovery_root = state.path().join("discovery");
+    let selector = SessionSelector::new(
+        fixture.descriptor.session_id.clone(),
+        Some(fixture.descriptor.workspace_id.clone()),
+    );
+    let answerer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let session = LocalSessionCatalog::new(discovery_root)
+            .open(&selector)
+            .unwrap();
+        let connection = session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+            .unwrap();
+        let mut person = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+        person
+            .send_text_confirmed("1\r".into(), Duration::from_secs(2))
+            .unwrap();
+        let _ = person.detach();
+    });
+    let delivered = agent
+        .send_draft_guarded_command_input_confirmed(
+            "lane report".into(),
+            true,
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    answerer.join().unwrap();
+    assert!(delivered.draft_guarded());
+    wait_for_replay_snapshot(
+        &fixture.session,
+        br"INPUT[open\r1\r\e[200~lane report\e[201~\r]",
+    );
+
+    let _ = person.detach();
+    let _ = agent.detach();
+    fixture.terminate_and_verify();
+}
+
 /// A person types a line and erases it again without Enter. The Host counts
 /// the typed characters and the Backspaces, so the emptied prompt admits an
 /// automated report at once instead of refusing it until the next submit,
@@ -4457,6 +4571,66 @@ fn standalone_draft_guard_fixture_provider() {
             .write_all(format!("\r\nINPUT[{transcript}]\r\n").as_bytes())
             .unwrap();
         output.flush().unwrap();
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Echoes its input like the draft guard provider. Its first submitted line
+/// opens a dialog, drawn first and reported (OSC 7501 `blocked`) after, as
+/// Claude Code does; the next one answers it, and the program reports itself
+/// idle again.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+#[ignore = "launched as the deterministic provider by the pending dialog smoke"]
+fn standalone_pending_dialog_fixture_provider() {
+    configure_fixture_stdin_raw();
+    let drawn_marker = std::env::var_os("HMUX_TEST_PENDING_DIALOG_DRAWN_MARKER").unwrap();
+    let mut output = std::io::stdout();
+    output
+        .write_all(b"\x1b[?2004hPENDING_DIALOG_READY\r\n")
+        .unwrap();
+    output.flush().unwrap();
+    let mut transcript = String::new();
+    let mut dialog_open = false;
+    let mut buffer = [0_u8; 256];
+    loop {
+        let count = std::io::stdin().read(&mut buffer).unwrap();
+        if count == 0 {
+            break;
+        }
+        for byte in &buffer[..count] {
+            match byte {
+                0x1b => transcript.push_str("\\e"),
+                b'\r' => transcript.push_str("\\r"),
+                b'\n' => transcript.push_str("\\n"),
+                byte => transcript.push(char::from(*byte)),
+            }
+        }
+        if buffer[..count].contains(&b'\r') {
+            if dialog_open {
+                output
+                    .write_all(b"\x1b]7501;state=idle:app=fixture\x07")
+                    .unwrap();
+            } else {
+                output
+                    .write_all(b"\r\nMake this the default? > 1. Yes  2. No\r\n")
+                    .unwrap();
+                output.flush().unwrap();
+                output
+                    .write_all(b"\x1b]7501;state=blocked:kind=question:app=fixture\x07")
+                    .unwrap();
+            }
+            dialog_open = !dialog_open;
+        }
+        output
+            .write_all(format!("\r\nINPUT[{transcript}]\r\n").as_bytes())
+            .unwrap();
+        output.flush().unwrap();
+        if dialog_open && !std::path::Path::new(&drawn_marker).exists() {
+            fs::write(&drawn_marker, b"drawn").unwrap();
+        }
     }
     loop {
         std::thread::park();

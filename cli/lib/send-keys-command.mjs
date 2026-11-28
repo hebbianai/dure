@@ -20,6 +20,8 @@ Keys: Enter, Tab, Escape (Esc), Backspace, Space, Up, Down, Left, Right,
       Home, End, PageUp, PageDown, Insert, Delete, F1..F12, ASCII letters/digits.
 Modifiers: Ctrl+ / C-, Alt+ / M-, Shift+ / S- (combinations allowed).
 Use dure send for literal text, files, and stdin; no Enter is added here.
+Keys are written as typed, with no draft guard: Enter submits what the user typed,
+and answers an open question, approval prompt or dialog with whatever it has selected.
 
 Requires a local managed terminal and a current Hmux CLI. Headless Runs do not
 need a pane or client registration: use their exact Session ID and --workspace.
