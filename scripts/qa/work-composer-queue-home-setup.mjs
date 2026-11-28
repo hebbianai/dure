@@ -35,11 +35,15 @@ const claudeState = JSON.stringify({
 writeFileSync(path.join(home, ".claude.json"), claudeState, { mode: 0o600 });
 mkdirSync(path.join(home, ".claude"), { recursive: true, mode: 0o700 });
 writeFileSync(path.join(home, ".claude", ".claude.json"), claudeState, { mode: 0o600 });
+// Ask before each command, as a person's own settings do. Without a reachable
+// classifier, auto mode would open its own dialog instead of the approval.
+writeFileSync(path.join(home, ".claude", "settings.json"),
+  JSON.stringify({ permissions: { defaultMode: "default" } }), { mode: 0o600 });
 
 // What the stand-in API answers, step by step, and what the probe sends and
-// looks for in the Work detail. The first turn takes a message sent while it
-// works; the second asks to run a command, which Claude Code asks the person
-// to approve.
+// looks for in the Work detail. One turn takes a message sent while it works,
+// answers it and then asks to run a command, which Claude Code asks the
+// person to approve.
 const read = (file) => ({ name: "Read", input: { file_path: path.join(project, file) } });
 writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringify({
   project,
@@ -53,13 +57,10 @@ writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringif
       { text: "A release builds the archive, tags it and uploads it." },
     ],
     queued: "Also tell me what the upload step needs before it can run.",
-    answer: "The upload step needs `UPLOAD_URL`: it sends `dist.tar.gz` there with curl, after the tag.",
+    answer: "The upload step needs `UPLOAD_URL`: it sends `dist.tar.gz` there with curl, after the tag. Running the build script to check the archive step.",
   },
   approval: {
-    prompt: "Run the build script so we know it works.",
     tool: { name: "Bash", input: { command: "./scripts/build.sh", description: "Build the release archive" } },
-    text: "Running the build script.",
     typed: "skip it and keep going",
-    after: "The build script ran; its result is above.",
   },
 }), { mode: 0o600 });

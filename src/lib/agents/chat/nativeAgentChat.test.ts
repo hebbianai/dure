@@ -769,6 +769,14 @@ describe("native conversation composer", () => {
 				approvalShown: true,
 			}),
 		).toEqual({ kind: "disabled", reason: "approval" });
+		// A dialog the program reports open would take the text as its answer.
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				runtime: { ...idle, programStatus: { state: "blocked" } },
+				pending: undefined,
+			}),
+		).toEqual({ kind: "disabled", reason: "attention" });
 		// The working turn is never an idle prompt for idle-only rules.
 		expect(nativeAgentChatIdle({ runtime: idle, state: "working" })).toBe(false);
 	});
@@ -794,6 +802,13 @@ describe("native conversation composer", () => {
 				approvalShown: true,
 			},
 			"approval",
+		],
+		[
+			{
+				runtime: { ...idle, programStatus: { state: "blocked" } },
+				state: "waiting",
+			},
+			"attention",
 		],
 		[{ state: "input" }, "attention"],
 		[{ state: "error" }, "attention"],

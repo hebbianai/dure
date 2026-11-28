@@ -246,11 +246,12 @@ export type NativeAgentChatComposerState =
 	  };
 
 /** Input is offered while the Host reports a prompt that takes it with no
- * attention: an idle prompt, or a working turn when the provider's prompt
- * takes typed input during a turn (`providerAcceptsInputWhileWorking`). The
- * Host still decides admission; this only explains why the composer is
- * closed: an approval the chat shows is answered there, any other attention
- * in the terminal, and one sent prompt waits to be seen before the next. */
+ * attention and no dialog the program reports open: an idle prompt, or a
+ * working turn when the provider's prompt takes typed input during a turn
+ * (`providerAcceptsInputWhileWorking`). The Host still decides admission; this
+ * only explains why the composer is closed: an approval the chat shows is
+ * answered there, any other attention in the terminal, and one sent prompt
+ * waits to be seen before the next. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
@@ -259,7 +260,9 @@ export function nativeAgentChatComposerState({
 	acceptsInputWhileWorking = false,
 	approvalShown = false,
 }: {
-	runtime: Pick<HmuxAgentRuntimeState, "lifecycle" | "attention"> | undefined;
+	runtime:
+		| Pick<HmuxAgentRuntimeState, "lifecycle" | "attention" | "programStatus">
+		| undefined;
 	state: AgentDisplayState;
 	sending: boolean;
 	/** The sent prompt the newest read has not shown yet. */
@@ -273,8 +276,11 @@ export function nativeAgentChatComposerState({
 		return { kind: "disabled", reason: "unavailable" };
 	}
 	if (sending) return { kind: "disabled", reason: "sending" };
+	// A dialog the program itself reports open would take typed text as its
+	// answer, whether or not its provider reported it.
 	if (
 		runtime.attention !== "none" ||
+		runtime.programStatus?.state === "blocked" ||
 		state === "blocked" ||
 		state === "input" ||
 		state === "error"

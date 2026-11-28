@@ -170,15 +170,26 @@ async fn send(
     text: &str,
 ) -> Result<Value, BackendDispatchError> {
     let fence = authority_fence(authority)?;
-    let expected = ProviderConversationIdentitySeed::new(
-        selection.provider_id.as_str(),
-        authority
-            .binding
-            .provider_conversation_id
-            .as_deref()
-            .ok_or("agent_runtime_native_conversation_missing")?,
+    // The conversation this exact generation runs now: the Host's verified
+    // identity (a first turn's, or a successor after Claude's `/clear`), or
+    // the binding's while the Host reports none.
+    let observed = query_hmux_for_runtime_transition(
+        &state.hmux_identity,
+        &authority.binding.session_id,
+        &authority.runtime_workspace_id,
+        &authority_stop_fence(authority),
     )
-    .map_err(|_| "agent_runtime_native_conversation_missing")?;
+    .await
+    .map_err(|error| error.code())?;
+    if observed.provider_id != selection.provider_id.as_str() {
+        return Err("agent_runtime_native_changed".into());
+    }
+    let conversation =
+        crate::agent_runtime_transition_apply::native_source_conversation(authority, &observed)
+            .ok_or("agent_runtime_native_conversation_missing")?;
+    let expected =
+        ProviderConversationIdentitySeed::new(selection.provider_id.as_str(), &conversation)
+            .map_err(|_| "agent_runtime_native_conversation_missing")?;
     // A provider whose prompt takes typed input during a turn is sent to while
     // it works, as typing in its terminal would; the Host still refuses while
     // a question, an approval or the person's unsent input is open.

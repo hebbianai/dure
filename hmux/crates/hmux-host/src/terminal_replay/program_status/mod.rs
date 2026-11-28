@@ -10,7 +10,7 @@ mod report;
 
 use super::TerminalReplay;
 use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
-use crate::local_protocol::{AgentRuntimeLifecycle, ProgramStatusProjection};
+use crate::local_protocol::{AgentRuntimeLifecycle, ProgramStatusProjection, ProgramStatusState};
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 
@@ -112,6 +112,15 @@ impl ProgramStatus {
 }
 
 impl TerminalReplay {
+    /// Whether the program reports itself blocked on a dialog: text and
+    /// Enter written now would answer it. A refusal is all this decides; it
+    /// never changes Host-owned agent semantics.
+    pub(super) fn program_reports_dialog(&self) -> bool {
+        self.program_status
+            .root()
+            .is_some_and(|status| status.state == ProgramStatusState::Blocked)
+    }
+
     /// Program status is published only beside a running agent.
     pub(super) fn program_status_projection(
         &self,

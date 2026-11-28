@@ -119,3 +119,50 @@ fn input_while_working_waits_for_the_persons_draft_and_unread_submit() {
         AgentPromptAdmission::Eligible
     );
 }
+
+/// A dialog the program itself reports open (a permission, a question, a
+/// sign-in, an announcement) would take typed text as its answer, even one
+/// its provider adapter never reported: no prompt to the running
+/// conversation is written then, at a ready prompt or during a turn. The
+/// prompt takes it again once the program reports it moved past the dialog.
+#[test]
+fn no_prompt_is_typed_into_a_dialog_the_program_reports_open() {
+    for (activity, target) in [
+        (
+            AgentRuntimeActivity::Waiting,
+            existing_conversation_prompt_target(),
+        ),
+        (AgentRuntimeActivity::Working, while_working_prompt_target()),
+    ] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let mut report = working_report();
+        if activity == AgentRuntimeActivity::Waiting {
+            report = state_report(activity, AgentRuntimeAttention::None, false);
+        }
+        replay
+            .apply_agent_state_report_at(report, Instant::now())
+            .unwrap();
+        replay
+            .ingest_output(b"\x1b]7501;state=blocked:app=claude-code\x07")
+            .unwrap();
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().attention,
+            AgentRuntimeAttention::None,
+            "the program's report changes no Host semantics"
+        );
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Refused,
+            "{activity:?}"
+        );
+
+        replay
+            .ingest_output(b"\x1b]7501;state=working:app=claude-code\x07")
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible,
+            "{activity:?}"
+        );
+    }
+}

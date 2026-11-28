@@ -140,11 +140,23 @@ pub enum AgentPromptAdmission {
     Refused,
 }
 
+/// What the terminal itself shows about the provider's prompt, beside the
+/// provider's own reports.
+#[derive(Clone, Copy, Debug)]
+struct TerminalPromptFacts {
+    /// A bare Escape reached a provider-reported working turn; see
+    /// `TerminalReplay::record_controller_interrupt_request`.
+    interrupt_requested: bool,
+    /// The program reports itself blocked on a dialog (a permission, a
+    /// question, a sign-in) through its own status.
+    program_dialog_open: bool,
+}
+
 fn runtime_agent_prompt_admission(
     target: &AgentPromptTarget,
     runtime: &AgentRuntimeStateProjection,
     required_source: AgentRuntimeStateSource,
-    interrupt_requested: bool,
+    terminal: TerminalPromptFacts,
 ) -> AgentPromptAdmission {
     if runtime.source != required_source || runtime.lifecycle == AgentRuntimeLifecycle::Starting {
         return target.unresolved_authority();
@@ -157,7 +169,7 @@ fn runtime_agent_prompt_admission(
     // its submit is then input submitted over that turn, as a person's is.
     let prompt_accepts_input = runtime.activity == AgentRuntimeActivity::Waiting
         || runtime.background_work
-        || interrupt_requested
+        || terminal.interrupt_requested
         || target.accepts_input_while_working();
     // A question or an approval would take the prompt as its answer. A failed
     // turn is over instead: the provider is back at its own prompt and does
@@ -169,8 +181,12 @@ fn runtime_agent_prompt_admission(
         AgentRuntimeAttention::Error => !target.is_fresh(),
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
     };
+    // So would a dialog the program itself reports open, whether or not its
+    // adapter reported it. A fresh brief keeps its own startup gate.
+    let dialog_admits_prompt = target.is_fresh() || !terminal.program_dialog_open;
     if runtime.lifecycle != AgentRuntimeLifecycle::Running
         || !attention_admits_prompt
+        || !dialog_admits_prompt
         || !prompt_accepts_input
     {
         return AgentPromptAdmission::Refused;
@@ -1250,6 +1266,13 @@ impl TerminalReplay {
         self.terminal.encode_input(intent)
     }
 
+    fn terminal_prompt_facts(&self) -> TerminalPromptFacts {
+        TerminalPromptFacts {
+            interrupt_requested: self.interrupt_requested,
+            program_dialog_open: self.program_reports_dialog(),
+        }
+    }
+
     #[must_use]
     pub fn agent_prompt_admission(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
         if self.has_pending_controller_input()
@@ -1275,7 +1298,7 @@ impl TerminalReplay {
                     target,
                     runtime,
                     AgentRuntimeStateSource::ProcessLifecycle,
-                    self.interrupt_requested,
+                    self.terminal_prompt_facts(),
                 );
             }
         }
@@ -1288,7 +1311,7 @@ impl TerminalReplay {
                     target,
                     runtime,
                     AgentRuntimeStateSource::ProviderEvent,
-                    self.interrupt_requested,
+                    self.terminal_prompt_facts(),
                 ),
                 _ => target.unresolved_authority(),
             };
@@ -1316,7 +1339,7 @@ impl TerminalReplay {
             target,
             runtime,
             AgentRuntimeStateSource::ProviderEvent,
-            self.interrupt_requested,
+            self.terminal_prompt_facts(),
         )
     }
 

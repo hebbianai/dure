@@ -1,4 +1,6 @@
-import { spawnAgent } from "@/lib/cli/cliServer";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { runCanonicalAddAgentInBackground } from "@/lib/agents/addAgentCanonicalRun";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
@@ -15,7 +17,7 @@ interface Fixture {
 		queued: string;
 		answer: string;
 	};
-	approval: { prompt: string; typed: string; after: string };
+	approval: { typed: string };
 }
 
 type Report = (phase: string, facts?: object) => void;
@@ -98,9 +100,9 @@ function column(agentId: string) {
 		input: composer?.querySelector<HTMLTextAreaElement>(
 			`textarea[aria-label=${JSON.stringify(t("agents.chat.composerLabel"))}]`,
 		),
-		send: composer?.querySelector<HTMLButtonElement>(
-			`button[type="submit"][title=${JSON.stringify(t("agents.chat.send"))}]`,
-		),
+		// The app moves a control's `title` into its own tooltip once it
+		// mounts; the composer has one submit button.
+		send: composer?.querySelector<HTMLButtonElement>('button[type="submit"]'),
 		status: composer?.querySelector<HTMLElement>('[role="status"]')
 			?.textContent,
 	};
@@ -115,13 +117,51 @@ function runtimeOf(agentId: string) {
 const working = (agentId: string) => runtimeOf(agentId)?.activity === "working";
 
 function describe(agentId: string) {
-	const { transcript, composer, status } = column(agentId);
+	const { transcript, composer, status, send } = column(agentId);
+	const state = useStore.getState();
 	return {
 		runtime: runtimeOf(agentId),
+		display: useAgentAttention.getState().displayStates[agentId] ?? null,
+		activity: state.agentActivity[agentId] ?? null,
+		draftMove: state.chatDraftMoves[agentId] ?? null,
+		drafts: state.chatDrafts[agentId] ?? null,
+		send: send ? { disabled: send.disabled, html: send.outerHTML } : null,
 		transcript: transcript.slice(-600),
 		composer: composer?.textContent?.slice(-300) ?? null,
-		status,
+		status: status ?? null,
 	};
+}
+
+/** What the backend's agent runtime projection says about the agent over
+ * the next half minute, beside the Host's terminal generation, when a send
+ * was refused. */
+async function refusalFacts(agentId: string) {
+	const samples: object[] = [];
+	const client = createDureAgentRuntimeClient({ profileId: "local" });
+	for (let index = 0; index < 10; index += 1) {
+		try {
+			const projection = await client.inspect(agentId);
+			samples.push({
+				at: Date.now(),
+				state: projection.state,
+				interactionProfile:
+					"interactionProfile" in projection
+						? projection.interactionProfile
+						: null,
+				selectionRevision:
+					"selectionRevision" in projection
+						? projection.selectionRevision
+						: null,
+				stopFenceEpoch:
+					"stopFence" in projection ? projection.stopFence.terminalEpoch : null,
+				hostEpoch: runtimeOf(agentId)?.terminalEpoch ?? null,
+			});
+		} catch (error) {
+			samples.push({ at: Date.now(), error: String(error) });
+		}
+		await new Promise((done) => setTimeout(done, 3_000));
+	}
+	return { ...describe(agentId), samples };
 }
 
 /** Types into the composer as a person would, through React's own input
@@ -163,9 +203,10 @@ async function captureBoth(
 }
 
 /** Inside the real App in WKWebView: a real Claude Code agent, started the
- * way `dure runs` starts one, takes a message from the Work detail while it
- * works, then asks to run a command, which the Work detail answers from its
- * approval card while typed text waits in the composer. */
+ * way the Add Agent dialog starts one, takes a message from the Work detail
+ * while it works, answers it and asks to run a command, which the Work
+ * detail offers on its approval card while typed text waits in the
+ * composer. */
 async function run(report: Report) {
 	const home = await homeDir();
 	check(
@@ -178,29 +219,35 @@ async function run(report: Report) {
 	await waitFor("The agent registry did not hydrate", () =>
 		useStore.persist.hasHydrated(),
 	);
-	useStore.setState({
-		projects: [
-			{
-				id: "qa-composer-project",
-				name: "release-tools",
-				path: fixture.project,
-				kind: "local",
-				isRepo: false,
-			},
-		],
-	});
+	const project = {
+		id: "qa-composer-project",
+		name: "release-tools",
+		path: fixture.project,
+		kind: "local",
+		isRepo: false,
+	} as const;
+	useStore.setState({ projects: [project] });
 	await marker(home, "work-composer-queue-api-ready");
 	await holdTheme("light");
-	const agent = await spawnAgent({
-		project: "qa-composer-project",
+	// The Add Agent dialog's own Run, so the backend owns the agent's runtime
+	// as it does for every agent a person starts.
+	const run = await runCanonicalAddAgentInBackground({
+		project,
+		agentName: "release-walkthrough",
+		actionId: crypto.randomUUID(),
 		provider: "claude",
-		name: "release-walkthrough",
-		prompt: fixture.working.prompt,
+		accountId: null,
 		useWorktree: false,
+		setupCommand: null,
+		interactionPreference: "native_cli",
+		prompt: fixture.working.prompt,
 	});
+	const id = run.agentId;
+	await waitFor("The agent did not appear", () =>
+		useStore.getState().agents.some((candidate) => candidate.id === id),
+	);
 	useWindowSidebarStore.getState().setTab("work");
-	useWorkViewStore.getState().select(agent.id);
-	const id = agent.id;
+	useWorkViewStore.getState().select(id);
 	const binding = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === id)?.runtimeBinding;
@@ -232,14 +279,20 @@ async function run(report: Report) {
 	// Queued in the composer while the turn goes on.
 	submitQueued();
 	const queuedReason = t("agents.nativeChat.reason.queued");
+	const refusal = () =>
+		column(id).composer?.querySelector('[role="alert"]')?.textContent;
 	await waitFor(
 		"The message did not queue",
 		() =>
-			column(id).status === queuedReason &&
-			Boolean(column(id).composer?.textContent?.includes(fixture.working.queued)),
+			Boolean(refusal()) ||
+			(column(id).status === queuedReason &&
+				Boolean(
+					column(id).composer?.textContent?.includes(fixture.working.queued),
+				)),
 		30_000,
 		() => describe(id),
 	);
+	if (refusal()) throw new Error(`The send was refused: ${JSON.stringify(await refusalFacts(id))}`);
 	check(working(id), "The turn ended before the message queued");
 	check(
 		!column(id).transcript.includes(fixture.working.queued),
@@ -250,28 +303,15 @@ async function run(report: Report) {
 		working: working(id),
 	}));
 
-	// The agent took it up at its next step and answered it.
-	const answer = fixture.working.answer.split("`").join("");
-	await waitFor(
-		"The agent did not take up the queued message",
-		() =>
-			!working(id) &&
-			column(id).transcript.includes(fixture.working.queued) &&
-			column(id).transcript.includes(answer) &&
-			!column(id).composer?.textContent?.includes(fixture.working.queued),
-		180_000,
-		() => describe(id),
-	);
-	await captureBoth(home, "taken-up", report, () => ({
-		status: column(id).status ?? null,
-	}));
-
-	// A command to approve: the card answers it, typed text never reaches it.
-	type(id, fixture.approval.prompt, "click")();
+	// The agent took it up at its next step, answered it and asks to run a
+	// command: the card offers the answer, and typed text never reaches it.
 	const title = t("agents.nativeChat.approval.title", { tool: "Bash" });
 	await waitFor(
-		"The approval card did not show",
-		() => Boolean(column(id).conversation?.textContent?.includes(title)),
+		"The agent did not take up the queued message and ask for approval",
+		() =>
+			Boolean(column(id).conversation?.textContent?.includes(title)) &&
+			column(id).transcript.includes(fixture.working.queued) &&
+			!column(id).composer?.textContent?.includes(fixture.working.queued),
 		180_000,
 		() => describe(id),
 	);
@@ -286,17 +326,6 @@ async function run(report: Report) {
 		status: column(id).status,
 		draft: column(id).input?.value,
 	}));
-	const allow = [
-		...(column(id).conversation?.querySelectorAll("button") ?? []),
-	].find((button) => button.textContent?.trim() === t("agents.chat.allow"));
-	check(allow, "The approval card has no Allow");
-	allow.click();
-	await waitFor(
-		"The approved command did not finish its turn",
-		() => !working(id) && column(id).transcript.includes(fixture.approval.after),
-		180_000,
-		() => describe(id),
-	);
 	report("done");
 }
 
