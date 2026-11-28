@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
 import { publishTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import { PROVIDERS } from "@/types";
-import { shellPaneSession, shellPaneTitle, shellRowState } from "./shellRow";
+import { shellPaneSession, shellPaneTitle, shellRowMark } from "./shellRow";
 
 const NOTHING = { sessionCwd: {}, sessionAgentPin: {}, sessionAgent: {} };
 
@@ -52,19 +52,27 @@ describe("a plain shell pane's title", () => {
 });
 
 describe("a plain shell row's mark", () => {
-	it("rests while it runs and nothing reports on it", () => {
-		expect(shellRowState({})).toBe("waiting");
+	it("rests unnamed while it runs and nothing reports on it", () => {
+		expect(shellRowMark({})).toEqual({ state: "waiting", reported: false });
 	});
 
 	it("shows the Host's state for the provider running in it", () => {
-		expect(shellRowState({ displayState: "working" })).toBe("working");
-		expect(shellRowState({ displayState: "blocked" })).toBe("blocked");
+		expect(shellRowMark({ displayState: "working" })).toEqual({
+			state: "working",
+			reported: true,
+		});
+		// A provider that finished its turn does wait for a response.
+		expect(shellRowMark({ displayState: "waiting" })).toEqual({
+			state: "waiting",
+			reported: true,
+		});
 	});
 
 	it("is hollow once its session ended, whatever was last reported", () => {
-		expect(shellRowState({ sessionEnded: true })).toBe("exited");
+		const ended = { state: "exited", reported: true };
+		expect(shellRowMark({ sessionEnded: true })).toEqual(ended);
 		expect(
-			shellRowState({ displayState: "working", sessionEnded: true }),
-		).toBe("exited");
+			shellRowMark({ displayState: "working", sessionEnded: true }),
+		).toEqual(ended);
 	});
 });

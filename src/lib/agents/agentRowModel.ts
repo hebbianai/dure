@@ -43,6 +43,9 @@ export interface AgentRowFacts {
 	readonly agentId: string;
 	readonly title: string;
 	readonly state?: AgentDisplayState;
+	/** Set when nothing reported that state: a plain shell's quiet mark,
+	 * which a row draws and never names. */
+	readonly stateUnreported?: boolean;
 	readonly needsPerson?: NeedsPerson;
 	/** Whether the agent has a result in the surface's own window. */
 	readonly hasResult?: boolean;
@@ -74,7 +77,12 @@ export interface AgentRowFacts {
 export interface AgentRowModel {
 	readonly agentId: string;
 	readonly title: string;
-	readonly dot: { readonly state?: AgentDisplayState; readonly unread: boolean };
+	readonly dot: {
+		readonly state?: AgentDisplayState;
+		readonly unread: boolean;
+		/** The state is a mark only, with no name to say (stateUnreported). */
+		readonly unnamed?: true;
+	};
 	readonly status?: AgentRowStatus;
 	readonly sinceMs?: number;
 	/** Where the agent is, in reading order: project, branch, then Space. */
@@ -106,6 +114,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		dot: {
 			state: facts.state,
 			unread: status === "result" && facts.unread !== false,
+			...(facts.stateUnreported ? { unnamed: true as const } : {}),
 		},
 		...(status ? { status } : {}),
 		...(facts.sinceMs === undefined ? {} : { sinceMs: facts.sinceMs }),

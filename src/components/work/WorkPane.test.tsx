@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { activityLabel } from "@/components/agents/StatusBits";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -408,6 +409,11 @@ describe("a lead in a plain shell pane", () => {
 		useWorkViewStore.getState().select(shellKey);
 		render(<WorkMain />);
 	};
+	// The card names a state in words only when something reported it.
+	const cardText = (title = "app") =>
+		screen
+			.getByRole("region", { name: title })
+			.querySelector('header [data-slot="agent-row"]')?.textContent ?? "";
 
 	it("shows a live shell nothing reports on with the quiet mark", () => {
 		renderShellDetail();
@@ -415,6 +421,10 @@ describe("a lead in a plain shell pane", () => {
 			["rest", "solid"],
 			["rest", "solid"],
 		]);
+		// A plain shell is not waiting for a response: like its list row, the
+		// card leaves the quiet mark unnamed.
+		expect(cardText()).toContain("app");
+		expect(cardText()).not.toContain(activityLabel("waiting"));
 	});
 
 	it("shows the Host's state for the provider running in the shell", () => {
@@ -438,6 +448,7 @@ describe("a lead in a plain shell pane", () => {
 			["live", "solid"],
 			["live", "solid"],
 		]);
+		expect(cardText(PROVIDERS.claude.label)).toContain(activityLabel("working"));
 	});
 
 	it("shows the hollow mark once the Host lists the shell's session ended", () => {
@@ -454,6 +465,7 @@ describe("a lead in a plain shell pane", () => {
 			["neutral", "hollow"],
 			["neutral", "hollow"],
 		]);
+		expect(cardText()).toContain(activityLabel("exited"));
 	});
 });
 

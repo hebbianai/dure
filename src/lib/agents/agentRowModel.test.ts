@@ -57,6 +57,17 @@ describe("agentRowModel", () => {
 		expect("managed" in bare).toBe(false);
 	});
 
+	it("keeps a state nothing reported as a mark without a name", () => {
+		expect(
+			agentRowModel({
+				agentId: "shell",
+				title: "app",
+				state: "waiting",
+				stateUnreported: true,
+			}).dot,
+		).toEqual({ state: "waiting", unread: false, unnamed: true });
+	});
+
 	it("marks a result unread on its dot", () => {
 		const row = agentRowModel({
 			agentId: "a",

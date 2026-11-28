@@ -82,6 +82,22 @@ describe("AgentRow", () => {
 		);
 	});
 
+	it("leaves a mark nothing reported unnamed, on a card as in a list", () => {
+		const quiet = agentRowModel({
+			agentId: "shell",
+			title: "app",
+			state: "waiting",
+			stateUnreported: true,
+			projectName: "repo",
+		});
+		render(<AgentRow row={quiet} variant="card" />);
+		const button = screen.getByRole("button");
+		expect(button.textContent).toBe(["app", "repo"].join(""));
+		expect(
+			button.querySelector(".agent-status-dot")?.getAttribute("data-agent-tone"),
+		).toBe("rest");
+	});
+
 	it("adds nothing for facts it lacks", () => {
 		render(<AgentRow row={agentRowModel({ agentId: "a", title: "Plain" })} />);
 		expect(screen.getByRole("button").textContent).toBe("Plain");
