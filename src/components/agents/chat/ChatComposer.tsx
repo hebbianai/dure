@@ -4,7 +4,6 @@ import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
 import {
-	ChatComposerQueue,
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
@@ -647,11 +646,18 @@ export function ChatComposer({
 						/>
 					)}
 					{queueRows.length > 0 && (
-						<ChatComposerQueue
-							rows={queueRows.map((input) => ({
-								key: input.clientMessageId,
-								preview: input.preview,
-								controls: <>
+						<div className="flex flex-col gap-1 border-b border-glass-hairline px-1 pt-0.5 pb-1.5">
+							{queueRows.map((input) => (
+								<div
+									key={input.clientMessageId}
+									className="group/queued flex items-baseline gap-1.5 text-[0.92em]"
+								>
+									<span
+										data-selectable
+										className="min-w-0 flex-1 truncate text-muted-foreground"
+									>
+										{input.preview}
+									</span>
 									{pendingQueueEdits.includes(input) && (
 										<span className="shrink-0 text-muted-foreground">
 											{t("agents.chat.queuedEditPending")}
@@ -686,46 +692,44 @@ export function ChatComposer({
 									>
 										<X aria-hidden="true" />
 									</IconButton>
-								</>,
-							}))}
-							footer={<>
-								{session.queuedMoreAfter != null && (
-									<Button
-										type="button"
-										size="xs"
-										variant="ghost"
-										disabled={session.loadingQueued}
-										onClick={() => void session.loadMoreQueued().catch(() => {})}
-									>
-										{t("agents.chat.queuedMore")}
-									</Button>
-								)}
-								{/* The action is an icon control (owner call 2026-08-31 —
-								    a sentence-long button dominated the row); its fast
-								    tooltip carries the full "interrupt and send now"
-								    label, and the hint keeps truncating first. */}
-								{session.queuedMessages.length > 0 && (
-									<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
-										<Titled title={t("agents.chat.queuedHint")}>
-											<span className="min-w-0 flex-1 truncate">
-												{t("agents.chat.queuedHint")}
-											</span>
-										</Titled>
-										{"activeTurn" in session && session.activeTurn && (
-											<ToolbarControl
-												label={t("agents.chat.queuedInterruptSend")}
-												icon={
-													<Zap aria-hidden="true" className="size-3.5 shrink-0" />
-												}
-												className="shrink-0"
-												disabled={session.interrupting}
-												onClick={() => void session.interrupt().catch(() => {})}
-											/>
-										)}
-									</span>
-								)}
-							</>}
-						/>
+								</div>
+							))}
+							{session.queuedMoreAfter != null && (
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									disabled={session.loadingQueued}
+									onClick={() => void session.loadMoreQueued().catch(() => {})}
+								>
+									{t("agents.chat.queuedMore")}
+								</Button>
+							)}
+							{/* The action is an icon control (owner call 2026-08-31 —
+							    a sentence-long button dominated the row); its fast
+							    tooltip carries the full "interrupt and send now"
+							    label, and the hint keeps truncating first. */}
+							{session.queuedMessages.length > 0 && (
+								<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
+									<Titled title={t("agents.chat.queuedHint")}>
+										<span className="min-w-0 flex-1 truncate">
+											{t("agents.chat.queuedHint")}
+										</span>
+									</Titled>
+									{"activeTurn" in session && session.activeTurn && (
+										<ToolbarControl
+											label={t("agents.chat.queuedInterruptSend")}
+											icon={
+												<Zap aria-hidden="true" className="size-3.5 shrink-0" />
+											}
+											className="shrink-0"
+											disabled={session.interrupting}
+											onClick={() => void session.interrupt().catch(() => {})}
+										/>
+									)}
+								</span>
+							)}
+						</div>
 					)}
 					{attachments.length > 0 && (
 						<div className="flex flex-wrap items-center gap-1 px-1 pt-0.5">

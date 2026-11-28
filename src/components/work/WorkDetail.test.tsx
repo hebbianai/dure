@@ -536,8 +536,7 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
-	it("sends to a terminal agent while it works, as typing in its terminal would", async () => {
-		// Codex's prompt takes typed input during a turn (the adapter table).
+	it("keeps a terminal agent's draft while it works and sends nothing until its prompt is idle", async () => {
 		runtimeOfD({ activity: "working" }, "working");
 		useWorkViewStore.getState().select("d");
 		render(<WorkMain />);
@@ -546,28 +545,19 @@ describe("Work detail", () => {
 		});
 		await within(conversation).findByText("Fix the flaky test");
 		expect(
-			within(conversation).queryByText(t("agents.nativeChat.reason.working")),
-		).toBeNull();
+			within(conversation).getByText(t("agents.nativeChat.reason.working")),
+		).toBeTruthy();
 		fireEvent.change(composerOf(conversation), {
 			target: { value: "Next step" },
 		});
-		fireEvent.keyDown(composerOf(conversation), { key: "Enter" });
-		await waitFor(() =>
-			expect(mocks.send).toHaveBeenCalledWith(
-				expect.objectContaining({ agentId: "d" }),
-				"Next step",
-			),
-		);
-		// Queued until the agent takes it up; the next one waits for that.
-		expect(
-			await within(conversation).findByText(
-				t("agents.nativeChat.reason.queued"),
-			),
-		).toBeTruthy();
-		expect(within(conversation).getByText("Next step")).toBeTruthy();
-		expect(composerOf(conversation).value).toBe("");
 		expect(sendOf(conversation).disabled).toBe(true);
-		expect(mocks.terminal).not.toHaveBeenCalled();
+		fireEvent.keyDown(composerOf(conversation), { key: "Enter" });
+		expect(mocks.send).not.toHaveBeenCalled();
+		expect(composerOf(conversation).value).toBe("Next step");
+
+		runtimeOfD({ turnCompletedCount: "2" });
+		await waitFor(() => expect(sendOf(conversation).disabled).toBe(false));
+		expect(composerOf(conversation).value).toBe("Next step");
 	});
 
 	it("follows a working terminal agent's transcript as the provider writes it", async () => {

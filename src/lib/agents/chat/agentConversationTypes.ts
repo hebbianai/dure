@@ -65,7 +65,13 @@ export type AgentTimelineItemBodyV1 =
 	  }
 	| { type: "message"; role: "user" | "assistant"; markdown: string }
 	| { type: "goal_continuation"; objective: string; goalRevision: number }
-	| { type: "queued_input"; state: AgentQueuedTurnStateV1 }
+	| {
+			type: "queued_input";
+			state: AgentQueuedTurnStateV1;
+			/** The queued text, where the client holds it: a terminal agent's
+			 * message its own prompt queued during a turn. */
+			markdown?: string;
+	  }
 	| {
 			type: "pending_answer";
 			idempotencyKey: string;

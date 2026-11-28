@@ -522,14 +522,16 @@ describe("Pro conversation view", () => {
 		expect(send().disabled).toBe(false);
 		fireEvent.click(send());
 
-		await screen.findByText(t("agents.nativeChat.reason.queued"));
+		await screen.findByText(t("agents.chat.queuedInput"));
 		expect(mocks.send).toHaveBeenCalledWith(
 			expect.objectContaining({ agentId: "agent-one" }),
 			"Also check the logs",
 		);
-		// Queued in the composer, once, not yet in the conversation.
+		// Queued once, at the end of the conversation; the composer is clear
+		// and gives no second hint.
 		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
 		expect(composer().value).toBe("");
+		expect(screen.queryByRole("status")).toBeNull();
 		fireEvent.change(composer(), { target: { value: "One more" } });
 		expect(send().disabled).toBe(true);
 
@@ -543,9 +545,7 @@ describe("Pro conversation view", () => {
 		runtime("waiting", "2");
 		await screen.findByText("The logs are clean");
 		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
-		expect(
-			screen.queryByText(t("agents.nativeChat.reason.queued")),
-		).toBeNull();
+		expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull();
 		await waitFor(() => expect(send().disabled).toBe(false));
 	});
 

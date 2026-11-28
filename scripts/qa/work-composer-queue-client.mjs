@@ -21,9 +21,6 @@ const fixture = JSON.parse(readFileSync(join(home, "work-composer-queue-fixture.
 
 /** How long the stand-in API thinks before each step. */
 const STEP_MS = 1_500;
-/** Each state the probe holds for a light and a dark capture, in order. */
-const PHASES = ["working", "queued", "approval"];
-const THEMES = ["light", "dark"];
 
 const requests = [];
 const errors = [];
@@ -34,18 +31,23 @@ function userTexts(message) {
   return message.content.filter((block) => block.type === "text").map((block) => block.text);
 }
 
-/** Whether a main request continues the fixture's turn, the tool results
- * after its prompt, and whether it carries the queued message. */
+/** Which of the fixture's prompts a main request continues, the tool results
+ * after it, and whether it carries the queued message. */
 function position(messages) {
-  const start = messages.findIndex((message) =>
-    userTexts(message).some((text) => text.includes(fixture.working.prompt)));
+  const prompts = [fixture.working.prompt, fixture.approval.prompt];
+  let turn = -1;
+  let start = 0;
+  messages.forEach((message, index) => {
+    const found = prompts.findIndex((prompt) => userTexts(message).some((text) => text.includes(prompt)));
+    if (found > turn) { turn = found; start = index; }
+  });
   const after = messages.slice(start + 1).filter((message) => message.role === "user");
   const results = after.flatMap((message) => Array.isArray(message.content) ? message.content : [])
     .filter((block) => block.type === "tool_result");
   return {
-    turn: start < 0 ? -1 : 0,
+    turn,
     step: results.length,
-    queued: after.some((message) => userTexts(message).some((text) => text.includes(fixture.working.queued))),
+    queued: turn === 0 && after.some((message) => userTexts(message).some((text) => text.includes(fixture.working.queued))),
   };
 }
 
@@ -65,18 +67,15 @@ function answer(response, body, content, stopReason) {
 let releaseWorkingTurn;
 const workingTurnReleased = new Promise((resolve) => { releaseWorkingTurn = resolve; });
 
-/** The turn's next step: its own steps until the queued message arrives,
- * then an answer to it with a command to approve. */
-function reply({ step, queued }) {
-  const { steps, answer } = fixture.working;
-  const { tool } = fixture.approval;
-  if (queued) {
-    return {
-      content: [{ type: "text", text: answer }, { type: "tool_use", id: "toolu_approval", ...tool }],
-      stop: "tool_use",
-      tookQueued: true,
-    };
+/** The first turn runs its steps until the queued message arrives and then
+ * answers it; the second asks to run a command. */
+function reply({ turn, step, queued }) {
+  if (turn === 1) {
+    const { text, tool } = fixture.approval;
+    return { content: [{ type: "text", text }, { type: "tool_use", id: "toolu_approval", ...tool }], stop: "tool_use" };
   }
+  if (queued) return { content: [{ type: "text", text: fixture.working.answer }], stop: "end_turn", tookQueued: true };
+  const { steps } = fixture.working;
   const next = steps[Math.min(step, steps.length - 1)];
   const content = [{ type: "text", text: next.text }];
   if (next.tool) content.push({ type: "tool_use", id: `toolu_working_${step}`, ...next.tool });
@@ -118,8 +117,8 @@ server.listen(port, "127.0.0.1");
 await once(server, "listening");
 writeFileSync(join(home, "work-composer-queue-api-ready"), "");
 
-function receipt(phase, timeoutMs = 240_000) {
-  return waitForQaLogReceipt(`work-composer-queue-${phase}`, proof, {
+function receipt(name, timeoutMs = 240_000) {
+  return waitForQaLogReceipt(`work-composer-queue-${name}`, proof, {
     timeoutMs, failedName: "work-composer-queue-failed",
   });
 }
@@ -141,40 +140,74 @@ function terminal({ sessionId, workspaceId }) {
   return { rows: snapshot.rows, columns: snapshot.columns, screen };
 }
 
+/** Answers the provider's own dialog as the person would, in its terminal,
+ * fenced to the agent's exact generation. */
+function answerInTerminal({ sessionId, workspaceId, generation }, keys, { literal = false } = {}) {
+  const fence = JSON.stringify({
+    workspace_id: workspaceId,
+    session_id: sessionId,
+    runner_principal: generation.runnerPrincipal,
+    runner_instance: generation.runnerInstance,
+    channel_epoch: generation.channelEpoch,
+    host_instance_id: generation.hostInstanceId,
+    terminal_epoch: generation.terminalEpoch,
+  });
+  execFileSync(hmux, [
+    "send-keys", ...(literal ? ["-l"] : []), "-t", sessionId, "--workspace", workspaceId,
+    "--expected-fence-json", fence, ...keys,
+  ], { encoding: "utf8", timeout: 30_000 });
+}
+
 let started;
 try {
   started = await receipt("started", 480_000);
   const windowId = appWindowId();
-  const phases = {};
-  for (const phase of PHASES) {
-    for (const theme of THEMES) {
-      const facts = await receipt(`${phase}-${theme}`, 300_000);
+  const captures = {};
+  // The probe numbers its steps: a capture, releasing the held API step,
+  // answering a dialog in the terminal, or the end. Each leaves a marker it
+  // waits for.
+  for (let number = 1; ; number += 1) {
+    const facts = await receipt(`step-${number}`, 300_000);
+    if (facts.capture) {
       await delay(1_000);
-      const name = `${phase}-${theme}.png`;
+      const name = `${facts.capture}-${facts.theme}.png`;
       captureAppWindow(windowId, join(evidence, name));
       copyFileSync(join(evidence, name), join(imageDir, name));
-      phases[`${phase}-${theme}`] = { ...facts, terminal: terminal(started.session) };
-      writeFileSync(join(home, `work-composer-queue-captured-${phase}-${theme}`), "");
+      captures[`${facts.capture}-${facts.theme}`] = { ...facts, terminal: terminal(started.session) };
+    } else if (facts.release) {
+      releaseWorkingTurn();
+    } else if (facts.answer === "keep-manual-mode") {
+      answerInTerminal(started.session, ["Down", "Enter"]);
+    } else if (facts.typeInTerminal) {
+      answerInTerminal(started.session, [facts.typeInTerminal], { literal: true });
+      answerInTerminal(started.session, ["Enter"]);
     }
-    if (phase === "queued") releaseWorkingTurn();
+    writeFileSync(join(home, `work-composer-queue-step-${number}`), "");
+    if (facts.done) break;
   }
-  await receipt("done");
 
   const failures = [...errors];
-  const sizes = new Set(Object.values(phases).map(({ terminal: { rows, columns } }) => `${columns}x${rows}`));
+  const sizes = new Set(Object.values(captures).map(({ terminal: { rows, columns } }) => `${columns}x${rows}`));
   if (sizes.size !== 1) failures.push(`the terminal size changed: ${[...sizes].join(", ")}`);
   const took = requests.find((entry) => entry.tookQueued);
   if (!took) failures.push("Claude Code never passed the queued message to its next step");
   else if (took.step < 2) failures.push(`the queued message reached the API at ${JSON.stringify(took)}`);
-  const asking = phases["approval-dark"].terminal.screen;
+  for (const phase of ["working", "queued", "taken-up", "approval"]) {
+    for (const theme of ["light", "dark"]) {
+      if (!captures[`${phase}-${theme}`]) failures.push(`no ${phase} capture in ${theme}`);
+    }
+  }
+  const asking = captures["approval-dark"]?.terminal.screen ?? "";
   if (asking.includes(fixture.approval.typed)) failures.push("text typed in the composer reached the terminal during the approval");
-  if (!/proceed|allow|approve/iu.test(asking)) failures.push("the terminal did not show the permission prompt");
+  if (!asking.includes("Do you want to proceed?")) failures.push("the terminal did not show the permission prompt");
+  const offer = captures["dialog-dark"]?.terminal.screen;
+  if (offer !== undefined && offer.includes(fixture.approval.prompt)) failures.push("a prompt was typed into the provider's own dialog");
 
-  const report = { result: failures.length === 0 ? "passed" : "failed", failures, requests, phases };
+  const report = { result: failures.length === 0 ? "passed" : "failed", failures, requests, captures };
   writeFileSync(join(evidence, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   writeFileSync(join(imageDir, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   assert.deepEqual(failures, [], JSON.stringify(failures));
-  console.log("PASS: the Work detail sends to a working Claude Code agent as typed input, and offers its approval on the card without typing into it", { imageDir });
+  console.log("PASS: the Work detail queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
 } catch (error) {
   // What the agent's terminal showed when the probe stopped.
   if (started) {

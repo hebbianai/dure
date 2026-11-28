@@ -17,7 +17,7 @@ interface Fixture {
 		queued: string;
 		answer: string;
 	};
-	approval: { typed: string };
+	approval: { prompt: string; typed: string };
 }
 
 type Report = (phase: string, facts?: object) => void;
@@ -185,28 +185,39 @@ function type(agentId: string, text: string, submit: "click" | "enter") {
 	};
 }
 
+/** The client acts on each numbered step in order (a capture, or answering
+ * a dialog in the terminal as a person would) and leaves a marker. */
+function stepper(home: string, report: Report) {
+	let next = 0;
+	return async (facts: object) => {
+		next += 1;
+		report(`step-${next}`, facts);
+		await marker(home, `work-composer-queue-step-${next}`);
+	};
+}
+
 /** Holds one state for a light and a dark capture. */
 async function captureBoth(
-	home: string,
+	step: (facts: object) => Promise<void>,
 	phase: string,
-	report: Report,
 	facts: () => object,
 ) {
 	for (const theme of ["light", "dark"] as const) {
 		await holdTheme(theme);
-		report(`${phase}-${theme}`, {
+		await step({
+			capture: phase,
+			theme,
 			dark: document.documentElement.classList.contains("dark"),
 			...facts(),
 		});
-		await marker(home, `work-composer-queue-captured-${phase}-${theme}`);
 	}
 }
 
 /** Inside the real App in WKWebView: a real Claude Code agent, started the
  * way the Add Agent dialog starts one, takes a message from the Work detail
- * while it works, answers it and asks to run a command, which the Work
- * detail offers on its approval card while typed text waits in the
- * composer. */
+ * while it works and shows where it took it up; its next turn asks to run a
+ * command, which the Work detail offers on its approval card while typed
+ * text waits in the composer. */
 async function run(report: Report) {
 	const home = await homeDir();
 	check(
@@ -251,10 +262,19 @@ async function run(report: Report) {
 	const binding = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === id)?.runtimeBinding;
-	check(binding?.runtime === "hmux_managed_v1", "The agent is not managed");
+	check(
+		binding?.runtime === "hmux_managed_v1" && binding.stopFence,
+		"The agent is not managed",
+	);
 	report("started", {
-		session: { sessionId: binding.sessionId, workspaceId: binding.workspaceId },
+		session: {
+			sessionId: binding.sessionId,
+			workspaceId: binding.workspaceId,
+			generation: binding.stopFence,
+		},
 	});
+	const step = stepper(home, report);
+	const queuedCaption = t("agents.chat.queuedInput");
 
 	// Working, with the composer open for a message. The stand-in API holds
 	// the turn's second step until the message is queued and captured.
@@ -271,47 +291,89 @@ async function run(report: Report) {
 		10_000,
 		() => describe(id),
 	);
-	await captureBoth(home, "working", report, () => ({
+	await captureBoth(step, "working", () => ({
 		sendEnabled: column(id).send?.disabled === false,
 		working: working(id),
 	}));
 
-	// Queued in the composer while the turn goes on.
+	// Queued at the end of the conversation; the composer is just the field.
 	submitQueued();
-	const queuedReason = t("agents.nativeChat.reason.queued");
 	const refusal = () =>
 		column(id).composer?.querySelector('[role="alert"]')?.textContent;
 	await waitFor(
 		"The message did not queue",
 		() =>
 			Boolean(refusal()) ||
-			(column(id).status === queuedReason &&
-				Boolean(
-					column(id).composer?.textContent?.includes(fixture.working.queued),
-				)),
+			(column(id).transcript.includes(queuedCaption) &&
+				column(id).transcript.includes(fixture.working.queued)),
 		30_000,
 		() => describe(id),
 	);
-	if (refusal()) throw new Error(`The send was refused: ${JSON.stringify(await refusalFacts(id))}`);
+	if (refusal()) {
+		throw new Error(
+			`The send was refused: ${JSON.stringify(await refusalFacts(id))}`,
+		);
+	}
 	check(working(id), "The turn ended before the message queued");
 	check(
-		!column(id).transcript.includes(fixture.working.queued),
-		"The queued message showed in the conversation before the agent took it up",
+		!column(id).composer?.textContent?.includes(fixture.working.queued) &&
+			column(id).send?.disabled === true &&
+			!column(id).status,
+		`The composer kept the queued message: ${JSON.stringify(describe(id))}`,
 	);
-	await captureBoth(home, "queued", report, () => ({
-		status: column(id).status,
-		working: working(id),
+	await captureBoth(step, "queued", () => ({ working: working(id) }));
+	await step({ release: "working-turn" });
+
+	// The agent took it up at its next step and answered it. Claude Code may
+	// then ask, in its terminal, about its own permission mode: nothing is
+	// typed into that dialog, and the person answers it there.
+	const answer = fixture.working.answer.split("`").join("");
+	await waitFor(
+		"The agent did not take up the queued message",
+		() =>
+			!working(id) &&
+			column(id).transcript.includes(fixture.working.queued) &&
+			column(id).transcript.includes(answer) &&
+			!column(id).transcript.includes(queuedCaption),
+		180_000,
+		() => describe(id),
+	);
+	const attention = t("agents.nativeChat.reason.attention");
+	const dialog = await waitFor(
+		"",
+		() => column(id).status === attention,
+		8_000,
+	).then(
+		() => true,
+		() => false,
+	);
+	if (dialog) {
+		await captureBoth(step, "dialog", () => ({
+			status: column(id).status,
+			program: runtimeOf(id)?.programStatus ?? null,
+		}));
+		await step({ answer: "keep-manual-mode" });
+	}
+	await waitFor(
+		"The composer did not open after the turn",
+		() => !column(id).status && Boolean(column(id).input),
+		60_000,
+		() => describe(id),
+	);
+	await captureBoth(step, "taken-up", () => ({
+		status: column(id).status ?? null,
 	}));
 
-	// The agent took it up at its next step, answered it and asks to run a
-	// command: the card offers the answer, and typed text never reaches it.
+	// A command to approve: the card offers the answer, and text typed with
+	// Enter never reaches the provider's dialog. A person who just answered
+	// a dialog in the terminal goes on there (the Host still holds that Enter
+	// as unread input, #880); otherwise the composer sends the next turn.
+	if (dialog) await step({ typeInTerminal: fixture.approval.prompt });
+	else type(id, fixture.approval.prompt, "click")();
 	const title = t("agents.nativeChat.approval.title", { tool: "Bash" });
 	await waitFor(
-		"The agent did not take up the queued message and ask for approval",
-		() =>
-			Boolean(column(id).conversation?.textContent?.includes(title)) &&
-			column(id).transcript.includes(fixture.working.queued) &&
-			!column(id).composer?.textContent?.includes(fixture.working.queued),
+		"The approval card did not show",
+		() => Boolean(column(id).conversation?.textContent?.includes(title)),
 		180_000,
 		() => describe(id),
 	);
@@ -322,11 +384,11 @@ async function run(report: Report) {
 			column(id).status === t("agents.nativeChat.reason.approval"),
 		`The composer stayed open during the approval: ${JSON.stringify(describe(id))}`,
 	);
-	await captureBoth(home, "approval", report, () => ({
+	await captureBoth(step, "approval", () => ({
 		status: column(id).status,
 		draft: column(id).input?.value,
 	}));
-	report("done");
+	await step({ done: true });
 }
 
 export async function runWorkComposerQueueProbe() {

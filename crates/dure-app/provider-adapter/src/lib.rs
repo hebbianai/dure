@@ -212,7 +212,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: Some(EffortArgument::CodexConfig),
         resume: ResumeArgument::Adjacent(&["resume"]),
         exact_identity_is_uuid: false,
-        accepts_input_while_working: true,
+        accepts_input_while_working: false,
     },
     NativeProviderAdapter {
         provider_id: "kimi",

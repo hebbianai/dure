@@ -30,6 +30,7 @@ import {
 
 const TIMELINE_EPOCH = "provider-transcript-v1";
 const PENDING_ITEM_ID = "native-pending-prompt";
+const QUEUED_ITEM_ID = "native-queued-prompt";
 
 /** One transcript read, fenced to the Host completion count it was read at. */
 export interface NativeAgentChatSnapshot {
@@ -53,13 +54,13 @@ export interface NativeAgentChatPendingPrompt {
 	 * it. */
 	readonly released?: boolean;
 	/** Sent while the agent worked: its provider queued the text or will
-	 * steer the turn with it, so it waits in the composer, not the
-	 * conversation, until a read shows where the agent took it up. */
+	 * steer the turn with it, so it shows queued at the end of the running
+	 * turn until a read shows where the agent took it up. */
 	readonly whileWorking?: boolean;
 }
 
 /** A prompt sent while the agent works that it has not taken up yet. */
-export function nativeAgentChatPendingQueued(
+function nativeAgentChatPendingQueued(
 	pending: Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">,
 ): boolean {
 	return pending.whileWorking === true && !pending.released;
@@ -324,13 +325,14 @@ export function nativeAgentChatIdle({
 	);
 }
 
+/** A queued message says so itself, in the conversation. */
 const COMPOSER_REASON_COPY: Record<
 	Extract<NativeAgentChatComposerState, { kind: "disabled" }>["reason"],
-	string
+	string | null
 > = {
 	sending: "agents.nativeChat.reason.sending",
 	pending: "agents.nativeChat.reason.pending",
-	queued: "agents.nativeChat.reason.queued",
+	queued: null,
 	working: "agents.nativeChat.reason.working",
 	attention: "agents.nativeChat.reason.attention",
 	approval: "agents.nativeChat.reason.approval",
@@ -340,7 +342,8 @@ const COMPOSER_REASON_COPY: Record<
 export function nativeAgentChatComposerReason(
 	state: NativeAgentChatComposerState,
 ): string | null {
-	return state.kind === "ready" ? null : t(COMPOSER_REASON_COPY[state.reason]);
+	const key = state.kind === "ready" ? null : COMPOSER_REASON_COPY[state.reason];
+	return key ? t(key) : null;
 }
 
 /** A refused or failed send: the typed token plus the message the error
@@ -569,9 +572,10 @@ function row(
  * does not yet hold closes that turn and opens a pending one, which stays
  * open until the prompt is released (then it reads as a sent message). A
  * prompt the transcript already ends with (see `nativeAgentChatPendingEchoed`)
- * is shown once. A prompt queued while the agent worked waits in the
- * composer instead (`nativeAgentChatPendingQueued`) until the transcript
- * shows where the agent took it up. Tool calls read with the transcript sit
+ * is shown once. A prompt queued while the agent worked
+ * (`nativeAgentChatPendingQueued`) is a queued input at the end of the
+ * running turn instead, until the transcript shows where the agent took it
+ * up. Tool calls read with the transcript sit
  * between the messages they were made between, so the shared rows collapse
  * each run of them into one burst line; a call without a recorded result
  * reads as running only in the newest turn and as canceled in an earlier
@@ -693,12 +697,21 @@ export function nativeAgentChatPage({
 		});
 	});
 	pushToolsThrough(entries.length);
-	const pendingRow =
-		pending &&
-		!nativeAgentChatPendingQueued(pending) &&
-		!nativeAgentChatPendingEchoed(pending, transcript)
+	const unread =
+		pending && !nativeAgentChatPendingEchoed(pending, transcript)
 			? pending
 			: undefined;
+	if (unread && nativeAgentChatPendingQueued(unread)) {
+		push({
+			itemId: QUEUED_ITEM_ID,
+			turnId,
+			clientMessageId: turnId,
+			body: { type: "queued_input", state: "queued", markdown: unread.text },
+			createdAtMs: unread.sentAtMs,
+		});
+	}
+	const pendingRow =
+		unread && !nativeAgentChatPendingQueued(unread) ? unread : undefined;
 	if (pendingRow) {
 		openTurn(PENDING_ITEM_ID, pendingRow.sentAtMs);
 		push({

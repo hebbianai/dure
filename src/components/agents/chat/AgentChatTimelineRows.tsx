@@ -174,6 +174,40 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 	);
 }
 
+/** A person's message. A queued one is the same shape, quieter, and says it
+ * waits for the agent to take it up. */
+function UserBubble({
+	markdown,
+	dimmed = false,
+	queued = false,
+}: {
+	markdown: string;
+	dimmed?: boolean;
+	queued?: boolean;
+}) {
+	const sent = splitDureSendHeader(markdown);
+	return (
+		<article
+			data-selectable
+			className={`ml-auto w-fit max-w-[85%] rounded-lg px-3 py-1.5 break-words whitespace-pre-wrap ${
+				queued
+					? "border border-glass-hairline text-muted-foreground"
+					: "bg-glass-tint-selected text-foreground"
+			} ${
+				dimmed ? "opacity-60 transition-opacity duration-150 hover:opacity-100" : ""
+			}`}
+		>
+			{queued && (
+				<span className="mb-1 block text-[0.85em] text-muted-foreground">
+					{t("agents.chat.queuedInput")}
+				</span>
+			)}
+			{sent && <DureSendCaption header={sent} />}
+			<UserMessageChip markdown={sent ? sent.body : markdown} />
+		</article>
+	);
+}
+
 /** Elapsed time since the live turn's user message — the one moving element
  * while the agent works, so waiting has a visible measure. */
 function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
@@ -329,20 +363,7 @@ function TimelineRow({
 					</div>
 				);
 			}
-			const sent = splitDureSendHeader(body.markdown);
-			return (
-				<article
-					data-selectable
-					className={`ml-auto w-fit max-w-[85%] rounded-lg bg-glass-tint-selected px-3 py-1.5 break-words whitespace-pre-wrap text-foreground ${
-						dimmed
-							? "opacity-60 transition-opacity duration-150 hover:opacity-100"
-							: ""
-					}`}
-				>
-					{sent && <DureSendCaption header={sent} />}
-					<UserMessageChip markdown={sent ? sent.body : body.markdown} />
-				</article>
-			);
+			return <UserBubble markdown={body.markdown} dimmed={dimmed} />;
 		}
 		case "goal_continuation":
 			return (
@@ -359,7 +380,11 @@ function TimelineRow({
 				</ChatDisclosure>
 			);
 		case "queued_input":
-			return null;
+			// Queued input shows only where its text is known here; a Chat
+			// session's queue is the composer's.
+			return body.markdown === undefined ? null : (
+				<UserBubble markdown={body.markdown} queued />
+			);
 		case "pending_answer": {
 			const answer = presentPendingAnswer(body.request.request, body.answer);
 			return (
