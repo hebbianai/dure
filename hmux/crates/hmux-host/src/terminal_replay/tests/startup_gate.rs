@@ -174,6 +174,6 @@ fn key_input_at_the_gate_keeps_the_session() {
     replay
         .apply_agent_state_report_at(sign_in_report(), Instant::now())
         .unwrap();
-    replay.record_controller_key_input();
+    replay.record_controller_key_input().unwrap();
     assert!(!replay.is_stop_boundary());
 }

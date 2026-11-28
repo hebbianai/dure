@@ -1,0 +1,271 @@
+//! A dialog the running program reports open that nothing else reports.
+//!
+//! A program that speaks the Program Status Protocol reports `blocked` while
+//! a dialog of its own waits on the person, including dialogs its provider
+//! adapter never reports: an offer after a turn, a notice the program shows
+//! behind a gateway. Once the program has said so for a short grace, and
+//! while no provider report raised an attention of its own, the Host
+//! publishes that wait as `input_required` with the reason
+//! `terminal_dialog`, so every view reads one fact. It ends when the program
+//! stops reporting `blocked`, and a provider attention always replaces it.
+//!
+//! The grace starts again whenever the dialog may be another one: when the
+//! program reports a dialog of another kind, when the person's keys reach it,
+//! and when a provider attention it stood behind clears (the provider's
+//! `working` after an approval can arrive before the program's own).
+//!
+//! The observed projection (`TerminalReplay::agent_runtime_state`) never
+//! holds this attention, so the provider report fold keeps its own rules.
+//! The published projection is the observed one with the dialog raised over
+//! it; everything outside the fold reads that one.
+use super::TerminalReplay;
+use crate::local_protocol::{
+    AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentRuntimeStateProjection,
+};
+use std::time::{Duration, Instant};
+
+/// How long a program's `blocked` stands before the Host raises it. A
+/// provider reports some of its prompts a moment after the program draws
+/// them; a report within the grace raises its own attention instead, so
+/// such an approval does not first read as a plain input wait. A provider
+/// slower than the grace still replaces the wait once it reports.
+pub(super) const TERMINAL_DIALOG_GRACE: Duration = Duration::from_secs(3);
+
+/// Whether the Host raises, over `observed` at `now`, the dialog whose grace
+/// started at `grace_started`.
+fn raised(
+    observed: &AgentRuntimeStateProjection,
+    grace_started: Option<Instant>,
+    now: Instant,
+) -> bool {
+    observed.lifecycle == AgentRuntimeLifecycle::Running
+        && observed.attention == AgentRuntimeAttention::None
+        && grace_started
+            .is_some_and(|since| now.saturating_duration_since(since) >= TERMINAL_DIALOG_GRACE)
+}
+
+/// `observed` as published. A raised dialog is a person-wait at the prompt,
+/// so it reads as waiting, without background work or progress, and keeps
+/// the attention identity it was raised with until it ends.
+fn present(
+    observed: &AgentRuntimeStateProjection,
+    previous: Option<&AgentRuntimeStateProjection>,
+    raised: bool,
+) -> AgentRuntimeStateProjection {
+    if !raised {
+        return observed.clone();
+    }
+    let attention_id = previous
+        .filter(|previous| previous.input_reason == Some(AgentInputReason::TerminalDialog))
+        .and_then(|previous| previous.attention_id.clone())
+        .unwrap_or_else(|| format!("attention-{}", observed.revision));
+    AgentRuntimeStateProjection {
+        progress: None,
+        activity: AgentRuntimeActivity::Waiting,
+        attention: AgentRuntimeAttention::InputRequired,
+        attention_id: Some(attention_id),
+        background_work: false,
+        input_reason: Some(AgentInputReason::TerminalDialog),
+        ..observed.clone()
+    }
+}
+
+impl TerminalReplay {
+    /// When the open dialog's grace started: when the program reported it,
+    /// or when a provider attention cleared after that.
+    fn dialog_grace_started(&self) -> Option<Instant> {
+        let reported = self.program_status.blocked_since()?;
+        Some(
+            self.provider_attention_cleared_at
+                .map_or(reported, |cleared| reported.max(cleared)),
+        )
+    }
+
+    /// Notes, before the fold publishes `next`, when a provider attention
+    /// cleared.
+    pub(super) fn follow_provider_attention(
+        &mut self,
+        next: &AgentRuntimeStateProjection,
+        now: Instant,
+    ) {
+        let cleared = next.attention == AgentRuntimeAttention::None
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|current| current.attention != AgentRuntimeAttention::None);
+        if cleared {
+            self.provider_attention_cleared_at = Some(now);
+        }
+    }
+
+    /// Publishes the observed projection, with the dialog raised over it
+    /// when it is due, and returns what was published. Every change to the
+    /// observed projection goes through here, so the published one never
+    /// lags it. A new attention identity means nobody has typed since it was
+    /// raised.
+    pub(super) fn publish_agent_runtime_state(
+        &mut self,
+        now: Instant,
+    ) -> Option<AgentRuntimeStateProjection> {
+        let observed = self.agent_runtime_state.as_ref()?;
+        let previous = self.published_agent_runtime_state.as_ref();
+        let published = present(
+            observed,
+            previous,
+            raised(observed, self.dialog_grace_started(), now),
+        );
+        if previous.and_then(|previous| previous.attention_id.as_ref())
+            != published.attention_id.as_ref()
+        {
+            self.attention_input_since_raised = false;
+        }
+        self.published_agent_runtime_state = Some(published.clone());
+        Some(published)
+    }
+
+    /// Whether publishing at `now` would raise the dialog or end it.
+    pub(super) fn terminal_dialog_changes(&self, now: Instant) -> bool {
+        let Some(observed) = self.agent_runtime_state.as_ref() else {
+            return false;
+        };
+        raised(observed, self.dialog_grace_started(), now)
+            != self
+                .published_agent_runtime_state
+                .as_ref()
+                .is_some_and(|published| {
+                    published.input_reason == Some(AgentInputReason::TerminalDialog)
+                })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local_protocol::AgentRuntimeStateSource;
+
+    fn observed(
+        activity: AgentRuntimeActivity,
+        attention: AgentRuntimeAttention,
+    ) -> AgentRuntimeStateProjection {
+        AgentRuntimeStateProjection {
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 7,
+            observed_through_output_seq: 3,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity,
+            attention,
+            attention_id: (attention != AgentRuntimeAttention::None).then(|| "attention-5".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            program_status: None,
+            background_work: false,
+            approval_request: None,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        }
+    }
+
+    #[test]
+    fn a_dialog_is_raised_only_after_its_grace_and_only_over_no_attention() {
+        let opened = Instant::now();
+        let due = opened + TERMINAL_DIALOG_GRACE;
+        let idle = observed(AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None);
+        assert!(!raised(&idle, None, due));
+        assert!(!raised(&idle, Some(opened), due - Duration::from_millis(1)));
+        assert!(raised(&idle, Some(opened), due));
+        assert!(
+            raised(
+                &observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None),
+                Some(opened),
+                due
+            ),
+            "a dialog during a turn waits on the person too"
+        );
+        for attention in [
+            AgentRuntimeAttention::InputRequired,
+            AgentRuntimeAttention::ApprovalRequired,
+            AgentRuntimeAttention::Error,
+        ] {
+            assert!(
+                !raised(
+                    &observed(AgentRuntimeActivity::Waiting, attention),
+                    Some(opened),
+                    due
+                ),
+                "{attention:?} is the provider's own"
+            );
+        }
+        let exited = AgentRuntimeStateProjection {
+            lifecycle: AgentRuntimeLifecycle::Exited,
+            ..idle
+        };
+        assert!(!raised(&exited, Some(opened), due));
+    }
+
+    #[test]
+    fn a_raised_dialog_is_a_person_wait_that_keeps_its_identity() {
+        let working = AgentRuntimeStateProjection {
+            background_work: true,
+            ..observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None)
+        };
+        assert_eq!(present(&working, None, false), working);
+
+        let dialog = present(&working, None, true);
+        assert_eq!(
+            (
+                dialog.activity,
+                dialog.attention,
+                dialog.attention_id.as_deref(),
+                dialog.background_work,
+                dialog.input_reason,
+            ),
+            (
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::InputRequired,
+                Some("attention-7"),
+                false,
+                Some(AgentInputReason::TerminalDialog),
+            )
+        );
+        assert_eq!(
+            (dialog.revision, dialog.turn_completed_count, dialog.source),
+            (
+                working.revision,
+                working.turn_completed_count,
+                working.source
+            )
+        );
+
+        let later = AgentRuntimeStateProjection {
+            revision: 9,
+            ..working.clone()
+        };
+        assert_eq!(
+            present(&later, Some(&dialog), true).attention_id.as_deref(),
+            Some("attention-7"),
+            "the same dialog keeps its attention"
+        );
+        let approval = AgentRuntimeStateProjection {
+            revision: 9,
+            ..observed(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::ApprovalRequired,
+            )
+        };
+        let after_approval = AgentRuntimeStateProjection {
+            revision: 10,
+            ..working
+        };
+        assert_eq!(
+            present(&after_approval, Some(&approval), true)
+                .attention_id
+                .as_deref(),
+            Some("attention-10"),
+            "a dialog raised after another attention is a new one"
+        );
+    }
+}

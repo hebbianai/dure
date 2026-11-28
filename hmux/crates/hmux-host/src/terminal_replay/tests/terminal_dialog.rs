@@ -1,0 +1,446 @@
+use super::super::terminal_dialog::TERMINAL_DIALOG_GRACE;
+use super::*;
+use crate::local_protocol::{AgentInputReason, ProgramStatusState};
+
+const DIALOG: &[u8] = b"\x1b]7501;state=blocked:app=claude-code\x07";
+
+fn reported(ingested: IngestedTerminalOutput) -> AgentRuntimeStateProjection {
+    ingested
+        .agent_runtime_state
+        .expect("the program's status change is published")
+}
+
+fn status_state(projection: &AgentRuntimeStateProjection) -> Option<ProgramStatusState> {
+    projection
+        .program_status
+        .as_ref()
+        .map(|status| status.state)
+}
+
+fn person_wait(
+    projection: &AgentRuntimeStateProjection,
+) -> (
+    AgentRuntimeActivity,
+    AgentRuntimeAttention,
+    Option<AgentInputReason>,
+) {
+    (
+        projection.activity,
+        projection.attention,
+        projection.input_reason,
+    )
+}
+
+const DIALOG_WAIT: (
+    AgentRuntimeActivity,
+    AgentRuntimeAttention,
+    Option<AgentInputReason>,
+) = (
+    AgentRuntimeActivity::Waiting,
+    AgentRuntimeAttention::InputRequired,
+    Some(AgentInputReason::TerminalDialog),
+);
+
+/// Opens a dialog nothing reports and lets its grace pass.
+fn raise_dialog(replay: &mut TerminalReplay) -> (AgentRuntimeStateProjection, Instant) {
+    let reported = reported(replay.ingest_output(DIALOG).unwrap());
+    assert_eq!(
+        reported.attention,
+        AgentRuntimeAttention::None,
+        "within its grace the dialog is the program's status only"
+    );
+    let opened = Instant::now();
+    assert!(replay.expire_agent_runtime_state(opened).unwrap().is_none());
+    let raised = replay
+        .expire_agent_runtime_state(opened + TERMINAL_DIALOG_GRACE)
+        .unwrap()
+        .expect("the grace is up");
+    assert_eq!(raised.revision, reported.revision + 1);
+    (raised, opened)
+}
+
+#[test]
+fn a_dialog_nothing_reports_is_an_input_wait_until_the_program_closes_it() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (raised, opened) = raise_dialog(&mut replay);
+    assert_eq!(person_wait(&raised), DIALOG_WAIT);
+    assert!(raised.attention_id.is_some());
+    assert_eq!(status_state(&raised), Some(ProgramStatusState::Blocked));
+    assert_eq!(replay.agent_runtime_state(), Some(&raised));
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Refused
+    );
+    assert!(!replay.is_semantically_quiescent());
+    assert!(
+        replay
+            .expire_agent_runtime_state(opened + 2 * TERMINAL_DIALOG_GRACE)
+            .unwrap()
+            .is_none(),
+        "one dialog is raised once"
+    );
+
+    let closed = reported(replay.ingest_output(b"\x1b]7501;state=done\x07").unwrap());
+    assert_eq!(closed.revision, raised.revision + 1);
+    assert_eq!(
+        (
+            closed.activity,
+            closed.attention,
+            closed.attention_id,
+            closed.input_reason
+        ),
+        (
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            None,
+            None
+        )
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Eligible
+    );
+    assert!(replay.is_semantically_quiescent());
+}
+
+#[test]
+fn a_new_prompt_mark_closes_the_dialog_too() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    raise_dialog(&mut replay);
+    let closed = reported(replay.ingest_output(b"\x1b]133;A\x07").unwrap());
+    assert_eq!(closed.attention, AgentRuntimeAttention::None);
+    assert_eq!(closed.program_status, None);
+}
+
+#[test]
+fn a_provider_report_of_the_same_prompt_raises_its_own_attention_instead() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    reported(
+        replay
+            .ingest_output(b"\x1b]7501;state=blocked:kind=permission\x07")
+            .unwrap(),
+    );
+    let opened = Instant::now();
+    let approval = applied(
+        replay
+            .apply_agent_state_report_at(
+                state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::ApprovalRequired,
+                    false,
+                ),
+                opened,
+            )
+            .unwrap(),
+    );
+    assert_eq!(approval.input_reason, None);
+    assert!(
+        replay
+            .expire_agent_runtime_state(opened + TERMINAL_DIALOG_GRACE)
+            .unwrap()
+            .is_none(),
+        "the provider's approval is the person-wait"
+    );
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention,
+        AgentRuntimeAttention::ApprovalRequired
+    );
+
+    // The approval is answered. The provider's `working` arrives before the
+    // program reports its own, so the dialog it still reports waits a grace
+    // from the answer instead of flickering back as a wait.
+    let answered = opened + TERMINAL_DIALOG_GRACE;
+    let after = applied(
+        replay
+            .apply_agent_state_report_at(
+                state_report(
+                    AgentRuntimeActivity::Working,
+                    AgentRuntimeAttention::None,
+                    false,
+                ),
+                answered,
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        (after.activity, after.attention, after.input_reason),
+        (
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            None
+        )
+    );
+    assert!(
+        replay
+            .expire_agent_runtime_state(answered + TERMINAL_DIALOG_GRACE / 2)
+            .unwrap()
+            .is_none()
+    );
+    // A program that still reports it a grace later shows a dialog of its own.
+    let lasting = replay
+        .expire_agent_runtime_state(answered + TERMINAL_DIALOG_GRACE)
+        .unwrap()
+        .expect("the dialog outlasted its grace");
+    assert_eq!(person_wait(&lasting), DIALOG_WAIT);
+    assert_ne!(lasting.attention_id, approval.attention_id);
+
+    let resumed = reported(
+        replay
+            .ingest_output(b"\x1b]7501;state=working\x07")
+            .unwrap(),
+    );
+    assert_eq!(
+        (resumed.activity, resumed.attention, resumed.input_reason),
+        (
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            None
+        ),
+        "the turn the provider reported resumes"
+    );
+}
+
+/// The person answers a raised dialog and the program draws a permission
+/// prompt at once, with no rest between. That prompt is another dialog: it
+/// waits its own grace, so the provider's approval raises its own episode
+/// and is announced as one.
+#[test]
+fn a_permission_prompt_that_replaces_a_dialog_gets_its_own_approval() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (raised, _) = raise_dialog(&mut replay);
+    let replaced = reported(
+        replay
+            .ingest_output(b"\x1b]7501;state=blocked:kind=permission\x07")
+            .unwrap(),
+    );
+    assert_eq!(
+        (replaced.attention, replaced.input_reason),
+        (AgentRuntimeAttention::None, None),
+        "a dialog of another kind waits its own grace"
+    );
+    let replaced_at = Instant::now();
+    assert!(
+        replay
+            .expire_agent_runtime_state(replaced_at + TERMINAL_DIALOG_GRACE / 2)
+            .unwrap()
+            .is_none()
+    );
+    let approval = applied(
+        replay
+            .apply_agent_state_report_at(
+                state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::ApprovalRequired,
+                    false,
+                ),
+                replaced_at + TERMINAL_DIALOG_GRACE / 2,
+            )
+            .unwrap(),
+    );
+    assert_eq!(approval.attention, AgentRuntimeAttention::ApprovalRequired);
+    assert_eq!(approval.input_reason, None);
+    assert_ne!(approval.attention_id, raised.attention_id);
+}
+
+#[test]
+fn provider_reports_under_the_dialog_keep_it_and_never_take_it_over() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (raised, opened) = raise_dialog(&mut replay);
+
+    // A waiting report keeps the current attention episode; the dialog is
+    // not the provider's, so its own state stays free of it.
+    let counted = applied(
+        replay
+            .apply_agent_state_report_at(
+                state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::None,
+                    true,
+                ),
+                opened + TERMINAL_DIALOG_GRACE,
+            )
+            .unwrap(),
+    );
+    assert_eq!(person_wait(&counted), DIALOG_WAIT);
+    assert_eq!(counted.attention_id, raised.attention_id);
+    assert_eq!(
+        counted.turn_completed_count,
+        raised.turn_completed_count + 1
+    );
+    assert_eq!(
+        replay.agent_runtime_state.as_ref().unwrap().attention,
+        AgentRuntimeAttention::None
+    );
+
+    let closed = reported(replay.ingest_output(b"\x1b]7501;state=idle\x07").unwrap());
+    assert_eq!(closed.attention, AgentRuntimeAttention::None);
+    assert_eq!(closed.attention_id, None);
+}
+
+#[test]
+fn a_dialog_during_a_turn_waits_on_the_person_and_the_turn_goes_on_after_it() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    applied(
+        replay
+            .apply_agent_state_report_at(
+                state_report(
+                    AgentRuntimeActivity::Working,
+                    AgentRuntimeAttention::None,
+                    false,
+                ),
+                Instant::now(),
+            )
+            .unwrap(),
+    );
+    let (raised, _) = raise_dialog(&mut replay);
+    assert_eq!(person_wait(&raised), DIALOG_WAIT);
+
+    let resumed = reported(
+        replay
+            .ingest_output(b"\x1b]7501;state=working\x07")
+            .unwrap(),
+    );
+    assert_eq!(
+        (resumed.activity, resumed.attention),
+        (AgentRuntimeActivity::Working, AgentRuntimeAttention::None)
+    );
+}
+
+#[test]
+fn a_raised_dialog_takes_no_attention_response() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (raised, _) = raise_dialog(&mut replay);
+    assert!(
+        !replay.attention_response_admitted(raised.attention_id.as_deref().unwrap()),
+        "nothing reported an answer the Host could write"
+    );
+}
+
+/// A fresh agent's brief waits out a dialog the program reports open for as
+/// long as it stays open (#909). The wait raised over it after the grace
+/// changes what the agent reads as, not what the brief waits for.
+#[test]
+fn a_fresh_brief_keeps_waiting_through_a_raised_dialog() {
+    let mut provider_ready = replay_with_limits(TerminalReplayLimits::default());
+    provider_ready
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    let mut process_observed = replay_with_limits(TerminalReplayLimits::default());
+    process_observed
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+            AgentProvider::Codex,
+        )))
+        .unwrap();
+    process_observed
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    for (mut replay, target) in [
+        (provider_ready, fresh_agent_prompt_target()),
+        (
+            process_observed,
+            process_observed_fresh_agent_prompt_target("codex"),
+        ),
+    ] {
+        let (raised, _) = raise_dialog(&mut replay);
+        assert_eq!(person_wait(&raised), DIALOG_WAIT, "{target:?}");
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Pending,
+            "{target:?} waits, not refused: its one attempt is still ahead"
+        );
+        assert_eq!(replay.prepare_agent_prompt(&target), None, "{target:?}");
+
+        reported(replay.ingest_output(b"\x1b]7501;state=idle\x07").unwrap());
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible,
+            "{target:?}"
+        );
+    }
+}
+
+/// The person picks an option and confirms it in the terminal. That Enter
+/// answers the dialog (#880), so it holds prompts until the program reports
+/// itself at rest, and the wait stays raised until then too.
+#[test]
+fn a_raised_dialog_answered_in_the_terminal_ends_once_the_program_rests() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (raised, _) = raise_dialog(&mut replay);
+    // The person's keys may answer it, so the raised wait ends with them and
+    // its end is published at once: whatever the program shows next starts
+    // an episode of its own.
+    let answering = replay
+        .record_controller_key_input()
+        .unwrap()
+        .expect("the person's keys end the raised wait");
+    assert_eq!(
+        (answering.attention, answering.input_reason),
+        (AgentRuntimeAttention::None, None)
+    );
+    assert_eq!(answering.revision, raised.revision + 1);
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Refused,
+        "the program's dialog still holds prompts"
+    );
+    assert!(
+        replay
+            .expire_agent_runtime_state(Instant::now())
+            .unwrap()
+            .is_none(),
+        "a dialog still reported waits a grace from the keys"
+    );
+
+    let closed = reported(replay.ingest_output(b"\x1b]7501;state=done\x07").unwrap());
+    assert_eq!(
+        person_wait(&closed),
+        (
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            None
+        )
+    );
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Eligible
+    );
+    assert!(replay.is_semantically_quiescent());
+}
+
+#[test]
+fn the_agents_exit_ends_its_dialog_and_a_successor_starts_without_it() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (_, opened) = raise_dialog(&mut replay);
+    let exited = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (exited.attention, exited.input_reason),
+        (AgentRuntimeAttention::None, None)
+    );
+
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap()
+        .unwrap();
+    assert!(
+        replay
+            .expire_agent_runtime_state(opened + 2 * TERMINAL_DIALOG_GRACE)
+            .unwrap()
+            .is_none(),
+        "the previous agent's dialog is not the successor's"
+    );
+}

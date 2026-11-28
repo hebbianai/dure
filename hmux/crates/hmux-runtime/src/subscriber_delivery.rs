@@ -697,6 +697,7 @@ mod tests {
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,
+                input_reason: None,
             }),
             provider_conversation_identity: None,
             recovered_presentation: None,
@@ -937,6 +938,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
         let observer = delivery(SnapshotProjection::new(false, false));

@@ -267,6 +267,10 @@ async fn refresh_children(
 pub(crate) enum ChildOutcome {
     TurnCompleted,
     InputRequired,
+    /// A dialog the child's program shows in its terminal, which its
+    /// provider never asked about. It is answered in that terminal; prompts
+    /// sent to the child wait until it closes.
+    DialogOpen,
     ApprovalRequired,
     Error,
     Exited,
@@ -296,6 +300,7 @@ impl ChildOutcome {
         match self {
             Self::TurnCompleted => "turn_completed",
             Self::InputRequired => "input_required",
+            Self::DialogOpen => "dialog_open",
             Self::ApprovalRequired => "approval_required",
             Self::Error => "error",
             Self::Exited => "exited",
@@ -324,7 +329,8 @@ async fn deliver_outcome(
     if notify == ChildResultNotifyV1::None {
         return Ok(());
     }
-    let Some(observed) = observe_child(state, child).await? else {
+    let turns_reported = ChildOutcome::TurnCompleted.reported_under(notify);
+    let Some(observed) = observe_child(state, child, turns_reported).await? else {
         return Ok(());
     };
     if child.delivered.as_deref() == Some(observed.marker.as_str()) {
@@ -495,6 +501,7 @@ fn already_opened(error: &BackendDispatchError) -> bool {
 async fn observe_child(
     state: &ServiceState,
     child: &mut LinkedChild,
+    turns_reported: bool,
 ) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
     let observed = {
         let _guard = state.agent_operations.acquire(&child.agent_id).await;
@@ -529,6 +536,13 @@ async fn observe_child(
     let Some(outcome) = classify(&inspection) else {
         return Ok(None);
     };
+    let outcome = heard_first(
+        outcome,
+        &authority.terminal_epoch,
+        &inspection,
+        child.delivered.as_deref(),
+        turns_reported,
+    );
     let count = inspection.turn_completed_count().unwrap_or(0);
     let marker = outcome_marker(outcome, &authority.terminal_epoch, &inspection);
     // Only an answered turn has a final response; a pending question or
@@ -630,6 +644,9 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
         return Some(ChildOutcome::Exited);
     }
     match runtime.attention {
+        AgentRuntimeAttention::InputRequired if inspection.has_terminal_dialog() => {
+            return Some(ChildOutcome::DialogOpen);
+        }
         AgentRuntimeAttention::InputRequired => return Some(ChildOutcome::InputRequired),
         AgentRuntimeAttention::ApprovalRequired => return Some(ChildOutcome::ApprovalRequired),
         AgentRuntimeAttention::Error => return Some(ChildOutcome::Error),
@@ -637,6 +654,28 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
     }
     (inspection.is_agent_quiescent() && inspection.turn_completed_count().unwrap_or(0) > 0)
         .then_some(ChildOutcome::TurnCompleted)
+}
+
+/// What the parent hears now, given the child's current `outcome` and the
+/// marker it last received. A turn that finished just before its program
+/// opened a dialog is still the parent's answer, so the parent hears that
+/// turn first, with its result, then the dialog. A turn it already heard,
+/// or a policy that reports no turns, goes straight to the dialog.
+fn heard_first(
+    outcome: ChildOutcome,
+    terminal_epoch: &str,
+    inspection: &HmuxSessionInspection,
+    delivered: Option<&str>,
+    turns_reported: bool,
+) -> ChildOutcome {
+    let turn = ChildOutcome::TurnCompleted;
+    let unheard_turn = inspection.turn_completed_count().unwrap_or(0) > 0
+        && delivered != Some(outcome_marker(turn, terminal_epoch, inspection).as_str());
+    if outcome == ChildOutcome::DialogOpen && turns_reported && unheard_turn {
+        turn
+    } else {
+        outcome
+    }
 }
 
 /// Distinguishes this outcome from every earlier one of the same Run. A
@@ -654,8 +693,12 @@ pub(crate) fn outcome_marker(
     let count = inspection.turn_completed_count().unwrap_or(0);
     let marker = format!("{}:{terminal_epoch}:{count}", outcome.code());
     match inspection.attention_id() {
-        Some(attention_id) => format!("{marker}:{attention_id}"),
-        None => marker,
+        // A finished turn is known by its count alone, also while a dialog
+        // its program opened after it is pending.
+        Some(attention_id) if outcome != ChildOutcome::TurnCompleted => {
+            format!("{marker}:{attention_id}")
+        }
+        _ => marker,
     }
 }
 
@@ -761,6 +804,10 @@ pub(crate) fn result_message(
             "finished a turn and is waiting for more work",
         ),
         ChildOutcome::InputRequired => (format!("{name} needs input"), "is waiting for input"),
+        ChildOutcome::DialogOpen => (
+            format!("{name} has a dialog open"),
+            "has a dialog open in its terminal, which is answered there",
+        ),
         ChildOutcome::ApprovalRequired => (
             format!("{name} needs approval"),
             "is waiting for an approval",
@@ -809,6 +856,10 @@ pub(crate) fn result_message(
         ChildOutcome::Exited | ChildOutcome::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
+        // `dure send` is refused while the dialog is open.
+        ChildOutcome::DialogOpen => format!(
+            "Read its {record} with `{command} {target}` and answer the dialog there; `dure send {name}` is refused until it closes."
+        ),
         _ => format!(
             "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."
         ),
@@ -948,6 +999,20 @@ mod tests {
         for (observed, expected) in cases {
             assert_eq!(classify(&observed), expected);
         }
+        // The Host's own wait for a dialog in the terminal has its own
+        // outcome; a reason this backend does not know is plain input.
+        let mut dialog = runtime("waiting", "input_required", "1");
+        dialog["input_reason"] = json!("terminal_dialog");
+        assert_eq!(
+            classify(&inspection("ready", dialog)),
+            Some(ChildOutcome::DialogOpen)
+        );
+        let mut newer = runtime("waiting", "input_required", "1");
+        newer["input_reason"] = json!("signed_out");
+        assert_eq!(
+            classify(&inspection("ready", newer)),
+            Some(ChildOutcome::InputRequired)
+        );
         let mut background = runtime("waiting", "none", "1");
         background["background_work"] = json!(true);
         assert_eq!(classify(&inspection("ready", background)), None);
@@ -998,6 +1063,48 @@ mod tests {
                 &inspection("exited", runtime("waiting", "none", "2"))
             ),
             "exited:terminal"
+        );
+    }
+
+    /// A child finishes its turn and its program then shows a dialog that
+    /// outlasts the grace. The parent still hears the turn, with its result,
+    /// before it hears about the dialog, and hears that turn only once.
+    #[test]
+    fn a_turn_finished_before_a_dialog_is_heard_first() {
+        let mut state = runtime("waiting", "input_required", "2");
+        state["attention_id"] = json!("attention-5");
+        state["input_reason"] = json!("terminal_dialog");
+        let dialog = inspection("ready", state);
+        let turn = outcome_marker(ChildOutcome::TurnCompleted, "terminal", &dialog);
+        assert_eq!(turn, "turn_completed:terminal:2", "the turn's own marker");
+        let heard = |delivered: Option<&str>, turns_reported| {
+            heard_first(
+                ChildOutcome::DialogOpen,
+                "terminal",
+                &dialog,
+                delivered,
+                turns_reported,
+            )
+        };
+        assert_eq!(heard(None, true), ChildOutcome::TurnCompleted);
+        assert_eq!(
+            heard(Some("turn_completed:terminal:1"), true),
+            ChildOutcome::TurnCompleted
+        );
+        assert_eq!(heard(Some(&turn), true), ChildOutcome::DialogOpen);
+        assert_eq!(
+            heard(None, false),
+            ChildOutcome::DialogOpen,
+            "no turns reported"
+        );
+        assert_eq!(
+            heard_first(ChildOutcome::InputRequired, "terminal", &dialog, None, true),
+            ChildOutcome::InputRequired,
+            "a question the provider asked is its own outcome"
+        );
+        assert_eq!(
+            outcome_marker(ChildOutcome::DialogOpen, "terminal", &dialog),
+            "dialog_open:terminal:2:attention-5"
         );
     }
 
@@ -1192,6 +1299,11 @@ mod tests {
                 ChildOutcome::InputRequired,
                 "fix-12 needs input",
                 "is waiting for input",
+            ),
+            (
+                ChildOutcome::DialogOpen,
+                "fix-12 has a dialog open",
+                "has a dialog open in its terminal, which is answered there",
             ),
             (
                 ChildOutcome::ApprovalRequired,

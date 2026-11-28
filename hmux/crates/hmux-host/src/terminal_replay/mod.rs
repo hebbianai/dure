@@ -23,6 +23,7 @@ mod osc_scanner;
 mod program_status;
 mod tab_stop_repaint;
 mod terminal_core;
+mod terminal_dialog;
 #[cfg(feature = "ghostty-core-proof")]
 mod terminal_history_transfer;
 #[cfg(not(feature = "ghostty-core-proof"))]
@@ -471,7 +472,18 @@ pub struct TerminalReplay {
     working_directory: Option<WorkingDirectoryProjection>,
     execution_location: Option<ExecutionLocationProjection>,
     agent_identity: Option<AgentIdentityProjection>,
+    // What providers, controllers and the process lifecycle reported: the
+    // projection the observation folds read and write. It never holds the
+    // attention the Host raises for a terminal dialog.
     agent_runtime_state: Option<AgentRuntimeStateProjection>,
+    // `agent_runtime_state` as published, with a dialog the program reports
+    // open raised over it (see `terminal_dialog`). Snapshots, quiescence,
+    // stop boundaries and key-input tracking read this one; prompt admission
+    // and attention responses read the observed one.
+    published_agent_runtime_state: Option<AgentRuntimeStateProjection>,
+    // When a provider attention last cleared: a dialog the program still
+    // reports then waits its grace again (see `terminal_dialog`).
+    provider_attention_cleared_at: Option<Instant>,
     agent_runtime_changed_at: Option<Instant>,
     agent_progress: agent_progress::ProgressTracker,
     program_status: program_status::ProgramStatus,
@@ -822,6 +834,8 @@ impl TerminalReplay {
             execution_location: None,
             agent_identity: None,
             agent_runtime_state: None,
+            published_agent_runtime_state: None,
+            provider_attention_cleared_at: None,
             agent_runtime_changed_at: None,
             agent_progress: Default::default(),
             program_status: Default::default(),
@@ -872,6 +886,8 @@ impl TerminalReplay {
             execution_location: None,
             agent_identity: None,
             agent_runtime_state: None,
+            published_agent_runtime_state: None,
+            provider_attention_cleared_at: None,
             agent_runtime_changed_at: None,
             agent_progress: Default::default(),
             program_status: Default::default(),
@@ -1012,7 +1028,8 @@ impl TerminalReplay {
                 label,
             })
         }));
-        let program_status = self.program_status.ingest(bytes);
+        let received_at = Instant::now();
+        let program_status = self.program_status.ingest(bytes, received_at);
         #[cfg(feature = "ghostty-core-proof")]
         let state_changed = presentation_changed || !terminal_events.is_empty();
         #[cfg(not(feature = "ghostty-core-proof"))]
@@ -1034,7 +1051,7 @@ impl TerminalReplay {
         self.output_seq = output_seq;
         self.retained.push(delta.clone());
         let agent_runtime_state = if program_status.records_changed {
-            self.program_status_changed()?
+            self.program_status_changed(received_at)?
         } else {
             None
         };
@@ -1189,9 +1206,10 @@ impl TerminalReplay {
         self.agent_runtime_state.is_some()
     }
 
+    /// The published projection, as every observer receives it.
     #[must_use]
     pub fn agent_runtime_state(&self) -> Option<&AgentRuntimeStateProjection> {
-        self.agent_runtime_state.as_ref()
+        self.published_agent_runtime_state.as_ref()
     }
 
     pub fn observe_provider_conversation_identity(
@@ -1291,6 +1309,11 @@ impl TerminalReplay {
         }
     }
 
+    /// Reads the observed projection, not the published one: a dialog the
+    /// program reports open already decides admission through its `blocked`
+    /// record (a fresh brief waits, a prompt to a running conversation
+    /// refuses), and the wait raised over it must not turn that wait into a
+    /// refusal. Both carry the same revision.
     #[must_use]
     pub fn agent_prompt_admission(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
         if target.is_fresh() && self.fresh_agent_prompt_consumed {
@@ -1636,7 +1659,9 @@ impl TerminalReplay {
     /// Expires transient controller observations without inventing semantic completion.
     /// This never inspects terminal output. A single Host-owned deadline is
     /// revision-fenced so refreshed observations and every later typed state
-    /// win without spawning stale timer mutations.
+    /// win without spawning stale timer mutations. The same poll raises a
+    /// dialog the program has reported open for its grace (see
+    /// `terminal_dialog`).
     pub fn expire_agent_runtime_state(
         &mut self,
         now: Instant,
@@ -1672,6 +1697,10 @@ impl TerminalReplay {
             };
         }
         if let Some(projection) = self.expire_progress(now)? {
+            return Ok(Some(projection));
+        }
+        // A dialog the program reports open is raised once its grace is up.
+        if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
         let Some(deadline) = self.working_deadline else {
@@ -1778,6 +1807,9 @@ impl TerminalReplay {
         }
         let previous_progress = self.agent_progress.clone();
         let previous_agent_runtime_state = self.agent_runtime_state.clone();
+        let previous_published_agent_runtime_state = self.published_agent_runtime_state.clone();
+        let previous_provider_attention_cleared_at = self.provider_attention_cleared_at;
+        let previous_attention_input_since_raised = self.attention_input_since_raised;
         let previous_agent_runtime_changed_at = self.agent_runtime_changed_at;
         let previous_controller_input = self.pending_controller_input;
         let previous_interrupt_requested = self.interrupt_requested;
@@ -1809,6 +1841,9 @@ impl TerminalReplay {
         if result.is_err() {
             self.agent_progress = previous_progress;
             self.agent_runtime_state = previous_agent_runtime_state;
+            self.published_agent_runtime_state = previous_published_agent_runtime_state;
+            self.provider_attention_cleared_at = previous_provider_attention_cleared_at;
+            self.attention_input_since_raised = previous_attention_input_since_raised;
             self.agent_runtime_changed_at = previous_agent_runtime_changed_at;
             self.pending_controller_input = previous_controller_input;
             self.interrupt_requested = previous_interrupt_requested;
@@ -1957,14 +1992,6 @@ impl TerminalReplay {
                 .and_then(|current| current.attention_id.clone())
                 .or_else(|| Some(format!("attention-{revision}"))),
         };
-        if attention_id
-            != self
-                .agent_runtime_state
-                .as_ref()
-                .and_then(|current| current.attention_id.clone())
-        {
-            self.attention_input_since_raised = false;
-        }
         let turn_completed_count = self
             .agent_runtime_state
             .as_ref()
@@ -1998,10 +2025,13 @@ impl TerminalReplay {
             held_prompts: self.held_prompts_projection(observation.lifecycle),
             turn_failure,
             startup_gate,
+            // Providers never give one; see `terminal_dialog`.
+            input_reason: None,
         };
-        self.agent_runtime_state = Some(projection.clone());
+        self.follow_provider_attention(&projection, now);
+        self.agent_runtime_state = Some(projection);
         self.agent_runtime_changed_at = Some(now);
-        Ok(Some(projection))
+        Ok(self.publish_agent_runtime_state(now))
     }
 
     pub(crate) fn prepare_resize(

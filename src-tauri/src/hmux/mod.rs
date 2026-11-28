@@ -780,6 +780,11 @@ pub struct ObserverAgentRuntimeState {
     /// older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<ObserverHeldPrompts>,
+    /// Why the Host reports `input_required` itself, such as a dialog the
+    /// program shows in its terminal. Only beside `input_required`; omitted
+    /// otherwise and by older Hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_reason: Option<&'static str>,
 }
 
 /// Agent prompts the Host refused because unsent input stands at the
@@ -2399,6 +2404,9 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
             count: held.count,
             since_unix_ms: held.since_unix_ms,
         }),
+        input_reason: state
+            .input_reason
+            .map(hmux_session_protocol::AgentInputReason::as_str),
     }
 }
 
@@ -2993,6 +3001,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         });
         assert_eq!(projected.turn_completed_count, "3");
         assert_eq!(projected.activity, "waiting");
@@ -3024,6 +3033,7 @@ mod tests {
             }),
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         });
         assert_eq!(
             serde_json::to_value(projected).unwrap()["heldPrompts"],

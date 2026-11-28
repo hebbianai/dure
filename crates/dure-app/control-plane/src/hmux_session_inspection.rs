@@ -145,6 +145,17 @@ impl HmuxSessionInspection {
             .is_some_and(AgentRuntimeState::is_signed_out)
     }
 
+    /// Whether the input the Host waits on is a dialog the program shows in
+    /// its terminal, which the provider never asked about: it is answered in
+    /// that terminal, and prompts wait until it closes.
+    pub(crate) fn has_terminal_dialog(&self) -> bool {
+        self.agent_runtime_state.as_ref().is_some_and(|state| {
+            state.attention == AgentRuntimeAttention::InputRequired
+                && state.input_reason.as_deref()
+                    == Some(hmux_session_protocol::AgentInputReason::TerminalDialog.as_str())
+        })
+    }
+
     pub(crate) fn is_agent_quiescent(&self) -> bool {
         self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.lifecycle == AgentRuntimeLifecycle::Running
@@ -363,6 +374,12 @@ pub(crate) struct AgentRuntimeState {
     /// `turn_failure`.
     #[serde(default)]
     startup_gate: Option<String>,
+    /// Why the Host itself reports `input_required` when no provider report
+    /// asked for input, such as a dialog the program shows in its terminal.
+    /// Kept as its token like `turn_failure`, so a reason this backend does
+    /// not know reads as a plain input wait.
+    #[serde(default)]
+    input_reason: Option<String>,
 }
 
 impl AgentRuntimeState {

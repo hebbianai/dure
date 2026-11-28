@@ -184,6 +184,33 @@ impl AgentStartupGate {
     }
 }
 
+/// Why the Host itself reports `input_required` when no provider report
+/// asked for input. Every subscriber decodes it without negotiation, so a
+/// reason a newer Host adds reads as `Unknown`, a plain input wait, instead
+/// of failing the whole frame.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentInputReason {
+    /// The running program reports a dialog open in its terminal (OSC 7501
+    /// `blocked`) and its provider reported nothing for it. The person
+    /// answers it in the terminal; it ends when the program stops reporting
+    /// `blocked`.
+    TerminalDialog,
+    /// A reason this build does not know yet: read it as a plain input wait.
+    #[serde(other)]
+    Unknown,
+}
+
+impl AgentInputReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TerminalDialog => "terminal_dialog",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Why a provider turn ended on an API error, as its adapter read it from the
 /// provider's own failure event; it is never inferred from terminal output.
 /// The vocabulary is provider-neutral and matches the structured drivers'
@@ -376,10 +403,11 @@ pub struct AgentRuntimeStateProjection {
     // frames deserialize to zero, so older peers stay compatible.
     #[serde(default, with = "super::json_u64", skip_serializing_if = "u64_is_zero")]
     pub turn_completed_count: u64,
-    /// What the running program reported about itself through OSC 7501.
-    /// Additive and presentation-only: it never feeds the semantic fields
-    /// above, and it is present only while the agent is running. Boxed so
-    /// snapshot frames carrying this projection stay compact.
+    /// What the running program reported about itself through OSC 7501,
+    /// present only while the agent is running. Boxed so snapshot frames
+    /// carrying this projection stay compact. Only one report feeds the
+    /// semantic fields above: a dialog it reports open that nothing else
+    /// reports, raised as `input_required` (see `input_reason`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_status: Option<Box<super::ProgramStatusProjection>>,
     /// The provider's turn ended and its prompt accepts input, but background
@@ -413,6 +441,12 @@ pub struct AgentRuntimeStateProjection {
     /// it; Hosts advertise it with `agent_runtime_sign_in_gate_v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_gate: Option<AgentStartupGate>,
+    /// Why the Host reports `input_required` itself, when no provider report
+    /// raised it. Only beside a running `input_required`, and kept for exactly
+    /// that attention. Additive, so older decoders read a plain input wait
+    /// and older Hosts never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_reason: Option<AgentInputReason>,
 }
 
 /// How many agent prompts unsent input holds back, and since when. The Host
@@ -497,6 +531,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("held_prompts", &self.held_prompts)
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
+            .field("input_reason", &self.input_reason)
             .finish()
     }
 }

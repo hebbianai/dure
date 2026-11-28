@@ -393,7 +393,8 @@ enum LaunchPromptState {
 /// A provider that already finished a turn took the launch prompt up; one
 /// working on its first turn started on it. One asking for input before its
 /// first turn is stopped ahead of it. Anything else, such as the waiting state
-/// of a provider that is still starting, is not evidence yet.
+/// of a provider that is still starting or a dialog its program shows that
+/// the provider never asked about, is not evidence yet.
 fn launch_prompt_state(
     state: &hmux_client::AgentRuntimeStateDescriptor,
     terminal_epoch: &str,
@@ -411,7 +412,10 @@ fn launch_prompt_state(
         LaunchPromptState::Settled(LaunchPromptObservation::TakenUp)
     } else if state.activity == hmux_client::AgentRuntimeActivity::Working {
         LaunchPromptState::TurnStarted
-    } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired {
+    } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
+        // A reason this build does not know reads as a plain input wait.
+        && state.input_reason != Some(hmux_client::AgentInputReason::TerminalDialog)
+    {
         LaunchPromptState::Settled(LaunchPromptObservation::InputRequired)
     } else {
         LaunchPromptState::Pending
@@ -483,6 +487,7 @@ mod launch_prompt_tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         }
     }
 
@@ -558,6 +563,31 @@ mod launch_prompt_tests {
                 "{lifecycle:?} {activity:?} {attention:?} turns={turns}"
             );
         }
+        // The Host raised the input wait for a dialog the provider never
+        // asked about: that is no sign-in gate, so the watch goes on.
+        let dialog = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::TerminalDialog),
+            ..state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::InputRequired,
+                "0",
+            )
+        };
+        assert_eq!(read(&dialog), None);
+        // A reason a newer Host adds is a plain input wait.
+        let unknown = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::Unknown),
+            ..dialog
+        };
+        let plain = state(
+            Lifecycle::Running,
+            Activity::Waiting,
+            Attention::InputRequired,
+            "0",
+        );
+        assert_eq!(read(&unknown), read(&plain));
+        assert_ne!(read(&plain), None);
     }
 
     /// Claude Code 2.1.325 with a missing or expired login reports the

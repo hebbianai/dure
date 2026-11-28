@@ -190,6 +190,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					continuesAtMs: recoveryWaits[agent.id],
+					terminalDialog: runtimeStates[agent.sessionId]?.inputReason === "terminal_dialog",
 				}, diffBadges[agent.id] ? normalizeDiffBadge(diffBadges[agent.id]) : undefined,
 				sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
 			};
@@ -215,6 +216,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					// The backend's wait itself, not the row's words for it.
 					continuesAtMs: agent && recoveryWaits[agent.id],
+					terminalDialog: agent !== undefined && runtimeStates[agent.sessionId]?.inputReason === "terminal_dialog",
 				}, space.agentId && diffBadges[space.agentId] ? normalizeDiffBadge(diffBadges[space.agentId]) : undefined,
 				agent && sessionAccountSummary(agent, accounts),
 				agent && agentRelation(relations, shells, agent.id)),

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	parseProgramStatus,
 	programStatusNotice,
+	readableProgramMessage,
 	waitingProgramStatusNotice,
 } from "./programStatus";
 
@@ -142,5 +143,23 @@ describe("waitingProgramStatusNotice", () => {
 				undefined,
 			),
 		).toEqual({ kind: "auth" });
+	});
+});
+
+describe("readableProgramMessage", () => {
+	it("keeps words for the person and drops a label for the state", () => {
+		for (const words of [
+			"Which branch?",
+			"approve Bash: ./scripts/build.sh",
+			"Auto mode can't check actions",
+			"ready.",
+			"どのブランチ？",
+			"2 files changed",
+		]) {
+			expect(readableProgramMessage(words), words).toBe(true);
+		}
+		for (const label of ["dialog open", "input needed", "permission prompt"]) {
+			expect(readableProgramMessage(label), label).toBe(false);
+		}
 	});
 });

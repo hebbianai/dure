@@ -127,11 +127,14 @@ impl<'a> PreparedInput<'a> {
         // Any keypress may answer a raised attention; focus and pointer
         // reports cannot. An attention response is itself the answer, so a
         // second one for the same attention refuses.
-        if start == 0 && !prefix.is_empty() && self.effect.may_answer_attention() {
-            host.record_controller_key_input(fence)
-                .map_err(InputTransactionFailure::after_write)?;
-        }
-        let runtime_state = if prefix.is_empty() {
+        let key_input_state =
+            if start == 0 && !prefix.is_empty() && self.effect.may_answer_attention() {
+                host.record_controller_key_input(fence)
+                    .map_err(InputTransactionFailure::after_write)?
+            } else {
+                None
+            };
+        let folded_state = if prefix.is_empty() {
             None
         } else {
             match self.effect.draft_fold() {
@@ -165,6 +168,9 @@ impl<'a> PreparedInput<'a> {
                 }
             }
         };
+        // A fold after the keys publishes a later revision that already
+        // carries what the keys ended.
+        let runtime_state = folded_state.or(key_input_state);
         if progress.pending {
             return Ok(InputStep::Pending(runtime_state));
         }
