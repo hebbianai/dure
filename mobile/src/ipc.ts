@@ -1,5 +1,5 @@
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
-import type { HubAgentSetting } from "@/lib/hub/agentSettingWire";
+import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { demoInvoke } from "./demo/demoInvoke";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -219,7 +219,7 @@ export interface SessionAccountOutcome {
 export interface AgentSettingOutcome {
   applied: boolean;
   detail: string | null;
-  code: string | null;
+  code: HubAgentSettingRefusal | null;
 }
 
 /** Rust `ConversationRefusal`: why the computer answered without a transcript or did not write a prompt. */

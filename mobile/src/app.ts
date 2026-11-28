@@ -63,6 +63,7 @@ import {
   type AgentSettingAction,
   agentSettingActions,
   agentSettingRefusalText,
+  agentSettingShown,
 } from "./agentSettings";
 import { renderLaunchScreen } from "./launchView";
 import {
@@ -2311,19 +2312,29 @@ export function startApp(root: HTMLElement): () => void {
 
   /**
    * Ask the computer to apply one setting, such as a mute. The row's state
-   * comes from the catalog, so it is read again once the change is applied.
+   * comes from the catalog, so it is read again whatever the answer: a
+   * refusal for a silent screen, or a lost answer, may still have applied it.
    */
   async function changeAgentSetting(action: AgentSettingAction): Promise<void> {
+    let applied = false;
+    let refusal: string | undefined;
     try {
       const answer = await ipc.hubSetAgentSetting(action.hubId, action.agentId, action.setting);
-      if (!answer.applied) {
-        setState({ banner: agentSettingRefusalText(answer.code) });
-        return;
-      }
-      report(action.done);
-      void census();
+      applied = answer.applied;
+      if (applied) report(action.done);
+      else refusal = agentSettingRefusalText(answer.code);
     } catch (error) {
-      setState({ banner: describeError(error) });
+      refusal = describeError(error);
+    }
+    try {
+      await census();
+      // The computer answers just before it republishes its catalog; when
+      // this read came first, the next one carries the change.
+      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await census();
+    } finally {
+      // A full read clears the banner, its own place for a failure, so the
+      // refusal is shown once the reads are done.
+      if (refusal !== undefined) setState({ banner: refusal });
     }
   }
 

@@ -1,6 +1,6 @@
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import { beforeEach, describe, expect, it } from "vitest";
-import { agentSettingActions, agentSettingRefusalText } from "./agentSettings";
+import { agentSettingActions, agentSettingRefusalText, agentSettingShown } from "./agentSettings";
 import type { HubSessions } from "./allSessions";
 import type { HubProbeSession } from "./ipc";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -85,13 +85,31 @@ describe("agentSettingActions", () => {
   });
 });
 
+describe("agentSettingShown", () => {
+  const [mute] = agentSettingActions([hub("hub-a", [row("s-1", offered)])], "s-1");
+
+  it("waits until the computer's row carries the value it applied", () => {
+    expect(agentSettingShown([hub("hub-a", [row("s-1", offered)])], mute)).toBe(false);
+    expect(agentSettingShown([hub("hub-a", [row("s-1", { ...offered, notificationsMuted: true })])], mute))
+      .toBe(true);
+  });
+
+  it("reads only the computer that applied it, and stops waiting for a row that is gone", () => {
+    const elsewhere = hub("hub-b", [row("s-1", { ...offered, notificationsMuted: true })]);
+
+    expect(agentSettingShown([elsewhere, hub("hub-a", [row("s-1", offered)])], mute)).toBe(false);
+    expect(agentSettingShown([hub("hub-a", [])], mute)).toBe(true);
+  });
+});
+
 describe("agentSettingRefusalText", () => {
-  it("names what the person can do, and falls back for a code it does not know", () => {
+  it("names what the person can do, and falls back for a reason it cannot act on", () => {
     expect(agentSettingRefusalText("screen_unreachable")).toBe(
       "Dure is not open on the computer. Open it and try again.",
     );
     expect(agentSettingRefusalText("agent_unknown")).toBe("The computer no longer has this agent.");
-    expect(agentSettingRefusalText("a_later_code")).toBe("The computer did not change the setting.");
-    expect(agentSettingRefusalText(null)).toBe("The computer did not change the setting.");
+    for (const code of ["unknown", "invalid_request", null] as const) {
+      expect(agentSettingRefusalText(code), String(code)).toBe("The computer did not change the setting.");
+    }
   });
 });

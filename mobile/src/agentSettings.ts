@@ -11,14 +11,16 @@
  *
  * # One entry per kind
  *
- * What an item says and sends is a table keyed by kind, so the next setting
- * is one more entry here and the menu does not change.
+ * What an item says and sends, and how a row shows the value, is a table
+ * keyed by kind, so the next setting is one more entry here and the menu
+ * does not change.
  */
 
 import {
   HUB_AGENT_SETTING_KINDS,
   type HubAgentSetting,
   type HubAgentSettingKind,
+  type HubAgentSettingRefusal,
 } from "@/lib/hub/agentSettingWire";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubSessions } from "./allSessions";
@@ -42,22 +44,31 @@ export interface AgentSettingAction {
 
 type ActionCopy = Omit<AgentSettingAction, "id" | "hubId" | "agentId">;
 
-const ACTIONS: { readonly [Kind in HubAgentSettingKind]: (presentation: SessionPresentation) => ActionCopy } = {
-  // The item offers the opposite of the row's state, as the desktop's does.
-  notifications_muted: (presentation) =>
-    presentation.notificationsMuted === true
-      ? {
-          label: t("agentSetting.notifications.unmute"),
-          icon: iconBell,
-          setting: { kind: "notifications_muted", muted: false },
-          done: t("agentSetting.notifications.unmuted"),
-        }
-      : {
-          label: t("agentSetting.notifications.mute"),
-          icon: iconBellOff,
-          setting: { kind: "notifications_muted", muted: true },
-          done: t("agentSetting.notifications.muted"),
-        },
+interface KindRule<Kind extends HubAgentSettingKind> {
+  /** The item a row offers: the opposite of its state, as the desktop's does. */
+  readonly offer: (presentation: SessionPresentation) => ActionCopy;
+  /** Whether the row already shows this value. */
+  readonly shows: (presentation: SessionPresentation, setting: Extract<HubAgentSetting, { kind: Kind }>) => boolean;
+}
+
+const KINDS: { readonly [Kind in HubAgentSettingKind]: KindRule<Kind> } = {
+  notifications_muted: {
+    offer: (presentation) =>
+      presentation.notificationsMuted === true
+        ? {
+            label: t("agentSetting.notifications.unmute"),
+            icon: iconBell,
+            setting: { kind: "notifications_muted", muted: false },
+            done: t("agentSetting.notifications.unmuted"),
+          }
+        : {
+            label: t("agentSetting.notifications.mute"),
+            icon: iconBellOff,
+            setting: { kind: "notifications_muted", muted: true },
+            done: t("agentSetting.notifications.muted"),
+          },
+    shows: (presentation, { muted }) => (presentation.notificationsMuted === true) === muted,
+  },
 };
 
 /**
@@ -78,20 +89,35 @@ export function agentSettingActions(
       id: `setting-${kind}`,
       hubId: hub.hubId,
       agentId,
-      ...ACTIONS[kind](presentation),
+      ...KINDS[kind].offer(presentation),
     }));
   }
   return [];
 }
 
-const REFUSALS: Readonly<Record<string, string>> = {
+/**
+ * Whether the catalog already shows a change the computer applied.
+ *
+ * The computer answers as soon as it changes the agent and republishes its
+ * catalog a moment later, so the read right after the answer can still
+ * carry the old value. A row that is gone shows nothing left to wait for.
+ */
+export function agentSettingShown(hubs: readonly HubSessions[], action: AgentSettingAction): boolean {
+  const presentation = hubs
+    .find((hub) => hub.hubId === action.hubId)
+    ?.sessions.find((session) => session.presentation?.agentId === action.agentId)?.presentation;
+  return !presentation || KINDS[action.setting.kind].shows(presentation, action.setting);
+}
+
+const REFUSALS: { readonly [Code in HubAgentSettingRefusal]: string } = {
+  invalid_request: "agentSetting.refused.unknown",
   agent_unknown: "agentSetting.refused.agentUnknown",
-  screen_unreachable: "agentSetting.refused.screenUnreachable",
+  screen_unreachable: "hub.refused.screenUnreachable",
   screen_silent: "agentSetting.refused.screenSilent",
+  unknown: "agentSetting.refused.unknown",
 };
 
 /** Why the computer did not apply a setting, in this phone's words. */
-export function agentSettingRefusalText(code: string | null): string {
-  const key = code ? REFUSALS[code] : undefined;
-  return t(key ?? "agentSetting.refused.unknown");
+export function agentSettingRefusalText(code: HubAgentSettingRefusal | null): string {
+  return t(REFUSALS[code ?? "unknown"]);
 }

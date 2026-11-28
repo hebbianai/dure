@@ -17,7 +17,7 @@ use super::start_agent::{
 use super::roundtrip::{PendingRoundTrips, RoundTrip};
 use super::session_account::{PendingSessionAccount, SessionAccountRequest, SessionAccountSink};
 use super::agent_setting::{AgentSettingRequest, AgentSettingSink, PendingAgentSetting};
-use dure_hub_protocol::agent_setting::HubAgentSettingResult;
+use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::session_account::{
     AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
     SessionAccountOutcome, UsageWindow,
@@ -701,7 +701,11 @@ mod tests {
         .expect("refused");
         let result = refused.into_result();
         assert!(!result.applied);
-        assert_eq!(result.code.as_deref(), Some("agent_unknown"));
+        assert_eq!(result.code, Some(AgentSettingRefusal::AgentUnknown));
+
+        let bare: HubAgentSettingReply =
+            serde_json::from_value(serde_json::json!({ "applied": false })).expect("bare");
+        assert_eq!(bare.into_result().code, Some(AgentSettingRefusal::Unknown));
     }
 
     #[test]
@@ -1222,7 +1226,7 @@ pub struct HubAgentSettingReply {
     #[serde(default)]
     detail: Option<String>,
     #[serde(default)]
-    code: Option<String>,
+    code: Option<AgentSettingRefusal>,
 }
 
 impl HubAgentSettingReply {
@@ -1233,7 +1237,7 @@ impl HubAgentSettingReply {
         HubAgentSettingResult::refused(
             self.detail
                 .unwrap_or_else(|| "The desktop did not provide a reason".to_string()),
-            self.code.unwrap_or_else(|| "failed".to_string()),
+            self.code.unwrap_or(AgentSettingRefusal::Unknown),
         )
     }
 }

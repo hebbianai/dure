@@ -13,8 +13,9 @@
 //! Only that the request names an agent. Whether this desktop has that agent
 //! is the screen's to say.
 
-use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
+use dure_hub_protocol::agent_setting::{AgentSetting, AgentSettingRefusal, HubAgentSettingResult};
 use serde::Serialize;
+use std::time::Duration;
 
 /// What the screen is asked.
 #[derive(Clone, Debug, Serialize)]
@@ -35,11 +36,16 @@ pub type PendingAgentSetting = super::roundtrip::PendingRoundTrips<HubAgentSetti
 impl super::roundtrip::RoundTrip for HubAgentSettingResult {
     const PREFIX: &'static str = "agent-setting";
     const EVENT: &'static str = "hub://agent-setting";
+    /// Setting a field on the Agent record takes the screen a frame. Well
+    /// inside the phone's read timeout (`hub_client::REQUEST_TIMEOUT`, 20 s),
+    /// so a silent screen reaches the person as `screen_silent`, not as the
+    /// phone giving up on the hub.
+    const DEADLINE: Duration = Duration::from_secs(8);
 
     fn undeliverable() -> Self {
         Self::refused(
             "Could not forward the request to the desktop client",
-            "screen_unreachable",
+            AgentSettingRefusal::ScreenUnreachable,
         )
     }
 
@@ -48,7 +54,7 @@ impl super::roundtrip::RoundTrip for HubAgentSettingResult {
     fn timed_out() -> Self {
         Self::refused(
             "The desktop client did not respond in time",
-            "screen_silent",
+            AgentSettingRefusal::ScreenSilent,
         )
     }
 }
@@ -60,13 +66,16 @@ pub fn answer(
     setting: AgentSetting,
 ) -> HubAgentSettingResult {
     if agent_id.trim().is_empty() {
-        return HubAgentSettingResult::refused("The request names no agent", "invalid_request");
+        return HubAgentSettingResult::refused(
+            "The request names no agent",
+            AgentSettingRefusal::InvalidRequest,
+        );
     }
     match sink {
         Some(sink) => sink.deliver(AgentSettingRequest { agent_id, setting }),
         None => HubAgentSettingResult::refused(
             "This desktop cannot change agent settings",
-            "screen_unreachable",
+            AgentSettingRefusal::ScreenUnreachable,
         ),
     }
 }
@@ -116,7 +125,7 @@ mod tests {
         let result = answer(Some(&screen), "  ".to_string(), MUTE);
 
         assert!(!result.applied);
-        assert_eq!(result.code.as_deref(), Some("invalid_request"));
+        assert_eq!(result.code, Some(AgentSettingRefusal::InvalidRequest));
         assert!(screen.0.lock().unwrap().is_empty());
     }
 
@@ -125,7 +134,7 @@ mod tests {
         let result = answer(None, "agent-1".to_string(), MUTE);
 
         assert!(!result.applied);
-        assert_eq!(result.code.as_deref(), Some("screen_unreachable"));
+        assert_eq!(result.code, Some(AgentSettingRefusal::ScreenUnreachable));
     }
 
     struct NoSessions;

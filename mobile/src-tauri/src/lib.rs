@@ -1824,7 +1824,7 @@ async fn hub_switch_session_account(
 pub struct AgentSettingOutcome {
     pub applied: bool,
     pub detail: Option<String>,
-    pub code: Option<String>,
+    pub code: Option<dure_hub_protocol::agent_setting::AgentSettingRefusal>,
 }
 
 #[derive(serde::Deserialize)]

@@ -40,6 +40,23 @@ pub enum AgentSetting {
     NotificationsMuted { muted: bool },
 }
 
+/// Why a desktop did not apply a setting. The phone words each one itself;
+/// a reason a newer desktop adds reads as [`AgentSettingRefusal::Unknown`].
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSettingRefusal {
+    /// The request names no agent.
+    InvalidRequest,
+    /// The desktop has no such agent.
+    AgentUnknown,
+    /// The request could not reach the desktop client: Dure is not open.
+    ScreenUnreachable,
+    /// The desktop client did not answer in time. It may still apply it.
+    ScreenSilent,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubAgentSettingResult {
     pub hub_agent_setting_version: u16,
@@ -50,7 +67,7 @@ pub struct HubAgentSettingResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
+    pub code: Option<AgentSettingRefusal>,
 }
 
 impl HubAgentSettingResult {
@@ -65,12 +82,12 @@ impl HubAgentSettingResult {
     }
 
     #[must_use]
-    pub fn refused(detail: impl Into<String>, code: impl Into<String>) -> Self {
+    pub fn refused(detail: impl Into<String>, code: AgentSettingRefusal) -> Self {
         Self {
             hub_agent_setting_version: HUB_AGENT_SETTING_VERSION,
             applied: false,
             detail: Some(detail.into()),
-            code: Some(code.into()),
+            code: Some(code),
         }
     }
 }
@@ -143,7 +160,7 @@ mod tests {
     fn answers_round_trip_between_the_two_halves() {
         for sent in [
             HubAgentSettingResult::applied(),
-            HubAgentSettingResult::refused("No such agent", "agent_unknown"),
+            HubAgentSettingResult::refused("No such agent", AgentSettingRefusal::AgentUnknown),
         ] {
             let framed = encode(&sent).expect("encode");
             assert_eq!(read(&mut framed.as_slice()).expect("read"), sent);
@@ -157,6 +174,34 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AgentSetting::NotificationsMuted { muted: true }).unwrap(),
             serde_json::json!({ "kind": "notifications_muted", "muted": true })
+        );
+    }
+
+    /// The phone reads each reason by its word; one a newer desktop adds
+    /// still reads as a refusal, not a broken answer.
+    #[test]
+    fn a_refusal_keeps_its_word_and_a_newer_one_reads_as_unknown() {
+        let framed = encode(&HubAgentSettingResult::refused(
+            "Dure is not open",
+            AgentSettingRefusal::ScreenUnreachable,
+        ))
+        .expect("encode");
+        let payload = frame::read_bytes(&mut framed.as_slice(), MAX_HELLO_BYTES).expect("frame");
+        let wire: serde_json::Value = serde_json::from_slice(&payload).expect("json");
+        assert_eq!(wire["code"], "screen_unreachable");
+
+        let newer = frame::encode(
+            &serde_json::json!({
+                "hub_agent_setting_version": HUB_AGENT_SETTING_VERSION,
+                "applied": false,
+                "code": "a_later_reason",
+            }),
+            MAX_HELLO_BYTES,
+        )
+        .expect("encode");
+        assert_eq!(
+            read(&mut newer.as_slice()).expect("read").code,
+            Some(AgentSettingRefusal::Unknown)
         );
     }
 

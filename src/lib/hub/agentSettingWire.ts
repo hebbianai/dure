@@ -25,9 +25,24 @@ export interface HubAgentSettingDispatch {
 	readonly setting: HubAgentSetting;
 }
 
+/**
+ * Why a setting was not applied. Mirrors `AgentSettingRefusal`; a reason a
+ * newer desktop adds reaches this side as `unknown`. The phone words each
+ * one (`mobile/src/agentSettings.ts`), outside this project's unused-export
+ * scan.
+ *
+ * @public
+ */
+export type HubAgentSettingRefusal =
+	| "invalid_request"
+	| "agent_unknown"
+	| "screen_unreachable"
+	| "screen_silent"
+	| "unknown";
+
 /** What this computer sends back. Matches `HubAgentSettingReply` in `hub/commands.rs`. */
 export interface HubAgentSettingReply {
 	readonly applied: boolean;
-	readonly code?: string;
+	readonly code?: HubAgentSettingRefusal;
 	readonly detail?: string;
 }
