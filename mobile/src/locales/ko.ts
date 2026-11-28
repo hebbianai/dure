@@ -122,6 +122,7 @@ export const ko: Record<string, string> = {
   "agentSetting.notifications.mute": "알림 끄기",
   "agentSetting.notifications.unmute": "알림 켜기",
   "agentSetting.notifications.muted": "알림을 껐습니다",
+  "agentSetting.notifications.mutedMarker": "알림 꺼짐",
   "agentSetting.notifications.unmuted": "알림을 켰습니다",
   "agentSetting.refused.agentUnknown": "컴퓨터에 이 에이전트가 더 이상 없습니다.",
   "agentSetting.refused.screenUnreachable": "컴퓨터에서 Dure가 열려 있지 않습니다. 열고 다시 시도하세요.",

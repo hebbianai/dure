@@ -49,6 +49,8 @@ export interface HomeRow extends SpacesFacetSource {
 	readonly agentId?: string;
 	readonly managerAgentId?: string;
 	readonly managerSessionId?: string;
+	/** The person muted this agent's notifications, as its computer says. */
+	readonly notificationsMuted?: boolean;
 	/** When the computer's backend continues the agent by itself after its
 	 * usage limit resets, while it waits for that. */
 	readonly continuesAtMs?: number;

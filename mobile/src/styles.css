@@ -2336,6 +2336,8 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 .session-row__field.session-row__mono { display: block; }
 .session-row__field + .session-row__field::before { content: "·"; margin: 0 3px; color: var(--muted-foreground); }
 .session-row__meta { overflow: hidden; color: var(--muted-foreground); }
+/* The desktop's 12px bell-off in muted-foreground, 2px before the words. */
+.session-row__muted { display: flex; flex: none; align-items: center; }
 /* The shared agent row's relation lines (`agentRowText.ts`): who manages it,
    above the title, and what it manages, under the details. */
 .session-row__path,

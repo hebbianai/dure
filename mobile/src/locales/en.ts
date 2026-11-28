@@ -122,6 +122,7 @@ export const en: Record<string, string> = {
   "agentSetting.notifications.mute": "Mute notifications",
   "agentSetting.notifications.unmute": "Unmute notifications",
   "agentSetting.notifications.muted": "Notifications muted",
+  "agentSetting.notifications.mutedMarker": "Notifications muted",
   "agentSetting.notifications.unmuted": "Notifications unmuted",
   "agentSetting.refused.agentUnknown": "The computer no longer has this agent.",
   "agentSetting.refused.screenUnreachable": "Dure is not open on the computer. Open it and try again.",
