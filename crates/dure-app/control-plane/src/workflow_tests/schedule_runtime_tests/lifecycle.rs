@@ -175,6 +175,11 @@ async fn a_removed_checkout_is_named_and_restorable_for_a_restart() {
     let refused = agent_runtime_transition_apply::runtime_workspace(&state, &selection)
         .await
         .unwrap_err();
+    // The folder was removed, so only this restore brings it back.
+    let agent_runtime_transition_apply::RuntimeWorkspaceError::FolderRemoved(refused) = refused
+    else {
+        panic!("the schedule removed the checkout: {refused:?}")
+    };
     assert!(
         refused.starts_with("agent_runtime_workspace_unavailable: ")
             && refused.contains(&launched.checkout.display().to_string()),

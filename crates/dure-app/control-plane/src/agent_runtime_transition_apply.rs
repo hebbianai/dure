@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use dure_app::{
     AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
@@ -50,9 +48,13 @@ pub(super) mod native;
 mod replacement;
 mod session_settings;
 mod source_background_work;
+mod workspace;
 use admission::{load_or_admit, validate_replay};
 use replacement::corrected_successor_intent;
 use source_background_work::{refuse_busy_structured_source, source_busy_refusal};
+pub(crate) use workspace::{
+    RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -982,68 +984,6 @@ fn validate_source_observation(
         return Err(SourceObservationFailure::ProviderConversationStale);
     }
     Ok(())
-}
-
-pub(crate) const WORKSPACE_UNAVAILABLE: &str = "agent_runtime_workspace_unavailable";
-
-/// Whether `error` refuses the Agent's workspace, with or without the detail
-/// naming what is missing.
-pub(crate) fn is_workspace_unavailable(error: &str) -> bool {
-    error.split(':').next() == Some(WORKSPACE_UNAVAILABLE)
-}
-
-/// The Agent's runtime workspace and folder. A refusal names the missing
-/// record or folder after the stable `agent_runtime_workspace_unavailable` code.
-pub(crate) async fn runtime_workspace(
-    state: &ServiceState,
-    source: &AgentRuntimeSelectionV1,
-) -> Result<(String, PathBuf), String> {
-    let agent = state
-        .store
-        .agent(&source.agent_id)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| "agent_runtime_agent_unavailable".to_string())?;
-    if agent.provider_id != source.provider_id {
-        return Err("agent_runtime_selection_stale".into());
-    }
-    let workspace = state
-        .store
-        .workspace(&agent.workspace_id)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| {
-            format!(
-                "{WORKSPACE_UNAVAILABLE}: the backend has no record of workspace {}",
-                agent.workspace_id.as_str()
-            )
-        })?;
-    let project = state
-        .store
-        .project(&workspace.project_id)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| {
-            format!(
-                "{WORKSPACE_UNAVAILABLE}: the backend has no record of project {}",
-                workspace.project_id.as_str()
-            )
-        })?;
-    let runtime_workspace_id = dure_app::agent_bootstrap_runtime_workspace(
-        &agent.agent_id,
-        &workspace.workspace_id,
-        &project.project_id,
-    )
-    .map_err(|_| "agent_checkpoint_binding_identity_mismatch".to_string())?
-    .unwrap_or(workspace.workspace_id);
-    let root = PathBuf::from(workspace.root_path);
-    if !root.is_absolute() || !root.is_dir() {
-        return Err(format!(
-            "{WORKSPACE_UNAVAILABLE}: the Agent's folder {} no longer exists",
-            root.display()
-        ));
-    }
-    Ok((runtime_workspace_id.as_str().into(), root))
 }
 
 /// The conversation an exact native source runs now. Its Host verifies the
