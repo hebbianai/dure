@@ -249,6 +249,8 @@ const RETIREMENT_DEPARTURE_BEFORE_TRANSITION_MARKER_ENV: &str =
 const PTY_READ_BEFORE_INGEST_PAUSE_MARKER_ENV: &str =
     "HMUX_RUNTIME_TEST_PTY_READ_BEFORE_INGEST_PAUSE_MARKER";
 #[cfg(debug_assertions)]
+const PTY_OUTPUT_HOLD_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_PTY_OUTPUT_HOLD_MARKER";
+#[cfg(debug_assertions)]
 const PTY_RESIZE_LIVENESS_FAULT_MARKER_ENV: &str =
     "HMUX_RUNTIME_TEST_PTY_RESIZE_LIVENESS_FAULT_MARKER";
 #[cfg(debug_assertions)]
@@ -1614,6 +1616,20 @@ fn pause_after_pty_read_before_ingest_for_test() -> io::Result<()> {
     Ok(())
 }
 
+/// While the marker file exists, the output loop leaves provider output in
+/// the PTY, as a reader the scheduler has not run yet would.
+#[cfg(debug_assertions)]
+fn hold_pty_output_for_test() -> bool {
+    env::var_os(PTY_OUTPUT_HOLD_MARKER_ENV)
+        .map(PathBuf::from)
+        .is_some_and(|marker| marker.is_absolute() && marker.exists())
+}
+
+#[cfg(not(debug_assertions))]
+fn hold_pty_output_for_test() -> bool {
+    false
+}
+
 #[cfg(debug_assertions)]
 fn wait_for_managed_stop_cleanup_lock_for_test() {
     let Some(marker) = env::var_os("HMUX_RUNTIME_TEST_MANAGED_STOP_CLEANUP_MARKER") else {
@@ -2493,7 +2509,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         agent_prompt_admission:
             agent_prompt_admission::AgentPromptAdmissionSignal::default(),
         pty_fd,
-        pty_writer: Mutex::new(pty_io::PtyIo::new(writer)),
+        pty_io: Mutex::new(pty_io::PtyIo::new(reader, writer)),
+        terminal_mutation_stopped: AtomicBool::new(false),
         pty_input_serial: Mutex::new(()),
         controller_submit: Mutex::new(controller_input::SubmitScanner::default()),
         pty_master: Mutex::new(master),
@@ -2574,7 +2591,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     let output_state = Arc::clone(&state);
     let (output_done_tx, output_done_rx) = mpsc::sync_channel(1);
     let output_thread = thread::spawn(move || {
-        output_loop(reader, pty_fd, output_state);
+        output_loop(output_state);
         let _ = output_done_tx.send(());
     });
     #[cfg(feature = "terminal-state-stream")]
@@ -2935,9 +2952,13 @@ struct ServerState {
     agent_prompt_admission: agent_prompt_admission::AgentPromptAdmissionSignal,
     pty_fd: RawFd,
     /// Serializes terminal I/O transactions. In addition to writes, a PTY read
-    /// stays under this lock until the Host ingests it, and resize holds it
-    /// across both the kernel and Host geometry mutations.
-    pty_writer: Mutex<pty_io::PtyIo>,
+    /// stays under this lock until the Host ingests it, so an input decided
+    /// under it can first apply what the provider already wrote, and resize
+    /// holds it across both the kernel and Host geometry mutations.
+    pty_io: Mutex<pty_io::PtyIo>,
+    /// The terminal model failed an output mutation in this provider epoch:
+    /// later PTY output is drained without it.
+    terminal_mutation_stopped: AtomicBool,
     pty_input_serial: Mutex<()>,
     /// Tracks accepted controller input for submit keystrokes: only a submit
     /// asserts working(ControllerInput). A typed-but-unsubmitted draft used to
@@ -3210,7 +3231,7 @@ impl ServerState {
         // Accepted input takes the PTY writer before publishing its semantic
         // runtime change under the Host lock. Matching that lock order makes
         // the quiescence compare and termination CAS one linearizable cut.
-        let writer = lock_pty_writer_preserving_liveness(&self.pty_writer, "quiescent stop");
+        let writer = lock_pty_writer_preserving_liveness(&self.pty_io, "quiescent stop");
         let host = lock(&self.host).map_err(|_| OperationReceiptReason::ResourceLimit)?;
         if let Some(expected) = expected_quiescence {
             if !host
@@ -3918,7 +3939,7 @@ impl ServerState {
         // nonblocking PTY write observes the state transition and releases
         // promptly even when the provider stopped reading.
         let _input = self.pty_input_serial.lock();
-        let _writer = self.pty_writer.lock();
+        let _writer = self.pty_io.lock();
         let _master = self.pty_master.lock();
         let _host = self.host.lock();
         self.termination_barrier_complete
@@ -3979,14 +4000,14 @@ impl ServerState {
                 "invalid_dimensions",
             ));
         }
-        poison_pty_resize_lock_for_test(&self.pty_writer).map_err(|_| {
+        poison_pty_resize_lock_for_test(&self.pty_io).map_err(|_| {
             ResizeOperationFailure::new(
                 OperationReceiptReason::PlatformResizeFailed,
                 "fault_setup",
                 "fixture_unavailable",
             )
         })?;
-        let _pty_io = lock_resize_resource(&self.pty_writer, "pty_io", "pty_io_lock")?;
+        let _pty_io = lock_resize_resource(&self.pty_io, "pty_io", "pty_io_lock")?;
         let master = lock_resize_resource(&self.pty_master, "pty_master", "pty_master_lock")?;
         let mut host = self.host.lock().map_err(|_| {
             ResizeOperationFailure::new(

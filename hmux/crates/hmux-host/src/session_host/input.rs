@@ -104,8 +104,7 @@ impl SessionHost {
     }
 
     /// Reports whether draft-guarded automation must leave the terminal to
-    /// its person: they have an unsubmitted draft, or the provider reports an
-    /// open question or approval prompt that typed text would answer. Read
+    /// its person; see `TerminalReplay::input_reserved_for_person`. Read
     /// under the serialized PTY writer before the first byte, like the draft.
     pub fn input_reserved_for_person(
         &self,
@@ -117,7 +116,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.has_unsubmitted_controller_draft() || replay.has_open_provider_prompt())
+        Ok(replay.input_reserved_for_person())
     }
 
     /// Records a bare Escape that reached the PTY. During a provider-reported

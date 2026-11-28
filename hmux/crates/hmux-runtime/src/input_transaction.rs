@@ -205,8 +205,8 @@ impl InputAdmission {
 
     /// Why this admission refuses before its first byte, read under the
     /// serialized PTY writer: a draft-guarded write finds a person's
-    /// unsubmitted draft or an open question or approval prompt that its
-    /// text would answer, or an attention response finds its attention
+    /// unsubmitted draft, or an open question, approval prompt or dialog that
+    /// its text would answer, or an attention response finds its attention
     /// answered or replaced. Agent prompts recheck their own authority.
     /// An open prompt refuses with the draft's reason: either way the
     /// terminal's input is the person's now, and the wire keeps one stable
@@ -227,6 +227,16 @@ impl InputAdmission {
                 .then_some(OperationReceiptReason::AttentionChanged),
             Self::Ordinary | Self::AgentPrompt(_) => None,
         })
+    }
+
+    /// Whether a sender writes this for the person, so its admission must
+    /// first read the output the provider already wrote: a program draws a
+    /// dialog before it reports it, and those bytes may still sit in the PTY.
+    /// Ordinary input is the person's own, and an attention response answers
+    /// the attention it names.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn settles_provider_output(&self) -> bool {
+        matches!(self, Self::AgentPrompt(_) | Self::DraftGuarded { .. })
     }
 
     /// The bounded Host wait for an unsubmitted draft, when this write is

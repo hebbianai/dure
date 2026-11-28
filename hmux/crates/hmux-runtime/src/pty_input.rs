@@ -110,7 +110,14 @@ pub(crate) fn apply_pty_input(
     let mut prepared: Option<PreparedInput<'_>> = None;
     let mut mutation_generation = requested_controller_generation;
     loop {
-        let mut writer = lock_pty_writer_preserving_liveness(&state.pty_writer, "input");
+        let before_first_byte = prepared
+            .as_ref()
+            .is_none_or(|input| input.bytes_written() == 0);
+        let mut writer = lock_pty_writer_preserving_liveness(&state.pty_io, "input");
+        #[cfg(feature = "terminal-state-stream")]
+        if before_first_byte && admission.settles_provider_output() {
+            writer = super::pty_output::settle_pty_output(state, writer);
+        }
         let mut host = lock(&state.host)?;
         let controller_generation = host.controller_generation();
         let generation = *mutation_generation.get_or_insert(controller_generation);
@@ -133,10 +140,7 @@ pub(crate) fn apply_pty_input(
         }
         // Previously generated replies precede the first byte of a later frame.
         // Replies generated during a partial frame wait behind that frame.
-        if prepared
-            .as_ref()
-            .is_none_or(|input| input.bytes_written() == 0)
-        {
+        if before_first_byte {
             match writer.flush_replies() {
                 Ok(true) => {}
                 Ok(false) => {
@@ -258,12 +262,14 @@ pub(crate) fn apply_pty_input(
     }
 }
 
-/// Waits, outside the PTY writer, until no unsubmitted controller draft is
-/// pending and the provider reports no open question or approval prompt.
-/// Every accepted PTY write and runtime change wakes the waiter; the
-/// authoritative Host fact is re-read each time. The serialized writer
-/// rechecks the same fact before the first byte, so this wait only spares a
-/// sender an early refusal while a person finishes typing or answering.
+/// Waits, outside the PTY writer, until the terminal's input is no longer the
+/// person's: no unsubmitted controller draft is pending, the provider reports
+/// no open question or approval prompt, and the program reports no dialog.
+/// Every accepted PTY write, runtime change and program status change wakes
+/// the waiter; the authoritative Host fact is re-read each time. The
+/// serialized writer rechecks the same fact before the first byte, so this
+/// wait only spares a sender an early refusal while a person finishes typing
+/// or answering.
 #[cfg(feature = "terminal-state-stream")]
 fn wait_for_submitted_controller_draft(
     state: &ServerState,

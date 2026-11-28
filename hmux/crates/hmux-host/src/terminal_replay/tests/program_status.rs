@@ -272,3 +272,62 @@ fn an_exited_agent_publishes_no_program_status() {
             .is_none()
     );
 }
+
+/// A dialog the program reports open takes the terminal's keys, so `dure
+/// send`'s draft-guarded write leaves the terminal to its person as it does
+/// for their draft or a provider-reported prompt. Claude Code's auto-mode
+/// offer is never reported by a hook, and its permission dialog is drawn
+/// before the hook lands: the program's own report is the one signal. The
+/// guard lifts once the program reports it moved on or a prompt starts.
+#[test]
+fn a_dialog_the_program_reports_open_reserves_the_terminal_for_its_person() {
+    let (mut replay, _) = running_agent();
+    let blocked = replay
+        .ingest_output(b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07")
+        .unwrap();
+    assert!(blocked.program_status_changed);
+    assert!(replay.program_reports_blocked());
+    assert!(replay.input_reserved_for_person());
+    assert!(
+        !replay.has_unsubmitted_controller_draft() && !replay.has_open_provider_prompt(),
+        "neither a draft nor a provider-reported prompt holds it"
+    );
+    assert!(
+        !replay
+            .ingest_output(b"the dialog redraws")
+            .unwrap()
+            .program_status_changed
+    );
+
+    let working = replay
+        .ingest_output(b"\x1b]7501;state=working:app=claude-code\x07")
+        .unwrap();
+    assert!(
+        working.program_status_changed,
+        "a waiting write looks again"
+    );
+    assert!(!replay.input_reserved_for_person());
+
+    replay
+        .ingest_output(b"\x1b]7501;state=blocked:kind=permission\x07")
+        .unwrap();
+    assert!(replay.input_reserved_for_person());
+    replay.ingest_output(b"\x1b]133;A\x07").unwrap();
+    assert!(!replay.input_reserved_for_person(), "a new prompt ends it");
+}
+
+/// The program's report refuses even where no agent is observed yet, such as
+/// a dialog drawn before the provider's first hook: refusing is its only use.
+#[test]
+fn a_dialog_reported_before_an_agent_is_observed_still_reserves_the_terminal() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let ingested = replay
+        .ingest_output(b"\x1b]7501;state=blocked:kind=permission:app=claude-code\x07")
+        .unwrap();
+    assert!(
+        ingested.agent_runtime_state.is_none(),
+        "nothing is published"
+    );
+    assert!(ingested.program_status_changed);
+    assert!(replay.input_reserved_for_person());
+}

@@ -7,8 +7,9 @@
 //! provider's lifecycle, activity, attention or completed turns, and they are
 //! published only beside a running agent. The Host reads them in three places,
 //! all through `TerminalReplay::program_state`:
-//! - agent prompt admission refuses every prompt to a running conversation
-//!   while the program reports `blocked`;
+//! - while the program reports `blocked`, agent prompts and draft-guarded
+//!   input wait instead of answering its dialog
+//!   (`TerminalReplay::program_reports_blocked`);
 //! - during a turn it admits a prompt only while the program says `working`;
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, and the program reporting itself at rest afterwards ends that
@@ -132,11 +133,6 @@ impl TerminalReplay {
         self.program_status.state()
     }
 
-    /// Whether the program's own status says a dialog is open.
-    pub(super) fn program_reports_blocked(&self) -> bool {
-        self.program_state() == Some(ProgramStatusState::Blocked)
-    }
-
     /// Publishes the program's changed records. A program that reports
     /// itself at rest (idle, done or failed: neither working nor waiting on
     /// the person) has closed the dialog it reported open, so the person's
@@ -160,6 +156,17 @@ impl TerminalReplay {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
         }
         Ok(projection)
+    }
+
+    /// Whether the program reports itself blocked on its person (OSC 7501
+    /// `state=blocked`): a dialog of its own takes the terminal's keys, so
+    /// text and Enter written now would answer it, whatever it has selected.
+    /// Every write that ends in an Enter the person did not type refuses on
+    /// this one fact: agent prompts to a running conversation and
+    /// draft-guarded input alike. It reads the record whether or not an
+    /// agent is observed, since refusing is the only use of it.
+    pub(super) fn program_reports_blocked(&self) -> bool {
+        self.program_state() == Some(ProgramStatusState::Blocked)
     }
 
     /// Program status is published only beside a running agent.
