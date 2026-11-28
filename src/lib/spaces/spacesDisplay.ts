@@ -5,11 +5,6 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { SPACES_STATUS_RANK } from "@/lib/spaces/spacesViewOptions";
 
-/** 정렬 우선순위 — 주의가 필요한 것부터: the order the Spaces status filter
- *  offers, one rank table for the list and its facets. */
-export const DISPLAY_RANK: Readonly<Record<AgentDisplayState, number>> =
-  SPACES_STATUS_RANK;
-
 /** 미오픈 에이전트 정렬 — unread 우선, 그다음 표시 상태 랭크, 이름순.
  *  열린 스페이스 행은 패널 순서를 유지한다(상태 변화로 행이 커서 밑에서
  *  튀지 않게) — 정렬은 '대기열' 성격인 미오픈 목록에만 적용한다. */
@@ -18,8 +13,8 @@ export function compareUnopenedAgents(
   b: { unread: boolean; state: AgentDisplayState; name: string },
 ): number {
   if (a.unread !== b.unread) return a.unread ? -1 : 1;
-  if (DISPLAY_RANK[a.state] !== DISPLAY_RANK[b.state]) {
-    return DISPLAY_RANK[a.state] - DISPLAY_RANK[b.state];
+  if (SPACES_STATUS_RANK[a.state] !== SPACES_STATUS_RANK[b.state]) {
+    return SPACES_STATUS_RANK[a.state] - SPACES_STATUS_RANK[b.state];
   }
   return a.name.localeCompare(b.name);
 }

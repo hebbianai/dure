@@ -758,14 +758,14 @@ fn validate_agent_state_report(
     {
         return Err(inconsistent("agent_state_report.turn_failure"));
     }
-    if frame.attention_resolved
+    if frame.resolved_startup_gate.is_some()
         && (frame.identity_only
             || frame.turn_completed
             || frame.background_work
             || frame.activity != AgentRuntimeActivity::Waiting
             || frame.attention != AgentRuntimeAttention::None)
     {
-        return Err(inconsistent("agent_state_report.attention_resolved"));
+        return Err(inconsistent("agent_state_report.resolved_startup_gate"));
     }
     if let Some(causality) = &frame.causality {
         if causality.sequence == 0 {
@@ -2128,7 +2128,7 @@ mod tests {
                 expected_fence: Some(fence("session")),
             }),
             turn_failure: None,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2185,7 +2185,7 @@ mod tests {
             background_work: true,
             startup_gate: None,
             turn_failure: None,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2288,7 +2288,7 @@ mod tests {
             background_work: false,
             startup_gate: Some(AgentStartupGate::Login),
             turn_failure: None,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2350,7 +2350,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2498,8 +2498,10 @@ mod tests {
     }
 
     #[test]
-    fn a_resolved_attention_rides_only_on_an_idle_report() {
-        use crate::{AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport};
+    fn a_resolved_startup_gate_rides_only_on_an_idle_report() {
+        use crate::{
+            AgentRuntimeActivity, AgentRuntimeAttention, AgentStartupGate, AgentStateReport,
+        };
 
         let resolved = AgentStateReport {
             request_id: "request".into(),
@@ -2517,7 +2519,7 @@ mod tests {
             startup_gate: None,
             approval_request: None,
             turn_failure: None,
-            attention_resolved: true,
+            resolved_startup_gate: Some(AgentStartupGate::Login),
         };
         assert!(
             frame(FrameBody::AgentStateReport(resolved.clone()))
@@ -2541,18 +2543,32 @@ mod tests {
             assert_eq!(
                 frame(FrameBody::AgentStateReport(report)).validate(&FrameLimits::default()),
                 Err(FrameValidationError::Inconsistent {
-                    field: "agent_state_report.attention_resolved",
+                    field: "agent_state_report.resolved_startup_gate",
                 })
             );
         }
+        // Nor can one report raise a gate and resolve one: a gate rides only
+        // on the input request a resolution never carries.
+        assert!(
+            frame(FrameBody::AgentStateReport(AgentStateReport {
+                startup_gate: Some(AgentStartupGate::Login),
+                ..resolved.clone()
+            }))
+            .validate(&FrameLimits::default())
+            .is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(&resolved).unwrap()["resolved_startup_gate"],
+            "login"
+        );
         let plain = AgentStateReport {
-            attention_resolved: false,
+            resolved_startup_gate: None,
             ..resolved
         };
         assert!(
             serde_json::to_value(&plain)
                 .unwrap()
-                .get("attention_resolved")
+                .get("resolved_startup_gate")
                 .is_none()
         );
     }
@@ -2676,7 +2692,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2749,7 +2765,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
         for report in [
             valid.clone(),

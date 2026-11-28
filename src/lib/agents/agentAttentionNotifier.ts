@@ -149,10 +149,11 @@ function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotification
 }
 
 /** 에피소드 kind → 알림 본문. 순수 함수 — 테스트 대상. The desktop's
- *  turn copy already names both a finished turn and a wait for input. */
+ *  turn copy already names both a finished turn and a wait for input; a
+ *  sign-out says what the Work detail and the phone card say. */
 const EPISODE_NOTIFICATION_BODY: Readonly<Record<AttentionEpisodeKind, string>> = {
   approval: "agents.attention.approvalNeeded",
-  signIn: "agents.attention.signedOut",
+  signIn: "agents.status.signedOutGuidance",
   done: "agents.attention.turnFinished",
   input: "agents.attention.turnFinished",
 };

@@ -28,7 +28,7 @@ pub(crate) struct Permissions {
     pub(crate) startup_gate: bool,
     pub(crate) approval_request: bool,
     pub(crate) turn_failure: bool,
-    pub(crate) attention_resolved: bool,
+    pub(crate) startup_gate_resolved: bool,
 }
 
 pub(crate) struct Application {
@@ -105,11 +105,11 @@ pub(crate) fn apply(
             Some(hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY),
         );
     }
-    if report.attention_resolved && !permissions.attention_resolved {
+    if report.resolved_startup_gate.is_some() && !permissions.startup_gate_resolved {
         return error(
             ErrorCode::UnsupportedCapability,
-            "agent state report attention resolution was not negotiated",
-            Some(hmux_host::local_protocol::AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY),
+            "agent state report resolved startup gate was not negotiated",
+            Some(hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY),
         );
     }
     if report.causality.is_some() && !permissions.causality {
@@ -241,7 +241,7 @@ pub(crate) fn apply(
                 expected_observation: report.expected_observation,
                 background_work: report.background_work,
                 startup_gate: report.startup_gate,
-                attention_resolved: report.attention_resolved,
+                resolved_startup_gate: report.resolved_startup_gate,
                 approval_request: report.approval_request,
                 turn_failure: report.turn_failure,
             },
@@ -306,8 +306,9 @@ pub(crate) fn apply(
 mod tests {
     use super::*;
     use hmux_host::local_protocol::{
+        AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
         AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentRuntimeActivity, AgentRuntimeAttention,
-        AgentTurnFailure, ProcessProof,
+        AgentStartupGate, AgentTurnFailure, ProcessProof,
     };
     use hmux_host::terminal_replay::TerminalReplayLimits;
 
@@ -353,7 +354,7 @@ mod tests {
             startup_gate: false,
             approval_request: false,
             turn_failure: false,
-            attention_resolved: false,
+            startup_gate_resolved: false,
         };
         let report = AgentStateReport {
             progress: None,
@@ -371,7 +372,7 @@ mod tests {
             startup_gate: None,
             approval_request: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
         let refused = apply(&mut host, &fence(), "claude", permissions, report.clone());
         let FrameBody::Error(error) = refused.response else {
@@ -410,5 +411,123 @@ mod tests {
             runtime_state(&host).and_then(|state| state.turn_failure),
             Some(AgentTurnFailure::UsageLimit)
         );
+    }
+
+    /// The same for a sign-in that succeeded: refused by name while not
+    /// negotiated, so the gate stays; folded once negotiated, ending it.
+    #[test]
+    fn an_unnegotiated_resolved_startup_gate_is_refused_by_name() {
+        let mut host = SessionHost::new(
+            fence(),
+            ProcessProof {
+                process_id: 11,
+                start_marker: "provider-start".into(),
+            },
+            24,
+            80,
+            TerminalReplayLimits::default(),
+            2,
+        )
+        .unwrap();
+        let permissions = Permissions {
+            progress: false,
+            report: true,
+            completion_id: false,
+            causality: false,
+            observation_fence: false,
+            conversation_identity: false,
+            fenced_conversation_identity: false,
+            identity_only_conversation: false,
+            conversation_continuation: false,
+            background_work: false,
+            startup_gate: true,
+            approval_request: false,
+            turn_failure: false,
+            startup_gate_resolved: false,
+        };
+        let report = |request_id: &str,
+                      attention,
+                      startup_gate,
+                      resolved_startup_gate| AgentStateReport {
+            progress: None,
+            request_id: request_id.into(),
+            identity_only: false,
+            activity: AgentRuntimeActivity::Waiting,
+            attention,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: None,
+            expected_observation: None,
+            background_work: false,
+            startup_gate,
+            approval_request: None,
+            turn_failure: None,
+            resolved_startup_gate,
+        };
+        let runtime_state = |host: &SessionHost| {
+            host.current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
+                .unwrap()
+                .agent_runtime_state
+                .unwrap()
+        };
+        apply(
+            &mut host,
+            &fence(),
+            "claude",
+            permissions,
+            report(
+                "gate",
+                AgentRuntimeAttention::InputRequired,
+                Some(AgentStartupGate::Login),
+                None,
+            ),
+        );
+        assert_eq!(
+            runtime_state(&host).startup_gate,
+            Some(AgentStartupGate::Login)
+        );
+
+        let signed_in = report(
+            "signed-in",
+            AgentRuntimeAttention::None,
+            None,
+            Some(AgentStartupGate::Login),
+        );
+        let refused = apply(&mut host, &fence(), "claude", permissions, signed_in.clone());
+        let FrameBody::Error(error) = refused.response else {
+            panic!("an unnegotiated resolved startup gate must be refused");
+        };
+        assert_eq!(error.code, ErrorCode::UnsupportedCapability);
+        assert_eq!(
+            error.required_capability.as_deref(),
+            Some(AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY)
+        );
+        assert_eq!(
+            runtime_state(&host).startup_gate,
+            Some(AgentStartupGate::Login)
+        );
+
+        let applied = apply(
+            &mut host,
+            &fence(),
+            "claude",
+            Permissions {
+                startup_gate_resolved: true,
+                ..permissions
+            },
+            signed_in,
+        );
+        assert!(matches!(
+            applied.response,
+            FrameBody::AgentStateReportReceipt(AgentStateReportReceipt {
+                outcome: AgentStateReportOutcome::Applied,
+                ..
+            })
+        ));
+        let state = runtime_state(&host);
+        assert_eq!(state.attention, AgentRuntimeAttention::None);
+        assert_eq!(state.startup_gate, None);
     }
 }

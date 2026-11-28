@@ -1540,11 +1540,12 @@ impl TerminalReplay {
         // A working report legitimately ends the episode because non-none
         // attention always implies waiting.
         let activity = report.projected_activity();
+        // The provider moved past the gate it is stopped at: that ends the
+        // episode an idle report would keep. Naming another gate, or none
+        // being current, leaves this a plain idle report.
+        let resolves_gate = self.resolves_current_startup_gate(&report);
         let attention = match (activity, report.attention) {
-            // A resolved prompt ends the episode an idle report would keep.
-            (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
-                if report.attention_resolved =>
-            {
+            (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None) if resolves_gate => {
                 AgentRuntimeAttention::None
             }
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None) => self
@@ -1568,7 +1569,7 @@ impl TerminalReplay {
         let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
             && report.attention == AgentRuntimeAttention::None
             && !report.turn_completed
-            && !report.attention_resolved;
+            && !resolves_gate;
         let startup_gate = report.startup_gate.or(self
             .agent_startup_gate()
             .filter(|_| keeps_attention_episode));
@@ -1972,7 +1973,14 @@ impl TerminalReplay {
             _ => self
                 .agent_runtime_state
                 .as_ref()
-                .filter(|current| current.attention == observation.attention && !replaces_request)
+                // A gate is its own prompt: a sign-in raised after a question
+                // on the same input request is a new attention, not the
+                // question continued.
+                .filter(|current| {
+                    current.attention == observation.attention
+                        && current.startup_gate == startup_gate
+                        && !replaces_request
+                })
                 .and_then(|current| current.attention_id.clone())
                 .or_else(|| Some(format!("attention-{revision}"))),
         };

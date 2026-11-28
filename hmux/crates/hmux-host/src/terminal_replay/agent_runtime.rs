@@ -123,9 +123,9 @@ pub struct AgentStateReportObservation {
     /// Why the provider's turn ended on an API error; see
     /// `AgentStateReport::turn_failure`.
     pub turn_failure: Option<AgentTurnFailure>,
-    /// The provider moved past its prompt without a turn; see
-    /// `AgentStateReport::attention_resolved`.
-    pub attention_resolved: bool,
+    /// The startup gate the provider moved past without a turn; see
+    /// `AgentStateReport::resolved_startup_gate`.
+    pub resolved_startup_gate: Option<AgentStartupGate>,
 }
 
 impl AgentStateReportObservation {
@@ -763,6 +763,19 @@ impl TerminalReplay {
             .as_ref()
             .filter(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
             .and_then(|state| state.startup_gate)
+    }
+
+    /// Whether a report says the provider moved past the gate it is stopped
+    /// at now. A report naming any other gate, or arriving while no gate is
+    /// current, resolves nothing: an approval, a question or an error is
+    /// not a gate, and outlives it.
+    pub(super) fn resolves_current_startup_gate(
+        &self,
+        report: &AgentStateReportObservation,
+    ) -> bool {
+        report
+            .resolved_startup_gate
+            .is_some_and(|gate| self.agent_startup_gate() == Some(gate))
     }
 
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {

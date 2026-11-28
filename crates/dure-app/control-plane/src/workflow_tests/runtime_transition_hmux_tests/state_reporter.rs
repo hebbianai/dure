@@ -125,7 +125,7 @@ fn report_state(
             background_work: false,
             startup_gate,
             turn_failure,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         },
         fence,
     )

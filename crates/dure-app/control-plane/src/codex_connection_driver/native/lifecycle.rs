@@ -774,7 +774,7 @@ impl Lifecycle {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         }
     }
 }

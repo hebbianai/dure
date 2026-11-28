@@ -57,10 +57,25 @@ export const SPACES_STATUS_FILTER_VALUES = [
 	"waiting",
 	"exited",
 	"unknown",
-] as const;
+] as const satisfies readonly (AgentDisplayState | "unknown")[];
 export type SpacesStatusFilter = AgentDisplayState | "unknown";
 
-/** Where a status sorts: the order the filter offers, most urgent first. */
+type UnrankedSpacesStatus = Exclude<
+	SpacesStatusFilter,
+	(typeof SPACES_STATUS_FILTER_VALUES)[number]
+>;
+/** Compile-time only: a display state the filter does not offer makes this
+ *  type `never`, and the assignment below stops compiling, so the cast in
+ *  SPACES_STATUS_RANK cannot hide a status without a rank. */
+const _everySpacesStatusIsRanked: [UnrankedSpacesStatus] extends [never]
+	? true
+	: never = true;
+void _everySpacesStatusIsRanked;
+
+/** Where a status sorts: the order the filter offers, most urgent first.
+ * The Spaces list and its facets both sort by it; before, the list ranked
+ * unknown above exited and the facets the other way round, and both now
+ * put exited first, as the filter always has. */
 export const SPACES_STATUS_RANK: Readonly<Record<SpacesStatusFilter, number>> =
 	Object.fromEntries(
 		SPACES_STATUS_FILTER_VALUES.map((status, rank) => [status, rank]),

@@ -252,7 +252,7 @@ class ClaudeConversationIdentityTest(unittest.TestCase):
             result = report(body)
             self.assertEqual(result["activity"], "waiting")
             self.assertEqual(result["attention"], "none")
-            self.assertTrue(result["attention_resolved"])
+            self.assertEqual(result["resolved_startup_gate"], "login")
             self.assertFalse(result["turn_completed"])
             self.assertNotIn("startup_gate", result)
         # Any other notification stays unreported.

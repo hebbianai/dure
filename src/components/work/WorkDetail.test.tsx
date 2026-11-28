@@ -913,6 +913,42 @@ describe("Work detail", () => {
 		).toBeNull();
 	});
 
+	it("leaves a signed-out SSH agent's account to its pane, which signs in on the host", async () => {
+		act(() =>
+			useStore.setState((state) => ({
+				agents: state.agents.map((entry) =>
+					entry.id === "d" && entry.runtimeBinding
+						? ({
+								...entry,
+								runtimeBinding: {
+									...entry.runtimeBinding,
+									source: "ssh",
+									hostId: "host-build",
+								},
+							} as Agent)
+						: entry,
+				),
+			})),
+		);
+		runtimeOfD(
+			{
+				activity: "waiting",
+				attention: "input_required",
+				attentionId: "attention-sign-in",
+				startupGate: "login",
+			},
+			"signedOut",
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect(
+			await screen.findByText(t("agents.status.signedOutGuidance")),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("common.paneAccount") }),
+		).toBeNull();
+	});
+
 	it("says when there is no conversation record and offers the large window", () => {
 		useWorkViewStore.getState().select("solo");
 		render(<WorkMain />);

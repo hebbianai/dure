@@ -285,7 +285,6 @@ export const agents: Record<string, string> = {
 	"agents.add.title": "Adicionar agente",
 	"agents.attention.approvalNeeded": "É necessária aprovação para o agente continuar.",
 	"agents.attention.turnFinished": "Terminou de responder ou está aguardando sua entrada",
-	"agents.attention.signedOut": "Está com a sessão encerrada. Entre novamente ou troque de conta para continuar.",
 	"agents.notifications.mute": "Silenciar notificações",
 	"agents.notifications.unmute": "Reativar notificações",
 	"agents.notifications.muted": "Notificações silenciadas",

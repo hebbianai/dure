@@ -286,7 +286,6 @@ export const agents: Record<string, string> = {
 	"agents.add.title": "添加代理",
 	"agents.attention.approvalNeeded": "需要批准，正在等待输入",
 	"agents.attention.turnFinished": "响应已完成，或正在等待你输入",
-	"agents.attention.signedOut": "已退出登录。请重新登录或切换账户以继续。",
 	"agents.notifications.mute": "将通知静音",
 	"agents.notifications.unmute": "取消通知静音",
 	"agents.notifications.muted": "通知已静音",

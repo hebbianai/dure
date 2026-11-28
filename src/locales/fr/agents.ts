@@ -285,7 +285,6 @@ export const agents: Record<string, string> = {
 	"agents.add.title": "Ajouter un agent",
 	"agents.attention.approvalNeeded": "Une approbation est nécessaire avant que l'agent puisse continuer.",
 	"agents.attention.turnFinished": "A terminé de répondre ou attend votre saisie",
-	"agents.attention.signedOut": "Il est déconnecté. Reconnectez-vous ou changez de compte pour continuer.",
 	"agents.notifications.mute": "Mettre les notifications en sourdine",
 	"agents.notifications.unmute": "Réactiver les notifications",
 	"agents.notifications.muted": "Notifications en sourdine",

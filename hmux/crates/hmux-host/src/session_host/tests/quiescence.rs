@@ -291,7 +291,7 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         startup_gate: None,
         approval_request: None,
         turn_failure,
-        attention_resolved: false,
+        resolved_startup_gate: None,
     };
     let mut host = host();
     let current = fence("runner-1", 1, "terminal-1");
@@ -403,7 +403,7 @@ fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() 
         startup_gate,
         approval_request: None,
         turn_failure: None,
-        attention_resolved: false,
+        resolved_startup_gate: None,
     };
     let current = fence("runner-1", 1, "terminal-1");
     for (startup_gate, admitted) in [(Some(AgentStartupGate::Login), true), (None, false)] {

@@ -553,10 +553,10 @@ pub struct AgentStateReportRequest {
     /// older Hosts get the report without it.
     #[serde(default)]
     pub startup_gate: Option<hmux_client::AgentStartupGate>,
-    /// The provider moved past the prompt it was stopped at, such as a
-    /// sign-in that succeeded; older Hosts get the plain waiting report.
+    /// The startup gate the provider moved past, such as a sign-in that
+    /// succeeded; older Hosts get the plain waiting report.
     #[serde(default)]
-    pub attention_resolved: bool,
+    pub resolved_startup_gate: Option<hmux_client::AgentStartupGate>,
 }
 
 impl fmt::Debug for AgentStateReportRequest {
@@ -577,7 +577,7 @@ impl fmt::Debug for AgentStateReportRequest {
             .field("approval_request", &self.approval_request)
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
-            .field("attention_resolved", &self.attention_resolved)
+            .field("resolved_startup_gate", &self.resolved_startup_gate)
             .finish()
     }
 }
@@ -1426,7 +1426,7 @@ impl HmuxManager {
             approval_request,
             turn_failure,
             startup_gate,
-            attention_resolved,
+            resolved_startup_gate,
         } = request;
         validate_identifier("session id", &session_id)
             .map_err(report_request_failure)?;
@@ -1553,7 +1553,7 @@ impl HmuxManager {
             startup_gate,
             approval_request,
             turn_failure,
-            attention_resolved,
+            resolved_startup_gate,
         };
         if report
             .conversation_identity
@@ -1684,7 +1684,7 @@ impl HmuxManager {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
-                    attention_resolved: false,
+                    resolved_startup_gate: None,
                 },
                 expected_fence,
             )
@@ -3124,7 +3124,7 @@ mod tests {
             approval_request: None,
             turn_failure: None,
             startup_gate: None,
-            attention_resolved: false,
+            resolved_startup_gate: None,
         };
 
         let debug = format!("{request:?}");

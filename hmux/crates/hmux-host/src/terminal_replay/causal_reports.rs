@@ -41,8 +41,12 @@ impl TerminalReplay {
                     current.work_id.is_some() && current.work_id == incoming.work_id
                 }));
         }
+        // A newer report that the provider moved past its current gate ends
+        // that wait: the sign-in it asked for succeeded, which is the
+        // provider's own word that it is idle again.
         if report.projected_activity() == AgentRuntimeActivity::Working
             || report.attention != AgentRuntimeAttention::None
+            || self.resolves_current_startup_gate(report)
         {
             return Ok(true);
         }

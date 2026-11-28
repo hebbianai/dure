@@ -286,7 +286,6 @@ export const agents: Record<string, string> = {
 	"agents.add.title": "エージェントを追加",
 	"agents.attention.approvalNeeded": "承認が必要で、入力を待っています",
 	"agents.attention.turnFinished": "応答が完了、または入力を待っています",
-	"agents.attention.signedOut": "サインアウトしています。続けるには再度サインインするか、アカウントを切り替えてください。",
 	"agents.notifications.mute": "通知をミュート",
 	"agents.notifications.unmute": "通知のミュートを解除",
 	"agents.notifications.muted": "通知はミュート中",

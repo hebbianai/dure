@@ -314,7 +314,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
-    hmux_host::local_protocol::AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY,
+    hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
     "screen_snapshot",
     "live_output",
     "terminal_input",
@@ -4900,8 +4900,8 @@ fn serve_client(
     let agent_state_report_turn_failure = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY
     });
-    let agent_state_report_attention_resolved = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY
+    let agent_state_report_startup_gate_resolved = selected_capabilities.iter().any(|v| {
+        v == hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY
     });
     let reconnect_cursor = selected_capabilities
         .iter()
@@ -5212,7 +5212,7 @@ fn serve_client(
             agent_state_report_startup_gate,
             agent_state_report_approval_request,
             agent_state_report_turn_failure,
-            agent_state_report_attention_resolved,
+            agent_state_report_startup_gate_resolved,
             agent_state_report_causality,
             agent_state_report_observation_fence,
             provider_conversation_identity,
@@ -5282,7 +5282,7 @@ struct ClientPermissions {
     agent_state_report_startup_gate: bool,
     agent_state_report_approval_request: bool,
     agent_state_report_turn_failure: bool,
-    agent_state_report_attention_resolved: bool,
+    agent_state_report_startup_gate_resolved: bool,
     agent_state_report_causality: bool,
     agent_state_report_observation_fence: bool,
     provider_conversation_identity: bool,
@@ -5673,7 +5673,7 @@ fn client_read_loop(
                         startup_gate: permissions.agent_state_report_startup_gate,
                         approval_request: permissions.agent_state_report_approval_request,
                         turn_failure: permissions.agent_state_report_turn_failure,
-                        attention_resolved: permissions.agent_state_report_attention_resolved,
+                        startup_gate_resolved: permissions.agent_state_report_startup_gate_resolved,
                     },
                     report,
                 );

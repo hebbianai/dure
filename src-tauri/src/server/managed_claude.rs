@@ -211,7 +211,9 @@ pub(super) fn normalize_hook_report(
     });
     let startup_gate =
         (state == "sign_in_required").then_some(hmux_client::AgentStartupGate::Login);
-    let attention_resolved = state == "signed_in";
+    // The gate a successful sign-in passed; the Host ends only that gate.
+    let resolved_startup_gate =
+        (state == "signed_in").then_some(hmux_client::AgentStartupGate::Login);
     let turn_completion_id = if state == "done" {
         work_id.clone()
     } else {
@@ -300,6 +302,13 @@ pub(super) fn normalize_hook_report(
             true,
             None,
         ),
+        // Idle again, past the sign-in; `resolved_startup_gate` ends it.
+        "signed_in" => (
+            crate::hmux::ReportedAgentActivity::Waiting,
+            crate::hmux::ReportedAgentAttention::None,
+            false,
+            None,
+        ),
         _ => (
             crate::hmux::ReportedAgentActivity::Waiting,
             crate::hmux::ReportedAgentAttention::None,
@@ -346,7 +355,7 @@ pub(super) fn normalize_hook_report(
             approval_request,
             turn_failure,
             startup_gate,
-            attention_resolved,
+            resolved_startup_gate,
         },
     }))
 }
@@ -466,7 +475,10 @@ mod tests {
         .host_request;
         assert_eq!(report.activity, crate::hmux::ReportedAgentActivity::Waiting);
         assert_eq!(report.attention, crate::hmux::ReportedAgentAttention::None);
-        assert!(report.attention_resolved);
+        assert_eq!(
+            report.resolved_startup_gate,
+            Some(hmux_client::AgentStartupGate::Login)
+        );
         assert!(!report.turn_completed);
         assert_eq!(report.startup_gate, None);
     }

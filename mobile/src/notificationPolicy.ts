@@ -37,14 +37,6 @@ export interface NotificationContext {
 }
 
 /**
- * Null when nothing should be sent. At most one notice per record: an
- * approval outranks the finished turn it usually arrives with.
- *
- * The seed record — the first after an attach — never notifies: it describes
- * the state the person just attached to, not something that happened while
- * they were away.
- */
-/**
  * The waits a person has to act on, in the order the notifier checks them:
  * what names one episode, which preferences hear it, and what it says. A
  * sign-out is heard under "all" like the input push the computer sends for
@@ -73,6 +65,14 @@ const PERSON_WAITS: readonly {
   },
 ];
 
+/**
+ * Null when nothing should be sent. At most one notice per record: an
+ * approval outranks the finished turn it usually arrives with.
+ *
+ * The seed record — the first after an attach — never notifies: it describes
+ * the state the person just attached to, not something that happened while
+ * they were away.
+ */
 export function decideNotification(context: NotificationContext): LocalNotification | null {
   const { preference, previous, next, hidden, muted, session } = context;
   if (preference === "off" || muted || !hidden || previous === undefined) return null;

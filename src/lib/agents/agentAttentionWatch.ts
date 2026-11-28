@@ -65,11 +65,14 @@ const PERSON_WAIT_EPISODE_KIND: Readonly<
 /** 순수 코어: 이전 표시 상태 + 이번 원료 → 새 표시 상태와 에피소드 목록.
  *
  *  bump 정책 (기존 UX 보존 + 결함 수정):
- *  - blocked 진입: 같은 승인 신호(서명)가 pending인 동안의 재진입(휴리스틱
- *    working 플랩)은 1회만 bump. 사용자가 입력하면(armed) 서명이 리셋돼
- *    다음 승인은 다시 알린다. kind는 hmux attention이 input_required면 input
- *    (단순 입력 요청 — 승인도 턴 완료도 아님), 그 외(approval_required/error)는
- *    approval.
+ *  - Entering a wait for a person opens an episode of its family
+ *    (PERSON_WAIT_EPISODES): blocked/input/error, or signedOut on its own.
+ *    Moving between families (an approval, then a sign-out) is a new
+ *    episode; within one, a re-entry while the same signal (서명) is pending
+ *    (휴리스틱 working 플랩) bumps once. 사용자가 입력하면(armed) 서명이
+ *    리셋돼 다음 대기는 다시 알린다. The kind comes from
+ *    PERSON_WAIT_EPISODE_KIND: approval for blocked and error, input for a
+ *    question, signIn for a sign-out.
  *  - host 완료 카운터(turnCompletedCount) 증가: 항상 bump (kind done) + armed
  *    소비. 표시 삼중항이 그대로인 no-op 완료(waiting→waiting)도 카운터
  *    증가로 잡힌다. blocked 전이는 별개 사건이라 그대로 bump된다. 카운터

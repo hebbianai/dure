@@ -129,6 +129,15 @@ function WorkAgentColumn({
 	);
 }
 
+/** An SSH agent signs in on its host from a terminal in its pane's dock,
+ * which the Work detail has none of; its pane's toolbar offers the switch. */
+function signsInOnItsHost(agent: Agent): boolean {
+	return (
+		isHmuxPaneBinding(agent.runtimeBinding) &&
+		agent.runtimeBinding.source === "ssh"
+	);
+}
+
 /** While the agent is signed out, the account control its pane offers: a
  * switch moves its conversation to a signed-in account, the other way out
  * besides signing in again in its terminal. */
@@ -209,7 +218,9 @@ function WorkAgentDetail({
 						<LayoutGrid />
 						{t("work.detail.showInSpace")}
 					</Button>
-					{state === "signedOut" && <WorkAccountSwitch agent={agent} />}
+					{state === "signedOut" && !signsInOnItsHost(agent) && (
+						<WorkAccountSwitch agent={agent} />
+					)}
 					<WorkColumnActions column={column} />
 				</div>
 			</header>

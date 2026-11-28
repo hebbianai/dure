@@ -285,7 +285,6 @@ export const agents: Record<string, string> = {
 	"agents.add.title": "에이전트 추가",
 	"agents.attention.approvalNeeded": "승인이 필요해 입력을 기다리고 있어요",
 	"agents.attention.turnFinished": "응답이 완료됐거나 입력을 기다리고 있어요",
-	"agents.attention.signedOut": "로그아웃된 상태입니다. 계속하려면 다시 로그인하거나 계정을 전환하세요.",
 	"agents.notifications.mute": "알림 끄기",
 	"agents.notifications.unmute": "알림 켜기",
 	"agents.notifications.muted": "알림 꺼짐",
