@@ -56,7 +56,6 @@ const menuHandlers: SpaceMenuHandlers = {
 	onViewDiff: vi.fn(),
 	onMoveToDesktop: vi.fn(),
 	onMoveToNewDesktop: vi.fn(),
-	onRestart: vi.fn(),
 	onFork: vi.fn(),
 	onPromoteManaged: vi.fn(),
 	onSwitchAccount: vi.fn(),

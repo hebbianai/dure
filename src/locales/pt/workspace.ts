@@ -85,7 +85,6 @@ export const workspace: Record<string, string> = {
 	"Pane 고정": "Fixar painel",
 	"기본 앱으로 열기": "Abrir no app padrão",
 	"세션 검색": "Pesquisar sessões",
-	"에이전트 재시작": "Reiniciar agente",
 	"계정 전환": "Trocar de conta",
 	"에이전트 삭제": "Excluir agente",
 	"워크트리 삭제 선택 가능": "Remoção da worktree disponível",

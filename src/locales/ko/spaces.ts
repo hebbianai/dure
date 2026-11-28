@@ -80,7 +80,6 @@ export const spaces: Record<string, string> = {
 	"spaces.pane.expandAll": "모두 펼치기",
 	"spaces.pane.collapseAll": "모두 접기",
 	"spaces.empty.noFolders": "아직 작업할 폴더가 없어요",
-	"spaces.actions.restartAgent": "에이전트 재시작",
 	"spaces.actions.removeAgent": "에이전트 제거 (세션 종료)",
 	"spaces.actions.closeAgent": "에이전트 닫기",
 	"spaces.locations.removeAgentsWarning": "연결된 에이전트 {n}개와 실행 세션을 종료합니다.",

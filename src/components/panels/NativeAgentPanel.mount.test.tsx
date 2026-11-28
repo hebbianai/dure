@@ -172,7 +172,6 @@ vi.mock("@/components/panels/useAgentPanelState", () => ({
 		activeAccounts: mocks.activeAccounts,
 		sshHosts: mocks.sshHosts,
 		project: mockedProject(agent),
-		restartReq: 0,
 		getActiveSpaceId: () => undefined,
 		getAgentById: () => agent,
 		getProjectSshHost: () => undefined,

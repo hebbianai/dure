@@ -29,7 +29,6 @@ export interface TerminalViewProps extends TerminalKillActionProps {
 	readonly kind: SessionKind;
 	readonly binding?: TerminalPaneBindingV1;
 	readonly runtimeWorkingDirectory?: string;
-	readonly epoch?: number;
 	readonly recoverDetachedAttach?: boolean;
 	/** Presentation-level user-input gate; output and scrollback stay readable. */
 	readonly inputDisabled?: boolean;

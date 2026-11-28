@@ -117,7 +117,6 @@ export const workspaceEnglishTranslations = {
 	SSH: "SSH",
 	"기본 앱으로 열기": "Open in default app",
 	"세션 검색": "Search sessions",
-	"에이전트 재시작": "Restart agent",
 	"계정 전환": "Switch account",
 	"에이전트 삭제": "Delete agent",
 	"워크트리 삭제 선택 가능": "Worktree removal available",

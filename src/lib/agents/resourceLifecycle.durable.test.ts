@@ -234,7 +234,6 @@ async function installBaseline(
 		diffComments: {},
 		gitStatuses: {},
 		gitStatusErrors: {},
-		restartRequests: {},
 		sessionActivity: {},
 		sessionAgent: {},
 		sessionAgentPin: {},

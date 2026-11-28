@@ -43,7 +43,6 @@ export interface SpaceMenuHandlers {
 	onViewDiff: (key: string) => void;
 	onMoveToDesktop: (key: string, desktopId: string) => void;
 	onMoveToNewDesktop: (key: string) => void;
-	onRestart: (key: string) => void;
 	onFork: (key: string, provider: Provider) => void;
 	onPromoteManaged: (key: string) => void;
 	onSwitchAccount: (key: string, accountId: string | null) => void;

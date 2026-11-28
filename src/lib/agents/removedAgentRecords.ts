@@ -13,7 +13,6 @@ export type RemovedAgentRecordsHost = Pick<
 	SessionRuntimeStoreSlice,
 	| "agentActivity"
 	| "agentRuntimeLaunchPresentation"
-	| "restartRequests"
 	| "sessionAgentRuntimeState"
 	| "sessionAgentRuntimeObservers"
 	| "sessionCwd"
@@ -50,7 +49,6 @@ export function omitRemovedAgentRecords(
 		diffComments: omitRecordKeys(s.diffComments, agentIds),
 		gitStatuses: omitRecordKeys(s.gitStatuses, agentIds),
 		gitStatusErrors: omitRecordKeys(s.gitStatusErrors, agentIds),
-		restartRequests: omitRecordKeys(s.restartRequests, agentIds),
 		sessionAgentRuntimeState: omitRecordKeys(
 			s.sessionAgentRuntimeState,
 			sessionIds,

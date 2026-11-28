@@ -68,8 +68,6 @@ export interface SessionRuntimeStoreSlice {
 	 *  alt-screen TUI는 화면에서 provider를 잘못 잡으므로, 훅이 걸린 provider로
 	 *  못박아 detectAgent가 덮어쓰지 못하게 한다. */
 	sessionAgentPin: Record<string, Provider>;
-	/** 에이전트 세션 강제 재시작 신호 (패널이 epoch에 합산) */
-	restartRequests: Record<string, number>;
 
 	setAgentActivity: (agentId: string, a: AgentActivity) => void;
 	beginSessionAgentRuntimeObservation: (
@@ -96,7 +94,6 @@ export interface SessionRuntimeStoreSlice {
 	/** provider 확정(훅/데몬) — 화면 감지보다 우선. null이면 확정 해제(에이전트 종료) */
 	setSessionAgentPin: (sessionId: string, provider: Provider | null) => void;
 	forgetSessionRuntime: (sessionIds: readonly string[]) => void;
-	requestAgentRestart: (agentId: string) => void;
 }
 
 /** forgetSessionRuntime also clears the per-session SSH records, so the host
@@ -154,7 +151,6 @@ export function createSessionRuntimeStoreSlice(
 		sessionTitle: {},
 		sessionActivity: {},
 		sessionAgentPin: {},
-		restartRequests: {},
 
 		setAgentActivity: (agentId, a) =>
 			set((s) =>
@@ -349,12 +345,5 @@ export function createSessionRuntimeStoreSlice(
 					sshMessages: withoutSessions(st.sshMessages),
 				};
 			}),
-		requestAgentRestart: (agentId) =>
-			set((s) => ({
-				restartRequests: {
-					...s.restartRequests,
-					[agentId]: (s.restartRequests[agentId] ?? 0) + 1,
-				},
-			})),
 	};
 }

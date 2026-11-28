@@ -28,10 +28,7 @@ import { openAgentDiffWindow } from "@/lib/workspace/window/windows";
 import { t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { useStore } from "@/store";
-import {
-  restartProviderRow,
-  switchProviderRowAccount,
-} from "@/lib/terminal/terminalProviderRestart";
+import { switchProviderRowAccount } from "@/lib/terminal/terminalProviderAccountSwitch";
 import type { Agent, Provider } from "@/types";
 import { localStandaloneDiffCwd } from "@/lib/scm/review/diffReviewCapability";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
@@ -70,7 +67,6 @@ function currentManagedPromotion(space: SpaceRow) {
 
 /** 행 액션이 스토어·IPC에 닿는 통로. 모듈 상수라 참조가 고정된다. */
 const rowActionDeps = {
-  requestAgentRestart: (id: string) => useStore.getState().requestAgentRestart(id),
   switchAgentCredential: async (
     id: string,
     accountId: string | null,
@@ -255,10 +251,6 @@ export function useSpacesSelection({
             space.title,
           );
         }
-      },
-      onRestart: (key) => {
-        const space = stateRef.current.spaces.find((c) => c.key === key);
-        if (space) void restartProviderRow(space, rowActionDeps).catch(() => {});
       },
       onFork: (key, provider) => {
         const space = stateRef.current.spaces.find((candidate) => candidate.key === key);

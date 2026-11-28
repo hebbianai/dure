@@ -353,7 +353,6 @@ export function useNativeAgentPanelState(agent: Agent) {
 	const project = useStore((state) =>
 		state.projects.find((candidate) => candidate.id === agent.projectId),
 	);
-	const restartReq = useStore((state) => state.restartRequests[agentId] ?? 0);
 	const binding = agent.runtimeBinding;
 	// The runtime's typed failure for this exact session generation: its
 	// provider exited at the sign-in screen. Never read from terminal output.
@@ -377,7 +376,6 @@ export function useNativeAgentPanelState(agent: Agent) {
 		accounts,
 		sshHosts,
 		project,
-		restartReq,
 		getActiveSpaceId,
 		getAgentById,
 		getProjectSshHost,

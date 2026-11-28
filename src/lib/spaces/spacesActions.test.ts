@@ -102,22 +102,6 @@ describe("buildSpaceMenu", () => {
     expect(ids(unavailable)).not.toContain("view-diff");
   });
 
-  it("프로바이더가 도는 행이면 터미널에도 재시작이 붙는다", () => {
-    // 사용자에겐 Claude를 띄운 터미널도 에이전트로 보인다 — 등록 여부로
-    // 가르면 화면에 로고가 붙어 있는데 메뉴만 다른 꼴이 된다.
-    expect(ids(buildSpaceMenu({ count: 1 }))).not.toContain("restart");
-    expect(
-      ids(buildSpaceMenu({ count: 1, hasProvider: true })),
-    ).toContain("restart");
-    expect(
-      ids(buildSpaceMenu({ count: 1, isAgent: true, hasProvider: true })),
-    ).toContain("restart");
-    // 다중선택에서는 뺀다: 여러 대화를 한 번에 되살리는 건 다른 의미다.
-    expect(
-      ids(buildSpaceMenu({ count: 2, hasProvider: true })),
-    ).not.toContain("restart");
-  });
-
   it("등록 에이전트 한 개에는 프로젝트 목록 없이 세션 포크를 제공한다", () => {
     const entries = buildSpaceMenu({
       count: 1,

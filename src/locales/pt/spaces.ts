@@ -80,7 +80,6 @@ export const spaces: Record<string, string> = {
 	"spaces.pane.expandAll": "Expandir tudo",
 	"spaces.pane.collapseAll": "Recolher tudo",
 	"spaces.empty.noFolders": "Ainda não há pastas para trabalhar",
-	"spaces.actions.restartAgent": "Reiniciar agente",
 	"spaces.actions.removeAgent": "Remover agente (encerrar sessão)",
 	"spaces.actions.closeAgent": "Fechar agente",
 	"spaces.locations.removeAgentsWarning": "Encerra {n} agentes conectados e suas sessões em execução.",
