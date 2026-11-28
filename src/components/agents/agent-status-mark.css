@@ -6,8 +6,8 @@
    dot and fades, the one ongoing motion besides the streaming shimmer
    (SOUL §5). It is a compositor-only animation (transform and opacity on a
    pseudo-element) that runs only while the state says working, and reduced
-   motion stills it. `--agent-status-breath` is the ring's peak opacity: a
-   dark theme raises it, where the same green halo reads fainter.
+   motion stills it. `--agent-status-breath`, each app's token, is the ring's
+   peak opacity: a dark theme raises it, where the same halo reads fainter.
    The rules sit in the components layer so a caller's size utilities
    (`size-[5px]`) still win. */
 @layer components {
@@ -57,7 +57,7 @@
 }
 @keyframes agent-status-breathe {
     0%, 100% { transform: scale(1); opacity: 0; }
-    50% { transform: scale(2.3); opacity: var(--agent-status-breath, 0.22); }
+    50% { transform: scale(2.3); opacity: var(--agent-status-breath); }
 }
 @keyframes agent-status-pulse {
     50% { opacity: 0.5; }

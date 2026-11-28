@@ -10,11 +10,11 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
  *  Needs you pill uses), `danger` is failure, `rest` is a finished turn and
  *  `neutral` is a state the dot can only report (connecting, exited,
  *  unknown). */
-export type AgentStatusTone = "live" | "attention" | "danger" | "rest" | "neutral";
+type AgentStatusTone = "live" | "attention" | "danger" | "rest" | "neutral";
 
 /** `breathe` is the one ongoing motion, for work in progress; `pulse` is a
  *  transition that ends by itself. Reduced motion stills both. */
-export type AgentStatusMotion = "breathe" | "pulse" | "still";
+type AgentStatusMotion = "breathe" | "pulse" | "still";
 
 export interface AgentStatusMark {
 	readonly tone: AgentStatusTone;
