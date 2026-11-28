@@ -26,7 +26,7 @@ import {
 	shellRelationNodesOf,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { shellRowTitle } from "@/lib/spaces/shellRowTitle";
+import { shellRowTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
 import { getTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import { observedTitle, resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";

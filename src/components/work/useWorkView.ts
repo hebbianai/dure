@@ -20,6 +20,7 @@ import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
+import { shellRowState } from "@/lib/spaces/shellRow";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -32,7 +33,8 @@ export interface WorkShellEntry {
 	readonly desktopId: string;
 	readonly panelId: string;
 	readonly title: string;
-	readonly state?: AgentDisplayState;
+	/** Its mark's state, which every shell row has (shellRowState). */
+	readonly state: AgentDisplayState;
 	readonly needsPerson?: NeedsPersonReason;
 	readonly projectId?: string;
 	readonly projectName?: string;
@@ -64,9 +66,10 @@ function shellEntries(
 						desktopId: row.desktopId,
 						panelId: row.key,
 						title: row.title,
-						...(row.displayState
-							? { state: row.displayState as AgentDisplayState }
-							: {}),
+						state: shellRowState({
+							displayState: row.displayState as AgentDisplayState | undefined,
+							sessionEnded: row.hmuxSessionEnded,
+						}),
 						...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
 						...(row.projectId ? { projectId: row.projectId } : {}),
 						...(row.projectId && row.projectName
@@ -86,7 +89,7 @@ export function useWorkShellRowFacts(shell: WorkShellEntry): AgentRowFacts {
 	return {
 		agentId: shell.key,
 		title: shell.title,
-		...(shell.state ? { state: shell.state } : {}),
+		state: shell.state,
 		...(shell.needsPerson ? { needsPerson: { reason: shell.needsPerson } } : {}),
 		...(shell.projectName ? { projectName: shell.projectName } : {}),
 		...(shell.spaceName ? { spaceName: shell.spaceName } : {}),

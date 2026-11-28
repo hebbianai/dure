@@ -25,6 +25,7 @@ import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
@@ -370,6 +371,72 @@ describe("a lead in a plain shell pane", () => {
 		expect(
 			detail.querySelector('[data-agent-row-key="started"]'),
 		).toBeTruthy();
+	});
+
+	// The shell's row and its card draw a mark from the status table, as
+	// every row does.
+	const shellMarks = (title = "app") => {
+		const row = document.querySelector(
+			`[data-agent-row-key="${shellKey}"] .agent-status-dot`,
+		);
+		const card = screen
+			.getByRole("region", { name: title })
+			.querySelector(".agent-status-dot");
+		return [row, card].map((mark) => [
+			mark?.getAttribute("data-agent-tone"),
+			mark?.getAttribute("data-agent-fill"),
+		]);
+	};
+	const renderShellDetail = () => {
+		useWorkViewStore.getState().select(shellKey);
+		render(<WorkMain />);
+	};
+
+	it("shows a live shell nothing reports on with the quiet mark", () => {
+		renderShellDetail();
+		expect(shellMarks()).toEqual([
+			["rest", "solid"],
+			["rest", "solid"],
+		]);
+	});
+
+	it("shows the Host's state for the provider running in the shell", () => {
+		useStore.setState({
+			sessionAgent: { "shell-lead": "claude" },
+			sessionAgentRuntimeState: {
+				"shell-lead": {
+					terminalEpoch: "terminal-1",
+					revision: "3",
+					observedThroughOutputSeq: "9",
+					lifecycle: "running",
+					activity: "working",
+					attention: "none",
+					source: "provider_event",
+				},
+			},
+		});
+		renderShellDetail();
+		// A provider found in the shell names its row.
+		expect(shellMarks(PROVIDERS.claude.label)).toEqual([
+			["live", "solid"],
+			["live", "solid"],
+		]);
+	});
+
+	it("shows the hollow mark once the Host lists the shell's session ended", () => {
+		useStore.setState({
+			hmuxSessionMetadata: hmuxSessionMetadataFixture({
+				sessionId: "hmux-shell",
+				workspaceId: "workspace-1",
+				sessionClass: "standalone",
+				lifecycle: "exited",
+			}),
+		});
+		renderShellDetail();
+		expect(shellMarks()).toEqual([
+			["neutral", "hollow"],
+			["neutral", "hollow"],
+		]);
 	});
 });
 

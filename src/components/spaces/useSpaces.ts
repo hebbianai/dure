@@ -27,7 +27,7 @@ import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntim
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
-import { shellRowTitle } from "@/lib/spaces/shellRowTitle";
+import { shellRowTitle } from "@/lib/spaces/shellRow";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import {
 	createSpacesPaneProjection,
@@ -91,7 +91,11 @@ export function useSpaces() {
 	const spaces = useStore((state) => state.spaces);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
-	const { hostBuildByMetadataKey, sessionNameByMetadataKey } = useStore(
+	const {
+		hostBuildByMetadataKey,
+		sessionNameByMetadataKey,
+		endedByMetadataKey,
+	} = useStore(
 		useMemo(createSpacesSessionMetadataSelector, []),
 	);
 
@@ -404,6 +408,10 @@ export function useSpaces() {
 				hmuxSessionName: metadataKey
 					? sessionNameByMetadataKey[metadataKey]
 					: undefined,
+				/** Whether the Host lists the pane's own session as ended. */
+				hmuxSessionEnded: metadataKey
+					? endedByMetadataKey[metadataKey] === true
+					: false,
 				managedPromotion,
 				/** hmux host 빌드(version+git12) — 다중 빌드 공존 가시화 (tooltip용) */
 				hostBuild: metadataKey
@@ -473,6 +481,7 @@ export function useSpaces() {
 		recoveryWaits,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,
+		endedByMetadataKey,
 	]);
 
 	// 재계산은 허용하되 내용이 같으면 이전 참조를 재사용 — 배열·행 정체성이
