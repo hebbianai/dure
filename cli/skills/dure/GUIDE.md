@@ -934,7 +934,14 @@ dure read <name> -f          # follow live
 dure read <session-id> --workspace <workspace-id> --backend <id>
 dure send <name> "message"    # explicit terminal control only; never an orchestration transport
 dure send <name> --from ci-bot "build is green"  # recipient reads "[dure send · from <you> · label ci-bot] build is green"
+dure send <name> --track "message" --json  # durable inbox message; receipt.receiptPath
+dure wait --message <receiptPath> --json   # queued, wake held, or read by the agent
 ```
+
+A plain send's receipt proves only the write to the terminal. An agent stopped
+at a usage limit or signed out leaves that text unread, and nothing reports it.
+When you need to know a message was read, send it with `--track` and wait on its
+receipt, rather than asking for a "received" reply or sending twice.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered

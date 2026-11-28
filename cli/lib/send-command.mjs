@@ -76,6 +76,9 @@ tracking file, and can be sent again. Only an unreadable outcome stays unknown; 
 it with 'dure wait --message' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 The provider owns whether Enter submits immediately or queues terminal input.
+Nothing reports later whether the agent read terminal input: a provider stopped at a
+usage limit or signed out leaves it unread. When you need to know, send with --track;
+'dure wait --message' then reports the message queued, its wake held, or read.
 Structured chat uses the running app and reports sent, steered, queued or drafted.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried.
@@ -217,7 +220,9 @@ function warnUnguarded(agent, input, opts) {
 }
 
 /** The stdout report of one accepted send. A durable message whose wake the
- * Host held carries the same deferred-wake diagnostic as `dure wait --message`. */
+ * Host held carries the same deferred-wake diagnostic as `dure wait --message`.
+ * Terminal input carries no read signal, so its receipt names the tracked
+ * path when `opts.trackable` says the same send has an inbox form. */
 export function formatDelivery(agent, input, opts) {
   const deferred = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : null;
   if (opts.json) {
@@ -237,7 +242,8 @@ export function formatDelivery(agent, input, opts) {
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
   const guarded = input?.receipt?.atomic === true ? " (one draft-guarded write)" : "";
-  return `\x1b[32m✓\x1b[0m ${agent.name} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed\n`;
+  const unread = opts.trackable ? "; use --track to learn when it is read" : "";
+  return `\x1b[32m✓\x1b[0m ${agent.name} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
 }
 
 function printDelivery(agent, input, opts) {
@@ -387,6 +393,8 @@ export async function runSendCommand(
     return fail("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
   opts.messageTitle = header;
+  // Terminal input with an inbox form: no terminal-only option, no provider command.
+  opts.trackable = !terminalOnly.length && !command;
   if (inbox) {
     let input;
     try {

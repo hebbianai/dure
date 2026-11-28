@@ -119,6 +119,37 @@ describe("dure send to an Agent whose Run chose inbox delivery", () => {
   });
 });
 
+describe("a terminal receipt", () => {
+  const hint = "; use --track to learn when it is read\n";
+  async function receipt(args) {
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const c = collaborators({ delivery: null });
+    await runSendCommand(["worker", ...args], c);
+    expect(c.failures).toEqual([]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
+    const printed = stdout.mock.calls.join("");
+    vi.restoreAllMocks();
+    return printed;
+  }
+
+  it("points to --track, since terminal input never reports whether it was read", async () => {
+    expect(await receipt(["hello"])).toContain(`provider acceptance unconfirmed${hint}`);
+    expect(await receipt(["--json", "hello"])).not.toContain("--track");
+  });
+
+  it.each([
+    ["--no-enter"], ["--idempotency-key", "key-1"], ["--window-label", "main"],
+    ["--draft-wait", "5"], ["--ignore-draft"],
+  ])("leaves --track out when %s has no inbox form", async (...flag) => {
+    expect(await receipt([...flag, "hello"])).toContain("provider acceptance unconfirmed\n");
+  });
+
+  it("leaves --track out for a provider command, which is not a message", async () => {
+    expect(await receipt(["/compact"])).toContain("provider acceptance unconfirmed\n");
+  });
+});
+
 const run = (overrides = {}) => ({ agentId: "agent-1", operationId: "spawn-1", name: "worker", providerId: "claude",
   workspaceId: "workspace-1", projectId: "fixture", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 2, ...overrides });
 
