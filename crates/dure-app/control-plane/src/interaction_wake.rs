@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tokio::time::{Duration, MissedTickBehavior};
 
 use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_error};
+use crate::hmux_session_inspection::HmuxSessionInspection;
 
 const INBOX_WAKE_HANDOFF: &str =
     "Read and acknowledge it with the installed dure-orchestration tools.";
@@ -182,7 +183,19 @@ async fn prepare_wake_request(
         .map_err(|_| "provider_wake_authority_unavailable")?;
     let runtime_kind_id = RuntimeKindIdV1::new(run_authority.runtime_ref.as_str())
         .map_err(|_| "provider_wake_runtime_unsupported")?;
-    let provider_conversation_id = match current_conversation(state, session).await {
+    let observed = observe_session(state, session).await;
+    // Nothing reaches a provider stopped at its sign-in, so the wake waits
+    // with the reason its sender is told.
+    if observed
+        .as_ref()
+        .is_some_and(HmuxSessionInspection::is_signed_out)
+    {
+        return Err(SIGNED_OUT_WAKE_REASON);
+    }
+    let provider_conversation_id = match observed
+        .and_then(|observed| observed.provider_conversation_identity)
+        .map(|identity| identity.conversation_id)
+    {
         Some(current) => current,
         None => run_authority
             .provider_conversation_id
@@ -203,17 +216,19 @@ async fn prepare_wake_request(
     Ok(request)
 }
 
-/// The conversation the exact Session generation runs now. Claude can move to
-/// a new conversation id in the same process, by continuation or /clear; the
-/// Host follows it and admits prompts only for that conversation, while the
-/// Agent's binding keeps the id it was bound with. The inbox belongs to the
-/// Session, so the wake follows the Host. Without a Host observation the
-/// binding stays the target, and the Host still decides admission.
-async fn current_conversation(
+/// The exact Session generation as its Host shows it now, for the
+/// conversation it runs and whether its provider is signed out. Claude can
+/// move to a new conversation id in the same process, by continuation or
+/// /clear; the Host follows it and admits prompts only for that conversation,
+/// while the Agent's binding keeps the id it was bound with. The inbox
+/// belongs to the Session, so the wake follows the Host. Without a Host
+/// observation the binding stays the target, and the Host still decides
+/// admission.
+async fn observe_session(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
-) -> Option<String> {
-    let observed = super::query_hmux_with_lifecycle(
+) -> Option<HmuxSessionInspection> {
+    super::query_hmux_with_lifecycle(
         &state.hmux_identity,
         &session.session_id,
         &session.workspace_id,
@@ -227,13 +242,8 @@ async fn current_conversation(
         false,
     )
     .await
-    .ok()?;
-    if observed.provider_id != session.provider_id.as_str() {
-        return None;
-    }
-    observed
-        .provider_conversation_identity
-        .map(|identity| identity.conversation_id)
+    .ok()
+    .filter(|observed| observed.provider_id == session.provider_id.as_str())
 }
 
 /// The short delivery reference a wake prompt names. Agents read the inbox
@@ -281,12 +291,17 @@ async fn record_queued_wake(
     .map(|receipt| receipt.delivery)
 }
 
+/// The provider is stopped at its sign-in: the wake waits until a person
+/// signs in or recovery moves the conversation to another account.
+const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
+
 /// Refusals that prove nothing was written because the exact Session was not
 /// ready for a prompt yet. Other reasons cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
     "workflow_prompt_provider_busy",
+    SIGNED_OUT_WAKE_REASON,
 ];
 const WAKE_RETRY_TICK: Duration = Duration::from_secs(15);
 const WAKE_RETRY_MIN_INTERVAL_MS: i64 = 30_000;

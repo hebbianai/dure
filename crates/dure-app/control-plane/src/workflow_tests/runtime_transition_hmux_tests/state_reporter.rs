@@ -26,7 +26,7 @@ pub(super) fn report_conversation(
         attention,
         completed,
         conversation,
-        None,
+        Detail::default(),
     );
 }
 
@@ -44,8 +44,35 @@ pub(super) fn report_turn_failure(
         hmux_client::AgentRuntimeAttention::Error,
         false,
         None,
-        turn_failure,
+        Detail {
+            turn_failure,
+            ..Detail::default()
+        },
     );
+}
+
+/// Report what the managed Claude hook reports when a turn failed because
+/// the account's sign-in expired: waiting for a person at the sign-in gate.
+pub(super) fn report_sign_in_gate(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
+    report_state(
+        hmux,
+        source,
+        hmux_client::AgentRuntimeActivity::Waiting,
+        hmux_client::AgentRuntimeAttention::InputRequired,
+        false,
+        None,
+        Detail {
+            startup_gate: Some(hmux_client::AgentStartupGate::Login),
+            ..Detail::default()
+        },
+    );
+}
+
+/// What a report says about its attention beyond activity and attention.
+#[derive(Default)]
+struct Detail {
+    turn_failure: Option<hmux_client::AgentTurnFailure>,
+    startup_gate: Option<hmux_client::AgentStartupGate>,
 }
 
 fn report_state(
@@ -55,7 +82,10 @@ fn report_state(
     attention: hmux_client::AgentRuntimeAttention,
     completed: bool,
     conversation: Option<&str>,
-    turn_failure: Option<hmux_client::AgentTurnFailure>,
+    Detail {
+        turn_failure,
+        startup_gate,
+    }: Detail,
 ) {
     let fence = hmux_client::SessionFence {
         workspace_id: source.workspace_id.clone(),
@@ -93,7 +123,7 @@ fn report_state(
             }),
             expected_observation: None,
             background_work: false,
-            startup_gate: None,
+            startup_gate,
             turn_failure,
         },
         fence,

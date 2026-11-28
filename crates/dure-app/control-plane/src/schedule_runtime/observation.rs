@@ -126,11 +126,18 @@ pub(crate) async fn agent_runtime(
             );
         }
     };
+    let signed_out = observed.is_signed_out();
     let Some(runtime) = observed.agent_runtime_state else {
         return Ok(
             json!({"state": "unavailable", "session": session, "errorCode": "hmux_agent_runtime_state_unavailable"}),
         );
     };
-    Ok(json!({"state": "observed", "session": session,
-        "lifecycle": runtime.lifecycle, "activity": runtime.activity, "attention": runtime.attention}))
+    let mut value = json!({"state": "observed", "session": session,
+        "lifecycle": runtime.lifecycle, "activity": runtime.activity, "attention": runtime.attention});
+    // Beside its input request, so a client that predates it still reads
+    // the occurrence as waiting for input.
+    if signed_out {
+        value["signedOut"] = json!(true);
+    }
+    Ok(value)
 }

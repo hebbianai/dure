@@ -30,6 +30,8 @@ get lists each registered login once with its account IDs, its policy name,
 and, for the local backend, its profile directory, "signed out" when that
 directory holds no usable Claude login (none stored, or claude auth status
 reports it logged out or past its time limit) with the command that signs it
+in again, "signed out" on any backend when an agent's provider found the
+login's sign-in missing or expired and no usage reading since shows it signed
 in again, and the usage the app last observed: each limit window the provider
 reports, with its reset time (unknown until observed), and a failed latest
 check. For Claude that includes each model's own weekly window (such as
@@ -66,9 +68,13 @@ Needs you, and dure ls shows it in CONTINUES. A person's input before then
 takes over and ends the wait.
 Joining a workspace does not register or offer personal accounts. Unknown usage
 is eligible; optional observations contain {profile, usedPercent, observedAtMs}.
+A terminal or Chat agent whose sign-in expired moves to the next allowed
+account the same way, with no reset to wait for: with no account to move to,
+recovery stops and the agent waits for someone to sign it in.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
-(or past its time limit), a login whose own window for the agent's selected
+(or past its time limit), a login an agent found signed out since its last
+usage reading, a login whose own window for the agent's selected
 model is used up and not yet reset, a login that signs in as the same provider
 account as the agent's current login, and a target that fails to start, then
 tries the next allowed account; each account is tried at most once per attempt.

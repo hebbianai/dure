@@ -46,6 +46,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                 background_work: false,
                 held_prompts: None,
                 turn_failure: None,
+                startup_gate: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 ProviderConversationIdentityDescriptor {

@@ -34,6 +34,16 @@ pub struct ProviderRecoveryUsageV1 {
     pub observed_at_ms: i64,
 }
 
+/// A login an Agent's provider found signed out, newer than any usage
+/// reading that would show it signed in again. Recovery and account pickers
+/// skip it until then.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderRecoverySignedOutV1 {
+    pub profile: ProviderCredentialProfileV1,
+    pub signed_out_at_ms: i64,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderRecoveryPolicyV1 {
@@ -152,4 +162,11 @@ pub trait ProviderRecoveryStore: Send + Sync {
         &'a self,
         observation: &'a ProviderRecoveryUsageV1,
     ) -> DomainStoreFuture<'a, ()>;
+
+    /// The provider's logins an Agent found signed out that no later usage
+    /// reading shows signed in again.
+    fn provider_recovery_signed_out<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+    ) -> DomainStoreFuture<'a, Vec<ProviderRecoverySignedOutV1>>;
 }

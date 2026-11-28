@@ -163,9 +163,10 @@ pub(super) fn normalize_hook_report(
         "Notification" => "informational",
         // A turn that failed on an API error ends in StopFailure, never Stop,
         // and Claude does not retry it: nothing runs until someone sends input
-        // again. A missing or expired login asks a person to sign in; any
-        // other failure (the API unreachable, rate limits, server errors, ...)
-        // is the turn's error. A subagent's failure ends only its own work.
+        // again. A missing or expired login stops Claude at its sign-in gate
+        // until a person signs in; any other failure (the API unreachable,
+        // rate limits, server errors, ...) is the turn's error. A subagent's
+        // failure ends only its own work.
         "StopFailure" if subagent => "informational",
         "StopFailure"
             if object.get("error").and_then(Value::as_str) == Some("authentication_failed") =>
@@ -201,6 +202,8 @@ pub(super) fn normalize_hook_report(
             _ => hmux_client::AgentTurnFailure::ProviderError,
         }
     });
+    let startup_gate =
+        (state == "sign_in_required").then_some(hmux_client::AgentStartupGate::Login);
     let turn_completion_id = if state == "done" {
         work_id.clone()
     } else {
@@ -334,6 +337,7 @@ pub(super) fn normalize_hook_report(
             background_work,
             approval_request,
             turn_failure,
+            startup_gate,
         },
     }))
 }
@@ -396,14 +400,15 @@ mod tests {
             input
         };
         use crate::hmux::ReportedAgentAttention::{Error, InputRequired};
+        use hmux_client::AgentStartupGate::Login;
         use hmux_client::AgentTurnFailure::{ProviderError, RateLimit, UsageLimit};
-        for (error, attention, turn_failure) in [
-            (Some("authentication_failed"), InputRequired, None),
-            (Some("server_error"), Error, Some(ProviderError)),
-            (Some("rate_limit"), Error, Some(RateLimit)),
-            (Some("billing_error"), Error, Some(UsageLimit)),
-            (Some("unknown"), Error, Some(ProviderError)),
-            (None, Error, Some(ProviderError)),
+        for (error, attention, turn_failure, startup_gate) in [
+            (Some("authentication_failed"), InputRequired, None, Some(Login)),
+            (Some("server_error"), Error, Some(ProviderError), None),
+            (Some("rate_limit"), Error, Some(RateLimit), None),
+            (Some("billing_error"), Error, Some(UsageLimit), None),
+            (Some("unknown"), Error, Some(ProviderError), None),
+            (None, Error, Some(ProviderError), None),
         ] {
             let report = normalize_hook_report(failure(error), header)
                 .unwrap()
@@ -416,6 +421,7 @@ mod tests {
             );
             assert_eq!(report.attention, attention, "{error:?}");
             assert_eq!(report.turn_failure, turn_failure, "{error:?}");
+            assert_eq!(report.startup_gate, startup_gate, "{error:?}");
             assert!(!report.turn_completed);
             assert_eq!(report.turn_completion_id, None);
             assert_eq!(report.working_ttl_ms, None);

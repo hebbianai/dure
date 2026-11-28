@@ -2,8 +2,8 @@ use dure_app::{
     AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1, AgentInteractionProfileV1,
     AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
     AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
-    DomainStoreErrorV1, DomainStoreFuture, ProviderCredentialProfileV1, ProviderRecoveryPolicyV1,
+    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
+    DomainStoreFuture, ProviderCredentialProfileV1, ProviderRecoveryPolicyV1,
     WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
@@ -208,11 +208,15 @@ async fn applied_on(
 
 /// The reset the failed turn's provider reported, unless an earlier wait in
 /// the same terminal, or in the chain of recovery turns that sent it, already
-/// ended in another limit.
+/// ended in another limit. Only a limit resets: a signed-out login stays
+/// signed out until a person signs it in.
 async fn unwaited_reset_on(
     connection: &mut SqliteConnection,
     attempt: &AgentRecoveryAttemptV1,
 ) -> Result<Option<i64>, DomainStoreErrorV1> {
+    if attempt.cause() != Some(dure_app::AccountRecoveryCauseV1::Limit) {
+        return Ok(None);
+    }
     match attempt {
         AgentRecoveryAttemptV1::Conversation(record) => {
             match reported_reset_on(connection, &record.source, &record.failure).await? {
@@ -310,12 +314,9 @@ async fn prepare_native_on(
     observed_at_ms: i64,
     native: &AgentNativeTurnFailureV1,
 ) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
-    if !matches!(
-        native.reason,
-        AgentTurnFailureReasonV1::UsageLimit | AgentTurnFailureReasonV1::RateLimit
-    ) {
+    let Some(cause) = native.reason.account_recovery_cause() else {
         return Ok(None);
-    }
+    };
     // The Host's failure episode survives account replacement and restarts,
     // so a repeated observation cannot create a second attempt.
     let identity = encode(&(
@@ -353,10 +354,11 @@ async fn prepare_native_on(
     {
         return Ok(None);
     }
-    crate::provider_recovery_usage::report_limit_on(
+    crate::provider_recovery_usage::report_on(
         connection,
         &selection.provider_id,
         &selection.execution_profile,
+        cause,
         native.observed_at_ms,
     )
     .await?;
@@ -406,12 +408,9 @@ async fn prepare_conversation_on(
     let Some(failure) = latest_failure_on(connection, &source).await? else {
         return Ok(None);
     };
-    if !matches!(
-        failure.reason,
-        AgentTurnFailureReasonV1::UsageLimit | AgentTurnFailureReasonV1::RateLimit
-    ) {
+    let Some(cause) = failure.reason.account_recovery_cause() else {
         return Ok(None);
-    }
+    };
     // Canonical timeline identity survives account replacement. A repeated
     // notification or backend restart cannot create a second attempt.
     let identity = encode(&(
@@ -474,10 +473,11 @@ async fn prepare_conversation_on(
         AND json_extract(original.body_json, '$.type') = 'goal_continuation')")
         .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
         .fetch_one(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input_origin", error))?;
-    crate::provider_recovery_usage::report_limit_on(
+    crate::provider_recovery_usage::report_on(
         connection,
         &source.provider_id,
         &source.execution_profile,
+        cause,
         failure.created_at_ms,
     )
     .await?;

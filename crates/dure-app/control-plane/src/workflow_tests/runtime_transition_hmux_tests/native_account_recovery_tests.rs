@@ -1,6 +1,7 @@
-//! A native terminal Agent whose turn ends at a usage limit moves to the next
-//! account in the terminal and continues, with nothing typed by a person. With
-//! no account to move to, it continues in the same terminal after the reset.
+//! A native terminal Agent whose turn ends at a usage limit, or whose sign-in
+//! expired, moves to the next account in the terminal and continues, with
+//! nothing typed by a person. With no account to move to, a limit continues in
+//! the same terminal after the reset.
 
 use super::*;
 use dure_app::{
@@ -390,6 +391,114 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
     agent_runtime_close_apply::apply(
         &state,
         "close-native-limit-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        prompts,
+    } = native_recovery("native-sign-in").await;
+    let original = hmux.session(&source);
+    // A question is a person's to answer; recovery leaves it alone.
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    assert!(
+        !agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    assert!(hmux.session(&source).same_generation(&original));
+
+    // The sign-in expired: the same conversation moves to the next account,
+    // and the login it left is set aside as signed out for every Agent.
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    state_reporter::report_sign_in_gate(&hmux, &source);
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.execution_profile, accounts[1].execution_profile());
+    let requests = hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].provider_conversation_ref.as_deref(),
+        Some(CONVERSATION),
+        "the next account resumes the same conversation"
+    );
+    RealHmux::assert_exited(&original).await;
+    let signed_out = state
+        .store
+        .provider_recovery_signed_out(&accounts[0].profile.provider_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        signed_out
+            .iter()
+            .map(|login| &login.profile)
+            .collect::<Vec<_>>(),
+        vec![&accounts[0].profile]
+    );
+
+    // Once the resumed conversation waits, it gets one prompt naming why.
+    let target = current_generation(&state, &agent_id).await;
+    state_reporter::report_conversation(
+        &hmux,
+        &target,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+        Some(CONVERSATION),
+    );
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    let typed = prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session, target);
+    assert_eq!(
+        typed[0].handoff,
+        "Your previous turn stopped because this account's sign-in expired. Dure moved this \
+         conversation to another account; continue where you left off."
+    );
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-native-sign-in-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,

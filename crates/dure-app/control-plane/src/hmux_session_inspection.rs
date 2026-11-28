@@ -137,6 +137,14 @@ impl HmuxSessionInspection {
         self.agent_runtime_state.as_ref()?.attention_id.as_deref()
     }
 
+    /// Whether the provider is stopped at its sign-in now, whatever else is
+    /// pending. Senders whose prompts wait are told so.
+    pub(crate) fn is_signed_out(&self) -> bool {
+        self.agent_runtime_state
+            .as_ref()
+            .is_some_and(AgentRuntimeState::is_signed_out)
+    }
+
     pub(crate) fn is_agent_quiescent(&self) -> bool {
         self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.lifecycle == AgentRuntimeLifecycle::Running
@@ -168,24 +176,24 @@ impl HmuxSessionInspection {
         })
     }
 
-    /// Why the provider's turn ended, when it settled on an error whose
-    /// typed reason the Host negotiated. Recovery acts on that reason.
+    /// Why the provider's turn cannot go on, when it settled on an error
+    /// whose typed reason the Host negotiated or stopped at a sign-in the
+    /// Host negotiated, and no typed input is pending. Recovery acts on that
+    /// reason, and the Host admits a fenced stop there.
     pub(crate) fn settled_turn_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
-        if !self.supports(hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY) {
+        if self.controller_input_pending != Some(false) {
             return None;
         }
-        self.settled_error_state()?
-            .turn_failure
-            .as_deref()
-            .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
+        let (reason, capability) = self.agent_runtime_state.as_ref()?.settled_reason()?;
+        self.supports(capability).then_some(reason)
     }
 
     /// Whether a managed stop that preserves the conversation may end the
-    /// provider here: it is idle, or its turn settled on an error, so a
-    /// fenced stop ends it without losing work. A Host admits that stop at
-    /// any settled error only when it says so; an older Host only at a typed
-    /// failure. Idle-only consumers (hibernation, child results) keep using
-    /// [`Self::is_agent_quiescent`].
+    /// provider here: it is idle, its turn settled on an error, or it is
+    /// stopped at its sign-in, so a fenced stop ends it without losing work.
+    /// A Host admits that stop at any settled error only when it says so; an
+    /// older Host only at a typed failure. Idle-only consumers (hibernation,
+    /// child results) keep using [`Self::is_agent_quiescent`].
     pub(crate) fn is_stop_boundary(&self) -> bool {
         self.is_agent_quiescent()
             || self.settled_turn_failure().is_some()
@@ -350,12 +358,64 @@ pub(crate) struct AgentRuntimeState {
     /// does not know reads as none instead of an unreadable descriptor.
     #[serde(default)]
     turn_failure: Option<String>,
+    /// The gate the provider is stopped at, beside `input_required`, from
+    /// Hosts that negotiate the sign-in gate. Kept as its token like
+    /// `turn_failure`.
+    #[serde(default)]
+    startup_gate: Option<String>,
 }
 
 impl AgentRuntimeState {
     fn turn_completed_count(&self) -> u64 {
         canonical_u64(&self.turn_completed_count)
             .expect("validated Hmux runtime state must retain a canonical completion count")
+    }
+
+    pub(crate) fn attention_id(&self) -> Option<&str> {
+        self.attention_id.as_deref()
+    }
+
+    /// The provider is stopped at its sign-in, as a Host that projects the
+    /// gate reports it: it runs nothing and takes no prompt until a person
+    /// signs in or recovery moves the conversation to another account.
+    fn is_signed_out(&self) -> bool {
+        self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.attention == AgentRuntimeAttention::InputRequired
+            && self.startup_gate.as_deref()
+                == Some(hmux_session_protocol::AgentStartupGate::Login.as_str())
+    }
+
+    /// Why the provider's turn cannot go on without someone, from the
+    /// Host's typed facts alone, with the capability under which a Host
+    /// reports that fact: a turn that settled on a typed failure, or a
+    /// provider stopped at its sign-in. Terminal output never counts.
+    pub(crate) fn settled_reason(
+        &self,
+    ) -> Option<(dure_app::AgentTurnFailureReasonV1, &'static str)> {
+        if self.lifecycle != AgentRuntimeLifecycle::Running
+            || self.activity != AgentRuntimeActivity::Waiting
+            || self.attention_id.is_none()
+            || self.background_work
+        {
+            return None;
+        }
+        match self.attention {
+            AgentRuntimeAttention::Error => self
+                .turn_failure
+                .as_deref()
+                .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
+                .map(|reason| {
+                    (
+                        reason,
+                        hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+                    )
+                }),
+            AgentRuntimeAttention::InputRequired => self.is_signed_out().then_some((
+                dure_app::AgentTurnFailureReasonV1::AuthenticationFailed,
+                hmux_session_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
+            )),
+            AgentRuntimeAttention::None | AgentRuntimeAttention::ApprovalRequired => None,
+        }
     }
 }
 
@@ -693,6 +753,57 @@ mod tests {
         let parsed = parse(&unknown);
         assert_eq!(parsed.settled_turn_failure(), None);
         assert!(parsed.managed_stop_quiescence_fence().is_err());
+    }
+
+    /// A provider stopped at its sign-in, on a Host that projects the gate,
+    /// shows an authentication failure recovery acts on, and admits the
+    /// fenced stop an account switch needs. A plain question, an older Host,
+    /// unsent input or someone typing keeps the session.
+    #[test]
+    fn a_settled_sign_in_gate_is_a_recoverable_stop_boundary_on_a_negotiated_host() {
+        let signed_out = || {
+            let mut observed = inspection();
+            observed["capabilities"] =
+                json!([hmux_session_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY]);
+            observed["controllerInputPending"] = json!(false);
+            let state = &mut observed["agentRuntimeState"];
+            state["activity"] = json!("waiting");
+            state["attention"] = json!("input_required");
+            state["attention_id"] = json!("attention-3");
+            state["startup_gate"] = json!("login");
+            observed
+        };
+        let parse = |value: &serde_json::Value| {
+            parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected()).unwrap()
+        };
+
+        let parsed = parse(&signed_out());
+        assert_eq!(
+            parsed.settled_turn_failure(),
+            Some(dure_app::AgentTurnFailureReasonV1::AuthenticationFailed)
+        );
+        assert!(parsed.is_stop_boundary());
+        assert!(parsed.managed_stop_quiescence_fence().is_ok());
+        assert!(!parsed.is_agent_quiescent());
+
+        let mut older_host = signed_out();
+        older_host["capabilities"] =
+            json!([hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY]);
+        let mut question = signed_out();
+        question["agentRuntimeState"]
+            .as_object_mut()
+            .unwrap()
+            .remove("startup_gate");
+        let mut input_pending = signed_out();
+        input_pending["controllerInputPending"] = json!(true);
+        let mut unknown_gate = signed_out();
+        unknown_gate["agentRuntimeState"]["startup_gate"] = json!("workspace_trust_v9");
+        for refused in [older_host, question, input_pending, unknown_gate] {
+            let parsed = parse(&refused);
+            assert_eq!(parsed.settled_turn_failure(), None);
+            assert!(!parsed.is_stop_boundary());
+            assert!(parsed.managed_stop_quiescence_fence().is_err());
+        }
     }
 
     /// A turn that ended on any provider error is settled, whether or not its

@@ -28,6 +28,8 @@ dist-ssr
 *.sw?
 qa.log
 qa.autorun
+# Python bytecode the hook and QA tests leave beside their scripts
+__pycache__/
 .codegraph
 /artifacts/qa/
 /output/playwright/

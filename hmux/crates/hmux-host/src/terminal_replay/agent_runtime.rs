@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::local_protocol::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStateReportObservationFence,
-    AgentTurnFailure, HeldAgentPromptsProjection,
+    AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
+    AgentStateReportObservationFence, AgentTurnFailure, HeldAgentPromptsProjection,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +25,10 @@ pub struct AgentRuntimeObservation {
     /// observation without one continues the failure of the error episode
     /// it continues.
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The gate the provider is stopped at, such as its sign-in, beside
+    /// `input_required`. The report fold decides whether a report continues
+    /// the current gate, so this is the episode's gate, not the report's.
+    pub startup_gate: Option<AgentStartupGate>,
 }
 
 impl AgentRuntimeObservation {
@@ -42,6 +46,7 @@ impl AgentRuntimeObservation {
             source,
             background_work: false,
             turn_failure: None,
+            startup_gate: None,
         }
     }
 
@@ -52,6 +57,7 @@ impl AgentRuntimeObservation {
         Self {
             background_work: current.background_work,
             turn_failure: current.turn_failure,
+            startup_gate: current.startup_gate,
             ..Self::new(
                 current.lifecycle,
                 current.activity,
@@ -108,9 +114,9 @@ pub struct AgentStateReportObservation {
     /// Background work the provider started is in flight; see
     /// `AgentStateReport::background_work`.
     pub background_work: bool,
-    /// The first-run prompt the provider is stopped at; see
+    /// The prompt the provider is stopped at, such as its sign-in; see
     /// `AgentStateReport::startup_gate`.
-    pub startup_gate: Option<crate::local_protocol::AgentStartupGate>,
+    pub startup_gate: Option<AgentStartupGate>,
     /// What the provider asks the person to approve; see
     /// `AgentStateReport::approval_request`.
     pub approval_request: Option<crate::local_protocol::AgentApprovalRequest>,
@@ -581,20 +587,31 @@ impl TerminalReplay {
     }
 
     /// Whether a quiescence-fenced managed stop may end the provider here:
-    /// it is semantically quiescent, or its turn settled on a provider error,
-    /// typed or not, that nobody has answered yet. Input pending at the prompt, an
-    /// Escape, or key input since the failure was raised (a person may be
-    /// answering it in the terminal) keeps the session. Never idle: semantic
-    /// idle age and hibernation stay quiescence-only.
+    /// it is semantically quiescent, its turn settled on a provider error,
+    /// typed or not, or it is stopped at a gate such as an expired sign-in,
+    /// and nobody has answered that yet. Input pending at the prompt, an
+    /// Escape, or key input since it was raised (a person may be answering
+    /// it in the terminal) keeps the session. Never idle: semantic idle age
+    /// and hibernation stay quiescence-only.
     pub(crate) fn is_stop_boundary(&self) -> bool {
         self.is_semantically_quiescent()
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
                 && !self.attention_input_since_raised
-                && self
-                    .agent_runtime_state
-                    .as_ref()
-                    .is_some_and(AgentRuntimeStateProjection::is_settled_turn_failure))
+                && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                    state.is_settled_turn_failure() || state.is_settled_startup_gate()
+                }))
+    }
+
+    /// The gate the running provider last reported it is stopped at, such
+    /// as its sign-in. It lasts for the attention episode it arrived with
+    /// and is never inferred from terminal output.
+    #[must_use]
+    pub fn agent_startup_gate(&self) -> Option<AgentStartupGate> {
+        self.agent_runtime_state
+            .as_ref()
+            .filter(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
+            .and_then(|state| state.startup_gate)
     }
 
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {

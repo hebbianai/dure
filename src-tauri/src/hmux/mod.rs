@@ -549,6 +549,10 @@ pub struct AgentStateReportRequest {
     /// report without it.
     #[serde(default)]
     pub turn_failure: Option<hmux_client::AgentTurnFailure>,
+    /// The gate the provider is stopped at, such as an expired sign-in;
+    /// older Hosts get the report without it.
+    #[serde(default)]
+    pub startup_gate: Option<hmux_client::AgentStartupGate>,
 }
 
 impl fmt::Debug for AgentStateReportRequest {
@@ -568,6 +572,7 @@ impl fmt::Debug for AgentStateReportRequest {
             .field("background_work", &self.background_work)
             .field("approval_request", &self.approval_request)
             .field("turn_failure", &self.turn_failure)
+            .field("startup_gate", &self.startup_gate)
             .finish()
     }
 }
@@ -1428,6 +1433,7 @@ impl HmuxManager {
             background_work,
             approval_request,
             turn_failure,
+            startup_gate,
         } = request;
         validate_identifier("session id", &session_id)
             .map_err(report_request_failure)?;
@@ -1551,7 +1557,7 @@ impl HmuxManager {
             conversation_identity,
             expected_observation,
             background_work,
-            startup_gate: None,
+            startup_gate,
             approval_request,
             turn_failure,
         };
@@ -2986,6 +2992,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         });
         assert_eq!(projected.turn_completed_count, "3");
         assert_eq!(projected.activity, "waiting");
@@ -3016,6 +3023,7 @@ mod tests {
                 since_unix_ms: 1_700_000_000_000,
             }),
             turn_failure: None,
+            startup_gate: None,
         });
         assert_eq!(
             serde_json::to_value(projected).unwrap()["heldPrompts"],
@@ -3093,6 +3101,7 @@ mod tests {
             background_work: false,
             approval_request: None,
             turn_failure: None,
+            startup_gate: None,
         };
 
         let debug = format!("{request:?}");

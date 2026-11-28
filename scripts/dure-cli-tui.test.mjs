@@ -74,6 +74,7 @@ describe("dure tui list rendering", () => {
     ["working", { runtime: { sessionClass: "managed", agentRuntimeState: runtimeState({ activity: "working" }) } }],
     ["needs input", { runtime: { sessionClass: "managed", agentRuntimeState: runtimeState({ attention: "input_required" }) } }],
     ["needs input", { runtime: { sessionClass: "managed", agentRuntimeState: runtimeState({ attention: "approval_required" }) } }],
+    ["signed out", { runtime: { sessionClass: "managed", agentRuntimeState: runtimeState({ attention: "input_required", startupGate: "login" }) } }],
     ["idle", {}],
     ["error", { runtime: { sessionClass: "managed", agentRuntimeState: runtimeState({ attention: "error" }) } }],
     ["exited", { liveness: { state: "exited", health: "exited", exactGeneration: true } }],
@@ -209,8 +210,9 @@ describe("dure tui list rendering", () => {
     const state = stateWith([
       agentSession(1, { runtime: { sessionClass: "managed", agentRuntimeState: runtimeState({ attention: "input_required" }) } }),
       agentSession(2),
+      agentSession(3, { runtime: { sessionClass: "managed", agentRuntimeState: runtimeState({ attention: "input_required", startupGate: "login" }) } }),
     ]);
-    expect(plainFrame(state)[0]).toContain("2 agents \u00b7 1 needs input");
+    expect(plainFrame(state)[0]).toContain("3 agents \u00b7 2 needs input");
   });
 
   it("explains loading and empty lists", () => {

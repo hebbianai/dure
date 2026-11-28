@@ -674,6 +674,12 @@ fn validate_agent_runtime_state_projection(
     {
         return Err(inconsistent("agent_runtime_state.turn_failure"));
     }
+    if projection.startup_gate.is_some()
+        && (projection.lifecycle != AgentRuntimeLifecycle::Running
+            || projection.attention != AgentRuntimeAttention::InputRequired)
+    {
+        return Err(inconsistent("agent_runtime_state.startup_gate"));
+    }
     if projection.held_prompts.is_some_and(|held| {
         projection.lifecycle != AgentRuntimeLifecycle::Running || held.count == 0
     }) {
@@ -1878,6 +1884,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         };
         let state = frame(FrameBody::AgentRuntimeState(valid.clone()));
         assert!(state.validate(&FrameLimits::default()).is_ok());
@@ -2034,6 +2041,7 @@ mod tests {
                 background_work: false,
                 held_prompts: None,
                 turn_failure: None,
+                startup_gate: None,
             }),
             provider_conversation_identity: None,
             recovered_presentation: None,
@@ -2212,6 +2220,7 @@ mod tests {
             background_work: true,
             held_prompts: None,
             turn_failure: None,
+            startup_gate: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(busy.clone()))
@@ -2409,6 +2418,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
+            startup_gate: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(failed.clone()))
@@ -2469,6 +2479,92 @@ mod tests {
                 frame(FrameBody::AgentRuntimeState(projection)).validate(&FrameLimits::default()),
                 Err(FrameValidationError::Inconsistent {
                     field: "agent_runtime_state.turn_failure",
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_projected_startup_gate_is_settled_only_beside_its_input_request() {
+        use crate::AgentStartupGate;
+
+        let signed_out = AgentRuntimeStateProjection {
+            approval_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 3,
+            observed_through_output_seq: 9,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            attention_id: Some("attention-3".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 4,
+            program_status: None,
+            background_work: false,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: Some(AgentStartupGate::Login),
+        };
+        assert!(
+            frame(FrameBody::AgentRuntimeState(signed_out.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        assert!(signed_out.is_settled_startup_gate());
+        assert!(!signed_out.is_settled_turn_failure());
+        assert!(!signed_out.is_semantically_quiescent());
+        assert_eq!(
+            serde_json::to_value(&signed_out).unwrap()["startup_gate"],
+            "login"
+        );
+        // A question without a gate is not settled: a person answers it.
+        let question = AgentRuntimeStateProjection {
+            startup_gate: None,
+            ..signed_out.clone()
+        };
+        assert!(!question.is_settled_startup_gate());
+        assert!(
+            serde_json::to_value(&question)
+                .unwrap()
+                .get("startup_gate")
+                .is_none()
+        );
+        for source in [
+            AgentRuntimeStateSource::OrchestrationEvent,
+            AgentRuntimeStateSource::ControllerInput,
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ] {
+            assert!(
+                !AgentRuntimeStateProjection {
+                    source,
+                    ..signed_out.clone()
+                }
+                .is_settled_startup_gate()
+            );
+        }
+        for projection in [
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                ..signed_out.clone()
+            },
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::Error,
+                ..signed_out.clone()
+            },
+            AgentRuntimeStateProjection {
+                lifecycle: AgentRuntimeLifecycle::Exited,
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                ..signed_out.clone()
+            },
+        ] {
+            assert!(!projection.is_settled_startup_gate());
+            assert_eq!(
+                frame(FrameBody::AgentRuntimeState(projection)).validate(&FrameLimits::default()),
+                Err(FrameValidationError::Inconsistent {
+                    field: "agent_runtime_state.startup_gate",
                 })
             );
         }

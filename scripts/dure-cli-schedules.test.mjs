@@ -197,6 +197,11 @@ describe("dure schedule", () => {
       expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence: { ...occurrence, run: { completed: true } } })).toContain("Report received");
     }
   });
+  it("names a provider stopped at its sign-in as signed out", () => {
+    const occurrence = { idempotencyKey: "run", launchState: "started",
+      runtime: { state: "observed", lifecycle: "running", activity: "waiting", attention: "input_required", signedOut: true } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toContain("Signed out; waiting for a sign-in");
+  });
   it("points a chat-runtime run at its Run record instead of a terminal session", () => {
     const occurrence = { idempotencyKey: "run", launchState: "started", operationId: "spawn-1",
       runtime: { state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native" } };

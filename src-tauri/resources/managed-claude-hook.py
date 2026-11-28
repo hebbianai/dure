@@ -691,6 +691,7 @@ def claude_report(native, fence):
     background = False
     request = None
     failure = None
+    gate = None
     if event == "SessionStart":
         activity, attention, completed, working_ttl_ms = (
             "waiting",
@@ -737,11 +738,13 @@ def claude_report(native, fence):
         # Claude ends a turn that failed on an API error with StopFailure,
         # never Stop, and does not retry it: the prompt is idle and nothing
         # runs until someone sends input again. A missing or expired login
-        # asks a person to sign in with /login; any other failure (the API
-        # unreachable, rate limits, server errors, ...) is the turn's error.
-        # A subagent's failure ends only its own work; the parent's turn
-        # reports its own end. The error carries why the turn failed, so a
-        # usage limit can move the conversation to another account.
+        # stops Claude at its sign-in ("Please run /login") until a person
+        # signs in: the Host holds prompts there and names the sign-in gate,
+        # so recovery can move the conversation to a signed-in account. Any
+        # other failure (the API unreachable, rate limits, server errors, ...)
+        # is the turn's error, and why it failed lets a usage limit move the
+        # conversation too. A subagent's failure ends only its own work; the
+        # parent's turn reports its own end.
         sign_in = native.get("error") == "authentication_failed"
         activity, attention, completed, working_ttl_ms = (
             "waiting",
@@ -750,6 +753,7 @@ def claude_report(native, fence):
             None,
         )
         failure = None if sign_in else turn_failure(native)
+        gate = "login" if sign_in else None
     elif event == "PermissionRequest":
         question = native.get("tool_name") == "AskUserQuestion"
         activity, attention, completed, working_ttl_ms = (
@@ -793,6 +797,8 @@ def claude_report(native, fence):
         report["approval_request"] = request
     if failure is not None:
         report["turn_failure"] = failure
+    if gate is not None:
+        report["startup_gate"] = gate
     return {
         "schema": HMUX_AGENT_STATE_REPORT_SCHEMA,
         "schemaVersion": (

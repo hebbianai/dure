@@ -181,4 +181,18 @@ impl ProviderRecoveryStore for SqliteDomainStore {
             crate::provider_recovery_usage::observe_on(&mut connection, observation).await
         })
     }
+
+    fn provider_recovery_signed_out<'a>(
+        &'a self,
+        provider_id: &'a dure_app::ProviderIdV1,
+    ) -> DomainStoreFuture<'a, Vec<dure_app::ProviderRecoverySignedOutV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_provider_recovery_signed_out", error))?;
+            crate::provider_recovery_usage::signed_out_on(&mut connection, provider_id).await
+        })
+    }
 }

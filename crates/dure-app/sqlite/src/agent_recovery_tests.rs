@@ -355,6 +355,48 @@ async fn disabled_policy_and_failed_attempt_are_not_retried_after_reopen() {
     );
 }
 
+/// A Chat turn that failed because the sign-in expired retries on the next
+/// account like a limit does, and leaves its login recorded as signed out
+/// rather than at its limit.
+#[tokio::test]
+async fn a_chat_sign_in_failure_retries_on_the_next_account_and_records_the_sign_out() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("chat-signed-out.sqlite"),
+        policy(),
+        vec![super::failure::failure_row(
+            1,
+            Some("authentication_failed"),
+        )],
+    )
+    .await;
+    let record = prepare(&store).await;
+    let profiles = policy().accounts;
+    assert_eq!(
+        record.target.as_ref().map(|target| &target.profile),
+        Some(&profiles[1].profile)
+    );
+    let signed_out = store
+        .provider_recovery_signed_out(&profiles[0].profile.provider_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        signed_out
+            .iter()
+            .map(|login| &login.profile)
+            .collect::<Vec<_>>(),
+        vec![&profiles[0].profile]
+    );
+    let limited: Option<i64> = sqlx::query_scalar(
+        "SELECT reported_at_ms FROM provider_recovery_usage WHERE reference_id = ?1",
+    )
+    .bind(&profiles[0].profile.reference_id)
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(limited, None, "a sign-out is not a limit");
+}
+
 #[tokio::test]
 async fn fresh_usage_precedes_unknown_and_recent_limits_survive_restart() {
     let root = TempDir::new().unwrap();
@@ -398,10 +440,11 @@ async fn fresh_usage_precedes_unknown_and_recent_limits_survive_restart() {
             .unwrap()
             .unwrap();
     assert_eq!(picked.profile, profiles[1].profile);
-    crate::provider_recovery_usage::report_limit_on(
+    crate::provider_recovery_usage::report_on(
         &mut connection,
         &profiles[1].profile.provider_id,
         &profiles[1].execution_profile(),
+        dure_app::AccountRecoveryCauseV1::Limit,
         410,
     )
     .await
@@ -948,6 +991,125 @@ mod native {
             );
             reopened.close().await;
         }
+    }
+
+    /// An expired sign-in moves the conversation as a limit does, but
+    /// records the login it leaves as signed out, not at its limit: every
+    /// Agent's recovery skips it until a newer reading shows it signed in.
+    #[tokio::test]
+    async fn native_sign_in_failure_moves_on_and_sets_the_login_aside_for_everyone() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("signed-out.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let profiles = policy().accounts;
+        let provider_id = profiles[0].profile.provider_id.clone();
+        let record = prepare_native(
+            &store,
+            &failure(
+                AgentTurnFailureReasonV1::AuthenticationFailed,
+                "attention-3",
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            record.target.as_ref().map(|target| &target.profile),
+            Some(&profiles[1].profile)
+        );
+        assert_eq!(record.stopped, None);
+        assert_eq!(
+            store
+                .provider_recovery_signed_out(&provider_id)
+                .await
+                .unwrap(),
+            vec![dure_app::ProviderRecoverySignedOutV1 {
+                profile: profiles[0].profile.clone(),
+                signed_out_at_ms: 200,
+            }]
+        );
+
+        // Another Agent leaving account B skips the signed-out account A.
+        let from_b = dure_app::AgentExecutionProfileV1::CredentialReference {
+            reference_id: profiles[1].profile.reference_id.clone(),
+            credential_generation: Some(profiles[1].profile.credential_generation.clone()),
+        };
+        let pick = |store: &SqliteDomainStore| {
+            let pool = store.pool.clone();
+            let profiles = profiles.clone();
+            let from_b = from_b.clone();
+            async move {
+                let mut connection = pool.acquire().await.unwrap();
+                crate::provider_recovery_usage::select_on(
+                    &mut connection,
+                    &profiles,
+                    &from_b,
+                    &[],
+                    300,
+                )
+                .await
+                .unwrap()
+                .map(|account| account.profile.reference_id)
+            }
+        };
+        assert_eq!(pick(&store).await.as_deref(), Some("credential.account-c"));
+
+        // A reading older than the sign-out does not bring it back; one at or
+        // after it shows the login signed in again.
+        for (observed_at_ms, signed_out) in [(150, true), (250, false)] {
+            store
+                .observe_provider_recovery_usage(&ProviderRecoveryUsageV1 {
+                    profile: profiles[0].profile.clone(),
+                    used_percent: Some(10.0),
+                    observed_at_ms,
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                !store
+                    .provider_recovery_signed_out(&provider_id)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                signed_out,
+                "{observed_at_ms}"
+            );
+        }
+        assert_eq!(pick(&store).await.as_deref(), Some("credential.account-a"));
+    }
+
+    /// Nothing resets a signed-out login on its own, so with no other
+    /// account the attempt stops for a person instead of waiting.
+    #[tokio::test]
+    async fn a_native_sign_in_failure_without_another_account_stops_without_waiting() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("signed-out-alone.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            ProviderRecoveryPolicyPutV1 {
+                continue_after_reset: true,
+                ..only_the_source_account()
+            },
+        )
+        .await;
+        let record = prepare_native(
+            &store,
+            &AgentNativeTurnFailureV1 {
+                limit_resets_at_ms: Some(10_000),
+                ..failure(
+                    AgentTurnFailureReasonV1::AuthenticationFailed,
+                    "attention-3",
+                )
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.resume_at_ms, None);
+        assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
     }
 
     #[tokio::test]

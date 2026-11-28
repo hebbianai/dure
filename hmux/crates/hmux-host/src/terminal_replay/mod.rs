@@ -462,11 +462,6 @@ pub struct TerminalReplay {
     // provider report or accepted submit clears it. See
     // `record_controller_interrupt_request`.
     interrupt_requested: bool,
-    // The first-run prompt (a sign-in screen) the provider last reported it
-    // is stopped at. Host-owned and not on the wire: it lives exactly as long
-    // as the attention episode it arrived with, so a provider that exits
-    // there leaves a typed cause. See `agent_startup_gate`.
-    agent_startup_gate: Option<crate::local_protocol::AgentStartupGate>,
     // Key input reached the PTY after the current attention was raised, so a
     // person may already have answered it in the terminal. Host-owned and not
     // on the wire: a new attention identity clears it. See
@@ -474,7 +469,7 @@ pub struct TerminalReplay {
     attention_input_since_raised: bool,
     // The question or approval prompt the provider last reported is still
     // open. Host-owned and not on the wire: it follows the attention episode
-    // like `agent_startup_gate`, except that a completed turn closes it. The
+    // like the projected startup gate, except that a completed turn closes it. The
     // projection keeps that episode's attention through the completion, but
     // the turn could only end once its prompt was answered or dismissed. See
     // `has_open_provider_prompt`.
@@ -795,7 +790,6 @@ impl TerminalReplay {
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
-            agent_startup_gate: None,
             attention_input_since_raised: false,
             provider_prompt_open: false,
             limits,
@@ -845,7 +839,6 @@ impl TerminalReplay {
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
-            agent_startup_gate: None,
             attention_input_since_raised: false,
             provider_prompt_open: false,
             limits,
@@ -855,14 +848,6 @@ impl TerminalReplay {
     #[must_use]
     pub fn fence(&self) -> &SessionFence {
         &self.fence
-    }
-
-    /// The first-run prompt the provider last reported it is stopped at, such
-    /// as its sign-in screen. It is kept for the attention episode it arrived
-    /// with and never inferred from terminal output.
-    #[must_use]
-    pub fn agent_startup_gate(&self) -> Option<crate::local_protocol::AgentStartupGate> {
-        self.agent_startup_gate
     }
 
     #[must_use]
@@ -1456,9 +1441,8 @@ impl TerminalReplay {
                 if acknowledges_input {
                     self.acknowledge_controller_submit();
                 }
-                // A completed turn is past any first-run prompt, and past
-                // any question or approval it asked.
-                self.agent_startup_gate = None;
+                // A completed turn is past any question or approval it
+                // asked. Its projected gate ends when the completion settles.
                 self.provider_prompt_open = false;
                 return Ok(
                     input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
@@ -1495,9 +1479,19 @@ impl TerminalReplay {
                     .agent_runtime_state
                     .as_ref()
                     .is_some_and(|current| current.background_work));
+        // The gate belongs to the attention episode it arrived with: a
+        // waiting report without attention keeps both, as it keeps the
+        // attention above, and every other report ends both.
+        let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
+            && report.attention == AgentRuntimeAttention::None
+            && !report.turn_completed;
+        let startup_gate = report.startup_gate.or(self
+            .agent_startup_gate()
+            .filter(|_| keeps_attention_episode));
         let observation = AgentRuntimeObservation {
             background_work,
             turn_failure: report.turn_failure,
+            startup_gate,
             ..AgentRuntimeObservation::new(
                 lifecycle,
                 activity,
@@ -1526,17 +1520,6 @@ impl TerminalReplay {
         if settle_identified_completion {
             self.remember_report_causality(&report);
         }
-        // The gate belongs to the attention episode it arrived with: a
-        // waiting report without attention keeps both, as it keeps the
-        // attention above, and every other report ends both.
-        let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
-            && report.attention == AgentRuntimeAttention::None
-            && !report.turn_completed;
-        self.agent_startup_gate = report.startup_gate.or(if keeps_attention_episode {
-            self.agent_startup_gate
-        } else {
-            None
-        });
         // A question or approval opens a prompt; the episode's idle reports
         // keep it open, and every other report, a completion included, means
         // the provider moved past it.
@@ -1862,6 +1845,11 @@ impl TerminalReplay {
                 .or_else(|| continued.and_then(|current| current.turn_failure)),
             _ => None,
         };
+        // A gate rides only beside the input request it arrived with.
+        let startup_gate = match observation.attention {
+            AgentRuntimeAttention::InputRequired => observation.startup_gate,
+            _ => None,
+        };
         // Each request a provider reports is its own prompt, even one that
         // reads the same as the last (the same command run twice). Only a
         // report without content, such as the provider's own notice of the
@@ -1877,6 +1865,7 @@ impl TerminalReplay {
                 && current.progress == progress
                 && current.approval_request == approval_request
                 && current.turn_failure == turn_failure
+                && current.startup_gate == startup_gate
                 && !replaces_request
         });
         // A new input acknowledgement ends the old semantic idle epoch even
@@ -1942,6 +1931,7 @@ impl TerminalReplay {
             approval_request,
             held_prompts: self.held_prompts_projection(observation.lifecycle),
             turn_failure,
+            startup_gate,
         };
         self.agent_runtime_state = Some(projection.clone());
         self.agent_runtime_changed_at = Some(now);

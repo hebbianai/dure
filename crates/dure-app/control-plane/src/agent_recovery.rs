@@ -3,18 +3,19 @@
 //! One owner serves both runtime modes. A Chat Agent's failure is its
 //! timeline's failed turn, and recovery retries that turn on the next account.
 //! A native terminal Agent's failure is the turn its Hmux Host saw settle on a
-//! typed limit failure; recovery moves the same conversation to the next
-//! account in the terminal, or with no account waits for the login's reported
-//! reset, and sends it one fixed prompt to continue.
+//! typed limit failure, or the sign-in gate its Host saw it stop at; recovery
+//! moves the same conversation to the next account in the terminal, or with
+//! no account waits for a limit's reported reset, and sends it one fixed
+//! prompt to continue.
 
 mod native_scan;
 
 pub(crate) use native_scan::scan_native_failures;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionProfileV1,
-    AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-    AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore,
+    AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
+    AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
+    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
     AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1,
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1,
@@ -32,9 +33,20 @@ use crate::{
 };
 
 /// The one prompt a native Agent receives after its conversation moved to
-/// another account. Fixed text, so it never carries provider output.
-const NATIVE_CONTINUATION: &str = "Your previous turn stopped at a usage limit. Dure moved this \
-    conversation to another account; continue where you left off.";
+/// another account, by why it moved. Fixed text, so it never carries
+/// provider output.
+fn native_continuation(cause: Option<AccountRecoveryCauseV1>) -> &'static str {
+    match cause {
+        Some(AccountRecoveryCauseV1::SignedOut) => {
+            "Your previous turn stopped because this account's sign-in expired. Dure moved this \
+            conversation to another account; continue where you left off."
+        }
+        Some(AccountRecoveryCauseV1::Limit) | None => {
+            "Your previous turn stopped at a usage limit. Dure moved this conversation to \
+            another account; continue where you left off."
+        }
+    }
+}
 
 /// The one prompt a native Agent receives in the same terminal once the limit
 /// that stopped it has reset.
@@ -520,9 +532,10 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
-/// The settled limit failure a native terminal Agent's Host shows now, when
-/// its provider has recovery on. Only the Host's typed failure counts;
-/// terminal output never does.
+/// The settled failure another account can continue that a native terminal
+/// Agent's Host shows now, when its provider has recovery on: a limit, or a
+/// sign-in that expired. Only the Host's typed facts count; terminal output
+/// never does.
 async fn observe_native_failure(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -555,10 +568,13 @@ async fn observe_native_failure(
     else {
         return Ok(None);
     };
-    // Only a continuation after the reset needs the Host's completed turns
-    // and the login's reset, which the Host does not report but the login's
-    // recorded limit windows do; other observations keep their stored shape.
-    let (turn_completed_count, limit_resets_at_ms) = if policy.continue_after_reset {
+    // Only a continuation after a limit's reset needs the Host's completed
+    // turns and the login's reset, which the Host does not report but the
+    // login's recorded limit windows do; other observations keep their
+    // stored shape. A signed-out login has no reset to wait for.
+    let (turn_completed_count, limit_resets_at_ms) = if policy.continue_after_reset
+        && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
+    {
         (
             inspection.turn_completed_count(),
             state
@@ -723,7 +739,7 @@ async fn continue_native(
         handoff: if after_reset {
             NATIVE_RESET_CONTINUATION
         } else {
-            NATIVE_CONTINUATION
+            native_continuation(attempt.cause())
         }
         .to_owned(),
     };

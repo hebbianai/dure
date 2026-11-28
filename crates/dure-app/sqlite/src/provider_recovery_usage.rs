@@ -1,11 +1,16 @@
 use dure_app::{
-    AgentExecutionProfileV1, DomainStoreErrorV1, ProviderCredentialProfileV1, ProviderIdV1,
-    ProviderRecoveryAccountV1, ProviderRecoveryUsageV1,
+    AccountRecoveryCauseV1, AgentExecutionProfileV1, DomainStoreErrorV1,
+    ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1,
+    ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::error::map_sqlx;
 
+/// One row per login. `observed_at_ms` is the latest usage reading;
+/// `reported_at_ms` when an Agent last hit the login's limit, and
+/// `signed_out_at_ms` when an Agent last found it signed out. A reading newer
+/// than either report supersedes it.
 pub(crate) const CREATE_USAGE: &str = r#"
 CREATE TABLE IF NOT EXISTS provider_recovery_usage (
     provider_id TEXT NOT NULL,
@@ -14,9 +19,13 @@ CREATE TABLE IF NOT EXISTS provider_recovery_usage (
     used_percent REAL,
     observed_at_ms INTEGER,
     reported_at_ms INTEGER,
+    signed_out_at_ms INTEGER,
     PRIMARY KEY (provider_id, reference_id, credential_generation)
 )
 "#;
+
+pub(crate) const ADD_SIGNED_OUT: &str =
+    "ALTER TABLE provider_recovery_usage ADD COLUMN signed_out_at_ms INTEGER";
 
 pub(crate) async fn observe_on(
     connection: &mut SqliteConnection,
@@ -45,10 +54,14 @@ pub(crate) async fn observe_on(
     Ok(())
 }
 
-pub(crate) async fn report_limit_on(
+/// Records what an Agent's failure says about the login it ran on: at its
+/// limit, or signed out. Recovery then skips that login for every Agent until
+/// a newer usage reading supersedes the report.
+pub(crate) async fn report_on(
     connection: &mut SqliteConnection,
     provider_id: &ProviderIdV1,
     source: &AgentExecutionProfileV1,
+    cause: AccountRecoveryCauseV1,
     observed_at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     let AgentExecutionProfileV1::CredentialReference {
@@ -58,13 +71,57 @@ pub(crate) async fn report_limit_on(
     else {
         return Ok(());
     };
-    sqlx::query("INSERT INTO provider_recovery_usage \
-        (provider_id, reference_id, credential_generation, reported_at_ms) VALUES (?1, ?2, ?3, ?4) \
+    // Column names are fixed by the cause, never by input.
+    let column = match cause {
+        AccountRecoveryCauseV1::Limit => "reported_at_ms",
+        AccountRecoveryCauseV1::SignedOut => "signed_out_at_ms",
+    };
+    sqlx::query(AssertSqlSafe(format!(
+        "INSERT INTO provider_recovery_usage \
+        (provider_id, reference_id, credential_generation, {column}) VALUES (?1, ?2, ?3, ?4) \
         ON CONFLICT(provider_id, reference_id, credential_generation) DO UPDATE SET \
-        reported_at_ms = MAX(COALESCE(provider_recovery_usage.reported_at_ms, 0), excluded.reported_at_ms)")
-        .bind(provider_id.as_str()).bind(reference_id).bind(generation).bind(observed_at_ms)
-        .execute(&mut *connection).await.map_err(|error| map_sqlx("report_provider_recovery_limit", error))?;
+        {column} = MAX(COALESCE(provider_recovery_usage.{column}, 0), excluded.{column})"
+    )))
+    .bind(provider_id.as_str())
+    .bind(reference_id)
+    .bind(generation)
+    .bind(observed_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("report_provider_recovery_account", error))?;
     Ok(())
+}
+
+/// A sign-out report stands until a usage reading at or after it, which only
+/// a signed-in login produces.
+const SIGNED_OUT: &str = "signed_out_at_ms IS NOT NULL AND (observed_at_ms IS NULL OR signed_out_at_ms >= observed_at_ms)";
+
+/// The provider's logins an Agent found signed out that no later reading
+/// shows signed in again.
+pub(crate) async fn signed_out_on(
+    connection: &mut SqliteConnection,
+    provider_id: &ProviderIdV1,
+) -> Result<Vec<ProviderRecoverySignedOutV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT reference_id, credential_generation, signed_out_at_ms FROM provider_recovery_usage \
+        WHERE provider_id = ?1 AND {SIGNED_OUT} ORDER BY reference_id, credential_generation"
+    )))
+    .bind(provider_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_provider_recovery_signed_out", error))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| ProviderRecoverySignedOutV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: dure_app::PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: provider_id.clone(),
+                reference_id: row.get("reference_id"),
+                credential_generation: row.get("credential_generation"),
+            },
+            signed_out_at_ms: row.get("signed_out_at_ms"),
+        })
+        .collect())
 }
 
 /// IDs registered for one profile directory share its credential generation,
@@ -76,7 +133,8 @@ fn same_login(left: &ProviderCredentialProfileV1, right: &ProviderCredentialProf
 }
 
 /// Picks the allowed account with the most observed headroom, in policy
-/// order. It never returns the source's own login or one in `unusable`.
+/// order. It never returns the source's own login, one in `unusable`, or one
+/// an Agent found signed out since its last reading.
 pub(crate) async fn select_on(
     connection: &mut SqliteConnection,
     accounts: &[ProviderRecoveryAccountV1],
@@ -104,16 +162,23 @@ pub(crate) async fn select_on(
         {
             continue;
         }
-        let row = sqlx::query(
-            "SELECT used_percent, observed_at_ms, reported_at_ms FROM provider_recovery_usage \
-            WHERE provider_id = ?1 AND reference_id = ?2 AND credential_generation = ?3",
-        )
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT used_percent, observed_at_ms, reported_at_ms, {SIGNED_OUT} AS signed_out \
+            FROM provider_recovery_usage \
+            WHERE provider_id = ?1 AND reference_id = ?2 AND credential_generation = ?3"
+        )))
         .bind(account.profile.provider_id.as_str())
         .bind(&account.profile.reference_id)
         .bind(&account.profile.credential_generation)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| map_sqlx("select_provider_recovery_account", error))?;
+        if row
+            .as_ref()
+            .is_some_and(|row| row.get::<bool, _>("signed_out"))
+        {
+            continue;
+        }
         let usage = row.and_then(|row| {
             let polled: Option<i64> = row.get("observed_at_ms");
             let reported: Option<i64> = row.get("reported_at_ms");
@@ -138,4 +203,76 @@ pub(crate) async fn select_on(
         }
     }
     Ok(best.map(|(account, _)| account.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SqliteDomainStore;
+    use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStore, ProviderRecoveryStore};
+    use tempfile::TempDir;
+
+    /// A store from before sign-out reports keeps its readings and gains the
+    /// column, so an Agent's sign-out can be recorded on the same row.
+    #[tokio::test]
+    async fn schema_fifty_five_gains_sign_out_reports_and_keeps_readings() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        for statement in [
+            "DROP TABLE provider_recovery_usage",
+            "CREATE TABLE provider_recovery_usage (provider_id TEXT NOT NULL, \
+             reference_id TEXT NOT NULL, credential_generation TEXT NOT NULL, \
+             used_percent REAL, observed_at_ms INTEGER, reported_at_ms INTEGER, \
+             PRIMARY KEY (provider_id, reference_id, credential_generation))",
+            "INSERT INTO provider_recovery_usage VALUES \
+             ('claude', 'credential.account-a', 'generation-a', 40.0, 100, NULL)",
+            "UPDATE store_metadata SET schema_version = 55",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        store.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        let provider_id = ProviderIdV1::new("claude").unwrap();
+        assert!(
+            migrated
+                .provider_recovery_signed_out(&provider_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let mut connection = migrated.pool.acquire().await.unwrap();
+        report_on(
+            &mut connection,
+            &provider_id,
+            &AgentExecutionProfileV1::CredentialReference {
+                reference_id: "credential.account-a".into(),
+                credential_generation: Some("generation-a".into()),
+            },
+            AccountRecoveryCauseV1::SignedOut,
+            200,
+        )
+        .await
+        .unwrap();
+        let used: Option<f64> = sqlx::query_scalar(
+            "SELECT used_percent FROM provider_recovery_usage WHERE reference_id = 'credential.account-a'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(used, Some(40.0));
+        drop(connection);
+        let signed_out = migrated
+            .provider_recovery_signed_out(&provider_id)
+            .await
+            .unwrap();
+        assert_eq!(signed_out.len(), 1);
+        assert_eq!(signed_out[0].profile.reference_id, "credential.account-a");
+        assert_eq!(signed_out[0].signed_out_at_ms, 200);
+    }
 }

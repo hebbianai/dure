@@ -1,6 +1,8 @@
 // The list behind `dure tui`: pure state, key handling and rendering. The
 // terminal loop that drives it lives in session-tui.mjs.
 
+import { isSignedOut } from "./session-runtime-projection.mjs";
+
 const NEEDS_INPUT_ATTENTION = new Set(["input_required", "approval_required"]);
 const HEADER_LINES = 2;
 const FOOTER_LINES = 2;
@@ -90,6 +92,7 @@ function agentState(session) {
   const runtime = session.runtime?.agentRuntimeState;
   if (!runtime) return "unknown";
   if (runtime.lifecycle === "exited") return "exited";
+  if (isSignedOut(runtime)) return "signed out";
   if (NEEDS_INPUT_ATTENTION.has(runtime.attention)) return "needs input";
   if (runtime.attention === "error") return "error";
   return runtime.activity === "working" ? "working" : "idle";
@@ -308,8 +311,11 @@ function rowText(marker, cells, layout, columns) {
   return fitCells(text, columns);
 }
 
+// Agents a person has to act on: an answer, an approval or a sign-in.
+const NEEDS_PERSON_STATES = new Set(["needs input", "signed out"]);
+
 function summary(rows) {
-  const waiting = rows.filter((row) => row.state === "needs input").length;
+  const waiting = rows.filter((row) => NEEDS_PERSON_STATES.has(row.state)).length;
   const agents = `${rows.length} ${rows.length === 1 ? "agent" : "agents"}`;
   return waiting > 0 ? `${agents} \u00b7 ${waiting} needs input` : agents;
 }

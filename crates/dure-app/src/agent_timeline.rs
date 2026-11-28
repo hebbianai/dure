@@ -360,6 +360,32 @@ impl AgentTurnFailureReasonV1 {
             _ => None,
         }
     }
+
+    /// What about the account stopped this turn, when moving the
+    /// conversation to another account can continue it. Every other failure
+    /// would fail the same way on any account.
+    pub const fn account_recovery_cause(self) -> Option<AccountRecoveryCauseV1> {
+        match self {
+            Self::UsageLimit | Self::RateLimit => Some(AccountRecoveryCauseV1::Limit),
+            Self::AuthenticationFailed => Some(AccountRecoveryCauseV1::SignedOut),
+            Self::ContextWindowExceeded | Self::ProviderError | Self::RuntimeReplaced => None,
+        }
+    }
+}
+
+/// Why automatic account recovery moves a conversation, which decides what
+/// it records about the account it leaves and what happens with nowhere to
+/// go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountRecoveryCauseV1 {
+    /// The account is at its usage or rate limit. It is set aside until a
+    /// newer reading shows headroom, and with no other account the same one
+    /// may continue after the limit resets.
+    Limit,
+    /// The account's sign-in is missing or expired. It is set aside until a
+    /// newer reading shows it signed in again; nothing resets on its own, so
+    /// with no other account recovery stops and the person signs in.
+    SignedOut,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
