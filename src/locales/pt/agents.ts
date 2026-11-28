@@ -135,6 +135,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.error.storeFailed": "O armazenamento do backend falhou ao processar esta ação.",
 	"agents.chat.error.runtimeUnavailable": "O runtime da sessão ainda não está disponível. Tente novamente em instantes.",
 	"agents.chat.queuedInterruptSend": "Interromper e enviar agora",
+	"agents.chat.queuedInput": "Na fila",
 	"agents.chat.queuedHint": "Enviado quando o turno atual terminar",
 	"agents.chat.queuedRemove": "Descartar mensagem na fila",
 	"agents.chat.composerLabel": "Enviar mensagem ao agente",

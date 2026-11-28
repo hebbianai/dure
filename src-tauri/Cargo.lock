@@ -1571,6 +1571,7 @@ name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
  "dure-app",
+ "hmux-session-protocol",
  "serde_json",
 ]
 

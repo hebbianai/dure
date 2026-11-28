@@ -136,6 +136,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.error.storeFailed": "处理该操作时后端存储失败。",
 	"agents.chat.error.runtimeUnavailable": "会话运行时尚不可用。请稍后重试。",
 	"agents.chat.queuedInterruptSend": "中断并立即发送",
+	"agents.chat.queuedInput": "已排队",
 	"agents.chat.queuedHint": "当前回合结束后发送",
 	"agents.chat.queuedRemove": "删除排队消息",
 	"agents.chat.composerLabel": "向代理发送消息",

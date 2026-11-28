@@ -136,6 +136,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.error.storeFailed": "この操作の処理中にバックエンドストアが失敗しました。",
 	"agents.chat.error.runtimeUnavailable": "セッションランタイムがまだ利用できません。しばらくして再試行してください。",
 	"agents.chat.queuedInterruptSend": "中断して今すぐ送信",
+	"agents.chat.queuedInput": "キュー待ち",
 	"agents.chat.queuedHint": "現在のターンが終わると送信されます",
 	"agents.chat.queuedRemove": "待機メッセージを削除",
 	"agents.chat.composerLabel": "エージェントにメッセージを送る",

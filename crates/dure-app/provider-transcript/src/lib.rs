@@ -193,10 +193,31 @@ fn claude_interrupt_marker(text: &str) -> bool {
         .is_some_and(|rest| !rest.contains([']', '\n']))
 }
 
+/// A message the person typed while a turn ran. Claude Code queues it and
+/// steers it into that turn at the turn's next step, recording it as a
+/// `queued_command` attachment rather than a user record. A queued task
+/// notification or a subagent's message is not the person's.
+fn claude_steered_message(value: &Value) -> Option<String> {
+    let attachment = value.get("attachment")?;
+    if attachment.get("type").and_then(Value::as_str) != Some("queued_command")
+        || attachment.get("commandMode").and_then(Value::as_str) != Some("prompt")
+        || attachment.pointer("/origin/kind").and_then(Value::as_str) != Some("human")
+    {
+        return None;
+    }
+    attachment
+        .get("prompt")
+        .and_then(text_content)
+        .filter(|text| !claude_context_injection(text))
+}
+
 pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
     let role = match value.get("type").and_then(Value::as_str) {
         Some("user") => ConversationTurnRole::User,
         Some("assistant") => ConversationTurnRole::Agent,
+        Some("attachment") => {
+            return claude_steered_message(value).map(|text| (ConversationTurnRole::User, text));
+        }
         _ => return None,
     };
     let text = value.pointer("/message/content").and_then(text_content)?;

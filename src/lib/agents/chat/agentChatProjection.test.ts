@@ -6,6 +6,7 @@ import {
 	convergeAgentChatPage,
 	projectAgentChatTranscript,
 	segmentAgentChatRows,
+	splitWaitingInputs,
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
@@ -939,6 +940,35 @@ describe("agent chat projection", () => {
 		expect(
 			projectAgentChatTranscript(rows).find((block) => block.kind === "turn"),
 		).toMatchObject({ state: "interrupted" });
+	});
+});
+
+describe("waiting inputs", () => {
+	const queued = (
+		sequence: number,
+		markdown?: string,
+	): AgentTimelinePageV1["rows"][number] => ({
+		...row(sequence),
+		item: {
+			...row(sequence).item,
+			body: { type: "queued_input", state: "queued", markdown },
+		},
+	});
+
+	it("takes a queued input with its text off the conversation", () => {
+		const rows = [row(1), queued(2, "Also check the logs"), row(3)];
+		expect(splitWaitingInputs(rows)).toEqual({
+			rows: [row(1), row(3)],
+			waiting: [{ key: "item-2", markdown: "Also check the logs" }],
+		});
+	});
+
+	it("leaves the rows as they are when nothing waits", () => {
+		// A Chat session's queued input carries no text; its composer shows it.
+		const rows = [row(1), queued(2)];
+		const split = splitWaitingInputs(rows);
+		expect(split.rows).toBe(rows);
+		expect(split.waiting).toEqual([]);
 	});
 });
 

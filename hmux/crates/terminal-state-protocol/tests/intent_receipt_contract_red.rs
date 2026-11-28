@@ -361,6 +361,7 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
                 ExistingConversationPromptTarget {
                     expected_provider_id: provider.into(),
                     expected_conversation_id: conversation.into(),
+                    accepts_input_while_working: false,
                 },
             )),
         })),

@@ -170,15 +170,31 @@ async fn send(
     text: &str,
 ) -> Result<Value, BackendDispatchError> {
     let fence = authority_fence(authority)?;
-    let expected = ProviderConversationIdentitySeed::new(
-        selection.provider_id.as_str(),
-        authority
-            .binding
-            .provider_conversation_id
-            .as_deref()
-            .ok_or("agent_runtime_native_conversation_missing")?,
+    // The conversation this exact generation runs now: the Host's verified
+    // identity (a first turn's, or a successor after Claude's `/clear`), or
+    // the binding's while the Host reports none.
+    let observed = query_hmux_for_runtime_transition(
+        &state.hmux_identity,
+        &authority.binding.session_id,
+        &authority.runtime_workspace_id,
+        &authority_stop_fence(authority),
     )
-    .map_err(|_| "agent_runtime_native_conversation_missing")?;
+    .await
+    .map_err(|error| error.code())?;
+    if observed.provider_id != selection.provider_id.as_str() {
+        return Err("agent_runtime_native_changed".into());
+    }
+    let conversation =
+        crate::agent_runtime_transition_apply::native_source_conversation(authority, &observed)
+            .ok_or("agent_runtime_native_conversation_missing")?;
+    let expected =
+        ProviderConversationIdentitySeed::new(selection.provider_id.as_str(), &conversation)
+            .map_err(|_| "agent_runtime_native_conversation_missing")?;
+    // A provider whose prompt takes typed input during a turn is sent to while
+    // it works, as typing in its terminal would; the Host still refuses while
+    // a question, an approval or the person's unsent input is open.
+    let accepts_input_while_working =
+        dure_provider_adapter::native_provider_accepts_input_while_working(&selection.provider_id);
     let root = state.hmux_identity.discovery_root.clone();
     let text = text.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -187,18 +203,31 @@ async fn send(
             .map_err(|error| BackendDispatchError::from(error.code()))?;
         // Host admission and the single body+submit write share one transaction.
         // Raw PTY writes can be lost while a provider initializes its terminal.
-        let delivery = surface.send_existing_idle_agent_prompt_confirmed(
+        let delivery = surface.send_existing_agent_prompt_confirmed(
             text,
             &expected,
+            accepts_input_while_working,
             std::time::Duration::from_secs(30),
         );
+        // A write whose outcome is unknown may have reached the terminal:
+        // the composer then holds it like a sent prompt instead of offering
+        // to send it again.
         let result = delivery
-            .map_err(|error| BackendDispatchError::from(error.code()))
+            .map_err(|error| {
+                BackendDispatchError::from(if error.delivery_state() == "unknown" {
+                    "agent_runtime_native_input_unconfirmed"
+                } else {
+                    error.code()
+                })
+            })
             .map(|receipt| {
                 json!({ "schemaVersion": 1, "receipt": {
                 "terminalEpoch": receipt.terminal_epoch(),
                 "state": "written_to_pty",
                 "recordId": receipt.input().in_reply_to_record_id.to_string(),
+                "admittedRevision": receipt
+                    .admitted_agent_runtime_revision()
+                    .map(|revision| revision.to_string()),
             } })
             });
         let _ = surface.detach();

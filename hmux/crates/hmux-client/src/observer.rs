@@ -273,7 +273,8 @@ pub struct AgentRuntimeStateDescriptor {
     pub attention_id: Option<String>,
     pub source: AgentRuntimeStateSource,
     pub turn_completed_count: String,
-    /// The running program's own OSC 7501 report; presentation only.
+    /// The running program's own OSC 7501 report. Presentation, except that
+    /// the Host's prompt admission reads it to refuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_status: Option<Box<hmux_session_protocol::ProgramStatusProjection>>,
     /// Working only on background work after the provider's turn ended; its

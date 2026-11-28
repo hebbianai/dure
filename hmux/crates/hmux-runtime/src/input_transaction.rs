@@ -52,6 +52,7 @@ impl InputAdmission {
         intent: &terminal_state_protocol::input_intent::Intent,
         agent_prompt_selection: Option<AgentPromptCapabilitySelection>,
         process_observed_agent_prompt: bool,
+        agent_prompt_while_working: bool,
         host_provider_id: &str,
         draft_guarded_input: bool,
         attention_response_input: bool,
@@ -113,6 +114,10 @@ impl InputAdmission {
                     hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation {
                         expected_provider_id: target.expected_provider_id.clone(),
                         expected_conversation_id: target.expected_conversation_id.clone(),
+                        // Honoured only when negotiated, like every other
+                        // additive prompt behaviour.
+                        accepts_input_while_working: target.accepts_input_while_working
+                            && agent_prompt_while_working,
                     },
                     Duration::ZERO,
                 )

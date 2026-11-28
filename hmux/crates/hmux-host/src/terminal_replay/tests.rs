@@ -2,6 +2,7 @@ mod approval_request;
 mod background_work;
 mod causal_reports;
 mod controller_input;
+mod input_while_working;
 mod interrupt_request;
 mod startup_gate;
 mod turn_failure;
@@ -1468,6 +1469,7 @@ fn existing_conversation_prompt_target() -> AgentPromptTarget {
     AgentPromptTarget::ExistingConversation {
         expected_provider_id: "codex".into(),
         expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: false,
     }
 }
 
@@ -1754,10 +1756,12 @@ fn existing_conversation_prompt_refuses_missing_or_mismatched_identity_immediate
         AgentPromptTarget::ExistingConversation {
             expected_provider_id: "claude".into(),
             expected_conversation_id: "conversation-1".into(),
+            accepts_input_while_working: true,
         },
         AgentPromptTarget::ExistingConversation {
             expected_provider_id: "codex".into(),
             expected_conversation_id: "conversation-2".into(),
+            accepts_input_while_working: true,
         },
     ] {
         assert_eq!(

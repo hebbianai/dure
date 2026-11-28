@@ -1,5 +1,6 @@
 use hmux_host::local_protocol::{
-    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, AgentPromptCapabilitySelection,
+    AGENT_PROMPT_WHILE_WORKING_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+    AgentPromptCapabilitySelection,
     OperationReceiptReason, SessionFence,
 };
 use hmux_host::session_host::SessionHost;
@@ -33,6 +34,7 @@ pub(crate) struct WindowsTerminalSurface {
     history_find: bool,
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     process_observed_agent_prompt: bool,
+    agent_prompt_while_working: bool,
     draft_guarded_input: bool,
     attention_response_input: bool,
 }
@@ -59,6 +61,9 @@ impl WindowsTerminalSurface {
         let process_observed_agent_prompt = selected_capabilities
             .iter()
             .any(|capability| capability == PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
+        let agent_prompt_while_working = selected_capabilities
+            .iter()
+            .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
         let draft_guarded_input =
             hmux_runtime_contract::terminal_draft_guarded_input_permitted(selected_capabilities);
         let attention_response_input =
@@ -76,6 +81,7 @@ impl WindowsTerminalSurface {
             history_find,
             agent_prompt,
             process_observed_agent_prompt,
+            agent_prompt_while_working,
             draft_guarded_input,
             attention_response_input,
         };
@@ -154,6 +160,7 @@ impl WindowsTerminalSurface {
                 input: self.input,
                 agent_prompt: self.agent_prompt,
                 process_observed_agent_prompt: self.process_observed_agent_prompt,
+                agent_prompt_while_working: self.agent_prompt_while_working,
                 draft_guarded_input: self.draft_guarded_input,
                 attention_response_input: self.attention_response_input,
                 wheel: self.wheel,

@@ -10,11 +10,11 @@ use crate::{
 use crate::{LocalSessionCatalog, SessionClass, SessionFence, SessionSelector};
 use hmux_runtime_contract::{TERMINAL_INPUT_INTENT_CAPABILITY, TERMINAL_STATE_BASE_PROTOCOL_MINOR};
 use hmux_session_protocol::{
-    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_PROMPT_CAPABILITY, AgentPromptCapabilitySelection,
-    DEFAULT_MAX_FRAME_BYTES, FrameBody, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
-    MANAGED_AUTHORIZATION_GRANT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
-    PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
-    WORKING_DIRECTORY_FRAME_CAPABILITY,
+    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_PROMPT_CAPABILITY,
+    AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentPromptCapabilitySelection, DEFAULT_MAX_FRAME_BYTES,
+    FrameBody, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, WORKING_DIRECTORY_FRAME_CAPABILITY,
 };
 #[cfg(feature = "local-runtime")]
 use hmux_session_protocol::{AttachMode, select_managed_agent_prompt_capability};
@@ -552,6 +552,7 @@ impl TerminalSurfaceAttachment {
             &[
                 AGENT_PROMPT_CAPABILITY,
                 PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+                AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
                 LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
             ],
         )
@@ -1424,18 +1425,42 @@ impl TerminalSurfaceAttachment {
         self.send_agent_prompt_target_confirmed(prompt, target, admission_wait_ms, timeout)
     }
 
+    /// A prompt to the conversation the provider reported, admitted only at
+    /// its ready prompt.
     pub fn send_existing_idle_agent_prompt_confirmed(
         &mut self,
         prompt: String,
         expected: &crate::ProviderConversationIdentitySeed,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+        self.send_existing_agent_prompt_confirmed(prompt, expected, false, timeout)
+    }
+
+    /// A prompt to the conversation the provider reported. When the
+    /// provider's adapter declares that its prompt takes typed input while a
+    /// turn runs (`accepts_input_while_working`) and the Host negotiated
+    /// `agent_prompt_while_working_v1`, the Host also admits it during the
+    /// turn while the program reports itself working, as typing in the
+    /// terminal would; otherwise only at a ready prompt.
+    pub fn send_existing_agent_prompt_confirmed(
+        &mut self,
+        prompt: String,
+        expected: &crate::ProviderConversationIdentitySeed,
+        accepts_input_while_working: bool,
+        timeout: Duration,
+    ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+        let accepts_input_while_working = accepts_input_while_working
+            && self
+                .input_writer
+                .as_ref()
+                .is_some_and(TerminalInputWriterCapability::supports_agent_prompt_while_working);
         self.send_agent_prompt_target_confirmed(
             prompt,
             agent_prompt_input_intent::Target::ExistingConversation(
                 ExistingConversationPromptTarget {
                     expected_provider_id: expected.provider_id().to_string(),
                     expected_conversation_id: expected.conversation_id().to_string(),
+                    accepts_input_while_working,
                 },
             ),
             0,

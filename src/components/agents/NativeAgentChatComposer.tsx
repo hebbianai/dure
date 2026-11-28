@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useEffect, useId } from "react";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import {
@@ -7,6 +7,7 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
+import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
@@ -20,7 +21,9 @@ import {
 	nativeAgentChatComposerReason,
 	nativeAgentChatComposerState,
 	nativeAgentChatDraftIdentity,
+	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
+	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
@@ -34,11 +37,13 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
- * Host's idle prompt path: a prompt is written only at an idle prompt of the
- * runtime's terminal generation, and an approval whose provider said what it
- * asks shows as the shared pending-request card, answered through the Host's
- * attention response. Everything else waits with its reason and the way to
- * the terminal. The caller owns the runtime-owned state (`chat`), so a sent
+ * Host's prompt path: a prompt is written to the runtime's terminal
+ * generation at an idle prompt, or during a turn when the provider's prompt
+ * takes typed input then (the conversation shows it queued until the agent
+ * takes it up), and an approval whose provider said what it asks shows as the
+ * shared pending-request card, answered through the Host's attention
+ * response. Everything else waits with its reason and the way to the
+ * terminal. The caller owns the runtime-owned state (`chat`), so a sent
  * prompt outlives this composer; the draft lives in the shared chat draft
  * store. */
 export function NativeAgentChatComposer({
@@ -65,6 +70,7 @@ export function NativeAgentChatComposer({
 	const count = runtime.turnCompletedCount;
 	const {
 		snapshot,
+		pending,
 		livePending,
 		setPending,
 		sendError,
@@ -75,7 +81,17 @@ export function NativeAgentChatComposer({
 		setApprovalAnswer,
 	} = chat;
 	const chatDraft = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
+	const acceptsInputWhileWorking = useNativeAgentInputWhileWorking(agent);
 	const draft = chatDraft.draft.text;
+
+	// A send that came back unconfirmed kept its draft; once the prompt is
+	// seen the draft goes, so Send cannot queue it a second time.
+	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending, snapshot);
+	useEffect(() => {
+		if (seenUnconfirmed === undefined || !pending) return;
+		chatDraft.setText((current) => (current === seenUnconfirmed ? "" : current));
+		setPending({ ...pending, unconfirmed: false });
+	}, [seenUnconfirmed]);
 
 	const approval = pendingApproval(runtime);
 	const showsApproval = approvalShown(approval, approvalAnswer);
@@ -91,15 +107,16 @@ export function NativeAgentChatComposer({
 		runtime,
 		state,
 		sending,
-		pending: livePending !== undefined && !livePending.released,
+		pending: livePending,
+		acceptsInputWhileWorking,
 		approvalShown: showsApproval,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
 	const error = sendError ? presentNativeAgentInputError(sendError) : undefined;
 
-	// Drafting is always open; only submission waits for an idle prompt. The
-	// draft is read-only for the short in-flight send so the text that clears
-	// on success is exactly the text that was written.
+	// Drafting is always open; only submission waits for a prompt that takes
+	// it. The draft is read-only for the short in-flight send so the text that
+	// clears on success is exactly the text that was written.
 	const submit = async () => {
 		const text = draft;
 		if (
@@ -112,8 +129,18 @@ export function NativeAgentChatComposer({
 		}
 		setSendError(undefined);
 		setSending(true);
+		const sent = {
+			text,
+			sentAtMs: Date.now(),
+			userEntriesAtSend: snapshot
+				? nativeTranscriptUserEntries(snapshot.transcript)
+				: null,
+			turnCompletedCountAtSend: count,
+			whileWorking: state === "working",
+		};
+		const renderedRevision = runtime.revision;
 		try {
-			await sendNativeAgentPrompt(
+			const receipt = await sendNativeAgentPrompt(
 				{
 					agentId: agent.id,
 					backendProfileId: nativeAgentPromptBackendProfileId(agent),
@@ -121,17 +148,22 @@ export function NativeAgentChatComposer({
 				},
 				text,
 			);
+			// The Host may have admitted it at another state than the one
+			// shown: a turn that started meanwhile queues it too.
 			setPending({
-				text,
-				sentAtMs: Date.now(),
-				userEntriesAtSend: snapshot
-					? nativeTranscriptUserEntries(snapshot.transcript)
-					: null,
-				turnCompletedCountAtSend: count,
+				...sent,
+				whileWorking:
+					sent.whileWorking ||
+					(receipt.admittedRevision !== undefined &&
+						receipt.admittedRevision !== renderedRevision),
 			});
 			chatDraft.setText((current) => (current === text ? "" : current));
 		} catch (cause) {
-			setSendError(nativeAgentInputFailure(cause));
+			const failure = nativeAgentInputFailure(cause);
+			setSendError(failure);
+			if (nativeAgentInputMayHaveBeenWritten(failure)) {
+				setPending({ ...sent, unconfirmed: true });
+			}
 		} finally {
 			setSending(undefined);
 		}

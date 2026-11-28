@@ -34,6 +34,7 @@ import {
 	type AgentChatTranscriptTailFacts,
 	type AgentChatTurnBlock,
 	projectAgentChatTranscript,
+	splitWaitingInputs,
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
 import {
@@ -171,6 +172,42 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 				? t("agents.chat.dureSend.label", { sender, label: header.label })
 				: sender}
 		</span>
+	);
+}
+
+/** A person's message. A queued one is the same shape, quieter, and says it
+ * waits for the agent to take it up. */
+function UserBubble({
+	markdown,
+	dimmed = false,
+	queued = false,
+}: {
+	markdown: string;
+	dimmed?: boolean;
+	queued?: boolean;
+}) {
+	const sent = splitDureSendHeader(markdown);
+	return (
+		<article
+			data-selectable
+			className={`ml-auto w-fit max-w-[85%] rounded-lg px-3 py-1.5 break-words whitespace-pre-wrap ${
+				queued
+					? "border border-glass-hairline text-muted-foreground"
+					: "bg-glass-tint-selected text-foreground"
+			} ${
+				dimmed
+					? "opacity-60 transition-opacity duration-150 hover:opacity-100"
+					: ""
+			}`}
+		>
+			{queued && (
+				<span className="mb-1 block text-[0.85em] text-muted-foreground">
+					{t("agents.chat.queuedInput")}
+				</span>
+			)}
+			{sent && <DureSendCaption header={sent} />}
+			<UserMessageChip markdown={sent ? sent.body : markdown} />
+		</article>
 	);
 }
 
@@ -329,20 +366,7 @@ function TimelineRow({
 					</div>
 				);
 			}
-			const sent = splitDureSendHeader(body.markdown);
-			return (
-				<article
-					data-selectable
-					className={`ml-auto w-fit max-w-[85%] rounded-lg bg-glass-tint-selected px-3 py-1.5 break-words whitespace-pre-wrap text-foreground ${
-						dimmed
-							? "opacity-60 transition-opacity duration-150 hover:opacity-100"
-							: ""
-					}`}
-				>
-					{sent && <DureSendCaption header={sent} />}
-					<UserMessageChip markdown={sent ? sent.body : body.markdown} />
-				</article>
-			);
+			return <UserBubble markdown={body.markdown} dimmed={dimmed} />;
 		}
 		case "goal_continuation":
 			return (
@@ -359,6 +383,8 @@ function TimelineRow({
 				</ChatDisclosure>
 			);
 		case "queued_input":
+			// One whose text is known waits after the conversation
+			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
 			return null;
 		case "pending_answer": {
 			const answer = presentPendingAnswer(body.request.request, body.answer);
@@ -576,10 +602,11 @@ export const TranscriptContents = memo(function TranscriptContents({
 	onLoadOlder: () => Promise<void>;
 	renderPending?: (request: AgentPendingRequestV1) => ReactNode;
 }) {
-	const transcript = useMemo(
-		() => projectAgentChatTranscript(page.rows),
+	const { rows, waiting } = useMemo(
+		() => splitWaitingInputs(page.rows),
 		[page.rows],
 	);
+	const transcript = useMemo(() => projectAgentChatTranscript(rows), [rows]);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
 	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
@@ -693,6 +720,16 @@ export const TranscriptContents = memo(function TranscriptContents({
 						<span className="chat-shimmer">{t("agents.chat.streaming")}</span>
 					)}
 					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
+				</div>
+			),
+		});
+	}
+	for (const input of waiting) {
+		items.push({
+			key: `waiting:${input.key}`,
+			content: (
+				<div className="w-full pb-3 @2xl/chat:pb-4">
+					<UserBubble markdown={input.markdown} queued />
 				</div>
 			),
 		});

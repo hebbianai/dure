@@ -4,13 +4,15 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws: they never change Host-owned
-//! agent semantics, and they are published only beside a running agent.
+//! agent semantics, and they are published only beside a running agent. Agent
+//! prompt admission uses them in one way only, to refuse (see
+//! `TerminalReplay::program_state`).
 mod records;
 mod report;
 
 use super::TerminalReplay;
 use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
-use crate::local_protocol::{AgentRuntimeLifecycle, ProgramStatusProjection};
+use crate::local_protocol::{AgentRuntimeLifecycle, ProgramStatusProjection, ProgramStatusState};
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 
@@ -112,6 +114,14 @@ impl ProgramStatus {
 }
 
 impl TerminalReplay {
+    /// What the program last reported about itself, if anything. Agent
+    /// prompt admission reads it only to refuse: a program blocked on a
+    /// dialog, or one that does not say it is working during a turn, takes no
+    /// prompt. It never changes Host-owned agent semantics.
+    pub(super) fn program_state(&self) -> Option<ProgramStatusState> {
+        self.program_status.root().map(|status| status.state)
+    }
+
     /// Program status is published only beside a running agent.
     pub(super) fn program_status_projection(
         &self,

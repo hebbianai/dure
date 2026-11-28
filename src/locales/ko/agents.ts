@@ -135,6 +135,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.error.storeFailed": "이 작업을 처리하는 중 백엔드 저장소가 실패했습니다.",
 	"agents.chat.error.runtimeUnavailable": "세션 런타임이 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.",
 	"agents.chat.queuedInterruptSend": "지금 중단하고 전송",
+	"agents.chat.queuedInput": "대기 중",
 	"agents.chat.queuedHint": "지금 턴이 끝나면 전송됩니다",
 	"agents.chat.queuedRemove": "대기 메시지 삭제",
 	"agents.chat.composerLabel": "에이전트에게 메시지 보내기",

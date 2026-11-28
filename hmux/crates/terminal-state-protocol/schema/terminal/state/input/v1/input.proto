@@ -40,6 +40,12 @@ message ProcessObservedFreshAgentPromptTarget {}
 message ExistingConversationPromptTarget {
   string expected_provider_id = 1;
   string expected_conversation_id = 2;
+  // The sender's provider adapter declares that this provider's own prompt
+  // takes typed input while a turn runs, queueing it or steering the turn
+  // with it. The Host then also admits the prompt during a running turn; an
+  // open question, approval or other attention and the person's unsent input
+  // still refuse it. Hosts that predate the field admit only a ready prompt.
+  bool accepts_input_while_working = 3;
 }
 message KeyInputIntent {
   string key = 1;

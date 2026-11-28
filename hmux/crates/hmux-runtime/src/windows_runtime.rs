@@ -59,9 +59,9 @@ use hmux_host::local_protocol::{
 };
 #[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
-    AGENT_PROMPT_CAPABILITY, AgentProvider, AgentRuntimeStateSource,
-    LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
-    select_managed_agent_prompt_capability,
+    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentProvider,
+    AgentRuntimeStateSource, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, select_managed_agent_prompt_capability,
 };
 use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeListener;
 use hmux_host::local_transport::{TransportError, TransportInterrupt};
@@ -242,7 +242,12 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
     let mut capabilities = capabilities;
     #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(
-        [AGENT_PROMPT_CAPABILITY, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY].map(str::to_string),
+        [
+            AGENT_PROMPT_CAPABILITY,
+            AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+            LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+        ]
+        .map(str::to_string),
     );
     #[cfg(feature = "terminal-state-stream")]
     if process_observed_agent_prompt {

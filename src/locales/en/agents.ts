@@ -135,6 +135,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.error.storeFailed": "The backend store failed while handling this action.",
 	"agents.chat.error.runtimeUnavailable": "The session runtime is not available yet. Try again in a moment.",
 	"agents.chat.queuedInterruptSend": "Interrupt and send now",
+	"agents.chat.queuedInput": "Queued",
 	"agents.chat.queuedHint": "Sends when the current turn finishes",
 	"agents.chat.queuedRemove": "Discard queued message",
 	"agents.chat.composerLabel": "Message the agent",

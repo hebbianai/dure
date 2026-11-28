@@ -25,11 +25,12 @@ import {
 } from "../../../../cli/lib/agent-transcript.mjs";
 
 /** Observer chat for a native terminal Agent (Claude Code / Codex TUI). The
- * provider-owned transcript is the only source of rows and the Host's idle
- * prompt admission the only input path; nothing here owns the process. */
+ * provider-owned transcript is the only source of rows and the Host's prompt
+ * admission the only input path; nothing here owns the process. */
 
 const TIMELINE_EPOCH = "provider-transcript-v1";
 const PENDING_ITEM_ID = "native-pending-prompt";
+const QUEUED_ITEM_ID = "native-queued-prompt";
 
 /** One transcript read, fenced to the Host completion count it was read at. */
 export interface NativeAgentChatSnapshot {
@@ -52,6 +53,20 @@ export interface NativeAgentChatPendingPrompt {
 	 * the row stays as a sent message until a read or a newer send replaces
 	 * it. */
 	readonly released?: boolean;
+	/** Sent while the agent worked: its provider queued the text or will
+	 * steer the turn with it, so it shows queued at the end of the running
+	 * turn until a read shows where the agent took it up. */
+	readonly whileWorking?: boolean;
+	/** The send came back unconfirmed, so the composer kept its draft; the
+	 * draft is cleared once the prompt is seen (`nativeAgentChatSeenUnconfirmed`). */
+	readonly unconfirmed?: boolean;
+}
+
+/** A prompt sent while the agent works that it has not taken up yet. */
+function nativeAgentChatPendingQueued(
+	pending: Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">,
+): boolean {
+	return pending.whileWorking === true && !pending.released;
 }
 
 /** The transcript is re-read when the Host completes a turn and when work
@@ -162,12 +177,17 @@ export function nativeAgentChatPendingIdleDeadline(
 				NATIVE_AGENT_PENDING_IDLE_GRACE_MS;
 }
 
+/** Text as a comparison sees it: whitespace runs collapsed, ends trimmed. */
+function comparableText(text: string): string {
+	return text.replace(/\s+/gu, " ").trim();
+}
+
 function trailingUserText(
 	transcript: ProviderConversationTranscriptV1,
 ): string | undefined {
 	for (let index = transcript.entries.length - 1; index >= 0; index -= 1) {
 		const entry = transcript.entries[index];
-		if (entry.role === "user") return entry.text.trim();
+		if (entry.role === "user") return comparableText(entry.text);
 	}
 	return undefined;
 }
@@ -183,7 +203,7 @@ export function nativeAgentChatPendingEchoed(
 ): boolean {
 	return (
 		pending.userEntriesAtSend === null &&
-		trailingUserText(transcript) === pending.text.trim()
+		trailingUserText(transcript) === comparableText(pending.text)
 	);
 }
 
@@ -210,6 +230,20 @@ export function nativeAgentChatPendingSettled(
 	);
 }
 
+/** The text of a send that came back unconfirmed and has since been seen:
+ * the draft the composer kept for it goes, so one click cannot queue it
+ * twice. A prompt the grace period released was not seen; its draft stays. */
+export function nativeAgentChatSeenUnconfirmed(
+	pending: NativeAgentChatPendingPrompt | undefined,
+	snapshot: NativeAgentChatSnapshot | undefined,
+): string | undefined {
+	return pending?.unconfirmed &&
+		!pending.released &&
+		nativeAgentChatPendingSettled(pending, snapshot)
+		? pending.text
+		: undefined;
+}
+
 /** The sent prompt while the newest read has not shown it yet. */
 export function nativeAgentChatLivePending(
 	pending: NativeAgentChatPendingPrompt | undefined,
@@ -227,35 +261,50 @@ export type NativeAgentChatComposerState =
 			readonly reason:
 				| "sending"
 				| "pending"
+				| "queued"
 				| "working"
 				| "attention"
 				| "approval"
 				| "unavailable";
 	  };
 
-/** Input is offered only while the Host reports an idle prompt with no
- * attention. The Host still decides admission; this only explains why the
- * composer is closed: an approval the chat shows is answered there, any
- * other attention in the terminal. */
+/** Input is offered while the Host reports a prompt that takes it with no
+ * attention and no dialog the program reports open: an idle prompt, or a
+ * working turn the program itself reports as working when the provider's
+ * prompt takes typed input during a turn and its Host negotiates that
+ * (`agentAcceptsInputWhileWorking`). The Host still decides admission; this
+ * only explains why the composer is closed: an approval the chat shows is
+ * answered there, any other attention in the terminal, and one sent prompt
+ * waits to be seen before the next. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
 	sending,
 	pending,
+	acceptsInputWhileWorking = false,
 	approvalShown = false,
 }: {
-	runtime: Pick<HmuxAgentRuntimeState, "lifecycle" | "attention"> | undefined;
+	runtime:
+		| Pick<HmuxAgentRuntimeState, "lifecycle" | "attention" | "programStatus">
+		| undefined;
 	state: AgentDisplayState;
 	sending: boolean;
-	pending: boolean;
+	/** The sent prompt the newest read has not shown yet. */
+	pending:
+		| Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">
+		| undefined;
+	acceptsInputWhileWorking?: boolean;
 	approvalShown?: boolean;
 }): NativeAgentChatComposerState {
 	if (runtime?.lifecycle !== "running") {
 		return { kind: "disabled", reason: "unavailable" };
 	}
 	if (sending) return { kind: "disabled", reason: "sending" };
+	// A dialog the program itself reports open would take typed text as its
+	// answer, whether or not its provider reported it.
 	if (
 		runtime.attention !== "none" ||
+		runtime.programStatus?.state === "blocked" ||
 		state === "blocked" ||
 		state === "input" ||
 		state === "error"
@@ -265,16 +314,28 @@ export function nativeAgentChatComposerState({
 			reason: approvalShown ? "approval" : "attention",
 		};
 	}
-	if (state === "working") return { kind: "disabled", reason: "working" };
-	if (pending) return { kind: "disabled", reason: "pending" };
-	return state === "waiting"
+	// During a turn only the program's own word that it is working says its
+	// prompt, and no dialog, takes the text; the Host refuses otherwise too.
+	if (
+		state === "working" &&
+		!(acceptsInputWhileWorking && runtime.programStatus?.state === "working")
+	) {
+		return { kind: "disabled", reason: "working" };
+	}
+	if (pending && !pending.released) {
+		return {
+			kind: "disabled",
+			reason: nativeAgentChatPendingQueued(pending) ? "queued" : "pending",
+		};
+	}
+	return state === "waiting" || state === "working"
 		? { kind: "ready" }
 		: { kind: "disabled", reason: "unavailable" };
 }
 
-/** The Host reports an idle prompt with no attention, the only state in
- * which it admits a prompt: the composer would be ready with nothing sent or
- * in flight. */
+/** The Host reports an idle prompt with no attention: the composer would be
+ * ready with nothing sent or in flight, whatever the provider does with input
+ * during a turn. */
 export function nativeAgentChatIdle({
 	runtime,
 	state,
@@ -287,17 +348,19 @@ export function nativeAgentChatIdle({
 			runtime,
 			state,
 			sending: false,
-			pending: false,
+			pending: undefined,
 		}).kind === "ready"
 	);
 }
 
+/** A queued message says so itself, in the conversation. */
 const COMPOSER_REASON_COPY: Record<
 	Extract<NativeAgentChatComposerState, { kind: "disabled" }>["reason"],
-	string
+	string | null
 > = {
 	sending: "agents.nativeChat.reason.sending",
 	pending: "agents.nativeChat.reason.pending",
+	queued: null,
 	working: "agents.nativeChat.reason.working",
 	attention: "agents.nativeChat.reason.attention",
 	approval: "agents.nativeChat.reason.approval",
@@ -307,7 +370,9 @@ const COMPOSER_REASON_COPY: Record<
 export function nativeAgentChatComposerReason(
 	state: NativeAgentChatComposerState,
 ): string | null {
-	return state.kind === "ready" ? null : t(COMPOSER_REASON_COPY[state.reason]);
+	const key =
+		state.kind === "ready" ? null : COMPOSER_REASON_COPY[state.reason];
+	return key ? t(key) : null;
 }
 
 /** A refused or failed send: the typed token plus the message the error
@@ -340,18 +405,52 @@ export function nativeAgentInputFailure(
  * token shows the message its error carried; a bare unknown token renders
  * verbatim. The token stays as the diagnostic detail whenever it is not
  * already the message. */
+/** Failures after which the prompt may already be in the terminal: the
+ * request was sent and its answer lost. */
+const UNCONFIRMED_INPUT: ReadonlySet<string> = new Set([
+	"agent_runtime_native_input_unconfirmed",
+	"backend_request_deadline_exceeded",
+	"backend_request_worker_failed",
+	"backend_transport_eof",
+	"backend_transport_timeout",
+]);
+
 const INPUT_ERROR_COPY: Record<string, string> = {
+	...Object.fromEntries(
+		[...UNCONFIRMED_INPUT].map((code) => [
+			code,
+			"agents.nativeChat.error.unconfirmed",
+		]),
+	),
 	agent_runtime_native_changed: "agents.nativeChat.error.changed",
 	hmux_agent_prompt_runtime_changed: "agents.nativeChat.error.changed",
+	// The Host inspection the send reads its conversation from: nothing was
+	// written in either case.
+	agent_runtime_native_authority_stale: "agents.nativeChat.error.changed",
+	hmux_runtime_identity_changed: "agents.nativeChat.error.changed",
+	hmux_descriptor_mismatch: "agents.nativeChat.error.changed",
+	hmux_agent_runtime_state_mismatch: "agents.nativeChat.error.changed",
+	hmux_provider_conversation_identity_mismatch:
+		"agents.nativeChat.error.changed",
+	hmux_descriptor_unavailable: "agents.nativeChat.error.refused",
+	hmux_descriptor_timeout: "agents.nativeChat.error.refused",
+	hmux_descriptor_malformed: "agents.nativeChat.error.refused",
 	agent_runtime_native_conversation_missing:
 		"agents.nativeChat.error.conversationMissing",
 	agent_runtime_native_request_invalid:
 		"agents.nativeChat.error.requestInvalid",
 	hmux_agent_prompt_refused: "agents.nativeChat.error.refused",
 	hmux_input_draft_pending: "agents.nativeChat.error.terminalDraft",
-	agent_runtime_native_input_unconfirmed: "agents.nativeChat.error.unconfirmed",
-	backend_request_deadline_exceeded: "agents.nativeChat.error.unconfirmed",
 };
+
+/** Whether a failed send may still have reached the terminal: the composer
+ * then holds it like a sent prompt, so the provider never queues it twice,
+ * and keeps the draft in case it did not. */
+export function nativeAgentInputMayHaveBeenWritten({
+	code,
+}: NativeAgentInputFailure): boolean {
+	return UNCONFIRMED_INPUT.has(code);
+}
 
 export function presentNativeAgentInputError({
 	code,
@@ -536,11 +635,15 @@ function row(
  * does not yet hold closes that turn and opens a pending one, which stays
  * open until the prompt is released (then it reads as a sent message). A
  * prompt the transcript already ends with (see `nativeAgentChatPendingEchoed`)
- * is shown once. Tool calls read with the transcript sit between the
- * messages they were made between, so the shared rows collapse each run of
- * them into one burst line; a call without a recorded result reads as
- * running only in the newest turn and as canceled in an earlier one. While
- * the Agent works its open turn is the page's `activeTurn`. Provider
+ * is shown once. A prompt queued while the agent worked
+ * (`nativeAgentChatPendingQueued`) is a queued input instead, which the
+ * timeline shows after the conversation (`splitWaitingInputs`), until the
+ * transcript shows where the agent took it up. Tool calls read with the
+ * transcript sit
+ * between the messages they were made between, so the shared rows collapse
+ * each run of them into one burst line; a call without a recorded result
+ * reads as running only in the newest turn and as canceled in an earlier
+ * one. While the Agent works its open turn is the page's `activeTurn`. Provider
  * entries carry no timestamps, so durations stay unset rather than
  * invented.
  *
@@ -658,10 +761,21 @@ export function nativeAgentChatPage({
 		});
 	});
 	pushToolsThrough(entries.length);
-	const pendingRow =
+	const unread =
 		pending && !nativeAgentChatPendingEchoed(pending, transcript)
 			? pending
 			: undefined;
+	if (unread && nativeAgentChatPendingQueued(unread)) {
+		push({
+			itemId: QUEUED_ITEM_ID,
+			turnId,
+			clientMessageId: turnId,
+			body: { type: "queued_input", state: "queued", markdown: unread.text },
+			createdAtMs: unread.sentAtMs,
+		});
+	}
+	const pendingRow =
+		unread && !nativeAgentChatPendingQueued(unread) ? unread : undefined;
 	if (pendingRow) {
 		openTurn(PENDING_ITEM_ID, pendingRow.sentAtMs);
 		push({
