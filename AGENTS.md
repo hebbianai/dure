@@ -67,9 +67,15 @@ in the repository and commands defined in [package.json](package.json).
   build output and staged runtimes through their existing commands.
 - Run runtime QA with disposable `HOME`, `DURE_HOME` and a unique
   `HMUX_DISCOVERY_ROOT` through the existing QA runners. An app channel alone is
-  not a sandbox. Do not replace a user's live app, steal desktop focus or stop
-  unowned processes. Foreground interaction tests need an isolated environment
-  or an explicitly arranged test window.
+  not a sandbox. Do not replace a user's live app or steal desktop focus.
+  Foreground interaction tests need an isolated environment or an explicitly
+  arranged test window.
+- Stop only processes you started, by the process or process group ID you
+  recorded; a QA runner may also match a path unique to its disposable root.
+  Never signal by name or a shared pattern (`pkill -f`, `killall`,
+  `pgrep -f … | xargs kill`). Agents' launch prompts are on their command lines,
+  so a pattern such as `vitest run` also stops other agents on the machine, and
+  BSD `pkill` reads options placed after the pattern as more patterns.
 - Respect build storage admission. Use the repository's cleanup tools for
   generated artifacts; other worktrees and user data are not cleanup targets.
 - Report the commands run, observed results and limitations. Distinguish fixture,
