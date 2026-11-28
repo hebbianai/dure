@@ -109,6 +109,32 @@ export function segmentTranscriptBlocks(
 	return segments;
 }
 
+/** A message typed while the agent works, with its text, that the agent has
+ * not taken up yet. */
+export interface AgentChatWaitingInput {
+	key: string;
+	markdown: string;
+}
+
+/** Takes the queued inputs whose text is known off a page's rows. They are
+ * not part of a turn until the agent takes them up, so a timeline shows them
+ * after the conversation, below the running turn's live line. */
+export function splitWaitingInputs(rows: readonly AgentTimelineRowV1[]): {
+	rows: readonly AgentTimelineRowV1[];
+	waiting: readonly AgentChatWaitingInput[];
+} {
+	const waiting: AgentChatWaitingInput[] = [];
+	const conversation = rows.filter(({ item }) => {
+		if (item.body.type !== "queued_input" || item.body.markdown === undefined)
+			return true;
+		waiting.push({ key: item.itemId, markdown: item.body.markdown });
+		return false;
+	});
+	return waiting.length === 0
+		? { rows, waiting }
+		: { rows: conversation, waiting };
+}
+
 export interface AgentChatTranscriptTailFacts {
 	/** Key of the newest user message row — the only undimmed prompt chip. */
 	lastUserKey: string | null;

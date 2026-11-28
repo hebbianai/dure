@@ -531,9 +531,15 @@ describe("Pro conversation view", () => {
 			expect.objectContaining({ agentId: "agent-one" }),
 			"Also check the logs",
 		);
-		// Queued once, at the end of the conversation; the composer is clear
-		// and gives no second hint.
+		// Queued once, at the end of the conversation, below the running turn's
+		// live line; the composer is clear and gives no second hint.
 		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+		expect(
+			screen
+				.getByText(t("agents.chat.streaming"))
+				.compareDocumentPosition(screen.getByText("Also check the logs")) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
 		expect(composer().value).toBe("");
 		expect(screen.queryByRole("status")).toBeNull();
 		fireEvent.change(composer(), { target: { value: "One more" } });
@@ -566,7 +572,9 @@ describe("Pro conversation view", () => {
 		fireEvent.click(send());
 
 		const alert = await screen.findByRole("alert");
-		expect(alert.textContent).toContain(t("agents.nativeChat.error.unconfirmed"));
+		expect(alert.textContent).toContain(
+			t("agents.nativeChat.error.unconfirmed"),
+		);
 		// It may be in the terminal already: shown queued, Send held, and the
 		// draft kept in case it is not.
 		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();

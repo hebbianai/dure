@@ -34,6 +34,7 @@ import {
 	type AgentChatTranscriptTailFacts,
 	type AgentChatTurnBlock,
 	projectAgentChatTranscript,
+	splitWaitingInputs,
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
 import {
@@ -194,7 +195,9 @@ function UserBubble({
 					? "border border-glass-hairline text-muted-foreground"
 					: "bg-glass-tint-selected text-foreground"
 			} ${
-				dimmed ? "opacity-60 transition-opacity duration-150 hover:opacity-100" : ""
+				dimmed
+					? "opacity-60 transition-opacity duration-150 hover:opacity-100"
+					: ""
 			}`}
 		>
 			{queued && (
@@ -380,11 +383,9 @@ function TimelineRow({
 				</ChatDisclosure>
 			);
 		case "queued_input":
-			// Queued input shows only where its text is known here; a Chat
-			// session's queue is the composer's.
-			return body.markdown === undefined ? null : (
-				<UserBubble markdown={body.markdown} queued />
-			);
+			// One whose text is known waits after the conversation
+			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
+			return null;
 		case "pending_answer": {
 			const answer = presentPendingAnswer(body.request.request, body.answer);
 			return (
@@ -601,10 +602,11 @@ export const TranscriptContents = memo(function TranscriptContents({
 	onLoadOlder: () => Promise<void>;
 	renderPending?: (request: AgentPendingRequestV1) => ReactNode;
 }) {
-	const transcript = useMemo(
-		() => projectAgentChatTranscript(page.rows),
+	const { rows, waiting } = useMemo(
+		() => splitWaitingInputs(page.rows),
 		[page.rows],
 	);
+	const transcript = useMemo(() => projectAgentChatTranscript(rows), [rows]);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
 	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
@@ -718,6 +720,16 @@ export const TranscriptContents = memo(function TranscriptContents({
 						<span className="chat-shimmer">{t("agents.chat.streaming")}</span>
 					)}
 					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
+				</div>
+			),
+		});
+	}
+	for (const input of waiting) {
+		items.push({
+			key: `waiting:${input.key}`,
+			content: (
+				<div className="w-full pb-3 @2xl/chat:pb-4">
+					<UserBubble markdown={input.markdown} queued />
 				</div>
 			),
 		});

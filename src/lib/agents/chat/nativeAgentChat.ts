@@ -370,7 +370,8 @@ const COMPOSER_REASON_COPY: Record<
 export function nativeAgentChatComposerReason(
 	state: NativeAgentChatComposerState,
 ): string | null {
-	const key = state.kind === "ready" ? null : COMPOSER_REASON_COPY[state.reason];
+	const key =
+		state.kind === "ready" ? null : COMPOSER_REASON_COPY[state.reason];
 	return key ? t(key) : null;
 }
 
@@ -635,9 +636,10 @@ function row(
  * open until the prompt is released (then it reads as a sent message). A
  * prompt the transcript already ends with (see `nativeAgentChatPendingEchoed`)
  * is shown once. A prompt queued while the agent worked
- * (`nativeAgentChatPendingQueued`) is a queued input at the end of the
- * running turn instead, until the transcript shows where the agent took it
- * up. Tool calls read with the transcript sit
+ * (`nativeAgentChatPendingQueued`) is a queued input instead, which the
+ * timeline shows after the conversation (`splitWaitingInputs`), until the
+ * transcript shows where the agent took it up. Tool calls read with the
+ * transcript sit
  * between the messages they were made between, so the shared rows collapse
  * each run of them into one burst line; a call without a recorded result
  * reads as running only in the newest turn and as canceled in an earlier
