@@ -288,6 +288,40 @@ describe("dure ls canonical session projection", () => {
     expect(state.attention).toBe("input_required");
   });
 
+  it("names the limit a failed turn stopped at, so a sender sees it before writing", () => {
+    const root = temporaryRoot();
+    const failed = (turnFailure) => hmuxSession(1, {
+      agentRuntimeState: {
+        terminal_epoch: "terminal-1",
+        revision: "6",
+        observed_through_output_seq: "11",
+        lifecycle: "running",
+        activity: "waiting",
+        attention: "error",
+        attention_id: "attention-6",
+        source: "provider_event",
+        turn_completed_count: "1",
+        ...(turnFailure ? { turn_failure: turnFailure } : {}),
+      },
+    });
+    const capabilities = ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"];
+    const hmux = installHmuxStub(root, [failed("rate_limit")], { capabilities });
+
+    const table = runSessionCli(root, hmux, ["ls"]);
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const [header, row] = table.stdout.trim().split("\n");
+    expect(row.split("\t")[header.split("\t").indexOf("ACTIVITY")]).toBe("error:rate_limit");
+    const json = runSessionCli(root, hmux, ["ls", "--json"]);
+    const state = JSON.parse(json.stdout).sessions[0].runtime.agentRuntimeState;
+    expect(state).toMatchObject({ attention: "error", attentionId: "attention-6", turnFailure: "rate_limit" });
+
+    // A Host that predates the reason still shows the plain error.
+    const olderRoot = temporaryRoot();
+    const older = installHmuxStub(olderRoot, [failed(undefined)], { capabilities });
+    const [olderHeader, olderRow] = runSessionCli(olderRoot, older, ["ls"]).stdout.trim().split("\n");
+    expect(olderRow.split("\t")[olderHeader.split("\t").indexOf("ACTIVITY")]).toBe("error");
+  });
+
   it("shows activity state in JSON output when agent runtime state is available", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [

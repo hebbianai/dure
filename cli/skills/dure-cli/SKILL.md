@@ -194,6 +194,12 @@ Never enable it or select additional accounts without the user's authorization.
 When recovery will continue an agent by itself after its usage limit resets,
 `dure ls` shows when in `CONTINUES` (`in 2h 10m`). Input sent before then takes
 over and ends the wait.
+An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
+or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
+`--json`; Claude reports its 5-hour, weekly and per-model limits as
+`rate_limit`). Do not send it work before the limit resets: that message starts
+a turn that stops the same way. The reset alone does not wake it, so it stays at
+the limit until recovery or someone sends it input after the reset.
 
 ## Find and recover an existing Run
 
