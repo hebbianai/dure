@@ -204,7 +204,9 @@ fn submitted_input_without_a_new_begin_cannot_be_acknowledged_by_old_completion(
     replay
         .apply_agent_state_report_at(causal(1, "old-work", false), now)
         .unwrap();
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "old-work", true), now)
         .unwrap();
@@ -220,8 +222,9 @@ fn submitted_input_without_a_new_begin_cannot_be_acknowledged_by_old_completion(
 }
 
 /// Enter reached the PTY during a turn but started no turn of its own (it
-/// answered a dialog, or the line editor kept the text as a draft), so no
-/// later report can ever arrive to end this turn.
+/// answered a dialog the program never reported, or the line editor kept the
+/// text as a draft), so no later report can ever arrive to end this turn.
+/// `dialog_answer` covers a dialog the program reported.
 #[test]
 fn a_submit_that_starts_no_turn_cannot_hold_the_ended_turn_working() {
     for submits in [1, 2] {
@@ -231,7 +234,9 @@ fn a_submit_that_starts_no_turn_cannot_hold_the_ended_turn_working() {
             .apply_agent_state_report_at(causal(1, "turn", false), now)
             .unwrap();
         for _ in 0..submits {
-            replay.record_controller_submit().unwrap();
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryEnter)
+                .unwrap();
         }
         replay
             .apply_agent_state_report_at(causal(2, "turn", true), now)
@@ -255,7 +260,9 @@ fn input_submitted_during_a_turn_is_acknowledged_only_by_the_turn_it_starts() {
     replay
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "turn", true), now)
         .unwrap();
@@ -292,7 +299,9 @@ fn a_queued_prompt_starting_inside_the_settle_window_never_shows_waiting() {
     replay
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "turn", true), now)
         .unwrap();
@@ -323,7 +332,9 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
     replay
         .apply_agent_state_report_at(causal(2, "turn", false), now)
         .unwrap();
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
     replay
         .apply_agent_state_report_at(causal(3, "old-turn", true), now)
         .unwrap();
@@ -337,7 +348,9 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
     replay
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
     let mut unknown = causal(2, "unknown", false);
     unknown.causality = None;
     replay.apply_agent_state_report_at(unknown, now).unwrap();
@@ -354,7 +367,9 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
     replay
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "turn", true), now)
         .unwrap();
@@ -528,7 +543,9 @@ fn first_causal_bootstrap_cannot_acknowledge_submitted_input() {
             now,
         )
         .unwrap();
-    replay.record_controller_submit().unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .unwrap();
     let mut bootstrap = causal(1, "bootstrap", false);
     bootstrap.activity = AgentRuntimeActivity::Waiting;
     bootstrap.causality.as_mut().unwrap().work_id = None;

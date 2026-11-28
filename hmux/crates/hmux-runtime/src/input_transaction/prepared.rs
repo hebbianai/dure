@@ -141,6 +141,7 @@ impl<'a> PreparedInput<'a> {
                     prefix,
                     start > 0,
                     self.written == self.encoded.len(),
+                    &self.admission,
                 )
                 .map_err(InputTransactionFailure::after_write)?,
                 // One keypress has one effect, however many PTY writes

@@ -826,3 +826,143 @@ fn a_guarded_send_refused_by_unsent_input_is_not_counted_as_held() {
         "its sender is told at once and retries nothing"
     );
 }
+
+/// Only an ordinary write with no text before its Enter can answer a dialog
+/// the program reports open; text, or anything admitted for a sender, stays
+/// a prompt (#880).
+#[test]
+fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
+    assert_eq!(
+        InputAdmission::Ordinary.submit_write(false),
+        SubmitWrite::OrdinaryEnter
+    );
+    assert_eq!(
+        InputAdmission::Ordinary.submit_write(true),
+        SubmitWrite::OrdinaryText
+    );
+    for admitted in [
+        admission(&existing_prompt(b"inbox message", "conversation-1")),
+        admission(&fresh_prompt(b"brief")),
+        guarded_admission(&draft_guarded(b"lane report", true)),
+        InputAdmission::AttentionResponse {
+            expected_attention_id: "attention-1".into(),
+        },
+    ] {
+        for text_before_submit in [false, true] {
+            assert_eq!(
+                admitted.submit_write(text_before_submit),
+                SubmitWrite::Admitted,
+                "{admitted:?}"
+            );
+        }
+    }
+}
+
+/// Through the whole input transaction: while the program reports a dialog
+/// open, a bare Enter settles once the program reports itself at rest. Text
+/// written with the Enter, a guarded `dure send` (even a bare Enter one) and
+/// a brief stay unread until a provider report (#880). Once #887 refuses
+/// admitted writes while the program reports `blocked`, those are not
+/// written at all, which is fine: nothing written, nothing pending.
+#[test]
+fn only_a_bare_ordinary_enter_into_a_program_dialog_settles_at_rest() {
+    let brief = fresh_prompt(b"Release check.");
+    let report = draft_guarded(b"lane report", true);
+    let bare_report = draft_guarded(b"", true);
+    let cases = [
+        (
+            "bare Enter",
+            PtyInput::Bytes(b"\r"),
+            InputAdmission::Ordinary,
+            true,
+        ),
+        (
+            "text and Enter",
+            PtyInput::Bytes(b"yes\r"),
+            InputAdmission::Ordinary,
+            false,
+        ),
+        (
+            "guarded send",
+            PtyInput::Structured(&report),
+            guarded_admission(&report),
+            false,
+        ),
+        (
+            "guarded bare Enter",
+            PtyInput::Structured(&bare_report),
+            guarded_admission(&bare_report),
+            false,
+        ),
+        (
+            "brief",
+            PtyInput::Structured(&brief),
+            admission(&brief),
+            false,
+        ),
+    ];
+    for (name, input, admission, settles) in cases {
+        let mut host = ready_host(false);
+        host.ingest_output(&fence(), b"\x1b]7501;state=blocked\x07")
+            .unwrap();
+        let transaction = apply_input_transaction(
+            &mut host,
+            &fence(),
+            &mut SubmitScanner::default(),
+            input,
+            ControllerInputEffect::DraftCapable,
+            admission,
+            |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+        )
+        .unwrap();
+        host.ingest_output(&fence(), b"\x1b]7501;state=idle\x07")
+            .unwrap();
+        let pending = host
+            .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
+            .unwrap()
+            .controller_input_pending;
+        if transaction.outcome == InputTransactionOutcome::Written {
+            assert_eq!(pending, Some(!settles), "{name}");
+        } else {
+            assert!(!settles, "{name}: a person's Enter is never refused here");
+        }
+    }
+}
+
+/// A person chooses an option with Down and Enter, each its own write, as a
+/// terminal sends them: that settles once the program rests. Up and Enter
+/// after it, before the rest is ingested, may recall history into the
+/// provider's prompt, so that one stays unread (#880).
+#[test]
+fn an_option_chosen_with_an_arrow_answers_only_the_first_enter() {
+    for (keys, settles) in [
+        (&[b"\x1b[B".as_slice(), b"\r"][..], true),
+        (&[b"\x1bOB".as_slice(), b"\r"][..], true),
+        (&[b"\x1b[B".as_slice(), b"\r", b"\x1b[A", b"\r"][..], false),
+    ] {
+        let mut host = ready_host(false);
+        let mut scanner = SubmitScanner::default();
+        host.ingest_output(&fence(), b"\x1b]7501;state=blocked\x07")
+            .unwrap();
+        for key in keys {
+            let transaction = apply_input_transaction(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                PtyInput::Bytes(key),
+                ControllerInputEffect::DraftCapable,
+                InputAdmission::Ordinary,
+                |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+            )
+            .unwrap();
+            assert_eq!(transaction.outcome, InputTransactionOutcome::Written);
+        }
+        host.ingest_output(&fence(), b"\x1b]7501;state=idle\x07")
+            .unwrap();
+        let pending = host
+            .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
+            .unwrap()
+            .controller_input_pending;
+        assert_eq!(pending, Some(!settles), "{keys:?}");
+    }
+}

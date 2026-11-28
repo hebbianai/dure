@@ -73,6 +73,12 @@ impl ProgramStatusRecords {
         changed
     }
 
+    pub(super) fn root_state(&self) -> Option<ProgramStatusState> {
+        self.records
+            .get(&RecordId::root())
+            .map(|stored| stored.record.state)
+    }
+
     pub(super) fn root(&self) -> Option<ProgramStatusProjection> {
         self.records
             .get(&RecordId::root())

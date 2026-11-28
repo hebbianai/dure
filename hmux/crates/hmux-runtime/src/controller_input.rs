@@ -1,6 +1,7 @@
 use hmux_host::terminal_replay::ControllerDraftEdit;
 
 use crate::controller_input_effect::DraftFold;
+use crate::input_transaction::InputAdmission;
 
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -57,6 +58,9 @@ const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct SubmitScan {
     submitted: bool,
+    /// The chunk put text into the line before its last submit, so that
+    /// submit carries it.
+    text_before_submit: bool,
     /// Edits to the line after the chunk's last submit, or the whole chunk's
     /// when it has none, in order with runs of one kind merged.
     edits: Vec<ControllerDraftEdit>,
@@ -65,6 +69,12 @@ struct SubmitScan {
 impl SubmitScan {
     fn submit(&mut self) {
         self.submitted = true;
+        self.text_before_submit |= self.edits.iter().any(|edit| {
+            matches!(
+                edit,
+                ControllerDraftEdit::Inserted(_) | ControllerDraftEdit::InsertedUncounted
+            )
+        });
         self.edits.clear();
     }
 
@@ -129,6 +139,35 @@ fn terminal_report_len(bytes: &[u8]) -> Option<usize> {
     }
 }
 
+/// The length of the complete key sequence `bytes` starts with: a CSI
+/// (`ESC [`, parameter and intermediate bytes, a final byte) or SS3 (`ESC O`
+/// and one final byte) sequence, as terminals encode arrows, Home, Delete
+/// and other cursor and function keys. Its bytes after `ESC` are part of the
+/// key, not characters typed into the line. Paste markers and terminal
+/// reports are matched before this. A sequence split across writes is not
+/// reassembled and stays byte-wise input, which only counts more.
+fn key_sequence_len(bytes: &[u8]) -> Option<usize> {
+    const FINAL: std::ops::RangeInclusive<u8> = 0x40..=0x7e;
+    match bytes {
+        [0x1b, b'O', last, ..] if FINAL.contains(last) => Some(3),
+        [0x1b, b'[', body @ ..] => {
+            let parameters = body
+                .iter()
+                .take_while(|byte| (0x30..=0x3f).contains(*byte))
+                .count();
+            let intermediates = body[parameters..]
+                .iter()
+                .take_while(|byte| (0x20..=0x2f).contains(*byte))
+                .count();
+            let last = *body.get(parameters + intermediates)?;
+            FINAL
+                .contains(&last)
+                .then_some(2 + parameters + intermediates + 1)
+        }
+        _ => None,
+    }
+}
+
 /// Streaming classifier for controller input: reports whether a chunk carries
 /// a submit keystroke and which edits its accepted bytes make to the line
 /// after the last submit. Typed characters and Backspaces are counted;
@@ -172,6 +211,13 @@ impl SubmitScanner {
             if rest[0] == 0x1b {
                 if !self.in_bracketed_paste {
                     if let Some(length) = terminal_report_len(rest) {
+                        index += length;
+                        continue;
+                    }
+                    // An arrow or other cursor key: one key whose effect on
+                    // the line the Host cannot count, not typed characters.
+                    if let Some(length) = key_sequence_len(rest) {
+                        scan.edit(ControllerDraftEdit::InsertedUncounted);
                         index += length;
                         continue;
                     }
@@ -235,9 +281,9 @@ impl SubmitScanner {
     }
 }
 
-/// Applies the semantic effects of one accepted draft-capable PTY prefix.
-/// Unix and Windows call this for complete and partial writes while holding
-/// their serialized writer and Host state.
+/// Applies the semantic effects of one accepted draft-capable PTY prefix of
+/// input `admission` let through. Unix and Windows call this for complete
+/// and partial writes while holding their serialized writer and Host state.
 pub(crate) fn fold_written_input_prefix(
     host: &mut hmux_host::session_host::SessionHost,
     fence: &hmux_host::local_protocol::SessionFence,
@@ -245,6 +291,7 @@ pub(crate) fn fold_written_input_prefix(
     bytes: &[u8],
     continues_frame: bool,
     completes_frame: bool,
+    admission: &InputAdmission,
 ) -> Result<
     Option<hmux_host::local_protocol::AgentRuntimeStateProjection>,
     hmux_host::session_host::SessionHostError,
@@ -271,7 +318,7 @@ pub(crate) fn fold_written_input_prefix(
     }
     let scan = scanner.observe_chunk(bytes, continues_frame);
     let mut runtime_state = if scan.submitted {
-        host.record_controller_submit(fence)?
+        host.record_controller_submit(fence, admission.submit_write(scan.text_before_submit))?
     } else {
         host.record_controller_write(fence)?;
         None
@@ -368,12 +415,39 @@ mod tests {
         );
         assert_eq!(scanner.observe(b"\t").edits, vec![InsertedUncounted]);
         assert_eq!(scanner.observe(b"\x12\x19").edits, vec![InsertedUncounted]);
-        assert_eq!(
-            scanner.observe(b"\x1b[A").edits,
-            vec![InsertedUncounted, Inserted(2)]
-        );
+        assert_eq!(scanner.observe(b"\x1b[A").edits, vec![InsertedUncounted]);
         assert_eq!(scanner.observe(b"\x1b\r").edits, vec![InsertedUncounted]);
         assert_eq!(scanner.observe(b"").edits, Vec::new());
+    }
+
+    /// A cursor key is one key the Host cannot count, in normal and
+    /// application cursor-key mode and with modifiers, wherever it falls in
+    /// a write; Alt+letter stays Escape and a typed letter.
+    #[test]
+    fn a_cursor_key_sequence_is_one_uncounted_key() {
+        let mut scanner = SubmitScanner::default();
+        for key in [b"\x1b[B".as_slice(), b"\x1bOB", b"\x1b[1;5D", b"\x1b[3~"] {
+            assert_eq!(
+                scanner.observe(key).edits,
+                vec![InsertedUncounted],
+                "{key:?}"
+            );
+        }
+        assert_eq!(
+            scanner.observe(b"ab\x1b[Dc").edits,
+            vec![Inserted(2), InsertedUncounted, Inserted(1)]
+        );
+        let down_then_enter = scanner.observe(b"\x1b[B\r");
+        assert!(down_then_enter.submitted && down_then_enter.text_before_submit);
+        assert_eq!(
+            scanner.observe(b"\x1bb").edits,
+            vec![InsertedUncounted, Inserted(1)]
+        );
+        // A key split across writes is read byte-wise.
+        assert_eq!(
+            scanner.observe(b"\x1b[1;").edits,
+            vec![InsertedUncounted, Inserted(3)]
+        );
     }
 
     #[test]

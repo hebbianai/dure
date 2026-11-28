@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
-use crate::terminal_replay::{AgentPromptKey, ControllerDraftEdit};
+use crate::terminal_replay::{AgentPromptKey, ControllerDraftEdit, SubmitWrite};
 
 impl SessionHost {
     /// Consumes fresh-prompt authority after a controller-to-PTY operation may
@@ -219,9 +219,12 @@ impl SessionHost {
     }
 
     /// Commits an accepted Enter without replacing semantic provider activity.
+    /// `write` says what carried it: only an ordinary Enter that submits no
+    /// text can answer a dialog the program reports open.
     pub fn record_controller_submit(
         &mut self,
         expected_fence: &SessionFence,
+        write: SubmitWrite,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -230,7 +233,7 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay
-            .record_controller_submit()
+            .record_controller_submit(write)
             .map_err(SessionHostError::from)
     }
 }

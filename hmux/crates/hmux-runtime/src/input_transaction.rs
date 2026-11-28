@@ -11,6 +11,7 @@ use hmux_host::local_protocol::{
     AgentRuntimeStateProjection, OperationReceiptReason, SessionFence,
 };
 use hmux_host::session_host::{SessionHost, SessionHostError};
+use hmux_host::terminal_replay::SubmitWrite;
 
 #[cfg(any(windows, all(test, feature = "terminal-state-stream")))]
 use crate::controller_input::SubmitScanner;
@@ -141,6 +142,24 @@ impl InputAdmission {
             wait,
             key: hmux_host::terminal_replay::AgentPromptKey::of(&prompt.utf8),
         }))
+    }
+
+    /// The write an accepted Enter of this input arrived in, as far as the
+    /// Host can tell. Ordinary input is unguarded: a person typing in an
+    /// attached terminal, but also `hmux send-keys`, `dure enter` and a
+    /// `dure send` that skips or falls back from its draft guard. Every
+    /// admitted kind writes for a sender. An attention answer records no
+    /// submit (its keys are a write only), so it never reaches the Host as
+    /// one.
+    pub(crate) fn submit_write(&self, text_before_submit: bool) -> SubmitWrite {
+        match self {
+            Self::Ordinary if text_before_submit => SubmitWrite::OrdinaryText,
+            Self::Ordinary => SubmitWrite::OrdinaryEnter,
+            #[cfg(feature = "terminal-state-stream")]
+            Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
+                SubmitWrite::Admitted
+            }
+        }
     }
 
     #[cfg(feature = "terminal-state-stream")]
