@@ -178,8 +178,7 @@ pub(crate) fn send_fresh_agent_prompt(
         AgentProviderPromptTargetV1::ProviderEvent => {
             surface.send_fresh_agent_prompt_confirmed(prompt, timeout)
         }
-        AgentProviderPromptTargetV1::ProcessObserved
-        | AgentProviderPromptTargetV1::LaunchArgument => {
+        AgentProviderPromptTargetV1::LaunchArgument => {
             // LaunchArgument is the preferred managed-create path. This
             // endpoint remains the explicit fallback when that create receipt
             // says the launch did not accept the prompt (old backend, custom
@@ -197,13 +196,11 @@ mod tests {
 
     #[test]
     fn provider_adapter_is_the_only_fresh_prompt_target_authority() {
-        for provider_id in ["codex", "claude"] {
-            assert_eq!(
-                provider_fresh_prompt_target(provider_id),
-                AgentProviderPromptTargetV1::LaunchArgument
-            );
-        }
-        for provider_id in ["kimi", "unknown"] {
+        assert_eq!(
+            provider_fresh_prompt_target("codex"),
+            AgentProviderPromptTargetV1::LaunchArgument
+        );
+        for provider_id in ["claude", "kimi", "unknown"] {
             assert_eq!(
                 provider_fresh_prompt_target(provider_id),
                 AgentProviderPromptTargetV1::ProviderEvent

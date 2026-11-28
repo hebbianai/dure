@@ -143,32 +143,38 @@ async fn startup_gate_before_launch(
 /// How long Claude's first turn has to stand before the Hub believes it got
 /// past sign-in. Claude opens the turn before it reads its login and ends it
 /// with a sign-in failure: 0.1 s later with no login and 3.2 s later with a
-/// refused one (Claude Code 2.1.325). Every Claude Run whose brief rode the
-/// launch command waits this long unless the turn finishes sooner.
+/// refused one (Claude Code 2.1.325). Every Claude Run waits this long after
+/// its first prompt unless the turn finishes sooner.
 const CLAUDE_SIGN_IN_REFUSAL_WINDOW: Duration = Duration::from_secs(8);
 
-/// The first-run prompt the provider stopped at after launch, when the Host
-/// shows it. A missing or expired login is the one neither provider shows
-/// before launch: an expired login is still on disk, and probing would start a
-/// second provider that refreshes the same login beside the session's own.
-/// Codex starts no session without a usable login and shows its sign-in
-/// screen instead, which its native driver reports to the Host as
-/// `input_required` ahead of any turn. Claude submits the prompt and ends that
-/// turn at sign-in, which its hook reports the same way. The Hub waits for
-/// that or for a turn that got past sign-in before it claims the carried
-/// prompt was read. Without either it claims nothing.
-async fn startup_gate_after_launch(
+/// The first-run prompt the provider stopped at once it had its first prompt,
+/// when the Host shows it. A missing or expired login is the one neither
+/// provider shows before launch: an expired login is still on disk, and
+/// probing would start a second provider that refreshes the same login beside
+/// the session's own. Codex starts no session without a usable login and shows
+/// its sign-in screen instead of reading a prompt its launch command carried,
+/// which its native driver reports to the Host as `input_required` ahead of any
+/// turn; a prompt typed to Codex is confirmed by its reply alone. Claude takes
+/// its prompt however it arrived and ends that turn at sign-in, which its hook
+/// reports the same way. The Hub waits for that or for a turn that got past
+/// sign-in before it claims the prompt was read. Without either it claims
+/// nothing.
+async fn startup_gate_after_prompt(
     launcher: &dyn CredentialAwareWorkflowSessionLauncher,
     receipt: &AgentSpawnJournalReceiptV1,
     session: &WorkflowSessionGenerationV1,
-) -> Option<AgentSpawnStartupGateKindV1> {
+    launch_prompt_carried: bool,
+) -> Option<AgentSpawnStartupGateV1> {
     let watch = match receipt.plan.request.provider_id.as_str() {
-        "codex" => LaunchPromptWatch::TurnStart,
+        "codex" if launch_prompt_carried => LaunchPromptWatch::TurnStart,
         "claude" => LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW),
         _ => return None,
     };
     match launcher.observe_launch_prompt(session.clone(), watch).await {
-        Some(LaunchPromptObservation::InputRequired) => Some(AgentSpawnStartupGateKindV1::Login),
+        Some(LaunchPromptObservation::InputRequired) => Some(AgentSpawnStartupGateV1 {
+            kind: AgentSpawnStartupGateKindV1::Login,
+            launch_prompt_carried,
+        }),
         Some(LaunchPromptObservation::TakenUp) | None => None,
     }
 }
@@ -665,12 +671,8 @@ async fn execute_prepared_stage(
                             .report_startup_gate(session.clone(), gate.kind)
                             .await;
                     } else if launch_prompt_carried {
-                        startup_gate = startup_gate_after_launch(*launcher, &receipt, &session)
-                            .await
-                            .map(|kind| AgentSpawnStartupGateV1 {
-                                kind,
-                                launch_prompt_carried,
-                            });
+                        startup_gate =
+                            startup_gate_after_prompt(*launcher, &receipt, &session, true).await;
                     }
                     let initial_prompt_accepted = launch_prompt_carried && startup_gate.is_none();
                     append(
@@ -719,6 +721,7 @@ async fn execute_prepared_stage(
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
             let AgentSpawnLaunchExecution::NativeCli {
+                launcher,
                 prompt_deliverer,
                 prompt_activity_observer,
                 provider_state_preparer,
@@ -748,22 +751,9 @@ async fn execute_prepared_stage(
                         None => false,
                     };
                 if !gate_answered {
-                    let (error_code, error_detail) = startup_gate_prompt_failure(
-                        receipt.plan.request.provider_id.as_str(),
-                        &gate,
-                    );
-                    return append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::PromptDelivery,
-                            attempt,
-                            error_code,
-                            error_detail: Some(error_detail),
-                            may_have_written: Some(gate.launch_prompt_carried),
-                        },
-                    )
-                    .await;
+                    let carried = gate.launch_prompt_carried;
+                    return prompt_behind_startup_gate(store, &receipt, attempt, &gate, carried)
+                        .await;
                 }
             }
             if runtime_launch_accepted_initial_prompt(&receipt) {
@@ -821,6 +811,15 @@ async fn execute_prepared_stage(
                             },
                         )
                         .await;
+                    }
+                    // Claude takes up a typed prompt too before it reads its
+                    // login, so its first turn can still end at sign-in.
+                    if let Some(gate) =
+                        startup_gate_after_prompt(*launcher, &receipt, &delivery_session, false)
+                            .await
+                    {
+                        return prompt_behind_startup_gate(store, &receipt, attempt, &gate, true)
+                            .await;
                     }
                     append(
                         store,
@@ -1231,6 +1230,30 @@ async fn startup_gate_answered(
                 .await,
             Ok(true)
         )
+}
+
+/// Records a prompt delivery that the provider's first-run gate stopped.
+async fn prompt_behind_startup_gate(
+    store: &SqliteDomainStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    attempt: u32,
+    gate: &AgentSpawnStartupGateV1,
+    may_have_written: bool,
+) -> Result<AgentSpawnJournalReceiptV1, String> {
+    let (error_code, error_detail) =
+        startup_gate_prompt_failure(receipt.plan.request.provider_id.as_str(), gate);
+    append(
+        store,
+        receipt,
+        AgentSpawnJournalEventBodyV1::StageFailed {
+            stage: AgentSpawnStageV1::PromptDelivery,
+            attempt,
+            error_code,
+            error_detail: Some(error_detail),
+            may_have_written: Some(may_have_written),
+        },
+    )
+    .await
 }
 
 /// The failure a prompt delivery records while the provider is stopped at its

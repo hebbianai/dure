@@ -1260,7 +1260,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
-            prompt_target: dure_app::AgentProviderPromptTargetV1::ProcessObserved,
+            prompt_target: dure_app::AgentProviderPromptTargetV1::ProviderEvent,
             launcher: &launcher,
             provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
             prompt_deliverer: &prompt_deliverer,
@@ -1413,7 +1413,7 @@ fn execution<'a>(
         prompt_deliverer,
         &FIXTURE_PROVIDER_STATE_PREPARER,
         prompt_activity_observer,
-        dure_app::AgentProviderPromptTargetV1::ProcessObserved,
+        dure_app::AgentProviderPromptTargetV1::ProviderEvent,
     )
 }
 
@@ -1428,7 +1428,7 @@ fn execution_with_provider_state_preparer<'a>(
         prompt_deliverer,
         provider_state_preparer,
         prompt_activity_observer,
-        dure_app::AgentProviderPromptTargetV1::ProcessObserved,
+        dure_app::AgentProviderPromptTargetV1::ProviderEvent,
     )
 }
 
@@ -2365,11 +2365,12 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
 }
 
-/// When the prompt cannot ride the launch command it would have to be typed,
-/// and typing into the trust prompt answers that dialog instead. Nothing is
-/// written, so the delivery can be retried once the folder is trusted.
+/// Claude's brief never rides its launch command (#865), so behind the trust
+/// prompt it would have to be typed, and typing answers that dialog instead.
+/// Nothing is written and the delivery stays retryable: once the person trusts
+/// the folder, the retry types the brief into the same session.
 #[tokio::test]
-async fn a_prompt_that_cannot_ride_the_launch_is_not_typed_into_the_trust_prompt() {
+async fn claude_types_its_brief_only_once_the_folder_is_trusted() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
         .await
@@ -2381,24 +2382,36 @@ async fn a_prompt_that_cannot_ride_the_launch_is_not_typed_into_the_trust_prompt
         calls: Arc::new(AtomicUsize::new(0)),
         uncertain: false,
     };
+    let prompt_activity_observer = FixturePromptActivityObserver::observed();
+    let execution = |preparer| {
+        execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            preparer,
+            &prompt_activity_observer,
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )
+    };
 
     let blocked = apply(
         &store,
         authorize(&store, "dure-local", &body).await.unwrap(),
         &body,
-        Some(execution_with_prompt_target(
-            &launcher,
-            &prompt_deliverer,
-            &UNTRUSTED_CLAUDE_WORKSPACE_PREPARER,
-            &FixturePromptActivityObserver::observed(),
-            dure_app::AgentProviderPromptTargetV1::ProcessObserved,
-        )),
+        Some(execution(&UNTRUSTED_CLAUDE_WORKSPACE_PREPARER)),
     )
     .await
     .unwrap();
 
+    let (session_id, _) = native_launch(&blocked.plan).unwrap();
     assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        *launcher.startup_gates.lock().unwrap(),
+        vec![(
+            session_id.to_string(),
+            AgentSpawnStartupGateKindV1::WorkspaceTrust
+        )]
+    );
     assert_eq!(blocked.state, AgentSpawnJournalStateV1::RetryRequired);
     let AgentSpawnRecoveryDirectiveV1::RetryRequired { error_code, .. } = &blocked.recovery else {
         panic!("an untyped prompt stays retryable, got {blocked:?}");
@@ -2415,11 +2428,34 @@ async fn a_prompt_that_cannot_ride_the_launch_is_not_typed_into_the_trust_prompt
             ..
         }
     )));
+
+    let mut retry = apply_body(&planned, "private prompt");
+    retry.expected_last_sequence = blocked.last_sequence;
+    let succeeded = apply(
+        &store,
+        authorize(&store, "dure-local", &retry).await.unwrap(),
+        &retry,
+        Some(execution(&TRUSTED_CLAUDE_WORKSPACE_PREPARER)),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(succeeded.state, AgentSpawnJournalStateV1::Succeeded);
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *launcher.launch_prompt_watches.lock().unwrap(),
+        vec![(
+            session_id.to_string(),
+            LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW)
+        )]
+    );
 }
 
-/// A trusted folder has no gate before launch. Whether the login holds shows
-/// only once Claude runs the brief: a turn that got past sign-in, or a Host
-/// that shows nothing in time, keeps the launch's own claim.
+/// A trusted folder has no gate before launch, so the brief is typed once
+/// Claude reports it ready. Whether the login holds shows only once Claude
+/// runs the brief: a turn that got past sign-in, or a Host that shows nothing
+/// in time, keeps the delivery's own claim.
 #[tokio::test]
 async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fails() {
     for launcher in [
@@ -2446,7 +2482,7 @@ async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fai
                 &prompt_deliverer,
                 &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
                 &FixturePromptActivityObserver::observed(),
-                dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+                dure_app::AgentProviderPromptTargetV1::ProviderEvent,
             )),
         )
         .await
@@ -2462,11 +2498,12 @@ async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fai
                 LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW)
             )]
         );
-        assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
+        assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
         assert!(succeeded.completed.iter().any(|stage| matches!(
             stage.evidence,
             AgentSpawnStageEvidenceV1::RuntimeLaunch {
-                initial_prompt_accepted: true,
+                initial_prompt_accepted: false,
                 startup_gate: None,
                 ..
             }
@@ -2475,8 +2512,8 @@ async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fai
 }
 
 /// Claude runs its session-start hook, which opens the Session's durable
-/// inbox, while the Hub still watches the brief that rode the launch command
-/// (up to 8 s). The inbox opens only for a Session an Agent binds, so a
+/// inbox, before the Hub types its brief and watches the first turn (up to
+/// 8 s). The inbox opens only for a Session an Agent binds, so a
 /// binding recorded after the watch left every such Run without an inbox and
 /// `dure send --track` refused it (f-XHEFD).
 #[tokio::test]
@@ -2506,7 +2543,7 @@ async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
             &prompt_deliverer,
             &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
             &FixturePromptActivityObserver::observed(),
-            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
         )),
     )
     .await
@@ -2516,13 +2553,13 @@ async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
     assert_eq!(*launcher.bound_during_watch.lock().unwrap(), vec![true]);
 }
 
-/// Claude Code with a missing or expired login submits the brief that rode
-/// its launch command, then ends that turn at sign-in ("Not logged in",
+/// Claude Code with a missing or expired login submits its brief, then ends
+/// that turn at sign-in ("Not logged in",
 /// "Login reached its time limit") and sits idle (#568; reproduced on Claude
 /// Code 2.1.325). Its hook reports the failure to the Host as
 /// `input_required`. The Run must not end `succeeded` for an agent that did
-/// nothing, and the Hub must not type the brief into a session that cannot
-/// run it.
+/// nothing, and the Hub must not type the brief again into a session that
+/// cannot run it.
 #[tokio::test]
 async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -2543,7 +2580,7 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
             &prompt_deliverer,
             &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
             &prompt_activity_observer,
-            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
         )
     };
 
@@ -2566,15 +2603,13 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
     );
     // Claude's hook already told the Host; the Hub adds no second report.
     assert!(launcher.startup_gates.lock().unwrap().is_empty());
-    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
     assert!(applied.completed.iter().any(|stage| matches!(
         &stage.evidence,
         AgentSpawnStageEvidenceV1::RuntimeLaunch {
             initial_prompt_accepted: false,
-            startup_gate: Some(AgentSpawnStartupGateV1 {
-                kind: AgentSpawnStartupGateKindV1::Login,
-                launch_prompt_carried: true,
-            }),
+            startup_gate: None,
             ..
         }
     )));
@@ -2621,7 +2656,7 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
     .unwrap();
     assert_eq!(replayed, applied);
     assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
 }
 
 /// Codex shows its sign-in screen and starts no session when the selected
