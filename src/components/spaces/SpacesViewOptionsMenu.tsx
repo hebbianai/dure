@@ -8,7 +8,6 @@ import {
 	MapPin,
 	SquareTerminal,
 } from "lucide-react";
-import { activityLabel } from "@/components/agents/StatusBits";
 import { ListViewOptionsMenu } from "@/components/common/ListViewOptionsMenu";
 import { spacesEnvironmentLabel } from "@/components/spaces/spacesFacetLabels";
 import { t } from "@/lib/i18n";
@@ -29,6 +28,7 @@ import {
 	resetSpacesFieldsAndFilters,
 	spacesFieldsStatedBy,
 	spacesOrderingsStatedBy,
+	spacesStatusLabelKey,
 	toggleSpacesFilter,
 	toggleSpacesVisibleField,
 } from "@/lib/spaces/spacesViewOptions";
@@ -36,7 +36,7 @@ import type { SpacesFilterChoices } from "@/lib/spaces/spacesViewProjection";
 import { PROVIDERS, type Provider } from "@/types";
 
 function statusLabel(status: SpacesStatusFilter): string {
-	return status === "unknown" ? t("common.unknown") : activityLabel(status);
+	return t(spacesStatusLabelKey(status));
 }
 
 function sourceLabel(source: SpacesSource): string {

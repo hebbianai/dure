@@ -208,6 +208,7 @@ pub use hmux_runtime_contract::{
     write_managed_create_chain_stop_response, write_managed_create_chain_stop_response_v2,
     write_managed_create_response, write_standalone_create_response,
 };
+pub use hmux_session_protocol::AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY;
 pub use hmux_session_protocol::AgentStateReportCausality;
 pub use hmux_session_protocol::discovery::SessionRetirementPolicy;
 pub use hmux_session_protocol::{

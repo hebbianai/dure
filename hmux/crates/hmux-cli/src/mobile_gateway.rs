@@ -7498,6 +7498,7 @@ mod tests {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 }),
                 false
             ),

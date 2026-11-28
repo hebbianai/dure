@@ -9,6 +9,7 @@ import {
 	hasActiveSpacesFilters,
 	SPACES_ENVIRONMENTS,
 	SPACES_STATUS_FILTER_VALUES,
+	SPACES_STATUS_RANK,
 	spacesFieldsStatedBy,
 	type SpacesEnvironment,
 	type SpacesFacetGrouping,
@@ -80,16 +81,7 @@ export interface SpacesFacetGroup<Row> {
 	readonly programStatusCount: number;
 }
 
-const STATUS_RANK: Record<SpacesStatusBucket, number> = {
-	error: 0,
-	blocked: 1,
-	input: 2,
-	working: 3,
-	connecting: 4,
-	waiting: 5,
-	exited: 6,
-	unknown: 7,
-};
+const STATUS_RANK: Readonly<Record<SpacesStatusBucket, number>> = SPACES_STATUS_RANK;
 
 const UPDATED_RANK: Record<SpacesUpdatedBucket, number> = {
 	today: 0,

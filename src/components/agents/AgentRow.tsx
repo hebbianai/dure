@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 const STATUS_LABEL: Record<AgentRowStatus, () => string> = {
 	approval: () => activityLabel("blocked"),
 	input: () => activityLabel("input"),
+	sign_in: () => activityLabel("signedOut"),
 	error: () => activityLabel("error"),
 	unexpected_exit: () => t("agents.row.unexpectedExit"),
 	sign_in_exit: () => t("agents.row.signInExit"),

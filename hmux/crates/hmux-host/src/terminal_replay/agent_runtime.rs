@@ -123,6 +123,9 @@ pub struct AgentStateReportObservation {
     /// Why the provider's turn ended on an API error; see
     /// `AgentStateReport::turn_failure`.
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The provider moved past its prompt without a turn; see
+    /// `AgentStateReport::attention_resolved`.
+    pub attention_resolved: bool,
 }
 
 impl AgentStateReportObservation {

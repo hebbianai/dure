@@ -419,7 +419,7 @@ export const settingsEnglishTranslations = {
 	"settings.notifications.event.sessionExited.desc": "The agent session process exits.",
 	"settings.notifications.description": "Native desktop notifications for agent activity and terminal events.",
 	"settings.stats.activity.workTime": "Agent Work Time",
-	"settings.notifications.event.approvalRequired.desc": "The agent is waiting for command or permission approval.",
+	"settings.notifications.event.approvalRequired.desc": "The agent is waiting for command or permission approval, or for its account to be signed in again.",
 	"settings.storage.cliInstall.desc": "Version and channel install root for the dure command",
 	"settings.agentTooling.skills": "Dure skills",
 	"settings.agentTooling.skillState.modified": "Changed on this machine",

@@ -28,6 +28,7 @@ pub(crate) struct Permissions {
     pub(crate) startup_gate: bool,
     pub(crate) approval_request: bool,
     pub(crate) turn_failure: bool,
+    pub(crate) attention_resolved: bool,
 }
 
 pub(crate) struct Application {
@@ -102,6 +103,13 @@ pub(crate) fn apply(
             ErrorCode::UnsupportedCapability,
             "agent state report turn failure was not negotiated",
             Some(hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY),
+        );
+    }
+    if report.attention_resolved && !permissions.attention_resolved {
+        return error(
+            ErrorCode::UnsupportedCapability,
+            "agent state report attention resolution was not negotiated",
+            Some(hmux_host::local_protocol::AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY),
         );
     }
     if report.causality.is_some() && !permissions.causality {
@@ -233,6 +241,7 @@ pub(crate) fn apply(
                 expected_observation: report.expected_observation,
                 background_work: report.background_work,
                 startup_gate: report.startup_gate,
+                attention_resolved: report.attention_resolved,
                 approval_request: report.approval_request,
                 turn_failure: report.turn_failure,
             },
@@ -344,6 +353,7 @@ mod tests {
             startup_gate: false,
             approval_request: false,
             turn_failure: false,
+            attention_resolved: false,
         };
         let report = AgentStateReport {
             progress: None,
@@ -361,6 +371,7 @@ mod tests {
             startup_gate: None,
             approval_request: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
+            attention_resolved: false,
         };
         let refused = apply(&mut host, &fence(), "claude", permissions, report.clone());
         let FrameBody::Error(error) = refused.response else {

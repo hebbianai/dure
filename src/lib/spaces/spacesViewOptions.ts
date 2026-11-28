@@ -1,4 +1,5 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 
 /** The user-controlled projection of the current Spaces rows. More grouping,
  * ordering, field, and filter facets extend this one contract instead of
@@ -49,6 +50,7 @@ export type SpacesShowItem = SpacesVisibleField | "space";
 export const SPACES_STATUS_FILTER_VALUES = [
 	"error",
 	"blocked",
+	"signedOut",
 	"input",
 	"working",
 	"connecting",
@@ -57,6 +59,19 @@ export const SPACES_STATUS_FILTER_VALUES = [
 	"unknown",
 ] as const;
 export type SpacesStatusFilter = AgentDisplayState | "unknown";
+
+/** Where a status sorts: the order the filter offers, most urgent first. */
+export const SPACES_STATUS_RANK: Readonly<Record<SpacesStatusFilter, number>> =
+	Object.fromEntries(
+		SPACES_STATUS_FILTER_VALUES.map((status, rank) => [status, rank]),
+	) as Record<SpacesStatusFilter, number>;
+
+/** The words for a status filter, as a translation key both apps resolve:
+ * the shared status table's, except that "unknown" also gathers rows that
+ * carry no agent and keeps the plain word. */
+export function spacesStatusLabelKey(status: SpacesStatusFilter): string {
+	return status === "unknown" ? "common.unknown" : AGENT_STATUS_MARK[status].labelKey;
+}
 export const SPACES_ENVIRONMENTS = ["local", "ssh", "unknown"] as const;
 export type SpacesEnvironment = (typeof SPACES_ENVIRONMENTS)[number];
 export type SpacesSource = `provider:${string}` | "shell" | "ssh";

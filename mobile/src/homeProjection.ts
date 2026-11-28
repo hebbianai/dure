@@ -1,6 +1,7 @@
 import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	type PendingApproval,
 	parseAgentApprovalRequest,
@@ -11,6 +12,7 @@ import {
 	type NeedsPersonFailure,
 	needsPersonOf,
 } from "@/lib/agents/needsPerson";
+import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type {
 	SpacesFacetSource,
@@ -261,6 +263,12 @@ export function homeRowDisplayState(
 	return (source.reachable ? view.displayState : undefined) ?? lifecycle;
 }
 
+/** A presentation as this phone reads it: the catalog's display state
+ * resolved back to the one the desktop derived (`presentedDisplayState`). */
+type PresentedSession = Omit<SessionPresentation, "displayState"> & {
+	readonly displayState?: AgentDisplayState;
+};
+
 export function homeRows(
 	model: Pick<CensusModel, "census" | "hubs" | "layout">,
 ): { rows: HomeRow[]; hidden: number } {
@@ -271,13 +279,16 @@ export function homeRows(
 		: flattenRows(model);
 	// What the answering computers say about each session, the first that
 	// says it winning: a row that came by SSH still has the laptop's words.
-	const presentations = new Map<string, SessionPresentation>();
+	const presentations = new Map<string, PresentedSession>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	for (const hub of model.hubs) {
 		if (!hub.reachable) continue;
 		for (const session of hub.sessions) {
 			if (session.presentation && !presentations.has(session.session_id))
-				presentations.set(session.session_id, session.presentation);
+				presentations.set(session.session_id, {
+					...session.presentation,
+					displayState: presentedDisplayState(session.presentation),
+				});
 			const failure = failures.has(session.session_id)
 				? undefined
 				: currentFailure(session);

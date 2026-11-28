@@ -177,3 +177,28 @@ fn key_input_at_the_gate_keeps_the_session() {
     replay.record_controller_key_input();
     assert!(!replay.is_stop_boundary());
 }
+
+/// A sign-in that succeeded (Claude Code's `auth_success` notification) ends
+/// the gate's episode without a turn: the agent is idle again, so the prompts
+/// held while it was signed out can be written. A plain idle report keeps the
+/// episode, as any provider's attention-less idle notification does.
+#[test]
+fn a_resolved_sign_in_ends_its_episode_and_the_agent_is_idle_again() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sign_in_report(), now)
+        .unwrap();
+    let mut resolved = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    resolved.attention_resolved = true;
+    let projection = applied(replay.apply_agent_state_report_at(resolved, now).unwrap());
+    assert_eq!(projection.attention, AgentRuntimeAttention::None);
+    assert_eq!(projection.attention_id, None);
+    assert_eq!(projection.startup_gate, None);
+    assert_eq!(replay.agent_startup_gate(), None);
+    assert!(replay.is_semantically_quiescent());
+}

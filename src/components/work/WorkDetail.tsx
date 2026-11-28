@@ -7,8 +7,11 @@ import {
 	Pin,
 	X,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useMemo } from "react";
+import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
+import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentRow } from "@/components/agents/AgentRow";
+import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
+import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
 import {
 	useAgentRegistryHydrated,
 	useIndexedAgent,
@@ -30,9 +33,11 @@ import {
 	workShellRowFacts,
 	type WorkShellEntry,
 } from "@/components/work/useWorkView";
+import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import { focusWorkListRow, workListIn } from "@/lib/work/workListFocus";
@@ -124,6 +129,30 @@ function WorkAgentColumn({
 	);
 }
 
+/** While the agent is signed out, the account control its pane offers: a
+ * switch moves its conversation to a signed-in account, the other way out
+ * besides signing in again in its terminal. */
+function WorkAccountSwitch({ agent }: { agent: Agent }) {
+	const [transitioning, setTransitioning] = useState(false);
+	const port = useMemo(() => agentCredentialPort(agent.id), [agent.id]);
+	const account = useAgentAccountSwitch({
+		agent,
+		binding: isHmuxPaneBinding(agent.runtimeBinding)
+			? agent.runtimeBinding
+			: undefined,
+		port,
+		transitioning,
+		setTransitioning,
+	});
+	if (!account.switcher) return null;
+	return (
+		<>
+			<AgentCredentialSwitcher {...account.switcher} />
+			{account.dialog}
+		</>
+	);
+}
+
 function WorkAgentDetail({
 	agent,
 	column,
@@ -140,6 +169,7 @@ function WorkAgentDetail({
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
 	const spaceName = useAgentRevealSpaceNames(agentIds, "pane").get(agent.id);
 	const placement = useAgentAttentionPlacement(agent.id, dayStart);
+	const { state } = useAgentDisplayState(agent);
 	const manager = relations.managerOf(agent.id);
 	// The breadcrumb names the agents above, so the row itself names none.
 	const facts = useAgentRowFacts(agent.id, {
@@ -179,6 +209,7 @@ function WorkAgentDetail({
 						<LayoutGrid />
 						{t("work.detail.showInSpace")}
 					</Button>
+					{state === "signedOut" && <WorkAccountSwitch agent={agent} />}
 					<WorkColumnActions column={column} />
 				</div>
 			</header>

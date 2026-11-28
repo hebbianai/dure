@@ -239,6 +239,25 @@ class ClaudeConversationIdentityTest(unittest.TestCase):
                 {"provider_id": "claude", "conversation_id": "fixture-conversation"},
             )
 
+    def test_a_successful_sign_in_ends_the_sign_in_wait(self):
+        # Claude Code 2.1.332 fires Notification with notification_type
+        # auth_success ("Claude Code login successful") once /login succeeds.
+        native = {
+            "hook_event_name": "Notification",
+            "session_id": "fixture-conversation",
+            "notification_type": "auth_success",
+            "message": "Claude Code login successful",
+        }
+        for body in (native, json.loads(hook.slim_body(native))):
+            result = report(body)
+            self.assertEqual(result["activity"], "waiting")
+            self.assertEqual(result["attention"], "none")
+            self.assertTrue(result["attention_resolved"])
+            self.assertFalse(result["turn_completed"])
+            self.assertNotIn("startup_gate", result)
+        # Any other notification stays unreported.
+        self.assertIsNone(report({**native, "notification_type": "idle_prompt"}))
+
     def test_any_other_turn_failure_ends_the_turn_with_its_error(self):
         # Claude Code 2.1.331 with the API unreachable prints "API Error:
         # Can't reach the API server ... (ENOTFOUND)" and fires SessionStart,

@@ -758,6 +758,15 @@ fn validate_agent_state_report(
     {
         return Err(inconsistent("agent_state_report.turn_failure"));
     }
+    if frame.attention_resolved
+        && (frame.identity_only
+            || frame.turn_completed
+            || frame.background_work
+            || frame.activity != AgentRuntimeActivity::Waiting
+            || frame.attention != AgentRuntimeAttention::None)
+    {
+        return Err(inconsistent("agent_state_report.attention_resolved"));
+    }
     if let Some(causality) = &frame.causality {
         if causality.sequence == 0 {
             return Err(out_of_range("agent_state_report.causality.sequence"));
@@ -2119,6 +2128,7 @@ mod tests {
                 expected_fence: Some(fence("session")),
             }),
             turn_failure: None,
+            attention_resolved: false,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2175,6 +2185,7 @@ mod tests {
             background_work: true,
             startup_gate: None,
             turn_failure: None,
+            attention_resolved: false,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2277,6 +2288,7 @@ mod tests {
             background_work: false,
             startup_gate: Some(AgentStartupGate::Login),
             turn_failure: None,
+            attention_resolved: false,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2338,6 +2350,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
+            attention_resolved: false,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2485,6 +2498,66 @@ mod tests {
     }
 
     #[test]
+    fn a_resolved_attention_rides_only_on_an_idle_report() {
+        use crate::{AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport};
+
+        let resolved = AgentStateReport {
+            request_id: "request".into(),
+            progress: None,
+            identity_only: false,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: None,
+            expected_observation: None,
+            background_work: false,
+            startup_gate: None,
+            approval_request: None,
+            turn_failure: None,
+            attention_resolved: true,
+        };
+        assert!(
+            frame(FrameBody::AgentStateReport(resolved.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        for report in [
+            AgentStateReport {
+                attention: AgentRuntimeAttention::InputRequired,
+                ..resolved.clone()
+            },
+            AgentStateReport {
+                activity: AgentRuntimeActivity::Working,
+                ..resolved.clone()
+            },
+            AgentStateReport {
+                turn_completed: true,
+                ..resolved.clone()
+            },
+        ] {
+            assert_eq!(
+                frame(FrameBody::AgentStateReport(report)).validate(&FrameLimits::default()),
+                Err(FrameValidationError::Inconsistent {
+                    field: "agent_state_report.attention_resolved",
+                })
+            );
+        }
+        let plain = AgentStateReport {
+            attention_resolved: false,
+            ..resolved
+        };
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("attention_resolved")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_projected_startup_gate_is_settled_only_beside_its_input_request() {
         use crate::AgentStartupGate;
 
@@ -2603,6 +2676,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
+            attention_resolved: false,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2675,6 +2749,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
+            attention_resolved: false,
         };
         for report in [
             valid.clone(),

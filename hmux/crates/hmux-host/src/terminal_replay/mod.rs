@@ -1541,6 +1541,12 @@ impl TerminalReplay {
         // attention always implies waiting.
         let activity = report.projected_activity();
         let attention = match (activity, report.attention) {
+            // A resolved prompt ends the episode an idle report would keep.
+            (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
+                if report.attention_resolved =>
+            {
+                AgentRuntimeAttention::None
+            }
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None) => self
                 .agent_runtime_state
                 .as_ref()
@@ -1561,7 +1567,8 @@ impl TerminalReplay {
         // attention above, and every other report ends both.
         let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
             && report.attention == AgentRuntimeAttention::None
-            && !report.turn_completed;
+            && !report.turn_completed
+            && !report.attention_resolved;
         let startup_gate = report.startup_gate.or(self
             .agent_startup_gate()
             .filter(|_| keeps_attention_episode));

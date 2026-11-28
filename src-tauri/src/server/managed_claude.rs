@@ -160,6 +160,13 @@ pub(super) fn normalize_hook_report(
         {
             "blocked"
         }
+        // Claude Code signed in (/login succeeded): the sign-in it was
+        // stopped at is past, so that wait ends without a turn.
+        "Notification"
+            if object.get("notification_type").and_then(Value::as_str) == Some("auth_success") =>
+        {
+            "signed_in"
+        }
         "Notification" => "informational",
         // A turn that failed on an API error ends in StopFailure, never Stop,
         // and Claude does not retry it: nothing runs until someone sends input
@@ -204,6 +211,7 @@ pub(super) fn normalize_hook_report(
     });
     let startup_gate =
         (state == "sign_in_required").then_some(hmux_client::AgentStartupGate::Login);
+    let attention_resolved = state == "signed_in";
     let turn_completion_id = if state == "done" {
         work_id.clone()
     } else {
@@ -338,6 +346,7 @@ pub(super) fn normalize_hook_report(
             approval_request,
             turn_failure,
             startup_gate,
+            attention_resolved,
         },
     }))
 }
@@ -437,6 +446,29 @@ mod tests {
         let mut subagent = failure(Some("server_error"));
         subagent["agent_id"] = "fixture-subagent".into();
         assert!(normalize_hook_report(subagent, header).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_successful_sign_in_ends_the_sign_in_wait() {
+        let input = serde_json::json!({
+            "hook_event_name": "Notification", "session_id": "fixture-conversation",
+            "notification_type": "auth_success", "message": "Claude Code login successful",
+        });
+        let report = normalize_hook_report(input, |name| {
+            Some(if name == "X-Hebbian-Hmux-Source-Sequence" {
+                "7".to_string()
+            } else {
+                "fixture-id".to_string()
+            })
+        })
+        .unwrap()
+        .expect("a sign-in is reported")
+        .host_request;
+        assert_eq!(report.activity, crate::hmux::ReportedAgentActivity::Waiting);
+        assert_eq!(report.attention, crate::hmux::ReportedAgentAttention::None);
+        assert!(report.attention_resolved);
+        assert!(!report.turn_completed);
+        assert_eq!(report.startup_gate, None);
     }
 
     #[test]

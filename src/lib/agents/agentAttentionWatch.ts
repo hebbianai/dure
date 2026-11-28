@@ -20,6 +20,7 @@ import {
   type AgentTierInputs,
   attentionEquivalentState,
   isAttentionTransition,
+  PERSON_WAIT_EPISODES,
   resolveAgentDisplayFromTiers,
 } from "@/lib/agents/agentStateModel";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
@@ -48,6 +49,18 @@ export interface AttentionResolution {
    *  episode sequence. */
   waitingSince: Map<string, number>;
 }
+
+/** The episode a wait for a person opens, by what the state model resolved:
+ * an approval or a failed turn, a question, or a sign-in. The notifier and
+ * the phone push key on it. */
+const PERSON_WAIT_EPISODE_KIND: Readonly<
+  Partial<Record<AgentDisplayState, Exclude<AttentionBump["kind"], "done">>>
+> = {
+  blocked: "approval",
+  error: "approval",
+  input: "input",
+  signedOut: "signIn",
+};
 
 /** 순수 코어: 이전 표시 상태 + 이번 원료 → 새 표시 상태와 에피소드 목록.
  *
@@ -132,7 +145,7 @@ export function deriveAttentionResolution(
     // 도달하면 리셋. working 인터루드(출력 플랩)에는 유지해 재알림을 막는다.
     // 대기 시작 시각은 같은 서명과 수명을 같이한다 — 같은 프롬프트의 플랩은
     // 시작을 지키고, 새 blocked 에피소드만 다시 잰다(아래 bump 지점).
-    if (episode !== "blocked" && episode !== "working" && episode !== "unknown") {
+    if (!PERSON_WAIT_EPISODES.has(episode) && episode !== "working" && episode !== "unknown") {
       approvalSignatures.delete(source.agentId);
       waitingSince.delete(source.agentId);
     }
@@ -157,9 +170,8 @@ export function deriveAttentionResolution(
     }
     if (prev === undefined) {
       // 운영 중 새로 관측된 세션이 이미 승인 대기면 새 attention이다.
-      if (!options?.baseline && episode === "blocked") {
-        const kind =
-          source.tiers.hmux?.attention === "input_required" ? "input" : "approval";
+      const kind = PERSON_WAIT_EPISODE_KIND[next];
+      if (!options?.baseline && kind) {
         approvalSignatures.set(source.agentId, blockedSignature(source));
         beginWait();
         bumps.push({
@@ -173,9 +185,8 @@ export function deriveAttentionResolution(
       continue;
     }
     if (!isAttentionTransition(prev, next)) continue;
-    if (episode === "blocked") {
-      const kind =
-        source.tiers.hmux?.attention === "input_required" ? "input" : "approval";
+    const kind = PERSON_WAIT_EPISODE_KIND[next];
+    if (kind) {
       const signature = blockedSignature(source);
       // 사용자 입력(armed)은 서명을 무효화한다 — 입력 후의 승인은 새 사건.
       const staleSignature =
@@ -184,7 +195,7 @@ export function deriveAttentionResolution(
       if (staleSignature) continue;
       approvalSignatures.set(source.agentId, signature);
       beginWait();
-      if (kind === "input") dropArm();
+      if (kind !== "approval") dropArm();
       bumps.push({
         agentId: source.agentId,
         kind,
@@ -219,6 +230,7 @@ const LIVE_EPISODE_STATES: ReadonlySet<AgentDisplayState> = new Set([
   "working",
   "waiting",
   "blocked",
+  "signedOut",
 ]);
 
 /** u64 10진 문자열 비교 — Number 변환은 2^53 넘는 카운터에서 어긋난다.

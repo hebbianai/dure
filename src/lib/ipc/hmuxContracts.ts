@@ -4,6 +4,7 @@
 // hmux.ts가 전량 재-export한다 — 계약을 고칠 때는 이 파일만 보면 된다.
 
 import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import type { AgentStartupGate } from "@/lib/agents/startupGate";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { ManagedCreateChainStopReceiptV2 } from "@/lib/hmux/managed/managedCreateChainStopReceipt";
 import type { ManagedCreateAdvanceResolution } from "@/lib/hmux/managed/managedCreateResolution";
@@ -82,6 +83,10 @@ export interface HmuxAgentRuntimeState {
 	 * holds back. Only beside a running agent and while it holds any; older
 	 * Hosts omit it. */
 	heldPrompts?: HmuxHeldPrompts;
+	/** The gate the provider is stopped at: `login` when its account's
+	 * sign-in is missing or expired. Only beside a running `input_required`;
+	 * older Hosts omit it. */
+	startupGate?: AgentStartupGate;
 }
 
 /** How many agent prompts the Host refused because unsent input stands at

@@ -553,6 +553,10 @@ pub struct AgentStateReportRequest {
     /// older Hosts get the report without it.
     #[serde(default)]
     pub startup_gate: Option<hmux_client::AgentStartupGate>,
+    /// The provider moved past the prompt it was stopped at, such as a
+    /// sign-in that succeeded; older Hosts get the plain waiting report.
+    #[serde(default)]
+    pub attention_resolved: bool,
 }
 
 impl fmt::Debug for AgentStateReportRequest {
@@ -573,6 +577,7 @@ impl fmt::Debug for AgentStateReportRequest {
             .field("approval_request", &self.approval_request)
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
+            .field("attention_resolved", &self.attention_resolved)
             .finish()
     }
 }
@@ -780,6 +785,11 @@ pub struct ObserverAgentRuntimeState {
     /// older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<ObserverHeldPrompts>,
+    /// The gate the provider is stopped at, such as an expired sign-in
+    /// (`login`). Only beside `input_required`; omitted otherwise and by
+    /// older Hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_gate: Option<&'static str>,
 }
 
 /// Agent prompts the Host refused because unsent input stands at the
@@ -1416,6 +1426,7 @@ impl HmuxManager {
             approval_request,
             turn_failure,
             startup_gate,
+            attention_resolved,
         } = request;
         validate_identifier("session id", &session_id)
             .map_err(report_request_failure)?;
@@ -1542,6 +1553,7 @@ impl HmuxManager {
             startup_gate,
             approval_request,
             turn_failure,
+            attention_resolved,
         };
         if report
             .conversation_identity
@@ -1672,6 +1684,7 @@ impl HmuxManager {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
                 expected_fence,
             )
@@ -2381,6 +2394,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
             count: held.count,
             since_unix_ms: held.since_unix_ms,
         }),
+        startup_gate: state.startup_gate.map(hmux_client::AgentStartupGate::as_str),
     }
 }
 
@@ -2985,6 +2999,32 @@ mod tests {
     }
 
     #[test]
+    fn agent_runtime_state_projection_carries_the_sign_in_gate() {
+        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            approval_request: None,
+            terminal_epoch: "epoch-1".into(),
+            revision: "9".into(),
+            observed_through_output_seq: "42".into(),
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            attention_id: Some("attention-9".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            progress: None,
+            turn_completed_count: "3".into(),
+            program_status: None,
+            background_work: false,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: Some(hmux_client::AgentStartupGate::Login),
+        });
+        assert_eq!(
+            serde_json::to_value(projected).unwrap()["startupGate"],
+            "login"
+        );
+    }
+
+    #[test]
     fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
         let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
             approval_request: None,
@@ -3084,6 +3124,7 @@ mod tests {
             approval_request: None,
             turn_failure: None,
             startup_gate: None,
+            attention_resolved: false,
         };
 
         let debug = format!("{request:?}");

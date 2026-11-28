@@ -428,7 +428,7 @@ pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReason
 /// The reason a failed turn carries as its lifecycle detail; `None` for any
 /// other terminal status, so callers cannot attach a reason to a completed
 /// or interrupted turn.
-pub(super) fn turn_failure_reason(turn: &Value) -> Option<AgentTurnFailureReasonV1> {
+pub(crate) fn turn_failure_reason(turn: &Value) -> Option<AgentTurnFailureReasonV1> {
     if turn.get("status").and_then(Value::as_str) != Some("failed") {
         return None;
     }

@@ -160,6 +160,8 @@ fn into_client_report(
         approval_request: report.approval_request,
         // The reporter drops it for a Host that does not negotiate it.
         turn_failure: report.turn_failure,
+        // The reporter drops it for a Host that does not negotiate it.
+        attention_resolved: report.attention_resolved,
     }
 }
 

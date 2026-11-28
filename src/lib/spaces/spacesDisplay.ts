@@ -3,19 +3,12 @@
 // 여기는 그 결과를 목록 UI로 옮기는 랭크/정렬만 남는다.
 
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { SPACES_STATUS_RANK } from "@/lib/spaces/spacesViewOptions";
 
-/** 정렬 우선순위 — 주의가 필요한 것부터. error(고장)·blocked(승인)가 최상단,
- *  그다음 input(확인 대기), working, connecting, waiting, exited 순. */
-export const DISPLAY_RANK: Record<AgentDisplayState, number> = {
-  error: 0,
-  blocked: 1,
-  input: 2,
-  working: 3,
-  connecting: 4,
-  waiting: 5,
-  unknown: 6,
-  exited: 7,
-};
+/** 정렬 우선순위 — 주의가 필요한 것부터: the order the Spaces status filter
+ *  offers, one rank table for the list and its facets. */
+export const DISPLAY_RANK: Readonly<Record<AgentDisplayState, number>> =
+  SPACES_STATUS_RANK;
 
 /** 미오픈 에이전트 정렬 — unread 우선, 그다음 표시 상태 랭크, 이름순.
  *  열린 스페이스 행은 패널 순서를 유지한다(상태 변화로 행이 커서 밑에서

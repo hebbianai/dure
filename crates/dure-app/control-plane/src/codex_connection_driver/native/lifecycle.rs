@@ -575,7 +575,25 @@ impl Lifecycle {
                     Some("failed" | "interrupted") => {
                         self.event_revision += 1;
                         self.turn = Some(Turn::Ended(turn_id.into()));
-                        Some(self.report(fence, AgentRuntimeActivity::Waiting, None, false))
+                        let waiting =
+                            self.report(fence, AgentRuntimeActivity::Waiting, None, false);
+                        // A turn refused because the account's login is missing
+                        // or expired leaves Codex signed out mid-conversation:
+                        // the Host holds prompts at the sign-in gate, as it
+                        // does when Codex starts signed out.
+                        Some(
+                            if crate::codex_timeline_bridge::turn_failure_reason(turn)
+                                == Some(dure_app::AgentTurnFailureReasonV1::AuthenticationFailed)
+                            {
+                                AgentStateReport {
+                                    attention: AgentRuntimeAttention::InputRequired,
+                                    startup_gate: Some(AgentStartupGate::Login),
+                                    ..waiting
+                                }
+                            } else {
+                                waiting
+                            },
+                        )
                     }
                     Some("completed") => {
                         self.event_revision += 1;
@@ -756,6 +774,7 @@ impl Lifecycle {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
+            attention_resolved: false,
         }
     }
 }

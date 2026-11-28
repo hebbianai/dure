@@ -1,5 +1,9 @@
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import { HUB_AGENT_SETTING_KINDS } from "@/lib/hub/agentSettingWire";
+import {
+	type CatalogDisplayState,
+	catalogDisplayState,
+} from "@/lib/hub/catalogDisplayState";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 
 /** The catalog's account line. Mirrors `SessionAccountSummary` in the hub
@@ -14,7 +18,11 @@ export interface SessionAccountSummary {
 /** Desktop-owned row presentation carried by the live catalog, never the
  * phone's durable placement cache. Missing observations stay missing. */
 export interface SessionPresentation
-	extends Omit<SpacesFacetSource, "desktopId" | "desktopName" | "branch"> {
+	extends Omit<
+			SpacesFacetSource,
+			"desktopId" | "desktopName" | "branch" | "displayState"
+		>,
+		CatalogDisplayState {
 	readonly pinned?: boolean;
 	readonly detail?: string;
 	readonly git?: {
@@ -83,7 +91,7 @@ export function sessionPresentation(
 	return {
 		pinned: row.pinned,
 		activityAt: row.activityAt,
-		displayState: row.displayState,
+		...catalogDisplayState(row.displayState),
 		projectId: row.projectId,
 		projectName: row.projectName,
 		cwd: row.cwd,

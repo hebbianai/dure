@@ -39,6 +39,7 @@ fn list_and_inspect_preserve_the_same_host_progress() {
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
     let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), state.path())
         .with_discovery_root(&discovery);
@@ -207,6 +208,7 @@ fn list_and_inspect_report_how_long_a_quiet_agent_has_been_idle() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
             )
             .unwrap(),

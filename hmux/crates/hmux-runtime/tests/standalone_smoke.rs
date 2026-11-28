@@ -7681,6 +7681,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         )
@@ -7717,6 +7718,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         )
@@ -7747,6 +7749,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         )
@@ -7771,6 +7774,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         )
@@ -7813,6 +7817,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
                 None,
             )
@@ -7838,6 +7843,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
                 None,
             )
@@ -7886,6 +7892,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
                 None,
             )
@@ -7951,6 +7958,7 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
                 None,
             )
@@ -8003,6 +8011,7 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
                 None,
             )
@@ -8195,6 +8204,7 @@ fn a_turn_end_after_a_submit_that_started_no_turn_publishes_waiting() {
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
 
     assert_eq!(
@@ -9732,6 +9742,7 @@ fn agent_progress_native_deadline_survives_observer_reconnect() {
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
     assert_eq!(
         session.report_agent_state(report.clone(), None).unwrap(),

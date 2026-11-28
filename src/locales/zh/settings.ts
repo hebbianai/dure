@@ -388,7 +388,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.sessionExited.desc": "代理会话进程即将退出。",
 	"settings.notifications.description": "针对代理活动和终端事件的原生桌面通知。",
 	"settings.stats.activity.workTime": "代理工作时长",
-	"settings.notifications.event.approvalRequired.desc": "代理正在等待命令执行或权限批准。",
+	"settings.notifications.event.approvalRequired.desc": "代理正在等待命令执行或权限批准，或等待其账户重新登录。",
 	"settings.storage.cliInstall.desc": "dure 命令的版本·渠道安装根目录",
 	"settings.agentTooling.skills": "Dure 技能",
 	"settings.agentTooling.skillState.modified": "已在此设备上修改",

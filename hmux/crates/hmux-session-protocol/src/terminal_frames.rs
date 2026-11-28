@@ -996,6 +996,13 @@ pub struct AgentStateReport {
     /// without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The provider moved past the prompt it was stopped at without starting
+    /// a turn: a sign-in that succeeded. It ends the current attention
+    /// episode, which a waiting report without attention otherwise keeps.
+    /// Only beside `waiting` with no attention. Capability-gated: older
+    /// Hosts receive the plain waiting report, which changes nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attention_resolved: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

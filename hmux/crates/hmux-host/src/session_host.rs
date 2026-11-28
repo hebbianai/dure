@@ -1274,6 +1274,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
+            attention_resolved: false,
         };
         assert!(matches!(
             host.apply_agent_state_report(&current, report.clone())

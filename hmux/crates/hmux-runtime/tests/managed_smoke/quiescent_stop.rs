@@ -43,6 +43,7 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
     assert!(matches!(
         reporter

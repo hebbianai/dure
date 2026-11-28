@@ -13,6 +13,8 @@ import type { Agent } from "@/types";
  * draws, the working ones several so a Space reads like a busy one; and a
  * second lead whose whole team is at work, so its summary shows work. */
 const LEAD = "qa-status-lead";
+/** An agent whose account's sign-in expired; its Work detail shows the way out. */
+const SIGNED_OUT = "qa-status-signed-out";
 const TEAM_LEAD = "qa-status-team";
 const AGENTS: [
 	id: string,
@@ -31,6 +33,7 @@ const AGENTS: [
 	["qa-status-idle", "Analytics events", "waiting", LEAD],
 	["qa-status-starting", "Mobile push registration", "connecting", LEAD],
 	["qa-status-exited", "Rate limiter", "exited", LEAD],
+	[SIGNED_OUT, "Reconcile versions through v0.2.73", "signedOut", LEAD],
 	[TEAM_LEAD, "Lead: migrate the queue", "waiting"],
 	["qa-status-team-orders", "Move the orders consumer", "working", TEAM_LEAD],
 	["qa-status-team-emails", "Move the emails consumer", "working", TEAM_LEAD],
@@ -40,7 +43,7 @@ const AGENTS: [
 /** The Host triple each state resolves from (resolveAgentState). */
 const HOST: Record<
 	Exclude<AgentDisplayState, "unknown">,
-	Pick<HmuxAgentRuntimeState, "lifecycle" | "activity" | "attention">
+	Pick<HmuxAgentRuntimeState, "lifecycle" | "activity" | "attention" | "startupGate">
 > = {
 	working: { lifecycle: "running", activity: "working", attention: "none" },
 	waiting: { lifecycle: "running", activity: "waiting", attention: "none" },
@@ -49,6 +52,12 @@ const HOST: Record<
 		lifecycle: "running",
 		activity: "waiting",
 		attention: "approval_required",
+	},
+	signedOut: {
+		lifecycle: "running",
+		activity: "waiting",
+		attention: "input_required",
+		startupGate: "login",
 	},
 	error: { lifecycle: "running", activity: "waiting", attention: "error" },
 	connecting: { lifecycle: "starting", activity: "waiting", attention: "none" },
@@ -99,7 +108,8 @@ function seedStates(): boolean {
 		if (
 			current?.lifecycle === host.lifecycle &&
 			current.activity === host.activity &&
-			current.attention === host.attention
+			current.attention === host.attention &&
+			current.startupGate === host.startupGate
 		)
 			continue;
 		store.setSessionAgentRuntimeState(sessionId, {
@@ -111,6 +121,29 @@ function seedStates(): boolean {
 		});
 	}
 	return AGENTS.every(([id]) => shown.some((entry) => entry.id === id));
+}
+
+/** What the selected agent's Work detail says above its conversation: its
+ * row's words and the actions it offers. */
+function detail(agentId: string) {
+	const title = AGENTS.find(([id]) => id === agentId)?.[1];
+	const section = title
+		? document.querySelector(`section[aria-label=${JSON.stringify(title)}]`)
+		: null;
+	const header = section?.querySelector("header");
+	return {
+		text: header?.textContent?.replace(/\s+/g, " ").trim() ?? null,
+		actions: Array.from(header?.querySelectorAll("button") ?? [], (button) =>
+			(button.getAttribute("aria-label") ?? button.getAttribute("title") ?? button.textContent ?? "").trim(),
+		),
+		// The quiet line in the composer's place, while it is signed out.
+		held:
+			section
+				?.querySelector('[data-slot="work-signed-out"]')
+				?.textContent?.trim() ?? null,
+		heldExpected: t("agents.status.signedOutGuidance"),
+		accountLabel: t("common.paneAccount"),
+	};
 }
 
 /** Every mark on screen: its row, the state it stands for, and how it is
@@ -216,6 +249,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 		["team-dark", "dark", TEAM_LEAD],
 		["motion-dark", "dark", LEAD],
 		["motion-light", "light", LEAD],
+		["signed-out-light", "light", SIGNED_OUT],
+		["signed-out-dark", "dark", SIGNED_OUT],
 	];
 	useWindowSidebarStore.getState().setTab("work");
 	for (const [phase, theme, selected] of phases) {
@@ -248,6 +283,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 			reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
 			tokens: tokens(),
 			marks: marks(),
+			signedOutLabel: t("agents.status.signedOut"),
+			detail: detail(selected),
 		});
 		await captured(home, phase);
 	}

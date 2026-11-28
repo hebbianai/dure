@@ -11,6 +11,10 @@ use hmux_session_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY;
 use hmux_session_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY;
 use hmux_session_protocol::{AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AgentApprovalRequest};
 use hmux_session_protocol::{
+    AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY, AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+    AgentTurnFailure,
+};
+use hmux_session_protocol::{
     AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
     AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
     AgentRuntimeActivity as HostAgentRuntimeActivity,
@@ -22,7 +26,6 @@ use hmux_session_protocol::{
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProviderConversationIdentityReport,
 };
 use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
-use hmux_session_protocol::{AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure};
 use serde::Serialize;
 use std::fmt;
 #[cfg(feature = "local-runtime")]
@@ -74,6 +77,11 @@ pub struct AgentStateReport {
     /// Hosts without `agent_state_report_turn_failure_v1` receive the report
     /// without it.
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The provider moved past the prompt it was stopped at without a turn,
+    /// such as a sign-in that succeeded. Only beside `waiting` with no
+    /// attention. Hosts without `agent_state_report_attention_resolved_v1`
+    /// receive the plain waiting report, which keeps the episode.
+    pub attention_resolved: bool,
 }
 
 impl AgentStateReport {
@@ -110,6 +118,9 @@ impl AgentStateReport {
         }
         if !supports(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY) {
             self.turn_failure = None;
+        }
+        if !supports(AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY) {
+            self.attention_resolved = false;
         }
         self
     }
@@ -486,6 +497,9 @@ impl LocalSession {
         if report.turn_failure.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY);
         }
+        if report.attention_resolved {
+            optional_capabilities.push(AGENT_STATE_REPORT_ATTENTION_RESOLVED_CAPABILITY);
+        }
         let mut connection = self.connect_with_options(
             ConnectionOptions::new(LocalAttachRole::Observer, authorization_proof_reference)
                 .with_optional_capabilities(&optional_capabilities),
@@ -592,6 +606,7 @@ impl LocalSession {
                 }),
                 background_work: report.background_work,
                 startup_gate: report.startup_gate,
+                attention_resolved: report.attention_resolved,
                 approval_request: report.approval_request,
                 turn_failure: report.turn_failure,
             }))?;
@@ -768,6 +783,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         );
@@ -797,6 +813,7 @@ mod tests {
             background_work: true,
             startup_gate: None,
             turn_failure: None,
+            attention_resolved: false,
         };
         let older = ended.clone().without_background_work();
         assert_eq!(older.activity, AgentRuntimeActivity::Working);
@@ -836,6 +853,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         );
@@ -868,6 +886,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         );
@@ -902,6 +921,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         );
@@ -943,6 +963,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         );
@@ -992,6 +1013,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
+            attention_resolved: false,
         }
     }
 
@@ -1070,6 +1092,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         );
@@ -1110,6 +1133,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
             None,
         );

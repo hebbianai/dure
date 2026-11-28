@@ -59,6 +59,7 @@ async fn close_after_conversation_report(bound_conversation: Option<&str>) {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
                 fence,
             )

@@ -21,28 +21,14 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
-import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { createHubSessionAccountAnswerer } from "@/lib/hub/sessionAccountBridge";
 import type { HubSessionAccountDispatch } from "@/lib/hub/sessionAccountWire";
 import { usageRecent } from "@/lib/ipc";
 import { hubSessionAccountResult } from "@/lib/ipc/system";
-import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgentTarget";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
-import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
-import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
-
-function sourcePanelId(agent: Agent): string {
-	const panes = agentPaneLocations(
-		useStore.getState().layouts,
-		mountedDockviewEntries(),
-	).filter((pane) => pane.agentId === agent.id);
-	return panes.length === 1
-		? panes[0].panelId
-		: resolveLegacyAgentPaneTarget(agent).panelId;
-}
 
 export function useHubSessionAccount(): void {
 	useEffect(() => {
@@ -60,21 +46,8 @@ export function useHubSessionAccount(): void {
 			accounts: () => useStore.getState().accounts,
 			// The window the desktop selector reads when it opens.
 			usage: () => usageRecent(5),
-			switchAccount: (agentId, targetCredentialId) => {
-				const agent = useStore
-					.getState()
-					.agents.find((candidate) => candidate.id === agentId);
-				if (!agent) {
-					return Promise.reject(
-						new Error("client_agent_runtime_transition_unavailable"),
-					);
-				}
-				return requestAgentCredentialTransition({
-					agentId,
-					targetCredentialId,
-					sourcePanelId: sourcePanelId(agent),
-				});
-			},
+			switchAccount: (agentId, targetCredentialId) =>
+				agentCredentialPort(agentId).switch(targetCredentialId),
 			report: hubSessionAccountResult,
 		});
 		let disposed = false;

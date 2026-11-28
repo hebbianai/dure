@@ -6,10 +6,13 @@
 // - agentActivity is presentation-only lifecycle evidence while an exact Host
 //   projection is unavailable; it never invents semantic attention or done.
 
+import type { AgentStartupGate } from "@/lib/agents/startupGate";
 import type { AgentActivity } from "@/types";
 
 /** 표시 상태 — 기존 AgentActivity(4종)에 input/blocked/error를 더한 상위
  * 집합. input은 정상 입력 대기, blocked는 승인 필요, error는 원인 조사다.
+ * signedOut is an input wait the agent cannot leave by itself: its account's
+ * sign-in is missing or expired, so someone signs in or recovery moves it.
  * 화면에서는 구분하되 알림/에피소드 계층은 attentionEquivalentState로 같은
  * attention 계열로 취급해 기존 dedupe 계약을 보존한다. */
 export type AgentDisplayState =
@@ -18,17 +21,47 @@ export type AgentDisplayState =
   | "working"
   | "error"
   | "input"
+  | "signedOut"
   | "blocked"
   | "waiting"
   | "exited";
 
 /** 알림·unread 에피소드 계층의 등가 상태 — input/error는 기존 blocked
  * 에피소드 정책을 그대로 쓴다. 표시만 분리해 정상 입력 대기와 실제 승인·오류를
- * 같은 빨간 점으로 오해하지 않게 한다. */
+ * 같은 빨간 점으로 오해하지 않게 한다. A sign-out is its own episode: whatever
+ * wait came before it, being signed out is news to the person. */
 export function attentionEquivalentState(
   state: AgentDisplayState,
 ): Exclude<AgentDisplayState, "error" | "input"> {
   return state === "error" || state === "input" ? "blocked" : state;
+}
+
+/** The episode families that wait for a person; entering one is an episode. */
+export const PERSON_WAIT_EPISODES: ReadonlySet<AgentDisplayState> = new Set([
+  "blocked",
+  "signedOut",
+]);
+
+/** What a Host projection's activity and attention stand for, apart from its
+ * lifecycle. The state model and every session surface read it, so they never
+ * disagree on what a wait is. A wait for a person outranks activity; the Host
+ * raises one only beside `waiting`. */
+export function hostActivityDisplayState(
+  runtime: Pick<HmuxStateInput, "activity" | "attention" | "startupGate">,
+): Extract<
+  AgentDisplayState,
+  "working" | "waiting" | "error" | "input" | "signedOut" | "blocked"
+> {
+  switch (runtime.attention) {
+    case "error":
+      return "error";
+    case "input_required":
+      return runtime.startupGate === "login" ? "signedOut" : "input";
+    case "approval_required":
+      return "blocked";
+    case "none":
+      return runtime.activity;
+  }
 }
 
 export type HookState = "working" | "blocked" | "waiting" | "done";
@@ -50,6 +83,8 @@ export interface HmuxStateInput {
   /** host 완료 카운터(u64 → 10진 문자열) — 증가가 곧 턴 완료 에피소드다.
    *  triple(활동/attention/lifecycle)이 그대로여도 완료를 잃지 않는다. */
   turnCompletedCount?: string;
+  /** The gate the provider is stopped at, beside `input_required`. */
+  startupGate?: AgentStartupGate;
 }
 
 /** Legacy presentation fallback before a runtime observation lifetime exists.
@@ -80,11 +115,7 @@ export function resolveAgentState(input: {
   }
   if (hmux) {
     if (hmux.lifecycle === "starting") return "connecting";
-    if (hmux.activity === "working") return "working";
-    if (hmux.attention === "error") return "error";
-    if (hmux.attention === "input_required") return "input";
-    if (hmux.attention === "approval_required") return "blocked";
-    return "waiting";
+    return hostActivityDisplayState(hmux);
   }
   const presented = heuristic ?? UNOBSERVED_AGENT_ACTIVITY;
   const fencedHeuristic =
@@ -145,7 +176,7 @@ export function isAttentionTransition(
   const prevEq = prev === undefined ? undefined : attentionEquivalentState(prev);
   const nextEq = attentionEquivalentState(next);
   if (prevEq === nextEq) return false;
-  return nextEq === "blocked";
+  return PERSON_WAIT_EPISODES.has(nextEq);
 }
 
 const HOOK_STATES: readonly HookState[] = ["working", "blocked", "waiting", "done"];

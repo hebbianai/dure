@@ -1,4 +1,5 @@
 import { Expand } from "lucide-react";
+import type { ReactNode } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
@@ -129,6 +130,14 @@ function WorkNativeConversation({
 	// Background work is read for the agent's own managed session only, and
 	// only while its Host reports it working.
 	const backgroundWork = backgroundWorkSession(agent.runtimeBinding);
+	// A signed-out provider takes no prompt: the composer's place says what
+	// holds it, in the words its phone card uses.
+	const held =
+		state === "signedOut" ? (
+			<WorkQuietLine slot="work-signed-out">
+				{t("agents.status.signedOutGuidance")}
+			</WorkQuietLine>
+		) : undefined;
 	return (
 		<>
 			{record ? (
@@ -138,10 +147,14 @@ function WorkNativeConversation({
 					record={record}
 					state={state}
 					chat={chat}
+					held={held}
 					onOpenLargeWindow={onOpenLargeWindow}
 				/>
 			) : (
-				<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
+				<>
+					<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
+					{held}
+				</>
 			)}
 			{backgroundWork && (
 				<NativeAgentBackgroundWork
@@ -161,12 +174,15 @@ function WorkNativeTranscript({
 	record,
 	state,
 	chat,
+	held,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
 	state: AgentDisplayState;
 	chat: NativeAgentChatState;
+	/** In the composer's place while the provider takes no prompt. */
+	held?: ReactNode;
 	onOpenLargeWindow?: () => void;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
@@ -221,7 +237,9 @@ function WorkNativeTranscript({
 			)}
 			{/* The terminal lives in the large window: what the composer cannot
 			    answer continues there. */}
-			{live ? (
+			{live && held ? (
+				held
+			) : live ? (
 				<NativeAgentChatComposer
 					agent={agent}
 					runtime={live.runtime}
@@ -236,28 +254,44 @@ function WorkNativeTranscript({
 	);
 }
 
-/** In place of the composer: one quiet line that says the session ended and
- * when the agent was last active. The way back is the detail's own large
- * window action, where its pane offers to recover the conversation. */
-function WorkEndedSession({ agent }: { agent: Agent }) {
-	const activityAt = useAgentActivityAt(agent);
+/** In place of the composer: one quiet line that says why the agent takes
+ * no prompt here. */
+function WorkQuietLine({
+	slot,
+	children,
+}: {
+	slot: string;
+	children: ReactNode;
+}) {
 	return (
 		<div className="px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3">
 			<p
-				data-slot="work-ended-session"
+				data-slot={slot}
 				className="mx-auto flex min-h-7 max-w-3xl items-center gap-1.5 px-1 text-[0.85em] text-muted-foreground"
 			>
-				<span>{t("work.conversation.ended")}</span>
-				{activityAt !== undefined && (
-					<>
-						<span aria-hidden="true">·</span>
-						<time dateTime={new Date(activityAt).toISOString()}>
-							{formatRelativeAge(activityAt)}
-						</time>
-					</>
-				)}
+				{children}
 			</p>
 		</div>
+	);
+}
+
+/** The session ended, and when the agent was last active. The way back is
+ * the detail's own large window action, where its pane offers to recover the
+ * conversation. */
+function WorkEndedSession({ agent }: { agent: Agent }) {
+	const activityAt = useAgentActivityAt(agent);
+	return (
+		<WorkQuietLine slot="work-ended-session">
+			<span>{t("work.conversation.ended")}</span>
+			{activityAt !== undefined && (
+				<>
+					<span aria-hidden="true">·</span>
+					<time dateTime={new Date(activityAt).toISOString()}>
+						{formatRelativeAge(activityAt)}
+					</time>
+				</>
+			)}
+		</WorkQuietLine>
 	);
 }
 

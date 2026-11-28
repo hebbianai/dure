@@ -20,6 +20,7 @@ export type NeedsPersonStatus = Exclude<AgentRowStatus, "result">;
 const NEEDS_PERSON_TEXT: Readonly<Record<NeedsPersonStatus, string>> = {
 	approval: "home.needsYou.approval",
 	input: "home.needsYou.input",
+	sign_in: "agents.status.signedOutGuidance",
 	error: "home.needsYou.error",
 	unexpected_exit: "home.needsYou.unexpectedExit",
 	sign_in_exit: "home.needsYou.signInExit",

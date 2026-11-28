@@ -4764,6 +4764,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
             )
             .unwrap(),
@@ -6992,6 +6993,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
             )
             .unwrap()
@@ -7447,6 +7449,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
 
     // A same-user observer attach is not authority on a managed Host: the
@@ -7516,6 +7519,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
     assert_eq!(
         reporter
@@ -7584,6 +7588,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
     let mut stale_epoch = expected_fence.clone();
     stale_epoch.terminal_epoch = "terminal-stale".into();
@@ -7687,6 +7692,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
             )
             .unwrap(),
@@ -7711,6 +7717,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
             )
             .unwrap(),
@@ -7755,6 +7762,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    attention_resolved: false,
                 },
             )
             .unwrap(),
@@ -7799,6 +7807,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
         )
         .unwrap_err();
@@ -8032,6 +8041,7 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         background_work: false,
         startup_gate: None,
         turn_failure: None,
+        attention_resolved: false,
     };
     let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root);
@@ -8381,6 +8391,7 @@ fn publish_provider_conversation_identity_with_predecessor(
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                attention_resolved: false,
             },
         )
         .unwrap();
