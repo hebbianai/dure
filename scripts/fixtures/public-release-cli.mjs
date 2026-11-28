@@ -98,7 +98,7 @@ if(argv[0]==='api'){
     }else{
       const verification=state.actualVerification??'success',preflight=verification==='success'?'skipped':'success';
       const linuxJobs=['linux-packages / Hmux for Linux','linux-packages / Linux package (x86_64)','linux-packages / Linux package (aarch64)','linux-sign'];
-      const names=['source','candidate','verification','host-preflight','version','build',...linuxJobs,'draft'];
+      const names=['source','candidate','verification','host-preflight','version','build',...linuxJobs,'release-host','draft','queue-wait'];
       const linuxConclusion=state.linuxOriginal?'success':'skipped';
       answer({total_count:names.length,jobs:names.map(name=>({name,conclusion:state.jobConclusions?.[name]??(name==='verification'?verification:name==='host-preflight'?preflight:linuxJobs.includes(name)?linuxConclusion:'success')}))});
     }

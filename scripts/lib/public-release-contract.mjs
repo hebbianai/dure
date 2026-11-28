@@ -24,6 +24,29 @@ import {
 export const RELEASE_REPOSITORY = "hebbianai/dure";
 export const COMPATIBILITY_REPOSITORY = "hebbianai/hebbian-releases";
 
+/** Jobs of the release run whose signed Linux packages belong to its draft. */
+export const LINUX_SIGNING_JOB = "linux-sign";
+const LINUX_PACKAGE_JOB_PREFIX = "linux-packages / ";
+// Every job of the release workflow, by the name its run lists. The reusable
+// Linux package workflow's jobs are listed under LINUX_PACKAGE_JOB_PREFIX.
+// Draft recovery accepts no run with any other job.
+export const RELEASE_RUN_JOBS = Object.freeze([
+  "source",
+  "candidate",
+  "verification",
+  "host-preflight",
+  "version",
+  "build",
+  LINUX_SIGNING_JOB,
+  "release-host",
+  "draft",
+  "queue-wait",
+]);
+
+export function isReleaseRunJob(name) {
+  return RELEASE_RUN_JOBS.includes(name) || name.startsWith(LINUX_PACKAGE_JOB_PREFIX);
+}
+
 export function releaseVersion(tag) {
   if (
     !/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) ||

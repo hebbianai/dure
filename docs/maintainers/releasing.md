@@ -285,6 +285,14 @@ reconstructs every allowed manifest/lock byte from the frozen source, commits
 only that version inventory, and atomically publishes `release/vX.Y.Z` and
 `vX.Y.Z`. Source `main` is not changed by a release.
 
+Hosted macOS jobs of releases and public CI share one account-wide runner pool.
+A final `queue-wait` job adds a runner queue wait table to the run summary, for
+this release and for the public CI runs on its source commit: per runner class
+(the labels a job asked for), the number of jobs and the longest and total time
+from a job being queued to a runner starting it, plus each run's start delay.
+The wait includes any environment approval. A report error never changes the
+release's outcome.
+
 ## Accept and publish
 
 After the Release workflow and the exact-tag Public repository run it requests

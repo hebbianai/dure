@@ -42,6 +42,12 @@ env:
 jobs:
   supply:
     name: Prepare reviewed Windows build inputs
+    # This job only builds inputs, yet it needs macOS ARM64. The Ghostty VT
+    # proof builder and the Linux checkout helper build hash-check their
+    # reviewed toolchain, a pinned Zig that is a macOS ARM64 executable, and the
+    # Windows proof also normalizes its archive with the reviewed rust-objcopy of
+    # Rust 1.85 on macOS ARM64. Running this on Linux or Windows needs reviewed
+    # pins for those hosts first.
     runs-on: macos-15
     timeout-minutes: 180
     outputs:

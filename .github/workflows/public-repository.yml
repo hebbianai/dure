@@ -11,11 +11,13 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer PR update supersedes the older run of that PR. Every push to main
-  # and every manual dispatch has its own group: each push is planned only from
-  # its own before..after range, so a cancelled push run would leave that range
-  # unchecked, and a dispatch must keep the full checks it requested.
-  group: public-repository-${{ github.event_name }}-${{ github.event_name != 'pull_request' && github.run_id || github.event.pull_request.number }}
+  # A newer PR update supersedes the older run of that PR. Pushes to main share
+  # one group: the running push run finishes, and a newer push replaces the one
+  # waiting behind it. Each push run plans from the last main commit a
+  # successful run checked (see the plan job), so a replaced run's range is
+  # checked by the run that replaced it. Every manual dispatch has its own group
+  # and keeps the full checks it requested.
+  group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -23,7 +25,12 @@ jobs:
     name: Select public checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Only the push base lookup reads this workflow's earlier runs.
+      actions: read
     outputs:
+      push_base: ${{ steps.push-base.outputs.sha }}
       run_code_checks: ${{ steps.plan.outputs.run_code_checks }}
       run_hmux_checks: ${{ steps.plan.outputs.run_hmux_checks }}
       run_app_checks: ${{ steps.plan.outputs.run_app_checks }}
@@ -38,16 +45,28 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # Without a checked earlier commit the output stays empty and the plan
+      # runs every check.
+      - name: Find the last checked main commit
+        id: push-base
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.sha }}
+        run: node scripts/public-ci.mjs push-base
       - name: Classify the complete change
         id: plan
         env:
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || steps.push-base.outputs.sha }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
     name: Documentation checks
+    # A push checks the same range as its plan; before is the fallback when no
+    # checked earlier commit was found.
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -57,7 +76,7 @@ jobs:
           persist-credentials: false
       - name: Check diff whitespace
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || needs.plan.outputs.push_base || github.event.before }}
         run: |
           if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
             git show --format= --check HEAD

@@ -5,6 +5,13 @@
 // Rust workspace jobs (Hmux, app core, the desktop app and the relay) run when
 // a scope their gate verifies changes. This adapter does not invent a second
 // path classifier.
+//
+// Pushes to main share one concurrency group: one push run runs, one waits, and
+// a newer push replaces the waiting run. A push run is therefore planned from
+// the newest earlier main commit that a successful run of this workflow already
+// checked, not from its own before..after range, so the range of a replaced run
+// is checked by the run that replaced it. A failed or cancelled run never
+// advances that base.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
@@ -15,6 +22,12 @@ import {
 } from "./lib/push-gate-scope.mjs";
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+const WORKFLOW_FILE = "public-repository.yml";
+// Both events plan their own complete change (a dispatch runs every check), so
+// a successful run of either is evidence for its head commit.
+const CHECKED_MAIN_EVENTS = new Set(["push", "workflow_dispatch"]);
+// How far back the first-parent history is searched for a checked commit.
+const PUSH_BASE_SEARCH_DEPTH = 500;
 // Classifier scopes whose change selects each Rust workspace job. Each key is
 // also that job's plan output (runHmuxChecks -> run_hmux_checks).
 export const RUST_JOB_SCOPES = Object.freeze({
@@ -44,6 +57,66 @@ const CODE_RESULTS = Object.freeze({
   RELAY_RESULT: "RUN_RELAY_CHECKS",
 });
 
+const gitIn = (cwd, environment) => (args) =>
+  execFileSync("git", args, {
+    cwd,
+    env: withoutLocalGitOverrides(environment),
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+/** Head commits of this workflow's successful push or dispatch runs on main. */
+export function checkedMainCommits(listing) {
+  const runs = listing?.workflow_runs;
+  if (!Array.isArray(runs)) throw new Error("workflow run listing is incomplete");
+  return new Set(
+    runs
+      .filter(
+        (run) =>
+          run?.head_branch === "main" &&
+          CHECKED_MAIN_EVENTS.has(run.event) &&
+          run.status === "completed" &&
+          run.conclusion === "success" &&
+          COMMIT_SHA.test(run.head_sha ?? ""),
+      )
+      .map((run) => run.head_sha.toLowerCase()),
+  );
+}
+
+/**
+ * The base a main push run plans from: the newest strict first-parent ancestor
+ * of head with a successful run, or null when none is found, which plans every
+ * check. A run never plans from its own commit, so rerunning a green run checks
+ * its code again instead of erasing its release evidence.
+ */
+export function findPushBase({ head, checked, cwd = process.cwd(), environment = process.env }) {
+  if (!COMMIT_SHA.test(head ?? "")) return null;
+  const history = gitIn(cwd, environment)([
+    "rev-list",
+    "--first-parent",
+    `--max-count=${PUSH_BASE_SEARCH_DEPTH + 1}`,
+    head,
+  ])
+    .toString()
+    .trim()
+    .split("\n");
+  return history.slice(1).find((commit) => checked.has(commit)) ?? null;
+}
+
+function listSuccessfulMainRuns(environment) {
+  const route =
+    `repos/${environment.GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_FILE}/runs` +
+    "?branch=main&status=success&exclude_pull_requests=true&per_page=100";
+  return JSON.parse(
+    execFileSync("gh", ["api", route], {
+      env: environment,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+}
+
 export function planPublicCi({
   eventName,
   base,
@@ -67,19 +140,13 @@ export function planPublicCi({
     return full("missing-comparison");
   }
 
-  const git = (args) =>
-    execFileSync("git", args, {
-      cwd,
-      env: withoutLocalGitOverrides(environment),
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  const git = gitIn(cwd, environment);
   try {
     if (git(["rev-parse", "HEAD"]).toString().trim() !== head.toLowerCase()) {
       return full("checkout-mismatch");
     }
     // PR runs compare the event's base with the checked-out merge commit.
-    // Push runs cover the entire before..after range, including all commits.
+    // Push runs cover everything since the last checked main commit.
     git(["merge-base", "--is-ancestor", base, head]);
     const paths = parseNullDelimitedGitPaths(git(gitDiffNameOnlyArgs(base, head)));
     const scopes = classifyChangedPaths(paths);
@@ -130,11 +197,22 @@ function main() {
       PLAN_KEYS.map((key) => `${planOutputName(key)}=${plan[key]}\n`).join(""),
     );
     console.log(JSON.stringify(plan));
+  } else if (command === "push-base") {
+    if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    const head = process.env.CI_HEAD_SHA;
+    let base = null;
+    try {
+      base = findPushBase({ head, checked: checkedMainCommits(listSuccessfulMainRuns(process.env)) });
+    } catch (error) {
+      console.log(`::warning::No checked main commit found, so every check runs: ${error.message}`);
+    }
+    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\n`);
+    console.log(JSON.stringify({ head, base }));
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <plan|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <plan|push-base|check>");
   }
 }
 

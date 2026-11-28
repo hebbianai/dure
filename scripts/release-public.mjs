@@ -19,10 +19,12 @@ import {
 } from "./lib/release-gate.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
+  LINUX_SIGNING_JOB,
   RELEASE_REPOSITORY,
   assembleReleaseFiles,
   expectedVersionFiles,
   inspectReleaseFiles,
+  isReleaseRunJob,
   missingReleaseAssets,
   releaseAdmission,
   releaseVersion,
@@ -585,10 +587,6 @@ function reviewedRecoveryTooling(sha, operator) {
   exactCi(sha);
 }
 
-/** Jobs of the release run whose signed Linux packages belong to its draft. */
-const LINUX_SIGNING_JOB = "linux-sign";
-const LINUX_PACKAGE_JOB_PREFIX = "linux-packages / ";
-
 function stage() {
   assert(
     args.length === 4 || args.length === 5,
@@ -794,9 +792,7 @@ function promote() {
   assert.equal(draftJobs[0].conclusion, failedDraft ? "failure" : "success",
     "release_job_not_successful: draft");
   if (failedDraft) {
-    assert.deepEqual(jobs.jobs.filter((job) =>
-      ![...["source", "candidate", "verification", "host-preflight", "version", "build", "draft"], LINUX_SIGNING_JOB].includes(job.name) &&
-      !job.name.startsWith(LINUX_PACKAGE_JOB_PREFIX)),
+    assert.deepEqual(jobs.jobs.filter((job) => !isReleaseRunJob(job.name)),
       [], "release_recovery_unexpected_job");
     if (recovery) reviewedRecoveryTooling(recovery.toolingSha, recovery.operator);
   }
