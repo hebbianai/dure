@@ -5,6 +5,7 @@ import {
 	type NativeAgentChatPendingPrompt,
 	type NativeAgentChatSnapshot,
 	type NativeAgentInputFailure,
+	type NativeTranscriptReadFailure,
 	nativeAgentChatLivePending,
 	nativeAgentChatPendingIdleDeadline,
 } from "@/lib/agents/chat/nativeAgentChat";
@@ -18,7 +19,8 @@ import {
 export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
 	const [snapshot, setSnapshot] =
 		useRuntimeOwnedValue<NativeAgentChatSnapshot>(ownerKey);
-	const [readFailed, setReadFailed] = useRuntimeOwnedValue<boolean>(ownerKey);
+	const [readFailure, setReadFailure] =
+		useRuntimeOwnedValue<NativeTranscriptReadFailure>(ownerKey);
 	const [pending, setPending] =
 		useRuntimeOwnedValue<NativeAgentChatPendingPrompt>(ownerKey);
 	const [sendError, setSendError] =
@@ -50,8 +52,8 @@ export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
 	return {
 		snapshot,
 		setSnapshot,
-		readFailed: readFailed === true,
-		setReadFailed,
+		readFailure,
+		setReadFailure,
 		pending,
 		/** The sent prompt while the newest read has not shown it. */
 		livePending: nativeAgentChatLivePending(pending, snapshot),

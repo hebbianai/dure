@@ -15,6 +15,7 @@ import type {
 	ProviderToolCallState,
 } from "@/lib/ipc/conversations";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 import {
 	agentTranscriptFromProvider,
@@ -55,7 +56,8 @@ export interface NativeAgentChatPendingPrompt {
 
 /** The transcript is re-read when the Host completes a turn and when work
  * starts or stops, never on a timer. A new conversation or terminal
- * generation is a new cursor. */
+ * generation is a new cursor; an ended conversation, with no count and no
+ * work, keeps one. */
 export function nativeAgentChatRefreshCursor({
 	conversationId,
 	terminalEpoch,
@@ -63,16 +65,34 @@ export function nativeAgentChatRefreshCursor({
 	working,
 }: {
 	conversationId: string;
-	terminalEpoch: string;
+	terminalEpoch: string | undefined;
 	turnCompletedCount: string | undefined;
 	working: boolean;
 }): string {
 	return JSON.stringify([
 		conversationId,
-		terminalEpoch,
+		terminalEpoch ?? null,
 		turnCompletedCount ?? null,
 		working,
 	]);
+}
+
+/** Why a provider transcript could not be read: the provider no longer keeps
+ * the conversation (`missing`, the reader's not-found answer), or the read
+ * failed (`unreadable`). */
+export type NativeTranscriptReadFailure = "missing" | "unreadable";
+
+/** The shared transcript reader's answer for a conversation no provider root
+ * holds (`dure-provider-transcript`). */
+const PROVIDER_CONVERSATION_NOT_FOUND = "provider conversation was not found";
+
+export function nativeTranscriptReadFailure(
+	error: unknown,
+): NativeTranscriptReadFailure {
+	const message = error instanceof Error ? error.message : String(error);
+	return message.includes(PROVIDER_CONVERSATION_NOT_FOUND)
+		? "missing"
+		: "unreadable";
 }
 
 /** Local managed native panes route to their recorded control plane, or the
@@ -112,13 +132,10 @@ export function nativeAgentChatDraftIdentity(agent: Agent) {
  * view) keys its state with this. */
 export function nativeAgentChatOwnerKey(agent: Agent): string {
 	const source = nativeAgentTranscriptSource(agent, agent.runtimeBinding);
-	const binding = agent.runtimeBinding;
 	return JSON.stringify([
 		agentRuntimePresentationOwnerKey(agent),
 		source.kind === "local" ? source.conversationId : undefined,
-		binding?.runtime === "hmux_managed_v1"
-			? binding.conversationIdentity?.terminalEpoch
-			: undefined,
+		recordedConversationEpoch(agent.runtimeBinding),
 	]);
 }
 
@@ -487,7 +504,9 @@ export function nativeAgentChatPage({
 	transcript: ProviderConversationActivity;
 	older?: readonly ProviderConversationActivity[];
 	canLoadOlder?: boolean;
-	terminalEpoch: string;
+	/** Absent for an ended conversation whose record names no generation:
+	 * the conversation is then its own. */
+	terminalEpoch: string | undefined;
 	working: boolean;
 	pending?: NativeAgentChatPendingPrompt;
 }): AgentTimelinePageV1 {
@@ -606,7 +625,10 @@ export function nativeAgentChatPage({
 			providerId: source.provider,
 			executionProfile: { kind: "provider_default" },
 			providerConversationRef: source.conversationId,
-			runtime: { runtimeGeneration: terminalEpoch, providerEpoch: "native" },
+			runtime: {
+				runtimeGeneration: terminalEpoch ?? source.conversationId,
+				providerEpoch: "native",
+			},
 			timelineEpoch: TIMELINE_EPOCH,
 			bindingRevision: 1,
 			// A newer read with an older cursor is never whole on its own; the

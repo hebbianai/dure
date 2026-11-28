@@ -20,6 +20,7 @@ import {
 	nativeAgentChatRefreshCursor,
 	nativeAgentInputFailure,
 	nativeAgentPromptBackendProfileId,
+	nativeTranscriptReadFailure,
 	nativeTranscriptToolCalls,
 	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
@@ -534,6 +535,44 @@ describe("native conversation refresh and pending prompt", () => {
 			expect(nativeAgentChatRefreshCursor({ ...base, ...changed })).not.toBe(
 				cursor,
 			);
+		}
+	});
+
+	it("keeps one cursor for an ended conversation with no recorded generation", () => {
+		const ended = {
+			conversationId: "conversation-one",
+			terminalEpoch: undefined,
+			turnCompletedCount: undefined,
+			working: false,
+		};
+		expect(nativeAgentChatRefreshCursor(ended)).toBe(
+			nativeAgentChatRefreshCursor({ ...ended }),
+		);
+		// The conversation is then its own generation.
+		const page = nativeAgentChatPage({
+			source,
+			transcript: conversation,
+			terminalEpoch: undefined,
+			working: false,
+		});
+		expect(page.binding.runtime.runtimeGeneration).toBe("conversation-one");
+	});
+
+	it("tells a conversation its provider no longer keeps from a failed read", () => {
+		expect(
+			nativeTranscriptReadFailure("provider conversation was not found"),
+		).toBe("missing");
+		expect(
+			nativeTranscriptReadFailure(
+				new Error("provider conversation was not found"),
+			),
+		).toBe("missing");
+		for (const error of [
+			"read provider transcript: Permission denied (os error 13)",
+			new Error("provider transcript changed since the newer page was read"),
+			undefined,
+		]) {
+			expect(nativeTranscriptReadFailure(error)).toBe("unreadable");
 		}
 	});
 

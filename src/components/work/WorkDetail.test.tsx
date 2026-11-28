@@ -646,6 +646,100 @@ describe("Work detail", () => {
 		expect(mocks.send).not.toHaveBeenCalled();
 	});
 
+	it("shows an ended terminal agent's last conversation once, read only, and says it ended", async () => {
+		const ended = () =>
+			act(() =>
+				useAgentAttention.setState({
+					displayStates: {
+						...useAgentAttention.getState().displayStates,
+						d: "exited",
+					},
+				}),
+			);
+		// The Host no longer has d's session, and d reads Exited.
+		act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
+		ended();
+		useWorkViewStore.getState().select("d");
+		const mounted = render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(
+			await within(conversation).findByText("Fix the flaky test"),
+		).toBeTruthy();
+		expect(mocks.read).toHaveBeenCalledWith("codex", "conversation-d", {
+			includeTools: true,
+		});
+		// In place of the composer, one quiet line says the session ended.
+		expect(within(conversation).queryByRole("textbox")).toBeNull();
+		const line = conversation.querySelector<HTMLElement>(
+			'[data-slot="work-ended-session"]',
+		);
+		expect(line?.textContent).toBe(t("work.conversation.ended"));
+		// Nothing moves an ended conversation's cursor: its own Host record
+		// changing, or anything around it, reads nothing new.
+		for (const revision of ["2", "3"]) {
+			act(() =>
+				useStore.setState({
+					sessionAgentRuntimeState: {
+						"s-d": { ...idleRuntime, lifecycle: "exited", revision },
+						"s-a": { ...idleRuntime, activity: "working", revision },
+					},
+				}),
+			);
+			ended();
+			mounted.rerender(<WorkMain />);
+		}
+		await within(conversation).findByText("Fix the flaky test");
+		expect(mocks.read).toHaveBeenCalledTimes(1);
+		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it("says there is no conversation record only when an ended agent's history is gone", async () => {
+		const show = async (error: Error) => {
+			mocks.read.mockReset();
+			mocks.read.mockRejectedValue(error);
+			act(() => {
+				useStore.setState({ sessionAgentRuntimeState: {} });
+				useAgentAttention.setState({
+					displayStates: {
+						...useAgentAttention.getState().displayStates,
+						d: "exited",
+					},
+				});
+			});
+			useWorkViewStore.getState().select("d");
+			const mounted = render(<WorkMain />);
+			const conversation = screen.getByRole("region", {
+				name: t("work.conversation.label"),
+			});
+			await waitFor(() => expect(mocks.read).toHaveBeenCalled());
+			return { mounted, conversation };
+		};
+		const gone = await show(
+			new Error("provider conversation was not found"),
+		);
+		expect(
+			await within(gone.conversation).findByText(t("work.conversation.none")),
+		).toBeTruthy();
+		expect(within(gone.conversation).queryByRole("alert")).toBeNull();
+		gone.mounted.unmount();
+
+		// Any other failure is reported, still without a composer.
+		const unreadable = await show(
+			new Error("read provider transcript: Permission denied (os error 13)"),
+		);
+		expect(
+			await within(unreadable.conversation).findByRole("alert"),
+		).toBeTruthy();
+		expect(
+			within(unreadable.conversation).getByText(
+				t("agents.nativeChat.transcriptUnavailable"),
+			),
+		).toBeTruthy();
+		expect(within(unreadable.conversation).queryByRole("textbox")).toBeNull();
+	});
+
 	it("says when there is no conversation record and offers the large window", () => {
 		useWorkViewStore.getState().select("solo");
 		render(<WorkMain />);

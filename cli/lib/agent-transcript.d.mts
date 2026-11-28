@@ -113,6 +113,12 @@ export function nativeAgentTranscriptSource(
   runtimeBinding?: unknown,
 ): NativeAgentTranscriptSourceResolution;
 
+export function recordedConversationId(agent: unknown): string | undefined;
+
+export function recordedAgentTranscriptSource(
+  agent: unknown,
+): NativeAgentTranscriptSourceResolution;
+
 export function collectAgentTranscript(input: {
   agentId: string;
   providerId: string;

@@ -1,14 +1,15 @@
 import { Expand } from "lucide-react";
-import { NativeAgentBackgroundWork } from "@/components/agents/NativeAgentBackgroundWork";
-import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
-import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { NativeAgentBackgroundWork } from "@/components/agents/NativeAgentBackgroundWork";
+import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
+import { useAgentActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import {
 	type NativeAgentChatState,
@@ -25,21 +26,21 @@ import {
 	nativeAgentChatIdle,
 	nativeAgentChatOwnerKey,
 } from "@/lib/agents/chat/nativeAgentChat";
-import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
+import {
+	type NativeConversationRecordV1,
+	nativeConversationRecord,
+} from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
-import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
-import {
-	type NativeAgentTranscriptSource,
-	nativeAgentTranscriptSource,
-} from "../../../cli/lib/agent-transcript.mjs";
 
 /** The agent's conversation in a Work column with the composer each agent
  * has elsewhere: a Chat Agent's committed timeline, goal and composer
  * through the window's shared session, and a local terminal's provider
- * transcript with the native composer on the Host's idle prompt path when
- * the pane's Conversation view could show it; otherwise a note that there
+ * transcript (`nativeConversationRecord`): while it runs, with the native
+ * composer on the Host's idle prompt path, and once its session has ended,
+ * the last conversation it recorded, read only. Otherwise a note that there
  * is none. It never mounts a terminal, so showing it or sending from it
  * never changes a terminal's size, and it never takes focus on its own:
  * what the composer cannot answer goes to the large window. */
@@ -117,7 +118,6 @@ function WorkNativeConversation({
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
 	const { runtime, state } = useNativeAgentResponseState(agent);
-	const source = nativeAgentTranscriptSource(agent, agent.runtimeBinding);
 	// The column keeps the conversation's runtime-owned state for as long as
 	// it shows the agent, under the pane's owner key, so a momentary drop of
 	// the runtime projection does not forget a sent prompt.
@@ -125,25 +125,17 @@ function WorkNativeConversation({
 		nativeAgentChatOwnerKey(agent),
 		nativeAgentChatIdle({ runtime, state }),
 	);
-	// The same authority as the pane's View menu decides whether there is a
-	// conversation to show.
-	const shown =
-		nativeConversationViewAvailability(agent, runtime).available &&
-		source.kind === "local" &&
-		runtime
-			? { source, runtime }
-			: undefined;
+	const record = nativeConversationRecord(agent, runtime, state);
 	// Background work is read for the agent's own managed session only, and
 	// only while its Host reports it working.
 	const backgroundWork = backgroundWorkSession(agent.runtimeBinding);
 	return (
 		<>
-			{shown ? (
+			{record ? (
 				<WorkNativeTranscript
-					key={`${shown.source.conversationId}:${shown.runtime.terminalEpoch}`}
+					key={`${record.source.conversationId}:${record.terminalEpoch}`}
 					agent={agent}
-					source={shown.source}
-					runtime={shown.runtime}
+					record={record}
 					state={state}
 					chat={chat}
 					onOpenLargeWindow={onOpenLargeWindow}
@@ -166,35 +158,40 @@ function WorkNativeConversation({
 
 function WorkNativeTranscript({
 	agent,
-	source,
-	runtime,
+	record,
 	state,
 	chat,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
-	source: NativeAgentTranscriptSource;
-	runtime: HmuxAgentRuntimeState;
+	record: NativeConversationRecordV1;
 	state: AgentDisplayState;
 	chat: NativeAgentChatState;
 	onOpenLargeWindow?: () => void;
 }) {
-	const { snapshot, setSnapshot, readFailed, setReadFailed, livePending } =
+	const { snapshot, setSnapshot, readFailure, setReadFailure, livePending } =
 		chat;
+	const live = record.kind === "live" ? record : undefined;
+	// An ended conversation has no count and never works: it is read once.
 	const { page, older } = useNativeAgentTranscriptPage({
-		source,
-		terminalEpoch: runtime.terminalEpoch,
-		turnCompletedCount: runtime.turnCompletedCount,
-		working: state === "working",
-		read: { snapshot, setSnapshot, setReadFailed },
-		pending: livePending,
+		source: record.source,
+		terminalEpoch: record.terminalEpoch,
+		turnCompletedCount: live?.runtime.turnCompletedCount,
+		working: live?.working ?? false,
+		read: { snapshot, setSnapshot, setReadFailure },
+		// Only a running session has a sent prompt still to show.
+		pending: live ? livePending : undefined,
 	});
 	const { fontSize, lineHeight } = useChatContentTypography();
-	if (page === undefined && !readFailed) {
+	if (page === undefined && !readFailure) {
 		return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
 	}
 	if (!page) {
-		return (
+		// A provider may delete an ended session's history: there is then no
+		// record to show, which is not a failure to report.
+		return !live && readFailure === "missing" ? (
+			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
+		) : (
 			<PanelStatus role="alert">
 				{t("agents.nativeChat.transcriptUnavailable")}
 			</PanelStatus>
@@ -213,7 +210,7 @@ function WorkNativeTranscript({
 				}
 				onLoadOlder={older.loadOlder}
 			/>
-			{readFailed && (
+			{readFailure && (
 				<ChatAlert className="m-2 items-center">
 					<span className="min-w-0 flex-1">
 						{t("agents.nativeChat.transcriptUnavailable")}
@@ -222,13 +219,42 @@ function WorkNativeTranscript({
 			)}
 			{/* The terminal lives in the large window: what the composer cannot
 			    answer continues there. */}
-			<NativeAgentChatComposer
-				agent={agent}
-				runtime={runtime}
-				state={state}
-				chat={chat}
-				onContinueInTerminal={onOpenLargeWindow}
-			/>
+			{live ? (
+				<NativeAgentChatComposer
+					agent={agent}
+					runtime={live.runtime}
+					state={state}
+					chat={chat}
+					onContinueInTerminal={onOpenLargeWindow}
+				/>
+			) : (
+				<WorkEndedSession agent={agent} />
+			)}
+		</div>
+	);
+}
+
+/** In place of the composer: one quiet line that says the session ended and
+ * when the agent was last active. The way back is the detail's own large
+ * window action, where its pane offers to recover the conversation. */
+function WorkEndedSession({ agent }: { agent: Agent }) {
+	const activityAt = useAgentActivityAt(agent);
+	return (
+		<div className="px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3">
+			<p
+				data-slot="work-ended-session"
+				className="mx-auto flex min-h-7 max-w-3xl items-center gap-1.5 px-1 text-[0.85em] text-muted-foreground"
+			>
+				<span>{t("work.conversation.ended")}</span>
+				{activityAt !== undefined && (
+					<>
+						<span aria-hidden="true">·</span>
+						<time dateTime={new Date(activityAt).toISOString()}>
+							{formatRelativeAge(activityAt)}
+						</time>
+					</>
+				)}
+			</p>
 		</div>
 	);
 }

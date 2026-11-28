@@ -105,6 +105,15 @@ export function hmuxPaneConversationId(
 		: undefined;
 }
 
+/** The terminal generation whose conversation the binding records. */
+export function recordedConversationEpoch(
+	binding: HmuxPaneBindingV1 | undefined,
+): string | undefined {
+	return binding?.runtime === "hmux_managed_v1"
+		? binding.conversationIdentity?.terminalEpoch
+		: undefined;
+}
+
 const MAX_U64 = 18_446_744_073_709_551_615n;
 const SAFE_OPAQUE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 const SAFE_REMOTE_PROFILE_DIRECTORY =

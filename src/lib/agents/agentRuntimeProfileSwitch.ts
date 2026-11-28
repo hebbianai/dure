@@ -1,5 +1,8 @@
 import { supportsStructuredChat } from "@/lib/agents/providers";
-import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
+import {
+	exactGenerationConversationIdentity,
+	sameHmuxManagedGeneration,
+} from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type {
 	AgentRuntimeTransitionProjectionV1,
 	DureAgentRuntimeProjectionContextV1,
@@ -14,6 +17,7 @@ import {
 	resolveExactDureBackendSshHost,
 	sameDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackendRoute";
+import { readinessFromEvidence } from "@/lib/sessions/managed/conversationIdentityReadiness";
 import {
 	hmuxManagedBinding,
 	remoteHmuxManagedBinding,
@@ -415,18 +419,35 @@ function applyNativeCliProjection(
 	if (!runtimeBinding) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
+	// The same exact generation keeps the conversation its Host already
+	// projected, and the Agent records that one; a successor has none until
+	// its own Host projects one.
+	const kept = exactGenerationConversationIdentity(
+		exactExistingBinding?.conversationIdentity,
+		{
+			sessionId: transition.sessionId,
+			workspaceId: transition.workspaceId,
+			providerId: transition.providerId,
+			...transition.stopFence,
+		},
+	);
 	return {
 		...agent,
 		sessionId: transition.sessionId,
 		sessionKind: project.kind === "local" ? "pty" : "ssh",
-		runtimeBinding,
+		runtimeBinding: kept
+			? { ...runtimeBinding, conversationIdentity: kept }
+			: runtimeBinding,
 		interactionProfile: undefined,
 		executionProfile: transition.executionProfile,
 		started: true,
 		accountId: credentialId ?? null,
 		credentialId,
-		conversationId: transition.providerConversationRef ?? undefined,
-		conversationIdentity: undefined,
+		conversationId:
+			kept?.conversationId ?? transition.providerConversationRef ?? undefined,
+		conversationIdentity: kept
+			? readinessFromEvidence(kept.conversationId)
+			: undefined,
 		pendingCredentialSwitch: undefined,
 		skipPermissions:
 			transition.launchSelection.permissionMode === "skip_permissions",
