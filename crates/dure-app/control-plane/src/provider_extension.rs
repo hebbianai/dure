@@ -818,7 +818,7 @@ mod tests {
         );
         assert_eq!(
             registry.prompt_target(&ProviderIdV1::new("claude").unwrap(), None),
-            Some(AgentProviderPromptTargetV1::LaunchArgument),
+            Some(AgentProviderPromptTargetV1::ProviderEvent),
         );
         assert_eq!(
             registry.prompt_target(&ProviderIdV1::new("unknown").unwrap(), None),

@@ -408,49 +408,48 @@ fn goose_empty_launch_and_resume_are_valid_managed_command_arguments() {
     );
 }
 
+/// Claude's first prompt never rides its command line, where any process
+/// listing reads it and a `pkill -f` matching its text stops the agent
+/// (#865). The Host types it once Claude reports ready, so every launch path
+/// falls back to its typed delivery instead of carrying the text.
 #[test]
-fn claude_initial_prompt_preserves_integration_on_fresh_and_resume() {
+fn claude_initial_prompt_never_rides_the_command_line() {
     use dure_provider_adapter::native_provider_command_with_initial_prompt;
 
     let provider = ProviderIdV1::new("claude").unwrap();
-    let prompt = "--literal QA-CLAUDE-765\nDescribe /tmp/image with spaces.png '한글'";
-    for conversation in [None, Some("conversation-765")] {
+    let prompt = "QA-CLAUDE-865\ncorepack pnpm exec vitest run src/lib/example.test.ts";
+    for conversation in [None, Some("conversation-865")] {
         assert_eq!(
             native_provider_prompt_target(&provider, conversation),
-            Some(AgentProviderPromptTargetV1::LaunchArgument)
+            Some(AgentProviderPromptTargetV1::ProviderEvent)
         );
         let reference = conversation.map_or(
             NativeProviderConversationReference::Fresh,
             NativeProviderConversationReference::Exact,
         );
-        let plan = native_provider_launch_plan_with_initial_prompt(
-            &provider,
-            &ProviderPermissionModeV1::Default,
-            None,
-            None,
-            reference,
-            Some(prompt),
-        )
-        .unwrap()
-        .unwrap();
-        let mut expected = Vec::new();
-        if let Some(id) = conversation {
-            expected.extend(["--resume".to_string(), id.to_string()]);
-        }
-        expected.extend(["--".to_string(), prompt.to_string()]);
-        assert_eq!(plan.arguments, expected);
-
+        assert_eq!(
+            native_provider_launch_plan_with_initial_prompt(
+                &provider,
+                &ProviderPermissionModeV1::Default,
+                None,
+                None,
+                reference,
+                Some(prompt),
+            )
+            .unwrap_err()
+            .as_str(),
+            "initial_prompt_launch_unsupported"
+        );
         let prepared = vec![
             "/pinned/claude".to_string(),
             "--settings".to_string(),
             "/fixture/hook-settings.json".to_string(),
         ];
-        let mut expected = prepared.clone();
-        expected.extend(["--".to_string(), prompt.to_string()]);
         assert_eq!(
-            native_provider_command_with_initial_prompt(&provider, conversation, prepared, prompt,)
-                .unwrap(),
-            expected
+            native_provider_command_with_initial_prompt(&provider, conversation, prepared, prompt)
+                .unwrap_err()
+                .as_str(),
+            "initial_prompt_launch_unsupported"
         );
     }
 }
