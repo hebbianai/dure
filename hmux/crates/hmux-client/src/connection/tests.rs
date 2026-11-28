@@ -3593,8 +3593,22 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         encode_record, input_intent, input_receipt, terminal_state_record,
     };
 
-    for accepts_input_while_working in [false, true] {
-        let (mut surface, mut host) = agent_prompt_surface();
+    use hmux_session_protocol::{
+        AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+        PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+    };
+
+    // The declaration reaches the Host only when the Host negotiated it.
+    for (asked, negotiated) in [(false, true), (true, true), (true, false)] {
+        let (mut surface, mut host) = if negotiated {
+            agent_prompt_surface_with_capabilities([
+                AGENT_PROMPT_CAPABILITY,
+                PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+                AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+            ])
+        } else {
+            agent_prompt_surface()
+        };
         let host_task = thread::spawn(move || {
             let hello = host.read_frame(&codec()).unwrap().unwrap();
             assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
@@ -3615,10 +3629,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
             };
             assert_eq!(target.expected_provider_id, "codex");
             assert_eq!(target.expected_conversation_id, "conversation-1");
-            assert_eq!(
-                target.accepts_input_while_working,
-                accepts_input_while_working
-            );
+            assert_eq!(target.accepts_input_while_working, asked && negotiated);
             write_opaque_payload(
                 &mut host,
                 &encode_record(
@@ -3649,7 +3660,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
             .send_existing_agent_prompt_confirmed(
                 "continue".into(),
                 &expected,
-                accepts_input_while_working,
+                asked,
                 Duration::from_secs(1),
             )
             .unwrap();

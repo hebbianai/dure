@@ -7,6 +7,7 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
+import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
@@ -21,11 +22,11 @@ import {
 	nativeAgentChatComposerState,
 	nativeAgentChatDraftIdentity,
 	nativeAgentInputFailure,
+	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
-import { providerAcceptsInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
@@ -78,6 +79,7 @@ export function NativeAgentChatComposer({
 		setApprovalAnswer,
 	} = chat;
 	const chatDraft = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
+	const acceptsInputWhileWorking = useNativeAgentInputWhileWorking(agent);
 	const draft = chatDraft.draft.text;
 
 	const approval = pendingApproval(runtime);
@@ -95,7 +97,7 @@ export function NativeAgentChatComposer({
 		state,
 		sending,
 		pending: livePending,
-		acceptsInputWhileWorking: providerAcceptsInputWhileWorking(agent.provider),
+		acceptsInputWhileWorking,
 		approvalShown: showsApproval,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
@@ -116,8 +118,18 @@ export function NativeAgentChatComposer({
 		}
 		setSendError(undefined);
 		setSending(true);
+		const sent = {
+			text,
+			sentAtMs: Date.now(),
+			userEntriesAtSend: snapshot
+				? nativeTranscriptUserEntries(snapshot.transcript)
+				: null,
+			turnCompletedCountAtSend: count,
+			whileWorking: state === "working",
+		};
+		const renderedRevision = runtime.revision;
 		try {
-			await sendNativeAgentPrompt(
+			const receipt = await sendNativeAgentPrompt(
 				{
 					agentId: agent.id,
 					backendProfileId: nativeAgentPromptBackendProfileId(agent),
@@ -125,18 +137,20 @@ export function NativeAgentChatComposer({
 				},
 				text,
 			);
+			// The Host may have admitted it at another state than the one
+			// shown: a turn that started meanwhile queues it too.
 			setPending({
-				text,
-				sentAtMs: Date.now(),
-				userEntriesAtSend: snapshot
-					? nativeTranscriptUserEntries(snapshot.transcript)
-					: null,
-				turnCompletedCountAtSend: count,
-				whileWorking: state === "working",
+				...sent,
+				whileWorking:
+					sent.whileWorking ||
+					(receipt.admittedRevision !== undefined &&
+						receipt.admittedRevision !== renderedRevision),
 			});
 			chatDraft.setText((current) => (current === text ? "" : current));
 		} catch (cause) {
-			setSendError(nativeAgentInputFailure(cause));
+			const failure = nativeAgentInputFailure(cause);
+			setSendError(failure);
+			if (nativeAgentInputMayHaveBeenWritten(failure)) setPending(sent);
 		} finally {
 			setSending(undefined);
 		}

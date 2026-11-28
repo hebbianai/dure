@@ -26,8 +26,9 @@ use hmux_runtime_contract::{
 use hmux_session_protocol::transport::{FrameReader, FrameWriter, TransportInterrupt};
 #[cfg(feature = "terminal-state-stream")]
 use hmux_session_protocol::{
-    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_PROMPT_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY,
-    AgentIdentityProjection, AgentPromptCapabilitySelection, AgentRuntimeStateProjection,
+    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_PROMPT_CAPABILITY,
+    AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY, AgentIdentityProjection,
+    AgentPromptCapabilitySelection, AgentRuntimeStateProjection,
     LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, ProviderConversationIdentityProjection,
     WORKING_DIRECTORY_FRAME_CAPABILITY, WorkingDirectoryProjection,
@@ -1353,6 +1354,7 @@ pub struct TerminalInputWriterCapability {
     ordinary_input: bool,
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     process_observed_agent_prompt: bool,
+    agent_prompt_while_working: bool,
     draft_guarded_input: bool,
     attention_response_input: bool,
 }
@@ -1566,6 +1568,10 @@ impl TerminalInputWriterCapability {
 
     pub(crate) fn supports_process_observed_agent_prompt(&self) -> bool {
         self.process_observed_agent_prompt
+    }
+
+    pub(crate) fn supports_agent_prompt_while_working(&self) -> bool {
+        self.agent_prompt_while_working
     }
 
     pub(crate) fn supports_draft_guarded_input(&self) -> bool {
@@ -2635,6 +2641,11 @@ fn complete_attach(
         .iter()
         .any(|capability| capability == PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
     #[cfg(feature = "terminal-state-stream")]
+    let agent_prompt_while_working = hello_ack
+        .selected_capabilities
+        .iter()
+        .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
+    #[cfg(feature = "terminal-state-stream")]
     let draft_guarded_input = options.terminal_input == TerminalInputRequest::Full
         && hmux_runtime_contract::terminal_draft_guarded_input_permitted(
             &hello_ack.selected_capabilities,
@@ -2733,6 +2744,7 @@ fn complete_attach(
                 && options.terminal_input == TerminalInputRequest::Full,
             agent_prompt,
             process_observed_agent_prompt,
+            agent_prompt_while_working,
             draft_guarded_input,
             attention_response_input,
         });

@@ -109,6 +109,12 @@ pub const AGENT_PROMPT_CAPABILITY: &str = "agent_prompt_v1";
 /// newer client never sends that additive protobuf arm to an older Host that
 /// only understands `agent_prompt_v1`.
 pub const PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY: &str = "process_observed_agent_prompt_v1";
+/// Lets an existing-conversation prompt declare that its provider's prompt
+/// takes typed input during a turn, which the Host then admits while the
+/// program reports itself working. Negotiated separately so a client knows
+/// whether a Host would honour the declaration; an older Host ignores it and
+/// admits only a ready prompt.
+pub const AGENT_PROMPT_WHILE_WORKING_CAPABILITY: &str = "agent_prompt_while_working_v1";
 
 /// The one prompt wire lane selected for a managed observer attachment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

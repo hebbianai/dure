@@ -140,6 +140,7 @@ fn admission(input: &InputIntent) -> InputAdmission {
         input.intent.as_ref().unwrap(),
         Some(AgentPromptCapabilitySelection::Targeted),
         true,
+        true,
         "codex",
         false,
         false,
@@ -154,6 +155,7 @@ fn process_observed_target_binds_the_host_launch_provider() {
         input.intent.as_ref().unwrap(),
         Some(AgentPromptCapabilitySelection::Targeted),
         true,
+        false,
         "claude",
         false,
         false,
@@ -174,6 +176,7 @@ fn process_observed_target_binds_the_host_launch_provider() {
             input.intent.as_ref().unwrap(),
             Some(AgentPromptCapabilitySelection::LegacyFresh),
             true,
+            false,
             "claude",
             false,
             false,
@@ -185,6 +188,7 @@ fn process_observed_target_binds_the_host_launch_provider() {
         InputAdmission::from_validated_structured(
             input.intent.as_ref().unwrap(),
             Some(AgentPromptCapabilitySelection::Targeted),
+            false,
             false,
             "claude",
             false,
@@ -204,6 +208,7 @@ fn targetless_prompt_normalizes_only_at_the_legacy_capability_boundary() {
             intent,
             Some(AgentPromptCapabilitySelection::Targeted),
             true,
+            false,
             "codex",
             false,
             false,
@@ -213,6 +218,7 @@ fn targetless_prompt_normalizes_only_at_the_legacy_capability_boundary() {
     let admission = InputAdmission::from_validated_structured(
         intent,
         Some(AgentPromptCapabilitySelection::LegacyFresh),
+        false,
         false,
         "codex",
         false,
@@ -234,6 +240,7 @@ fn legacy_targetless_prompt_uses_the_same_host_atomic_fresh_transaction() {
     let admission = InputAdmission::from_validated_structured(
         input.intent.as_ref().unwrap(),
         Some(AgentPromptCapabilitySelection::LegacyFresh),
+        false,
         false,
         "codex",
         false,
@@ -269,6 +276,7 @@ fn legacy_targetless_prompt_uses_the_same_host_atomic_fresh_transaction() {
         InputAdmission::from_validated_structured(
             input.intent.as_ref().unwrap(),
             Some(AgentPromptCapabilitySelection::LegacyFresh),
+            false,
             false,
             "codex",
             false,
@@ -674,6 +682,36 @@ fn escape_during_a_provider_working_turn_admits_the_existing_conversation_prompt
 }
 
 #[test]
+fn input_while_working_is_honoured_only_when_negotiated() {
+    let prompt = while_working_prompt(b"also check the logs");
+    for negotiated in [false, true] {
+        let admission = InputAdmission::from_validated_structured(
+            prompt.intent.as_ref().unwrap(),
+            Some(AgentPromptCapabilitySelection::Targeted),
+            true,
+            negotiated,
+            "codex",
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                admission.agent_prompt(),
+                Some((
+                    hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation {
+                        accepts_input_while_working,
+                        ..
+                    },
+                    _,
+                )) if *accepts_input_while_working == negotiated
+            ),
+            "negotiated={negotiated}"
+        );
+    }
+}
+
+#[test]
 fn a_prompt_for_a_provider_that_takes_input_while_working_is_written_during_the_turn() {
     let mut host = ready_host(false);
     let mut scanner = SubmitScanner::default();
@@ -682,6 +720,24 @@ fn a_prompt_for_a_provider_that_takes_input_while_working_is_written_during_the_
         AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
     )
     .unwrap();
+    let prompt = while_working_prompt(b"also check the logs");
+    // Until the program says it is working, a dialog may be open.
+    let silent = apply_input_transaction(
+        &mut host,
+        &fence(),
+        &mut scanner,
+        PtyInput::Structured(&prompt),
+        ControllerInputEffect::DraftCapable,
+        admission(&prompt),
+        |_| panic!("a turn whose program reports nothing must refuse the prompt"),
+    )
+    .unwrap();
+    assert_eq!(
+        silent.outcome,
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+    );
+    host.ingest_output(&fence(), b"\x1b]7501;state=working:app=claude-code\x07")
+        .unwrap();
     let idle_only = existing_prompt(b"read your inbox", "conversation-1");
     let refused = apply_input_transaction(
         &mut host,
@@ -698,7 +754,6 @@ fn a_prompt_for_a_provider_that_takes_input_while_working_is_written_during_the_
         InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
     );
 
-    let prompt = while_working_prompt(b"also check the logs");
     let mut writes = Vec::new();
     let admitted = apply_input_transaction(
         &mut host,
@@ -1124,6 +1179,7 @@ fn guarded_admission(input: &InputIntent) -> InputAdmission {
         input.intent.as_ref().unwrap(),
         None,
         false,
+        false,
         "codex",
         true,
         false,
@@ -1389,6 +1445,7 @@ fn draft_guarded_input_requires_its_negotiated_capability() {
             report.intent.as_ref().unwrap(),
             Some(AgentPromptCapabilitySelection::Targeted),
             true,
+            false,
             "codex",
             false,
             false,

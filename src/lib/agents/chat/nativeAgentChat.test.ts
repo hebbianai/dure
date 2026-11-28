@@ -740,7 +740,7 @@ describe("native conversation composer", () => {
 
 	it("takes a message while the agent works when its provider's prompt queues typed input", () => {
 		const working = {
-			runtime: idle,
+			runtime: { ...idle, programStatus: { state: "working" } },
 			state: "working",
 			sending: false,
 			acceptsInputWhileWorking: true,
@@ -748,6 +748,17 @@ describe("native conversation composer", () => {
 		expect(nativeAgentChatComposerState({ ...working, pending: undefined })).toEqual({
 			kind: "ready",
 		});
+		// Only the program's own word that it is working opens Send: a
+		// program that reports nothing may be showing a dialog.
+		for (const programStatus of [undefined, { state: "idle" }] as const) {
+			expect(
+				nativeAgentChatComposerState({
+					...working,
+					runtime: { ...idle, ...(programStatus ? { programStatus } : {}) },
+					pending: undefined,
+				}),
+			).toEqual({ kind: "disabled", reason: "working" });
+		}
 		// A queued message the agent has not taken up holds the next one; it
 		// says so itself in the conversation, so the composer adds no hint.
 		const queued = nativeAgentChatComposerState({

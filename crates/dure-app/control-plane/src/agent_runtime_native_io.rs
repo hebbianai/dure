@@ -209,13 +209,25 @@ async fn send(
             accepts_input_while_working,
             std::time::Duration::from_secs(30),
         );
+        // A write whose outcome is unknown may have reached the terminal:
+        // the composer then holds it like a sent prompt instead of offering
+        // to send it again.
         let result = delivery
-            .map_err(|error| BackendDispatchError::from(error.code()))
+            .map_err(|error| {
+                BackendDispatchError::from(if error.delivery_state() == "unknown" {
+                    "agent_runtime_native_input_unconfirmed"
+                } else {
+                    error.code()
+                })
+            })
             .map(|receipt| {
                 json!({ "schemaVersion": 1, "receipt": {
                 "terminalEpoch": receipt.terminal_epoch(),
                 "state": "written_to_pty",
                 "recordId": receipt.input().in_reply_to_record_id.to_string(),
+                "admittedRevision": receipt
+                    .admitted_agent_runtime_revision()
+                    .map(|revision| revision.to_string()),
             } })
             });
         let _ = surface.detach();

@@ -22,6 +22,13 @@ fn attention_report(attention: AgentRuntimeAttention) -> AgentStateReportObserva
     state_report(AgentRuntimeActivity::Waiting, attention, false)
 }
 
+/// The program's own report about itself, through OSC 7501.
+fn program_reports(replay: &mut TerminalReplay, state: &str) {
+    replay
+        .ingest_output(format!("\x1b]7501;state={state}:app=claude-code\x07").as_bytes())
+        .unwrap();
+}
+
 /// A provider whose prompt takes typed input during a turn (it queues the
 /// text or steers the turn with it) is sent to while it works, as a person
 /// typing in its terminal could. The turn itself is unchanged: the pane
@@ -30,11 +37,11 @@ fn attention_report(attention: AgentRuntimeAttention) -> AgentStateReportObserva
 fn a_prompt_for_a_provider_that_takes_input_while_working_is_admitted_during_the_turn() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let now = Instant::now();
-    let working = applied(
-        replay
-            .apply_agent_state_report_at(working_report(), now)
-            .unwrap(),
-    );
+    replay
+        .apply_agent_state_report_at(working_report(), now)
+        .unwrap();
+    program_reports(&mut replay, "working");
+    let working = replay.agent_runtime_state().unwrap().clone();
 
     assert_eq!(
         replay.agent_prompt_admission(&existing_conversation_prompt_target()),
@@ -74,6 +81,37 @@ fn input_while_working_never_answers_an_open_question_or_approval() {
     }
 }
 
+/// During a turn only the program's own word that it is working admits the
+/// prompt. A provider reports a dialog after drawing it, and some dialogs
+/// never, so a program that reports nothing, or anything else, refuses:
+/// Enter would confirm whatever the dialog has selected.
+#[test]
+fn input_while_working_needs_the_program_to_say_it_is_working() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let target = while_working_prompt_target();
+    replay
+        .apply_agent_state_report_at(working_report(), Instant::now())
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused,
+        "no program status"
+    );
+    for state in ["idle", "done", "error"] {
+        program_reports(&mut replay, state);
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Refused,
+            "{state}"
+        );
+    }
+    program_reports(&mut replay, "working");
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Eligible
+    );
+}
+
 /// The person's unsent text in the terminal holds the prompt back, and so
 /// does input submitted during the turn until a provider report shows the
 /// provider read it.
@@ -85,6 +123,7 @@ fn input_while_working_waits_for_the_persons_draft_and_unread_submit() {
     replay
         .apply_agent_state_report_at(working_report(), now)
         .unwrap();
+    program_reports(&mut replay, "working");
 
     replay
         .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
@@ -142,9 +181,7 @@ fn no_prompt_is_typed_into_a_dialog_the_program_reports_open() {
         replay
             .apply_agent_state_report_at(report, Instant::now())
             .unwrap();
-        replay
-            .ingest_output(b"\x1b]7501;state=blocked:app=claude-code\x07")
-            .unwrap();
+        program_reports(&mut replay, "blocked");
         assert_eq!(
             replay.agent_runtime_state().unwrap().attention,
             AgentRuntimeAttention::None,
@@ -156,9 +193,7 @@ fn no_prompt_is_typed_into_a_dialog_the_program_reports_open() {
             "{activity:?}"
         );
 
-        replay
-            .ingest_output(b"\x1b]7501;state=working:app=claude-code\x07")
-            .unwrap();
+        program_reports(&mut replay, "working");
         assert_eq!(
             replay.agent_prompt_admission(&target),
             AgentPromptAdmission::Eligible,

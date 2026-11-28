@@ -174,12 +174,17 @@ export function nativeAgentChatPendingIdleDeadline(
 				NATIVE_AGENT_PENDING_IDLE_GRACE_MS;
 }
 
+/** Text as a comparison sees it: whitespace runs collapsed, ends trimmed. */
+function comparableText(text: string): string {
+	return text.replace(/\s+/gu, " ").trim();
+}
+
 function trailingUserText(
 	transcript: ProviderConversationTranscriptV1,
 ): string | undefined {
 	for (let index = transcript.entries.length - 1; index >= 0; index -= 1) {
 		const entry = transcript.entries[index];
-		if (entry.role === "user") return entry.text.trim();
+		if (entry.role === "user") return comparableText(entry.text);
 	}
 	return undefined;
 }
@@ -195,7 +200,7 @@ export function nativeAgentChatPendingEchoed(
 ): boolean {
 	return (
 		pending.userEntriesAtSend === null &&
-		trailingUserText(transcript) === pending.text.trim()
+		trailingUserText(transcript) === comparableText(pending.text)
 	);
 }
 
@@ -248,8 +253,9 @@ export type NativeAgentChatComposerState =
 
 /** Input is offered while the Host reports a prompt that takes it with no
  * attention and no dialog the program reports open: an idle prompt, or a
- * working turn when the provider's prompt takes typed input during a turn
- * (`providerAcceptsInputWhileWorking`). The Host still decides admission; this
+ * working turn the program itself reports as working when the provider's
+ * prompt takes typed input during a turn and its Host negotiates that
+ * (`agentAcceptsInputWhileWorking`). The Host still decides admission; this
  * only explains why the composer is closed: an approval the chat shows is
  * answered there, any other attention in the terminal, and one sent prompt
  * waits to be seen before the next. */
@@ -291,7 +297,12 @@ export function nativeAgentChatComposerState({
 			reason: approvalShown ? "approval" : "attention",
 		};
 	}
-	if (state === "working" && !acceptsInputWhileWorking) {
+	// During a turn only the program's own word that it is working says its
+	// prompt, and no dialog, takes the text; the Host refuses otherwise too.
+	if (
+		state === "working" &&
+		!(acceptsInputWhileWorking && runtime.programStatus?.state === "working")
+	) {
 		return { kind: "disabled", reason: "working" };
 	}
 	if (pending && !pending.released) {
@@ -379,6 +390,17 @@ export function nativeAgentInputFailure(
 const INPUT_ERROR_COPY: Record<string, string> = {
 	agent_runtime_native_changed: "agents.nativeChat.error.changed",
 	hmux_agent_prompt_runtime_changed: "agents.nativeChat.error.changed",
+	// The Host inspection the send reads its conversation from: nothing was
+	// written in either case.
+	agent_runtime_native_authority_stale: "agents.nativeChat.error.changed",
+	hmux_runtime_identity_changed: "agents.nativeChat.error.changed",
+	hmux_descriptor_mismatch: "agents.nativeChat.error.changed",
+	hmux_agent_runtime_state_mismatch: "agents.nativeChat.error.changed",
+	hmux_provider_conversation_identity_mismatch:
+		"agents.nativeChat.error.changed",
+	hmux_descriptor_unavailable: "agents.nativeChat.error.refused",
+	hmux_descriptor_timeout: "agents.nativeChat.error.refused",
+	hmux_descriptor_malformed: "agents.nativeChat.error.refused",
 	agent_runtime_native_conversation_missing:
 		"agents.nativeChat.error.conversationMissing",
 	agent_runtime_native_request_invalid:
@@ -388,6 +410,21 @@ const INPUT_ERROR_COPY: Record<string, string> = {
 	agent_runtime_native_input_unconfirmed: "agents.nativeChat.error.unconfirmed",
 	backend_request_deadline_exceeded: "agents.nativeChat.error.unconfirmed",
 };
+
+/** Failures after which the prompt may already be in the terminal. */
+const UNCONFIRMED_INPUT: ReadonlySet<string> = new Set([
+	"agent_runtime_native_input_unconfirmed",
+	"backend_request_deadline_exceeded",
+]);
+
+/** Whether a failed send may still have reached the terminal: the composer
+ * then holds it like a sent prompt, so the provider never queues it twice,
+ * and keeps the draft in case it did not. */
+export function nativeAgentInputMayHaveBeenWritten({
+	code,
+}: NativeAgentInputFailure): boolean {
+	return UNCONFIRMED_INPUT.has(code);
+}
 
 export function presentNativeAgentInputError({
 	code,

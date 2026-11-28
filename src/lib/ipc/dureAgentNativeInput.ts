@@ -10,6 +10,7 @@ import {
 	isDureDomainIdV1,
 } from "./dureProtocolIdentity";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { isCanonicalDecimalString } from "@/lib/decimalString";
 
 export interface NativeAgentPromptTargetV1 {
 	readonly agentId: string;
@@ -21,6 +22,9 @@ export interface NativeAgentPromptTargetV1 {
 export interface NativeAgentPromptReceiptV1 {
 	readonly terminalEpoch: string;
 	readonly recordId: string | null;
+	/** The Host agent-state revision the prompt was admitted at, when the
+	 * Host names it. */
+	readonly admittedRevision?: string;
 }
 
 const MAX_PROMPT_BYTES = 64 * 1024;
@@ -111,6 +115,10 @@ export async function sendNativeAgentPrompt(
 	return {
 		terminalEpoch: target.expectedTerminalEpoch,
 		recordId: typeof receipt.recordId === "string" ? receipt.recordId : null,
+		...(typeof receipt.admittedRevision === "string" &&
+		isCanonicalDecimalString(receipt.admittedRevision)
+			? { admittedRevision: receipt.admittedRevision }
+			: {}),
 	};
 }
 

@@ -51,8 +51,8 @@ vi.mock("@/lib/ipc/conversations", () => ({
 		truncated: false,
 	}),
 }));
-vi.mock("@/lib/agents/providerInputWhileWorking", () => ({
-	providerAcceptsInputWhileWorking: () => mocks.acceptsInputWhileWorking,
+vi.mock("@/components/agents/useNativeAgentInputWhileWorking", () => ({
+	useNativeAgentInputWhileWorking: () => mocks.acceptsInputWhileWorking,
 }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
@@ -129,6 +129,10 @@ function runtime(
 					source: "provider_event",
 					lifecycle: "running",
 					activity: state === "working" ? "working" : "waiting",
+					// Claude Code says it is working through its own status.
+					...(state === "working"
+						? { programStatus: { state: "working" } }
+						: {}),
 					attention:
 						state === "blocked"
 							? "approval_required"
@@ -547,6 +551,43 @@ describe("Pro conversation view", () => {
 		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
 		expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull();
 		await waitFor(() => expect(send().disabled).toBe(false));
+	});
+
+	it("holds an unconfirmed send like a sent one so it is never queued twice", async () => {
+		mocks.acceptsInputWhileWorking = true;
+		mocks.send.mockRejectedValueOnce({
+			code: "agent_runtime_native_input_unconfirmed",
+		});
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		fireEvent.click(send());
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain(t("agents.nativeChat.error.unconfirmed"));
+		// It may be in the terminal already: shown queued, Send held, and the
+		// draft kept in case it is not.
+		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+		expect(composer().value).toBe("Also check the logs");
+		expect(send().disabled).toBe(true);
+	});
+
+	it("queues a message the Host admitted after the turn started, though the view showed it idle", async () => {
+		mocks.acceptsInputWhileWorking = true;
+		mocks.send.mockResolvedValueOnce({
+			terminalEpoch: "epoch-one",
+			recordId: "1",
+			admittedRevision: "2",
+		});
+		runtime("waiting", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		fireEvent.click(send());
+		expect(await screen.findByText(t("agents.chat.queuedInput"))).toBeTruthy();
 	});
 
 	it("never types into an approval while the agent works: the card answers it", async () => {

@@ -98,9 +98,9 @@ use hmux_host::local_protocol::{
 };
 #[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
-    AGENT_PROMPT_CAPABILITY, AgentPromptCapabilitySelection,
-    LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
-    select_managed_agent_prompt_capability,
+    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+    AgentPromptCapabilitySelection, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, select_managed_agent_prompt_capability,
 };
 use hmux_host::local_transport::{FrameReader, TransportError};
 #[cfg(test)]
@@ -386,6 +386,7 @@ fn managed_host_capabilities() -> Vec<String> {
         [
             AGENT_PROMPT_CAPABILITY,
             PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+            AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
             LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
         ]
         .map(str::to_string),
@@ -4795,6 +4796,10 @@ fn serve_client(
         .iter()
         .any(|capability| capability == PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
     #[cfg(feature = "terminal-state-stream")]
+    let agent_prompt_while_working = selected_capabilities
+        .iter()
+        .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
+    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_wheel = terminal_viewport_wheel_permitted(&selected_capabilities);
     #[cfg(feature = "terminal-state-stream")]
     let terminal_default_colors = terminal_default_colors_permitted(&selected_capabilities);
@@ -5193,6 +5198,8 @@ fn serve_client(
             #[cfg(feature = "terminal-state-stream")]
             process_observed_agent_prompt,
             #[cfg(feature = "terminal-state-stream")]
+            agent_prompt_while_working,
+            #[cfg(feature = "terminal-state-stream")]
             draft_guarded_input,
             #[cfg(feature = "terminal-state-stream")]
             attention_response_input,
@@ -5259,6 +5266,8 @@ struct ClientPermissions {
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     #[cfg(feature = "terminal-state-stream")]
     process_observed_agent_prompt: bool,
+    #[cfg(feature = "terminal-state-stream")]
+    agent_prompt_while_working: bool,
     #[cfg(feature = "terminal-state-stream")]
     draft_guarded_input: bool,
     #[cfg(feature = "terminal-state-stream")]
@@ -5349,6 +5358,7 @@ fn client_read_loop(
                         input: permissions.terminal_input_intents,
                         agent_prompt: permissions.agent_prompt,
                         process_observed_agent_prompt: permissions.process_observed_agent_prompt,
+                        agent_prompt_while_working: permissions.agent_prompt_while_working,
                         draft_guarded_input: permissions.draft_guarded_input,
                         attention_response_input: permissions.attention_response_input,
                         wheel: permissions.terminal_viewport_wheel,

@@ -4,7 +4,9 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws: they never change Host-owned
-//! agent semantics, and they are published only beside a running agent.
+//! agent semantics, and they are published only beside a running agent. Agent
+//! prompt admission uses them in one way only, to refuse (see
+//! `TerminalReplay::program_state`).
 mod records;
 mod report;
 
@@ -112,13 +114,12 @@ impl ProgramStatus {
 }
 
 impl TerminalReplay {
-    /// Whether the program reports itself blocked on a dialog: text and
-    /// Enter written now would answer it. A refusal is all this decides; it
-    /// never changes Host-owned agent semantics.
-    pub(super) fn program_reports_dialog(&self) -> bool {
-        self.program_status
-            .root()
-            .is_some_and(|status| status.state == ProgramStatusState::Blocked)
+    /// What the program last reported about itself, if anything. Agent
+    /// prompt admission reads it only to refuse: a program blocked on a
+    /// dialog, or one that does not say it is working during a turn, takes no
+    /// prompt. It never changes Host-owned agent semantics.
+    pub(super) fn program_state(&self) -> Option<ProgramStatusState> {
+        self.program_status.root().map(|status| status.state)
     }
 
     /// Program status is published only beside a running agent.

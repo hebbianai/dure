@@ -347,6 +347,7 @@ mod tests {
             input: true,
             agent_prompt: Some(AgentPromptCapabilitySelection::Targeted),
             process_observed_agent_prompt: true,
+            agent_prompt_while_working: true,
             draft_guarded_input: false,
             attention_response_input: false,
             wheel,

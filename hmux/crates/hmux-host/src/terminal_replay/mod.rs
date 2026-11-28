@@ -37,7 +37,7 @@ use crate::local_protocol::{
     AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentIdentityProjection, AgentProvider,
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection, AgentRuntimeStateSource, ExecutionLocation,
-    ExecutionLocationProjection, ExecutionLocationSource, OutputDelta,
+    ExecutionLocationProjection, ExecutionLocationSource, OutputDelta, ProgramStatusState,
     ProviderConversationIdentityProjection, ProviderConversationIdentitySource, ReconnectCursor,
     RecoveredPresentation, ReplayGap, SessionFence, TerminalDefaultColors,
     WorkingDirectoryProjection,
@@ -147,9 +147,9 @@ struct TerminalPromptFacts {
     /// A bare Escape reached a provider-reported working turn; see
     /// `TerminalReplay::record_controller_interrupt_request`.
     interrupt_requested: bool,
-    /// The program reports itself blocked on a dialog (a permission, a
-    /// question, a sign-in) through its own status.
-    program_dialog_open: bool,
+    /// What the program last reported about itself through its own status
+    /// (OSC 7501), if anything.
+    program_state: Option<ProgramStatusState>,
 }
 
 fn runtime_agent_prompt_admission(
@@ -165,12 +165,16 @@ fn runtime_agent_prompt_admission(
     // operations, but the provider's prompt itself accepts input. So does a
     // turn a person interrupted with Escape, which the provider never reports;
     // see `TerminalReplay::record_controller_interrupt_request`. A provider
-    // whose prompt takes input during a turn accepts it while working too;
-    // its submit is then input submitted over that turn, as a person's is.
+    // whose prompt takes input during a turn accepts it while working too,
+    // but only while the program itself says it is working: its provider
+    // reports a dialog after drawing it, and some dialogs never, so silence
+    // refuses. Its submit is then input submitted over that turn, as a
+    // person's is.
     let prompt_accepts_input = runtime.activity == AgentRuntimeActivity::Waiting
         || runtime.background_work
         || terminal.interrupt_requested
-        || target.accepts_input_while_working();
+        || (target.accepts_input_while_working()
+            && terminal.program_state == Some(ProgramStatusState::Working));
     // A question or an approval would take the prompt as its answer. A failed
     // turn is over instead: the provider is back at its own prompt and does
     // not retry, so another message is how its conversation continues, just
@@ -183,7 +187,8 @@ fn runtime_agent_prompt_admission(
     };
     // So would a dialog the program itself reports open, whether or not its
     // adapter reported it. A fresh brief keeps its own startup gate.
-    let dialog_admits_prompt = target.is_fresh() || !terminal.program_dialog_open;
+    let dialog_admits_prompt =
+        target.is_fresh() || terminal.program_state != Some(ProgramStatusState::Blocked);
     if runtime.lifecycle != AgentRuntimeLifecycle::Running
         || !attention_admits_prompt
         || !dialog_admits_prompt
@@ -1269,7 +1274,7 @@ impl TerminalReplay {
     fn terminal_prompt_facts(&self) -> TerminalPromptFacts {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
-            program_dialog_open: self.program_reports_dialog(),
+            program_state: self.program_state(),
         }
     }
 
