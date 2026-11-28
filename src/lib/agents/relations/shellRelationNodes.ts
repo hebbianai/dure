@@ -42,7 +42,7 @@ export interface ShellRelationNode {
 
 /** The plain shell panes among `panes` that hold an Hmux Session, in order.
  * Several panes may hold one Session; each is its own node. */
-export function shellRelationNodes(
+function shellRelationNodes(
 	panes: readonly SpacePane[],
 ): ShellRelationNode[] {
 	return panes.flatMap((pane) =>
