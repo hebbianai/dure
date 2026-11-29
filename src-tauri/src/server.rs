@@ -654,10 +654,8 @@ fn write_server_descriptor(dir: &Path, descriptor: &ServerDescriptor) -> std::io
             }
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(&path)?;
-        }
+        // Replaces an existing descriptor in one step on every platform, so a
+        // reader never finds it missing.
         std::fs::rename(&temporary_path, path)
     })();
     if result.is_err() {
@@ -1229,10 +1227,10 @@ pub fn start(
         }
         // The listener gave up. Say so in the descriptor, where a CLI that can
         // no longer reach the app looks.
-        descriptor.local_api = Some(server.health().clone());
-        if let Err(error) = write_server_descriptor(&control_dir, &descriptor) {
-            eprintln!("could not mark the Dure CLI server descriptor unhealthy: {error}");
-        }
+        server.publish_failure(|health| {
+            descriptor.local_api = Some(health.clone());
+            write_server_descriptor(&control_dir, &descriptor)
+        });
         // Keep the published address reserved until the app exits, so no other
         // process can take the port and receive the CLI's bearer tokens.
         std::mem::forget(server);

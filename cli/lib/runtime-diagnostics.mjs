@@ -21,6 +21,7 @@ import { resolveChannelCommand } from "./dure-cli-channel-launcher.mjs";
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
 import { parsePaneRecoveryDiagnostics } from "./contracts/pane-recovery-diagnostics.mjs";
 import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
+import { processExists } from "./process-exists.mjs";
 
 const DEPRECATED_COMMANDS = new Set(["hebbian-ade", "hebbian-ide"]);
 const MAX_JSON_BYTES = 64 * 1024;
@@ -380,6 +381,7 @@ export async function inspectAppRuntime({
   descriptorPath,
   fetchImpl = loopbackFetch,
   timeoutMs = 2_500,
+  isAlive = processExists,
 }) {
   const rawDescriptor = regularJson(descriptorPath);
   if (!rawDescriptor) {
@@ -411,10 +413,12 @@ export async function inspectAppRuntime({
     timeoutMs,
   );
   if (ping.error || !ping.ok || !pingMatchesFence(ping.body, descriptor.fence)) {
-    // An app whose listener gave up says so in its descriptor.
+    // An app whose listener gave up says so in its descriptor, which outlives
+    // the app if it then quits.
     const localApi = parseLocalApiHealth(rawDescriptor.localApi);
+    const listenerFailed = localApi?.state === "failed" && isAlive(descriptor.public.processId);
     return {
-      state: localApi?.state === "failed" ? "listener_failed" : "stale_descriptor",
+      state: listenerFailed ? "listener_failed" : "stale_descriptor",
       ...descriptor.public,
       ...(localApi ? { localApi } : {}),
       compatibility: { state: "unavailable", mode: null },
@@ -622,7 +626,7 @@ function formatLocalApi(localApi) {
   if (!localApi) return ["  local_api: unknown"];
   const failure = localApi.lastFailure;
   return [
-    `  local_api: ${localApi.state} (restarts ${localApi.restarts})`,
+    `  local_api: ${localApi.state} (restarts ${localApi.restarts}, skipped probes ${localApi.skippedProbes})`,
     ...(failure ? [
       `  local_api_last_failure: ${label(failure.reason)} (open descriptors ${label(failure.openDescriptors)}, threads ${label(failure.threads)}, at ${new Date(failure.atUnixMs).toISOString()})`,
     ] : []),

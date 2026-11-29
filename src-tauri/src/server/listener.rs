@@ -5,15 +5,17 @@ use std::fmt::Display;
 use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use tiny_http::{Method, Request, Response, Server};
+use tiny_http::{Request, Response, Server};
 
 pub(super) use supervision::ListenerHealth;
 use supervision::{probe_reached_a_stopped_listener, ListenerFailure, Supervision};
 
-/// Answered here and never passed on, so it reaches no route or token check.
-const PROBE_PATH: &str = "/.listener/probe";
+/// Probes go to this path followed by a nonce. The listener answers them
+/// itself, so they reach no route or token check.
+const PROBE_PATH: &str = "/.listener/probe/";
 /// Bounds connecting and writing to the listener's own loopback address.
 const PROBE_IO_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -22,18 +24,19 @@ const PROBE_IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// tiny_http's accept thread can end without telling `recv()`: it panics when
 /// cloning an accepted connection or starting a worker thread fails. Linux
 /// reserves the descriptor for a waiting accept() in advance, so there running
-/// out of descriptors always ends the thread this way. Requests
-/// on connections it accepted earlier keep arriving, so only a connection
-/// accepted now proves it still runs. The retained socket stays bound, so
-/// new connections queue unaccepted; on macOS, once the backlog is full, each
-/// new connection is accepted by the kernel and reset.
+/// out of descriptors always ends the thread this way. Requests on connections
+/// it accepted earlier keep arriving, so only a connection accepted now proves
+/// it still runs. The retained socket stays bound, so new connections queue
+/// unaccepted; on macOS, once the backlog is full, each new connection is
+/// accepted by the kernel and reset.
 enum Liveness {
     /// The next probe is due at this instant.
     Scheduled { probe_at: Instant },
-    /// A probe went out and must come through before `deadline`. Its
-    /// connection stays open until then.
+    /// A probe went out and must come through before `deadline`. Only a
+    /// request carrying `nonce` counts. Its connection stays open until then.
     Probing {
         deadline: Instant,
+        nonce: String,
         _connection: TcpStream,
     },
 }
@@ -57,6 +60,10 @@ pub(super) struct LocalApiListener {
     // Retain the bound socket when tiny_http stops its accept thread. Rebinding
     // could lose the published address to another process during recovery.
     listener: TcpListener,
+    /// A duplicate of `listener`, held only so that closing it frees a
+    /// descriptor when the listener needs one and none is left: for its own
+    /// probe, and to publish that it gave up.
+    spare: Option<TcpListener>,
     address: SocketAddr,
     server: Option<Server>,
     supervision: Supervision,
@@ -74,9 +81,11 @@ impl LocalApiListener {
     fn bind_supervised(port: u16, supervision: Supervision) -> io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let address = listener.local_addr()?;
+        let spare = Some(listener.try_clone()?);
         let server = Some(Self::accept_server(&listener)?);
         Ok(Self {
             listener,
+            spare,
             address,
             server,
             liveness: Liveness::scheduled(&supervision),
@@ -88,6 +97,37 @@ impl LocalApiListener {
 
     pub(super) fn health(&self) -> &ListenerHealth {
         &self.health
+    }
+
+    /// Once the listener has given up: runs `publish` until it succeeds,
+    /// freeing the spare descriptor just before each attempt, because giving up
+    /// usually follows running out of descriptors. Waits 1 s, doubling to 60 s,
+    /// between attempts and reports only the first error.
+    pub(super) fn publish_failure(
+        &mut self,
+        mut publish: impl FnMut(&ListenerHealth) -> io::Result<()>,
+    ) {
+        let mut attempts = 0;
+        loop {
+            self.spare = None;
+            let Err(error) = publish(&self.health) else {
+                return;
+            };
+            attempts += 1;
+            if attempts == 1 {
+                eprintln!(
+                    "could not publish that the Dure local API listener gave up; retrying: {error}"
+                );
+            }
+            self.restore_spare();
+            std::thread::sleep(self.supervision.publish_backoff.after(attempts));
+        }
+    }
+
+    fn restore_spare(&mut self) {
+        if self.spare.is_none() {
+            self.spare = self.listener.try_clone().ok();
+        }
     }
 
     fn accept_server(listener: &TcpListener) -> io::Result<Server> {
@@ -104,46 +144,85 @@ impl LocalApiListener {
             .map_err(io::Error::other)
     }
 
-    fn probe(address: SocketAddr) -> io::Result<TcpStream> {
+    /// Connects to the listener's own address and sends a probe carrying a
+    /// fresh nonce.
+    fn probe(address: SocketAddr) -> io::Result<(String, TcpStream)> {
+        let nonce = crate::random_token::gen_token()?;
         let mut connection = TcpStream::connect_timeout(&address, PROBE_IO_TIMEOUT)?;
         connection.set_write_timeout(Some(PROBE_IO_TIMEOUT))?;
         write!(
             connection,
-            "GET {PROBE_PATH} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+            "GET {PROBE_PATH}{nonce} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
         )?;
-        Ok(connection)
+        Ok((nonce, connection))
     }
 
-    /// Sends a due probe, or stops the accept thread when an outstanding probe
-    /// is overdue. Returns `false` once the listener has given up.
+    /// Probes once more with the spare descriptor freed when the first probe
+    /// could not get a socket of its own.
+    fn probe_with_spare(&mut self) -> io::Result<(String, TcpStream)> {
+        let probed = Self::probe(self.address);
+        let out_of_sockets =
+            matches!(&probed, Err(error) if !probe_reached_a_stopped_listener(error));
+        if !out_of_sockets || self.spare.is_none() {
+            return probed;
+        }
+        self.spare = None;
+        let probed = Self::probe(self.address);
+        self.restore_spare();
+        probed
+    }
+
+    /// Runs when the next check is due: sends a probe, or stops the accept
+    /// thread whose probe is overdue. Returns `false` once the listener has
+    /// given up.
     fn check_liveness(&mut self) -> bool {
-        let now = Instant::now();
-        let probe_deadline = self.supervision.probe_deadline;
-        match self.liveness {
-            Liveness::Scheduled { probe_at } if now >= probe_at => {
-                match Self::probe(self.address) {
-                    Ok(connection) => {
-                        self.liveness = Liveness::Probing {
-                            deadline: now + probe_deadline,
-                            _connection: connection,
-                        };
-                        true
-                    }
-                    Err(error) if probe_reached_a_stopped_listener(&error) => {
-                        self.stop(format_args!("its own probe could not connect: {error}"))
-                    }
-                    // The probe could not get a socket of its own. That says
-                    // nothing about the accept thread; try again later.
-                    Err(_) => {
-                        self.liveness = Liveness::scheduled(&self.supervision);
-                        true
-                    }
-                }
+        if let Liveness::Probing { .. } = self.liveness {
+            let deadline = self.supervision.probe_deadline;
+            return self.stop(format_args!(
+                "accept thread stopped; its own probe did not arrive within {deadline:?}"
+            ));
+        }
+        self.restore_spare();
+        match self.probe_with_spare() {
+            Ok((nonce, connection)) => {
+                self.health.record_probe_sent();
+                self.liveness = Liveness::Probing {
+                    deadline: Instant::now() + self.supervision.probe_deadline,
+                    nonce,
+                    _connection: connection,
+                };
+                true
             }
-            Liveness::Probing { deadline, .. } if now >= deadline => self.stop(format_args!(
-                "accept thread stopped; its own probe did not arrive within {probe_deadline:?}"
-            )),
-            _ => true,
+            Err(error) if probe_reached_a_stopped_listener(&error) => {
+                self.stop(format_args!("its own probe could not connect: {error}"))
+            }
+            // Not even the spare descriptor gave the probe a socket. That says
+            // nothing about the accept thread; try again later.
+            Err(error) => {
+                if self.health.record_probe_skipped() {
+                    let (open_descriptors, threads) = process_resources();
+                    eprintln!(
+                        "Dure local API listener could not probe itself: {}",
+                        ListenerFailure::now(error, open_descriptors, threads)
+                    );
+                }
+                self.liveness = Liveness::scheduled(&self.supervision);
+                true
+            }
+        }
+    }
+
+    /// Counts a probe that came through on the current accept thread. Probes
+    /// with any other nonce are answered too, but prove nothing: an old
+    /// keep-alive connection could carry them.
+    fn answer_probe(&mut self, request: Request) {
+        let current = matches!(&self.liveness, Liveness::Probing { nonce, .. }
+            if request.url().strip_prefix(PROBE_PATH) == Some(nonce.as_str()));
+        let _ = request.respond(Response::empty(204));
+        if current {
+            self.health.record_probe_delivered();
+            self.liveness = Liveness::scheduled(&self.supervision);
+            self.restore_spare();
         }
     }
 
@@ -156,6 +235,9 @@ impl LocalApiListener {
         if let Some(server) = self.server.take() {
             retire(server);
         }
+        // Close an outstanding probe now: it may hold the one free descriptor
+        // that counting resources and the resume need.
+        self.liveness = Liveness::scheduled(&self.supervision);
         self.fail("Dure local API listener stopped", reason)
     }
 
@@ -165,6 +247,7 @@ impl LocalApiListener {
             Ok(server) => {
                 self.server = Some(server);
                 self.liveness = Liveness::scheduled(&self.supervision);
+                self.restore_spare();
                 self.health.record_restart();
                 eprintln!(
                     "Dure local API listener resumed accepting (restart {})",
@@ -204,28 +287,25 @@ impl Iterator for LocalApiListener {
     /// Returns `None` only once the listener has given up.
     fn next(&mut self) -> Option<Request> {
         loop {
-            let Some(server) = &self.server else {
-                if !self.resume() {
-                    return None;
+            let serving = match &self.server {
+                None => self.resume(),
+                // Checked when due, even while requests keep arriving.
+                Some(_) if Instant::now() >= self.liveness.next_check() => self.check_liveness(),
+                Some(server) => {
+                    let wait = self
+                        .liveness
+                        .next_check()
+                        .saturating_duration_since(Instant::now());
+                    match server.recv_timeout(wait) {
+                        Ok(Some(request)) if request.url().starts_with(PROBE_PATH) => {
+                            self.answer_probe(request);
+                            true
+                        }
+                        Ok(Some(request)) => return Some(request),
+                        Ok(None) => true,
+                        Err(error) => self.stop(error),
+                    }
                 }
-                continue;
-            };
-            let wait = self
-                .liveness
-                .next_check()
-                .saturating_duration_since(Instant::now());
-            let serving = match server.recv_timeout(wait) {
-                Ok(Some(request))
-                    if request.method() == &Method::Get && request.url() == PROBE_PATH =>
-                {
-                    let _ = request.respond(Response::empty(204));
-                    self.health.record_probe_delivered();
-                    self.liveness = Liveness::scheduled(&self.supervision);
-                    true
-                }
-                Ok(Some(request)) => return Some(request),
-                Ok(None) => self.check_liveness(),
-                Err(error) => self.stop(error),
             };
             if !serving {
                 return None;
@@ -236,11 +316,21 @@ impl Iterator for LocalApiListener {
 
 /// Drops a replaced server away from the request thread. Its `Drop` connects
 /// to its own address to wake the accept thread, and with a full backlog that
-/// connect can block for minutes. If no thread can start, it is dropped here.
+/// connect can block for minutes. Without a thread to drop it on, the server
+/// is leaked instead.
 fn retire(server: Server) {
-    let _ = std::thread::Builder::new()
+    let (handoff, retiring) = mpsc::channel::<Server>();
+    let spawned = std::thread::Builder::new()
         .name("dure-local-api-retire".into())
-        .spawn(move || drop(server));
+        .spawn(move || drop(retiring.recv()));
+    match spawned {
+        Ok(_) => {
+            if let Err(mpsc::SendError(server)) = handoff.send(server) {
+                std::mem::forget(server);
+            }
+        }
+        Err(_) => std::mem::forget(server),
+    }
 }
 
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
@@ -266,6 +356,7 @@ fn process_resources() -> (Option<u32>, Option<u32>) {
 
 #[cfg(test)]
 mod tests {
+    use super::supervision::Backoff;
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpStream};
@@ -472,7 +563,8 @@ mod tests {
     fn api_recovers_after_descriptor_exhaustion() {
         if in_subprocess() {
             limit_descriptors();
-            let listener = LocalApiListener::bind_supervised(0, FAST).unwrap();
+            // No probe runs within the test, so only accept() meets EMFILE.
+            let listener = LocalApiListener::bind(0).unwrap();
             let address = listener.address;
             serve_in_background(listener);
             let files = exhaust_descriptors();
@@ -516,10 +608,14 @@ mod tests {
             let mut files = exhaust_descriptors();
             leave_one_descriptor_for_accept(&mut files);
             println!("ONE_FREE {address}");
+            await_command("exhaust");
+            // Take what the dead accept thread released, then serve: its
+            // probes now have no descriptor but the spare.
+            files.extend(exhaust_descriptors());
+            serve_in_background(listener);
+            println!("SERVING");
             await_command("release");
             drop(files);
-            // Serve only now, so no probe takes the one free descriptor first.
-            serve_in_background(listener);
             println!("RELEASED");
             await_command("done");
             return;
@@ -535,17 +631,56 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
             outcome => panic!("the accepted connection must be closed unanswered: {outcome:?}"),
         }
+        child.send("exhaust");
+        await_line(&child.output, "SERVING");
+        // Found while descriptors are still exhausted.
+        let report = await_line(&child.errors, "Dure local API listener stopped: ");
+        assert!(report.contains("its own probe did not arrive"), "{report}");
+        assert_counts_reported(&report);
         child.send("release");
         await_line(&child.output, "RELEASED");
 
         let response = get_ping(address);
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(response.ends_with("available"), "{response}");
-        let report = await_line(&child.errors, "Dure local API listener stopped: ");
-        assert!(report.contains("its own probe did not arrive"), "{report}");
-        assert_counts_reported(&report);
         await_line(&child.errors, "Dure local API listener resumed accepting");
         child.finish();
+    }
+
+    /// Giving up usually follows running out of descriptors, and writing the
+    /// mark needs one: the spare is freed for it.
+    #[cfg(unix)]
+    #[test]
+    fn the_give_up_mark_lands_while_descriptors_are_exhausted() {
+        if in_subprocess() {
+            let mark = std::env::temp_dir()
+                .join(format!("dure-local-api-mark-{}.json", std::process::id()));
+            limit_descriptors();
+            let mut listener = LocalApiListener::bind(0).unwrap();
+            let files = exhaust_descriptors();
+            listener.publish_failure(|health| {
+                let file = std::fs::File::create(&mark)?;
+                serde_json::to_writer(file, health).map_err(io::Error::from)
+            });
+            drop(files);
+            println!("PUBLISHED {}", std::fs::read_to_string(&mark).unwrap());
+            std::fs::remove_file(&mark).unwrap();
+            await_command("done");
+            return;
+        }
+        let child = Subprocess::start(
+            "server::listener::tests::the_give_up_mark_lands_while_descriptors_are_exhausted",
+        );
+        let published: serde_json::Value =
+            serde_json::from_str(&await_line(&child.output, "PUBLISHED ")).unwrap();
+        assert_eq!(published["state"], "serving");
+        let (_, errors) = child.finish();
+        assert!(
+            !errors
+                .iter()
+                .any(|line| line.starts_with("could not publish")),
+            "the first attempt must succeed: {errors:?}"
+        );
     }
 
     /// Each restored accept thread stops again before serving a probe: the
@@ -558,7 +693,10 @@ mod tests {
             Supervision {
                 probe_interval: Duration::from_millis(20),
                 probe_deadline: Duration::from_millis(100),
-                backoff_initial: Duration::from_millis(10),
+                resume_backoff: Backoff {
+                    initial: Duration::from_millis(10),
+                    max: Duration::from_millis(40),
+                },
                 failure_budget: 3,
                 ..Supervision::DEFAULT
             },

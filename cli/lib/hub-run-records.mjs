@@ -4,6 +4,7 @@
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { processExists } from "./process-exists.mjs";
 
 export const HUB_LAUNCH_REASON_ENVIRONMENT = "DURE_HUB_LAUNCH_REASON";
 const HUB_RUNS_DIRECTORY = "hub-runs";
@@ -104,15 +105,6 @@ export function normalizeHubRunRecord(value) {
     return null;
   }
   return record;
-}
-
-function processExists(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
 }
 
 function readRecords(directory) {

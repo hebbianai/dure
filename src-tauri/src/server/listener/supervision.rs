@@ -10,6 +10,21 @@ use serde::Serialize;
 /// Matches the CLI's bound in `cli/lib/contracts/local-api-health.mjs`.
 const MAX_REASON_CHARS: usize = 512;
 
+/// A wait that starts at `initial` and doubles with each attempt, up to `max`.
+#[derive(Clone, Copy)]
+pub(super) struct Backoff {
+    pub(super) initial: Duration,
+    pub(super) max: Duration,
+}
+
+impl Backoff {
+    /// The wait after `attempts` consecutive failed attempts.
+    pub(super) fn after(&self, attempts: u32) -> Duration {
+        let doublings = attempts.saturating_sub(1).min(31);
+        self.initial.saturating_mul(1 << doublings).min(self.max)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Supervision {
     /// How often the listener sends a request to its own address.
@@ -17,13 +32,13 @@ pub(super) struct Supervision {
     /// How long that request may take to come through before the accept
     /// thread counts as stopped.
     pub(super) probe_deadline: Duration,
-    /// Wait before the first resume after a failure. It doubles with each
-    /// consecutive failure, up to `backoff_max`.
-    pub(super) backoff_initial: Duration,
-    pub(super) backoff_max: Duration,
+    /// Wait between resumes after consecutive failures.
+    pub(super) resume_backoff: Backoff,
     /// Consecutive failures (stops and failed resumes with no probe delivered
     /// in between) after which the listener stops retrying.
     pub(super) failure_budget: u32,
+    /// Wait between attempts to publish that the listener gave up.
+    pub(super) publish_backoff: Backoff,
 }
 
 impl Supervision {
@@ -32,17 +47,16 @@ impl Supervision {
     pub(super) const DEFAULT: Self = Self {
         probe_interval: Duration::from_secs(20),
         probe_deadline: Duration::from_secs(10),
-        backoff_initial: Duration::from_millis(250),
-        backoff_max: Duration::from_secs(30),
+        resume_backoff: Backoff {
+            initial: Duration::from_millis(250),
+            max: Duration::from_secs(30),
+        },
         failure_budget: 12,
+        publish_backoff: Backoff {
+            initial: Duration::from_secs(1),
+            max: Duration::from_secs(60),
+        },
     };
-
-    fn backoff(&self, consecutive_failures: u32) -> Duration {
-        let doublings = consecutive_failures.saturating_sub(1).min(31);
-        self.backoff_initial
-            .saturating_mul(1 << doublings)
-            .min(self.backoff_max)
-    }
 }
 
 /// Whether a failed probe shows that the listener stopped accepting.
@@ -137,7 +151,13 @@ pub(in crate::server) struct ListenerHealth {
     /// Accept threads replaced since the app started.
     restarts: u32,
     consecutive_failures: u32,
+    /// Probes that could not get a socket of their own, even with the spare
+    /// descriptor freed for them.
+    skipped_probes: u32,
     last_failure: Option<ListenerFailure>,
+    /// Probes skipped since the last one that went out.
+    #[serde(skip)]
+    skipped_in_a_row: u32,
 }
 
 impl ListenerHealth {
@@ -146,7 +166,9 @@ impl ListenerHealth {
             state: ListenerState::Serving,
             restarts: 0,
             consecutive_failures: 0,
+            skipped_probes: 0,
             last_failure: None,
+            skipped_in_a_row: 0,
         }
     }
 
@@ -163,7 +185,7 @@ impl ListenerHealth {
             self.state = ListenerState::Failed;
             return None;
         }
-        Some(supervision.backoff(self.consecutive_failures))
+        Some(supervision.resume_backoff.after(self.consecutive_failures))
     }
 
     pub(super) fn record_restart(&mut self) {
@@ -173,6 +195,18 @@ impl ListenerHealth {
     /// A probe came through: the current accept thread serves.
     pub(super) fn record_probe_delivered(&mut self) {
         self.consecutive_failures = 0;
+    }
+
+    pub(super) fn record_probe_sent(&mut self) {
+        self.skipped_in_a_row = 0;
+    }
+
+    /// Records a probe that could not get a socket. Returns `true` for the
+    /// first one since a probe last went out.
+    pub(super) fn record_probe_skipped(&mut self) -> bool {
+        self.skipped_probes = self.skipped_probes.saturating_add(1);
+        self.skipped_in_a_row = self.skipped_in_a_row.saturating_add(1);
+        self.skipped_in_a_row == 1
     }
 
     pub(super) fn restarts(&self) -> u32 {
@@ -244,12 +278,35 @@ mod tests {
         health.record_probe_delivered();
         assert_eq!(
             health.record_failure(&supervision, failure("stopped again")),
-            Some(supervision.backoff_initial)
+            Some(supervision.resume_backoff.initial)
         );
 
         let published = serde_json::to_value(&health).unwrap();
         assert_eq!(published["state"], "serving");
         assert_eq!(published["restarts"], 1);
+    }
+
+    #[test]
+    fn publishing_a_give_up_waits_from_1_s_up_to_60_s() {
+        let delays: Vec<_> = (1..=8)
+            .map(|attempt| {
+                Supervision::DEFAULT
+                    .publish_backoff
+                    .after(attempt)
+                    .as_secs()
+            })
+            .collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
+    }
+
+    #[test]
+    fn only_the_first_skipped_probe_of_a_streak_is_reported() {
+        let mut health = ListenerHealth::new();
+        assert!(health.record_probe_skipped());
+        assert!(!health.record_probe_skipped());
+        health.record_probe_sent();
+        assert!(health.record_probe_skipped());
+        assert_eq!(serde_json::to_value(&health).unwrap()["skippedProbes"], 3);
     }
 
     #[test]

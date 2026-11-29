@@ -718,7 +718,7 @@ async function cmdDiagnostics(opts) {
   const hub = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
-    appProcessId: app.state === "running" ? app.processId : null,
+    appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
     sessionProcessId: process.pid,
     responsibleProcessId: readResponsibleProcessId(process.pid),
     controlDirectory: APP_CONTROL_DIR,

@@ -380,14 +380,17 @@ describe("Dure runtime diagnostics", () => {
   it("reports a listener that gave up from its descriptor when the app cannot be reached", async () => {
     const root = temporaryDirectory("dure-listener-failed-diagnostics-");
     const descriptorPath = path.join(root, "server.json");
-    const localApi = { state: "failed", restarts: 3, consecutiveFailures: 12, lastFailure: {
-      atUnixMs: 1_790_000_000_000, reason: "accept thread stopped; its own probe did not arrive within 10s",
-      openDescriptors: 256, threads: 41 } };
+    const localApi = { state: "failed", restarts: 3, consecutiveFailures: 12, skippedProbes: 2,
+      lastFailure: {
+        atUnixMs: 1_790_000_000_000, reason: "accept thread stopped; its own probe did not arrive within 10s",
+        openDescriptors: 256, threads: 41 } };
     fs.writeFileSync(descriptorPath, JSON.stringify(serverDescriptor({ localApi })));
     const fetchImpl = vi.fn(async () => { throw new TypeError("fetch failed"); });
+    const isAlive = vi.fn(() => true);
 
-    const app = await inspectAppRuntime({ descriptorPath, fetchImpl });
-    expect(app).toMatchObject({ state: "listener_failed", localApi,
+    const app = await inspectAppRuntime({ descriptorPath, fetchImpl, isAlive });
+    expect(isAlive).toHaveBeenCalledWith(42);
+    expect(app).toMatchObject({ state: "listener_failed", processId: 42, localApi,
       compatibility: { state: "unavailable" } });
     const report = createDiagnosticReport({
       cli: { pathMatchesCurrent: true }, app, hmux: { compatible: true },
@@ -395,15 +398,29 @@ describe("Dure runtime diagnostics", () => {
     expect(report.issues).toEqual(["app_listener_failed"]);
     expect(report.recovery.steps.join(" ")).toContain("quit and reopen the app");
     const text = formatDiagnosticReport(report);
-    expect(text).toContain("local_api: failed (restarts 3)");
+    expect(text).toContain("local_api: failed (restarts 3, skipped probes 2)");
     expect(text).toContain("local_api_last_failure: accept thread stopped; its own probe did not arrive within 10s (open descriptors 256, threads 41, at 2026-09-21T");
+  });
+
+  it("does not call an app whose listener gave up running once its process is gone", async () => {
+    const root = temporaryDirectory("dure-listener-failed-exited-diagnostics-");
+    const descriptorPath = path.join(root, "server.json");
+    const localApi = { state: "failed", restarts: 0, consecutiveFailures: 12, skippedProbes: 0,
+      lastFailure: null };
+    fs.writeFileSync(descriptorPath, JSON.stringify(serverDescriptor({ localApi })));
+
+    const app = await inspectAppRuntime({
+      descriptorPath, fetchImpl: async () => { throw new TypeError("fetch failed"); },
+      isAlive: () => false,
+    });
+    expect(app).toMatchObject({ state: "stale_descriptor", localApi });
   });
 
   it("shows the listener's restarts that a running app reports in /ping", async () => {
     const root = temporaryDirectory("dure-listener-restarts-diagnostics-");
     const descriptorPath = path.join(root, "server.json");
     fs.writeFileSync(descriptorPath, JSON.stringify(serverDescriptor()));
-    const localApi = { state: "serving", restarts: 1, consecutiveFailures: 0, lastFailure: {
+    const localApi = { state: "serving", restarts: 1, consecutiveFailures: 0, skippedProbes: 0, lastFailure: {
       atUnixMs: 1_790_000_000_000, reason: "Too many open files (os error 24)",
       openDescriptors: null, threads: null } };
     const fetchImpl = async (url) => response(String(url).endsWith("/ping")
@@ -415,7 +432,7 @@ describe("Dure runtime diagnostics", () => {
     const text = formatDiagnosticReport(createDiagnosticReport({
       cli: { pathMatchesCurrent: true }, app, hmux: { compatible: true },
     }));
-    expect(text).toContain("local_api: serving (restarts 1)");
+    expect(text).toContain("local_api: serving (restarts 1, skipped probes 0)");
     expect(text).toContain("(open descriptors unknown, threads unknown, at ");
   });
 
