@@ -23,6 +23,7 @@
 
 use super::conversation::BoxRoute;
 use super::layout::LayoutState;
+use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
     AgentInputReceiptV1, AgentInteractionBindingV1, AgentPendingAnswerReceiptV1,
     AgentPendingAnswerStateV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
@@ -34,9 +35,8 @@ use dure_hub_protocol::agent_chat::{
     encode_action, encode_timeline, encode_watch_event, valid_action_id, AgentChatAnswer,
     AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending, AgentChatPendingKind,
     AgentChatQuestion, AgentChatQueued, AgentChatRefusal, AgentChatRole, AgentChatStatus,
-    AgentChatTimeline, AgentChatToolState, AgentChatTurn, AgentChatWatchSignal,
-    HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
-    MAX_AGENT_CHAT_ITEMS,
+    AgentChatTimeline, AgentChatToolState, AgentChatTurn, HubAgentChatActionResult,
+    HubAgentChatTimelineResult, HubAgentChatWatchEvent, MAX_AGENT_CHAT_ITEMS,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A failed backend request, by the backend's or the transport's code.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,13 +79,6 @@ pub struct ChatChanges {
     _subscription: Box<dyn Send>,
 }
 
-/// What a subscription said within one wait.
-enum Change {
-    Changed,
-    Silent,
-    Ended,
-}
-
 impl ChatChanges {
     /// `subscription` is held until this is dropped.
     pub fn new(events: Receiver<Value>, subscription: impl Send + 'static) -> Self {
@@ -94,7 +87,9 @@ impl ChatChanges {
             _subscription: Box::new(subscription),
         }
     }
+}
 
+impl Changes for ChatChanges {
     fn next(&self, wait: Duration) -> Change {
         match self.events.recv_timeout(wait) {
             Ok(message) if message.get("kind").and_then(Value::as_str) == Some("event") => {
@@ -244,36 +239,15 @@ pub fn answer_request(
     })
 }
 
-/// How a watch paces what it writes.
-#[derive(Clone, Copy, Debug)]
-pub struct WatchPace {
-    /// A change is told at once; changes within this window after it are
-    /// told once, at its end. A burst of deltas costs the phone a bounded
-    /// number of reads, and the last change is never left untold.
-    pub coalesce: Duration,
-    /// How long a watch stays silent before it says so. Well below the
-    /// phone's read timeout (`dure_hub_protocol::hello::CLIENT_READ_TIMEOUT`),
-    /// so a quiet watch is not taken for a lost one; and a phone that left is
-    /// noticed on the next write, which lets the subscription go.
-    pub quiet: Duration,
-}
-
-/// The pace the hub serves watches at.
+/// The pace a chat-owned agent's watch is served at: a streamed answer is
+/// told five times a second.
 pub const WATCH_PACE: WatchPace = WatchPace {
     coalesce: Duration::from_millis(200),
-    quiet: Duration::from_secs(8),
+    quiet: WatchPace::QUIET,
 };
 
-fn tell(out: &mut impl Write, event: &HubAgentChatWatchEvent) -> std::io::Result<()> {
-    let framed = encode_watch_event(event)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
-    out.write_all(&framed)?;
-    out.flush()
-}
-
 /// Serve one `AgentChatWatchV1` stream until the subscription ends or the
-/// phone goes away (a write fails). `route` names the request's box the way
-/// `Attach` does. Returning drops the subscription.
+/// phone goes away. `route` names the request's box the way `Attach` does.
 pub fn serve_watch(
     out: &mut impl Write,
     sink: Option<&dyn AgentChatSink>,
@@ -281,52 +255,15 @@ pub fn serve_watch(
     agent_id: &str,
     pace: WatchPace,
 ) {
-    let changes = match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => changes,
+    match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
+        Ok(changes) => watch::serve(out, &changes, pace, |signal| {
+            encode_watch_event(&HubAgentChatWatchEvent::signal(signal))
+        }),
         Err((code, detail)) => {
-            let _ = tell(out, &HubAgentChatWatchEvent::refused(code, detail));
-            return;
-        }
-    };
-    if tell(
-        out,
-        &HubAgentChatWatchEvent::signal(AgentChatWatchSignal::Watching),
-    )
-    .is_err()
-    {
-        return;
-    }
-    let mut told_at: Option<Instant> = None;
-    let mut untold = false;
-    loop {
-        let wait = match told_at {
-            Some(at) if untold => pace.coalesce.saturating_sub(at.elapsed()),
-            _ => pace.quiet,
-        };
-        let signal = match changes.next(wait) {
-            Change::Changed if told_at.is_some_and(|at| at.elapsed() < pace.coalesce) => {
-                untold = true;
-                continue;
-            }
-            Change::Changed => AgentChatWatchSignal::Changed,
-            Change::Silent if untold => AgentChatWatchSignal::Changed,
-            Change::Silent => AgentChatWatchSignal::Quiet,
-            Change::Ended => {
-                if untold {
-                    let _ = tell(
-                        out,
-                        &HubAgentChatWatchEvent::signal(AgentChatWatchSignal::Changed),
-                    );
-                }
-                return;
-            }
-        };
-        if tell(out, &HubAgentChatWatchEvent::signal(signal)).is_err() {
-            return;
-        }
-        if signal == AgentChatWatchSignal::Changed {
-            told_at = Some(Instant::now());
-            untold = false;
+            let _ = watch::tell(
+                out,
+                encode_watch_event(&HubAgentChatWatchEvent::refused(code, detail)),
+            );
         }
     }
 }

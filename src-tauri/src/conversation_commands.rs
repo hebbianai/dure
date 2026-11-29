@@ -228,24 +228,12 @@ pub(crate) async fn follow_provider_conversation_transcript(
         generation: page,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if !dure_provider_profile::transcript::reads_appended(&provider) {
-            return Err(FollowError::new(
-                "transcript_follow_unsupported",
-                "this provider's transcript is only read whole",
-            ));
-        }
-        let path = conv::transcript_file_any_account(&provider, &conversation_id)
-            .and_then(|path| std::fs::canonicalize(path).map_err(|error| error.to_string()))
-            .map_err(|message| FollowError::new("transcript_follow_not_found", message))?;
-        conv::transcript_follow::follow(
-            path,
-            FollowedConversation {
-                provider,
-                conversation_id,
-            },
-            page,
-            on_message,
-        )
+        let conversation = FollowedConversation {
+            provider,
+            conversation_id,
+        };
+        let path = conv::transcript_follow::transcript_path(&conversation)?;
+        conv::transcript_follow::follow(path, conversation, page, on_message)
     })
     .await
     .map_err(|error| FollowError::new("transcript_follow_unavailable", error.to_string()))?

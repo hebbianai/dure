@@ -290,7 +290,9 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
         /// The cursor a previous answer returned. When nothing it names has
-        /// moved, the answer is `unchanged` and the transcript is not read.
+        /// moved, the answer is `unchanged` and the transcript is not read;
+        /// while the agent works, a cursor with a transcript position is
+        /// answered with what was appended since (`conversation.rs`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<crate::conversation::ConversationCursor>,
     },
@@ -362,6 +364,22 @@ pub enum HubRequest {
     /// predates it reads it as [`Self::Unsupported`]; the phone asks only
     /// where the catalog entry carries `background_work`.
     AgentBackgroundWorkV1 {
+        /// The catalog entry's box, as `Attach` names it.
+        box_id: String,
+        /// The catalog entry's workspace, as for `ConversationTranscriptV1`.
+        workspace_id: String,
+        session_id: String,
+    },
+    /// Be told while the chat is shown and the agent works when its provider
+    /// transcript grows (`conversation.rs`, "Being told of a change").
+    ///
+    /// The connection stays open: the desktop writes one
+    /// `conversation::HubConversationWatchEvent` frame per signal until the
+    /// transcript's follow ends or the phone closes the stream. The phone
+    /// sends it only where the catalog entry carries `conversation_watch`; a
+    /// desktop that predates it reads it as [`Self::Unsupported`] and never
+    /// offers it.
+    ConversationWatchV1 {
         /// The catalog entry's box, as `Attach` names it.
         box_id: String,
         /// The catalog entry's workspace, as for `ConversationTranscriptV1`.
@@ -788,6 +806,10 @@ mod tests {
             turn_completed_count: 2,
             turn_open: true,
             runtime_revision: 9,
+            transcript: Some(crate::conversation::TranscriptPosition {
+                offset: 4096,
+                file: "file-1".to_string(),
+            }),
         }
     }
 
@@ -816,11 +838,20 @@ mod tests {
             attention_id: "attention-7".to_string(),
             choice: "approve".to_string(),
         };
+        let watch = HubRequest::ConversationWatchV1 {
+            box_id: "this-laptop".to_string(),
+            workspace_id: "workspace-1".to_string(),
+            session_id: "session-1".to_string(),
+        };
         assert_eq!(
             serde_json::to_value(&answer).expect("to value")["kind"],
             "agent_approval_answer_v1"
         );
-        for request in [read, prompt, answer] {
+        assert_eq!(
+            serde_json::to_value(&watch).expect("to value")["kind"],
+            "conversation_watch_v1"
+        );
+        for request in [read, prompt, answer, watch] {
             let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
             assert_eq!(
                 read_hello(&mut framed.as_slice()).expect("reads").request,

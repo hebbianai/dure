@@ -48,6 +48,7 @@ pub mod session_file;
 pub mod start_agent;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod watch;
 
 pub use catalog::{HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
 pub use file_diff::{HUB_FILE_DIFF_VERSION, HubFileDiffResult};

@@ -1600,7 +1600,9 @@ pub fn transcript_global(
 }
 
 /// [`transcript_any_account`] with the tool calls between the messages, for
-/// the desktop's own conversation view. Never served to another device.
+/// the desktop's own conversation view. The hub reads it too, for a paired
+/// phone's Chat, and serves only the messages and where the read ended
+/// (`hub::conversation`): the tool calls stay on this computer.
 ///
 /// It searches the same account profiles: a managed agent writes its
 /// transcript under its account's state root, so the default root alone shows

@@ -24,12 +24,12 @@ mod clipboard_ios;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
-pub mod hub_chat_watch;
 pub mod hub_client;
 pub mod hub_conversation;
 pub mod hub_session_file;
 pub mod hub_store;
 mod hub_transport;
+pub mod hub_watch;
 pub mod identity_store;
 pub mod layout_store;
 mod offline_pairing;
@@ -2825,7 +2825,7 @@ fn describe(
                 conversation: entry.conversation,
                 background_work: entry.background_work,
                 agent_chat: false,
-                agent_chat_watch: false,
+                chat_watch: entry.conversation_watch,
                 approval_answer: entry.approval_answer,
                 prompt_while_working: entry.prompt_while_working,
                 box_id: entry.box_id.clone(),
@@ -2900,7 +2900,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         conversation: false,
         background_work: false,
         agent_chat: true,
-        agent_chat_watch: entry.watch,
+        chat_watch: entry.watch,
         approval_answer: false,
         prompt_while_working: false,
         box_id: entry.box_id.clone(),
@@ -3005,10 +3005,12 @@ pub struct HubProbeSession {
     /// A chat-owned agent from the catalog's `chat_sessions`: it opens on its
     /// chat (`AgentChatTimelineV1`) and has no terminal to attach.
     pub agent_chat: bool,
-    /// The computer tells this chat-owned agent's chat when its conversation
-    /// changes (`HubChatSession::watch`, `AgentChatWatchV1`). False from an
-    /// older computer and for every other row.
-    pub agent_chat_watch: bool,
+    /// The computer tells this row's chat when what it shows changes: a
+    /// chat-owned agent's conversation (`HubChatSession::watch`,
+    /// `AgentChatWatchV1`), or a terminal agent's transcript while it works
+    /// (`HubCatalogEntry::conversation_watch`, `ConversationWatchV1`). False
+    /// from an older computer and for every other row.
+    pub chat_watch: bool,
     /// The computer answers this session's approvals from the chat card
     /// (`HubCatalogEntry::approval_answer`). False from an older computer.
     pub approval_answer: bool,
@@ -3242,7 +3244,7 @@ fn client_runtime_info() -> RuntimeInfo {
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(LiveAttach::production())
-        .manage(hub_chat_watch::ChatWatches::default())
+        .manage(hub_watch::HubWatches::default())
         .manage(push::PushActivations::default());
     // Challenge alerts are caught by the iOS alert delegate (`push_ios`).
     #[cfg(target_os = "ios")]
@@ -3323,8 +3325,9 @@ pub fn run() {
             hub_conversation::hub_conversation_image,
             hub_conversation::hub_agent_chat_timeline,
             hub_conversation::hub_agent_chat_action,
-            hub_chat_watch::hub_agent_chat_watch,
-            hub_chat_watch::hub_agent_chat_unwatch,
+            hub_watch::hub_agent_chat_watch,
+            hub_watch::hub_conversation_watch,
+            hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
             push::sync_push_notifications,
             push::push_activations,
@@ -3449,7 +3452,7 @@ mod tests {
         let probe = describe("hub-1", "Laptop", false, ack, &catalog);
         assert_eq!(probe.sessions.len(), 1);
         let row = &probe.sessions[0];
-        assert!(row.agent_chat && row.agent_chat_watch && row.ready && !row.conversation);
+        assert!(row.agent_chat && row.chat_watch && row.ready && !row.conversation);
         assert_eq!(row.session.session_id, "agent-1");
         assert_eq!(row.session.session_name.as_deref(), Some("Fix the build"));
         assert_eq!(row.box_id, "this-laptop");
@@ -3497,6 +3500,7 @@ mod tests {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                conversation_watch: false,
                 prompt_while_working: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),

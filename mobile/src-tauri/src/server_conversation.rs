@@ -464,6 +464,7 @@ mod tests {
             turn_completed_count: 2,
             turn_open: false,
             runtime_revision: 9,
+            transcript: None,
         }
     }
 

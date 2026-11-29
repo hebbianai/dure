@@ -3,6 +3,7 @@ import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
+import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -54,9 +55,8 @@ program dialogs still writes into one; restart it after updating Dure. A program
 while it reports a dialog can leave that report standing in a shell without prompt marks,
 which holds every guarded send until a program reports again or the terminal resets;
 --ignore-draft writes then.
-dure enter waits for the same guard before its Enter. dure send-keys is never guarded:
-an Enter it writes answers an open question, approval prompt or dialog with whatever it
-has selected.
+dure enter waits for the same guard before its Enter, and dure send-keys before each
+Enter, which it writes as one guarded write with the keys before it.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
 inside a registered Agent's managed Session, or "[dure send · unregistered] " otherwise.
 There is no option to leave it off. --from adds " · label NAME" inside the header; NAME
@@ -128,8 +128,8 @@ with dure read that only your text stands at the prompt, then use --ignore-draft
 
 A session started before the guard gets an unguarded Enter and a warning on stderr. A
 session whose Host predates Dure 0.2.76 guards drafts and reported prompts but not a
-dialog its program reports; restart it to guard dialogs too. dure send-keys … Enter is
-never guarded.
+dialog its program reports; restart it to guard dialogs too. dure send-keys waits for
+the same guard before each Enter and takes the same options.
 `;
 
 function extractSource(args) {
@@ -190,43 +190,6 @@ function extractSender(args) {
   return { sender, remaining };
 }
 
-const DEFAULT_DRAFT_WAIT_SECONDS = 30;
-const MAX_DRAFT_WAIT_SECONDS = 60;
-
-/** Draft-guard options precede `--` like the other send flags. The guard is
- * on by default; only an explicit --ignore-draft writes unguarded input. */
-function extractDraftGuard(args) {
-  const remaining = [];
-  let waitSeconds;
-  let ignore = false;
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index];
-    if (argument === "--") {
-      remaining.push(...args.slice(index));
-      break;
-    }
-    if (argument === "--ignore-draft") {
-      ignore = true;
-      continue;
-    }
-    if (argument === "--draft-wait") {
-      const value = args[++index];
-      if (value === undefined || !/^(0|[1-9][0-9]*)$/.test(value) || Number(value) > MAX_DRAFT_WAIT_SECONDS) {
-        throw new Error(`--draft-wait requires whole seconds from 0 to ${MAX_DRAFT_WAIT_SECONDS}`);
-      }
-      waitSeconds = Number(value);
-      continue;
-    }
-    remaining.push(argument);
-  }
-  if (ignore && waitSeconds !== undefined) throw new Error("Choose either --draft-wait or --ignore-draft");
-  return {
-    remaining,
-    flag: ignore ? "--ignore-draft" : waitSeconds !== undefined ? "--draft-wait" : undefined,
-    draftGuard: ignore ? null : { waitMs: (waitSeconds ?? DEFAULT_DRAFT_WAIT_SECONDS) * 1000 },
-  };
-}
-
 /** Options only terminal and chat input have. An inbox message is always
  * submitted, is tracked by its receipt file instead of an input key, and has
  * no draft or app window. */
@@ -255,12 +218,8 @@ const UNGUARDED_CAUSE = {
 function warnUnguarded(command, agent, input, draftGuard) {
   const receipt = input?.receipt;
   if (!draftGuard || !receipt || receipt.kind || receipt.atomic === true) return;
-  const cause = UNGUARDED_CAUSE[input.unguardedReason] ??
-    "its Hmux runtime predates draft-guarded input. Restart that session";
-  process.stderr.write(
-    `${command}: warning: ${agent.name} was sent without waiting for an unsubmitted user draft; ` +
-      `${cause} to enable the guard.\n`,
-  );
+  warnUnguardedDelivery(command, agent.name, UNGUARDED_CAUSE[input.unguardedReason] ??
+    "its Hmux runtime predates draft-guarded input. Restart that session");
 }
 
 /** The stdout report of one accepted send. A durable message whose wake the

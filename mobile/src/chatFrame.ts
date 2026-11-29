@@ -8,6 +8,10 @@
  *
  * - **The log follows the end** while the person is at the end, and stays
  *   where they scrolled to otherwise.
+ * - **A drawn message stays drawn.** When messages join the end and the
+ *   oldest leave the front, only those rows change, so a selection or a
+ *   copy menu on another message survives, and a person reading back keeps
+ *   their place while rows above them leave.
  * - **The composer keeps its focus and selection** across the app's redraws.
  *   The app replaces its whole tree on every render; one frame lives as long
  *   as its chat and is mounted into each new tree.
@@ -24,6 +28,36 @@ import { attachPullToRefresh } from "./pullToRefresh";
 
 /** Close enough to the end that new messages should keep it in view. */
 const BOTTOM_SLACK_PX = 32;
+
+/** One row of the log. A row stays drawn for as long as its key stays in place. */
+export interface LogRow {
+  /** Equal for rows that draw the same; keys may repeat. */
+  readonly key: string;
+  draw(): HTMLElement;
+}
+
+/**
+ * How the drawn rows become `next` with as many as can staying drawn: the
+ * first `dropped` leave, the next `kept` stay as the start of `next`, and any
+ * drawn after them give way to the rest of `next`. As messages are appended
+ * every row stays but the oldest that leave the window; a last row that
+ * changed (a tool that finished) is drawn again alone. Undefined when no
+ * drawn row can stay.
+ */
+export function logChange(
+  drawn: readonly string[],
+  next: readonly string[],
+): { readonly dropped: number; readonly kept: number } | undefined {
+  let best: { dropped: number; kept: number } | undefined;
+  for (let dropped = 0; dropped < drawn.length; dropped++) {
+    const most = Math.min(drawn.length - dropped, next.length);
+    if ((best?.kept ?? 0) >= most) break;
+    let kept = 0;
+    while (kept < most && drawn[dropped + kept] === next[kept]) kept++;
+    if (kept > (best?.kept ?? 0)) best = { dropped, kept };
+  }
+  return best;
+}
 
 export interface ChatFrameOptions {
   /** Extra classes on the frame. */
@@ -50,6 +84,13 @@ export interface ChatFrame {
   readonly note: HTMLElement;
   readonly input: HTMLTextAreaElement;
   readonly send: HTMLButtonElement;
+  /** Show `rows` in the log, keeping the rows already drawn where they stay. */
+  showRows(rows: readonly LogRow[]): void;
+  /**
+   * Make a change above the end without moving what the person reads: a log
+   * scrolled back keeps its first row in view still where it was.
+   */
+  keepPlace(change: () => void): void;
   /** Keep the newest message in view from now on. */
   pin(): void;
   /** Scroll to the end if the log follows it. */
@@ -65,6 +106,8 @@ export interface ChatFrame {
 export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   let pinned = true;
   let savedScrollTop = 0;
+  /** The keys of the rows in `list`, one for one. */
+  let drawnKeys: readonly string[] = [];
   /** The person was typing here; a re-render moving the field must not end that. */
   let wantsFocus = false;
 
@@ -120,6 +163,37 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
     note,
     input,
     send,
+    showRows(rows) {
+      const keys = rows.map((row) => row.key);
+      const change = logChange(drawnKeys, keys);
+      drawnKeys = keys;
+      if (!change) {
+        list.replaceChildren(...rows.map((row) => row.draw()));
+        return;
+      }
+      for (let index = 0; index < change.dropped; index++) list.firstElementChild?.remove();
+      while (list.childElementCount > change.kept) list.lastElementChild?.remove();
+      list.append(...rows.slice(change.kept).map((row) => row.draw()));
+    },
+    keepPlace(change) {
+      if (pinned || !scroll.isConnected) {
+        change();
+        return;
+      }
+      // From the first row in view down: whichever of them stays is the anchor.
+      const top = scroll.getBoundingClientRect().top;
+      const shown = [...list.children].flatMap((row) => {
+        const box = row.getBoundingClientRect();
+        return box.bottom > top ? [{ row, top: box.top }] : [];
+      });
+      change();
+      const anchor = shown.find(({ row }) => row.isConnected);
+      if (!anchor) return;
+      const moved = anchor.row.getBoundingClientRect().top - anchor.top;
+      if (moved === 0) return;
+      scroll.scrollTop += moved;
+      savedScrollTop = scroll.scrollTop;
+    },
     pin() {
       pinned = true;
     },

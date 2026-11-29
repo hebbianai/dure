@@ -25,7 +25,10 @@ import type { ConversationImage } from "./ipc";
 export interface ChatImagesOptions {
   /** How the chat asks the computer or server for an image. */
   readonly ask?: AskImage;
-  /** The chat's scroller, which a thumbnail nears before it is seen. */
+  /**
+   * The chat's scroller, which a thumbnail nears before it is seen. A
+   * thumbnail no longer inside it left the log, and an answer for it is dropped.
+   */
   readonly root?: Element;
   /** How the viewer takes the platform's Back while it is open. */
   readonly holdBack?: (close: () => void) => () => void;
@@ -33,10 +36,11 @@ export interface ChatImagesOptions {
 
 export interface ChatImages {
   /**
-   * Forget the thumbnails of the last paint, which the chat is replacing:
-   * the ones still waiting to come into view or to ask again are not read.
+   * Let go of the thumbnails whose messages left the log: the ones still
+   * waiting to come into view are not read, and an answer or a retry for
+   * one is dropped. A message the log kept keeps its thumbnails as drawn.
    */
-  repaint(): void;
+  prune(): void;
   /** The images of one message of the conversation `conversationId`. */
   render(conversationId: string | undefined, images: readonly ConversationImage[]): HTMLElement;
   /** Stop reading, drop asks not yet sent, and close the viewer this chat opened. */
@@ -63,8 +67,7 @@ const READ_AHEAD = "200px 0px";
 export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
   const reads = createImageReads(options.ask);
   let viewer: ImageViewer | undefined;
-  /** Moves on each repaint: an answer for an older paint's thumbnail is dropped. */
-  let paint = 0;
+  let closed = false;
   const waiting = new Map<Element, () => void>();
   const retries = new Set<ReturnType<typeof setTimeout>>();
   const observer =
@@ -89,6 +92,9 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
     observer.observe(thumb);
   };
 
+  /** A thumbnail still in the chat's log, which an answer may change. */
+  const live = (thumb: Element) => !closed && (options.root?.contains(thumb) ?? true);
+
   const later = (delay: number, run: () => void) => {
     const timer = setTimeout(() => {
       retries.delete(timer);
@@ -97,12 +103,12 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
     retries.add(timer);
   };
 
-  const forgetPaint = () => {
-    paint += 1;
-    observer?.disconnect();
-    waiting.clear();
-    for (const timer of retries) clearTimeout(timer);
-    retries.clear();
+  const prune = () => {
+    for (const thumb of [...waiting.keys()]) {
+      if (live(thumb)) continue;
+      waiting.delete(thumb);
+      observer?.unobserve(thumb);
+    }
   };
 
   const open = (src: string, label: string) => {
@@ -116,7 +122,6 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
     const note = element("p", "chat__images-unavailable");
     note.hidden = true;
     holder.append(row, note);
-    const painted = paint;
     let missing = 0;
 
     const giveUp = (thumb: HTMLElement) => {
@@ -184,12 +189,14 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
         if (read.kind === "unavailable") return giveUp(thumb);
         const delay = IMAGE_RETRY_DELAYS_MS[attempt];
         if (delay === undefined) return offerRetry();
-        later(delay, () => ask(attempt + 1));
+        later(delay, () => {
+          if (live(thumb)) ask(attempt + 1);
+        });
       };
       const ask = (attempt: number) => {
         waitFor();
         void reads.read(conversation, image).then((read) => {
-          if (painted === paint) settle(read, attempt);
+          if (live(thumb)) settle(read, attempt);
         });
       };
 
@@ -202,10 +209,14 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
   }
 
   return {
-    repaint: forgetPaint,
+    prune,
     render,
     dispose() {
-      forgetPaint();
+      closed = true;
+      observer?.disconnect();
+      waiting.clear();
+      for (const timer of retries) clearTimeout(timer);
+      retries.clear();
       reads.dispose();
       viewer?.close();
       viewer = undefined;

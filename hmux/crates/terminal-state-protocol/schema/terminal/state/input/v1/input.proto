@@ -229,6 +229,12 @@ message DraftGuardedInputIntent {
   bytes utf8 = 1;
   bool submit = 2;
   uint32 admission_wait_ms = 3;
+  // Named keys written in order after the text and before the submit, in the
+  // same PTY transaction, each encoded from the terminal's current keyboard
+  // mode. Only a Host that selected terminal_draft_guarded_keys_input_v1
+  // accepts them; a Host that predates the field would drop them, so a sender
+  // sets them only on an attachment that selected it.
+  repeated KeyInputIntent keys = 4;
 }
 
 // Keys that answer one pending agent attention, such as an approval prompt,

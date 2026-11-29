@@ -17,22 +17,34 @@
 //! instead and reported as `replaced`, no file as `ended`. When the OS may
 //! have dropped reports (a rescan, a watcher error), every follow is told
 //! `replaced`. At capacity a new follow is refused, never a live one ended.
+//!
+//! The phone hub follows through the same registry ([`follow_for_hub`]): its
+//! follows belong to a page no window has, and each ends when the phone's
+//! watch drops it.
 
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
         OnceLock,
     },
+    time::Duration,
 };
 
 use dure_provider_profile::transcript::file_identity;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 
-/// The most follows the desktop holds at once, across its windows.
+/// The most follows the desktop holds at once, across its windows and the
+/// phone hub.
 const MAX_FOLLOWS: usize = 64;
+
+/// The page the phone hub's follows belong to. No window has this label
+/// (window labels are made of alphanumerics, `-`, `/`, `:` and `_`), so it
+/// never reloads or closes: each of its follows ends with the watch that
+/// holds it.
+const HUB_PAGE: &str = "#hub";
 
 /// What a follow tells its view.
 #[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,6 +168,22 @@ fn unavailable() -> FollowError {
     )
 }
 
+/// The file a follow of `conversation` watches: its transcript, canonical,
+/// wherever the agent's account keeps it. A transcript only read whole
+/// (Pi's) is not followed, and one its provider has not written yet is
+/// `transcript_follow_not_found`.
+pub fn transcript_path(conversation: &FollowedConversation) -> Result<PathBuf, FollowError> {
+    if !dure_provider_profile::transcript::reads_appended(&conversation.provider) {
+        return Err(FollowError::new(
+            "transcript_follow_unsupported",
+            "this provider's transcript is only read whole",
+        ));
+    }
+    super::transcript_file_any_account(&conversation.provider, &conversation.conversation_id)
+        .and_then(|path| std::fs::canonicalize(path).map_err(|error| error.to_string()))
+        .map_err(|message| FollowError::new("transcript_follow_not_found", message))
+}
+
 /// Starts following the file at `path` (canonical) for `page`. Returns the
 /// follow's id for [`unfollow`].
 pub fn follow(
@@ -175,6 +203,41 @@ pub fn follow(
         })
         .map_err(|_| unavailable())?;
     answer.recv().map_err(|_| unavailable())?
+}
+
+/// One follow the phone hub holds while a phone watches the transcript.
+/// Dropping it ends the follow.
+pub struct HubFollow {
+    id: u64,
+    messages: Receiver<FollowMessage>,
+}
+
+impl HubFollow {
+    /// The next message within `wait`.
+    pub fn recv_timeout(&self, wait: Duration) -> Result<FollowMessage, RecvTimeoutError> {
+        self.messages.recv_timeout(wait)
+    }
+}
+
+impl Drop for HubFollow {
+    fn drop(&mut self) {
+        unfollow(HUB_PAGE, self.id);
+    }
+}
+
+/// Starts following the file at `path` (canonical, see [`transcript_path`])
+/// for the phone hub, until the returned follow is dropped.
+pub fn follow_for_hub(
+    path: PathBuf,
+    conversation: FollowedConversation,
+) -> Result<HubFollow, FollowError> {
+    let (sender, messages) = mpsc::channel();
+    let page = FollowPage {
+        window: HUB_PAGE.into(),
+        generation: 0,
+    };
+    let id = follow(path, conversation, page, sender)?;
+    Ok(HubFollow { id, messages })
 }
 
 /// Ends `window`'s follow `id`; one it does not hold, or that already
