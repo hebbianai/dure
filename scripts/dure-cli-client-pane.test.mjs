@@ -805,6 +805,21 @@ describe("Dure connected-client pane CLI", () => {
     },
   );
 
+  it("points to dure diagnostics when the descriptor says the listener gave up", async () => {
+    const localApi = { state: "failed", restarts: 3, consecutiveFailures: 12, skippedProbes: 0,
+      lastFailure: null };
+    const request = (descriptor) => requestAppControl({
+      descriptor, path: "/pane/create",
+      fetchImpl: async () => { throw new TypeError("fetch failed"); },
+    }).catch((failure) => failure);
+
+    const failed = await request({ port: 43210, token: "fixture-token", localApi });
+    expect(failed).toMatchObject({ code: "client_request_failed" });
+    expect(failed.message).toContain("its local API listener stopped and it gave up restarting it; dure diagnostics shows why");
+    const unmarked = await request({ port: 43210, token: "fixture-token" });
+    expect(unmarked.message).not.toContain("local API listener");
+  });
+
   it("documents the connected-client boundary without loading app state", async () => {
     const fixture = isolatedHome();
 

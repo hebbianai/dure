@@ -163,12 +163,16 @@ try {
   }
 
   const failures = [...errors];
+  // A Host from before the update offered its rehost; the real transaction,
+  // on a Host already at the current build, left the turn running.
+  const rehost = captures["working-light"]?.rehost;
+  if (!rehost?.turnRanOn) failures.push("the same-build rehost stopped the turn");
   const sizes = new Set(Object.values(captures).map(({ terminal: { rows, columns } }) => `${columns}x${rows}`));
   if (sizes.size !== 1) failures.push(`the terminal size changed: ${[...sizes].join(", ")}`);
   const took = requests.find((entry) => entry.tookQueued);
   if (!took) failures.push("Claude Code never passed the queued message to its next step");
   else if (took.step < 2) failures.push(`the queued message reached the API at ${JSON.stringify(took)}`);
-  for (const phase of ["working", "queued", "taken-up", "approval"]) {
+  for (const phase of ["host-outdated", "host-outdated-pane", "working", "queued", "taken-up", "approval"]) {
     for (const theme of ["light", "dark"]) {
       if (!captures[`${phase}-${theme}`]) failures.push(`no ${phase} capture in ${theme}`);
     }
@@ -177,11 +181,11 @@ try {
   if (asking.includes(fixture.approval.typed)) failures.push("text typed in the composer reached the terminal during the approval");
   if (!asking.includes("Do you want to proceed?")) failures.push("the terminal did not show the permission prompt");
 
-  const report = { result: failures.length === 0 ? "passed" : "failed", failures, requests, captures };
+  const report = { result: failures.length === 0 ? "passed" : "failed", failures, rehost, requests, captures };
   writeFileSync(join(evidence, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   writeFileSync(join(imageDir, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   assert.deepEqual(failures, [], JSON.stringify(failures));
-  console.log("PASS: the Work detail queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
+  console.log("PASS: the Work detail names a Host from before the update and offers its rehost, queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
 } catch (error) {
   // What the agent's terminal showed when the probe stopped.
   if (started) {

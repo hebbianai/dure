@@ -6,6 +6,7 @@ import {
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
+import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,7 @@ import {
 	sendNativeAgentPrompt,
 } from "@/lib/ipc/dureAgentNativeInput";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
@@ -43,15 +45,17 @@ import type { Agent } from "@/types";
  * takes it up), and an approval whose provider said what it asks shows as the
  * shared pending-request card, answered through the Host's attention
  * response. Everything else waits with its reason and the way to the
- * terminal. The caller owns the runtime-owned state (`chat`), so a sent
- * prompt outlives this composer; the draft lives in the shared chat draft
- * store. */
+ * terminal, and a turn that only a Host on the current build would take a
+ * message during offers that rehost through the agent's pane. The caller
+ * owns the runtime-owned state (`chat`), so a sent prompt outlives this
+ * composer; the draft lives in the shared chat draft store. */
 export function NativeAgentChatComposer({
 	agent,
 	runtime,
 	state,
 	chat,
 	notices,
+	paneId,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -61,6 +65,9 @@ export function NativeAgentChatComposer({
 	/** What the conversation above has to say, shown before the composer's
 	 * own notices. */
 	notices?: ReactNode;
+	/** The pane that presents this agent in this window, through which the
+	 * composer can rehost it; absent where it has none. */
+	paneId?: string;
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
@@ -81,7 +88,7 @@ export function NativeAgentChatComposer({
 		setApprovalAnswer,
 	} = chat;
 	const chatDraft = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
-	const acceptsInputWhileWorking = useNativeAgentInputWhileWorking(agent);
+	const inputWhileWorking = useNativeAgentInputWhileWorking(agent);
 	const draft = chatDraft.draft.text;
 
 	// A send that came back unconfirmed kept its draft; once the prompt is
@@ -108,10 +115,17 @@ export function NativeAgentChatComposer({
 		state,
 		sending,
 		pending: livePending,
-		acceptsInputWhileWorking,
+		inputWhileWorking,
 		approvalShown: showsApproval,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
+	const rehostSource = managedAgentBuildRehostSource(agent);
+	// The reason heads the box with its remedy where the remedy can be
+	// asked for here; otherwise it is the control row's one quiet line.
+	const rehostOffer =
+		reason?.remedy === "rehost" && rehostSource && paneId
+			? { source: rehostSource, paneId }
+			: undefined;
 	const error = sendError ? presentNativeAgentInputError(sendError) : undefined;
 
 	// Drafting is always open; only submission waits for a prompt that takes
@@ -255,6 +269,16 @@ export function NativeAgentChatComposer({
 					)}
 				</>
 			}
+			header={
+				reason &&
+				rehostOffer && (
+					<NativeAgentRehostNotice
+						id={reasonId}
+						message={reason.text}
+						{...rehostOffer}
+					/>
+				)
+			}
 			input={{
 				value: draft,
 				onValueChange: (value) => chatDraft.setText(value),
@@ -273,7 +297,7 @@ export function NativeAgentChatComposer({
 							{t("agents.finalResponse.continueInTerminal")}
 						</Button>
 					)}
-					{reason && (
+					{reason && !rehostOffer && (
 						<span
 							id={reasonId}
 							role="status"
@@ -286,7 +310,7 @@ export function NativeAgentChatComposer({
 									: ""
 							}`}
 						>
-							{reason}
+							{reason.text}
 						</span>
 					)}
 				</>
