@@ -9,7 +9,13 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import {
+	installAgentRestWatch,
+	useAgentRests,
+} from "@/lib/agents/agentRestWatch";
+import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import {
@@ -17,8 +23,8 @@ import {
 	windowContentPainted,
 } from "@/lib/workspace/boot/windowBootState";
 import {
-	endedFoldKey,
 	RESULTS_TODAY_FOLD_KEY,
+	workFoldKey,
 	workGroupKey,
 } from "@/lib/work/workViewList";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
@@ -70,11 +76,23 @@ const agents = [
 	agent("solo", "p-api"),
 ];
 
+/** The summary of the fold a row sits in; none while it is in view. */
+function foldOfRow(key: string): string | undefined {
+	const row = Array.from(
+		document.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
+	).find((candidate) => candidate.dataset.agentRowKey === key);
+	if (!row) throw new Error(`no row ${key}`);
+	return row.closest("details")?.querySelector("summary")?.textContent?.trim();
+}
+
 function rowTitles(): string[] {
 	return Array.from(
 		document.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
 	).map((row) => row.dataset.agentRowKey as string);
 }
+
+/** The window's rest watch, which the App installs for its whole life. */
+let stopRestWatch: () => void = () => {};
 
 beforeEach(() => {
 	useStore.setState({
@@ -87,7 +105,8 @@ beforeEach(() => {
 			{ id: "p-api", name: "api", path: "/api", kind: "local", isRepo: true },
 		] as Project[],
 		hmuxSessionMetadata: {},
-		sessionActivity: {},
+		// The solo agent was asked something a moment ago, so it is not idle.
+		sessionActivity: { "s-solo": { text: "Check the API", at: Date.now() } },
 		sessionAgentRuntimeState: {},
 	});
 	useAgentAttention.setState({
@@ -104,9 +123,12 @@ beforeEach(() => {
 	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
 	useWindowSidebarStore.getState().setTab("work");
 	navigation.revealAgent.mockReset();
+	useAgentRests.setState(useAgentRests.getInitialState());
+	stopRestWatch = installAgentRestWatch();
 });
 
 afterEach(() => {
+	stopRestWatch();
 	cleanup();
 	useWindowSidebarStore.getState().setTab("spaces");
 });
@@ -168,7 +190,7 @@ describe("Work list", () => {
 	});
 });
 
-describe("ended agents", () => {
+describe("ended and idle agents", () => {
 	it("fold per project, closed, while live and unknown agents stay open", () => {
 		useAgentAttention.setState({
 			...useAgentAttention.getInitialState(),
@@ -237,6 +259,224 @@ describe("ended agents", () => {
 		expect(within(app).getByText("Agent coordinator")).toBeTruthy();
 	});
 
+	it("folds a project's agents resting since over an hour ago under Idle, most recently active first", () => {
+		const now = Date.now();
+		const hoursAgo = (hours: number) => now - hours * 60 * 60 * 1000;
+		useStore.setState({
+			agents: [
+				agent("lead", "p-app"),
+				agent("old", "p-app"),
+				agent("unavailable", "p-app"),
+				agent("recent", "p-app"),
+				agent("asked", "p-app"),
+				agent("gone", "p-app"),
+			],
+			sessionActivity: {
+				"s-lead": { text: "Lead the batch", at: hoursAgo(5) },
+				"s-old": { text: "Read the brief", at: hoursAgo(9) },
+				"s-recent": { text: "Read the grammar brief", at: hoursAgo(2) },
+				"s-asked": { text: "Measure the latency", at: now },
+				// Imported from provider history, as on the founder's machine:
+				// Status unavailable, dated by its transcript.
+				"s-unavailable": { text: "Read the signing brief", at: hoursAgo(16) },
+			},
+		});
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: {
+				lead: "working",
+				old: "waiting",
+				unavailable: "unknown",
+				recent: "waiting",
+				asked: "waiting",
+				gone: "exited",
+			},
+		});
+		render(<WorkPane />);
+		const app = screen.getByRole("region", { name: "app" });
+		const idle = within(app)
+			.getByText(`${t("work.list.idle")} · 3`)
+			.closest("details") as HTMLDetailsElement;
+		expect(idle.open).toBe(false);
+		const keysIn = (root: Element, folded = true) =>
+			Array.from(root.querySelectorAll<HTMLElement>("[data-agent-row-key]"))
+				.filter((row) => folded || !row.closest("details"))
+				.map((row) => row.dataset.agentRowKey);
+		// Working and recently asked stay in view, whatever their last activity.
+		expect(keysIn(app, false)).toEqual(["lead", "asked"]);
+		expect(keysIn(idle)).toEqual(["recent", "old", "unavailable"]);
+		// The ended agent folds into Ended, below Idle.
+		const folds = Array.from(app.querySelectorAll("details")).map((fold) =>
+			fold.querySelector("summary")?.textContent?.trim(),
+		);
+		expect(folds).toEqual([
+			`${t("work.list.idle")} · 3`,
+			`${t("work.list.ended")} · 1`,
+		]);
+	});
+
+	it("keeps an agent waiting for its first prompt in view until it has rested for an hour", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				agents: [agent("lead", "p-app"), agent("fresh", "p-app")],
+				sessionActivity: {},
+			});
+			useAgentAttention.setState({
+				...useAgentAttention.getInitialState(),
+				displayStates: { lead: "working", fresh: "waiting" },
+			});
+			render(<WorkPane />);
+			expect(foldOfRow("fresh")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
+			});
+			expect(foldOfRow("fresh")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow("fresh")).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps an agent nothing has reported on in view for its first hour after launch", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				agents: [agent("lead", "p-app"), agent("unobserved", "p-app")],
+				sessionActivity: {},
+			});
+			useAgentAttention.setState({
+				...useAgentAttention.getInitialState(),
+				displayStates: { lead: "working", unobserved: "unknown" },
+			});
+			render(<WorkPane />);
+			expect(foldOfRow("unobserved")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
+			});
+			expect(foldOfRow("unobserved")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow("unobserved")).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("goes on timing a rest when the list mounts again", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				agents: [agent("lead", "p-app"), agent("fresh", "p-app")],
+				sessionActivity: {},
+			});
+			useAgentAttention.setState({
+				...useAgentAttention.getInitialState(),
+				displayStates: { lead: "working", fresh: "waiting" },
+			});
+			render(<WorkPane />);
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
+			});
+			cleanup();
+			render(<WorkPane />);
+			expect(foldOfRow("fresh")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow("fresh")).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("reads the lifecycle only while the state is unknown", () => {
+		const fiveHoursAgo = Date.now() - 5 * IDLE_AFTER_MS;
+		useStore.setState({
+			agents: [
+				agent("lead", "p-app"),
+				agent("starting", "p-app"),
+				agent("background", "p-app"),
+			],
+			// A Chat Run presented in the background keeps "connecting".
+			agentActivity: { starting: "connecting", background: "connecting" },
+			sessionActivity: {
+				"s-starting": { text: "Profile the attach path", at: fiveHoursAgo },
+				"s-background": { text: "Read the release notes", at: fiveHoursAgo },
+			},
+		});
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: {
+				lead: "working",
+				starting: "unknown",
+				background: "waiting",
+			},
+		});
+		render(<WorkPane />);
+		expect(foldOfRow("starting")).toBeUndefined();
+		expect(foldOfRow("background")).toBe(`${t("work.list.idle")} · 1`);
+	});
+
+	it("dates an agent by its provider conversation alone, and brings it back when the conversation moves", () => {
+		const now = Date.now();
+		const conversed = (id: string) => ({
+			...agent(id, "p-app"),
+			conversationId: `conversation-${id}`,
+		});
+		const publish = (id: string, at: number) =>
+			publishConversationMetadata(id, `conversation-${id}`, {
+				title: null,
+				activityAt: new Date(at).toISOString(),
+			});
+		useStore.setState({
+			agents: [
+				agent("lead", "p-app"),
+				conversed("cv-oldest"),
+				conversed("cv-recent"),
+				conversed("cv-older"),
+			],
+			sessionActivity: {},
+		});
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: {
+				lead: "working",
+				"cv-oldest": "waiting",
+				"cv-recent": "waiting",
+				"cv-older": "waiting",
+			},
+		});
+		publish("cv-oldest", now - 9 * IDLE_AFTER_MS);
+		publish("cv-recent", now - 5 * 60_000);
+		publish("cv-older", now - 3 * IDLE_AFTER_MS);
+		render(<WorkPane />);
+		const app = screen.getByRole("region", { name: "app" });
+		const idleRows = () =>
+			Array.from(app.querySelectorAll("details"))
+				.filter((fold) =>
+					fold.querySelector("summary")?.textContent?.startsWith(t("work.list.idle")),
+				)
+				.flatMap((fold) =>
+					Array.from(
+						fold.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
+					).map((row) => row.dataset.agentRowKey),
+				);
+		expect(foldOfRow("cv-recent")).toBeUndefined();
+		expect(idleRows()).toEqual(["cv-older", "cv-oldest"]);
+
+		act(() => publish("cv-oldest", Date.now()));
+		expect(foldOfRow("cv-oldest")).toBeUndefined();
+		expect(idleRows()).toEqual(["cv-older"]);
+	});
+
 	it("opens one project's fold without opening the others", () => {
 		useAgentAttention.setState({
 			...useAgentAttention.getInitialState(),
@@ -258,8 +498,8 @@ describe("ended agents", () => {
 					).open,
 			);
 		expect(folds()).toEqual([false, false]);
-		const appFold = endedFoldKey(workGroupKey("project", "p-app"));
-		const apiFold = endedFoldKey(workGroupKey("project", "p-api"));
+		const appFold = workFoldKey("ended", workGroupKey("project", "p-app"));
+		const apiFold = workFoldKey("ended", workGroupKey("project", "p-api"));
 		act(() =>
 			useWorkViewStore
 				.getState()
@@ -319,6 +559,9 @@ describe("providers in plain shell panes", () => {
 		render(<WorkPane />);
 		const app = screen.getByRole("region", { name: "app" });
 		const shell = within(app).getByText(PROVIDERS.claude.label);
+		// Resting with no prompt seen yet: in view, not in a closed fold
+		// (getByText also finds a row inside one).
+		expect(foldOfRow(shellKeyOf("hmux-claude"))).toBeUndefined();
 		expect(rowTitles()).not.toContain(shellKeyOf("hmux-plain"));
 
 		act(() => (shell.closest("button") as HTMLButtonElement).click());
@@ -330,6 +573,162 @@ describe("providers in plain shell panes", () => {
 		);
 		// Going to its pane brings the Spaces deck forward.
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
+	});
+});
+
+/** A plain shell pane on its own Hmux Session. */
+const shellPane = (sessionId: string, hmux: string) => ({
+	contentComponent: "terminal",
+	params: { sessionId, cwd: "/app", binding: hmuxBinding(hmux) },
+});
+/** What the Host reports for the provider in a shell pane's session. */
+const shellRuntime = (sessionId: string, activity: "working" | "waiting") => ({
+	[sessionId]: {
+		terminalEpoch: "terminal-1",
+		revision: activity === "working" ? "3" : "4",
+		observedThroughOutputSeq: "9",
+		lifecycle: "running" as const,
+		activity,
+		attention: "none" as const,
+		source: "provider_event" as const,
+	},
+});
+
+describe("idle providers in plain shell panes", () => {
+	it("keeps a shell asked minutes ago in view and folds one asked over an hour ago", () => {
+		const now = Date.now();
+		useStore.setState({
+			layouts: {
+				"space-a": {
+					grid: { width: 1200, height: 800 },
+					panels: {
+						"term:recent": shellPane("shell-recent", "hmux-recent"),
+						"term:old": shellPane("shell-old", "hmux-old"),
+					},
+				},
+			},
+			sessionAgent: { "shell-recent": "claude", "shell-old": "codex" },
+			sessionActivity: {
+				"s-solo": { text: "Check the API", at: now },
+				"shell-recent": { text: "Fix the build", at: now - 5 * 60_000 },
+				"shell-old": { text: "Read the logs", at: now - 2 * IDLE_AFTER_MS },
+			},
+		});
+		render(<WorkPane />);
+		expect(foldOfRow(shellKeyOf("hmux-recent"))).toBeUndefined();
+		expect(foldOfRow(shellKeyOf("hmux-old"))).toBe(`${t("work.list.idle")} · 1`);
+	});
+
+	it("keeps a shell in view for an hour after a long turn ends", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				layouts: {
+					"space-a": {
+						grid: { width: 1200, height: 800 },
+						panels: { "term:long": shellPane("shell-long", "hmux-long") },
+					},
+				},
+				sessionAgent: { "shell-long": "claude" },
+				// Asked two hours ago; the turn ran until now.
+				sessionActivity: {
+					"s-solo": { text: "Check the API", at: Date.now() },
+					"shell-long": {
+						text: "Migrate the tables",
+						at: Date.now() - 2 * IDLE_AFTER_MS,
+					},
+				},
+				sessionAgentRuntimeState: shellRuntime("shell-long", "working"),
+			});
+			const shell = shellKeyOf("hmux-long");
+			render(<WorkPane />);
+			expect(foldOfRow(shell)).toBeUndefined();
+			act(() =>
+				useStore.setState({
+					sessionAgentRuntimeState: shellRuntime("shell-long", "waiting"),
+				}),
+			);
+			expect(foldOfRow(shell)).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
+			});
+			expect(foldOfRow(shell)).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow(shell)).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("times a turn from its end though no Work list was open when it ended", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				layouts: {
+					"space-a": {
+						grid: { width: 1200, height: 800 },
+						panels: {
+							"term:quiet": shellPane("shell-quiet", "hmux-quiet"),
+							"term:spaces": shellPane("shell-spaces", "hmux-spaces"),
+						},
+					},
+				},
+				sessionAgent: { "shell-quiet": "claude", "shell-spaces": "codex" },
+				// Both were asked two hours ago, from Spaces.
+				sessionActivity: {
+					"s-solo": { text: "Check the API", at: Date.now() },
+					"shell-quiet": {
+						text: "Port the parser",
+						at: Date.now() - 2 * IDLE_AFTER_MS,
+					},
+					"shell-spaces": {
+						text: "Migrate the tables",
+						at: Date.now() - 2 * IDLE_AFTER_MS,
+					},
+				},
+				sessionAgentRuntimeState: {
+					...shellRuntime("shell-quiet", "working"),
+					...shellRuntime("shell-spaces", "working"),
+				},
+			});
+			// One ends three hours before Work opens, the other half an hour
+			// before.
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					...shellRuntime("shell-quiet", "waiting"),
+					...shellRuntime("shell-spaces", "working"),
+				},
+			});
+			vi.advanceTimersByTime(2.5 * IDLE_AFTER_MS);
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					...shellRuntime("shell-quiet", "waiting"),
+					...shellRuntime("shell-spaces", "waiting"),
+				},
+			});
+			vi.advanceTimersByTime(IDLE_AFTER_MS / 2);
+			render(<WorkPane />);
+			expect(foldOfRow(shellKeyOf("hmux-quiet"))).toBe(
+				`${t("work.list.idle")} · 1`,
+			);
+			expect(foldOfRow(shellKeyOf("hmux-spaces"))).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS / 2 - 60_000);
+			});
+			expect(foldOfRow(shellKeyOf("hmux-spaces"))).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow(shellKeyOf("hmux-spaces"))).toBe(
+				`${t("work.list.idle")} · 2`,
+			);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
 	});
 });
 
@@ -472,6 +871,47 @@ describe("a lead in a plain shell pane", () => {
 			["neutral", "hollow"],
 			["neutral", "hollow"],
 		]);
+	});
+
+	it("folds under Idle an hour after the Host lists its session ended, though its provider last read working", () => {
+		vi.useFakeTimers();
+		try {
+			const hoursAgo = (hours: number) => Date.now() - hours * IDLE_AFTER_MS;
+			useStore.setState({
+				sessionAgent: { "shell-lead": "claude" },
+				sessionAgentRuntimeState: shellRuntime("shell-lead", "working"),
+				sessionActivity: {
+					"s-solo": { text: "Check the API", at: Date.now() },
+					"shell-lead": { text: "Run the batch", at: hoursAgo(3) },
+					"s-started": { text: "Read the brief", at: hoursAgo(3) },
+				},
+			});
+			// What it started has rested for hours.
+			useAgentAttention.setState({
+				displayStates: {
+					...useAgentAttention.getState().displayStates,
+					started: "waiting",
+				},
+			});
+			// The session ends; the provider's last report still reads working.
+			useStore.setState({
+				hmuxSessionMetadata: hmuxSessionMetadataFixture({
+					sessionId: "hmux-shell",
+					workspaceId: "workspace-1",
+					sessionClass: "standalone",
+					lifecycle: "exited",
+				}),
+			});
+			render(<WorkPane />);
+			expect(foldOfRow(shellKey)).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS + 60_000);
+			});
+			expect(foldOfRow(shellKey)).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
 	});
 });
 

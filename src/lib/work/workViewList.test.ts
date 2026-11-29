@@ -4,9 +4,12 @@ import {
 	buildAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
 import {
-	endedFoldKey,
 	RESULTS_TODAY_FOLD_KEY,
+	type WorkListFold,
+	type WorkListFoldKind,
+	type WorkViewList,
 	type WorkViewListFacts,
+	workFoldKey,
 	workGroupKey,
 	workListFoldKeys,
 	workListOrder,
@@ -37,6 +40,7 @@ function facts(
 		needsYou: [],
 		resultsToday: [],
 		ended: [],
+		idle: [],
 		projects,
 		depth: "top",
 		grouping: "project",
@@ -45,6 +49,14 @@ function facts(
 }
 
 const keys = (rows: readonly { key: string }[]) => rows.map((row) => row.key);
+const foldOf = (
+	group: WorkViewList["groups"][number],
+	kind: WorkListFoldKind,
+) => group.folds.find((fold) => fold.kind === kind) as WorkListFold;
+const emptyFolds = (groupKey: string) => [
+	{ key: `idle:${groupKey}`, kind: "idle", rows: [] },
+	{ key: `ended:${groupKey}`, kind: "ended", rows: [] },
+];
 
 describe("workViewList", () => {
 	it("lists every agent, whatever its backend, pane or project, in project groups", () => {
@@ -84,7 +96,7 @@ describe("workViewList", () => {
 				projectId: "p-app",
 				projectName: "app",
 				rows: [{ key: "lead", level: 0 }],
-				ended: { key: "ended:project:p-app", rows: [] },
+				folds: emptyFolds("project:p-app"),
 			},
 		]);
 	});
@@ -132,7 +144,7 @@ describe("workViewList", () => {
 					{ key: "b", level: 0 },
 					{ key: "c", level: 0 },
 				],
-				ended: { key: "ended:all", rows: [] },
+				folds: emptyFolds("all"),
 			},
 		]);
 	});
@@ -189,9 +201,9 @@ describe("workViewList", () => {
 		);
 		expect(
 			list.groups.map((group) => [
-				group.ended.key,
+				foldOf(group, "ended").key,
 				keys(group.rows),
-				keys(group.ended.rows),
+				keys(foldOf(group, "ended").rows),
 			]),
 		).toEqual([
 			// An entry whose state is unknown is not ended: it stays open.
@@ -216,10 +228,13 @@ describe("workViewList", () => {
 				),
 			).groups[0];
 		// The grandchild is still working.
-		expect(keys(tree({ ended: ["lead", "worker"] }).ended.rows)).toEqual([]);
+		expect(keys(foldOf(tree({ ended: ["lead", "worker"] }), "ended").rows)).toEqual(
+			[],
+		);
 		// The grandchild ended too: the whole tree folds, its subtree with it.
 		expect(
-			tree({ ended: ["lead", "worker", "helper"], depth: "all" }).ended.rows,
+			foldOf(tree({ ended: ["lead", "worker", "helper"], depth: "all" }), "ended")
+				.rows,
 		).toEqual([
 			{ key: "lead", level: 0 },
 			{ key: "worker", under: "lead", level: 1 },
@@ -247,10 +262,12 @@ describe("workViewList", () => {
 				{ ended: ["app-done", "api-done"] },
 			),
 		);
-		const appFold = endedFoldKey(workGroupKey("project", "p-app"));
+		const appFold = workFoldKey("ended", workGroupKey("project", "p-app"));
 		expect(workListFoldKeys(list)).toEqual([
+			workFoldKey("idle", workGroupKey("project", "p-app")),
 			appFold,
-			endedFoldKey(workGroupKey("project", "p-api")),
+			workFoldKey("idle", workGroupKey("project", "p-api")),
+			workFoldKey("ended", workGroupKey("project", "p-api")),
 			RESULTS_TODAY_FOLD_KEY,
 		]);
 		expect(workListOrder(list, [])).toEqual(["app-live", "api-live"]);
@@ -341,7 +358,9 @@ describe("workViewList", () => {
 			).groups[0];
 		expect(keys(list(["worker"]).rows)).toEqual([shell.key]);
 		expect(keys(list(["lead", "worker"]).rows)).toEqual([]);
-		expect(keys(list(["lead", "worker"]).ended.rows)).toEqual([shell.key]);
+		expect(keys(foldOf(list(["lead", "worker"]), "ended").rows)).toEqual([
+			shell.key,
+		]);
 		// A provider running in it is the shell's own state, which has not ended.
 		expect(keys(list(["lead", "worker"], true).rows)).toEqual([shell.key]);
 	});
@@ -355,5 +374,148 @@ describe("workViewList", () => {
 			facts([{ key: "worker", projectId: "p-app" }], [], { relations }),
 		);
 		expect(list.groups.map((group) => keys(group.rows))).toEqual([["worker"]]);
+	});
+	it("folds each group's idle trees above its ended ones, the most recently come to rest first", () => {
+		const list = workViewList(
+			facts(
+				[
+					{ key: "working", projectId: "p-app" },
+					{ key: "idle-old", projectId: "p-app" },
+					{ key: "idle-recent", projectId: "p-app" },
+					{ key: "done", projectId: "p-app" },
+					{ key: "api-idle", projectId: "p-api" },
+				],
+				[],
+				{
+					idle: [
+						{ key: "idle-old", restingSince: 1_000 },
+						{ key: "idle-recent", restingSince: 3_000 },
+						{ key: "api-idle", restingSince: 2_000 },
+					],
+					ended: ["done"],
+				},
+			),
+		);
+		expect(
+			list.groups.map((group) => [
+				group.projectName,
+				keys(group.rows),
+				group.folds.map((fold) => [fold.key, keys(fold.rows)]),
+			]),
+		).toEqual([
+			[
+				"app",
+				["working"],
+				[
+					["idle:project:p-app", ["idle-recent", "idle-old"]],
+					["ended:project:p-app", ["done"]],
+				],
+			],
+			[
+				"api",
+				[],
+				[
+					["idle:project:p-api", ["api-idle"]],
+					["ended:project:p-api", []],
+				],
+			],
+		]);
+	});
+
+	it("folds a tree as idle only when all of it is idle, dated by its latest rest", () => {
+		const tree = (overrides: Partial<WorkViewListFacts>) =>
+			workViewList(
+				facts(
+					[
+						{ key: "lead", projectId: "p-app" },
+						{ key: "worker", projectId: "p-app" },
+						{ key: "solo", projectId: "p-app" },
+					],
+					[edge("worker", "lead")],
+					overrides,
+				),
+			).groups[0];
+		const idle = (...entries: [string, number][]) =>
+			entries.map(([key, restingSince]) => ({ key, restingSince }));
+		// The worker is still busy: its lead stays open.
+		expect(keys(tree({ idle: idle(["lead", 1], ["solo", 2]) }).rows)).toEqual([
+			"lead",
+		]);
+		// The lead's tree came to rest later than the solo agent.
+		const quiet = idle(["lead", 1], ["worker", 5], ["solo", 2]);
+		expect(keys(foldOf(tree({ idle: quiet }), "idle").rows)).toEqual([
+			"lead",
+			"solo",
+		]);
+		expect(foldOf(tree({ idle: quiet, depth: "all" }), "idle").rows).toEqual([
+			{ key: "lead", level: 0 },
+			{ key: "worker", under: "lead", level: 1 },
+			{ key: "solo", level: 0 },
+		]);
+		// A worker that needs a person, or has a result today, keeps it open.
+		expect(keys(tree({ idle: quiet, needsYou: ["worker"] }).rows)).toEqual([
+			"lead",
+		]);
+		expect(keys(tree({ idle: quiet, resultsToday: ["worker"] }).rows)).toEqual([
+			"lead",
+		]);
+	});
+
+	it("folds a tree that ended as ended even though it is idle too", () => {
+		const group = workViewList(
+			facts([{ key: "done", projectId: "p-app" }], [], {
+				ended: ["done"],
+				idle: [{ key: "done", restingSince: 1 }],
+			}),
+		).groups[0];
+		expect(keys(foldOf(group, "ended").rows)).toEqual(["done"]);
+		expect(keys(foldOf(group, "idle").rows)).toEqual([]);
+	});
+
+	it("folds a shell with no provider as idle with everything it started", () => {
+		const shell = { key: "shell:a", projectId: "p-app", runsProvider: false };
+		const agents = [{ key: "lead", projectId: "p-app" }];
+		const relations = buildAgentRelations(
+			["lead", shell.key],
+			[edge("lead", shell.key)],
+		);
+		const group = (idle: WorkViewListFacts["idle"], runsProvider = false) =>
+			workViewList(
+				facts(agents, [], {
+					shells: [{ ...shell, runsProvider }],
+					relations,
+					idle,
+				}),
+			).groups[0];
+		expect(keys(group([]).rows)).toEqual([shell.key]);
+		expect(keys(foldOf(group([{ key: "lead", restingSince: 1 }]), "idle").rows)).toEqual([
+			shell.key,
+		]);
+		// A provider running in it has a state of its own, which is not idle.
+		expect(keys(group([{ key: "lead", restingSince: 1 }], true).rows)).toEqual([
+			shell.key,
+		]);
+	});
+
+	it("moves through an idle fold only while it is open", () => {
+		const list = workViewList(
+			facts(
+				[
+					{ key: "live", projectId: "p-app" },
+					{ key: "quiet", projectId: "p-app" },
+					{ key: "done", projectId: "p-app" },
+				],
+				[],
+				{ idle: [{ key: "quiet", restingSince: 1 }], ended: ["done"] },
+			),
+		);
+		const idleFold = workFoldKey("idle", workGroupKey("project", "p-app"));
+		const endedFold = workFoldKey("ended", workGroupKey("project", "p-app"));
+		expect(workListOrder(list, [])).toEqual(["live"]);
+		expect(workListOrder(list, [endedFold, idleFold])).toEqual([
+			"live",
+			"quiet",
+			"done",
+		]);
 	});
 });
