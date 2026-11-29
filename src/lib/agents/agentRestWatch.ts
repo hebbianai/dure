@@ -47,16 +47,17 @@ function sessionFacts(
 	state: AppState,
 	endedSessions: Readonly<Record<string, true>>,
 ): AgentRestFacts[] {
+	const facts = {
+		sessionAgentPin: state.sessionAgentPin,
+		sessionAgent: state.sessionAgent,
+		sessionAgentRuntimeState: state.sessionAgentRuntimeState,
+		endedSessions,
+	};
 	return shellRelationNodeIndexOf(state).nodes.flatMap((node) =>
 		node.panes.flatMap((pane) =>
-			shellPaneProvider(pane.sessionId, state) === null
+			shellPaneProvider(pane.sessionId, facts) === null
 				? []
-				: [
-						{
-							key: pane.sessionId,
-							state: shellPaneState(pane, { ...state, endedSessions }),
-						},
-					],
+				: [{ key: pane.sessionId, state: shellPaneState(pane, facts) }],
 		),
 	);
 }
@@ -81,8 +82,9 @@ function publishedRests(
 export function installAgentRestWatch(): () => void {
 	let agents: ReadonlyMap<string, RestSighting> = new Map();
 	let sessions: ReadonlyMap<string, RestSighting> = new Map();
-	// Which Hmux Sessions the Host lists as ended, as the Spaces rows read it;
-	// the metadata is replaced on every Host change, this only when one ends.
+	// Which Hmux Sessions the Host lists as ended, as the Spaces rows read it.
+	// The metadata is replaced on every Host change; this projection only
+	// when what Spaces reads of it changes.
 	const sessionMetadata = createSpacesSessionMetadataSelector();
 	let ended = sessionMetadata(useStore.getState()).endedByMetadataKey;
 	const recompute = () => {
