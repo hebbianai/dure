@@ -105,7 +105,7 @@ Usage: dure enter <name> [options]
 
 Options:
   --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) for unsubmitted user input
-                         or an open prompt to clear
+                         or an open prompt or dialog to clear
   --ignore-draft         Send Enter even while the terminal holds unsubmitted input or an
                          open question, approval prompt or dialog (Enter answers it)
   --window-label LABEL   Select the app window for input delivery
@@ -116,11 +116,16 @@ Sends one Enter to a registered Agent, for a prompt that spawn or delivery left
 unsubmitted. The Enter is guarded as dure send is: while the user has typed text they
 have not submitted, or the agent reports a question or approval prompt, or shows a dialog
 its program reports open, it waits up to --draft-wait and then fails with
-hmux_input_draft_pending and nothing written. Text sent with dure send --no-enter is such
-a draft too: the Host cannot tell it from the user's. --ignore-draft sends the Enter
-anyway; it then submits that text, or answers an open prompt with whatever it has
-selected, so use it only when the user asks. A session started before the guard gets an
-unguarded Enter and a warning on stderr. dure send-keys … Enter is never guarded.
+hmux_input_draft_pending and nothing written. --ignore-draft sends the Enter anyway; it
+then submits whatever is typed, or answers an open prompt with whatever it has selected,
+so use it only when the user asks. Text sent with dure send --no-enter is such a draft
+too: the Host cannot tell it from the user's, so no wait clears it. To submit it, check
+with dure read that only your text stands at the prompt, then use --ignore-draft.
+
+A session started before the guard gets an unguarded Enter and a warning on stderr. A
+session whose Host predates Dure 0.2.76 guards drafts and reported prompts but not a
+dialog its program reports; restart it to guard dialogs too. dure send-keys … Enter is
+never guarded.
 `;
 
 function extractSource(args) {

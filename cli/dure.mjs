@@ -610,7 +610,8 @@ function managedInputDirectCompatible(compatibility, draftGuard) {
 
 /** Actionable guidance for the two stable draft-guard refusal codes. Only
  * input that carries text has a durable message to queue instead; a bare
- * Enter (`dure enter`) is retried or forced. */
+ * Enter (`dure enter`) is retried or forced, and forcing is also how the
+ * caller submits its own `--no-enter` text, which no wait clears. */
 function draftGuardGuidance(code, draftGuard, text) {
   if (code === "hmux_input_draft_pending") {
     return ` The target terminal is still reserved for its user` +
@@ -622,7 +623,11 @@ function draftGuardGuidance(code, draftGuard, text) {
       " draft until Enter." +
       ` Retry later (raise --draft-wait to wait longer)${text ? " or use --track to queue a durable message" : ""}.` +
       " --ignore-draft writes anyway, even into an open prompt as its answer;" +
-      " use it only when the user asks for that.";
+      (text
+        ? " use it only when the user asks for that."
+        : " use it only when the user asks for that, or to submit text you sent with" +
+          " dure send --no-enter. That text stays a draft until Enter, so no wait clears it;" +
+          " check with dure read that only your text stands at the prompt first.");
   }
   if (code === "hmux_input_draft_guard_unavailable") {
     return " The target's Hmux runtime predates draft-guarded input, so Dure cannot rule out" +

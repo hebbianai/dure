@@ -314,6 +314,7 @@ describe("scriptable dure send input", () => {
     // The override is named with its cost, never offered as the routine retry.
     expect(result.stderr).toContain("--ignore-draft writes anyway, even into an open prompt");
     expect(result.stderr).not.toContain("resend with --ignore-draft");
+    expect(result.stderr).not.toContain("--no-enter");
     expect(requests).toHaveLength(1);
     expect(requests[0].payload.draftGuardWaitMs).toBe(3_000);
   });
@@ -378,6 +379,9 @@ describe("dure enter", () => {
     expect(result.stderr).toContain("after waiting 2s");
     expect(result.stderr).toContain("or another dialog, that only they should answer");
     expect(result.stderr).toContain("--ignore-draft writes anyway, even into an open prompt");
+    // A caller's own --no-enter text never clears by waiting; the override is its way out.
+    expect(result.stderr).toContain("or to submit text you sent with dure send --no-enter");
+    expect(result.stderr).toContain("so no wait clears it");
     expect(result.stderr).not.toContain("--track");
     expect(requests).toHaveLength(1);
   });
