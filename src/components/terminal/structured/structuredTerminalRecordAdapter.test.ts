@@ -463,6 +463,67 @@ describe("structured terminal record carrier", () => {
 		]);
 	});
 
+	it("carries the Host's terminal dialog reason only beside input it waits on", async () => {
+		const runtimeState = (
+			revision: string,
+			attention: string,
+			inputReason: unknown,
+		) =>
+			new TextEncoder().encode(
+				JSON.stringify({
+					kind: "agent_runtime_state",
+					state: {
+						terminalEpoch: "terminal-1",
+						revision,
+						observedThroughOutputSeq: "1",
+						lifecycle: "running",
+						activity: "waiting",
+						attention,
+						...(attention === "none" ? {} : { attentionId: `attention-${revision}` }),
+						source: "provider_event",
+						turnCompletedCount: "0",
+						inputReason,
+					},
+				}),
+			);
+		mocks.attachLocal.mockImplementation(
+			(request: { onRecord(record: ArrayBuffer): void }) => {
+				for (const record of [
+					runtimeState("7", "input_required", "terminal_dialog"),
+					runtimeState("8", "input_required", "signed_out"),
+					runtimeState("9", "approval_required", "terminal_dialog"),
+					runtimeState("10", "none", "terminal_dialog"),
+				]) {
+					request.onRecord(record.buffer as ArrayBuffer);
+				}
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 4 });
+			},
+		);
+
+		const attached = await attachStructuredTerminalRecords({
+			observerId: "observer-a",
+			surfaceId: "surface-a",
+			binding: hmuxStandaloneBinding("session-a", "workspace-a"),
+			sshHosts: [],
+		});
+
+		const states = attached
+			.startDelivery()
+			.map((delivered) =>
+				delivered.kind === "adapter" &&
+				delivered.record.kind === "agent_runtime_state"
+					? delivered.record.state
+					: undefined,
+			);
+		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9", "10"]);
+		expect(states.map((state) => state?.inputReason)).toEqual([
+			"terminal_dialog",
+			undefined,
+			undefined,
+			undefined,
+		]);
+	});
+
 	it("carries generic agent identity transitions in the ordered pull stream", async () => {
 		mocks.attachLocal.mockImplementation(
 			(request: { onRecord(record: ArrayBuffer): void }) => {

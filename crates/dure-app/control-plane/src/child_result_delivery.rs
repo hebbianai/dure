@@ -142,6 +142,9 @@ struct LinkedChild {
     parent: ChildParent,
     /// The marker of the last outcome the parent received.
     delivered: Option<String>,
+    /// The marker of the last finished turn the parent received, which a
+    /// dialog the child's program opens after it does not replace.
+    heard_turn: Option<String>,
     failures: u32,
     retry_at_ms: i64,
     /// The child ended or the parent is gone: nothing more will be sent.
@@ -247,6 +250,7 @@ async fn refresh_children(
                     name: receipt.plan.request.agent_name.clone(),
                     parent,
                     delivered: None,
+                    heard_turn: None,
                     failures: 0,
                     retry_at_ms: 0,
                     finished: false,
@@ -368,6 +372,9 @@ async fn deliver_outcome(
             let id = input_id(operation_id, &child.parent, &observed.marker);
             queue_input(state, &binding, id, description_markdown).await?;
         }
+    }
+    if observed.outcome == ChildOutcome::TurnCompleted {
+        child.heard_turn = Some(observed.marker.clone());
     }
     child.delivered = Some(observed.marker);
     child.finished = observed.outcome.ends_run();
@@ -540,7 +547,7 @@ async fn observe_child(
         outcome,
         &authority.terminal_epoch,
         &inspection,
-        child.delivered.as_deref(),
+        child.heard_turn.as_deref(),
         turns_reported,
     );
     let count = inspection.turn_completed_count().unwrap_or(0);
@@ -657,20 +664,20 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
 }
 
 /// What the parent hears now, given the child's current `outcome` and the
-/// marker it last received. A turn that finished just before its program
-/// opened a dialog is still the parent's answer, so the parent hears that
-/// turn first, with its result, then the dialog. A turn it already heard,
-/// or a policy that reports no turns, goes straight to the dialog.
+/// last finished turn it received. A turn that finished just before its
+/// program opened a dialog is still the parent's answer, so the parent hears
+/// that turn first, with its result, then the dialog. A turn it already
+/// heard, or a policy that reports no turns, goes straight to the dialog.
 fn heard_first(
     outcome: ChildOutcome,
     terminal_epoch: &str,
     inspection: &HmuxSessionInspection,
-    delivered: Option<&str>,
+    heard_turn: Option<&str>,
     turns_reported: bool,
 ) -> ChildOutcome {
     let turn = ChildOutcome::TurnCompleted;
     let unheard_turn = inspection.turn_completed_count().unwrap_or(0) > 0
-        && delivered != Some(outcome_marker(turn, terminal_epoch, inspection).as_str());
+        && heard_turn != Some(outcome_marker(turn, terminal_epoch, inspection).as_str());
     if outcome == ChildOutcome::DialogOpen && turns_reported && unheard_turn {
         turn
     } else {
@@ -856,9 +863,9 @@ pub(crate) fn result_message(
         ChildOutcome::Exited | ChildOutcome::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
-        // `dure send` is refused while the dialog is open.
+        // `dure send` is refused while the dialog is open; keys answer it.
         ChildOutcome::DialogOpen => format!(
-            "Read its {record} with `{command} {target}` and answer the dialog there; `dure send {name}` is refused until it closes."
+            "Read its {record} with `{command} {target}`, and answer the dialog in that terminal or with `dure send-keys {name} <key...>`; `dure send {name}` is refused until it closes."
         ),
         _ => format!(
             "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."
@@ -1077,12 +1084,12 @@ mod tests {
         let dialog = inspection("ready", state);
         let turn = outcome_marker(ChildOutcome::TurnCompleted, "terminal", &dialog);
         assert_eq!(turn, "turn_completed:terminal:2", "the turn's own marker");
-        let heard = |delivered: Option<&str>, turns_reported| {
+        let heard = |heard_turn: Option<&str>, turns_reported| {
             heard_first(
                 ChildOutcome::DialogOpen,
                 "terminal",
                 &dialog,
-                delivered,
+                heard_turn,
                 turns_reported,
             )
         };
@@ -1497,6 +1504,7 @@ mod tests {
                 workspace_id: "parent-workspace".into(),
             }),
             delivered: None,
+            heard_turn: None,
             failures: 0,
             retry_at_ms: 0,
             finished: false,

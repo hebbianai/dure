@@ -2386,8 +2386,10 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
             count: held.count,
             since_unix_ms: held.since_unix_ms,
         }),
+        // A reason this app does not know is a plain input wait: omitted.
         input_reason: state
             .input_reason
+            .filter(|reason| *reason == hmux_session_protocol::AgentInputReason::TerminalDialog)
             .map(hmux_session_protocol::AgentInputReason::as_str),
     }
 }
@@ -3021,6 +3023,39 @@ mod tests {
             serde_json::to_value(projected).unwrap()["heldPrompts"],
             serde_json::json!({ "count": 3, "sinceUnixMs": 1_700_000_000_000_u64 })
         );
+    }
+
+    #[test]
+    fn agent_runtime_state_projection_names_only_the_input_reasons_it_knows() {
+        let projected = |input_reason| {
+            serde_json::to_value(project_agent_runtime_state(AgentRuntimeStateDescriptor {
+                approval_request: None,
+                terminal_epoch: "epoch-1".into(),
+                revision: "9".into(),
+                observed_through_output_seq: "42".into(),
+                lifecycle: AgentRuntimeLifecycle::Running,
+                activity: AgentRuntimeActivity::Waiting,
+                attention: AgentRuntimeAttention::InputRequired,
+                attention_id: Some("attention-9".into()),
+                source: AgentRuntimeStateSource::ProviderEvent,
+                progress: None,
+                turn_completed_count: "3".into(),
+                program_status: None,
+                background_work: false,
+                held_prompts: None,
+                turn_failure: None,
+                startup_gate: None,
+                input_reason,
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            projected(Some(hmux_session_protocol::AgentInputReason::TerminalDialog))["inputReason"],
+            "terminal_dialog"
+        );
+        for unknown in [None, Some(hmux_session_protocol::AgentInputReason::Unknown)] {
+            assert!(projected(unknown).get("inputReason").is_none());
+        }
     }
 
     #[test]

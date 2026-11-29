@@ -178,6 +178,6 @@ fn key_input_since_the_failure_keeps_the_session() {
             Instant::now(),
         )
         .unwrap();
-    replay.record_controller_key_input().unwrap();
+    replay.record_controller_key_input();
     assert!(!replay.is_stop_boundary());
 }

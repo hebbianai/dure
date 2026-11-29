@@ -685,7 +685,9 @@ fn validate_agent_runtime_state_projection(
     }) {
         return Err(inconsistent("agent_runtime_state.held_prompts"));
     }
-    if projection.input_reason.is_some()
+    // A reason a newer Host adds may ride beside another state; only the
+    // one this build knows is checked.
+    if projection.input_reason == Some(crate::AgentInputReason::TerminalDialog)
         && (projection.lifecycle != AgentRuntimeLifecycle::Running
             || projection.attention != AgentRuntimeAttention::InputRequired)
     {
@@ -2649,16 +2651,25 @@ mod tests {
             );
         }
 
-        // A reason a newer Host adds decodes as a plain input wait.
+        // A reason a newer Host adds decodes as a plain input wait, and is
+        // not checked against the state it rides beside.
         let mut newer = serde_json::to_value(&dialog).unwrap();
         newer["input_reason"] = "signed_out".into();
         let newer: AgentRuntimeStateProjection = serde_json::from_value(newer).unwrap();
         assert_eq!(newer.input_reason, Some(AgentInputReason::Unknown));
-        assert!(
-            frame(FrameBody::AgentRuntimeState(newer))
-                .validate(&FrameLimits::default())
-                .is_ok()
-        );
+        for projection in [
+            newer.clone(),
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                ..newer
+            },
+        ] {
+            assert!(
+                frame(FrameBody::AgentRuntimeState(projection))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
+        }
     }
 
     #[test]

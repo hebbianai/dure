@@ -236,11 +236,11 @@ function decimalGreaterThan(left: string, right: string): boolean {
   return left > right;
 }
 
-/** blocked 에피소드의 Host-owned dedupe 서명. 프롬프트 해소 시 서명이
- * 리셋되므로 epoch 간 attentionId 재사용은 문제가 되지 않는다. */
 /** Marks the signature of the Host's own wait for a dialog in the terminal. */
 const TERMINAL_DIALOG_SIGNATURE = ":terminal_dialog";
 
+/** blocked 에피소드의 Host-owned dedupe 서명. 프롬프트 해소 시 서명이
+ * 리셋되므로 epoch 간 attentionId 재사용은 문제가 되지 않는다. */
 function blockedSignature(source: AgentAttentionSource): string {
   const hmux = source.tiers.hmux;
   const dialog = hmux?.inputReason === "terminal_dialog" ? TERMINAL_DIALOG_SIGNATURE : "";

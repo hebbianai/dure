@@ -687,8 +687,12 @@ impl TerminalReplay {
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
     /// the pane look idle. Outside a provider-reported working turn Escape
-    /// is a plain control write.
-    pub fn record_controller_interrupt_request(&mut self) {
+    /// is a plain control write. An Escape may also dismiss a dialog the
+    /// program reports open, which ends a raised wait for it (see
+    /// `terminal_dialog`); returns the projection to publish then.
+    pub fn record_controller_interrupt_request(
+        &mut self,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.record_controller_write();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
@@ -698,30 +702,22 @@ impl TerminalReplay {
         }) {
             self.interrupt_requested = true;
         }
+        let now = Instant::now();
+        self.person_answered_dialog(now);
+        self.republish_presentation(now)
     }
 
     /// Records that key input from a controller reached the PTY: typing, a
     /// submit, Escape or any other keypress, but not focus or pointer
     /// reports. While an attention is raised, that input may have answered
-    /// it, so no attention response is admitted for it any more. While the
-    /// program reports a dialog open, it may have answered that dialog, so
-    /// one still reported waits its grace again before it is raised (see
-    /// `terminal_dialog`): a raised one ends now, and the projection to
-    /// publish is returned. Whatever the program shows next, such as the
-    /// permission prompt its provider then reports as an approval, starts
-    /// its own episode.
-    pub fn record_controller_key_input(
-        &mut self,
-    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+    /// it, so no attention response is admitted for it any more.
+    pub fn record_controller_key_input(&mut self) {
         if self
             .agent_runtime_state()
             .is_some_and(|state| state.attention_id.is_some())
         {
             self.attention_input_since_raised = true;
         }
-        let now = Instant::now();
-        self.program_status.restart_dialog(now);
-        self.republish_presentation(now)
     }
 
     /// Whether an attention response for `expected_attention_id` may be
@@ -801,6 +797,8 @@ impl TerminalReplay {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
+        let now = Instant::now();
+        self.person_answered_dialog(now);
         let provider_reports_turns = self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
                 matches!(
@@ -824,8 +822,9 @@ impl TerminalReplay {
         // the turn it starts has its own reports to answer an earlier Escape.
         self.unsubmitted_controller_draft = ControllerDraft::Empty;
         // The submitted input no longer holds prompts back; their senders'
-        // next attempts meet the turn it starts instead.
-        let released = self.held_agent_prompts.release();
+        // next attempts meet the turn it starts instead. What it released is
+        // published below with anything else the submit changed.
+        self.held_agent_prompts.release();
         self.interrupt_requested = false;
         if provider_reports_turns {
             // A submit starts a new work boundary even if its provider begin
@@ -839,11 +838,8 @@ impl TerminalReplay {
                 self.submitted_over_work_id = Some(work_id);
             }
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
-            return if released {
-                self.republish_presentation(Instant::now())
-            } else {
-                Ok(None)
-            };
+            // Publishes the prompts it released or the dialog wait it ended.
+            return self.republish_presentation(now);
         }
         if !self.has_agent_runtime_state() {
             return Ok(None);
@@ -851,7 +847,7 @@ impl TerminalReplay {
         match self.observe_agent_runtime_state(AgentRuntimeObservation::working(
             AgentRuntimeStateSource::ControllerInput,
         ))? {
-            None if released => self.republish_presentation(Instant::now()),
+            None => self.republish_presentation(now),
             projection => Ok(projection),
         }
     }

@@ -103,6 +103,34 @@ fn a_dialog_nothing_reports_is_an_input_wait_until_the_program_closes_it() {
     assert!(replay.is_semantically_quiescent());
 }
 
+/// Claude Code's auto-mode offer at launch is reported before the Host sees
+/// the agent start (#901). The agent keeps that report, so the dialog waits
+/// its grace from when it opened, not from the start, and is raised like any
+/// other.
+#[test]
+fn a_dialog_the_agent_reported_before_the_host_saw_it_start_is_raised() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay.ingest_output(b"\x1b]7501;?\x1b\\").unwrap();
+    replay.ingest_output(DIALOG).unwrap();
+    let opened = Instant::now();
+    let started = replay
+        .observe_agent_runtime_state_at(
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+            opened + TERMINAL_DIALOG_GRACE / 2,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(status_state(&started), Some(ProgramStatusState::Blocked));
+    assert_eq!(started.attention, AgentRuntimeAttention::None);
+
+    let raised = replay
+        .expire_agent_runtime_state(opened + TERMINAL_DIALOG_GRACE)
+        .unwrap()
+        .expect("the grace counts from the report");
+    assert_eq!(person_wait(&raised), DIALOG_WAIT);
+}
+
 #[test]
 fn a_new_prompt_mark_closes_the_dialog_too() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
@@ -370,22 +398,20 @@ fn a_fresh_brief_keeps_waiting_through_a_raised_dialog() {
 fn a_raised_dialog_answered_in_the_terminal_ends_once_the_program_rests() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let (raised, _) = raise_dialog(&mut replay);
-    // The person's keys may answer it, so the raised wait ends with them and
-    // its end is published at once: whatever the program shows next starts
-    // an episode of its own.
+    replay.record_controller_key_input();
+    replay.record_controller_input();
+    // The Enter may answer it, so the raised wait ends with it and its end
+    // is published at once: whatever the program shows next starts an
+    // episode of its own.
     let answering = replay
-        .record_controller_key_input()
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap()
-        .expect("the person's keys end the raised wait");
+        .expect("the Enter ends the raised wait");
     assert_eq!(
         (answering.attention, answering.input_reason),
         (AgentRuntimeAttention::None, None)
     );
     assert_eq!(answering.revision, raised.revision + 1);
-    replay.record_controller_input();
-    replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
-        .unwrap();
     assert!(replay.has_pending_controller_input());
     assert_eq!(
         replay.agent_prompt_admission(&existing_conversation_prompt_target()),
@@ -415,6 +441,52 @@ fn a_raised_dialog_answered_in_the_terminal_ends_once_the_program_rests() {
         AgentPromptAdmission::Eligible
     );
     assert!(replay.is_semantically_quiescent());
+}
+
+/// Keys that only choose in the dialog, such as Down moving its selection,
+/// keep its raised wait: the person is answering that same dialog. Ending it
+/// would raise it again under a new attention id once they pause, a new
+/// episode and notification while they are in the terminal.
+#[test]
+fn choosing_keys_keep_a_raised_dialog_under_its_attention() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (raised, opened) = raise_dialog(&mut replay);
+    replay.record_controller_key_input();
+    assert!(
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::InsertedUncounted,
+                ProgramStatusRead::Settled,
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        replay
+            .expire_agent_runtime_state(opened + 3 * TERMINAL_DIALOG_GRACE)
+            .unwrap()
+            .is_none(),
+        "a pause past the grace raises nothing new"
+    );
+    assert_eq!(replay.agent_runtime_state(), Some(&raised));
+}
+
+/// An Escape may dismiss the dialog, so it ends the raised wait as a submit
+/// does.
+#[test]
+fn an_escape_ends_a_raised_dialog_wait() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (raised, _) = raise_dialog(&mut replay);
+    replay.record_controller_key_input();
+    let dismissed = replay
+        .record_controller_interrupt_request()
+        .unwrap()
+        .expect("the Escape ends the raised wait");
+    assert_eq!(
+        (dismissed.attention, dismissed.input_reason),
+        (AgentRuntimeAttention::None, None)
+    );
+    assert_eq!(dismissed.revision, raised.revision + 1);
 }
 
 #[test]

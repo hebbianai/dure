@@ -144,15 +144,16 @@ impl SessionHost {
     pub fn record_controller_interrupt_request(
         &mut self,
         expected_fence: &SessionFence,
-    ) -> Result<(), SessionHostError> {
+    ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
         };
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.record_controller_interrupt_request();
-        Ok(())
+        replay
+            .record_controller_interrupt_request()
+            .map_err(SessionHostError::from)
     }
 
     /// Reports whether a bare Escape reached a provider-reported working turn
@@ -171,22 +172,19 @@ impl SessionHost {
     }
 
     /// Records that controller key input reached the PTY, so an attention it
-    /// may have answered admits no attention response any more, and a raised
-    /// terminal dialog it may have answered ends. Returns the projection to
-    /// publish when that ended one.
+    /// may have answered admits no attention response any more.
     pub fn record_controller_key_input(
         &mut self,
         expected_fence: &SessionFence,
-    ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
+    ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
         };
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay
-            .record_controller_key_input()
-            .map_err(SessionHostError::from)
+        replay.record_controller_key_input();
+        Ok(())
     }
 
     /// Rechecks one attention response under the caller's serialized PTY

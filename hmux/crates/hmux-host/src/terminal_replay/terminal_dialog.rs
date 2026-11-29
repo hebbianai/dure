@@ -10,9 +10,10 @@
 //! stops reporting `blocked`, and a provider attention always replaces it.
 //!
 //! The grace starts again whenever the dialog may be another one: when the
-//! program reports a dialog of another kind, when the person's keys reach it,
-//! and when a provider attention it stood behind clears (the provider's
-//! `working` after an approval can arrive before the program's own).
+//! program reports a dialog of another kind, when the person submits or
+//! presses Escape in it, and when a provider attention it stood behind
+//! clears (the provider's `working` after an approval can arrive before the
+//! program's own).
 //!
 //! The observed projection (`TerminalReplay::agent_runtime_state`) never
 //! holds this attention, so the provider report fold keeps its own rules.
@@ -80,6 +81,18 @@ impl TerminalReplay {
             self.provider_attention_cleared_at
                 .map_or(reported, |cleared| reported.max(cleared)),
         )
+    }
+
+    /// The person's submit or bare Escape reached the program while it
+    /// reported a dialog open: it may have answered or dismissed it, and the
+    /// program may already show the next one under the same report. The
+    /// dialog still reported waits its grace again from `now`, so a raised
+    /// wait ends with the next publish. Keys that only choose in the dialog,
+    /// such as an arrow moving its selection, change nothing: the person is
+    /// still answering the same dialog, and ending its wait would raise it
+    /// again as a new episode once they pause.
+    pub(super) fn person_answered_dialog(&mut self, now: Instant) {
+        self.program_status.restart_dialog(now);
     }
 
     /// Notes, before the fold publishes `next`, when a provider attention
