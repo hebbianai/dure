@@ -2,6 +2,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { validProjectId, validProjectPath } from "./project-contract.mjs";
+import { projectRootRefusal } from "./project-root-refusal.mjs";
 
 export const PROJECT_CLIENT_SCHEMA_VERSION = 1;
 export const DEFAULT_PROJECT_COMMAND_DEADLINE_MS = 2_500;
@@ -114,6 +115,7 @@ function backendErrorReport(action, error, profile, startedAt, deadlineMs) {
       deadlineMs,
       ...(profile ? { profileId: profile.id } : {}),
       ...detail,
+      ...projectRootRefusal(detail.remoteCode),
     },
   );
 }
@@ -245,7 +247,8 @@ export function projectCommandExitCode(report) {
 
 export function formatProjectCommand(report) {
   if (report.kind === "dure.projects.error") {
-    return `Dure projects unavailable: ${report.error.remoteCode ?? report.error.code}`;
+    return `Dure projects unavailable: ${report.error.remoteCode ?? report.error.code}` +
+      (report.error.message ? `\n${report.error.message}` : "");
   }
   const projects =
     report.kind === "dure.projects.list" ? report.projects : [report.project];
