@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { create, toBinary } from "@bufbuild/protobuf";
+import { BinaryWriter, WireType } from "@bufbuild/protobuf/wire";
 import { describe, expect, it } from "vitest";
 import {
 	AgentPromptInputIntentSchema,
@@ -44,15 +45,19 @@ import {
 	validateTerminalInputIngress,
 } from "./terminalStateProtocol";
 
-const LEGACY_CURRENT_SNAPSHOT = fixture("terminal-state-current-v1.bin");
-const LEGACY_PREVIOUS_SNAPSHOT = new Uint8Array(
-	readFileSync(
-		new URL(
-			"../../../../hmux/crates/terminal-state-protocol/compat/previous/terminal-state-v1.bin",
-			import.meta.url,
-		),
-	),
+const PREVIOUS_RELEASE_RECORD = protocolFile(
+	"compat/previous/terminal-state-v1.bin",
 );
+/** Envelope kind byte and oneof field of each retired replica and
+ * history-paging record: snapshot, mutation, history page, snapshot part and
+ * history request. */
+const RETIRED_RECORDS = [
+	[1, 10],
+	[2, 11],
+	[3, 12],
+	[6, 15],
+	[7, 16],
+] as const;
 
 function bellRecord() {
 	return create(TerminalStateRecordSchema, {
@@ -88,11 +93,29 @@ describe("TerminalSurface binary protocol", () => {
 		expect(decodeTerminalStateRecord(valid).record.body.case).toBe("event");
 	});
 
-	it("rejects archived snapshot records instead of downgrading", () => {
-		for (const encoded of [LEGACY_CURRENT_SNAPSHOT, LEGACY_PREVIOUS_SNAPSHOT]) {
+	it("decodes the record the previous release emitted and re-encodes it exactly", () => {
+		const decoded = decodeTerminalStateRecord(PREVIOUS_RELEASE_RECORD);
+		expect(decoded.metadata).toEqual({
+			protocolMinor: 5,
+			recordId: 41n,
+			kind: "viewport_frame_part",
+		});
+		expect(encodeTerminalStateRecord(41n, decoded.record)).toEqual(
+			PREVIOUS_RELEASE_RECORD,
+		);
+	});
+
+	it("rejects retired replica and history records instead of downgrading", () => {
+		for (const [kind, bodyField] of RETIRED_RECORDS) {
 			expectProtocolError(
-				() => decodeTerminalStateRecord(encoded),
+				() => decodeTerminalStateRecord(retiredRecord(kind, bodyField)),
 				"invalid_record",
+			);
+			const bell = encodeTerminalStateRecord(1n, bellRecord());
+			bell[6] = kind;
+			expectProtocolError(
+				() => decodeTerminalStateRecord(bell),
+				"invalid_envelope",
 			);
 		}
 	});
@@ -558,15 +581,41 @@ describe("TerminalSurface binary protocol", () => {
 	});
 });
 
-function fixture(name: string): Uint8Array {
+function protocolFile(relative: string): Uint8Array {
 	return new Uint8Array(
 		readFileSync(
 			new URL(
-				`../../../../hmux/crates/terminal-state-protocol/fixtures/${name}`,
+				`../../../../hmux/crates/terminal-state-protocol/${relative}`,
 				import.meta.url,
 			),
 		),
 	);
+}
+
+/** The envelope an old peer sent: a valid record fence whose only body is an
+ * empty message in a retired oneof field. */
+function retiredRecord(kind: number, bodyField: number): Uint8Array {
+	const fence = toBinary(
+		TerminalStateRecordSchema,
+		create(TerminalStateRecordSchema, {
+			schemaMinor: 4,
+			terminalEpoch: "retired-records",
+			throughOutputSeq: 1n,
+			stateRevision: 1n,
+		}),
+	);
+	const body = new BinaryWriter()
+		.tag(bodyField, WireType.LengthDelimited)
+		.bytes(new Uint8Array())
+		.finish();
+	const envelope = new Uint8Array(20 + fence.byteLength + body.byteLength);
+	envelope.set([0x54, 0x53, 0x50, 0x42, 1, 4, kind, 0]);
+	const view = new DataView(envelope.buffer);
+	view.setUint32(8, fence.byteLength + body.byteLength, true);
+	view.setBigUint64(12, 1n, true);
+	envelope.set(fence, 20);
+	envelope.set(body, 20 + fence.byteLength);
+	return envelope;
 }
 
 function expectProtocolError(

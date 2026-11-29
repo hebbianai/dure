@@ -58,7 +58,11 @@ describe("terminal failure presentation authority", () => {
 
 		expect(
 			presentTerminalFailure(failure(HMUX_PROVIDER_EXITED_AT_SIGN_IN)),
-		).toMatchObject({ kind: "general", signInRequired: true, recoveryAvailable: true });
+		).toMatchObject({
+			kind: "general",
+			signInRequired: true,
+			recoveryAvailable: true,
+		});
 		// The same prose under another code is not a sign-in exit: recovery keys
 		// on the typed code, never on the summary.
 		expect(

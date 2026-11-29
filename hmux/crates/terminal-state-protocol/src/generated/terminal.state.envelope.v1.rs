@@ -13,7 +13,7 @@ pub struct TerminalStateRecord {
     pub state_revision: u64,
     #[prost(
         oneof = "terminal_state_record::Body",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "13, 14, 17, 18, 19, 20, 21, 22"
     )]
     pub body: ::core::option::Option<terminal_state_record::Body>,
 }
@@ -22,27 +22,17 @@ pub mod terminal_state_record {
     #[derive(Clone, PartialEq, ::prost::Oneof)]
     #[prost(skip_debug)]
     pub enum Body {
-        #[prost(message, tag = "10")]
-        Snapshot(::prost::alloc::boxed::Box<super::super::super::model::v1::StateSnapshot>),
-        #[prost(message, tag = "11")]
-        Mutation(super::super::super::model::v1::StateMutation),
-        #[prost(message, tag = "12")]
-        HistoryPage(super::super::super::history::v1::HistoryPage),
         #[prost(message, tag = "13")]
         Event(super::super::super::events::v1::TerminalEvent),
         /// Upstream-only writer ingress. Downstream replicas reject this body;
         /// connection capability and terminal-epoch validation are Host-owned.
         #[prost(message, tag = "14")]
         InputIntent(super::super::super::input::v1::InputIntent),
-        #[prost(message, tag = "15")]
-        SnapshotPart(super::SnapshotPart),
-        /// Upstream-only bounded history paging request. Downstream replicas reject
-        /// it; the Host responds to only the requesting subscriber.
-        #[prost(message, tag = "16")]
-        HistoryRequest(super::super::super::history::v1::HistoryRequest),
         /// Downstream-only complete replacement for one attached surface.
         #[prost(message, tag = "17")]
-        ViewportFrame(super::super::super::projection::v1::ViewportFrame),
+        ViewportFrame(
+            ::prost::alloc::boxed::Box<super::super::super::projection::v1::ViewportFrame>,
+        ),
         /// Upstream-only presentation intent, scoped to its connection projection.
         #[prost(message, tag = "18")]
         ViewportIntent(super::super::super::projection::v1::ViewportIntent),
@@ -59,19 +49,4 @@ pub mod terminal_state_record {
         #[prost(message, tag = "22")]
         WheelReceipt(super::super::super::projection::v1::WheelReceipt),
     }
-}
-/// Ordered, revision-fenced chunks are installed only after complete assembly.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-#[prost(skip_debug)]
-pub struct SnapshotPart {
-    #[prost(bytes = "vec", tag = "1")]
-    pub batch_id: ::prost::alloc::vec::Vec<u8>,
-    #[prost(uint32, tag = "2")]
-    pub part_index: u32,
-    #[prost(uint32, tag = "3")]
-    pub part_count: u32,
-    #[prost(uint32, tag = "4")]
-    pub total_snapshot_bytes: u32,
-    #[prost(bytes = "vec", tag = "6")]
-    pub snapshot_chunk: ::prost::alloc::vec::Vec<u8>,
 }

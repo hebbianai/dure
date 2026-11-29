@@ -168,7 +168,6 @@ impl ViewportFrameAssembler {
         if matches!(
             decoded.record.body.as_ref(),
             Some(terminal_state_record::Body::InputIntent(_))
-                | Some(terminal_state_record::Body::HistoryRequest(_))
                 | Some(terminal_state_record::Body::ViewportIntent(_))
         ) {
             self.pending = None;
@@ -301,7 +300,7 @@ impl ViewportFrameAssembler {
             terminal_epoch: pending.terminal_epoch,
             through_output_seq: pending.through_output_seq,
             state_revision: pending.state_revision,
-            body: Some(terminal_state_record::Body::ViewportFrame(frame)),
+            body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame))),
         };
         ViewportFrameAssembly::Complete(DecodedRecord {
             metadata: EnvelopeMetadata {

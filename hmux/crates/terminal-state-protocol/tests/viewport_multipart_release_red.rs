@@ -193,7 +193,9 @@ fn release_codec_accepts_one_complete_oversized_styled_unicode_hyperlink_frame()
         terminal_epoch: "viewport-release-red".into(),
         through_output_seq: 11,
         state_revision: 12,
-        body: Some(terminal_state_record::Body::ViewportFrame(frame.clone())),
+        body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
+            frame.clone(),
+        ))),
     };
     validate_record(&record).expect("the complete logical frame must be valid before transport");
     let frame_bytes = frame.encode_to_vec();
@@ -230,6 +232,6 @@ fn release_codec_accepts_one_complete_oversized_styled_unicode_hyperlink_frame()
             other => panic!("bounded multipart viewport was not assembled: {other:?}"),
         }
     }
-    assert!(installed.as_ref() == Some(&frame));
+    assert!(installed.as_deref() == Some(&frame));
     assert!(!assembler.has_incomplete());
 }

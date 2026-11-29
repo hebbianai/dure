@@ -1,13 +1,12 @@
-use terminal_state_protocol::{
-    BufferId, HistoryDirection, HistoryPage, InputIngressAuthority, InputIntent, ProtocolError,
-    RecordKind, ResizeInputIntent, RowTermination, SetTitleOperation, StateMutation,
-    StateOperation, TerminalStateRecord, TextInputIntent, decode_record, encode_input_at_writer,
-    encode_record, encode_record_for_minor, input_intent, state_operation, terminal_state_record,
-    validate_history_page_transaction, validate_input_ingress, validate_record,
-};
+mod common;
 
-const CURRENT: &[u8] = include_bytes!("../fixtures/terminal-state-current-v1.bin");
-const PREVIOUS: &[u8] = include_bytes!("../compat/previous/terminal-state-v1.bin");
+use common::{PREVIOUS, frame_mut, viewport_frame_record};
+use terminal_state_protocol::{
+    InputIngressAuthority, InputIntent, ProtocolError, RecordKind, ResizeInputIntent,
+    RowTermination, TerminalStateRecord, TextInputIntent, decode_record, encode_input_at_writer,
+    encode_record, encode_record_for_minor, input_intent, terminal_state_record,
+    validate_input_ingress, validate_record,
+};
 
 #[test]
 fn ordinary_controller_input_is_not_coupled_to_state_revision() {
@@ -35,11 +34,8 @@ fn ordinary_controller_input_is_not_coupled_to_state_revision() {
 
 #[test]
 fn logical_line_segments_are_contiguous_not_merely_increasing() {
-    let mut record = decode_record(CURRENT).unwrap().record;
-    let terminal_state_record::Body::Snapshot(snapshot) = record.body.as_mut().unwrap() else {
-        panic!("fixture body is not a snapshot");
-    };
-    let rows = &mut snapshot.normal_buffer.as_mut().unwrap().rows;
+    let mut record = viewport_frame_record();
+    let rows = &mut frame_mut(&mut record).rows;
     rows[0].logical_line_id = 77;
     rows[0].logical_cell_offset = 0;
     rows[0].termination = RowTermination::SoftWrap as i32;
@@ -58,17 +54,8 @@ fn logical_line_segments_are_contiguous_not_merely_increasing() {
 
 #[test]
 fn exhausted_revision_requires_a_new_epoch() {
-    let mut record = decode_record(CURRENT).unwrap().record;
+    let mut record = viewport_frame_record();
     record.state_revision = u64::MAX;
-    record.body = Some(terminal_state_record::Body::Mutation(StateMutation {
-        base_state_revision: u64::MAX - 1,
-        operations: vec![StateOperation {
-            operation: Some(state_operation::Operation::SetTitle(SetTitleOperation {
-                title: "exhausted".into(),
-            })),
-        }],
-        ..StateMutation::default()
-    }));
 
     assert!(matches!(
         validate_record(&record),
@@ -80,12 +67,10 @@ fn exhausted_revision_requires_a_new_epoch() {
 
 #[test]
 fn debug_output_redacts_terminal_text_and_uris() {
-    let mut record = decode_record(CURRENT).unwrap().record;
-    let terminal_state_record::Body::Snapshot(snapshot) = record.body.as_mut().unwrap() else {
-        panic!("fixture body is not a snapshot");
-    };
-    snapshot.title = "debug-secret-title".into();
-    snapshot.working_directory_uri = "file:///debug-secret-uri".into();
+    let mut record = viewport_frame_record();
+    let frame = frame_mut(&mut record);
+    frame.title = "debug-secret-title".into();
+    frame.working_directory_uri = "file:///debug-secret-uri".into();
 
     let debug = format!("{record:?}");
     assert!(!debug.contains("debug-secret-title"));
@@ -95,13 +80,13 @@ fn debug_output_redacts_terminal_text_and_uris() {
 #[test]
 fn previous_minor_encoder_uses_the_negotiated_minor() {
     let decoded = decode_record(PREVIOUS).unwrap();
-    assert_eq!(decoded.metadata.kind, RecordKind::Snapshot);
+    assert_eq!(decoded.metadata.kind, RecordKind::ViewportFramePart);
     let encoded = encode_record(decoded.metadata.record_id, &decoded.record).unwrap();
 
-    assert_eq!(encoded[5], 1);
+    assert_eq!(encoded[5], 5);
     assert_eq!(encoded, PREVIOUS);
     assert_eq!(
-        encode_record_for_minor(1, decoded.metadata.record_id, &decoded.record).unwrap(),
+        encode_record_for_minor(5, decoded.metadata.record_id, &decoded.record).unwrap(),
         PREVIOUS,
     );
 }
@@ -141,29 +126,4 @@ fn input_is_rechecked_at_writer_with_resize_geometry_fenced_separately() {
             "resize geometry generation is not current"
         ))
     ));
-}
-
-#[test]
-fn history_transaction_rejects_grid_logical_anchor_reuse() {
-    let record = decode_record(CURRENT).unwrap().record;
-    let terminal_state_record::Body::Snapshot(snapshot) = record.body.as_ref().unwrap() else {
-        panic!("fixture body is not a snapshot");
-    };
-    let normal = &snapshot.normal_buffer.as_ref().unwrap().rows;
-    let alternate = &snapshot.alternate_buffer.as_ref().unwrap().rows;
-    let page = HistoryPage {
-        direction: HistoryDirection::After as i32,
-        request_cursor: vec![1],
-        rows: vec![normal[0].clone()],
-        tables: snapshot.tables.clone(),
-        ..HistoryPage::default()
-    };
-
-    assert!(matches!(
-        validate_history_page_transaction(record.schema_minor, &page, normal, alternate, &[],),
-        Err(ProtocolError::InvalidRecord(
-            "logical row anchor is duplicated across terminal projections"
-        ))
-    ));
-    assert_eq!(snapshot.active_buffer, BufferId::Alternate as i32);
 }

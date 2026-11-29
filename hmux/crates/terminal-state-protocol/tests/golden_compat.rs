@@ -1,46 +1,42 @@
+mod common;
+
+use common::{PREVIOUS, VIEWPORT_PART_0, VIEWPORT_PART_1, frame_mut, viewport_frame_record};
+use prost::Message;
+use prost::encoding::{WireType, encode_key, encode_varint};
 use terminal_state_protocol::{
-    AppendHistoryOperation, BufferId, CellStyle, HistoryAnchor, HistoryDirection, HistoryPage,
-    InputIngressAuthority, InputIntent, InvalidateHistoryProjectionOperation, MAX_PAYLOAD_BYTES,
-    ProtocolError, RecordKind, ScrollOperation, SetTitleOperation, StateMutation, StateOperation,
-    TableAppend, TerminalStateRecord, TextInputIntent, TrimHistoryOperation,
-    ViewportFrameAssembler, ViewportFrameAssembly, decode_record, encode_record, input_intent,
-    state_operation, terminal_state_record, validate_input_ingress, validate_record,
+    BellEvent, ENVELOPE_MAGIC, InputIngressAuthority, InputIntent, MAX_PAYLOAD_BYTES,
+    MAX_STATE_REVISION, PROTOCOL_MAJOR, PROTOCOL_MINOR, ProtocolError, RecordKind, TerminalEvent,
+    TerminalStateRecord, TextInputIntent, ViewportFrameAssembler, ViewportFrameAssembly,
+    decode_record, encode_record, input_intent, terminal_event, terminal_state_record,
+    validate_input_ingress, validate_record,
 };
 
-const CURRENT: &[u8] = include_bytes!("../fixtures/terminal-state-current-v1.bin");
-const PREVIOUS: &[u8] = include_bytes!("../compat/previous/terminal-state-v1.bin");
-const CURRENT_FIXTURE_PROTOCOL_MINOR: u8 = 4;
 const VIEWPORT_FIXTURE_PROTOCOL_MINOR: u8 = 5;
-const VIEWPORT_PART_0: &[u8] = include_bytes!("../fixtures/terminal-viewport-frame-part-0-v1.bin");
-const VIEWPORT_PART_1: &[u8] = include_bytes!("../fixtures/terminal-viewport-frame-part-1-v1.bin");
+/// Envelope kind byte and oneof field of each retired replica and
+/// history-paging record: snapshot, mutation, history page, snapshot part and
+/// history request.
+const RETIRED_RECORDS: [(u8, u32); 5] = [(1, 10), (2, 11), (3, 12), (6, 15), (7, 16)];
 
 #[test]
-fn current_fixture_preserves_uint64_identity_and_reencodes_exactly() {
-    let decoded = decode_record(CURRENT).expect("current fixture decodes");
-    assert_eq!(
-        decoded.metadata.protocol_minor,
-        CURRENT_FIXTURE_PROTOCOL_MINOR
-    );
+fn uint64_identity_survives_an_exact_round_trip() {
+    let record = TerminalStateRecord {
+        schema_minor: 4,
+        terminal_epoch: "epoch-current".into(),
+        through_output_seq: 9_007_199_254_740_993,
+        state_revision: MAX_STATE_REVISION,
+        body: Some(terminal_state_record::Body::Event(TerminalEvent {
+            event_id: u64::MAX,
+            event: Some(terminal_event::Event::Bell(BellEvent {})),
+        })),
+    };
+    let encoded = encode_record(u64::MAX, &record).unwrap();
+
+    let decoded = decode_record(&encoded).unwrap();
     assert_eq!(decoded.metadata.record_id, u64::MAX);
-    assert_eq!(decoded.metadata.kind, RecordKind::Snapshot);
-    assert_eq!(decoded.record.terminal_epoch, "epoch-current");
+    assert_eq!(decoded.metadata.kind, RecordKind::Event);
     assert_eq!(decoded.record.through_output_seq, 9_007_199_254_740_993);
     assert_eq!(decoded.record.state_revision, u64::MAX - 1);
-    let terminal_state_record::Body::Snapshot(snapshot) = decoded.record.body.as_ref().unwrap()
-    else {
-        panic!("current fixture body is not a snapshot");
-    };
-    assert_eq!(snapshot.active_buffer, BufferId::Alternate as i32);
-    assert!(snapshot.history_truncated);
-    assert_eq!(snapshot.through_event_id, 7);
-    assert_eq!(snapshot.working_directory_uri, "file:///tmp/fixture");
-    assert_eq!(snapshot.tables.as_ref().unwrap().hyperlinks.len(), 1);
-    assert_eq!(snapshot.normal_buffer.as_ref().unwrap().rows.len(), 2);
-    assert_eq!(snapshot.alternate_buffer.as_ref().unwrap().rows.len(), 2);
-    assert_eq!(
-        encode_record(decoded.metadata.record_id, &decoded.record).unwrap(),
-        CURRENT,
-    );
+    assert_eq!(encode_record(u64::MAX, &decoded.record).unwrap(), encoded);
 }
 
 #[test]
@@ -90,36 +86,35 @@ fn multipart_viewport_fixture_reencodes_and_assembles_exactly() {
 }
 
 #[test]
-fn sparse_snapshot_is_rejected_instead_of_inventing_rows() {
-    let mut record = decode_record(CURRENT).unwrap().record;
-    let terminal_state_record::Body::Snapshot(snapshot) = record.body.as_mut().unwrap() else {
-        panic!("current fixture body is not a snapshot");
-    };
-    snapshot.alternate_buffer.as_mut().unwrap().rows.pop();
-
-    assert!(matches!(
-        validate_record(&record),
-        Err(ProtocolError::InvalidRecord(
-            "grid buffer must contain every row"
-        ))
-    ));
+fn retired_replica_and_history_kinds_are_unknown_envelope_kinds() {
+    for (kind, body_field) in RETIRED_RECORDS {
+        assert!(
+            matches!(
+                decode_record(&retired_record(kind, body_field)),
+                Err(ProtocolError::InvalidEnvelope("unknown record kind"))
+            ),
+            "retired kind {kind} decoded"
+        );
+    }
 }
 
 #[test]
-fn table_append_reuses_full_style_validation() {
-    let mut record = decode_record(CURRENT).unwrap().record;
-    record.body = Some(terminal_state_record::Body::Mutation(StateMutation {
-        base_state_revision: record.state_revision - 1,
-        tables: Some(TableAppend {
-            style_base: 2,
-            styles: vec![CellStyle {
-                flags: 0x200,
-                ..CellStyle::default()
-            }],
-            ..TableAppend::default()
-        }),
-        operations: Vec::new(),
-    }));
+fn retired_body_fields_never_decode_as_a_record_body() {
+    for (_, body_field) in RETIRED_RECORDS {
+        assert!(
+            matches!(
+                decode_record(&retired_record(RecordKind::Event as u8, body_field)),
+                Err(ProtocolError::InvalidRecord("record body is required"))
+            ),
+            "retired body field {body_field} decoded"
+        );
+    }
+}
+
+#[test]
+fn frame_tables_reuse_full_style_validation() {
+    let mut record = viewport_frame_record();
+    frame_mut(&mut record).tables.as_mut().unwrap().styles[1].flags = 0x200;
 
     assert!(matches!(
         validate_record(&record),
@@ -130,145 +125,23 @@ fn table_append_reuses_full_style_validation() {
 }
 
 #[test]
-fn history_page_rejects_duplicate_rows_within_the_page() {
-    let mut record = decode_record(CURRENT).unwrap().record;
-    let terminal_state_record::Body::Snapshot(snapshot) = record.body.as_ref().unwrap() else {
-        panic!("current fixture body is not a snapshot");
-    };
-    let duplicate = snapshot.normal_buffer.as_ref().unwrap().rows[0].clone();
-    record.body = Some(terminal_state_record::Body::HistoryPage(HistoryPage {
-        direction: HistoryDirection::After as i32,
-        request_cursor: vec![1],
-        rows: vec![duplicate.clone(), duplicate],
-        tables: snapshot.tables.clone(),
-        ..HistoryPage::default()
-    }));
-
-    assert!(matches!(
-        validate_record(&record),
-        Err(ProtocolError::InvalidRecord("duplicate physical row id"))
-    ));
-}
-
-#[test]
-fn scroll_exposed_rows_reject_duplicate_and_out_of_order_identity() {
-    let decoded = decode_record(CURRENT).unwrap().record;
-    let terminal_state_record::Body::Snapshot(snapshot) = decoded.body.as_ref().unwrap() else {
-        panic!("current fixture body is not a snapshot");
-    };
-    let rows = &snapshot.normal_buffer.as_ref().unwrap().rows;
-    let mutation = |exposed_rows| TerminalStateRecord {
-        body: Some(terminal_state_record::Body::Mutation(StateMutation {
-            base_state_revision: decoded.state_revision - 1,
-            operations: vec![StateOperation {
-                operation: Some(state_operation::Operation::Scroll(ScrollOperation {
-                    buffer: BufferId::Normal as i32,
-                    top: 0,
-                    bottom: 1,
-                    lines: 2,
-                    exposed_rows,
-                })),
-            }],
-            ..StateMutation::default()
-        })),
-        ..decoded.clone()
+fn frame_rows_reject_duplicate_and_out_of_order_identity() {
+    let mut record = viewport_frame_record();
+    let rows = frame_mut(&mut record).rows.clone();
+    let with_rows = |rows| {
+        let mut record = record.clone();
+        frame_mut(&mut record).rows = rows;
+        record
     };
 
     assert!(matches!(
-        validate_record(&mutation(vec![rows[0].clone(), rows[0].clone()])),
+        validate_record(&with_rows(vec![rows[0].clone(), rows[0].clone()])),
         Err(ProtocolError::InvalidRecord("duplicate physical row id"))
     ));
     assert!(matches!(
-        validate_record(&mutation(vec![rows[1].clone(), rows[0].clone()])),
+        validate_record(&with_rows(vec![rows[1].clone(), rows[0].clone()])),
         Err(ProtocolError::InvalidRecord(
             "logical line ids are out of order"
-        ))
-    ));
-}
-
-#[test]
-fn history_availability_requires_the_corresponding_cursor_everywhere() {
-    let decoded = decode_record(CURRENT).unwrap().record;
-    let invalid_anchor = HistoryAnchor {
-        before_cursor: Vec::new(),
-        has_more_before: true,
-        ..HistoryAnchor::default()
-    };
-
-    let mut snapshot_record = decoded.clone();
-    let terminal_state_record::Body::Snapshot(snapshot) = snapshot_record.body.as_mut().unwrap()
-    else {
-        panic!("current fixture body is not a snapshot");
-    };
-    snapshot.history = Some(invalid_anchor.clone());
-
-    let mutation = |operation| TerminalStateRecord {
-        body: Some(terminal_state_record::Body::Mutation(StateMutation {
-            base_state_revision: decoded.state_revision - 1,
-            operations: vec![StateOperation {
-                operation: Some(operation),
-            }],
-            ..StateMutation::default()
-        })),
-        ..decoded.clone()
-    };
-    let page_record = TerminalStateRecord {
-        body: Some(terminal_state_record::Body::HistoryPage(HistoryPage {
-            direction: HistoryDirection::After as i32,
-            request_cursor: vec![1],
-            has_more_after: true,
-            ..HistoryPage::default()
-        })),
-        ..decoded.clone()
-    };
-
-    for invalid in [
-        snapshot_record,
-        page_record,
-        mutation(state_operation::Operation::AppendHistory(
-            AppendHistoryOperation {
-                has_more_after: true,
-                ..AppendHistoryOperation::default()
-            },
-        )),
-        mutation(state_operation::Operation::TrimHistory(
-            TrimHistoryOperation {
-                has_more_before: true,
-                ..TrimHistoryOperation::default()
-            },
-        )),
-        mutation(state_operation::Operation::InvalidateHistoryProjection(
-            InvalidateHistoryProjectionOperation {
-                history: Some(invalid_anchor),
-            },
-        )),
-    ] {
-        assert!(matches!(
-            validate_record(&invalid),
-            Err(ProtocolError::InvalidRecord(
-                "history availability requires its cursor"
-            ))
-        ));
-    }
-}
-
-#[test]
-fn mutation_base_revision_must_be_exactly_adjacent() {
-    let mut record = decode_record(CURRENT).unwrap().record;
-    record.body = Some(terminal_state_record::Body::Mutation(StateMutation {
-        base_state_revision: record.state_revision - 2,
-        operations: vec![StateOperation {
-            operation: Some(state_operation::Operation::SetTitle(SetTitleOperation {
-                title: "gap".into(),
-            })),
-        }],
-        ..StateMutation::default()
-    }));
-
-    assert!(matches!(
-        validate_record(&record),
-        Err(ProtocolError::InvalidRecord(
-            "mutation revisions must be adjacent"
         ))
     ));
 }
@@ -309,17 +182,17 @@ fn input_ingress_fences_epoch_without_a_controller_lease_receipt() {
 #[test]
 fn previous_fixture_decodes_with_current_types_and_reencodes_exactly() {
     let decoded = decode_record(PREVIOUS).expect("previous fixture decodes");
-    assert_eq!(decoded.metadata.protocol_minor, 1);
-    assert_eq!(decoded.metadata.record_id, u64::MAX);
-    assert_eq!(decoded.record.schema_minor, 1);
-    assert_eq!(decoded.record.terminal_epoch, "epoch-current");
-    let terminal_state_record::Body::Snapshot(snapshot) = decoded.record.body.as_ref().unwrap()
-    else {
-        panic!("previous fixture body is not a snapshot");
-    };
-    assert_eq!(snapshot.active_buffer, BufferId::Alternate as i32);
-    assert!(snapshot.history_truncated);
-    assert_eq!(snapshot.tables.as_ref().unwrap().hyperlinks.len(), 1);
+    assert_eq!(
+        decoded.metadata.protocol_minor,
+        VIEWPORT_FIXTURE_PROTOCOL_MINOR
+    );
+    assert_eq!(decoded.metadata.record_id, 41);
+    assert_eq!(decoded.metadata.kind, RecordKind::ViewportFramePart);
+    assert_eq!(
+        decoded.record.schema_minor,
+        u32::from(VIEWPORT_FIXTURE_PROTOCOL_MINOR)
+    );
+    assert_eq!(decoded.record.terminal_epoch, "epoch-viewport-parts");
 
     let reencoded = encode_record(decoded.metadata.record_id, &decoded.record).unwrap();
     assert_eq!(reencoded, PREVIOUS);
@@ -327,18 +200,18 @@ fn previous_fixture_decodes_with_current_types_and_reencodes_exactly() {
 
 #[test]
 fn decoder_ignores_unknown_additive_protobuf_fields() {
-    let mut extended = CURRENT.to_vec();
+    let mut extended = VIEWPORT_PART_0.to_vec();
     extended.extend_from_slice(&[0x98, 0x06, 0x07]); // field 99, varint 7
     let payload_length = u32::from_le_bytes(extended[8..12].try_into().unwrap()) + 3;
     extended[8..12].copy_from_slice(&payload_length.to_le_bytes());
 
     let decoded = decode_record(&extended).expect("unknown field remains compatible");
-    assert_eq!(decoded.record.state_revision, u64::MAX - 1);
+    assert_eq!(decoded.record.state_revision, 47);
 }
 
 #[test]
 fn semantic_caps_reject_oversized_epoch_after_bounded_decode() {
-    let mut record = decode_record(CURRENT).unwrap().record;
+    let mut record = decode_record(VIEWPORT_PART_0).unwrap().record;
     record.terminal_epoch = "x".repeat(129);
 
     assert!(matches!(
@@ -351,7 +224,7 @@ fn semantic_caps_reject_oversized_epoch_after_bounded_decode() {
 
 #[test]
 fn peer_declared_payload_cap_is_checked_before_protobuf_decode() {
-    let mut header = CURRENT[..20].to_vec();
+    let mut header = VIEWPORT_PART_0[..20].to_vec();
     header[8..12].copy_from_slice(&((MAX_PAYLOAD_BYTES + 1) as u32).to_le_bytes());
 
     assert!(matches!(
@@ -361,4 +234,26 @@ fn peer_declared_payload_cap_is_checked_before_protobuf_decode() {
             maximum: MAX_PAYLOAD_BYTES,
         }) if actual == MAX_PAYLOAD_BYTES + 1
     ));
+}
+
+/// Builds the envelope an old peer would send: a valid record fence whose only
+/// body is an empty message in a retired oneof field.
+fn retired_record(kind: u8, body_field: u32) -> Vec<u8> {
+    let mut payload = TerminalStateRecord {
+        schema_minor: 4,
+        terminal_epoch: "epoch-retired".into(),
+        through_output_seq: 1,
+        state_revision: 1,
+        body: None,
+    }
+    .encode_to_vec();
+    encode_key(body_field, WireType::LengthDelimited, &mut payload);
+    encode_varint(0, &mut payload);
+
+    let mut envelope = ENVELOPE_MAGIC.to_vec();
+    envelope.extend_from_slice(&[PROTOCOL_MAJOR, PROTOCOL_MINOR, kind, 0]);
+    envelope.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    envelope.extend_from_slice(&1_u64.to_le_bytes());
+    envelope.extend_from_slice(&payload);
+    envelope
 }

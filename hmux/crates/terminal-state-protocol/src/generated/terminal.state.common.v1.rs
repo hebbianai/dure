@@ -169,22 +169,6 @@ pub struct UnicodeWidthProfile {
     #[prost(uint32, tag = "3")]
     pub emoji_width: u32,
 }
-#[derive(Clone, PartialEq, ::prost::Message)]
-#[prost(skip_debug)]
-pub struct TableAppend {
-    #[prost(uint32, tag = "1")]
-    pub grapheme_base: u32,
-    #[prost(message, repeated, tag = "2")]
-    pub graphemes: ::prost::alloc::vec::Vec<Grapheme>,
-    #[prost(uint32, tag = "3")]
-    pub style_base: u32,
-    #[prost(message, repeated, tag = "4")]
-    pub styles: ::prost::alloc::vec::Vec<CellStyle>,
-    #[prost(uint32, tag = "5")]
-    pub hyperlink_base: u32,
-    #[prost(message, repeated, tag = "6")]
-    pub hyperlinks: ::prost::alloc::vec::Vec<Hyperlink>,
-}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum BufferId {

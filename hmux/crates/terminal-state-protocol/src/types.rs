@@ -2,16 +2,13 @@ use std::fmt;
 
 use super::TerminalStateRecord;
 
+/// Envelope kind bytes. Kinds 1-3, 6 and 7 belonged to the retired replica and
+/// history-paging records; they stay unknown and are never reassigned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum RecordKind {
-    Snapshot = 1,
-    Mutation = 2,
-    HistoryPage = 3,
     Event = 4,
     InputIntent = 5,
-    SnapshotPart = 6,
-    HistoryRequest = 7,
     ViewportFrame = 8,
     ViewportIntent = 9,
     InputReceipt = 10,
@@ -25,13 +22,8 @@ impl TryFrom<u8> for RecordKind {
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            1 => Ok(Self::Snapshot),
-            2 => Ok(Self::Mutation),
-            3 => Ok(Self::HistoryPage),
             4 => Ok(Self::Event),
             5 => Ok(Self::InputIntent),
-            6 => Ok(Self::SnapshotPart),
-            7 => Ok(Self::HistoryRequest),
             8 => Ok(Self::ViewportFrame),
             9 => Ok(Self::ViewportIntent),
             10 => Ok(Self::InputReceipt),
