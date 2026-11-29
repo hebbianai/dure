@@ -77,6 +77,7 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
+import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
 import { CommandExit, runEntryPoint } from "./lib/process-exit.mjs";
@@ -251,7 +252,7 @@ async function cmdInternalSsh(argv) {
   if (!server) return runSystemSsh(argv);
   let response;
   try {
-    response = await fetch(`http://127.0.0.1:${server.port}/hmux/remote-shell`, {
+    response = await loopbackFetch(`http://127.0.0.1:${server.port}/hmux/remote-shell`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${server.token}`,
@@ -1076,7 +1077,7 @@ async function sendText(
     if (windowLabel) body.windowLabel = windowLabel;
     const request = async () => {
       try {
-        const res = await fetch(`http://127.0.0.1:${srv.port}/hmux/input`, {
+        const res = await loopbackFetch(`http://127.0.0.1:${srv.port}/hmux/input`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${srv.token}`,
@@ -3118,7 +3119,7 @@ async function cmdHmux(sub, opts) {
 
   if (action === "stop") body.confirm = true;
 
-  const res = await fetch(`http://127.0.0.1:${srv.port}/hmux/${action}`, {
+  const res = await loopbackFetch(`http://127.0.0.1:${srv.port}/hmux/${action}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${srv.token}`,

@@ -88,6 +88,7 @@
   "cli/lib/dure-cli-channel-launcher.mjs",
   "cli/lib/local-backend-executable-identity.mjs",
   "cli/lib/runtime-diagnostics.mjs",
+  "cli/lib/loopback-fetch.mjs",
   "cli/lib/app-bundle-identity.mjs",
   "cli/lib/hub-run-records.mjs",
   "cli/lib/package-version.mjs",

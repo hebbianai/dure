@@ -70,7 +70,7 @@ export async function reuseExistingAgent({
   prompt = "",
   idempotencyKey,
   windowLabel,
-  fetchImpl = globalThis.fetch,
+  fetchImpl,
 } = {}) {
   const request = {
     schemaVersion: 1,
