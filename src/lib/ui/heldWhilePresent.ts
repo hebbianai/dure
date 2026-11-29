@@ -1,6 +1,7 @@
 // Keep a derived arrangement still while a person is at it.
 import {
 	type FocusEvent,
+	type PointerEvent,
 	type RefObject,
 	useEffect,
 	useRef,
@@ -10,7 +11,7 @@ import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
 
 /** The handlers of the region a person can be at. */
 export interface PresenceHandlers {
-	onPointerEnter(): void;
+	onPointerOver(event: PointerEvent<HTMLElement>): void;
 	onPointerLeave(): void;
 	onFocus(): void;
 	onBlur(event: FocusEvent<HTMLElement>): void;
@@ -33,7 +34,8 @@ function personAt(region: HTMLElement | null, pointer: boolean): boolean {
  * arrived to, so a change made elsewhere (an agent ending, a new wait) never
  * moves a row under the pointer or away from the focused row; it applies
  * once they leave. Hold only the arrangement: each row still reads its own
- * facts live.
+ * facts live. A menu a row opens is portaled outside the region, so a person
+ * in it is not at the region, and a change they make there shows at once.
  */
 export function useHeldWhilePresent<T, E extends HTMLElement = HTMLDivElement>(
 	latest: T,
@@ -57,8 +59,11 @@ export function useHeldWhilePresent<T, E extends HTMLElement = HTMLDivElement>(
 		value: held ? held.value : latest,
 		region,
 		presence: {
-			onPointerEnter: () => {
-				pointer.current = true;
+			// React bubbles a portal's events to the region, so the pointer is
+			// at the region only over its own elements.
+			onPointerOver: (event) => {
+				pointer.current =
+					region.current?.contains(event.target as Node) === true;
 				settle();
 			},
 			onPointerLeave: () => {

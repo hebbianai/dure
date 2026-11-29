@@ -46,6 +46,7 @@ export function WorkBreadcrumb({
 }
 
 const SOURCE_KEY: Record<AgentRelationSource, string> = {
+	person_chosen: "work.detail.relationSource.personChosen",
 	run_parent_agent: "work.detail.relationSource.runParentAgent",
 	run_parent_session: "work.detail.relationSource.runParentSession",
 	run_parent_recorded: "work.detail.relationSource.runParentRecorded",

@@ -15,6 +15,7 @@ export const work: Record<string, string> = {
 	"work.detail.openLargeWindow": "在大窗口中打开",
 	"work.detail.managers": "管理者",
 	"work.detail.alsoManagedBy": "也由以下智能体管理",
+	"work.detail.relationSource.personChosen": "由你移入",
 	"work.detail.relationSource.runParentAgent": "启动了它的 Run",
 	"work.detail.relationSource.runParentSession": "拥有它的 Run 的父会话",
 	"work.detail.relationSource.runParentRecorded": "Run 打开时拥有该会话",

@@ -15,6 +15,7 @@ export const work: Record<string, string> = {
 	"work.detail.openLargeWindow": "Abrir em uma janela grande",
 	"work.detail.managers": "Gerenciado por",
 	"work.detail.alsoManagedBy": "Também gerenciado por",
+	"work.detail.relationSource.personChosen": "você o colocou ali",
 	"work.detail.relationSource.runParentAgent": "iniciou sua execução",
 	"work.detail.relationSource.runParentSession": "tem a sessão principal da sua execução",
 	"work.detail.relationSource.runParentRecorded": "tinha essa sessão quando a execução abriu",

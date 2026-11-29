@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
+import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
 	type AgentListRowVariant,
 	AgentRow,
@@ -7,6 +8,11 @@ import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
+import {
+	ContextMenu,
+	ContextMenuContent,
+	ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Segmented } from "@/components/ui/segmented";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -64,6 +70,14 @@ export function WorkList({ className }: { className?: string }) {
 	);
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		// A row's menu is portaled outside the list, but React bubbles its keys
+		// here; they are the menu's.
+		if (
+			event.defaultPrevented ||
+			!event.currentTarget.contains(event.target as Node)
+		) {
+			return;
+		}
 		const keys = workListOrder(list, openFolds);
 		if (keys.length === 0) return;
 		// From the focused row, which a closed column hands focus back to with
@@ -308,7 +322,8 @@ function WorkRow({
 /** One Agent's row, reporting it the way every row does, with the Work
  * view's result window: a result since the start of the day. Under its
  * manager (Expand all, or a detail's managed list) the indentation or the
- * list shows the path, so the row names only the managers below that one. */
+ * list shows the path, so the row names only the managers below that one.
+ * Its context menu moves it under another agent or to the top level. */
 export function WorkAgentRow({
 	agentId,
 	under,
@@ -334,12 +349,21 @@ export function WorkAgentRow({
 	});
 	if (!facts) return null;
 	return (
-		<AgentRow
-			row={agentRowModel(facts)}
-			variant={variant}
-			selected={selected}
-			onSelect={onSelect}
-		/>
+		<ContextMenu>
+			<ContextMenuTrigger asChild>
+				<div className="rounded-md data-[state=open]:bg-glass-tint-hover">
+					<AgentRow
+						row={agentRowModel(facts)}
+						variant={variant}
+						selected={selected}
+						onSelect={onSelect}
+					/>
+				</div>
+			</ContextMenuTrigger>
+			<ContextMenuContent className="w-56">
+				<AgentManagerMenuItems agentId={agentId} />
+			</ContextMenuContent>
+		</ContextMenu>
 	);
 }
 
