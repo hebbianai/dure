@@ -413,7 +413,6 @@ export const PROVIDERS = {
     forkId: (sourceId, newId) => `pi --fork ${sourceId} --session-id ${newId}`,
     conversationFork: "native_fork",
     credentialFiles: [],
-    logo: "pi",
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.pi/agent/settings.json",

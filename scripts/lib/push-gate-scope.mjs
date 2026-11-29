@@ -44,7 +44,7 @@ const MARKETING_LAB_DOCUMENT_EXTENSION = /\.md$/;
 // Generated product media is documentation output and selects no code gate.
 // Its executable capture tooling has a dedicated gate below; other tools/
 // paths remain unknown/shared inputs and therefore fail closed.
-const NON_PRODUCT_MEDIA_PREFIXES = ["public/readme/"];
+const NON_PRODUCT_MEDIA_PREFIXES = ["docs/readme/media/"];
 
 const FRONTEND_PREFIXES = ["public/", "src/"];
 // The checked-in Rust protocol is a direct dependency of the shipped Hmux

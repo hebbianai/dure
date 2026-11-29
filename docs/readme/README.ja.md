@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://www.dureai.dev/">
-  <img src="../../public/readme/dure-logo.png" alt="Dure" width="88" height="88" />
+  <img src="media/dure-logo.png" alt="Dure" width="88" height="88" />
 </a>
 
 # Dure
@@ -20,10 +20,10 @@ AI コーディングエージェントのための**オープンソース・ワ
 <br>
 
 <a href="https://www.dureai.dev/#hero-film">
-  <img src="../../public/readme/workspace-tour.webp" alt="Claude Code、Codex、Pi とシェルを6つのペインに配置し、Spaces にプロジェクトとセッションを表示した Dure" width="960" />
+  <img src="media/workspace-tour.webp" alt="Claude Code、Codex、Pi とシェルを6つのペインに配置し、Spaces にプロジェクトとセッションを表示した Dure" width="960" />
 </a>
 
-**[▶ 29秒で見る Dure](https://www.dureai.dev/#hero-film)** · [MP4 をダウンロード](https://raw.githubusercontent.com/hebbianai/dure/main/public/readme/workspace-tour.mp4)
+**[▶ 29秒で見る Dure](https://www.dureai.dev/#hero-film)** · [MP4 をダウンロード](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)
 
 <sub>サンプルプロジェクトで実際のコーディングエージェント CLI を動かしたネイティブアプリの映像です。<br>GitHub の Issue 一覧はデモデータです。開発ビルドで収録しているため、ダウンロード版とは表示が異なる場合があります。</sub>
 
@@ -38,7 +38,7 @@ AI コーディングエージェントのための**オープンソース・ワ
 [並列タスクを始める →](https://docs.dureai.dev/jp/first-parallel-workflow)
 
 <a href="https://docs.dureai.dev/jp/first-parallel-workflow">
-  <img src="../../public/readme/start-agent.png" alt="タスク、プロバイダー、専用 worktree の設定を選びます。" width="880" />
+  <img src="media/start-agent.png" alt="タスク、プロバイダー、専用 worktree の設定を選びます。" width="880" />
 </a>
 
 <sub>タスク、プロバイダー、専用 worktree の設定を選びます。</sub>
@@ -50,7 +50,7 @@ AI コーディングエージェントのための**オープンソース・ワ
 [Spaces とペイン →](https://docs.dureai.dev/jp/spaces-and-panes) · [SSH の設定](https://docs.dureai.dev/jp/remote-and-ssh)
 
 <a href="https://docs.dureai.dev/jp/spaces-and-panes">
-  <img src="../../public/readme/pane-arrangement.png" alt="サンプルプロジェクトで実行中のエージェントのペインを配置する様子です。" width="880" />
+  <img src="media/pane-arrangement.png" alt="サンプルプロジェクトで実行中のエージェントのペインを配置する様子です。" width="880" />
 </a>
 
 <sub>サンプルプロジェクトで実行中のエージェントのペインを配置する様子です。</sub>
@@ -62,7 +62,7 @@ AI コーディングエージェントのための**オープンソース・ワ
 [レビューとフィードバック →](https://docs.dureai.dev/jp/review-and-feedback)
 
 <a href="https://docs.dureai.dev/jp/review-and-feedback">
-  <img src="../../docs/public/images/diff-review.png" alt="レビューコメントを付ける前にサンプルプロジェクトの diff を確認します。" width="880" />
+  <img src="media/diff-review.png" alt="レビューコメントを付ける前にサンプルプロジェクトの diff を確認します。" width="880" />
 </a>
 
 <sub>レビューコメントを付ける前にサンプルプロジェクトの diff を確認します。</sub>

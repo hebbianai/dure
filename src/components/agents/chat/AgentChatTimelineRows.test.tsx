@@ -21,13 +21,20 @@ import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/termi
 const mocks = vi.hoisted(() => ({
 	renderMarkdown: vi.fn(),
 	readChatAttachment: vi.fn(),
+	readProviderTranscriptImages: vi.fn(),
 }));
 
 vi.mock("@/lib/agents/chat/chatFormat", { spy: true });
 
 vi.mock("@/lib/ipc", () => ({
 	readChatAttachment: (path: string) => mocks.readChatAttachment(path),
+	readProviderTranscriptImages: (...read: unknown[]) =>
+		mocks.readProviderTranscriptImages(...read),
 }));
+
+const unavailableLine = () =>
+	document.querySelector('[data-slot="message-images-unavailable"]')
+		?.textContent;
 
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
 	ChatMarkdown: ({ markdown }: { markdown: string }) => {
@@ -351,7 +358,7 @@ describe("TranscriptContents", () => {
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(4);
 		await view.findByAltText("3.png");
 		expect(view.queryByAltText("4.png")).toBeNull();
-		expect(view.getByText("4.png")).toBeTruthy();
+		expect(view.getByLabelText("4.png").getAttribute("aria-busy")).toBe("true");
 		expect(mocks.readChatAttachment.mock.calls.map(([path]) => path)).toEqual(
 			paths.slice(0, 4),
 		);
@@ -381,7 +388,7 @@ describe("TranscriptContents", () => {
 			notify!(true);
 		});
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(1);
-		expect(view.getByText("missing.png")).toBeTruthy();
+		expect(unavailableLine()).toBe(t("agents.chat.image.unavailable"));
 		expect(view.queryByAltText("missing.png")).toBeNull();
 		expect(attachmentObservers.size).toBe(0);
 	});
@@ -436,7 +443,7 @@ describe("TranscriptContents", () => {
 			/>,
 		);
 		expect(view.queryByAltText("old.png")).toBeNull();
-		expect(view.getByText("new.png")).toBeTruthy();
+		expect(view.getByLabelText("new.png")).toBeTruthy();
 		revealAttachments();
 		const image = await view.findByAltText("new.png");
 		await act(async () => finish({ mime: "image/png", dataB64: "b2xk" }));
@@ -615,6 +622,128 @@ describe("TranscriptContents", () => {
 		}
 	});
 
+	it("overlays a finished turn's copy action on the turn separation, taking no row", () => {
+		const view = render(
+			<TranscriptContents
+				page={pageWithDuplicateTurnStart()}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const footers = view.container.querySelectorAll<HTMLElement>(
+			"[data-agent-turn-footer]",
+		);
+		expect(footers).toHaveLength(1);
+		const footer = footers[0]!;
+		// The turn's last row carries the footer and ends with the separation;
+		// alone with its copy action, the footer sits inside that separation.
+		const closing = footer.closest<HTMLElement>('[class~="group/turn"]');
+		expect(closing?.textContent).toContain("provider answer");
+		expect(closing?.classList).toContain("pb-chat-turn");
+		expect(footer.classList).toContain("absolute");
+		expect(footer.classList).toContain("h-chat-turn");
+		// Hidden until hover, the action still takes keyboard focus.
+		const copy = screen.getByRole("button", {
+			name: t("agents.chat.copyResponse"),
+		});
+		expect(footer.contains(copy)).toBe(true);
+		expect(copy.classList).toContain("focus-visible:opacity-100");
+		copy.focus();
+		expect(document.activeElement).toBe(copy);
+		// The prompt sits a row above the answer, inside the same turn.
+		const prompt = view.getByText("client prompt").closest("[data-index] > *");
+		expect(prompt?.classList).toContain("pb-2");
+	});
+
+	it("gives a turn's outcome its own row below the turn, the copy action after its words", () => {
+		const view = render(
+			<TranscriptContents
+				page={pageWithBackfilledFailedTurn()}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const footers = Array.from(
+			view.container.querySelectorAll<HTMLElement>("[data-agent-turn-footer]"),
+		);
+		expect(footers.map((footer) => footer.textContent)).toEqual([
+			t("agents.chat.turnFailure.runtimeReplaced"),
+			t("agents.chat.lifecycle.turn_canceled"),
+		]);
+		for (const footer of footers) {
+			expect(footer.classList).not.toContain("absolute");
+			// The words lead, aligned with the turn's text; the action follows.
+			expect(footer.firstElementChild?.tagName).toBe("SPAN");
+			expect(footer.lastElementChild?.getAttribute("aria-label")).toBe(
+				t("agents.chat.copyResponse"),
+			);
+		}
+	});
+
+	it("keeps a running turn's rows together when its start is above the page", () => {
+		const source = page();
+		const row = (
+			sequence: number,
+			itemId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId,
+				turnId: "turn-deep",
+				clientMessageId: "client-deep",
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		// The page is the tail of a long turn: no turn_started on it.
+		source.rows = [
+			row(1, "deep-note", {
+				type: "message",
+				role: "assistant",
+				markdown: "reading the config",
+			}),
+			row(2, "deep-tool", {
+				type: "tool",
+				toolCallId: "deep-call",
+				name: "Read",
+				state: "completed",
+				input: null,
+				output: null,
+			}),
+			row(3, "deep-answer", {
+				type: "message",
+				role: "assistant",
+				markdown: "found the default",
+			}),
+		];
+		source.finalCursor = { epoch: "timeline-1", sequence: 3 };
+		const view = render(
+			<TranscriptContents
+				page={source}
+				active
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const rows = Array.from(
+			view.container.querySelectorAll<HTMLElement>(
+				"[data-agent-chat-row-anchors]",
+			),
+		);
+		expect(rows).toHaveLength(3);
+		expect(rows.map((row) => row.classList.contains("pb-2"))).toEqual([
+			true,
+			true,
+			false,
+		]);
+		expect(rows[2]?.classList).toContain("pb-chat-turn");
+	});
+
 	it("renders pasted attachments as images and hides the file references", async () => {
 		mocks.readChatAttachment.mockReset().mockResolvedValue({
 			mime: "image/png",
@@ -743,7 +872,7 @@ describe("TranscriptContents", () => {
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(2);
 	});
 
-	it("keeps the filename visible when the attachment cannot be read", async () => {
+	it("says in one line that an attachment cannot be shown, with no tile", async () => {
 		mocks.readChatAttachment.mockRejectedValue(new Error("gone"));
 		const source = page();
 		source.rows = [
@@ -772,7 +901,201 @@ describe("TranscriptContents", () => {
 			/>,
 		);
 		revealAttachments();
-		expect(await view.findByText("2-gone.png")).toBeTruthy();
+		await waitFor(() =>
+			expect(unavailableLine()).toBe(t("agents.chat.image.unavailable")),
+		);
+		expect(view.container.querySelector("img, [aria-busy]")).toBeNull();
+	});
+
+	/** A person's message holding pasted images from transcript record
+	 * `record`; the image reads keep a record they have read, so each test
+	 * names its own. */
+	function pastedImagePage(
+		markdown: string,
+		pasteIds: number[],
+		record: number,
+		size?: { width: number; height: number },
+	) {
+		const source = page();
+		source.rows[0]!.item.body = {
+			type: "message",
+			role: "user",
+			markdown,
+			images: pasteIds.map((pasteId, index) => ({
+				source: {
+					kind: "provider_transcript",
+					provider: "claude",
+					conversationId: "conversation-1",
+					record,
+					index,
+				},
+				...(size ? { size } : {}),
+				pasteId,
+			})),
+		};
+		return source;
+	}
+
+	const pasted = (number: number) => t("agents.chat.image.pasted", { number });
+	const openLabel = (number: number) =>
+		t("agents.chat.image.open", { name: pasted(number) });
+
+	it("shows a pasted image in place of its token and opens it in the image viewer", async () => {
+		mocks.readProviderTranscriptImages
+			.mockReset()
+			.mockResolvedValue([{ mime: "image/png", dataB64: "aGk=" }]);
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage("[Image #1] [Image #2] what is this?", [1], 40)}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		// The token of the shown image leaves; one with no image stays.
+		expect(view.getByText("[Image #2] what is this?")).toBeTruthy();
+		expect(view.queryByText(/\[Image #1\]/)).toBeNull();
+		expect(mocks.readProviderTranscriptImages).not.toHaveBeenCalled();
+		revealAttachments();
+		const thumbnail = await view.findByAltText(pasted(1));
+		expect(thumbnail.getAttribute("src")).toBe("data:image/png;base64,aGk=");
+		expect(mocks.readProviderTranscriptImages).toHaveBeenCalledWith(
+			"claude",
+			"conversation-1",
+			40,
+		);
+		const open = view.getByRole("button", { name: openLabel(1) });
+		open.focus();
+		fireEvent.click(open);
+		const viewer = await view.findByRole("dialog");
+		expect(viewer.querySelector("img")?.getAttribute("src")).toBe(
+			"data:image/png;base64,aGk=",
+		);
+		expect(
+			view.getByRole("button", { name: t("panels.imageViewer.zoomIn") }),
+		).toBeTruthy();
+		// The viewer shows the bytes the thumbnail read.
+		expect(mocks.readProviderTranscriptImages).toHaveBeenCalledTimes(1);
+		// Closing it gives focus back to the thumbnail, so Esc goes on to
+		// close what holds the conversation.
+		fireEvent.keyDown(viewer, { key: "Escape" });
+		await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				view.getByRole("button", { name: openLabel(1) }),
+			),
+		);
+	});
+
+	it("wraps several pasted images as one row and counts those that cannot show in one line", async () => {
+		mocks.readProviderTranscriptImages
+			.mockReset()
+			.mockResolvedValue([
+				{ mime: "image/png", dataB64: "aGk=" },
+				null,
+				{ mime: "image/png", dataB64: "bm90IGFuIGltYWdl" },
+			]);
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage(
+					"[Image #1] [Image #2] [Image #3]",
+					[1, 2, 3],
+					41,
+				)}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const images = view.container.querySelector('[data-slot="message-images"]');
+		expect(images?.querySelectorAll("[aria-busy]")).toHaveLength(3);
+		revealAttachments();
+		await waitFor(() =>
+			expect(unavailableLine()).toBe(t("agents.chat.image.unavailable")),
+		);
+		// One read for the whole message.
+		expect(mocks.readProviderTranscriptImages).toHaveBeenCalledTimes(1);
+		// Bytes the view cannot decode are no better than none.
+		fireEvent.error(await view.findByAltText(pasted(3)));
+		await waitFor(() =>
+			expect(unavailableLine()).toBe(
+				t("agents.chat.image.unavailableCount", { count: 2 }),
+			),
+		);
+		expect(
+			[...view.container.querySelectorAll("img")].map(({ alt }) => alt),
+		).toEqual([pasted(1)]);
+		// A message of only pictures has no bubble around them.
+		expect(images?.closest("article")?.dataset.frame).toBe("pictures");
+	});
+
+	it("holds each image's final box before its bytes arrive", async () => {
+		mocks.readProviderTranscriptImages
+			.mockReset()
+			.mockResolvedValue([{ mime: "image/png", dataB64: "aGk=" }]);
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage("[Image #1] the chart", [1], 42, {
+					width: 960,
+					height: 540,
+				})}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const placeholder = view.getByLabelText(pasted(1));
+		expect([placeholder.style.width, placeholder.style.height]).toEqual([
+			"14.25rem",
+			"8rem",
+		]);
+		revealAttachments();
+		const frame = await view.findByRole("button", { name: openLabel(1) });
+		expect([frame.style.width, frame.style.height]).toEqual([
+			"14.25rem",
+			"8rem",
+		]);
+	});
+
+	it("quiets an earlier message's words and fill but never its pictures", () => {
+		const source = pastedImagePage("[Image #1] earlier", [1], 43);
+		const earlier = source.rows[0]!;
+		source.rows = [
+			{ ...earlier, item: { ...earlier.item, turnId: "turn-1" } },
+			{
+				cursor: { epoch: "timeline-1", sequence: 2 },
+				item: {
+					...earlier.item,
+					itemId: "newest",
+					turnId: "turn-2",
+					body: { type: "message", role: "user", markdown: "newest" },
+				},
+			},
+		];
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const words = view.getByText("earlier");
+		expect(words.className).toContain("opacity-60");
+		const bubble = words.closest("article") as HTMLElement;
+		expect(bubble.className).not.toContain("opacity-60");
+		const picture = view.getByLabelText(pasted(1));
+		expect(picture.closest(".opacity-60")).toBeNull();
+		expect(view.getByText("newest").className).not.toContain("opacity-60");
+	});
+
+	it("keeps the bubble around pictures that come with words", () => {
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage("[Image #1] what is this?", [1], 44)}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		expect(
+			view.getByText("what is this?").closest("article")?.dataset.frame,
+		).toBe("sent");
 	});
 
 	it("shows elapsed time since the live turn's user message while active", () => {

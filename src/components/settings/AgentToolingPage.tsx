@@ -48,20 +48,6 @@ interface PendingIntegrationRemoval {
   description: string;
 }
 
-/** Known dependency IDs use UI-owned translations instead of CLI labels. */
-function dependencyLabel(id: string, cliLabel: string): string {
-  switch (id) {
-    case "session-hook":
-      return t("settings.agentTooling.hook.claudeSessionStart");
-    case "codex-session-hook":
-      return t("settings.agentTooling.hook.codexSessionStart");
-    case "gemini-session-hook":
-      return t("settings.agentTooling.hook.geminiSessionStart");
-    default:
-      return cliLabel;
-  }
-}
-
 const INTEGRATION_PROVIDER_TITLES: Record<
   AgentEnvironmentIntegrationDetail["provider"],
   string
@@ -160,7 +146,7 @@ function guidanceActionTitle(action: AgentToolingGuidanceAction): string {
   if (action.target === "cli") return t("Dure CLI");
   if (action.target === "integration") return integrationTitle(action.detail.provider);
   if (action.target === "skills") return t("settings.agentTooling.skills");
-  return dependencyLabel(action.dependency.id, action.dependency.label);
+  return action.dependency.label;
 }
 
 function guidanceCopy(guidance: AgentToolingGuidance): {
@@ -522,7 +508,7 @@ export function AgentToolingPage() {
           .map((dependency) => (
           <ToolingRow
             key={dependency.id}
-            title={dependencyLabel(dependency.id, dependency.label)}
+            title={dependency.label}
             desc={dependency.ok ? undefined : dependency.fixCommand}
             status={dependency.ok ? t("common.installed") : undefined}
             action={

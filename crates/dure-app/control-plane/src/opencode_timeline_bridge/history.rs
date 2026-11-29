@@ -391,6 +391,7 @@ fn message_records(
                             AgentTimelineMessageRoleV1::Assistant => ConversationTurnRole::Agent,
                         },
                         text: markdown,
+                        attachments: Vec::new(),
                     }),
                     tool_events: Vec::new(),
                 })

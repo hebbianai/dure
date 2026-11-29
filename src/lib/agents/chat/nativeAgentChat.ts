@@ -4,6 +4,7 @@ import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import { transcriptMessageImages } from "@/lib/agents/chat/messageImages";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import {
 	compareDecimalStrings,
@@ -673,7 +674,11 @@ function row(
  * between the messages they were made between, so the shared rows collapse
  * each run of them into one burst line; a call without a recorded result
  * reads as running only in the newest turn and as canceled in an earlier
- * one. While the Agent works its open turn is the page's `activeTurn`. Provider
+ * one. When this desktop read the transcript itself (`readHere`), a
+ * person's message names the images its record holds
+ * (`transcriptMessageImages`), which a row reads when it shows them; a page a
+ * backend read names files on that backend, so its messages name none. While
+ * the Agent works its open turn is the page's `activeTurn`. Provider
  * entries carry no timestamps, so durations stay unset rather than
  * invented.
  *
@@ -689,11 +694,14 @@ export function nativeAgentChatPage({
 	terminalEpoch,
 	working,
 	pending,
+	readHere = false,
 }: {
 	source: ProviderTranscriptSource;
 	transcript: ProviderConversationActivity;
 	older?: readonly ProviderConversationActivity[];
 	canLoadOlder?: boolean;
+	/** This desktop read these pages from its own transcript files. */
+	readHere?: boolean;
 	/** Absent for an ended conversation whose record names no generation:
 	 * the conversation is then its own. */
 	terminalEpoch: string | undefined;
@@ -782,11 +790,19 @@ export function nativeAgentChatPage({
 		pushToolsThrough(index);
 		if (entry.kind !== "message" || !entry.text.trim()) return;
 		if (entry.role === "user") openTurn(`native-turn:${index + 1}`, 0);
+		const images = readHere
+			? transcriptMessageImages(source, entry.attachments)
+			: [];
 		push({
 			itemId: `native-entry:${index + 1}`,
 			turnId,
 			clientMessageId: turnId,
-			body: { type: "message", role: entry.role, markdown: entry.text },
+			body: {
+				type: "message",
+				role: entry.role,
+				markdown: entry.text,
+				...(images.length > 0 ? { images } : {}),
+			},
 			createdAtMs: 0,
 		});
 	});

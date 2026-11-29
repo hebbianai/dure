@@ -217,6 +217,37 @@ describe("agent transcript policy", () => {
     );
   });
 
+  it("keeps what a person attached as references beside their words", () => {
+    const image = { kind: "image", record: 0, index: 0, mediaType: "image/png", byteSize: 8, pasteId: 1 };
+    const transcript = agentTranscriptFromProvider({
+      source: {
+        kind: "local",
+        agentId: "agent-native",
+        provider: "claude",
+        conversationId: "conversation-1",
+      },
+      entryLimit: null,
+      transcript: {
+        schemaVersion: 1,
+        provider: "claude",
+        conversationId: "conversation-1",
+        historyComplete: true,
+        entries: [
+          { role: "user", text: "[Image #1] what is this?", attachments: [image, { kind: "file" }] },
+          { role: "agent", text: "a chart" },
+        ],
+      },
+    });
+
+    expect(transcript.entries.map(({ attachments }) => attachments)).toEqual([
+      [image],
+      undefined,
+    ]);
+    // The text keeps the provider's words; no bytes ever reach the output.
+    expect(formatAgentTranscript(transcript)).toContain("[Image #1] what is this?");
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].attachments).toEqual([image]);
+  });
+
   it("pages backward until it has the requested transcript entries", async () => {
     const readPage = vi
       .fn()

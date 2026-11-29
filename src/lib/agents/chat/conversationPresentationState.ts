@@ -1,3 +1,4 @@
+import { promptSummary } from "@/lib/agents/chat/messageImages";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
 
 /** Shared provider presentation for headers and Spaces. Structured timelines
@@ -54,7 +55,11 @@ export function publishConversationMetadata(
 				: undefined),
 		activityAt:
 			Number.isFinite(parsedAt) && parsedAt >= 0 ? parsedAt : undefined,
-		prompt: metadata.recentPrompts?.map(sanitizeSessionTitle).filter(Boolean).pop()?.slice(0, 200),
+		prompt: metadata.recentPrompts
+			?.map((prompt) => sanitizeSessionTitle(promptSummary(prompt)))
+			.filter(Boolean)
+			.pop()
+			?.slice(0, 200),
 	};
 	if (
 		previous?.conversationId === next.conversationId &&

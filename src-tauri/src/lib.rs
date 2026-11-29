@@ -29,7 +29,6 @@ mod discover;
 mod dropped_files;
 mod durable_window_exit;
 mod dure_cli_install;
-mod dure_checkpoint_backend;
 mod dure_backend_coordinator;
 mod dure_backend_transport;
 mod dure_client_view_identity;
@@ -133,7 +132,7 @@ mod windows_managed_provider_launch;
 use conversation_commands::{
     follow_provider_conversation_transcript, list_conversations, list_provider_conversations,
     list_remote_provider_conversations, provider_conversation_metadata, read_agent_background_work,
-    read_provider_conversation_transcript, ssh_list_conversations,
+    read_provider_conversation_transcript, read_provider_transcript_images, ssh_list_conversations,
     ssh_provider_conversation_metadata, transcript_follow_page,
     unfollow_provider_conversation_transcript,
 };
@@ -880,14 +879,6 @@ async fn hmux_report_agent_state(
             code: "hmux_report_task_failed".to_string(),
             message: format!("agent state report task failed: {error}"),
         })?
-}
-
-/// Resolve an Hmux Host attached inside a legacy terminal pane. This lets the
-/// frontend present the inner durable session's identity instead of a generic
-/// runtime label.
-#[tauri::command(async)]
-fn session_hmux(id: String) -> Option<hmux::SessionSummary> {
-    hmux::legacy_attached_session_summary(&id)
 }
 
 // ---------- ssh ----------
@@ -2276,7 +2267,6 @@ pub fn run() {
             hmux_report_agent_state,
             app_caps,
             webview_storage::webview_storage_options,
-            dure_checkpoint_backend::dure_checkpoint_observe,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,
@@ -2342,7 +2332,6 @@ pub fn run() {
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
             remote_hmux::remote_hmux_pane_depart_gracefully,
-            session_hmux,
             ssh_secret_set,
             ssh_secret_copy,
             ssh_credential_claim_stage,
@@ -2460,6 +2449,7 @@ pub fn run() {
             list_provider_conversations,
             provider_conversation_metadata,
             read_provider_conversation_transcript,
+            read_provider_transcript_images,
             follow_provider_conversation_transcript,
             transcript_follow_page,
             unfollow_provider_conversation_transcript,

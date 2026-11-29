@@ -109,6 +109,7 @@ mod orchestration_event_batch;
 mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
+mod owner_write_access;
 #[cfg(unix)]
 pub mod pi_connection_driver;
 #[cfg(unix)]
@@ -179,15 +180,15 @@ use agent_orchestration::service::{create_run_target, worker_session_identity};
 use dure_app::{
     AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
     AGENT_SPAWN_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointRecordV1,
-    AgentCheckpointWriteRequestV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentProviderConversationPlanV1, AgentProviderRegistry, AgentRuntimeTransitionStore,
-    AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentV1,
-    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
-    AgentSpawnWorktreePolicyV1, AgentTimelineStore, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
-    ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
-    ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
+    AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointWriteRequestV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry,
+    AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1,
+    AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1,
+    AgentSpawnParentV1, AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1,
+    AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, AgentTimelineStore,
+    CLIENT_VIEW_STATE_SCHEMA_VERSION_V1, ClientViewGenerationAdvanceRequestV1,
+    ClientViewIdentityV1, ClientViewNamespaceV1, ClientViewWriteRequestV1,
+    DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
     DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
     DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1,
@@ -4760,206 +4761,6 @@ pub async fn preflight(
         descriptor_schema_version: SERVICE_DESCRIPTOR_SCHEMA_VERSION,
         hmux_identity,
     })
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClientProtocolVersion {
-    major: u16,
-    minor: u16,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClientBackendObservation {
-    id: String,
-    generation: String,
-    protocol: ClientProtocolVersion,
-    capabilities: Vec<String>,
-    observed_at_ms: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClientObserveResult {
-    schema_version: u16,
-    records: Vec<ClientObservedCheckpoint>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClientObservedCheckpoint {
-    record: AgentCheckpointRecordV1,
-    binding: ClientObservedBinding,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClientObservedBinding {
-    session_id: String,
-    workspace_id: String,
-    binding_generation: i64,
-    stop_fence: HmuxStopFence,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClientObserveResponse {
-    schema_version: u16,
-    api_version: String,
-    kind: String,
-    request_id: String,
-    backend: ClientBackendObservation,
-    result: ClientObserveResult,
-}
-
-/// Read authoritative logical-Agent checkpoints through the same versioned
-/// Unix-socket transport used by the CLI. This is a client adapter only: it
-/// never opens the service-owned SQLite database.
-pub async fn observe_local_checkpoints(
-    home: &Path,
-    agent_ids: Vec<String>,
-) -> Result<Vec<AgentCheckpointRecordV1>, ControlPlaneError> {
-    observe_local_checkpoints_expected(home, agent_ids, None).await
-}
-
-pub async fn observe_local_checkpoints_expected(
-    home: &Path,
-    agent_ids: Vec<String>,
-    expected_generation: Option<&str>,
-) -> Result<Vec<AgentCheckpointRecordV1>, ControlPlaneError> {
-    if !home.is_absolute() || agent_ids.len() > 256 {
-        return Err(ControlPlaneError::Invalid(
-            "local checkpoint observation is invalid",
-        ));
-    }
-    let root = home.join("backend");
-    assert_owner_directory(&root)?;
-    let descriptor = read_descriptor(&root.join("control-plane.json"))?
-        .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    if descriptor.build_id.as_deref() != Some(control_plane_build_id()) {
-        return Err(ControlPlaneError::Invalid(
-            "control plane build protocol is incompatible",
-        ));
-    }
-    if expected_generation.is_some_and(|expected| expected != descriptor.generation) {
-        return Err(ControlPlaneError::Invalid(
-            "control plane generation does not match the selected profile",
-        ));
-    }
-    let mut requested = Vec::with_capacity(agent_ids.len());
-    let mut requested_ids = std::collections::BTreeSet::new();
-    for agent_id in agent_ids {
-        let agent_id = AgentIdV1::new(agent_id)
-            .map_err(|_| ControlPlaneError::Invalid("agent id is invalid"))?;
-        if !requested_ids.insert(agent_id.to_string()) {
-            return Err(ControlPlaneError::Invalid("agent id is duplicated"));
-        }
-        requested.push(agent_id);
-    }
-    let request_id = random_generation()?.replacen("local-v1-", "observe-", 1);
-    let request = json!({
-        "schemaVersion": 1,
-        "apiVersion": BACKEND_PROTOCOL_API,
-        "kind": BACKEND_REQUEST_KIND,
-        "requestId": request_id,
-        "operation": "agent_checkpoint.observe",
-        "expected": {
-            "backendId": descriptor.backend_id,
-            "generation": descriptor.generation,
-            "protocol": {
-                "minimum": { "major": 1, "minor": 0 },
-                "maximum": { "major": 1, "minor": 0 }
-            },
-            "requiredCapabilities": ["agent_checkpoint.observe"]
-        },
-        "body": { "schemaVersion": 1, "agentIds": requested }
-    });
-    let mut source = serde_json::to_vec(&request)
-        .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-    source.push(b'\n');
-    if source.len() as u64 > MAX_REQUEST_BYTES {
-        return Err(ControlPlaneError::Invalid(
-            "local checkpoint observation is too large",
-        ));
-    }
-    let mut stream = timeout(
-        Duration::from_secs(2),
-        UnixStream::connect(&descriptor.socket_path),
-    )
-    .await
-    .map_err(|_| ControlPlaneError::Invalid("control plane connection timed out"))??;
-    timeout(Duration::from_secs(2), async {
-        stream.write_all(&source).await?;
-        stream.shutdown().await
-    })
-    .await
-    .map_err(|_| ControlPlaneError::Invalid("control plane write timed out"))??;
-    let mut response_source = Vec::new();
-    let mut bounded = (&mut stream).take(MAX_REQUEST_BYTES + 1);
-    timeout(
-        Duration::from_secs(2),
-        bounded.read_to_end(&mut response_source),
-    )
-    .await
-    .map_err(|_| ControlPlaneError::Invalid("control plane read timed out"))??;
-    if response_source.len() as u64 > MAX_REQUEST_BYTES {
-        return Err(ControlPlaneError::Invalid(
-            "control plane response is too large",
-        ));
-    }
-    let response: ClientObserveResponse = serde_json::from_slice(&response_source)
-        .map_err(|_| ControlPlaneError::Invalid("control plane response is invalid"))?;
-    let expected_capabilities = control_plane_capabilities()
-        .iter()
-        .map(|capability| capability.to_string())
-        .collect::<std::collections::BTreeSet<_>>();
-    let observed_capabilities = response
-        .backend
-        .capabilities
-        .iter()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    let observed_at_ms = now_ms()?;
-    if response.schema_version != 1
-        || response.api_version != BACKEND_PROTOCOL_API
-        || response.kind != BACKEND_RESPONSE_KIND
-        || response.request_id != request_id
-        || response.backend.id != descriptor.backend_id
-        || response.backend.generation != descriptor.generation
-        || response.backend.protocol.major != 1
-        || response.backend.protocol.minor != 0
-        || observed_capabilities != expected_capabilities
-        || response.backend.capabilities.len() != observed_capabilities.len()
-        || response.backend.observed_at_ms.abs_diff(observed_at_ms) > 60_000
-        || response.result.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1
-    {
-        return Err(ControlPlaneError::Invalid(
-            "control plane response does not match the selected backend",
-        ));
-    }
-    let mut observed_ids = std::collections::BTreeSet::new();
-    let mut records = Vec::with_capacity(response.result.records.len());
-    for observed in response.result.records {
-        observed
-            .record
-            .validate()
-            .map_err(|_| ControlPlaneError::Invalid("checkpoint record is invalid"))?;
-        if !observed.record.consistent_with_serving_binding(
-            observed.binding.binding_generation,
-            &observed.binding.session_id,
-        ) || !valid_token(&observed.binding.workspace_id)
-            || observed.binding.stop_fence.runner_principal.is_empty()
-            || !requested_ids.contains(observed.record.agent_id.as_str())
-            || !observed_ids.insert(observed.record.agent_id.to_string())
-        {
-            return Err(ControlPlaneError::Invalid(
-                "checkpoint record does not match the observation request",
-            ));
-        }
-        records.push(observed.record);
-    }
-    Ok(records)
 }
 
 #[cfg(test)]

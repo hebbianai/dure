@@ -96,6 +96,8 @@ export function useNativeAgentTranscriptPage({
 				terminalEpoch,
 				working,
 				pending,
+				// This desktop reads a native agent's transcript itself.
+				readHere: true,
 			});
 		} catch {
 			return null;

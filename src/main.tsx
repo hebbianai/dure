@@ -151,6 +151,16 @@ if (import.meta.env.DEV) {
 			probe.runWorkDetailLayoutProbe(),
 		);
 	}
+	if (qaParams.has("qaWorkConversationImages")) {
+		void import("./qa/workConversationImages").then((probe) =>
+			probe.runWorkConversationImagesProbe(),
+		);
+	}
+	if (qaParams.has("qaConversationRhythm")) {
+		void import("./qa/conversationRhythm").then((probe) =>
+			probe.runConversationRhythmProbe(),
+		);
+	}
 	if (qaParams.has("qaAgentStatusMarks")) {
 		void import("./qa/agentStatusMarks").then((probe) =>
 			probe.runAgentStatusMarksProbe(),

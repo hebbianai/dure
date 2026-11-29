@@ -3,7 +3,7 @@ import { agentSpawnQueryExitCode, collectAgentSpawnQuery, formatAgentSpawnQuery 
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend.mjs";
-import { collectProjectCommand } from "../cli/lib/project-client.mjs";
+import { collectProjectCommand, formatProjectCommand } from "../cli/lib/project-client.mjs";
 import { collectProviderLaunchDefaults } from "../cli/lib/provider-launch-defaults.mjs";
 import { collectScheduleCommand } from "../cli/lib/schedule-client.mjs";
 import { collectSessionRead } from "../cli/lib/session-read.mjs";
@@ -166,6 +166,51 @@ it("says a Run's branch already exists instead of leaving the refusal bare", asy
   expect(formatAgentSpawnQuery(report)).toContain(report.error.message);
   expect(agentSpawnQueryExitCode(report)).toBe(2);
   expect(JSON.stringify(report)).not.toContain("/Users/someone");
+});
+
+describe.each([
+  {
+    name: "project register",
+    collect: (requestBackend) => collectProjectCommand({
+      action: "register",
+      projectId: "work",
+      projectPath: "/home/someone/work",
+      displayName: "Work",
+      backend: backend(),
+      requestBackend,
+    }),
+    format: formatProjectCommand,
+  },
+  {
+    name: "agent spawn preview",
+    collect: (requestBackend) => collectAgentSpawnQuery({
+      action: "preview",
+      projectId: "work",
+      providerId: "codex",
+      agentName: "codex-1",
+      idempotencyKey: "spawn-request-1",
+      worktree: { kind: "project_root" },
+      backend: backend(),
+      requestBackend,
+    }),
+    format: formatAgentSpawnQuery,
+  },
+])("$name project root refusal", ({ collect, format }) => {
+  it.each([
+    ["backend_project_root_writable_by_others", "chmod go-w <project-folder>"],
+    ["backend_project_root_unsafe", "a directory you own"],
+  ])("explains %s as a terminal folder fix", async (remoteCode, advice) => {
+    const report = await collect(async () => {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: { code: remoteCode, disposition: "retry_same", message: "private /home/someone/work" },
+      });
+    });
+    expect(report.error).toMatchObject({ remoteCode, disposition: "terminal" });
+    expect(report.error.message).toContain(advice);
+    expect(format(report)).toContain(remoteCode);
+    expect(format(report)).toContain(report.error.message);
+    expect(JSON.stringify(report)).not.toContain("/home/someone");
+  });
 });
 
 it.each(["preview", "apply"])("says how to learn the refused check when the backend names none on %s", async (action) => {

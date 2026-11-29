@@ -317,10 +317,16 @@ export const saveChatAttachments = (
 	files: DroppedFilePayload[],
 ) => invoke<string[]>("save_chat_attachments", { interactionSessionId, files });
 
+/** An image's bytes, base64, as an image read returns them. */
+export interface InlineImage {
+	mime: string;
+	dataB64: string;
+}
+
 /** Reads back one saved chat attachment for timeline rendering. The backend
  *  resolves only inside the chat-attachments root and only image types. */
 export const readChatAttachment = (path: string) =>
-	invoke<{ mime: string; dataB64: string }>("read_chat_attachment", { path });
+	invoke<InlineImage>("read_chat_attachment", { path });
 
 // ── 모바일 페어링 (설정 → 모바일) ────────────────────────────────────────
 //

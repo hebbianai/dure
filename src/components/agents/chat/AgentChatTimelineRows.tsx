@@ -2,10 +2,8 @@ import { Copy } from "lucide-react";
 import {
 	memo,
 	type ReactNode,
-	useEffect,
 	useLayoutEffect,
 	useMemo,
-	useRef,
 	useState,
 } from "react";
 import {
@@ -13,6 +11,7 @@ import {
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
 import { useProviderHistoryGap } from "@/components/agents/chat/ProviderHistoryGapContext";
@@ -23,7 +22,6 @@ import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
-import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import {
 	type DureSendHeader,
 	splitDureSendHeader,
@@ -46,12 +44,14 @@ import type {
 	AgentTimelineItemBodyV1,
 	AgentTimelinePageV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { presentPendingAnswer } from "@/lib/agents/chat/agentPendingPresentation";
 import {
 	formatWorkedDuration,
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { presentUserMessage } from "@/lib/agents/chat/messageImages";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -61,104 +61,18 @@ import {
 	TURN_FAILURE_REASON_COPY,
 } from "@/lib/agents/chat/turnFailureReason";
 import { t } from "@/lib/i18n";
-import { readChatAttachment } from "@/lib/ipc";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
-
-/** Read attachment bytes when their placeholder reaches the viewport. Reserve
- * the preview's maximum height so a stack of short filenames cannot admit all
- * images before their bytes arrive. Loaded bytes stay with this mounted row. */
-function ChatAttachmentImage({
-	path,
-	fileName,
-}: {
-	path: string;
-	fileName: string;
-}) {
-	const targetRef = useRef<HTMLSpanElement>(null);
-	const [image, setImage] = useState<{ path: string; source: string | null }>();
-	const source = image?.path === path ? image.source : undefined;
-	useEffect(() => {
-		const target = targetRef.current;
-		const view = target?.ownerDocument.defaultView;
-		if (!target || !view) return;
-		let cancelled = false;
-		let requested = false;
-		const observer = new view.IntersectionObserver(
-			(entries) => {
-				if (
-					cancelled ||
-					requested ||
-					!entries.some(
-						(entry) => entry.target === target && entry.isIntersecting,
-					)
-				)
-					return;
-				requested = true;
-				observer.disconnect();
-				void readChatAttachment(path).then(
-					({ mime, dataB64 }) => {
-						if (!cancelled)
-							setImage({ path, source: `data:${mime};base64,${dataB64}` });
-					},
-					() => {
-						if (!cancelled) setImage({ path, source: null });
-					},
-				);
-			},
-			{ rootMargin: "200px 0px" },
-		);
-		observer.observe(target);
-		return () => {
-			cancelled = true;
-			observer.disconnect();
-		};
-	}, [path]);
-	return (
-		<span ref={targetRef} className="block">
-			{source ? (
-				<img
-					src={source}
-					alt={fileName}
-					className="max-h-56 max-w-full rounded-md object-contain"
-				/>
-			) : (
-				<span
-					className={`text-[0.85em] text-muted-foreground ${source === undefined ? "flex h-56 items-center" : ""}`}
-				>
-					{fileName}
-				</span>
-			)}
-		</span>
-	);
-}
-
-/** The user's prompt chip: pasted images render as images and the file
- * references the provider needs stay out of sight; the typed text keeps its
- * exact whitespace. */
-function UserMessageChip({ markdown }: { markdown: string }) {
-	const { body, attachments } = useMemo(
-		() => splitPromptAttachments(markdown),
-		[markdown],
-	);
-	if (attachments.length === 0) return markdown;
-	return (
-		<span className="flex flex-col gap-1.5">
-			{attachments.map((attachment) => (
-				<ChatAttachmentImage
-					key={attachment.path}
-					path={attachment.path}
-					fileName={attachment.fileName}
-				/>
-			))}
-			{body && <span>{body}</span>}
-		</span>
-	);
-}
 
 /** Marks input that arrived through `dure send`, apart from what the person
  * typed. The header is in-band text, so this is a reading aid, not proof of
  * who sent it; text without a header stays unmarked either way. */
-function DureSendCaption({ header }: { header: DureSendHeader }) {
+function DureSendCaption({
+	header,
+	className = "",
+}: {
+	header: DureSendHeader;
+	className?: string;
+}) {
 	const sender = header.agentName
 		? t("agents.chat.dureSend.fromAgent", { name: header.agentName })
 		: t("agents.chat.dureSend.unregistered");
@@ -166,7 +80,7 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 		<span
 			data-dure-send
 			title={t("agents.chat.dureSend.hint")}
-			className="mb-1 block text-[0.85em] text-muted-foreground"
+			className={`mb-1 block text-[0.85em] text-muted-foreground ${className}`}
 		>
 			{header.label
 				? t("agents.chat.dureSend.label", { sender, label: header.label })
@@ -175,38 +89,81 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 	);
 }
 
+/** How a person's message sits: in a filled bubble, an outlined one while it
+ * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
+ * around a picture adds nothing. An earlier message is quieter until the
+ * pointer is on it: its fill and words, never its pictures. */
+const USER_BUBBLE_FRAME = {
+	sent: {
+		shape: "rounded-lg px-3 py-1.5 text-foreground",
+		fill: "bg-glass-tint-selected",
+		quietFill:
+			"bg-glass-tint-selected/60 group-hover/bubble:bg-glass-tint-selected",
+	},
+	queued: {
+		shape:
+			"rounded-lg px-3 py-1.5 border border-glass-hairline text-muted-foreground",
+		fill: "",
+		quietFill: "",
+	},
+	pictures: { shape: "text-foreground", fill: "", quietFill: "" },
+} as const;
+
+const QUIET_WORDS =
+	"opacity-60 transition-opacity duration-150 group-hover/bubble:opacity-100";
+
 /** A person's message. A queued one is the same shape, quieter, and says it
- * waits for the agent to take it up. */
+ * waits for the agent to take it up. The images it holds show as thumbnails
+ * above its text (`presentUserMessage`); the typed text keeps its exact
+ * whitespace. */
 function UserBubble({
 	markdown,
+	images,
 	dimmed = false,
 	queued = false,
 }: {
 	markdown: string;
+	images?: readonly MessageImageV1[];
 	dimmed?: boolean;
 	queued?: boolean;
 }) {
-	const sent = splitDureSendHeader(markdown);
+	const { sent, message } = useMemo(() => {
+		const sent = splitDureSendHeader(markdown);
+		return {
+			sent,
+			message: presentUserMessage(sent ? sent.body : markdown, images),
+		};
+	}, [markdown, images]);
+	const frame = queued
+		? "queued"
+		: !sent && !message.text && message.images.length > 0
+			? "pictures"
+			: "sent";
+	const { shape, fill, quietFill } = USER_BUBBLE_FRAME[frame];
+	const words = dimmed ? QUIET_WORDS : "";
 	return (
 		<article
 			data-selectable
-			className={`ml-auto w-fit max-w-[85%] rounded-lg px-3 py-1.5 break-words whitespace-pre-wrap ${
-				queued
-					? "border border-glass-hairline text-muted-foreground"
-					: "bg-glass-tint-selected text-foreground"
-			} ${
-				dimmed
-					? "opacity-60 transition-opacity duration-150 hover:opacity-100"
-					: ""
-			}`}
+			data-frame={frame}
+			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${dimmed ? quietFill : fill}`}
 		>
 			{queued && (
 				<span className="mb-1 block text-[0.85em] text-muted-foreground">
 					{t("agents.chat.queuedInput")}
 				</span>
 			)}
-			{sent && <DureSendCaption header={sent} />}
-			<UserMessageChip markdown={sent ? sent.body : markdown} />
+			{sent && <DureSendCaption header={sent} className={words} />}
+			{message.images.length > 0 ? (
+				<span className="flex flex-col gap-1.5">
+					<ChatMessageImages
+						images={message.images}
+						align={frame === "pictures" ? "end" : "start"}
+					/>
+					{message.text && <span className={words}>{message.text}</span>}
+				</span>
+			) : (
+				<span className={words}>{message.text}</span>
+			)}
 		</article>
 	);
 }
@@ -366,7 +323,13 @@ function TimelineRow({
 					</div>
 				);
 			}
-			return <UserBubble markdown={body.markdown} dimmed={dimmed} />;
+			return (
+				<UserBubble
+					markdown={body.markdown}
+					images={body.images}
+					dimmed={dimmed}
+				/>
+			);
 		}
 		case "goal_continuation":
 			return (
@@ -485,10 +448,22 @@ function TimelineRow({
 	}
 }
 
-// A completed turn is the norm and stays quiet: the footer keeps only a
-// hover-revealed copy affordance (space reserved, no layout shift) and a real
-// worked-for duration when the turn ran a minute or longer. Failed/canceled
-// outcomes surface their status; success is never announced.
+/** The transcript's vertical rhythm, the same on every surface that shows
+ * one: the rows of a turn sit a row apart, and a turn, or a block outside
+ * any turn, ends with the turn separation (`agentChatTimelineItems` says
+ * which). */
+const TRANSCRIPT_GAP = {
+	row: "pb-2 @2xl/chat:pb-2.5",
+	turn: "pb-chat-turn",
+} as const;
+
+// A completed turn is the norm and stays quiet: the footer shows a real
+// worked-for duration when the turn ran a minute or longer, and a failed or
+// canceled outcome; success is never announced. The copy action appears on
+// hover or keyboard focus, after any words, so the words stay aligned with
+// the turn's text. With nothing else to show, the footer takes no row: it
+// overlays the turn separation below the turn's last row, so revealing the
+// action never moves the transcript.
 function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 	if (turn.state === "active") return null;
 	const exceptional = turn.state !== "completed";
@@ -496,21 +471,17 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 		turn.workedMs !== null && turn.workedMs >= 60_000
 			? formatWorkedDuration(turn.workedMs)
 			: null;
-	if (!exceptional && !turn.assistantMarkdown && !worked) return null;
+	const facts = exceptional || worked !== null;
+	if (!facts && !turn.assistantMarkdown) return null;
 	return (
 		<div
 			data-agent-turn-footer
-			className="flex items-center gap-1.5 text-[0.85em] text-muted-foreground"
+			className={`flex items-center gap-1.5 text-[0.85em] text-muted-foreground ${
+				facts
+					? "not-first:mt-2 @2xl/chat:not-first:mt-2.5"
+					: "absolute bottom-0 left-0 h-chat-turn"
+			}`}
 		>
-			{turn.assistantMarkdown && (
-				<IconButton
-					title={t("agents.chat.copyResponse")}
-					className="size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100"
-					onClick={() => void copyTextToClipboard(turn.assistantMarkdown)}
-				>
-					<Copy aria-hidden="true" />
-				</IconButton>
-			)}
 			{worked && (
 				<span>{t("agents.chat.workedFor", { duration: worked })}</span>
 			)}
@@ -522,6 +493,15 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 						? t(TURN_FAILURE_REASON_COPY[turn.failureReason])
 						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
 				</span>
+			)}
+			{turn.assistantMarkdown && (
+				<IconButton
+					title={t("agents.chat.copyResponse")}
+					className="size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100"
+					onClick={() => void copyTextToClipboard(turn.assistantMarkdown)}
+				>
+					<Copy aria-hidden="true" />
+				</IconButton>
 			)}
 		</div>
 	);
@@ -545,24 +525,18 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	lastUserKey: string | null;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 }) {
-	if (item.kind === "footer") {
-		return (
-			<div className="group/turn pb-3 @2xl/chat:pb-4">
-				<TurnFooter turn={item.turn} />
-			</div>
-		);
-	}
-	const { segment, turn } = item;
+	const { segment, turn, closesTurn, gap } = item;
 	return (
 		<div
-			data-agent-chat-row-anchors={rowAnchors(
-				segment.kind === "tools" ? segment.rows : [segment.row],
-			)}
-			className={
-				turn ? "w-full pb-2 @2xl/chat:pb-2.5" : "w-full pb-3 @2xl/chat:pb-4"
+			data-agent-chat-row-anchors={
+				segment &&
+				rowAnchors(segment.kind === "tools" ? segment.rows : [segment.row])
 			}
+			className={`w-full ${TRANSCRIPT_GAP[gap]} ${
+				closesTurn ? "group/turn relative" : ""
+			}`}
 		>
-			{segment.kind === "tools" ? (
+			{segment?.kind === "tools" && (
 				<ChatToolBurst
 					rows={segment.rows}
 					shimmerToolKey={
@@ -573,7 +547,8 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 							: null
 					}
 				/>
-			) : (
+			)}
+			{segment?.kind === "single" && (
 				<TimelineRow
 					projected={segment.row}
 					dimmed={
@@ -581,6 +556,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 					}
 				/>
 			)}
+			{closesTurn && turn && <TurnFooter turn={turn} />}
 		</div>
 	);
 });
@@ -641,7 +617,9 @@ export const TranscriptContents = memo(function TranscriptContents({
 	let header: ReactNode;
 	if (page.hasMore || olderHistoryError) {
 		header = (
-			<div className="flex flex-col items-center gap-1 pb-3 @2xl/chat:pb-4">
+			<div
+				className={`flex flex-col items-center gap-1 ${TRANSCRIPT_GAP.turn}`}
+			>
 				{page.hasMore && (
 					<Button
 						type="button"
@@ -671,7 +649,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		items.push({
 			key: `live:${head.streamId}`,
 			content: (
-				<div className="w-full pb-3 @2xl/chat:pb-4">
+				<div className={`w-full ${TRANSCRIPT_GAP.row}`}>
 					{head.kind === "assistant" ? (
 						<ChatMarkdown
 							key={JSON.stringify([
@@ -701,7 +679,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 			key: `pending:${pending.request.requestId}`,
 			keepMounted: true,
 			content: (
-				<div className="pb-3 @2xl/chat:pb-4">
+				<div className={TRANSCRIPT_GAP.row}>
 					{renderPending?.(pending) ?? (
 						<CodeBlock maxHeightClass="max-h-64">
 							{opaqueJsonText(pending.request.payload)}
@@ -728,7 +706,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		items.push({
 			key: `waiting:${input.key}`,
 			content: (
-				<div className="w-full pb-3 @2xl/chat:pb-4">
+				<div className={`w-full ${TRANSCRIPT_GAP.turn}`}>
 					<UserBubble markdown={input.markdown} queued />
 				</div>
 			),

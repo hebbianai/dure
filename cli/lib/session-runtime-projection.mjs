@@ -152,6 +152,29 @@ function semanticIdleMs(value, state, observedAtMs) {
   return value;
 }
 
+const MAX_U32 = 0xffff_ffff;
+
+// What the Host last measured for the provider's process tree: percent of one
+// logical CPU over its window (two busy cores read 200) and the live
+// processes in the tree, the provider included. Malformed reads as unknown.
+function processLoad(value) {
+  const count = (field, minimum) =>
+    Number.isSafeInteger(field) && field >= minimum && field <= MAX_U32;
+  if (
+    !record(value) ||
+    !count(value.cpu_percent, 0) ||
+    !count(value.process_count, 1) ||
+    !count(value.window_ms, 1)
+  ) {
+    return null;
+  }
+  return {
+    cpuPercent: value.cpu_percent,
+    processCount: value.process_count,
+    windowMs: value.window_ms,
+  };
+}
+
 const SESSION_HEALTH = new Set([
   "healthy",
   "stale_transport",
@@ -420,6 +443,8 @@ export function projectSession(value, observedAtMs) {
   const idleSinceMs = idleMs === null ? null : observedAtMs - Number(idleMs);
   // Like idle age, only a live generation can hold messages now.
   const held = value.health === "healthy" ? runtimeState?.heldPrompts ?? null : null;
+  // ...and only a live generation has a process tree to measure.
+  const load = value.health === "healthy" ? processLoad(value.processLoad) : null;
   return {
     schemaVersion: SESSION_QUERY_SCHEMA_VERSION,
     sessionId: value.session_id,
@@ -429,12 +454,14 @@ export function projectSession(value, observedAtMs) {
     cwd: directory?.path ?? null,
     idleSinceMs,
     heldPrompts: held,
+    processLoad: load,
     fieldSources: {
       conversationId: conversation ? "hmux_host" : "unavailable",
       forkedFrom: "unavailable",
       cwd: directory ? "hmux_host" : "unavailable",
       idleSinceMs: idleMs === null ? "unavailable" : "hmux_host",
       heldPrompts: held === null ? "unavailable" : "hmux_host",
+      processLoad: load === null ? "unavailable" : "hmux_host",
     },
     provider: {
       id: value.provider_id,

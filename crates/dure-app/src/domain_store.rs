@@ -321,24 +321,6 @@ impl AgentCheckpointRecordV1 {
         }
         validate_timestamp("updatedAtMs", self.updated_at_ms)
     }
-
-    /// Whether this record is consistent with the binding authority it was
-    /// served under. Observation serves the CURRENT authority binding while
-    /// the record keeps its write-time identity, which may lag by any number
-    /// of generations after a rehost with no newer write. Two shapes are
-    /// impossible from honest durable state and fail closed: a record
-    /// claiming a generation beyond the serving authority, and a
-    /// same-generation record whose writer session differs from the
-    /// authority session.
-    pub fn consistent_with_serving_binding(
-        &self,
-        binding_generation: i64,
-        binding_session_id: &str,
-    ) -> bool {
-        binding_generation >= self.updated_by_binding_generation
-            && (binding_generation != self.updated_by_binding_generation
-                || binding_session_id == self.updated_by_session_id)
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1036,27 +1018,6 @@ mod tests {
             body,
             created_at_ms: sequence * 10,
         }
-    }
-
-    #[test]
-    fn served_record_consistency_accepts_lag_and_rejects_impossible_shapes() {
-        let record = AgentCheckpointRecordV1 {
-            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
-            agent_id: AgentIdV1::new("agent-1").unwrap(),
-            checkpoint: "written before rehost".into(),
-            revision: 40,
-            updated_by_session_id: "session-1".into(),
-            updated_by_binding_generation: 2,
-            updated_at_ms: 1_000,
-        };
-        // Same generation, same writer session — the steady state.
-        assert!(record.consistent_with_serving_binding(2, "session-1"));
-        // The authority advanced past the write (rehost, no newer write).
-        assert!(record.consistent_with_serving_binding(3, "session-2"));
-        // A record claiming a FUTURE generation cannot come from honest state.
-        assert!(!record.consistent_with_serving_binding(1, "session-1"));
-        // Same generation but a different writer session is inconsistent.
-        assert!(!record.consistent_with_serving_binding(2, "session-2"));
     }
 
     #[test]
