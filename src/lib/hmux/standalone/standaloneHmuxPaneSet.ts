@@ -6,7 +6,7 @@ import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { dockPanelParameters } from "@/lib/workspace/dock/dockPanelParameters";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
-import { querySessionHmux, type HmuxSessionSummary } from "@/lib/ipc";
+import type { HmuxSessionSummary } from "@/lib/ipc";
 import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { isWritableHealthyStandaloneReplacement } from "@/lib/hmux/standalone/hmuxRecoveryReplacement";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
@@ -43,7 +43,6 @@ export const HMUX_STANDALONE_RETARGETED_EVENT =
   "hmux:standalone-pane-set-retargeted:v1";
 
 export { projectStandaloneHmuxRetargetLayouts } from "@/lib/hmux/standalone/standaloneHmuxPaneSetProjection";
-import { isRetiredLegacyPaneBinding } from "@/lib/hmux/standalone/standaloneHmuxPaneSetProjection";
 export type { HmuxStandalonePaneInspection, RetargetHmuxStandalonePaneReceipt, RetargetHmuxStandalonePaneRequest, StandaloneHmuxPaneSetInspection, StandaloneHmuxPaneSetReceipt } from "@/lib/hmux/standalone/standaloneHmuxPaneSetProjection";
 
 function snapshotLayouts(): Record<string, unknown> {
@@ -102,115 +101,66 @@ async function sourceIdentityForTarget(
     }
   }
 
-  const outerSessionId =
-    typeof params.sessionId === "string" ? params.sessionId : "";
-  const attached = outerSessionId
-    ? await querySessionHmux(outerSessionId)
-    : null;
-  if (exactStandaloneSummary(attached)) {
-    return {
-      binding: hmuxStandaloneBinding(attached.sessionId, attached.workspaceId),
-      summary: attached,
-    };
-  }
   throw new PaneCommandError(
     "invalid_request",
-    "terminal pane is not bound or attached to a standalone Hmux session",
+    "terminal pane is not bound to a standalone Hmux session",
   );
 }
 
-async function enumerateConsumers(
+function enumerateConsumers(
   layouts: Readonly<Record<string, unknown>>,
   source: HmuxStandalonePaneBindingV1,
-): Promise<StandaloneHmuxPaneConsumer[]> {
+): StandaloneHmuxPaneConsumer[] {
   const candidates = Object.entries(layouts).flatMap(([desktopId, layout]) =>
     panelsFromLayout(layout)
       .filter((panel) => panel.component === "terminal")
       .map((panel) => ({ desktopId, panel })),
   );
-  const attachedByOuterSession = new Map<
-    string,
-    Promise<HmuxSessionSummary | null>
-  >();
-  const attachedSummary = (sessionId: string) => {
-    let pending = attachedByOuterSession.get(sessionId);
-    if (!pending) {
-      pending = querySessionHmux(sessionId).catch(() => null);
-      attachedByOuterSession.set(sessionId, pending);
-    }
-    return pending;
-  };
-
-  const consumers = await Promise.all(
-    candidates.map(async ({ desktopId, panel }) => {
-      const params = panel.params;
-      const cwd = typeof params.cwd === "string" ? { cwd: params.cwd } : {};
-      const binding = standaloneTerminalBinding(params);
-      const handoffSource = sourceStandaloneBindingFromHandoff(params);
-      if (
-        binding?.runtime === "hmux_standalone_v1" &&
-        sameStandaloneHmuxIdentity(binding, source)
-      ) {
-        return {
-          desktopId,
-          panelId: panel.id,
-          sourceTransportSessionId: binding.sessionId,
-          state: "source" as const,
-          ...cwd,
-        };
-      }
-      if (
-        binding?.runtime === "hmux_standalone_v1" &&
-        handoffSource &&
-        sameStandaloneHmuxIdentity(handoffSource, source)
-      ) {
-        return {
-          desktopId,
-          panelId: panel.id,
-          sourceTransportSessionId:
-            sourceTransportSessionFromHandoff(params) ?? source.sessionId,
-          state: "target" as const,
-          ...cwd,
-        };
-      }
-      if (
-        binding?.runtime === "hmux_session_v1" &&
-        sameStandaloneHmuxIdentity(binding, source)
-      ) {
-        return {
-          desktopId,
-          panelId: panel.id,
-          sourceTransportSessionId: binding.sessionId,
-          state: "observer" as const,
-          ...cwd,
-        };
-      }
-      if (
-        !isRetiredLegacyPaneBinding(params.binding) &&
-        params.binding !== undefined
-      ) {
-        return undefined;
-      }
-      const outerSessionId =
-        typeof params.sessionId === "string" ? params.sessionId : "";
-      if (!outerSessionId) return undefined;
-      const attached = await attachedSummary(outerSessionId);
-      if (
-        !exactStandaloneSummary(attached) ||
-        attached.sessionId !== source.sessionId ||
-        attached.workspaceId !== source.workspaceId
-      ) {
-        return undefined;
-      }
+  const consumers = candidates.map(({ desktopId, panel }) => {
+    const params = panel.params;
+    const cwd = typeof params.cwd === "string" ? { cwd: params.cwd } : {};
+    const binding = standaloneTerminalBinding(params);
+    const handoffSource = sourceStandaloneBindingFromHandoff(params);
+    if (
+      binding?.runtime === "hmux_standalone_v1" &&
+      sameStandaloneHmuxIdentity(binding, source)
+    ) {
       return {
         desktopId,
         panelId: panel.id,
-        sourceTransportSessionId: outerSessionId,
-        state: "legacy_attached" as const,
+        sourceTransportSessionId: binding.sessionId,
+        state: "source" as const,
         ...cwd,
       };
-    }),
-  );
+    }
+    if (
+      binding?.runtime === "hmux_standalone_v1" &&
+      handoffSource &&
+      sameStandaloneHmuxIdentity(handoffSource, source)
+    ) {
+      return {
+        desktopId,
+        panelId: panel.id,
+        sourceTransportSessionId:
+          sourceTransportSessionFromHandoff(params) ?? source.sessionId,
+        state: "target" as const,
+        ...cwd,
+      };
+    }
+    if (
+      binding?.runtime === "hmux_session_v1" &&
+      sameStandaloneHmuxIdentity(binding, source)
+    ) {
+      return {
+        desktopId,
+        panelId: panel.id,
+        sourceTransportSessionId: binding.sessionId,
+        state: "observer" as const,
+        ...cwd,
+      };
+    }
+    return undefined;
+  });
   return sortedStandaloneHmuxConsumers(
     consumers.filter(
       (consumer): consumer is StandaloneHmuxPaneConsumer => !!consumer,
@@ -220,8 +170,7 @@ async function enumerateConsumers(
 
 /**
  * Resolve the target's exact runtime identity, then pre-enumerate every
- * persisted pane consuming that identity. Legacy PTY wrappers are accepted
- * only when their daemon reports the exact attached standalone session.
+ * persisted pane consuming that identity.
  */
 export async function inspectStandaloneHmuxPaneSet(
   requestedPanelId: string,
@@ -241,7 +190,7 @@ export async function inspectStandaloneHmuxPaneSet(
   const params = dockPanelParameters(panel);
   const identity = await sourceIdentityForTarget(params);
   const layouts = snapshotLayouts();
-  const consumers = await enumerateConsumers(layouts, identity.binding);
+  const consumers = enumerateConsumers(layouts, identity.binding);
   const primary = consumers.find(
     (consumer) =>
       consumer.desktopId === resolved.desktopId &&
@@ -351,9 +300,9 @@ function commitProjection(
 }
 
 /**
- * Persist legacy/observer consumers as exact controller bindings before a
+ * Persist observer consumers as exact controller bindings before a
  * destructive backend operation. No operation begins while a mounted pane is
- * still on its outer transport.
+ * still an observer.
  */
 export async function prepareStandaloneHmuxPaneSet(
   inspection: StandaloneHmuxPaneSetInspection,
@@ -471,7 +420,7 @@ export async function retargetStandaloneHmuxPaneSet(
       consumer,
     ]),
   );
-  for (const consumer of await enumerateConsumers(snapshotLayouts(), source)) {
+  for (const consumer of enumerateConsumers(snapshotLayouts(), source)) {
     const key = `${consumer.desktopId}\0${consumer.panelId}`;
     if (!consumersByPane.has(key)) consumersByPane.set(key, consumer);
   }

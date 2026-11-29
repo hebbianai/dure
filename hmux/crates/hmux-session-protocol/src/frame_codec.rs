@@ -336,6 +336,7 @@ mod tests {
                 agent_identity: None,
                 agent_runtime_state: None,
                 provider_conversation_identity: None,
+                process_load: None,
                 recovered_presentation: Some(Box::new(RecoveredPresentation {
                     source_fence,
                     sequence_through: 9_007_199_254_740_993,
@@ -671,6 +672,7 @@ mod tests {
                     agent_identity: None,
                     agent_runtime_state: None,
                     provider_conversation_identity: None,
+                    process_load: None,
                     recovered_presentation: None,
                     actual_profile: Some(crate::ScreenSnapshotProfile::ViewportOnly),
                     in_reply_to_request_id: Some("snapshot-request-1".into()),
