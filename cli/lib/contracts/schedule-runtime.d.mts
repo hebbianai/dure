@@ -19,3 +19,5 @@ export type ScheduleRuntime = { observedAtMs: number } & ({
 export function isScheduleRuntime(value: unknown): value is ScheduleRuntime;
 export function isScheduleChatRuntime(runtime: ScheduleRuntime | undefined): boolean;
 export function scheduleRuntimeStatus(runtime: ScheduleRuntime | undefined): "runtimeUnavailable" | "chatIdle" | "turnFailed" | "asleep" | "stopped" | "exitedWithoutReport" | "inputRequired" | "approvalRequired" | "providerError" | "providerStarting" | "providerWorking" | "providerWaiting" | undefined;
+/** A Run that holds its runtime but runs no turn: stuck, waiting on a person, or done without a report. */
+export function isScheduleRuntimeIdle(runtime: ScheduleRuntime | undefined): boolean;

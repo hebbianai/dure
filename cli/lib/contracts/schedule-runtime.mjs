@@ -58,3 +58,13 @@ export function scheduleRuntimeStatus(runtime) {
   if (runtime.lifecycle === "starting") return "providerStarting";
   return runtime.activity === "working" ? "providerWorking" : "providerWaiting";
 }
+
+// Statuses of a Run that holds its runtime but runs no turn: done without a
+// report, stuck at a provider prompt or limit, or waiting on a person. A
+// working, sleeping, stopped or unobserved Run is not idle.
+const IDLE_RUNTIME_STATUSES = new Set(["chatIdle", "providerWaiting", "providerStarting", "inputRequired",
+  "approvalRequired", "signedOut", "providerError", "turnFailed", "exitedWithoutReport"]);
+
+export function isScheduleRuntimeIdle(runtime) {
+  return IDLE_RUNTIME_STATUSES.has(scheduleRuntimeStatus(runtime));
+}

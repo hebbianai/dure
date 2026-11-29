@@ -151,7 +151,8 @@ function scheduledRunBackendFixture(appPort) {
   const root = mkdtempSync(join(tmpdir(), "dure-stop-run-record-"));
   temporaryRoots.push(root);
   if (appPort !== undefined) writeServerConfig(root, appPort, "stop-token");
-  const capabilities = ["agent_spawn.list", "dispatch.stop.apply", "dispatch.stop.preview", "dispatch.stop.status"];
+  const capabilities = ["agent_spawn.list", "dispatch.stop.apply", "dispatch.stop.preview", "dispatch.stop.status",
+    "schedule.occurrences", "schedule.runtime_observation_v1"];
   writeFileSync(join(root, "backend-profiles.json"), JSON.stringify({
     schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
       id: "remote-a", default: true,
@@ -192,7 +193,18 @@ const stop = (state, journalRevision, operationId = "dispatch-stop-1") => ({ sch
   state, journalRevision, createdAtMs: 1700000000000, updatedAtMs: 1700000000000 } });
 const stalePlan = process.env.DURE_FAKE_BACKEND_STALE_PLAN === "1";
 const selector = request.body.selector;
+const session = { sessionId: "session-1", workspaceId: "workspace-1", providerId: "codex", runnerPrincipal: "local-user",
+  runnerInstance: "runner-1", channelEpoch: "1", hostInstanceId: "host-1", terminalEpoch: "terminal-1" };
+// The idle Run is the one the Run record names; another Run of the schedule is working.
+const occurrence = (key, operationId, activity, attention) => ({ schemaVersion: 2, scheduleId: "nightly",
+  scheduleRevision: 1, trigger: { kind: "scheduled", scheduledForMs: 1700000040000 }, idempotencyKey: key,
+  launchState: "started", operationId, runtime: { state: "observed", observedAtMs: 1700000050000, session,
+    lifecycle: "running", activity, attention }, createdAtMs: 1700000040000, updatedAtMs: 1700000040000 });
 const result = {
+  "schedule.occurrences": () => ({ schemaVersion: 1, occurrences: [
+    occurrence("nightly-stuck", run.operationId, "waiting", "input_required"),
+    occurrence("nightly-working", "spawn-scheduled-2", "working", "none"),
+  ] }),
   "agent_spawn.list": () => ({ schemaVersion: 1, nextCursor: null,
     runs: [run.agentId, run.operationId, run.name].includes(selector) ? [run] : [] }),
   "dispatch.stop.status": () => stalePlan ? stop({ status: "planned" }, 1, "dispatch-stop-0")
@@ -773,6 +785,40 @@ describe("Dure Hmux IDE CLI", () => {
         .toEqual(["agent_spawn.list", "dispatch.stop.status", "dispatch.stop.preview", "dispatch.stop.apply"]);
     },
   );
+
+  it("prunes a schedule's idle Runs through the dure stop path only after --yes", async () => {
+    const appRequests = [];
+    const port = await startAppServer(withBody((incoming, response, body) => {
+      appRequests.push({ url: incoming.url, body: JSON.parse(body) });
+      respondJson(response, { ok: false, error: { code: "pane_not_found", message: "Hmux agent was not found" } }, 409);
+    }));
+    const root = scheduledRunBackendFixture(port);
+    const env = isolatedEnvironment({ HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
+      PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log });
+    const operations = () => readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation);
+
+    const preview = await runCli(["schedule", "prune", "nightly"], env);
+    expect(preview).toMatchObject({ code: 0, stderr: "" });
+    expect(preview.stdout).toContain("Schedule nightly: 1 idle Run would be stopped; workspaces are kept.");
+    expect(preview.stdout).toContain("nightly-stuck\tWaiting for input; awaiting report");
+    expect(preview.stdout).toContain("Left alone: 1 working.");
+    expect(preview.stdout).toContain("Stop them: dure 'schedule' 'prune' 'nightly' '--backend' 'remote-a' '--yes'");
+    expect(appRequests).toEqual([]);
+    expect(operations()).toEqual(["schedule.occurrences"]);
+
+    const applied = await runCli(["schedule", "prune", "nightly", "--yes", "--json"], env);
+    expect(applied.stderr).toBe("");
+    expect(applied.code).toBe(0);
+    expect(JSON.parse(applied.stdout)).toMatchObject({ kind: "dure.schedules.prune", applied: true,
+      runs: [{ idempotencyKey: "nightly-stuck", operationId: "spawn-scheduled-1", stop: { ok: true,
+        agent: { id: "agent-scheduled-1" }, dispatchStop: { status: "workspace_preserved",
+          workspaceDisposition: "preserve" } } }],
+      skipped: { providerWorking: 1 } });
+    // The app is asked first, by Agent ID, exactly as dure stop asks it.
+    expect(appRequests).toEqual([{ url: "/hmux/stop", body: { name: "agent-scheduled-1", confirm: true } }]);
+    expect(operations()).toEqual(["schedule.occurrences", "schedule.occurrences", "agent_spawn.list",
+      "agent_spawn.list", "dispatch.stop.status", "dispatch.stop.preview", "dispatch.stop.apply"]);
+  });
 
   it("re-plans a saved stop that names an earlier runtime generation", async () => {
     const root = scheduledRunBackendFixture();
