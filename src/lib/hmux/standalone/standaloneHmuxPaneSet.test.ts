@@ -5,7 +5,6 @@ import type { HmuxSessionSummary } from "@/lib/ipc";
 const mocks = vi.hoisted(() => ({
   emit: vi.fn(),
   listSessions: vi.fn(),
-  querySessionHmux: vi.fn(),
   createManagedShell: vi.fn(),
   stopManaged: vi.fn(),
   upgradeStandalone: vi.fn(),
@@ -24,7 +23,6 @@ vi.mock("@/lib/ipc", () => ({
     upgradeStandalone: mocks.upgradeStandalone,
   },
   homeDir: vi.fn(),
-  querySessionHmux: mocks.querySessionHmux,
 }));
 vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
   inspectHmuxSessionExact: async (target: {
@@ -74,18 +72,17 @@ const legacyLocalBinding = (sessionId: string) =>
 
 const desktopId = "desktop-1";
 const sourceSessionId = "standalone_c55e3056a3c6";
-const siblingOuterSessionId = "standalone_6446e98d6dc3";
 const sourcePanelId = `term:${sourceSessionId}`;
-const siblingPanelId = `term:${siblingOuterSessionId}`;
-const unrelatedOuterSessionId = "legacy-unrelated";
-const unrelatedPanelId = `term:${unrelatedOuterSessionId}`;
+const siblingPanelId = "term:observer";
+const legacySessionId = "legacy-retired";
+const legacyPanelId = `term:${legacySessionId}`;
 const workspaceId = "workspace-1";
 let registered: DockviewApi | undefined;
 let siblingUpdateAttempts = 0;
 let failSiblingUpdateOnce = false;
 let hideSiblingPanel = false;
 
-interface RestoredLegacyPanelDefinition {
+interface TerminalPanelDefinition {
   id: string;
   contentComponent: string;
   params: {
@@ -122,24 +119,25 @@ function replacementSummary(): HmuxSessionSummary {
   };
 }
 
-function restoredLegacyLayout(panelId = sourcePanelId) {
-  const panels: Record<string, RestoredLegacyPanelDefinition> = {
+/** A standalone source pane plus a read-only observer of the same Host. */
+function standalonePaneSetLayout(panelId = sourcePanelId) {
+  const panels: Record<string, TerminalPanelDefinition> = {
     [panelId]: {
       id: panelId,
       contentComponent: "terminal",
       params: {
         sessionId: sourceSessionId,
         cwd: "/repo",
-        binding: legacyLocalBinding(sourceSessionId),
+        binding: hmuxStandaloneBinding(sourceSessionId, workspaceId),
       },
     },
     [siblingPanelId]: {
       id: siblingPanelId,
       contentComponent: "terminal",
       params: {
-        sessionId: siblingOuterSessionId,
+        sessionId: sourceSessionId,
         cwd: "/repo",
-        binding: legacyLocalBinding(siblingOuterSessionId),
+        binding: hmuxLocalBinding(sourceSessionId, workspaceId),
       },
     },
   };
@@ -163,7 +161,7 @@ function restoredLegacyLayout(panelId = sourcePanelId) {
   };
 }
 
-function mount(layout: ReturnType<typeof restoredLegacyLayout>) {
+function mount(layout: ReturnType<typeof standalonePaneSetLayout>) {
   const group = {
     element: { isConnected: true },
   };
@@ -208,7 +206,6 @@ afterEach(() => {
   registered = undefined;
   mocks.emit.mockReset();
   mocks.listSessions.mockReset();
-  mocks.querySessionHmux.mockReset();
   mocks.createManagedShell.mockReset();
   mocks.stopManaged.mockReset();
   mocks.upgradeStandalone.mockReset();
@@ -221,9 +218,7 @@ afterEach(() => {
 
 describe("restored standalone pane-set recovery", () => {
   it.each(["slot", "launcher:previous", "agent:previous", sourcePanelId])("inspects, attaches and replays the exact terminal at %s", async (panelId) => {
-    const layout = restoredLegacyLayout(panelId);
-    const source = hmuxStandaloneBinding(sourceSessionId, workspaceId);
-    layout.panels[panelId].params.binding = source;
+    const layout = standalonePaneSetLayout(panelId);
     layout.panels[siblingPanelId].contentComponent = "launcher";
     layout.panels[siblingPanelId].params = { ...layout.panels[panelId].params };
     const api = mount(layout);
@@ -240,7 +235,6 @@ describe("restored standalone pane-set recovery", () => {
     expect(await applyStandaloneHmuxRetargetSync(result.sync)).toBe(true);
     expect(api.getPanel(panelId)?.params?.sessionId).toBe(replacementSummary().sessionId);
     expect(api.getPanel(siblingPanelId)?.params?.sessionId).toBe(sourceSessionId);
-    expect(mocks.querySessionHmux).not.toHaveBeenCalled();
 
     const attached = await retargetHmuxStandaloneTerminalPanel({ panelId, sessionId: replacementSummary().sessionId, workspaceId, cwd: "/current" });
     expect(attached.panelId).toBe(panelId);
@@ -248,24 +242,20 @@ describe("restored standalone pane-set recovery", () => {
   });
 
   it.each(["agent", "launcher", "other"])("never treats %s content at an old terminal ID as a terminal", async (contentComponent) => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
     layout.panels[sourcePanelId].contentComponent = contentComponent;
-    layout.panels[sourcePanelId].params.binding = hmuxStandaloneBinding(sourceSessionId, workspaceId);
     const api = mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
     const before = structuredClone(layout);
     mocks.listSessions.mockResolvedValue([summary()]);
-    mocks.querySessionHmux.mockResolvedValue(null);
     await expect(inspectStandaloneHmuxPaneSet(sourcePanelId)).rejects.toMatchObject({ code: "invalid_request" });
     await expect(retargetHmuxStandaloneTerminalPanel({ panelId: sourcePanelId, sessionId: "different", workspaceId })).rejects.toMatchObject({ code: "invalid_request" });
     expect(api.toJSON()).toEqual(before);
-    expect(mocks.querySessionHmux).not.toHaveBeenCalled();
   });
 
   it("does not project a late handoff over changed content carrying old binding fields", () => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
     const source = hmuxStandaloneBinding(sourceSessionId, workspaceId);
-    layout.panels[sourcePanelId].params.binding = source;
     layout.panels[sourcePanelId].contentComponent = "launcher";
     const result = projectStandaloneHmuxRetargetLayouts({ [desktopId]: layout }, {
       schemaVersion: 1, operation: "recovery", operationId: "late-operation", source,
@@ -277,11 +267,7 @@ describe("restored standalone pane-set recovery", () => {
   });
 
   it("persists and pushes an authoritative cwd for an already attached pane", async () => {
-    const layout = restoredLegacyLayout();
-    layout.panels[sourcePanelId].params.binding = hmuxStandaloneBinding(
-      sourceSessionId,
-      workspaceId,
-    );
+    const layout = standalonePaneSetLayout();
     layout.panels[sourcePanelId].params.cwd = "/old";
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
@@ -299,11 +285,11 @@ describe("restored standalone pane-set recovery", () => {
     expect(mocks.layoutPush).toHaveBeenCalledWith([desktopId]);
   });
 
-  it("promotes a legacy pane from its exact attached standalone identity", async () => {
-    const layout = restoredLegacyLayout();
+  it("enumerates the source and its observer as one pane set", async () => {
+    const layout = standalonePaneSetLayout();
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockResolvedValue(summary());
+    mocks.listSessions.mockResolvedValue([summary()]);
 
     await expect(
       inspectHmuxStandaloneTerminalPanel(sourcePanelId),
@@ -318,40 +304,40 @@ describe("restored standalone pane-set recovery", () => {
     await expect(
       inspectStandaloneHmuxPaneSet(sourcePanelId),
     ).resolves.toMatchObject({
+      sourceSummary: { sessionId: sourceSessionId },
       consumers: [
         {
           panelId: siblingPanelId,
-          sourceTransportSessionId: siblingOuterSessionId,
-          state: "legacy_attached",
+          sourceTransportSessionId: sourceSessionId,
+          state: "observer",
         },
         {
           panelId: sourcePanelId,
           sourceTransportSessionId: sourceSessionId,
-          state: "legacy_attached",
+          state: "source",
         },
       ],
     });
   });
 
-  it("isolates an unrelated legacy liveness probe failure", async () => {
-    const layout = restoredLegacyLayout();
-    layout.panels[unrelatedPanelId] = {
-      id: unrelatedPanelId,
+  it("treats a pane on the retired legacy runtime as unbound", async () => {
+    const layout = standalonePaneSetLayout();
+    layout.panels[legacyPanelId] = {
+      id: legacyPanelId,
       contentComponent: "terminal",
       params: {
-        sessionId: unrelatedOuterSessionId,
+        sessionId: legacySessionId,
         cwd: "/other",
-        binding: legacyLocalBinding(unrelatedOuterSessionId),
+        binding: legacyLocalBinding(legacySessionId),
       },
     };
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockImplementation((sessionId: string) =>
-      sessionId === unrelatedOuterSessionId
-        ? Promise.reject(new Error("fault injection: unrelated daemon died"))
-        : Promise.resolve(summary()),
-    );
+    mocks.listSessions.mockResolvedValue([summary()]);
 
+    await expect(
+      inspectStandaloneHmuxPaneSet(legacyPanelId),
+    ).rejects.toMatchObject({ code: "invalid_request" });
     await expect(
       inspectStandaloneHmuxPaneSet(sourcePanelId),
     ).resolves.toMatchObject({
@@ -359,11 +345,11 @@ describe("restored standalone pane-set recovery", () => {
     });
   });
 
-  it("atomically promotes both restored panes and converges a one-shot live failure", async () => {
-    const layout = restoredLegacyLayout();
+  it("atomically promotes the observer and converges a one-shot live failure", async () => {
+    const layout = standalonePaneSetLayout();
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockResolvedValue(summary());
+    mocks.listSessions.mockResolvedValue([summary()]);
 
     const inspected = await inspectStandaloneHmuxPaneSet(sourcePanelId);
     const prepared = await prepareStandaloneHmuxPaneSet(inspected);
@@ -402,10 +388,7 @@ describe("restored standalone pane-set recovery", () => {
         hmuxStandaloneHandoff: {
           operationId: `upgrade_${sourceSessionId}`,
           sourceSessionId,
-          sourceTransportSessionId:
-            panelId === siblingPanelId
-              ? siblingOuterSessionId
-              : sourceSessionId,
+          sourceTransportSessionId: sourceSessionId,
           targetSessionId: replacementSummary().sessionId,
         },
       });
@@ -413,10 +396,10 @@ describe("restored standalone pane-set recovery", () => {
   });
 
   it("does not report completion while a mounted pane is pending live projection", async () => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockResolvedValue(summary());
+    mocks.listSessions.mockResolvedValue([summary()]);
     const prepared = await prepareStandaloneHmuxPaneSet(
       await inspectStandaloneHmuxPaneSet(sourcePanelId),
     );
@@ -438,10 +421,10 @@ describe("restored standalone pane-set recovery", () => {
   });
 
   it("converges when a mounted sibling remounts during bounded retry", async () => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockResolvedValue(summary());
+    mocks.listSessions.mockResolvedValue([summary()]);
     const prepared = await prepareStandaloneHmuxPaneSet(
       await inspectStandaloneHmuxPaneSet(sourcePanelId),
     );
@@ -469,10 +452,10 @@ describe("restored standalone pane-set recovery", () => {
   it("replays the durable handoff when a pane remounts after bounded retry expires", async () => {
     vi.useFakeTimers();
     try {
-      const layout = restoredLegacyLayout();
+      const layout = standalonePaneSetLayout();
       mount(layout);
       useStore.setState({ layouts: { [desktopId]: layout } });
-      mocks.querySessionHmux.mockResolvedValue(summary());
+      mocks.listSessions.mockResolvedValue([summary()]);
       const prepared = await prepareStandaloneHmuxPaneSet(
         await inspectStandaloneHmuxPaneSet(sourcePanelId),
       );
@@ -494,7 +477,7 @@ describe("restored standalone pane-set recovery", () => {
       if (registered) unregisterDockview(desktopId, registered);
       registered = undefined;
       hideSiblingPanel = false;
-      const remounted = mount(restoredLegacyLayout());
+      const remounted = mount(standalonePaneSetLayout());
       await vi.runAllTimersAsync();
 
       const sibling = remounted.getPanel(siblingPanelId) as
@@ -512,10 +495,16 @@ describe("restored standalone pane-set recovery", () => {
   });
 
   it("fails closed when a pre-enumerated sibling changes before promotion", async () => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
+    const otherObserverPanelId = "term:observer-2";
+    layout.panels[otherObserverPanelId] = {
+      ...layout.panels[siblingPanelId],
+      id: otherObserverPanelId,
+      params: { ...layout.panels[siblingPanelId].params },
+    };
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockResolvedValue(summary());
+    mocks.listSessions.mockResolvedValue([summary()]);
     const inspected = await inspectStandaloneHmuxPaneSet(sourcePanelId);
     const sibling = registered?.getPanel(siblingPanelId);
     sibling?.api.updateParameters({
@@ -531,16 +520,16 @@ describe("restored standalone pane-set recovery", () => {
       /consumers changed before handoff/,
     );
     const persisted = useStore.getState().layouts[desktopId];
-    expect(panelParams(persisted, sourcePanelId).binding).toEqual(
-      legacyLocalBinding(sourceSessionId),
+    expect(panelParams(persisted, otherObserverPanelId).binding).toEqual(
+      hmuxLocalBinding(sourceSessionId, workspaceId),
     );
   });
 
   it("replays the original durable upgrade identity after the CLI response is lost", async () => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockResolvedValue(summary());
+    mocks.listSessions.mockResolvedValue([summary()]);
     mocks.upgradeStandalone
       .mockResolvedValueOnce({
         sourceSessionId,
@@ -595,14 +584,14 @@ describe("restored standalone pane-set recovery", () => {
         consumers: expect.arrayContaining([
           expect.objectContaining({
             panelId: siblingPanelId,
-            sourceTransportSessionId: siblingOuterSessionId,
+            sourceTransportSessionId: sourceSessionId,
           }),
         ]),
       }),
     );
     const replayPayload = retargets[retargets.length - 1]?.[1];
     const staleWebview = projectStandaloneHmuxRetargetLayouts(
-      { [desktopId]: restoredLegacyLayout() },
+      { [desktopId]: standalonePaneSetLayout() },
       replayPayload,
     );
     expect(staleWebview.conflicts).toEqual([]);
@@ -614,10 +603,10 @@ describe("restored standalone pane-set recovery", () => {
   });
 
   it("keeps an already-current source as a successful no-op", async () => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
     mount(layout);
     useStore.setState({ layouts: { [desktopId]: layout } });
-    mocks.querySessionHmux.mockResolvedValue(summary());
+    mocks.listSessions.mockResolvedValue([summary()]);
     mocks.upgradeStandalone.mockResolvedValue({
       sourceSessionId,
       sourceWorkspaceId: workspaceId,
@@ -647,7 +636,7 @@ describe("restored standalone pane-set recovery", () => {
   });
 
   it("replaces a confirmed legacy managed local shell in the same pane before stopping its exact source", async () => {
-    const layout = restoredLegacyLayout();
+    const layout = standalonePaneSetLayout();
     layout.panels[sourcePanelId].params.binding = hmuxLocalBinding(
       sourceSessionId,
       "dure-local-shells-v1",

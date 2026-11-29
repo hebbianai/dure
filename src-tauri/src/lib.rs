@@ -882,14 +882,6 @@ async fn hmux_report_agent_state(
         })?
 }
 
-/// Resolve an Hmux Host attached inside a legacy terminal pane. This lets the
-/// frontend present the inner durable session's identity instead of a generic
-/// runtime label.
-#[tauri::command(async)]
-fn session_hmux(id: String) -> Option<hmux::SessionSummary> {
-    hmux::legacy_attached_session_summary(&id)
-}
-
 // ---------- ssh ----------
 
 #[tauri::command(async)]
@@ -2342,7 +2334,6 @@ pub fn run() {
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
             remote_hmux::remote_hmux_pane_depart_gracefully,
-            session_hmux,
             ssh_secret_set,
             ssh_secret_copy,
             ssh_credential_claim_stage,
