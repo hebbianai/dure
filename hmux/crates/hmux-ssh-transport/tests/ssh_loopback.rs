@@ -87,7 +87,28 @@ enum Behaviour {
 
 /// The pieces a paced answer is sent in, and the pause between them.
 const PACED_PIECE_BYTES: usize = 1024 * 1024;
-const PACED_GAP: Duration = Duration::from_millis(200);
+const PACED_GAP: Duration = Duration::from_millis(350);
+
+/// The paced images answer: the largest image, then one the phone can't
+/// show, framed. Made once, before a test's clock starts, so a debug build's
+/// encoding of 14 MB is not counted against the answer's first bytes.
+static PACED_ANSWER: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    [
+        serde_json::json!({
+            "hub_conversation_version": 1,
+            "outcome": "image",
+            "media_type": "image/png",
+            "data_b64": "A".repeat(LARGEST_IMAGE_B64_BYTES),
+        }),
+        serde_json::json!({ "hub_conversation_version": 1, "outcome": "unavailable" }),
+    ]
+    .iter()
+    .flat_map(|document| {
+        let payload = serde_json::to_vec(document).unwrap();
+        [(payload.len() as u32).to_be_bytes().to_vec(), payload].concat()
+    })
+    .collect()
+});
 
 /// The largest image answer's base64, as a server sends it: 10 MiB decoded.
 const LARGEST_IMAGE_B64_BYTES: usize = (10 * 1024 * 1024usize).div_ceil(3) * 4;
@@ -469,27 +490,9 @@ impl Handler for FakeGateway {
                             return Ok(());
                         }
                         Behaviour::ConversationImages => {
-                            let answer = [
-                                serde_json::json!({
-                                    "hub_conversation_version": 1,
-                                    "outcome": "image",
-                                    "media_type": "image/png",
-                                    "data_b64": "A".repeat(LARGEST_IMAGE_B64_BYTES),
-                                }),
-                                serde_json::json!({
-                                    "hub_conversation_version": 1,
-                                    "outcome": "unavailable",
-                                }),
-                            ]
-                            .iter()
-                            .flat_map(|document| {
-                                let payload = serde_json::to_vec(document).unwrap();
-                                [(payload.len() as u32).to_be_bytes().to_vec(), payload].concat()
-                            })
-                            .collect::<Vec<u8>>();
                             let handle = session.handle();
                             tokio::spawn(async move {
-                                for piece in answer.chunks(PACED_PIECE_BYTES) {
+                                for piece in PACED_ANSWER.chunks(PACED_PIECE_BYTES) {
                                     let _ = handle.data(channel, piece.to_vec()).await;
                                     tokio::time::sleep(PACED_GAP).await;
                                 }
@@ -1131,10 +1134,10 @@ fn a_messages_images_cross_real_ssh_while_they_keep_moving() {
     let limits = ImagesAnswerLimits {
         document_bytes: LARGEST_IMAGE_B64_BYTES + 4 * 1024,
         documents: 20,
-        first_bytes_within: Duration::from_secs(1),
+        first_bytes_within: Duration::from_secs(2),
         idle: Duration::from_secs(5),
     };
-    let pieces = LARGEST_IMAGE_B64_BYTES.div_ceil(PACED_PIECE_BYTES) as u32;
+    let pieces = PACED_ANSWER.len().div_ceil(PACED_PIECE_BYTES) as u32;
     assert!(PACED_GAP * pieces > 2 * limits.first_bytes_within);
     let answers: Vec<serde_json::Value> = conversation::images_over_ssh(
         config_for(&fixture, &fixture.host_fingerprint),
