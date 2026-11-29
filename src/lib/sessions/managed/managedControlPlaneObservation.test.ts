@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
 	inspectSessionsExact: vi.fn(),
 	setHmuxSessionsMetadata: vi.fn(),
 	setSessionAgentRuntimeState: vi.fn(),
+	beginSessionAgentRuntimeObservation: vi.fn(),
+	publishObserved: vi.fn(),
+	agentStopFence: undefined as { terminalEpoch: string } | undefined,
 	layouts: {} as Record<string, unknown>,
 }));
 
@@ -43,12 +46,15 @@ vi.mock("@/store", () => ({
 						source: "local",
 						sessionId: "s1",
 						workspaceId: "w1",
+						stopFence: mocks.agentStopFence,
 					},
 				},
 			],
 			layouts: mocks.layouts,
 			setHmuxSessionsMetadata: mocks.setHmuxSessionsMetadata,
 			setSessionAgentRuntimeState: mocks.setSessionAgentRuntimeState,
+			beginSessionAgentRuntimeObservation:
+				mocks.beginSessionAgentRuntimeObservation,
 		}),
 	},
 }));
@@ -68,6 +74,14 @@ describe("observeManagedControlPlane", () => {
 		mocks.inspectSessionsExact.mockReset();
 		mocks.setHmuxSessionsMetadata.mockReset();
 		mocks.setSessionAgentRuntimeState.mockReset();
+		mocks.publishObserved.mockReset();
+		mocks.agentStopFence = undefined;
+		mocks.beginSessionAgentRuntimeObservation
+			.mockReset()
+			.mockImplementation((sessionId: string) => ({
+				publish: (state: unknown) => mocks.publishObserved(sessionId, state),
+				dispose: vi.fn(),
+			}));
 		mocks.layouts = {};
 		mocks.controlPlaneCensus.mockRejectedValue(
 			new Error("hmux_discovery_result_limit"),
@@ -91,6 +105,7 @@ describe("observeManagedControlPlane", () => {
 		});
 	});
 	afterEach(() => {
+		resetManagedControlPlaneObservationForTest();
 		vi.useRealTimers();
 	});
 
@@ -107,42 +122,71 @@ describe("observeManagedControlPlane", () => {
 		]);
 	});
 
-	it("projects the Host's current runtime state so a missed stream frame converges", async () => {
+	const runtime = {
+		terminalEpoch: "epoch-1",
+		revision: "14",
+		observedThroughOutputSeq: "3983",
+		lifecycle: "running",
+		activity: "working",
+		attention: "none",
+		source: "provider_event",
+		turnCompletedCount: "0",
+	} as const;
+	const foundWithRuntime = (sessionId: string, workspaceId: string) => ({
+		outcome: "found",
+		session: {
+			sessionId,
+			workspaceId,
+			lifecycle: "ready",
+			terminalEpoch: "epoch-1",
+			outputSeq: "5181",
+			capabilities: [],
+		},
+		agentRuntimeState: runtime,
+	});
+
+	it("publishes an Agent's Host runtime state through an observation it holds", async () => {
 		// The inspection already carries the Host's authoritative runtime state.
 		// A window that missed one streamed transition (2026-09-14, #840) must
-		// converge on it here instead of waiting for the Host's next change.
-		const runtime = {
-			terminalEpoch: "epoch-1",
-			revision: "14",
-			observedThroughOutputSeq: "3983",
-			lifecycle: "running",
-			activity: "working",
-			attention: "none",
-			source: "provider_event",
-			turnCompletedCount: "0",
-		} as const;
+		// converge on it here instead of waiting for the Host's next change, and
+		// an Agent whose stream is reconnecting still reads it (#819).
+		mocks.inspectSessionsExact.mockResolvedValue([foundWithRuntime("s1", "w1")]);
+		await observeManagedControlPlane({ maxAgeMs: 0 });
+		expect(mocks.beginSessionAgentRuntimeObservation).toHaveBeenCalledWith("s1");
+		expect(mocks.publishObserved).toHaveBeenCalledWith("s1", runtime);
+		expect(mocks.setSessionAgentRuntimeState).not.toHaveBeenCalled();
+	});
+
+	it("converges a pane's Host runtime state, and another generation's, without vouching for it", async () => {
+		const binding = hmuxManagedBinding("shell", "dure-local-shells-v1");
+		mocks.layouts = { desktop: { panels: {
+			slot: { contentComponent: "terminal", params: { sessionId: binding.sessionId, binding } },
+		} } };
 		mocks.inspectSessionsExact.mockResolvedValue([
-			{
-				outcome: "found",
-				session: {
-					sessionId: "s1",
-					workspaceId: "w1",
-					lifecycle: "ready",
-					terminalEpoch: "epoch-1",
-					outputSeq: "5181",
-					capabilities: [],
-				},
-				agentRuntimeState: runtime,
-			},
+			foundWithRuntime("s1", "w1"),
+			foundWithRuntime(binding.sessionId, binding.workspaceId),
 		]);
 		await observeManagedControlPlane({ maxAgeMs: 0 });
-		expect(mocks.setSessionAgentRuntimeState).toHaveBeenCalledWith("s1", runtime);
+		expect(mocks.setSessionAgentRuntimeState).toHaveBeenCalledWith(
+			binding.sessionId,
+			runtime,
+		);
 		expect(mocks.setSessionAgentRuntimeState).toHaveBeenCalledTimes(1);
+		expect(mocks.beginSessionAgentRuntimeObservation).toHaveBeenCalledTimes(1);
+
+		// The Agent's binding names generation epoch-0: epoch-1 only converges.
+		mocks.agentStopFence = { terminalEpoch: "epoch-0" };
+		mocks.setSessionAgentRuntimeState.mockReset();
+		mocks.publishObserved.mockReset();
+		await observeManagedControlPlane({ maxAgeMs: 0 });
+		expect(mocks.setSessionAgentRuntimeState).toHaveBeenCalledWith("s1", runtime);
+		expect(mocks.publishObserved).not.toHaveBeenCalled();
 	});
 
 	it("writes no runtime state for a session the Host has not observed semantically", async () => {
 		await observeManagedControlPlane({ maxAgeMs: 0 });
 		expect(mocks.setSessionAgentRuntimeState).not.toHaveBeenCalled();
+		expect(mocks.publishObserved).not.toHaveBeenCalled();
 	});
 
 	it("TTL 안의 주기 호출은 한 관측을 공유하고 메타데이터도 1회만 쓴다", async () => {
