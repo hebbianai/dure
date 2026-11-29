@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 
 function pending(
 	kind: "permission" | "question",
@@ -160,6 +161,31 @@ describe("AgentPendingRequestCard", () => {
 		);
 		expect(onAnswer).toHaveBeenCalledWith({ decision: "allow" });
 	});
+
+	it.each([
+		["permission", { toolName: "Bash", presentation: { title: "Run pwd" } }],
+		["question", questionPayload()],
+	] as const)(
+		"draws a %s with the status table's needs-you mark on the chat glass",
+		(kind, payload) => {
+			render(
+				<AgentPendingRequestCard
+					pending={pending(kind, payload)}
+					busy={false}
+					onAnswer={vi.fn()}
+				/>,
+			);
+
+			const card = screen.getByRole("region");
+			const mark = card.querySelector(".agent-status-dot");
+			expect(mark?.getAttribute("data-agent-tone")).toBe("attention");
+			expect(mark?.getAttribute("aria-hidden")).toBe("true");
+			for (const token of CHAT_GLASS_SURFACE.split(" ")) {
+				expect(card.classList.contains(token)).toBe(true);
+			}
+			expect(card.classList.contains("bg-background")).toBe(false);
+		},
+	);
 
 	it("submits an option under the exact question and separates its description", () => {
 		const onAnswer = vi.fn();

@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
+import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
+import { cn } from "@/lib/utils";
 
 type ChatComposerInputProps = Omit<
 	ComponentProps<"textarea">,
@@ -63,13 +65,12 @@ export function ChatComposerShell({
 							{popover}
 						</div>
 					)}
-					{/* glass/chrome is the input-on-glass material (the same fill
-					    SEARCH_FIELD_SURFACE uses), not the app floor. bg-background
-					    made this bar darker than the pane it floats on, which reads
-					    as sunken — depth here is brightness, not shadow (SOUL §3.2)
-					    — and the gap widened once the pane surface stopped sharing
-					    the app floor's value. */}
-					<div className="flex flex-col gap-0.5 rounded-xl border border-glass-hairline bg-glass-chrome px-2 py-1.5 shadow-card backdrop-blur-xl transition-shadow duration-150 focus-within:shadow-menu @2xl/chat:rounded-2xl @2xl/chat:px-2.5">
+					<div
+						className={cn(
+							"flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl transition-shadow duration-150 focus-within:shadow-menu @2xl/chat:rounded-2xl @2xl/chat:px-2.5",
+							CHAT_GLASS_SURFACE,
+						)}
+					>
 						{header}
 						{/* The grid mirror owns intrinsic height without a geometry read;
 						    the sentinel preserves an empty trailing line. */}
