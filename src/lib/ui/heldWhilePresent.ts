@@ -1,6 +1,7 @@
 // Keep a derived arrangement still while a person is at it.
 import {
 	type FocusEvent,
+	type PointerEvent,
 	type RefObject,
 	useEffect,
 	useRef,
@@ -10,7 +11,7 @@ import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
 
 /** The handlers of the region a person can be at. */
 export interface PresenceHandlers {
-	onPointerEnter(): void;
+	onPointerOver(event: PointerEvent<HTMLElement>): void;
 	onPointerLeave(): void;
 	onFocus(): void;
 	onBlur(event: FocusEvent<HTMLElement>): void;
@@ -33,8 +34,8 @@ function personAt(region: HTMLElement | null, pointer: boolean): boolean {
  * arrived to, so a change made elsewhere (an agent ending, a new wait) never
  * moves a row under the pointer or away from the focused row; it applies
  * once they leave. Hold only the arrangement: each row still reads its own
- * facts live. A change the person makes there themselves shows at once
- * (`release`), and that arrangement is held while they stay.
+ * facts live. A menu a row opens is portaled outside the region, so a person
+ * in it is not at the region, and a change they make there shows at once.
  */
 export function useHeldWhilePresent<T, E extends HTMLElement = HTMLDivElement>(
 	latest: T,
@@ -42,39 +43,27 @@ export function useHeldWhilePresent<T, E extends HTMLElement = HTMLDivElement>(
 	readonly value: T;
 	readonly region: RefObject<E | null>;
 	readonly presence: PresenceHandlers;
-	/** Show the latest value now, then hold that one: call it with the
-	 * person's own change. */
-	readonly release: () => void;
 } {
 	const region = useRef<E>(null);
 	const pointer = useRef(false);
-	const recapture = useRef(false);
 	const [held, setHeld] = useState<{ readonly value: T } | null>(null);
 	const settle = () => {
 		const present = personAt(region.current, pointer.current);
 		setHeld((current) => (present ? (current ?? { value: latest }) : null));
 	};
 	// No event says a focused row was removed: check again on every change.
-	// After a release, the render with the latest value is the one to hold.
 	useEffect(() => {
-		const present = personAt(region.current, pointer.current);
-		if (recapture.current) {
-			recapture.current = false;
-			if (present) setHeld({ value: latest });
-		} else if (held && !present) {
-			setHeld(null);
-		}
+		if (held && !personAt(region.current, pointer.current)) setHeld(null);
 	});
 	return {
 		value: held ? held.value : latest,
 		region,
-		release: () => {
-			recapture.current = true;
-			setHeld(null);
-		},
 		presence: {
-			onPointerEnter: () => {
-				pointer.current = true;
+			// React bubbles a portal's events to the region, so the pointer is
+			// at the region only over its own elements.
+			onPointerOver: (event) => {
+				pointer.current =
+					region.current?.contains(event.target as Node) === true;
 				settle();
 			},
 			onPointerLeave: () => {

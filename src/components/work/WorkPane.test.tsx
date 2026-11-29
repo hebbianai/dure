@@ -202,8 +202,8 @@ describe("a person's manager choice", () => {
 		render(<WorkPane />);
 		const app = screen.getByRole("region", { name: "app" });
 		expect(within(app).getByText("Agent imported")).toBeTruthy();
-		// The person's own move shows at once, though the pointer is in the
-		// list, where a change made elsewhere waits.
+		// The pointer is in the list, where a change made elsewhere waits; the
+		// person's own move from the row's menu shows at once.
 		const list = app.parentElement as HTMLElement;
 		fireEvent.pointerEnter(list);
 
@@ -213,9 +213,11 @@ describe("a person's manager choice", () => {
 			"Agent worker",
 			"Agent helper",
 		]);
-		fireEvent.click(
-			screen.getByRole("menuitem", { name: "Agent coordinator" }),
-		);
+		const coordinator = screen.getByRole("menuitem", {
+			name: "Agent coordinator",
+		});
+		fireEvent.pointerOver(coordinator);
+		fireEvent.click(coordinator);
 
 		expect(
 			useStore.getState().agents.find((entry) => entry.id === "imported")

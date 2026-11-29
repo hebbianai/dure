@@ -123,7 +123,7 @@ function ContextMenuSubTrigger({
       data-slot="context-menu-sub-trigger"
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center outline-hidden select-none data-inset:pl-7 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        "flex cursor-default items-center outline-hidden select-none data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
         MENU_ITEM_CLASS,
         MENU_ITEM_HOVER_CLASS,
         MENU_ITEM_PLAIN_CLASS,

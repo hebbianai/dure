@@ -46,12 +46,7 @@ const LEVEL_INDENT_PX = 12;
  * pointer or focus is in the list its arrangement holds still. */
 export function WorkList({ className }: { className?: string }) {
 	const view = useWorkView();
-	const {
-		value: list,
-		region,
-		presence,
-		release,
-	} = useHeldWhilePresent(view.list);
+	const { value: list, region, presence } = useHeldWhilePresent(view.list);
 	const selected = useWorkViewStore((state) => state.selected);
 	const select = useWorkViewStore((state) => state.select);
 	const openFolds = useWorkViewStore((state) => state.openFolds);
@@ -60,13 +55,7 @@ export function WorkList({ className }: { className?: string }) {
 	const empty = list.groups.length === 0;
 	const listFolds = workListFoldKeys(list);
 	const rows = (listed: readonly WorkListRow[]) => (
-		<WorkRows
-			rows={listed}
-			view={view}
-			selected={selected}
-			onSelect={select}
-			onMoved={release}
-		/>
+		<WorkRows rows={listed} view={view} selected={selected} onSelect={select} />
 	);
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -267,14 +256,11 @@ function WorkRows({
 	view,
 	selected,
 	onSelect,
-	onMoved,
 }: {
 	rows: readonly WorkListRow[];
 	view: WorkView;
 	selected: string | null;
 	onSelect: (key: string) => void;
-	/** After the person moved an agent from its row's menu. */
-	onMoved: () => void;
 }) {
 	if (rows.length === 0) return null;
 	return (
@@ -286,7 +272,6 @@ function WorkRows({
 					view={view}
 					selected={selected === row.key}
 					onSelect={onSelect}
-					onMoved={onMoved}
 				/>
 			))}
 		</ul>
@@ -298,13 +283,11 @@ function WorkRow({
 	view,
 	selected,
 	onSelect,
-	onMoved,
 }: {
 	row: WorkListRow;
 	view: WorkView;
 	selected: boolean;
 	onSelect: (key: string) => void;
-	onMoved: () => void;
 }) {
 	const shell = view.shells.get(row.key);
 	return (
@@ -319,7 +302,6 @@ function WorkRow({
 					dayStart={view.dayStart}
 					selected={selected}
 					onSelect={onSelect}
-					onMoved={onMoved}
 				/>
 			)}
 		</li>
@@ -339,7 +321,6 @@ export function WorkAgentRow({
 	selected = false,
 	variant = "list",
 	onSelect,
-	onMoved,
 }: {
 	agentId: string;
 	under?: string;
@@ -348,8 +329,6 @@ export function WorkAgentRow({
 	selected?: boolean;
 	variant?: AgentListRowVariant;
 	onSelect?: (key: string) => void;
-	/** After the person moved it from its menu. */
-	onMoved?: () => void;
 }) {
 	const placement = useAgentAttentionPlacement(agentId, dayStart);
 	const facts = useAgentRowFacts(agentId, {
@@ -371,7 +350,7 @@ export function WorkAgentRow({
 				</div>
 			</ContextMenuTrigger>
 			<ContextMenuContent className="w-56">
-				<AgentManagerMenuItems agentId={agentId} onMoved={onMoved} />
+				<AgentManagerMenuItems agentId={agentId} />
 			</ContextMenuContent>
 		</ContextMenu>
 	);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
 
@@ -10,9 +10,12 @@ import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
 function Region({
 	order,
 	gone = [],
+	menu = false,
 }: {
 	order: readonly string[];
 	gone?: readonly string[];
+	/** A menu a row opened, portaled outside the region. */
+	menu?: boolean;
 }) {
 	const { value, region, presence } = useHeldWhilePresent(order);
 	return (
@@ -24,32 +27,7 @@ function Region({
 					</button>
 				),
 			)}
-		</div>
-	);
-}
-
-/** A region whose button reverses the order: the person's own change. */
-function Arranged({ order }: { order: readonly string[] }) {
-	const [reversed, setReversed] = useState(false);
-	const { value, region, presence, release } = useHeldWhilePresent(
-		reversed ? [...order].reverse() : order,
-	);
-	return (
-		<div data-testid="region" ref={region} {...presence}>
-			<ol>
-				{value.map((key) => (
-					<li key={key}>{key}</li>
-				))}
-			</ol>
-			<button
-				type="button"
-				onClick={() => {
-					setReversed(true);
-					release();
-				}}
-			>
-				reverse
-			</button>
+			{menu && createPortal(<div data-testid="menu">menu</div>, document.body)}
 		</div>
 	);
 }
@@ -82,6 +60,22 @@ describe("useHeldWhilePresent", () => {
 		expect(shown()).toEqual(["b", "a"]);
 	});
 
+	it("lets go while the pointer is in a menu a row opened, and holds again back on the rows", () => {
+		const { rerender } = render(<Region order={["a", "b"]} menu />);
+		const region = screen.getByTestId("region");
+		fireEvent.pointerEnter(region);
+		rerender(<Region order={["b", "a"]} menu />);
+		expect(shown()).toEqual(["a", "b"]);
+		// React bubbles the portal's pointer events to the region.
+		act(() => {
+			fireEvent.pointerOver(screen.getByTestId("menu"));
+		});
+		expect(shown()).toEqual(["b", "a"]);
+		fireEvent.pointerOver(screen.getAllByRole("button")[0]);
+		rerender(<Region order={["c", "b", "a"]} menu />);
+		expect(shown()).toEqual(["b", "a"]);
+	});
+
 	it("holds for keyboard focus, across moves between its rows, after the pointer left", () => {
 		const { rerender } = render(<Region order={["a", "b"]} />);
 		const region = screen.getByTestId("region");
@@ -108,22 +102,6 @@ describe("useHeldWhilePresent", () => {
 		});
 		rerender(<Region order={["b", "a"]} />);
 		expect(shown()).toEqual(["b", "a"]);
-	});
-
-	it("shows the person's own change at once and holds that one", () => {
-		const { rerender } = render(<Arranged order={["a", "b"]} />);
-		const region = screen.getByTestId("region");
-		const items = () =>
-			screen.getAllByRole("listitem").map((item) => item.textContent ?? "");
-		fireEvent.pointerEnter(region);
-		act(() => screen.getByRole("button", { name: "reverse" }).click());
-		expect(items()).toEqual(["b", "a"]);
-		rerender(<Arranged order={["a", "b", "c"]} />);
-		expect(items()).toEqual(["b", "a"]);
-		act(() => {
-			fireEvent.pointerLeave(region);
-		});
-		expect(items()).toEqual(["c", "b", "a"]);
 	});
 
 	it("does not hold once the focused row is removed", () => {

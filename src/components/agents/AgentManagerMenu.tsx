@@ -8,7 +8,6 @@ import {
 	ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import { setAgentManagerChoice } from "@/lib/agents/agentManagerChoiceState";
-import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -16,20 +15,9 @@ import { cn } from "@/lib/utils";
  * project, or back at the top level: the person names both sides. Mount it in
  * the menu's content, which Radix mounts only while the menu is open, so a
  * list of rows pays nothing until a right-click. */
-export function AgentManagerMenuItems({
-	agentId,
-	onMoved,
-}: {
-	agentId: string;
-	/** After the person moved it. */
-	onMoved?: () => void;
-}) {
+export function AgentManagerMenuItems({ agentId }: { agentId: string }) {
 	const { manager, candidates } = useAgentManagerOptions(agentId);
 	const titles = useAgentRowTitles(candidates);
-	const move = (choice: AgentManagerChoiceV1) => {
-		setAgentManagerChoice(agentId, choice);
-		onMoved?.();
-	};
 	return (
 		<>
 			<ContextMenuSub>
@@ -43,7 +31,8 @@ export function AgentManagerMenuItems({
 						<ContextMenuItem
 							key={candidate}
 							onSelect={() => {
-								if (candidate !== manager) move({ agentId: candidate });
+								if (candidate === manager) return;
+								setAgentManagerChoice(agentId, { agentId: candidate });
 							}}
 						>
 							<Check
@@ -60,7 +49,9 @@ export function AgentManagerMenuItems({
 				</ContextMenuSubContent>
 			</ContextMenuSub>
 			{manager !== undefined && (
-				<ContextMenuItem onSelect={() => move({ topLevel: true })}>
+				<ContextMenuItem
+					onSelect={() => setAgentManagerChoice(agentId, { topLevel: true })}
+				>
 					<span className="min-w-0 flex-1 truncate">
 						{t("agents.manager.moveToTopLevel")}
 					</span>
