@@ -1,5 +1,4 @@
 import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
