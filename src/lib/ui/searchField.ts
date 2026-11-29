@@ -24,15 +24,7 @@ export const SEARCH_FIELD_SURFACE =
 
 /**
  * 사이드바의 검색·필터 입력이 이 상수를 공유한다(스페이스·파일 트리·플러그인·
- * 검색 패널·세션 패널). 설정 대화상자나 위치 관리처럼 사이드바 밖 입력은
+ * 세션 패널). 설정 대화상자나 위치 관리처럼 사이드바 밖 입력은
  * 각자의 크기를 갖는다 — 여기서 한 벌로 묶는 범위는 사이드바다.
  */
 export const SEARCH_FIELD_TEXT = "text-field";
-
-/** 입력을 감싸는 컨테이너가 표면을 맡는 경우(SearchPane) — 포커스 링이
- *  focus-within으로 온다. 안쪽 input은 배경 없이 투명하게 둔다. */
-/* Same lift as SEARCH_FIELD_SURFACE — see the note there. */
-export const SEARCH_FIELD_SURFACE_WITHIN =
-  "border-glass-hairline bg-background/70 dark:bg-glass-chrome shadow-none " +
-  "hover:bg-glass-tint-hover " +
-  "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50";

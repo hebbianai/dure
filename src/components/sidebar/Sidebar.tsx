@@ -27,11 +27,6 @@ const LazySessionsPane = lazy(() =>
     default: module.SessionsPane,
   })),
 );
-const LazySearchPane = lazy(() =>
-  import("@/components/search/SearchPane").then((module) => ({
-    default: module.SearchPane,
-  })),
-);
 const LazyDurePluginsPane = lazy(() =>
   import("@/components/sidebar/DurePluginsPane").then((module) => ({
     default: module.DurePluginsPane,
@@ -221,7 +216,6 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
             (복구 가능 + 외부 세션 + 최근 세션, 2026-08-01). */}
         {sidebarOpen && sidebarTab === "recovery" && <LazySessionsPane />}
         {sidebarOpen && sidebarTab === "files" && <FilesPane />}
-        {sidebarOpen && sidebarTab === "search" && <LazySearchPane />}
         {sidebarOpen && sidebarTab === "extension" && <LazyDurePluginsPane />}
         {sidebarOpen && sidebarTab === "plugin" && (
           <LazyPluginSidebarContent
