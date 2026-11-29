@@ -45,8 +45,9 @@ use std::time::{Duration, Instant};
 ///
 /// 목록 한 번은 짧다. 이 값은 "노트북이 답하지 않는다" 를 사용자에게 말해 주기
 /// 까지의 상한이고, attach 가 붙는 슬라이스에서는 그쪽이 자기 값을 갖는다 —
-/// 붙어서 보고만 있는 화면은 조용한 것이 정상이다.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// 붙어서 보고만 있는 화면은 조용한 것이 정상이다. The hub answers inside it,
+/// so the value is the protocol's, not this client's.
+const REQUEST_TIMEOUT: Duration = dure_hub_protocol::hello::CLIENT_READ_TIMEOUT;
 
 /// 릴레이에 붙고 이어지기까지.
 ///
