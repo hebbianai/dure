@@ -109,6 +109,38 @@ fn an_enter_that_answers_a_program_dialog_stops_holding_prompts_once_the_program
     );
 }
 
+/// The program draws its dialog as it starts, before the Host first sees the
+/// agent (#901), as a resumed session starting on Claude Code's auto-mode
+/// offer does. The person's Enter answers that dialog; it is not a prompt.
+#[test]
+fn an_enter_answers_a_dialog_drawn_before_the_agent_was_seen_to_start() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay.ingest_output(b"\x1b]7501;?\x07").unwrap();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            "codex",
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+
+    answer_in_terminal(&mut replay);
+    replay.ingest_output(DONE).unwrap();
+    assert_eq!(
+        admission(&replay),
+        AgentPromptAdmission::Eligible,
+        "the program's rest acknowledges the answer"
+    );
+}
+
 /// Enter at the provider's own prompt submits input only the provider can
 /// acknowledge, whatever the program says about itself afterwards.
 #[test]
