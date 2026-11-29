@@ -68,6 +68,7 @@ function open(overrides: Partial<ChatViewOptions> = {}) {
     send: vi.fn(
       async (): Promise<AgentPromptAnswer> => ({ state: "written_to_pty", record_id: "r-1" }),
     ),
+    copyText: vi.fn(async () => true),
     openTerminal: vi.fn(),
     fallBack: vi.fn(),
     storage: localStorage,
@@ -123,6 +124,28 @@ describe("the chat view", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].classList.contains("chat__row--user")).toBe(true);
     expect(rows[1].querySelector("pre.chat__code")?.textContent).toBe("ok 12");
+  });
+
+  it("gives each code block in the agent's answer a copy button, and inline code none", async () => {
+    const { options, container } = open({
+      fetch: vi.fn(async () => ({
+        ...TRANSCRIPT,
+        entries: [
+          { role: "user" as const, text: "```\nnot markdown\n```" },
+          { role: "agent" as const, text: "Run `pnpm test` or:\n\n```sh\npnpm test --run\n```\n\n```\nok 12\nok 13\n```" },
+        ],
+      })),
+    });
+    controller?.setVisible(true);
+    await flush();
+    const [user, agent] = container.querySelectorAll(".chat__row");
+    expect(user.querySelector(".chat__code-copy")).toBeNull();
+    expect(agent.querySelector(".chat__inline-code")?.closest(".chat__code-block")).toBeNull();
+    const buttons = agent.querySelectorAll<HTMLButtonElement>(".chat__code-copy");
+    expect(buttons).toHaveLength(2);
+    buttons[1].click();
+    buttons[0].click();
+    expect(vi.mocked(options.copyText).mock.calls).toEqual([["ok 12\nok 13"], ["pnpm test --run"]]);
   });
 
   it("asks again with the cursor when a turn completes, not on progress", async () => {
