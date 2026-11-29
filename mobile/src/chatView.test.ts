@@ -170,6 +170,101 @@ describe("the chat view", () => {
     expect(container.querySelector(".chat__row--sent")?.textContent).toContain("Now lint");
   });
 
+  describe("during a turn", () => {
+    const working = (overrides: Partial<AgentRuntimeState> = {}) =>
+      runtime({ activity: "working", programStatus: "working", ...overrides });
+    const sendLabel = (container: HTMLElement) =>
+      container.querySelector(".chat__send")?.getAttribute("aria-label");
+
+    it("sends at once where the computer takes it, one message at a time", async () => {
+      const fetch = vi.fn<ChatViewOptions["fetch"]>(async () => TRANSCRIPT);
+      const { options, container } = open({ fetch, promptWhileWorking: true });
+      controller?.setVisible(true);
+      await flush();
+      controller?.observe(working());
+      expect(sendLabel(container)).toBe(t("chat.composer.send"));
+
+      type(container, "Also lint");
+      await flush();
+      expect(options.send).toHaveBeenCalledWith("Also lint", {
+        terminalEpoch: "terminal-2",
+        conversationId: "conversation-1",
+      });
+      expect(container.querySelector(".chat__row--sent")?.textContent).toContain(
+        t("chat.sentWhileWorking"),
+      );
+
+      // Until the agent takes it up, the next one waits on the phone for idle.
+      expect(sendLabel(container)).toBe(t("chat.composer.queue"));
+      type(container, "And format");
+      controller?.observe(working({ revision: "2" }));
+      await flush();
+      expect(options.send).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".chat__row--queued")?.textContent).toContain("And format");
+      // The first stays in sight above it until the transcript shows it.
+      const outgoing = [...container.querySelectorAll(".chat__row--sent, .chat__row--queued")];
+      expect(outgoing.map((row) => row.classList.contains("chat__row--sent"))).toEqual([true, false]);
+      expect(outgoing[0].textContent).toContain("Also lint");
+
+      fetch.mockResolvedValueOnce({
+        ...TRANSCRIPT,
+        entries: [...TRANSCRIPT.entries, { role: "user", text: "Also lint" }],
+        cursor: { ...CURSOR, turn_completed_count: 2 },
+      });
+      controller?.observe(runtime({ turnCompletedCount: "2" }));
+      await flush();
+      expect(options.send).toHaveBeenCalledTimes(2);
+      expect(options.send).toHaveBeenLastCalledWith("And format", expect.anything());
+      expect(container.querySelector(".chat__row--sent")?.textContent).toContain(t("chat.sent"));
+      expect(container.querySelector(".chat__row--sent")?.textContent).not.toContain(
+        t("chat.sentWhileWorking"),
+      );
+    });
+
+    it("waits for idle where the computer does not take a prompt during a turn", async () => {
+      const { options, container } = open();
+      controller?.observe(working());
+      expect(sendLabel(container)).toBe(t("chat.composer.queue"));
+      type(container, "Now lint");
+      await flush();
+      expect(options.send).not.toHaveBeenCalled();
+      expect(container.querySelector(".chat__row--queued")).not.toBeNull();
+    });
+
+    /** The Host admits during a turn only on the program's own word that it works. */
+    it("holds a prompt until the program reports it works", async () => {
+      const { options, container } = open({ promptWhileWorking: true });
+      controller?.observe(working({ programStatus: undefined }));
+      type(container, "Now lint");
+      await flush();
+      expect(options.send).not.toHaveBeenCalled();
+
+      controller?.observe(working({ revision: "2" }));
+      await flush();
+      expect(options.send).toHaveBeenCalledWith("Now lint", expect.anything());
+    });
+
+    it("tries a prompt the computer kept again on the retry floor, not on each step", async () => {
+      const send = vi
+        .fn<ChatViewOptions["send"]>()
+        .mockResolvedValueOnce({ state: "refused", code: "not_idle" })
+        .mockResolvedValueOnce({ state: "written_to_pty", record_id: "r-2" });
+      const { container } = open({ send, promptWhileWorking: true, pollIntervalMs: 20 });
+      controller?.observe(working());
+      type(container, "deploy");
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      for (const revision of ["2", "3", "4"]) controller?.observe(working({ revision }));
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".chat__row--queued")).not.toBeNull();
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
+    });
+  });
+
   it("keeps the sent bubble until a read shows the prompt's own turn", async () => {
     const fetch = vi.fn<ChatViewOptions["fetch"]>(async () => TRANSCRIPT);
     const { container } = open({ fetch });
