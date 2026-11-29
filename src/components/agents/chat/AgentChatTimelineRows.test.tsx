@@ -622,6 +622,128 @@ describe("TranscriptContents", () => {
 		}
 	});
 
+	it("overlays a finished turn's copy action on the turn separation, taking no row", () => {
+		const view = render(
+			<TranscriptContents
+				page={pageWithDuplicateTurnStart()}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const footers = view.container.querySelectorAll<HTMLElement>(
+			"[data-agent-turn-footer]",
+		);
+		expect(footers).toHaveLength(1);
+		const footer = footers[0]!;
+		// The turn's last row carries the footer and ends with the separation;
+		// alone with its copy action, the footer sits inside that separation.
+		const closing = footer.closest<HTMLElement>('[class~="group/turn"]');
+		expect(closing?.textContent).toContain("provider answer");
+		expect(closing?.classList).toContain("pb-chat-turn");
+		expect(footer.classList).toContain("absolute");
+		expect(footer.classList).toContain("h-chat-turn");
+		// Hidden until hover, the action still takes keyboard focus.
+		const copy = screen.getByRole("button", {
+			name: t("agents.chat.copyResponse"),
+		});
+		expect(footer.contains(copy)).toBe(true);
+		expect(copy.classList).toContain("focus-visible:opacity-100");
+		copy.focus();
+		expect(document.activeElement).toBe(copy);
+		// The prompt sits a row above the answer, inside the same turn.
+		const prompt = view.getByText("client prompt").closest("[data-index] > *");
+		expect(prompt?.classList).toContain("pb-2");
+	});
+
+	it("gives a turn's outcome its own row below the turn, the copy action after its words", () => {
+		const view = render(
+			<TranscriptContents
+				page={pageWithBackfilledFailedTurn()}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const footers = Array.from(
+			view.container.querySelectorAll<HTMLElement>("[data-agent-turn-footer]"),
+		);
+		expect(footers.map((footer) => footer.textContent)).toEqual([
+			t("agents.chat.turnFailure.runtimeReplaced"),
+			t("agents.chat.lifecycle.turn_canceled"),
+		]);
+		for (const footer of footers) {
+			expect(footer.classList).not.toContain("absolute");
+			// The words lead, aligned with the turn's text; the action follows.
+			expect(footer.firstElementChild?.tagName).toBe("SPAN");
+			expect(footer.lastElementChild?.getAttribute("aria-label")).toBe(
+				t("agents.chat.copyResponse"),
+			);
+		}
+	});
+
+	it("keeps a running turn's rows together when its start is above the page", () => {
+		const source = page();
+		const row = (
+			sequence: number,
+			itemId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId,
+				turnId: "turn-deep",
+				clientMessageId: "client-deep",
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		// The page is the tail of a long turn: no turn_started on it.
+		source.rows = [
+			row(1, "deep-note", {
+				type: "message",
+				role: "assistant",
+				markdown: "reading the config",
+			}),
+			row(2, "deep-tool", {
+				type: "tool",
+				toolCallId: "deep-call",
+				name: "Read",
+				state: "completed",
+				input: null,
+				output: null,
+			}),
+			row(3, "deep-answer", {
+				type: "message",
+				role: "assistant",
+				markdown: "found the default",
+			}),
+		];
+		source.finalCursor = { epoch: "timeline-1", sequence: 3 };
+		const view = render(
+			<TranscriptContents
+				page={source}
+				active
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const rows = Array.from(
+			view.container.querySelectorAll<HTMLElement>(
+				"[data-agent-chat-row-anchors]",
+			),
+		);
+		expect(rows).toHaveLength(3);
+		expect(rows.map((row) => row.classList.contains("pb-2"))).toEqual([
+			true,
+			true,
+			false,
+		]);
+		expect(rows[2]?.classList).toContain("pb-chat-turn");
+	});
+
 	it("renders pasted attachments as images and hides the file references", async () => {
 		mocks.readChatAttachment.mockReset().mockResolvedValue({
 			mime: "image/png",

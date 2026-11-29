@@ -21,6 +21,8 @@ export default defineConfig({
     // 앱 dist를 건드리지 않는다 — 이 빌드는 생성 소스를 만드는 것이다.
     outDir: "src/generated",
     emptyOutDir: false,
+    // public/은 앱 정적 자산이다. 복사하면 생성 소스 폴더에 그대로 쌓인다.
+    copyPublicDir: false,
     // 페이지에 그대로 붙는 스크립트다: 모듈 preload·해시 파일명이 있으면 안 된다.
     lib: {
       entry: path.resolve(__dirname, "src/designModeInjectEntry.ts"),

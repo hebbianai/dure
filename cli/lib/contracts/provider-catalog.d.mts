@@ -104,7 +104,8 @@ export interface ProviderSpec {
    *  스위치라, 검증된 어댑터가 없는 provider에 선언하면 앱이 지킬 수 없는 계정
    *  기능을 약속하게 된다. 이 필드는 화면에 알려 줄 뿐 아무 동작도 켜지 않는다. */
   configDirEnv?: string;
-  /** src/assets/agent-logos 의 파일명(확장자 제외). 없으면 내장 글리프를 쓴다. */
+  /** src/assets/agent-logos 의 파일명(확장자 제외). 내장 글리프
+   *  (src/lib/agents/providerGlyphs.ts)가 있는 provider는 그 글리프를 쓰므로 비워 둔다. */
   logo?: string;
   /** 설치 감지와 무관하게 항상 메뉴에 노출 (앱의 기본 에이전트). */
   core?: boolean;

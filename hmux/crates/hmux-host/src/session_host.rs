@@ -11,9 +11,9 @@ use crate::provider_epoch::{CompletedProviderEpoch, ExitTombstone, ProviderExitS
 use crate::terminal_replay::{
     AgentIdentityObservation, AgentRuntimeObservation, AgentStateReportFold,
     AgentStateReportObservation, ExecutionLocationObservation, IngestedTerminalOutput,
-    PreparedTerminalResize, ProviderConversationIdentityObservation, ReplayResult,
-    TerminalCheckpoint, TerminalPresentationDegradation, TerminalReplay, TerminalReplayError,
-    TerminalReplayLimits, WorkingDirectoryObservation,
+    PreparedTerminalResize, ProcessLoadObservation, ProviderConversationIdentityObservation,
+    ReplayResult, TerminalCheckpoint, TerminalPresentationDegradation, TerminalReplay,
+    TerminalReplayError, TerminalReplayLimits, WorkingDirectoryObservation,
 };
 #[cfg(feature = "ghostty-core-proof")]
 use crate::terminal_replay::{
@@ -332,6 +332,21 @@ impl SessionHost {
             .map_err(SessionHostError::from)
     }
 
+    pub fn observe_process_load(
+        &mut self,
+        expected_fence: &SessionFence,
+        observation: ProcessLoadObservation,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.observe_process_load(observation);
+        Ok(())
+    }
+
     pub fn observe_agent_identity(
         &mut self,
         expected_fence: &SessionFence,
@@ -553,10 +568,11 @@ impl SessionHost {
                 if replay.has_agent_runtime_state() {
                     replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?;
                 }
-                (
-                    replay.snapshot(ScreenSnapshotProfile::Full)?,
-                    replay.current_output_seq(),
-                )
+                let mut final_snapshot = replay.snapshot(ScreenSnapshotProfile::Full)?;
+                // An exited provider has no load; its last reading must not
+                // outlive it in the retained epoch.
+                final_snapshot.process_load = None;
+                (final_snapshot, replay.current_output_seq())
             }
             ProviderEpoch::Transitioning => return Err(SessionHostError::ProviderStillRunning),
             ProviderEpoch::Exited(_) => unreachable!("the exited case returned above"),
