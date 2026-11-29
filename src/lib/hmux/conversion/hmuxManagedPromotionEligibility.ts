@@ -3,12 +3,11 @@ import { isHmuxProviderSessionSourceIdentity } from "@/lib/hmux/identity/hmuxPro
 import { t } from "@/lib/i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { supportsStandaloneManagedPromotion } from "@/lib/sessions/managed/managedProviderCapabilities";
-import { PROVIDERS, type Project, type Provider } from "@/types";
+import type { Project, Provider } from "@/types";
 
 export type HmuxManagedPromotionAvailability =
   | "hidden"
   | "eligible"
-  | "provider_unsupported"
   | "working"
   | "attention_required"
   | "not_ready"
@@ -23,7 +22,6 @@ export interface HmuxManagedPromotionCandidate {
   readonly provider?: Provider | null;
   readonly displayState?: AgentDisplayState;
   readonly cwd?: string;
-  readonly executionLocationKnown?: boolean;
 }
 
 function ownsCwd(projectPath: string, cwd: string): boolean {
@@ -35,6 +33,9 @@ function ownsCwd(projectPath: string, cwd: string): boolean {
 /**
  * Cheap, read-only Spaces/PaneChrome hint. The conversion inspection remains
  * authoritative and repeats every identity/cwd/process fence before mutation.
+ * The provider comes from the Host's inspection of the pane's local process
+ * tree or from a local provider hook, so a pane whose shell runs `ssh` to
+ * another machine reports no provider and stays hidden.
  */
 export function hmuxManagedPromotionAvailability(
   candidate: HmuxManagedPromotionCandidate,
@@ -42,7 +43,6 @@ export function hmuxManagedPromotionAvailability(
 ): HmuxManagedPromotionAvailability {
   if (
     candidate.kind !== "term" ||
-    candidate.executionLocationKnown === false ||
     candidate.hostId ||
     !isHmuxProviderSessionSourceIdentity({
       kind: candidate.kind,
@@ -50,12 +50,12 @@ export function hmuxManagedPromotionAvailability(
       source: "local",
       workspaceId: candidate.workspaceId,
     }) ||
-    !candidate.provider
+    !candidate.provider ||
+    // A provider without a reviewed exact-resume adapter never converts, so
+    // its pane offers nothing rather than a control that stays disabled.
+    !supportsStandaloneManagedPromotion(candidate.provider)
   ) {
     return "hidden";
-  }
-  if (!supportsStandaloneManagedPromotion(candidate.provider)) {
-    return "provider_unsupported";
   }
   if (candidate.displayState === "working") return "working";
   if (
@@ -95,15 +95,10 @@ export function hmuxManagedPromotionAvailability(
 
 export function hmuxManagedPromotionLabel(
   availability: HmuxManagedPromotionAvailability,
-  provider?: Provider | null,
 ): string {
   switch (availability) {
     case "eligible":
       return t("common.switchToManagedSession");
-    case "provider_unsupported":
-      return t("hmux.conversion.eligibility.providerUnsupported", {
-        provider: provider ? PROVIDERS[provider].label : t("hmux.conversion.eligibility.thisProvider"),
-      });
     case "working":
       return t("hmux.conversion.eligibility.agentWorking");
     case "attention_required":

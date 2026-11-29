@@ -78,31 +78,17 @@ describe("buildPaneInfoModel", () => {
 });
 
 describe("resolvePaneInfoExecutionLocation", () => {
-	const observed = { kind: "local" } as const;
-
-	it("lets an SSH Agent's session kind decide before anything the shell reports", () => {
+	it("lets an SSH Agent's session kind decide before its binding", () => {
 		expect(
 			resolvePaneInfoExecutionLocation({
 				agentProfile: {
 					locationOverride: (host) => ({ kind: "ssh", target: host ?? "ssh" }),
 				},
 				agentSshHostName: "build-mac",
-				nestedSsh: { kind: "ssh", target: "user@elsewhere" },
 				component: "agent",
-				observed,
+				sshHostName: "Other Mac",
 			}),
 		).toEqual({ kind: "ssh", target: "build-mac" });
-	});
-
-	it("reports a shell nested inside an SSH session as that session", () => {
-		expect(
-			resolvePaneInfoExecutionLocation({
-				agentProfile: { locationOverride: () => undefined },
-				nestedSsh: { kind: "ssh", target: "user@host" },
-				component: "terminal",
-				observed,
-			}),
-		).toEqual({ kind: "ssh", target: "user@host" });
 	});
 
 	it("names the best host an SSH pane knows, down to the runtime's own word", () => {
@@ -111,27 +97,28 @@ describe("resolvePaneInfoExecutionLocation", () => {
 				component: "ssh",
 				sshHostName: "Build Mac",
 				paramsHostId: "host-1",
-				observed,
 			}),
 		).toEqual({ kind: "ssh", target: "Build Mac" });
 		expect(
 			resolvePaneInfoExecutionLocation({
 				component: "ssh",
 				paramsHostId: "host-1",
-				observed,
 			}),
 		).toEqual({ kind: "ssh", target: "host-1" });
 		expect(
-			resolvePaneInfoExecutionLocation({ component: "ssh", observed }),
+			resolvePaneInfoExecutionLocation({ component: "ssh" }),
 		).toEqual({ kind: "ssh", target: "ssh" });
 	});
 
-	it("reports what the terminal observed for a local shell", () => {
+	it("reports a local shell and a local Agent as running on this machine", () => {
+		expect(
+			resolvePaneInfoExecutionLocation({ component: "terminal" }),
+		).toEqual({ kind: "local" });
 		expect(
 			resolvePaneInfoExecutionLocation({
-				component: "terminal",
-				observed: { kind: "unknown" },
+				agentProfile: { locationOverride: () => undefined },
+				component: "agent",
 			}),
-		).toEqual({ kind: "unknown" });
+		).toEqual({ kind: "local" });
 	});
 });
