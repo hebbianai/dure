@@ -59,6 +59,7 @@ export const en: Record<string, string> = {
   "agents.status.unknown": "Status unavailable",
   "common.back": "Back",
   "common.close": "Close",
+  "common.connected": "Connected",
   "common.connecting": "Connecting",
   "common.disconnected": "Disconnected",
   "common.exited": "Exited",

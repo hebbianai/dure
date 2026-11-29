@@ -91,8 +91,6 @@ export function agentRuntimeTransitionStatePatch(
 					state.sessionAgentPin,
 					retiredSessionId,
 				),
-				sshStates: omitSessionRecord(state.sshStates, retiredSessionId),
-				sshMessages: omitSessionRecord(state.sshMessages, retiredSessionId),
 			}
 		: {};
 	if (transition.interactionProfile !== "native_cli") {

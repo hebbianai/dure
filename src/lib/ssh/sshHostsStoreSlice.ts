@@ -1,8 +1,8 @@
-// SSH Host projection plus per-session connection state. Host creation and
-// mutation belong to the durable credential lifecycle, never this view slice.
+// SSH Host projection and registration decisions. Host creation and mutation
+// belong to the durable credential lifecycle, never this view slice.
 
 import type { RemoteShellHostDraft } from "@/lib/hmux/remote/remoteHmuxShellRegistration";
-import type { SshHostConfig, SshState } from "@/types";
+import type { SshHostConfig } from "@/types";
 
 interface SshRegistrationDecision {
 	readonly requestId: string;
@@ -14,16 +14,12 @@ interface SshRegistrationDecision {
 
 export interface SshHostsStoreSlice {
 	sshHosts: SshHostConfig[];
-	sshStates: Record<string, SshState>;
-	sshMessages: Record<string, string>;
 	sshRegistrationDecisions: readonly SshRegistrationDecision[];
 	requestSshRegistrationDecision: (
 		requestId: string,
 		candidate: RemoteShellHostDraft,
 		lifetimeMs: number,
 	) => Promise<boolean>;
-
-	setSshState: (sessionId: string, s: SshState, message?: string) => void;
 }
 
 type SliceSet = (
@@ -38,8 +34,6 @@ export function createSshHostsStoreSlice(
 ): SshHostsStoreSlice {
 	return {
 		sshHosts: [],
-		sshStates: {},
-		sshMessages: {},
 		sshRegistrationDecisions: [],
 
 		requestSshRegistrationDecision: (requestId, candidate, lifetimeMs) => {
@@ -74,20 +68,5 @@ export function createSshHostsStoreSlice(
 			}));
 			return response;
 		},
-
-		setSshState: (sessionId, st, message) =>
-			set((s) => {
-				const next: Partial<SshHostsStoreSlice> = {};
-				if (s.sshStates[sessionId] !== st) {
-					next.sshStates = { ...s.sshStates, [sessionId]: st };
-				}
-				if (message && s.sshMessages[sessionId] !== message) {
-					next.sshMessages = { ...s.sshMessages, [sessionId]: message };
-				}
-				if (st === "connected" && s.sshMessages[sessionId]) {
-					next.sshMessages = { ...s.sshMessages, [sessionId]: "" };
-				}
-				return Object.keys(next).length ? next : s;
-			}),
 	};
 }

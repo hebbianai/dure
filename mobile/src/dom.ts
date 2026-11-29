@@ -13,7 +13,6 @@ import {
   agentBreathStyle,
   agentStatusMarkData,
 } from "@/lib/agents/agentStatusMark";
-import { SSH_CONNECTION_MARK } from "@/lib/ssh/sshConnectionMark";
 import { DURE_LOADER_DOT_COUNT, dureLoaderGeometry } from "@/lib/ui/dureLoader";
 import { type AgentKind, lifecycleDisplayState } from "./sessionRows";
 
@@ -77,12 +76,18 @@ export function lifecycleDot(lifecycle: string): HTMLElement {
   return agentDot(lifecycleDisplayState(lifecycle));
 }
 
+/** A server's dot and its words, by whether it answers. */
+const SERVER_DOT_MARK = {
+  reachable: { tone: "run", labelKey: "common.connected" },
+  unreachable: { tone: "muted", labelKey: "common.disconnected" },
+} as const;
+
 /**
- * Whether an SSH server answers: the transport's own small dot
- * (`@/lib/ssh/sshConnectionMark`), never an agent status mark.
+ * Whether an SSH server answers: the transport's own small dot, never an agent
+ * status mark.
  */
 export function serverDot(reachable: boolean): HTMLElement {
-  const mark = SSH_CONNECTION_MARK[reachable ? "connected" : "closed"];
+  const mark = SERVER_DOT_MARK[reachable ? "reachable" : "unreachable"];
   const dot = element("span", "connection-dot");
   dot.dataset.tone = mark.tone;
   dot.setAttribute("role", "img");

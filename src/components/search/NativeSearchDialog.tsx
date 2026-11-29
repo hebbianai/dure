@@ -2,7 +2,6 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Bot, File, FolderGit2, History, Search, TerminalSquare, Waypoints } from "lucide-react";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { StatusDot } from "@/components/ui/status-dot";
 import { Kbd, ShortcutKeys } from "@/components/ui/kbd";
 import { Titled } from "@/components/ui/tooltip";
 import {
@@ -22,6 +21,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	openAgentPanelOnDesktop,
 	openSshTerminalPanelOnDesktop,
@@ -36,7 +36,6 @@ import { t } from "@/lib/i18n";
 import {
 	type NativeSearchItem,
 	type NativeSearchKind,
-	type NativeSearchStatus,
 	parseNativeSearchQuery,
 	rankNativeSearchItems,
 } from "@/lib/search/nativeSearch";
@@ -62,7 +61,6 @@ import type {
 } from "@/lib/commands/appCommands";
 import { chordToLabels, shortcutChord } from "@/lib/settings/shortcutBindings";
 import { runWorkspaceCommand } from "@/lib/workspace/workspaceCommand";
-import { SSH_CONNECTION_MARK } from "@/lib/ssh/sshConnectionMark";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
@@ -89,24 +87,14 @@ function kindLabel(kind: NativeSearchKind): string {
 	return t("search.kind.repository");
 }
 
-/** A result's status: an agent's mark from the shared status table, or an
- * SSH session's own connection dot, with the words that name it. */
-function SearchStatusChip({ status }: { status: NativeSearchStatus }) {
-	const label =
-		status.kind === "agent"
-			? activityLabel(status.state)
-			: t(SSH_CONNECTION_MARK[status.state].labelKey);
+/** A result's status: an agent's mark from the shared status table, with the
+ * words that name it. */
+function SearchStatusChip({ status }: { status: AgentDisplayState }) {
+	const label = activityLabel(status);
 	return (
 		<Titled title={label}>
 			<span className="flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
-				{status.kind === "agent" ? (
-					<ActivityDot activity={status.state} decorative className="size-1.5" />
-				) : (
-					<StatusDot
-						tone={SSH_CONNECTION_MARK[status.state].tone}
-						pulse={SSH_CONNECTION_MARK[status.state].pulse}
-					/>
-				)}
+				<ActivityDot activity={status} decorative className="size-1.5" />
 				{label}
 			</span>
 		</Titled>
@@ -160,7 +148,6 @@ export function NativeSearchDialog({
 			sessionAgentPin: current.sessionAgentPin,
 			sessionTitle: current.sessionTitle,
 			sessionActivity: current.sessionActivity,
-			sshStates: current.sshStates,
 		})),
 	);
 	const shortcutOverrides = useStore((current) => current.shortcutOverrides);

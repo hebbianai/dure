@@ -59,7 +59,6 @@ function input(
 		sessionAgentPin: {},
 		sessionTitle: { "shell-1": "Tests" },
 		sessionActivity: {},
-		sshStates: {},
 		...overrides,
 	};
 }
@@ -103,7 +102,7 @@ describe("buildNativeSearchCatalog", () => {
 		);
 
 		expect(catalog.find(({ id }) => id === "agent:agent-1")).toMatchObject({
-			status: { kind: "agent", state: "working" },
+			status: "working",
 			action: {
 				type: "focus-panel",
 				desktopId: "desk-1",
@@ -114,7 +113,7 @@ describe("buildNativeSearchCatalog", () => {
 			catalog.find(({ id }) => id === "session:term:shell-1"),
 		).toMatchObject({
 			title: "Tests",
-			status: { kind: "agent", state: "waiting" },
+			status: "waiting",
 			detail: expect.stringContaining("/repo"),
 		});
 		expect(
@@ -129,10 +128,9 @@ describe("buildNativeSearchCatalog", () => {
 				agentDisplayStates: { "agent-1": "blocked" },
 			}),
 		);
-		expect(catalog.find(({ id }) => id === "agent:agent-1")?.status).toEqual({
-			kind: "agent",
-			state: "blocked",
-		});
+		expect(catalog.find(({ id }) => id === "agent:agent-1")?.status).toBe(
+			"blocked",
+		);
 	});
 
 	it("keeps input and error apart from approval, for the status mark to name", () => {
@@ -140,10 +138,9 @@ describe("buildNativeSearchCatalog", () => {
 			const catalog = buildNativeSearchCatalog(
 				input({ agentDisplayStates: { "agent-1": state } }),
 			);
-			expect(catalog.find(({ id }) => id === "agent:agent-1")?.status).toEqual({
-				kind: "agent",
+			expect(catalog.find(({ id }) => id === "agent:agent-1")?.status).toBe(
 				state,
-			});
+			);
 		}
 	});
 
@@ -169,7 +166,7 @@ describe("buildNativeSearchCatalog", () => {
 		);
 		expect(
 			catalog.find(({ id }) => id === "session:term:shell-1")?.status,
-		).toEqual({ kind: "agent", state: "exited" });
+		).toBe("exited");
 	});
 
 	it("keeps external worktrees searchable without pretending they are live agents", () => {

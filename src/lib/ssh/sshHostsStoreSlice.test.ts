@@ -1,22 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSshHostsStoreSlice } from "./sshHostsStoreSlice";
 
-/** Minimal host harness — applies updater patches the way zustand's set does
- *  and counts identity-return no-ops. */
+/** Minimal host harness — applies updater patches the way zustand's set does. */
 function harness() {
 	const slice = createSshHostsStoreSlice(
 		(updater) => {
-			const next = updater(host.state);
-			if (next === host.state) {
-				host.noops += 1;
-				return;
-			}
-			host.state = { ...host.state, ...next };
+			host.state = { ...host.state, ...updater(host.state) };
 		},
 		() => host.state,
 	);
 	const host = {
-		noops: 0,
 		state: {
 			...slice,
 		} as ReturnType<typeof createSshHostsStoreSlice>,
@@ -96,21 +89,5 @@ describe("sshHostsStoreSlice", () => {
 		host.state.sshRegistrationDecisions[0].answer(true);
 		await expect(result).resolves.toBe(false);
 		expect(vi.getTimerCount()).toBe(0);
-	});
-	it("setSshState는 변화 없으면 state 자신을 반환한다 (리스너 통지 생략)", () => {
-		const host = harness();
-		host.state.setSshState("s1", "connecting");
-		host.state.setSshState("s1", "connecting");
-		expect(host.noops).toBe(1);
-		expect(host.state.sshStates.s1).toBe("connecting");
-	});
-
-	it("connected 전이는 남아 있던 오류 메시지를 비운다", () => {
-		const host = harness();
-		host.state.setSshState("s1", "error", "auth failed");
-		expect(host.state.sshMessages.s1).toBe("auth failed");
-		host.state.setSshState("s1", "connected");
-		expect(host.state.sshStates.s1).toBe("connected");
-		expect(host.state.sshMessages.s1).toBe("");
 	});
 });

@@ -45,12 +45,25 @@ describe("agentDot", () => {
 });
 
 describe("serverDot", () => {
+  afterEach(() => localStorage.clear());
+
   it("keeps an SSH server's reachability apart from the agent status marks", () => {
     const reachable = serverDot(true);
     expect(reachable.className).toBe("connection-dot");
     expect(reachable.dataset.tone).toBe("run");
     expect(reachable.dataset.agentTone).toBeUndefined();
     expect(serverDot(false).dataset.tone).toBe("muted");
+  });
+
+  it("names whether the server answers, in the current language", () => {
+    for (const [language, labels] of [
+      ["en", ["Connected", "Disconnected"]],
+      ["ko", ["연결됨", "연결 끊김"]],
+    ] as const) {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      expect([true, false].map(reachable => serverDot(reachable).getAttribute("aria-label")))
+        .toEqual(labels);
+    }
   });
 });
 

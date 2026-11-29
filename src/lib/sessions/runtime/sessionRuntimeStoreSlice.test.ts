@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { hmuxSessionSummaryFixture } from "@/test/agentFixtures";
-import type { SshState } from "@/types";
 import {
 	createSessionRuntimeStoreSlice,
 	hasSessionAgentRuntimeObservation,
@@ -22,12 +21,7 @@ function harness() {
 	});
 	const host = {
 		noops: 0,
-		state: { ...slice, sshStates: {}, sshMessages: {} } as ReturnType<
-			typeof createSessionRuntimeStoreSlice
-		> & {
-			sshStates: Record<string, SshState>;
-			sshMessages: Record<string, string>;
-		},
+		state: { ...slice } as ReturnType<typeof createSessionRuntimeStoreSlice>,
 	};
 	return host;
 }
@@ -162,14 +156,15 @@ describe("sessionRuntimeStoreSlice", () => {
 		expect(host.state.sessionAgentRuntimeState.s1.revision).toBe("1");
 	});
 
-	it("forgetSessionRuntime은 세션별 SSH 기록까지 지우고 다른 세션은 남긴다", () => {
+	it("forgetSessionRuntime drops only the forgotten sessions' records", () => {
 		const host = harness();
 		host.state.setSessionCwd("gone", "/a");
 		host.state.setSessionCwd("kept", "/b");
-		host.state.sshStates = { gone: "connected", kept: "connected" };
+		host.state.setSessionTitle("gone", "Gone");
+		host.state.setSessionTitle("kept", "Kept");
 		host.state.forgetSessionRuntime(["gone"]);
 		expect(host.state.sessionCwd).toEqual({ kept: "/b" });
-		expect(host.state.sshStates).toEqual({ kept: "connected" });
+		expect(host.state.sessionTitle).toEqual({ kept: "Kept" });
 	});
 
 	it("provider 핀은 null로 해제되고 같은 값 재기록은 no-op이다", () => {

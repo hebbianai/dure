@@ -478,9 +478,6 @@ const workspaceOverview = {
         diff: SESSION_RECOVERY_DIFF,
       },
     },
-    sshStates: {
-      "session-kimi": "connected",
-    },
     terminalSnapshots: {
       "session-codex": PROVIDER_SCREEN_FIXTURES.codex,
       "session-claude": PROVIDER_SCREEN_FIXTURES.claude,

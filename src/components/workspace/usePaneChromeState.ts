@@ -82,9 +82,6 @@ export function usePaneChromeState({
 	const gitError = useStore((s) =>
 		agent ? s.gitStatusErrors[agent.id] : undefined,
 	);
-	const sshState = useStore((s) =>
-		sessionId ? s.sshStates[sessionId] : undefined,
-	);
 	const liveCwd = useStore((s) =>
 		sessionId ? s.sessionCwd[sessionId] : undefined,
 	);
@@ -140,7 +137,6 @@ export function usePaneChromeState({
 		desktopKind,
 		project,
 		gitError,
-		sshState,
 		liveCwd,
 		terminalTitle,
 		sessionProvider,

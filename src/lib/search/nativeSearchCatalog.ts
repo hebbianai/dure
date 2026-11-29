@@ -9,11 +9,7 @@ import type { SerializedPanelRef } from "@/lib/workspace/layout/layoutLifecycle"
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { terminalSessionFromPanel } from "@/lib/workspace/layout/terminalSessionRefs";
 import { bindingFromPane } from "@/lib/terminal/terminalBinding";
-import type {
-	NativeSearchItem,
-	NativeSearchStatus,
-} from "@/lib/search/nativeSearch";
-import { sshConnection } from "@/lib/ssh/sshConnectionMark";
+import type { NativeSearchItem } from "@/lib/search/nativeSearch";
 import {
 	type Agent,
 	type AgentActivity,
@@ -23,7 +19,6 @@ import {
 	type Project,
 	type Provider,
 	type SshHostConfig,
-	type SshState,
 } from "@/types";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
@@ -62,7 +57,6 @@ export interface NativeSearchCatalogInput {
 	sessionAgentPin: Readonly<Record<string, Provider>>;
 	sessionTitle: Readonly<Record<string, string>>;
 	sessionActivity: Readonly<Record<string, { text: string; at?: number }>>;
-	sshStates: Readonly<Record<string, SshState>>;
 }
 
 interface WorktreeCandidate {
@@ -171,37 +165,15 @@ function worktreeCandidates(
 	return [...byLocation.values()];
 }
 
-/** A pane's status: what the Host observes of the agent in it, otherwise,
- * for an SSH session, its transport. */
-function panelStatus(
-	input: NativeSearchCatalogInput,
-	sessionId: string,
-	source: "local" | "ssh",
-): NativeSearchStatus | undefined {
-	const observed = sessionRuntimeDisplayState(
-		input.sessionAgentRuntimeState[sessionId],
-	);
-	if (observed) return { kind: "agent", state: observed };
-	if (source === "ssh") {
-		const sshState = input.sshStates[sessionId];
-		if (sshState)
-			return { kind: "connection", state: sshConnection(sshState) };
-	}
-	return undefined;
-}
-
 /** A registered agent's status, presented as every agent surface does. */
 function agentStatus(
 	input: NativeSearchCatalogInput,
 	agentId: string,
-): NativeSearchStatus {
-	return {
-		kind: "agent",
-		state: presentedAgentDisplayState(
-			input.agentDisplayStates[agentId],
-			input.agentActivity[agentId],
-		),
-	};
+): AgentDisplayState {
+	return presentedAgentDisplayState(
+		input.agentDisplayStates[agentId],
+		input.agentActivity[agentId],
+	);
 }
 
 export function buildNativeSearchCatalog(
@@ -284,7 +256,10 @@ export function buildNativeSearchCatalog(
 				cwd,
 			]),
 			keywords: [sessionId, panel.id, cwd],
-			status: panelStatus(input, sessionId, source),
+			// What the Host observes of the agent in the pane.
+			status: sessionRuntimeDisplayState(
+				input.sessionAgentRuntimeState[sessionId],
+			),
 			action: {
 				type: "focus-panel",
 				desktopId: panel.desktopId,

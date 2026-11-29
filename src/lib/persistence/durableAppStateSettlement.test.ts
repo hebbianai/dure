@@ -75,8 +75,6 @@ describe("settleDurableAppState", () => {
 			sessionTitle: { "session-old": "Old session" },
 			sessionActivity: { "session-old": true },
 			sessionAgentPin: { "session-old": true },
-			sshStates: { "session-old": "connected" },
-			sshMessages: { "session-old": "stale" },
 		};
 	});
 
@@ -89,7 +87,6 @@ describe("settleDurableAppState", () => {
 		expect(fixture.state.agentActivity).toEqual({});
 		expect(fixture.state.sessionTitle).toEqual({});
 		expect(fixture.state.sessionAgentRuntimeObservers).toEqual({});
-		expect(fixture.state.sshMessages).toEqual({});
 		expect(fixture.state.detected).toEqual({});
 	});
 });

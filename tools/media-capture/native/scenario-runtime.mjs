@@ -379,7 +379,6 @@ export async function applyNativeMediaFixture(
     installedAgents: fixture.installedAgents,
     agentActivity: fixture.agentActivity,
     gitStatuses: fixture.gitStatuses,
-    sshStates: fixture.sshStates,
     language: fixture.language,
     terminalFontSize: scenario.terminalFontSize ?? 11.5,
     uiPrefs: {

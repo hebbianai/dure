@@ -800,8 +800,8 @@ body {
   font-size: 18px;
 }
 
-/* Whether an SSH server answers: the transport's own dot
-   (sshConnectionMark.ts), kept apart from the agent status marks. */
+/* Whether an SSH server answers: the transport's own dot (serverDot in
+   dom.ts), kept apart from the agent status marks. */
 .connection-dot {
   flex: none;
   width: 8px;

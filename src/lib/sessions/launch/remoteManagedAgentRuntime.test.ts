@@ -524,7 +524,7 @@ describe("remote managed create commit", () => {
 		useStore.setState({
 			agents: [agent],
 			sessionCwd: { "session-1": "/repo/worktree" },
-			sshMessages: { "session-1": "old transport" },
+			sessionTitle: { "session-1": "old generation" },
 		});
 		mocks.create.mockResolvedValueOnce({
 			state: "advanced",
@@ -571,7 +571,7 @@ describe("remote managed create commit", () => {
 		expect(committed.sessionCwd).toEqual({
 			"ledger-successor-session": "/repo/worktree",
 		});
-		expect(committed.sshMessages).not.toHaveProperty("session-1");
+		expect(committed.sessionTitle).not.toHaveProperty("session-1");
 	});
 
 	it("rejects a malformed explicit identity instead of treating it as fresh", async () => {

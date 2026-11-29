@@ -165,17 +165,13 @@ vi.mock("@/components/panels/useAgentPanelState", () => ({
 		agentCwd: agent.worktreePath,
 		terminalTitle: mocks.terminalTitle,
 		activity: mocks.activity,
-		agentRuntimeState: undefined,
-		sshError: undefined,
 		setAgentActivity: vi.fn(),
 		accounts: mocks.accounts,
 		activeAccounts: mocks.activeAccounts,
 		sshHosts: mocks.sshHosts,
 		project: mockedProject(agent),
 		getActiveSpaceId: () => undefined,
-		getAgentById: () => agent,
 		getProjectSshHost: () => undefined,
-		getProjectSshHostId: () => undefined,
 	}),
 }));
 vi.mock("@/lib/workspace/performance/workspacePerformance", () => ({

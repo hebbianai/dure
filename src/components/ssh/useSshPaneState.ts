@@ -8,14 +8,10 @@ import { useStore } from "@/store";
 export function useSshPaneState() {
   const sshHosts = useStore((s) => s.sshHosts);
   const projects = useStore((s) => s.projects);
-  const agents = useStore((s) => s.agents);
-  const sshStates = useStore((s) => s.sshStates);
   const activeDesktopId = useStore((s) => s.activeDesktopId);
   return {
     sshHosts,
     projects,
-    agents,
-    sshStates,
     activeDesktopId,
   };
 }

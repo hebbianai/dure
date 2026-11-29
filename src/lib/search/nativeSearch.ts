@@ -1,6 +1,5 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AppCommandRequest } from "@/lib/commands/appCommands";
-import type { SshConnection } from "@/lib/ssh/sshConnectionMark";
 
 const NATIVE_SEARCH_KINDS = [
 	"agent",
@@ -12,12 +11,6 @@ const NATIVE_SEARCH_KINDS = [
 ] as const;
 
 export type NativeSearchKind = (typeof NATIVE_SEARCH_KINDS)[number];
-
-/** What a result's status chip shows: an agent's display state, drawn with
- * the shared status mark and named by it, or an SSH transport state. */
-export type NativeSearchStatus =
-	| { readonly kind: "agent"; readonly state: AgentDisplayState }
-	| { readonly kind: "connection"; readonly state: SshConnection };
 
 type NativeSearchAction =
 	| {
@@ -63,7 +56,9 @@ export interface NativeSearchItem {
 	title: string;
 	detail?: string;
 	keywords?: readonly string[];
-	status?: NativeSearchStatus;
+	/** The agent display state its status chip shows, drawn with the shared
+	 * status mark and named by it. */
+	status?: AgentDisplayState;
 	/** Key-cap sequences, in the Shortcuts page's notation. */
 	shortcut?: readonly (readonly string[])[];
 	action: NativeSearchAction;
@@ -108,17 +103,9 @@ const AGENT_STATUS_BOOST: Record<AgentDisplayState, number> = {
 	unknown: 0,
 	exited: 0,
 };
-const CONNECTION_STATUS_BOOST: Record<SshConnection, number> = {
-	connecting: 12,
-	connected: 8,
-	closed: 0,
-};
 
-function statusBoost(status: NativeSearchStatus | undefined): number {
-	if (!status) return 0;
-	return status.kind === "agent"
-		? AGENT_STATUS_BOOST[status.state]
-		: CONNECTION_STATUS_BOOST[status.state];
+function statusBoost(status: AgentDisplayState | undefined): number {
+	return status ? AGENT_STATUS_BOOST[status] : 0;
 }
 
 function normalized(value: string): string {

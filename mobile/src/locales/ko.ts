@@ -59,6 +59,7 @@ export const ko: Record<string, string> = {
   "agents.status.unknown": "상태 확인 불가",
   "common.back": "뒤로",
   "common.close": "닫기",
+  "common.connected": "연결됨",
   "common.connecting": "연결 중",
   "common.disconnected": "연결 끊김",
   "common.exited": "종료됨",

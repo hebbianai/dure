@@ -871,7 +871,6 @@ describe("managed agent create contract", () => {
 			sessionCwd: { "source-session": "/repo/worktree" },
 			sessionAgent: { "source-session": "codex" },
 			sessionTitle: { "source-session": "old generation" },
-			sshMessages: { "source-session": "old transport" },
 		});
 		mocks.createManaged.mockResolvedValue({
 			state: "advanced",
@@ -909,7 +908,6 @@ describe("managed agent create contract", () => {
 		});
 		expect(committed.sessionAgent).not.toHaveProperty("source-session");
 		expect(committed.sessionTitle).not.toHaveProperty("source-session");
-		expect(committed.sshMessages).not.toHaveProperty("source-session");
 	});
 
 	it("does not treat a never-started exact conversation create as source recovery", async () => {

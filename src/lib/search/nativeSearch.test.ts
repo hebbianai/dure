@@ -68,8 +68,8 @@ describe("rankNativeSearchItems", () => {
 
 	it("honors scopes, limits, stable ordering, and live-status boosts", () => {
 		const candidates: NativeSearchItem[] = [
-			{ ...item("idle", "agent", "same"), status: { kind: "agent", state: "exited" } },
-			{ ...item("live", "agent", "same"), status: { kind: "agent", state: "working" } },
+			{ ...item("idle", "agent", "same"), status: "exited" },
+			{ ...item("live", "agent", "same"), status: "working" },
 			item("file", "file", "same"),
 		];
 		expect(
@@ -82,16 +82,16 @@ describe("rankNativeSearchItems", () => {
 });
 
 describe("live-status boosts", () => {
-	it("lifts what waits on the person above work, and work above an open SSH stream", () => {
+	it("lifts what waits on the person above work, and work above an idle agent", () => {
 		const ranked = rankNativeSearchItems(
 			[
-				{ ...item("ssh", "session", "same"), status: { kind: "connection", state: "connected" } },
-				{ ...item("work", "agent", "same"), status: { kind: "agent", state: "working" } },
-				{ ...item("input", "agent", "same"), status: { kind: "agent", state: "input" } },
+				{ ...item("idle", "agent", "same"), status: "waiting" },
+				{ ...item("work", "agent", "same"), status: "working" },
+				{ ...item("input", "agent", "same"), status: "input" },
 			],
 			"same",
 			3,
 		);
-		expect(ranked.map(({ id }) => id)).toEqual(["input", "work", "ssh"]);
+		expect(ranked.map(({ id }) => id)).toEqual(["input", "work", "idle"]);
 	});
 });

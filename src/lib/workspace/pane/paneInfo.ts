@@ -6,7 +6,7 @@ import type {
 	HmuxPaneHealth,
 	HmuxPaneHealthState,
 } from "@/lib/terminal/terminalHealth";
-import type { Agent, Project, Provider, SshState } from "@/types";
+import type { Agent, Project, Provider } from "@/types";
 
 export type PaneInfoSectionKey =
 	| "pane"
@@ -38,7 +38,6 @@ export type PaneInfoFieldKey =
 	| "lifecycle"
 	| "controlHealth"
 	| "paneHealth"
-	| "sshState"
 	| "diagnostic"
 	| "healthReason"
 	| "runtimeHost"
@@ -65,7 +64,6 @@ type PaneInfoValueKind =
 	| "lifecycle"
 	| "control-health"
 	| "pane-health"
-	| "ssh-state"
 	| "timestamp";
 
 export interface PaneInfoField {
@@ -115,7 +113,6 @@ export interface BuildPaneInfoModelInput {
 	sessionMetadata?: HmuxSessionSummary | null;
 	paneHealth?: HmuxPaneHealth;
 	effectivePaneHealth?: HmuxPaneHealthState;
-	sshState?: SshState;
 }
 
 function field(
@@ -267,7 +264,6 @@ export function buildPaneInfoModel(
 			input.effectivePaneHealth ?? input.paneHealth?.state,
 			"pane-health",
 		),
-		field("sshState", input.sshState, "ssh-state"),
 		field(
 			"diagnostic",
 			metadata?.diagnostic

@@ -32,7 +32,6 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { HeldPromptsBadge } from "@/components/agents/HeldPromptsBadge";
 import { ProgramStatusBadge } from "@/components/agents/ProgramStatusBadge";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
-import { StatusDot } from "@/components/ui/status-dot";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import { focusPanelContent } from "@/lib/workspace/dock/panelFocusHandoff";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
@@ -168,7 +167,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     spaces,
     project,
     gitError,
-    sshState,
     liveCwd,
     terminalTitle,
     sessionProvider,
@@ -510,7 +508,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         // rehost fences; Pane Info takes a fresh diagnostic snapshot on open.
         paneHealth: getHmuxHealthSnapshot(),
         effectivePaneHealth: hmuxBinding ? hmuxHealthState : undefined,
-        sshState,
       })
     : undefined;
 
@@ -605,21 +602,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
             <TriangleAlert className="size-3 text-status-warn" />
           </span>
         </Titled>
-      )}
-      {!rehostActions.rehostBusy && !agent && sshState && (
-        // Connected is steady green, terminal failures are destructive, and
-        // every in-between transport state pulses amber.
-        <StatusDot
-          tone={
-            sshState === "connected"
-              ? "run"
-              : sshState === "error" || sshState === "closed"
-                ? "error"
-                : "warn"
-          }
-          pulse={sshState !== "connected" && sshState !== "error" && sshState !== "closed"}
-          title={sshState}
-        />
       )}
       <span className="min-w-0 flex-1" aria-hidden="true" />
       {!rehostActions.rehostBusy && healthChip ? (
