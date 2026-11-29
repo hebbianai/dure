@@ -4,7 +4,6 @@ import {
   groupRows,
   matchesFilter,
   runState,
-  summarize,
   toRow,
 } from "./sessionRows";
 import type { RemoteSession } from "./sessions";
@@ -137,36 +136,6 @@ describe("groupRows", () => {
     const groups = groupRows([toRow(session({ workspace_id: "  " }))]);
     expect(groups[0]?.key).toBe("unknown");
     expect(groups[0]?.rows.length).toBe(1);
-  });
-});
-
-/**
- * `summarize`는 `t()`를 지나므로 결과가 로케일에 달려 있다. jsdom의
- * `navigator.language`는 "en-US"라서 여기서는 영어가 나온다. 한국어 원문으로
- * 비교하면 시험이 번역 표에 묶이고, 번역 하나 고칠 때마다 깨지는 시험은 로직이
- * 깨진 것과 구별되지 않는다 — 그래서 개수와 뜻만 검사한다.
- */
-describe("summarize", () => {
-  it("세션이 없으면 없다고 말한다", () => {
-    expect(summarize([])).toMatch(/No sessions|세션 없음/);
-  });
-
-  it("활성이 있으면 개수를 나눠 적는다", () => {
-    const text = summarize([
-      toRow(session({ session_id: "a", lifecycle: "ready" })),
-      toRow(session({ session_id: "b", lifecycle: "ended" })),
-    ]);
-    expect(text).toContain("2");
-    expect(text).toContain("1");
-  });
-
-  /**
-   * 이 앱은 워크트리를 모른다. 세션 수를 워크트리 수라고 부르면 숫자는
-   * 그럴듯하고 뜻은 틀리다 — 그런 문구를 만들지 않는다는 것을 못박는다.
-   */
-  it("세지 않은 것을 세었다고 하지 않는다", () => {
-    const text = summarize([toRow(session())]);
-    expect(text).not.toMatch(/워크트리|worktree|PR/);
   });
 });
 

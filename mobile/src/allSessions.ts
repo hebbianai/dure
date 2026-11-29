@@ -328,42 +328,6 @@ export function allSessionRows(input: {
   return flattenRows({ census: input.census, hubs: input.hubs });
 }
 
-/** One project inside a desktop — the sidebar's repository grouping. */
-export interface ProjectGroup {
-  readonly label: string;
-  readonly rows: UnifiedRow[];
-}
-
-/**
- * Split one desktop's rows into the projects the sidebar put them in.
- *
- * The desktop is the tab; the project is the heading under it. Both come from
- * the same placement the laptop published, so the phone and the sidebar break
- * the list at the same places.
- *
- * Rows with no project keep their order in a single unlabelled group rather
- * than being invented a heading. A group named for something the user never
- * created reads as a folder they forgot making.
- */
-export function groupByProject(rows: readonly UnifiedRow[]): ProjectGroup[] {
-  const groups: ProjectGroup[] = [];
-  const byLabel = new Map<string, ProjectGroup>();
-  // Insertion order, which is placement order — the rows arrive already sorted
-  // by `order`, so re-sorting here would fight the sidebar for the same axis.
-  for (const row of rows) {
-    const label = row.project.trim();
-    const existing = byLabel.get(label);
-    if (existing) {
-      existing.rows.push(row);
-      continue;
-    }
-    const group: ProjectGroup = { label, rows: [row] };
-    byLabel.set(label, group);
-    groups.push(group);
-  }
-  return groups;
-}
-
 /**
  * 묶음을 모를 때 쓰는, 묶지 않은 줄들.
  *

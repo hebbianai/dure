@@ -60,7 +60,6 @@ export const en: Record<string, string> = {
   "common.back": "Back",
   "common.close": "Close",
   "common.connecting": "Connecting",
-  "common.disconnected": "Disconnected",
   "common.exited": "Exited",
   "common.space": "Space",
   "common.unknown": "Unknown",
@@ -168,10 +167,8 @@ export const en: Record<string, string> = {
   "등록된 서버가 없습니다": "No servers configured",
 
   // 페어링
-  "QR 스캔으로 페어링": "Pair by scanning a QR code",
   "앱을 내려받는 주소입니다. 노트북에서 '이 컴퓨터와 페어링'을 눌러 다음 코드를 띄우세요.":
     "That is the app download address. On the laptop, press 'Pair with this computer' to bring up the next code.",
-  "QR 스캔": "Scan QR",
   "페어링 중…": "Pairing…",
   "책상에서 노트북 화면의 QR을 한 번 스캔하면, 이후로는 폰이 서버에 직접 연결합니다.":
     "Scan the QR on your laptop's screen once, at the desk. After that this phone reaches every server directly.",
@@ -209,7 +206,6 @@ export const en: Record<string, string> = {
     "Asks each registered server's `hmux mobile-gateway` for its session catalog.",
   "실행 중인 세션이 없습니다": "No sessions are running",
   "대답한 서버가 없습니다 — 아래 이유를 확인하세요": "No server answered — see the reasons below",
-  "대답하지 못한 서버 {count}대": "{count} servers did not answer",
   "hmux가 설치되어 있지 않습니다": "hmux is not installed there",
   "이 기기에 연결 정보가 없습니다": "This device has no way to connect",
   "연결하지 못했습니다": "Could not connect",
@@ -381,14 +377,7 @@ export const en: Record<string, string> = {
   "피드백 보내기": "Send feedback",
   "링크를 열지 못했습니다: {message}": "Could not open the link: {message}",
   "Dure {version}": "Dure {version}",
-  "진행 방법": "How it works",
-  "서버 · 확인 중": "Servers · checking",
-  "재개": "Resume",
-  "빠른 작업": "Quick actions",
-  "모든 세션": "All sessions",
   "세션 없음": "No sessions",
-  "세션 {total}개 · 활성 {live}개": "{total} session(s) · {live} live",
-  "세션 {total}개": "{total} session(s)",
   "뒤로": "Back",
   "다시 조회": "Look again",
   "아직 조회하지 않았습니다": "Not looked up yet",
@@ -405,16 +394,6 @@ export const en: Record<string, string> = {
   "밖에서도 연결됩니다": "Reachable from anywhere",
   "인터넷 릴레이가 없습니다 · 다시 페어링하세요":
     "No internet relay · Pair again",
-  "노트북에서 QR을 한 번 스캔하면, 그 뒤로는 폰이 그 컴퓨터의 에이전트 세션 목록을 직접 받아 옵니다.":
-    "Scan a QR from your laptop once. After that this phone fetches that computer's agent sessions itself.",
-  "노트북 앱에서 QR 열기": "Open the QR in the laptop app",
-  "설정 → 모바일. 릴레이를 켜 두면 같은 와이파이가 아니어도 붙습니다.":
-    "Settings → Mobile. Leave the relay on and it connects even off your Wi-Fi.",
-  "또는 노트북에서 명령 실행": "Or run the command on your laptop",
-  "hmux pair offline — 서버에 SSH로 붙는 다른 길이고, QR과 6글자 코드가 함께 나옵니다.":
-    "hmux pair offline — the other route, SSH straight to your servers; a QR and a six-character code appear together.",
-  "위 버튼으로 스캔": "Scan with the button above",
-  "어느 QR인지는 앱이 알아서 구별합니다.": "The app works out which kind of QR it is.",
   "노트북 화면의 QR을 한 번 스캔합니다. 컴퓨터 QR이면 그 컴퓨터의 세션 목록으로 바로 들어가고, `hmux pair offline` QR이면 이 기기에서 SSH 키를 만들어 공개키만 보냅니다.":
     "Scan the QR on your laptop's screen once. A computer QR takes you straight into that computer's session list; an `hmux pair offline` QR makes an SSH key here and sends only the public half.",
   "저장된 컴퓨터를 읽지 못했습니다: {message}": "Could not read the saved computers: {message}",
