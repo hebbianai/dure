@@ -1,11 +1,4 @@
-import {
-	type CSSProperties,
-	type ReactNode,
-	type RefObject,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
+import type { ReactNode } from "react";
 import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
@@ -231,7 +224,7 @@ export function AgentRow({
 			<span
 				className={cn(
 					"flex min-w-0 flex-1 flex-col gap-0.5",
-					card && actions !== undefined && CARD_FIRST_LINE_CLEARANCE,
+					card && CARD_FIRST_LINE_CLEARANCE,
 				)}
 			>
 				{path && (
@@ -284,8 +277,8 @@ export function AgentRow({
 
 /** A card's frame around its row button. A button cannot hold buttons, so the
  * card's controls sit beside it in the frame's top-trailing corner. They are
- * level with the first line, which keeps clear of them by their measured
- * width. The lines below run the card's full width. */
+ * level with the first line, which keeps clear of them (holdCardClearance).
+ * The lines below run the card's full width. */
 function AgentCardFrame({
 	actions,
 	children,
@@ -293,21 +286,12 @@ function AgentCardFrame({
 	actions?: ReactNode;
 	children: ReactNode;
 }) {
-	const controls = useRef<HTMLDivElement>(null);
-	const width = useInlineSize(controls, actions !== undefined);
 	return (
-		<div
-			className="relative min-w-0 rounded-lg bg-glass-tint inset-ring-1 inset-ring-glass-hairline has-[>button:hover]:bg-glass-tint-hover"
-			style={
-				width === undefined
-					? undefined
-					: ({ [CARD_ACTIONS_WIDTH]: `${width}px` } as CSSProperties)
-			}
-		>
+		<div className="relative min-w-0 rounded-lg bg-glass-tint inset-ring-1 inset-ring-glass-hairline has-[>button:hover]:bg-glass-tint-hover">
 			{children}
-			{actions && (
+			{actions !== undefined && (
 				<div
-					ref={controls}
+					ref={holdCardClearance}
 					data-slot="agent-card-actions"
 					className="absolute end-2 top-2.5 flex items-center gap-0.5"
 				>
@@ -318,34 +302,33 @@ function AgentCardFrame({
 	);
 }
 
-/** Carries the card controls' width to its first line. Tailwind reads
- * classes as written, so the clearance below names it literally. */
-const CARD_ACTIONS_WIDTH = "--agent-card-actions";
+/** How far the card's first line ends before its padding. It is unset, so
+ * zero, on a card without controls. */
+const CARD_CLEARANCE = "--agent-card-clearance";
 
-/** The card's first line ends this far before its padding, clear of the
- * controls: their width plus 4px. The frame insets them 8px where the row
- * insets its text 12px, and 8px separates the two. */
+/** The card's lines, first of all. Tailwind reads classes as written, so this
+ * names CARD_CLEARANCE literally. */
 const CARD_FIRST_LINE_CLEARANCE =
-	"[&>:first-child]:pe-[calc(var(--agent-card-actions,0px)+0.25rem)]";
+	"[&>:first-child]:pe-[var(--agent-card-clearance,0px)]";
 
-/** An element's rendered width, kept current as it changes. Undefined while
- * `active` is false or before the first measure. */
-function useInlineSize(
-	element: RefObject<HTMLElement | null>,
-	active: boolean,
-): number | undefined {
-	const [width, setWidth] = useState<number>();
-	useLayoutEffect(() => {
-		const target = element.current;
-		if (!active || !target) {
-			setWidth(undefined);
-			return;
-		}
-		const measure = () => setWidth(target.getBoundingClientRect().width);
-		measure();
-		const observer = new ResizeObserver(measure);
-		observer.observe(target);
-		return () => observer.disconnect();
-	}, [element, active]);
-	return width;
+/** Keeps the card's first line clear of the controls: their width plus 4px.
+ * The frame insets them 8px where the row insets its text 12px, and 8px
+ * separates the two. It writes straight to the frame, before the card first
+ * paints and again from every resize observation, which also lands before
+ * paint, so the line never trails a change in the controls by a frame. */
+function holdCardClearance(controls: HTMLDivElement | null) {
+	const frame = controls?.parentElement;
+	if (!controls || !frame) return;
+	const hold = () =>
+		frame.style.setProperty(
+			CARD_CLEARANCE,
+			`calc(${controls.getBoundingClientRect().width}px + 0.25rem)`,
+		);
+	hold();
+	const observer = new ResizeObserver(hold);
+	observer.observe(controls);
+	return () => {
+		observer.disconnect();
+		frame.style.removeProperty(CARD_CLEARANCE);
+	};
 }

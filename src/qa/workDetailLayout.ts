@@ -452,9 +452,6 @@ async function run(report: (phase: string, facts?: object) => void) {
 		expected: texts,
 		settled: () => columnFacts(key, texts).transcript.shows.every(Boolean),
 	});
-	/** Sets a phase up. A function it returns undoes the phase once it is
-	 * captured. */
-	type PhaseApply = () => unknown;
 	const diffBadge = {
 		added: 140,
 		deleted: 32,
@@ -492,7 +489,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	const phases: [
 		string,
 		string,
-		PhaseApply,
+		() => void | Promise<void>,
 		ReturnType<typeof ended>?,
 		(() => object)?,
 	][] = [
@@ -572,7 +569,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		],
 	];
 	for (const [phase, key, apply, transcript, measure] of phases) {
-		const undo = await apply();
+		await apply();
 		await holdTheme(phase);
 		// The app reads each worker's last prompt from its transcript on its
 		// own; a phase is measured once every open row shows it.
@@ -604,7 +601,6 @@ async function run(report: (phase: string, facts?: object) => void) {
 			...measure?.(),
 		});
 		await captured(home, phase);
-		if (typeof undo === "function") undo();
 	}
 	useWorkViewStore.setState({ pinned: [], selected: null });
 

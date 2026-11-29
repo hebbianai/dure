@@ -97,19 +97,26 @@ describe("AgentRow", () => {
 		expect(card.contains(controls)).toBe(false);
 		expect(controls.parentElement?.className).toContain("absolute");
 		expect(controls.parentElement?.parentElement).toBe(card.parentElement);
-		// Only the first line keeps clear of them; the lines below it run the
-		// card's full width.
+		// Only the first line keeps clear of them, by their width held on the
+		// frame from the moment they mount; the lines below run the card's
+		// full width.
 		const lines = card.lastElementChild as HTMLElement;
 		expect(lines.className).toContain(
-			"[&>:first-child]:pe-[calc(var(--agent-card-actions,0px)+0.25rem)]",
+			"[&>:first-child]:pe-[var(--agent-card-clearance,0px)]",
 		);
 		expect(lines.firstElementChild?.textContent).toBe("coordinator › lead");
+		const frame = card.parentElement as HTMLElement;
+		expect(frame.style.getPropertyValue("--agent-card-clearance")).toBe(
+			"calc(0px + 0.25rem)",
+		);
 		cleanup();
 		// A card without controls reserves nothing.
 		render(<AgentRow row={row} variant="card" />);
 		expect(
-			(screen.getByRole("button").lastElementChild as HTMLElement).className,
-		).not.toContain("--agent-card-actions");
+			(
+				screen.getByRole("button").parentElement as HTMLElement
+			).style.getPropertyValue("--agent-card-clearance"),
+		).toBe("");
 	});
 
 	it("adds nothing for facts it lacks", () => {
