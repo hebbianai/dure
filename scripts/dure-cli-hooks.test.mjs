@@ -1,7 +1,9 @@
-// dure hooks — SessionStart 훅 등록/해제의 계약.
-// 불변식: (1) additive — 타 훅(bd prime 등)을 절대 건드리지 않는다,
-// (2) 설치/삭제 대칭, (3) idempotent, (4) 깨진 settings.json은 손대지 않고
-// 실패, (5) --hook-json은 Dure pane 밖(세션 env 없음)에서 침묵한다.
+// dure hooks — removing the retired checkpoint SessionStart hook.
+// Invariants: (1) removal is additive-safe — other tools' hooks (bd prime and
+// the like) are never touched, (2) only providers that are present are
+// visited, (3) it is idempotent, (4) a broken settings file fails without
+// being modified, (5) `checkpoint --hook-json`, which old registrations still
+// call, stays a silent `{}` no-op everywhere.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,6 +15,10 @@ const CLI = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"../cli/dure.mjs",
 );
+const RETIRED_HOOK = {
+	type: "command",
+	command: "dure checkpoint --hook-json",
+};
 const temporaryDirectories = [];
 afterEach(() => {
 	for (const directory of temporaryDirectories.splice(0)) {
@@ -38,6 +44,12 @@ function run(cwd, args, env = {}) {
 	});
 }
 
+function temporaryRoot() {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
+	temporaryDirectories.push(root);
+	return root;
+}
+
 function writeRegistry(root, value) {
 	const appRoot = path.join(root, "app-home");
 	fs.mkdirSync(appRoot, { recursive: true });
@@ -47,170 +59,153 @@ function writeRegistry(root, value) {
 	);
 }
 
-function settingsIn(root) {
-	return JSON.parse(
-		fs.readFileSync(path.join(root, ".claude", "settings.json"), "utf8"),
+function writeJson(root, directory, file, value) {
+	fs.mkdirSync(path.join(root, directory), { recursive: true });
+	fs.writeFileSync(
+		path.join(root, directory, file),
+		typeof value === "string" ? value : JSON.stringify(value),
 	);
 }
 
+function readJson(root, directory, file) {
+	return JSON.parse(fs.readFileSync(path.join(root, directory, file), "utf8"));
+}
+
 describe("dure hooks", () => {
-	it("gemini settings.json에 additive로 동거하고 타 도구 훅을 보존한다", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
-		// gemini 설정은 훅 전용 파일이 아니다 — theme·타 도구 훅과 동거.
-		fs.mkdirSync(path.join(root, ".gemini"), { recursive: true });
-		fs.writeFileSync(
-			path.join(root, ".gemini", "settings.json"),
-			JSON.stringify({
-				theme: "Default",
-				hooks: {
-					BeforeAgent: [{ hooks: [{ type: "command", command: "orca-hook" }] }],
-				},
-			}),
-		);
-		expect(run(root, ["hooks", "install"]).status).toBe(0);
-		const gemini = JSON.parse(
-			fs.readFileSync(path.join(root, ".gemini", "settings.json"), "utf8"),
-		);
-		expect(gemini.theme).toBe("Default");
-		expect(gemini.hooks.BeforeAgent).toHaveLength(1);
-		expect(gemini.hooks.SessionStart).toHaveLength(1);
+	it("removes the retired Gemini hook and keeps the rest of settings.json", () => {
+		const root = temporaryRoot();
+		// Gemini's settings.json is not hook-only: theme and other tools' hooks live there.
+		writeJson(root, ".gemini", "settings.json", {
+			theme: "Default",
+			hooks: {
+				BeforeAgent: [{ hooks: [{ type: "command", command: "orca-hook" }] }],
+				SessionStart: [{ hooks: [RETIRED_HOOK] }],
+			},
+		});
 		expect(run(root, ["hooks", "uninstall"]).status).toBe(0);
-		const removed = JSON.parse(
-			fs.readFileSync(path.join(root, ".gemini", "settings.json"), "utf8"),
-		);
+		const removed = readJson(root, ".gemini", "settings.json");
+		expect(removed.theme).toBe("Default");
 		expect(removed.hooks.SessionStart).toBeUndefined();
 		expect(removed.hooks.BeforeAgent).toHaveLength(1);
 	});
 
-	it("설정 디렉터리가 없는 provider는 건너뛴다 — 없는 도구의 트리를 만들지 않는다", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
-		const result = run(root, ["hooks", "install"]);
+	it("skips providers whose settings directory is absent and creates nothing", () => {
+		const root = temporaryRoot();
+		const result = run(root, ["hooks", "uninstall"]);
 		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("Not registered (Claude Code)");
+		expect(result.stdout).not.toContain("Codex");
+		expect(result.stdout).not.toContain("Gemini");
+		expect(fs.existsSync(path.join(root, ".claude"))).toBe(false);
 		expect(fs.existsSync(path.join(root, ".codex"))).toBe(false);
 		expect(fs.existsSync(path.join(root, ".gemini"))).toBe(false);
-		// claude는 1차 provider라 항상 생성된다.
-		expect(settingsIn(root).hooks.SessionStart).toHaveLength(1);
 	});
 
-	it("codex 훅도 함께 등록·해제되고 타 도구 훅(orca류)을 보존한다", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
-		fs.mkdirSync(path.join(root, ".codex"), { recursive: true });
-		fs.writeFileSync(
-			path.join(root, ".codex", "hooks.json"),
-			JSON.stringify({
-				hooks: {
-					Stop: [{ hooks: [{ type: "command", command: "other-tool stop" }] }],
-				},
-			}),
-		);
-		expect(run(root, ["hooks", "install"]).status).toBe(0);
-		const codex = JSON.parse(
-			fs.readFileSync(path.join(root, ".codex", "hooks.json"), "utf8"),
-		);
-		expect(codex.hooks.SessionStart).toHaveLength(1);
-		expect(codex.hooks.SessionStart[0].matcher).toBe("startup|resume|clear");
-		expect(codex.hooks.Stop).toHaveLength(1); // 타 도구 훅 불가침
-		// claude 쪽도 같이 만들어졌다
-		expect(settingsIn(root).hooks.SessionStart).toHaveLength(1);
+	it("removes the retired Codex and Claude hooks and keeps other tools' hooks", () => {
+		const root = temporaryRoot();
+		writeJson(root, ".codex", "hooks.json", {
+			hooks: {
+				Stop: [{ hooks: [{ type: "command", command: "other-tool stop" }] }],
+				SessionStart: [{ matcher: "startup|resume|clear", hooks: [RETIRED_HOOK] }],
+			},
+		});
+		writeJson(root, ".claude", "settings.json", {
+			hooks: { SessionStart: [{ matcher: "", hooks: [RETIRED_HOOK] }] },
+		});
 		expect(run(root, ["hooks", "uninstall"]).status).toBe(0);
-		const removed = JSON.parse(
-			fs.readFileSync(path.join(root, ".codex", "hooks.json"), "utf8"),
-		);
-		expect(removed.hooks.SessionStart).toBeUndefined();
-		expect(removed.hooks.Stop).toHaveLength(1);
+		const codex = readJson(root, ".codex", "hooks.json");
+		expect(codex.hooks.SessionStart).toBeUndefined();
+		expect(codex.hooks.Stop).toHaveLength(1);
+		expect(readJson(root, ".claude", "settings.json")).toEqual({});
 	});
 
-	it("등록·해제가 대칭이고 타 훅을 보존한다", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
-		fs.mkdirSync(path.join(root, ".claude"), { recursive: true });
-		fs.writeFileSync(
-			path.join(root, ".claude", "settings.json"),
-			JSON.stringify({
-				hooks: {
-					SessionStart: [
-						{ matcher: "", hooks: [{ type: "command", command: "bd prime --hook-json" }] },
-					],
-				},
-				enabledPlugins: { x: true },
-			}),
-		);
-		expect(run(root, ["hooks", "install"]).status).toBe(0);
-		const installed = settingsIn(root);
-		expect(installed.hooks.SessionStart).toHaveLength(2);
-		expect(installed.enabledPlugins).toEqual({ x: true });
-		// idempotent
-		expect(run(root, ["hooks", "install"]).status).toBe(0);
-		expect(settingsIn(root).hooks.SessionStart).toHaveLength(2);
-		// 대칭 제거 — bd prime은 그대로
+	it("removes only the retired entry, keeps other hooks and is idempotent", () => {
+		const root = temporaryRoot();
+		writeJson(root, ".claude", "settings.json", {
+			hooks: {
+				SessionStart: [
+					{ matcher: "", hooks: [{ type: "command", command: "bd prime --hook-json" }] },
+					{ matcher: "", hooks: [RETIRED_HOOK] },
+				],
+			},
+			enabledPlugins: { x: true },
+		});
 		expect(run(root, ["hooks", "uninstall"]).status).toBe(0);
-		const removed = settingsIn(root);
+		const removed = readJson(root, ".claude", "settings.json");
 		expect(removed.hooks.SessionStart).toHaveLength(1);
 		expect(removed.hooks.SessionStart[0].hooks[0].command).toContain("bd prime");
+		expect(removed.enabledPlugins).toEqual({ x: true });
+		const again = run(root, ["hooks", "uninstall"]);
+		expect(again.status).toBe(0);
+		expect(again.stdout).toContain("Not registered (Claude Code)");
+		expect(readJson(root, ".claude", "settings.json")).toEqual(removed);
 	});
 
-	it("settings.json이 없으면 만들고, 깨져 있으면 손대지 않는다", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
-		expect(run(root, ["hooks", "install"]).status).toBe(0);
-		expect(
-			settingsIn(root).hooks.SessionStart[0].hooks[0].command,
-		).toBe("dure checkpoint --hook-json");
-		fs.writeFileSync(path.join(root, ".claude", "settings.json"), "{broken");
-		const result = run(root, ["hooks", "install"]);
+	it("leaves a broken settings.json untouched and fails", () => {
+		const root = temporaryRoot();
+		writeJson(root, ".claude", "settings.json", "{broken");
+		const result = run(root, ["hooks", "uninstall"]);
 		expect(result.status).not.toBe(0);
 		expect(
 			fs.readFileSync(path.join(root, ".claude", "settings.json"), "utf8"),
 		).toBe("{broken");
 	});
 
-	it("--hook-json은 Dure pane 밖에서 침묵한다 (전역 등록 안전성)", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
+	it.each([
+		["install", ["install"]],
+		["status", ["status"]],
+		["without a subcommand", []],
+	])(
+		"no longer installs or reports hooks: dure hooks %s prints usage only",
+		(_label, sub) => {
+			const root = temporaryRoot();
+			const result = run(root, ["hooks", ...sub]);
+			expect(result.status).toBe(0);
+			expect(result.stdout).toBe(
+				"dure hooks uninstall [--global]   Remove the checkpoint SessionStart hook older CLIs installed\n",
+			);
+			expect(fs.existsSync(path.join(root, ".claude"))).toBe(false);
+		},
+	);
+
+	it("--hook-json is silent outside a Dure pane (global registration safety)", () => {
+		const root = temporaryRoot();
 		const result = run(root, ["checkpoint", "--hook-json"]);
 		expect(result.status).toBe(0);
-		// no-op JSON — Gemini는 훅 stdout이 유효 JSON이어야 한다(빈 출력은 경고).
+		// No-op JSON: Gemini requires hook stdout to be valid JSON (empty output warns).
 		expect(result.stdout).toBe("{}\n");
 		expect(result.stderr).toBe("");
 	});
 
 	it.each([
-		["없는 레지스트리", undefined],
-		["깨진 레지스트리", "{broken"],
-		["현재 세션이 없는 레지스트리", { agents: [] }],
-		["원소가 깨진 레지스트리", { agents: [null] }],
-	])("--hook-json은 %s에서도 침묵한다", (_label, registry) => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
+		["a missing registry", undefined],
+		["a broken registry", "{broken"],
+		["a registry without the current session", { agents: [] }],
+		["a registry with a broken entry", { agents: [null] }],
+	])("--hook-json stays silent with %s", (_label, registry) => {
+		const root = temporaryRoot();
 		if (registry !== undefined) writeRegistry(root, registry);
 		const result = run(root, ["checkpoint", "--hook-json"], {
 			HMUX_SESSION_ID: "session-1",
 		});
 		expect(result.status).toBe(0);
-		// no-op JSON — Gemini는 훅 stdout이 유효 JSON이어야 한다(빈 출력은 경고).
 		expect(result.stdout).toBe("{}\n");
 		expect(result.stderr).toBe("");
 	});
 
 	it.each([
-		["잘못된 app channel", { DURE_APP_CHANNEL: "../escape" }],
-		["deprecated 호출 이름", { DURE_INVOKED_AS: "hebbian-ide" }],
-	])("--hook-json은 %s 환경도 외부로 새지 않는다", (_label, env) => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
+		["an invalid app channel", { DURE_APP_CHANNEL: "../escape" }],
+		["a deprecated invocation name", { DURE_INVOKED_AS: "hebbian-ide" }],
+	])("--hook-json does not leak %s", (_label, env) => {
+		const root = temporaryRoot();
 		const result = run(root, ["checkpoint", "--hook-json"], env);
 		expect(result.status).toBe(0);
-		// no-op JSON — Gemini는 훅 stdout이 유효 JSON이어야 한다(빈 출력은 경고).
 		expect(result.stdout).toBe("{}\n");
 		expect(result.stderr).toBe("");
 	});
 
-	it("실제 parser가 소비한 --hook-json은 fail-open으로 오인하지 않는다", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
+	it("does not treat a --hook-json the parser consumed as the fail-open hook", () => {
+		const root = temporaryRoot();
 		const result = run(root, ["checkpoint", "--agent", "--hook-json"], {
 			DURE_APP_CHANNEL: "../escape",
 		});
@@ -218,9 +213,8 @@ describe("dure hooks", () => {
 		expect(result.stderr).toContain("DURE_APP_CHANNEL");
 	});
 
-	it("빈 canonical channel도 legacy 값으로 대체하지 않는다", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
+	it("does not replace an empty canonical channel with the legacy value", () => {
+		const root = temporaryRoot();
 		const result = run(root, ["ls"], {
 			DURE_APP_CHANNEL: "",
 			HEBBIAN_APP_CHANNEL: "stable",
@@ -229,13 +223,12 @@ describe("dure hooks", () => {
 		expect(result.stderr).toContain("DURE_APP_CHANNEL");
 	});
 
-	it("--hook-json은 세션 안에서도 no-op JSON만 낸다 (체크포인트 폐기)", () => {
+	it("--hook-json emits only no-op JSON inside a session too (checkpoint retired)", () => {
 		// The checkpoint discipline retired 2026-08-27 — the line was never read
 		// and agent self-narration duplicated the attention authority. Hooks
 		// stay registered until uninstalled, so the command must keep emitting
 		// valid no-op JSON (Gemini requires parseable stdout).
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-hooks-"));
-		temporaryDirectories.push(root);
+		const root = temporaryRoot();
 		writeRegistry(root, {
 			agents: [
 				{

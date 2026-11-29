@@ -168,24 +168,24 @@ describe("agent tooling guidance", () => {
 		});
 	});
 
-	it("uses the doctor-owned provider hook command without reconstructing it", () => {
-		const hookReport = report("current", "current", true);
-		hookReport.dependencies.splice(1, 0, {
-			id: "codex-session-hook",
-			label: "Codex SessionStart hook",
+	it("uses a doctor-owned dependency command without reconstructing it", () => {
+		const dependencyReport = report("current", "current", true);
+		dependencyReport.dependencies.splice(1, 0, {
+			id: "example-dependency",
+			label: "Example dependency",
 			ok: false,
-			fixCommand: "dure hooks install --global",
+			fixCommand: "dure example install --global",
 		});
 
-		expect(deriveAgentToolingGuidance(hookReport)).toMatchObject({
+		expect(deriveAgentToolingGuidance(dependencyReport)).toMatchObject({
 			state: "partial",
 			actionCount: 1,
 			nextAction: {
 				target: "dependency",
 				operation: "install",
 				dependency: {
-					id: "codex-session-hook",
-					fixCommand: "dure hooks install --global",
+					id: "example-dependency",
+					fixCommand: "dure example install --global",
 				},
 			},
 		});

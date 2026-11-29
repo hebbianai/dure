@@ -29,7 +29,6 @@ mod discover;
 mod dropped_files;
 mod durable_window_exit;
 mod dure_cli_install;
-mod dure_checkpoint_backend;
 mod dure_backend_coordinator;
 mod dure_backend_transport;
 mod dure_client_view_identity;
@@ -2276,7 +2275,6 @@ pub fn run() {
             hmux_report_agent_state,
             app_caps,
             webview_storage::webview_storage_options,
-            dure_checkpoint_backend::dure_checkpoint_observe,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,

@@ -269,14 +269,6 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
     },
     FrontendRoute {
         method: Method::Post,
-        path: "/comment",
-        action: "comment",
-        waits_for_receipt: false,
-        scope: RouteScope::Report,
-        destructive: false,
-    },
-    FrontendRoute {
-        method: Method::Post,
         path: "/activity",
         action: "activity",
         waits_for_receipt: false,
@@ -1051,8 +1043,7 @@ pub fn start(
 
                 // POST actions are handled by the frontend, where DockView and the
                 // application store live.
-                // (/spawn = 에이전트 생성, /comment = 체크포인트 갱신,
-                //  /activity = herdr식 훅이 보고하는 "지금 하는 작업")
+                // (/spawn = 에이전트 생성, /activity = 훅이 보고하는 "지금 하는 작업")
                 if let Some(route) = frontend_route(&method, &url) {
                     serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
                     continue;
@@ -1142,9 +1133,8 @@ pub fn start(
                     continue;
                 }
                 // 한도는 report "토큰"의 트래픽에만 적용한다 — 라우트 기준으로
-                // 세면 report 폭주가 control 토큰의 /ping 생존 확인·/comment
-                // 체크포인트까지 429로 굶긴다(QA 하네스는 ping 실패를 서버
-                // 미기동으로 오판한다).
+                // 세면 report 폭주가 control 토큰의 /ping 생존 확인까지 429로
+                // 굶긴다(QA 하네스는 ping 실패를 서버 미기동으로 오판한다).
                 Some(RouteScope::Report) if presented == RouteScope::Report => {
                     if report_window_start.elapsed() > REPORT_RATE_WINDOW {
                         report_window_start = std::time::Instant::now();
@@ -2556,10 +2546,6 @@ mod tests {
         );
         assert_eq!(
             required_scope(&Method::Post, "/activity"),
-            Some(RouteScope::Report)
-        );
-        assert_eq!(
-            required_scope(&Method::Post, "/comment"),
             Some(RouteScope::Report)
         );
         assert_eq!(
