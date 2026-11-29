@@ -1131,6 +1131,27 @@ describe("closing a column", () => {
 		expect(document.activeElement).toBe(listRow("a"));
 	});
 
+	it("returns focus to the closed fold that holds an ended agent's row", () => {
+		useAgentAttention.setState({
+			displayStates: {
+				...useAgentAttention.getState().displayStates,
+				solo: "exited",
+			},
+		});
+		useWorkViewStore.getState().select("solo");
+		renderWork();
+		const fold = listRow("solo")?.closest("details");
+		expect(fold?.open).toBe(false);
+		fireEvent.click(
+			within(column("solo")).getByRole("button", { name: t("common.close") }),
+		);
+		expect(columnKeys()).toEqual([]);
+		expect(document.activeElement).toBe(fold?.querySelector("summary"));
+		expect(document.activeElement?.textContent).toBe(
+			`${t("work.list.ended")} · 1`,
+		);
+	});
+
 	it("returns focus to the nearest manager's row when the list folds the closed agent away", () => {
 		// The list shows top-level agents only, so c's row is folded under a.
 		useWorkViewStore.setState({ depth: "top", selected: "c" });

@@ -256,8 +256,9 @@ function WorkColumnActions({ column }: { column: WorkDetailColumnPlace }) {
 }
 
 /** Close a column (the store's closeColumn) and hand focus back to the Work
- * list: to the closed entry's row, or to its nearest manager's while the
- * list folds it away, so focus does not drop with the column. */
+ * list: to the closed entry's row (or the closed fold that holds it), or to
+ * its nearest manager's while the list leaves it out at this depth, so focus
+ * does not drop with the column. */
 function useCloseWorkColumn(): (key: string, from: Element) => void {
 	const relations = useAgentRelations();
 	return useCallback(

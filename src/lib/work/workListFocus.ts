@@ -10,8 +10,10 @@ export function workListIn(document: Document): Element | null {
 	return document.querySelector('[data-slot="work-list"]');
 }
 
-/** Focus the row of the first of `keys` that `list` shows; false when it
- * shows none of them (folded away, or gone). */
+/** Focus the first of `keys` the list holds: its row, or the summary of the
+ * fold that holds it closed, which is what a person sees in its place.
+ * False when the list holds none of them (left out at this depth, or gone)
+ * or none could take focus. */
 export function focusWorkListRow(
 	list: ParentNode | null | undefined,
 	keys: Iterable<string>,
@@ -21,12 +23,27 @@ export function focusWorkListRow(
 		const row = list.querySelector<HTMLElement>(
 			`[${ROW_KEY_ATTRIBUTE}="${CSS.escape(key)}"]`,
 		);
-		if (row) {
-			row.focus();
-			return true;
-		}
+		if (!row) continue;
+		const target = closedFoldSummary(row, list) ?? row;
+		target.focus();
+		if (target.ownerDocument.activeElement === target) return true;
 	}
 	return false;
+}
+
+/** The summary of the outermost closed fold around `row` inside `list`. A
+ * closed fold keeps its rows in the document but renders none, so they
+ * cannot take focus. */
+function closedFoldSummary(row: Element, list: ParentNode): HTMLElement | null {
+	let summary: HTMLElement | null = null;
+	for (
+		let fold = row.parentElement?.closest("details");
+		fold && list.contains(fold);
+		fold = fold.parentElement?.closest("details")
+	) {
+		if (!fold.open) summary = fold.querySelector(":scope > summary");
+	}
+	return summary;
 }
 
 /** The key of the row an event came from, when it came from a row. */

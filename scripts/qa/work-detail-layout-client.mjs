@@ -101,7 +101,8 @@ function verifyEnded(phase, transcript) {
 /** Every column ends its action row with the control that closes it, at the
  * column's trailing inset; a pinned one moves among the others and closes
  * by unpinning, the selection's pins or closes. Esc from a control closes
- * the selection's column, and each close gives focus back to its list row. */
+ * the selection's column, and each close gives focus back to the list: to
+ * the closed Ended fold that holds the row, or to the row once it shows. */
 function verifyColumns(phase, facts) {
   const { labels, controls } = facts;
   const actions = (key) => controls[key].actions.map(({ label, disabled }) => (disabled ? `${label} (off)` : label));
@@ -118,7 +119,8 @@ function verifyColumns(phase, facts) {
     assert.deepEqual(actions("qa-lead-many"), [labels.pin, labels.close]);
   } else if (phase === "closed-by-esc-dark") {
     assert.deepEqual(facts.columns, ["qa-lead-five", "qa-lead-few"], `${phase}: Esc did not close the selection's column`);
-    assert.equal(facts.focusedRow, "qa-lead-many", `${phase}: focus did not return to the closed agent's row`);
+    assert.ok(facts.focusedFold?.startsWith(`${labels.ended} · `),
+      `${phase}: focus did not return to the closed Ended fold holding the row (${facts.focusedFold}, ${facts.focusedRow})`);
   } else {
     assert.deepEqual(facts.columns, [], `${phase}: a column is left after closing both pins`);
     assert.equal(facts.empty, true, `${phase}: the empty detail does not show`);

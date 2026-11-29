@@ -244,7 +244,7 @@ function facts(key: string, beside: string, expected?: readonly string[]) {
 }
 
 /** Every column's controls in its action row, the detail's empty note, and
- * which Work list row has focus. */
+ * which Work list row, or which fold's summary, has focus. */
 function columnControls() {
 	const keys = Array.from(
 		document.querySelectorAll<HTMLElement>("[data-work-column]"),
@@ -282,6 +282,11 @@ function columnControls() {
 			focused.closest('[data-slot="work-list"]')
 				? (focused.dataset.agentRowKey ?? null)
 				: null,
+		focusedFold:
+			focused instanceof HTMLElement &&
+			focused.matches('[data-slot="work-list"] summary')
+				? focused.textContent
+				: null,
 		empty: Boolean(
 			document
 				.querySelector('[data-slot="work-detail"]')
@@ -293,6 +298,7 @@ function columnControls() {
 			pin: t("work.detail.pin"),
 			unpin: t("work.detail.unpin"),
 			close: t("common.close"),
+			ended: t("work.list.ended"),
 		},
 	};
 }
@@ -486,13 +492,18 @@ async function run(report: (phase: string, facts?: object) => void) {
 	}
 
 	// Closing columns: three side by side, then the selection's closed with
-	// Esc from a control inside it, then each pinned one closed with its
-	// close control, down to the empty detail.
+	// Esc from a control inside it (its ended row is in the closed Ended
+	// fold, so focus goes to the fold), then the fold opened and each pinned
+	// one closed with its close control, down to the empty detail.
 	const closeOf = (key: string) =>
 		column(key)?.querySelector<HTMLButtonElement>(
 			'[data-slot="work-column-actions"] button:last-of-type',
 		);
-	const columnPhases: [string, readonly string[], () => void][] = [
+	const columnPhases: [
+		string,
+		readonly string[],
+		() => void | Promise<void>,
+	][] = [
 		[
 			"columns-light",
 			[five, few, many],
@@ -519,7 +530,20 @@ async function run(report: (phase: string, facts?: object) => void) {
 		[
 			"empty-detail-light",
 			[],
-			() => {
+			async () => {
+				const fold = document.querySelector<HTMLDetailsElement>(
+					'[data-slot="work-list"] details:not([open])',
+				);
+				check(fold, "The Work list has no closed Ended fold");
+				fold.querySelector("summary")?.click();
+				await waitFor("The Ended fold did not open", () =>
+					Boolean(
+						fold.open &&
+							fold.querySelector(
+								`[data-agent-row-key="${CSS.escape(few)}"]`,
+							)?.getClientRects().length,
+					),
+				);
 				closeOf(five)?.click();
 				closeOf(few)?.click();
 			},
@@ -527,7 +551,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		["empty-detail-dark", [], () => {}],
 	];
 	for (const [phase, expected, apply] of columnPhases) {
-		apply();
+		await apply();
 		await holdTheme(phase);
 		await waitFor(`The ${phase} columns did not settle`, () => {
 			const keys = Array.from(
