@@ -17,8 +17,8 @@ export type AgentInputWhileWorking = "accepted" | "host_predates" | "idle_only";
 
 /** Both facts come from the generated projection, never a second list. The
  * Host still admits or refuses each prompt; this only lets a composer offer
- * Send during a turn, or say why it does not. It imports nothing else, so
- * the phone's build can share it. */
+ * Send during a turn, or say why it does not. The phone is told the same by
+ * its computer's catalog (`prompt_while_working`), from the adapter table. */
 export function agentInputWhileWorking(
 	provider: string,
 	hostCapabilities: readonly string[] | undefined,
