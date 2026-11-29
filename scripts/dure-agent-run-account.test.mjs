@@ -40,10 +40,22 @@ describe("Run account selection on the backend registry", () => {
     expect(error.message).toContain("recovery-ref (Work)");
     expect(error.message).toContain("dure recovery get codex --backend local");
   });
-  it("does not mask an app connection failure", async () => {
+  // #908: an app that accepts and closes connections must not stop a Run whose account the backend holds.
+  const unreachable=async () => { throw new AppControlClientError("client_request_failed","Dure client request failed: fetch failed"); };
+  it("launches a registered account when the app cannot be reached", async () => {
+    expect(await resolveAgentRunAccount({descriptor,providerId:"codex",account:"recovery-ref",backend,requestBackend,
+      requestClient:unreachable})).toEqual({kind:"credential_reference",reference_id:"recovery-ref",credential_generation:"generation-2"});
+  });
+  it("does not mask an app connection failure when the backend cannot resolve the account", async () => {
+    await expect(resolveAgentRunAccount({descriptor,providerId:"codex",account:"app-only",backend,requestBackend,
+      requestClient:unreachable})).rejects.toMatchObject({code:"client_request_failed"});
+    await expect(resolveAgentRunAccount({descriptor,providerId:"codex",account:"recovery-ref",requestClient:unreachable}))
+      .rejects.toMatchObject({code:"client_request_failed"});
+  });
+  it("never replaces the app's selected account while the app cannot be reached", async () => {
     requestBackend.mockClear();
-    await expect(resolveAgentRunAccount({descriptor,providerId:"codex",account:"recovery-ref",backend,requestBackend,
-      requestClient:async () => { throw new AppControlClientError("client_unavailable","down"); }})).rejects.toMatchObject({code:"client_unavailable"});
+    await expect(resolveAgentRunAccount({descriptor,providerId:"codex",backend,requestBackend,requestClient:unreachable}))
+      .rejects.toMatchObject({code:"client_request_failed"});
     expect(requestBackend).not.toHaveBeenCalled();
   });
 });

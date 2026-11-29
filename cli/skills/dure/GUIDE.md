@@ -298,6 +298,9 @@ including headless Runs. Use `dure run --account ACCOUNT_ID ...` to pin an exact
 app account, or `--account default` for the provider default. A CLI without a
 connected app supporting account selection uses the provider default when the
 option is omitted; an explicit unavailable account fails before launch.
+When the app cannot be reached, an account registered on the backend (`dure
+recovery get PROVIDER` lists them) still starts the Run; an omitted `--account`
+fails before launch, because the app's selected account is unknown.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.

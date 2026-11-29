@@ -2247,6 +2247,8 @@ A connected current app supplies its selected provider account, including headle
 It accepts app account IDs and the IDs registered on the backend, the same IDs
 runs switch-account accepts; dure recovery get PROVIDER lists registered IDs.
 Without account-selection support, omitted --account uses the provider default.
+A registered ID starts the Run even when the app cannot be reached; an omitted
+--account then fails before launch, because the app's selected account is unknown.
 The Run receipt executionProfile identifies the credential reference and generation.
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),

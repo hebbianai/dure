@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AppControlClientError, requestAppControl } from "./app-control-client.mjs";
+import { AppControlClientError, isAppConnectionError, requestAppControl } from "./app-control-client.mjs";
 import {
   agentSpawnErrorReport,
   agentSpawnQueryExitCode,
@@ -100,7 +100,18 @@ function plannedInteractionProfile(receipt) {
   return plan?.sessionId !== undefined ? "native_cli" : null;
 }
 
-/** Resolve a non-secret, generation-pinned credential before Run preview. */
+/** App failures after which the backend registry still decides an explicit account. */
+function backendRegistryDecides(error) {
+  return error?.code === "agent_launch_account_unavailable" || isAppConnectionError(error);
+}
+
+/**
+ * Resolve a non-secret, generation-pinned credential before Run preview. The
+ * app decides while it answers. An explicit account it does not list, or asks
+ * about while it cannot be reached, resolves through the backend registry. An
+ * omitted account is the app's selection, so an unreachable app stops the Run
+ * instead of silently changing its account.
+ */
 export async function resolveAgentRunAccount({ descriptor, providerId, backendProfileId, account, backend,
   requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
   if (account === "default") return { kind: "provider_default" };
@@ -110,12 +121,13 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
     try {
       return await resolveAppRunAccount({ descriptor, providerId, backendProfileId, account, requestClient });
     } catch (error) {
-      if (account === undefined || error?.code !== "agent_launch_account_unavailable") throw error;
+      if (account === undefined || !backendRegistryDecides(error)) throw error;
       appError = error;
     }
   } else if (account === undefined) return { kind: "provider_default" };
   // runs switch-account launches any account registered on the backend, so a
-  // Run accepts the same IDs even when the app lists the account under another.
+  // Run accepts the same IDs even when the app lists the account under another
+  // or cannot be reached.
   if (!backend?.profile) throw appError;
   let profiles;
   try {
@@ -129,6 +141,8 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
   if (matches.length === 1) {
     return { kind: "credential_reference", reference_id: account, credential_generation: matches[0].credentialGeneration };
   }
+  // The app may list an account the backend does not, so its outage stays the cause.
+  if (isAppConnectionError(appError)) throw appError;
   throw new AppControlClientError("agent_launch_account_unavailable", registeredAccountUnavailableMessage({
     providerId, account, profiles, backendId: backend.profile.id }));
 }
