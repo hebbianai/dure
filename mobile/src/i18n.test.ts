@@ -45,6 +45,7 @@ describe("mobile message resolution", () => {
 			"home.row.managedNeedYou",
 			"home.row.managedWorking",
 			"home.row.continuesAt",
+			"chat.copyCode",
 		]) {
 			expect(t(id)).not.toBe(id);
 		}

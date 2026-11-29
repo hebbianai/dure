@@ -1,5 +1,6 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { COPY_FEEDBACK_MS } from "@/lib/ui/copyFeedback";
 
 export type CopyFeedbackStatus = "idle" | "copied" | "failed";
 
@@ -24,7 +25,7 @@ export function useCopyFeedback(options?: UseCopyFeedbackOptions): {
 	status: CopyFeedbackStatus;
 	copy: (text: string) => Promise<Exclude<CopyFeedbackStatus, "idle">>;
 } {
-	const resetMs = options?.resetMs ?? 1_800;
+	const resetMs = options?.resetMs ?? COPY_FEEDBACK_MS;
 	const write = options?.write ?? writeText;
 	const [status, setStatus] = useState<CopyFeedbackStatus>("idle");
 	const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
