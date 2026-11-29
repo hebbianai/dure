@@ -5,8 +5,11 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   hmuxSession as numberedFixtureSession,
@@ -16,12 +19,68 @@ import {
 import { installRemoteBackendFixture as installSshBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 
 const temporaryRoots = [];
+const servers = [];
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))));
   for (const root of temporaryRoots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+/** A connected-app stand-in on loopback; the CLI runs asynchronously so it can answer. */
+async function startAppFixture(root, capabilities, respond) {
+  const requests = [];
+  const server = createServer((incoming, response) => {
+    let body = "";
+    incoming.setEncoding("utf8");
+    incoming.on("data", (chunk) => {
+      body += chunk;
+    });
+    incoming.on("end", () => {
+      requests.push({ url: incoming.url, body: JSON.parse(body) });
+      const result = respond(requests.at(-1));
+      response.writeHead(result.status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(result.body));
+    });
+  });
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  writeFileSync(
+    join(root, "server.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      apiVersion: 1,
+      packageVersion: "0.1.4",
+      buildId: "0.1.4+fixture",
+      port: server.address().port,
+      token: "client-control-token",
+      channel: "stable",
+      generation: "client-generation-1",
+      capabilities,
+      processId: 42,
+    }),
+  );
+  return requests;
+}
+
+function runCliAsync(root, hmux, args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("../cli/dure.mjs", import.meta.url)), ...args], {
+      env: { PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
 
 function temporaryRoot() {
   const root = mkdtempSync(join(tmpdir(), "dure-spaces-"));
@@ -479,6 +538,82 @@ describe("dure spaces list/show", () => {
     expect(cells["term:live"]).toMatchObject({ LIVE: "alive", IDLE: "2m 5s", SESSION: "workspace-1/session-1" });
     expect(cells["term:gone"]).toMatchObject({ LIVE: "exited", IDLE: "-", SESSION: "workspace-2/session-2" });
     expect(cells["browser:docs"]).toMatchObject({ STATE: "unavailable", LIVE: "-", IDLE: "-", SESSION: "-" });
+  });
+
+  it("closes exactly the panes dure spaces show reports exited, after listing them first (#634)", async () => {
+    const root = temporaryRoot();
+    const sessionBinding = (index) => ({
+      ...binding("local", "local"),
+      workspaceId: `workspace-${index}`,
+      sessionId: `session-${index}`,
+    });
+    writeRegistry(
+      root,
+      clientPresentation([
+        {
+          id: "desk-tidy",
+          name: "Tidy",
+          kind: "desktop",
+          panes: [
+            pane("term:live", sessionBinding(1)),
+            pane("term:gone", sessionBinding(2)),
+            pane("term:missing", sessionBinding(3)),
+            { id: "browser:docs", type: "browser", component: "browser", agentId: null, binding: null },
+          ],
+        },
+      ]),
+      "local",
+      { includeAgent: false },
+    );
+    const exited = {
+      lifecycle: "exited",
+      health: "exited",
+      manifestLifecycle: "exited",
+      effectiveLifecycle: "exited",
+      exit: { kind: "normal", exit_code: 0 },
+    };
+    const hmux = installCanonicalHmuxStub(root, [
+      numberedFixtureSession(1),
+      numberedFixtureSession(2, exited),
+    ]);
+    const requests = await startAppFixture(
+      root,
+      ["pane.close_expected_binding_v1"],
+      () => ({ status: 200, body: { ok: true, closed: { panelId: "term:gone", mode: "persisted" } } }),
+    );
+
+    const preview = await runCliAsync(root, hmux, ["client", "pane", "close", "--space-id", "desk-tidy", "--exited"]);
+    expect(preview.status, `${preview.stdout}\n${preview.stderr}`).toBe(0);
+    expect(preview.stdout).toContain("1 pane in Space Tidy (desk-tidy) has an exited session. Nothing was closed (dry run).");
+    expect(preview.stdout).toContain("term:gone\tterminal\t-\tworkspace-2/session-2");
+    expect(preview.stdout).not.toContain("term:live");
+    // A session missing from the catalog is stale, not proof that it exited.
+    expect(preview.stdout).not.toContain("term:missing");
+    expect(requests).toEqual([]);
+
+    const closed = await runCliAsync(root, hmux, [
+      "client", "pane", "close", "--space-id", "desk-tidy", "--exited", "--yes", "--json",
+    ]);
+    expect(closed.status, `${closed.stdout}\n${closed.stderr}`).toBe(0);
+    expect(JSON.parse(closed.stdout)).toMatchObject({
+      kind: "dure.client_pane.close_selection",
+      dryRun: false,
+      selected: [{ panelId: "term:gone", binding: sessionBinding(2) }],
+      closed: [{ panelId: "term:gone", mode: "persisted" }],
+      failed: [],
+    });
+    expect(requests).toEqual([
+      {
+        url: "/pane/close",
+        body: {
+          targetPanelId: "term:gone",
+          spaceId: "desk-tidy",
+          desktopId: "desk-tidy",
+          expectedBinding: sessionBinding(2),
+          confirm: true,
+        },
+      },
+    ]);
   });
 
   it("keeps a bound pane current when unrelated session history is truncated", () => {

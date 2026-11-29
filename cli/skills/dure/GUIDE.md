@@ -675,7 +675,19 @@ To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
 session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
 panes no window has mounted; `client pane state` answers only mounted panes and
 returns `pane_not_found` for the rest. Close a pane whose session exited with
-`client pane close`.
+`client pane close`, or every such pane in the Space at once:
+
+```sh
+dure client pane close --space-id <space-id> --exited        # lists them, closes nothing
+dure client pane close --space-id <space-id> --exited --yes  # closes the listed panes
+```
+
+`--exited` selects only panes whose session `spaces show` reports `exited`;
+`stale` and `unknown` sessions may still be running and are never selected.
+Each close names the session it selected, so a pane rebound since the listing
+is refused with `pane_changed`. Sessions and their history are untouched.
+Closing requires an app advertising `pane.close_expected_binding_v1`; the
+listing works with any app. Exit code 1 means some listed panes were not closed.
 
 Open a local report or document with the same file viewer as the GUI:
 
