@@ -98,10 +98,13 @@ impl Changes for HubFollow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::conversation::{ApprovalAnswerRequest, PromptRequest, TranscriptRequest};
+    use crate::hub::conversation::{
+        ApprovalAnswerRequest, ImageRequest, PromptRequest, TranscriptRequest,
+    };
     use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
     use dure_hub_protocol::conversation::{
-        read_watch_event, HubAgentPromptResult, HubConversationTranscriptResult,
+        read_watch_event, HubAgentPromptResult, HubConversationImageResult,
+        HubConversationTranscriptResult,
     };
     use dure_hub_protocol::watch::WatchSignal;
     use std::sync::mpsc::{channel, Receiver};
@@ -148,6 +151,9 @@ mod tests {
         }
         fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
             unreachable!("a watch writes nothing")
+        }
+        fn image(&self, _: ImageRequest) -> HubConversationImageResult {
+            unreachable!("a watch reads no image")
         }
         fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
             self.asked.lock().unwrap().push(request);
@@ -277,6 +283,9 @@ mod tests {
         }
         fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
             unreachable!("the phone only reads")
+        }
+        fn image(&self, _: ImageRequest) -> HubConversationImageResult {
+            unreachable!("the phone only reads the transcript")
         }
         fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
             transcript_follow::follow_for_hub(self.path.clone(), self.conversation())
