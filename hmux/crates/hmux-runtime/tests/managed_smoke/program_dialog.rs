@@ -212,10 +212,10 @@ fn a_fresh_brief_behind_a_dialog_that_never_closes_ends_at_its_budget() {
     fs::write(marker(&fixture, "open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
-    // The client keeps 100 ms of its timeout for the receipt and gives the
+    // The client keeps a margin of its timeout for the receipt and gives the
     // Host the rest as the brief's wait.
     let timeout = Duration::from_millis(1500);
-    let budget = timeout - Duration::from_millis(100);
+    let budget = timeout - hmux_client::agent_prompt_receipt_margin(timeout);
     let mut surface = fixture.surface();
     let started = Instant::now();
     let refused = surface
