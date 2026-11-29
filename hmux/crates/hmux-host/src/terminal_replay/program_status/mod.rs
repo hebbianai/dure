@@ -3,10 +3,10 @@
 //! A program asks whether its terminal speaks the protocol (`OSC 7501;?`) and,
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
-//! itself, as trustworthy as the screen it draws: they never change the
-//! provider's lifecycle, activity, attention or completed turns, and they are
-//! published only beside a running agent. The Host reads them in three places,
-//! all through `TerminalReplay::program_state`:
+//! itself, as trustworthy as the screen it draws: they never change what the
+//! provider reported (its lifecycle, activity, attention or completed turns),
+//! and they are published only beside a running agent. The Host reads them
+//! in four places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -14,7 +14,10 @@
 //! - during a turn it admits a prompt only while the program says `working`;
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, and the program reporting itself at rest afterwards ends that
-//!   Enter's wait (`TerminalReplay::program_status_changed`).
+//!   Enter's wait (`TerminalReplay::program_status_changed`);
+//! - a dialog the program reports open that nothing else reports is
+//!   published as a wait on the person, over the provider's state rather
+//!   than folded into it (see `terminal_dialog`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
@@ -26,7 +29,8 @@ use super::agent_runtime::InputAcknowledgement;
 use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
+    ProgramStatusProjection, ProgramStatusState,
 };
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
@@ -54,6 +58,15 @@ const FILTERS: &[OscFilter] = &[
 pub(super) struct ProgramStatus {
     scanner: OscScanner,
     records: ProgramStatusRecords,
+    /// The dialog the root record reports open, while it does.
+    open_dialog: Option<OpenDialog>,
+}
+
+/// One dialog the program reports open: of which kind, and since when.
+#[derive(Clone, Copy, Debug)]
+struct OpenDialog {
+    kind: Option<ProgramStatusBlockedKind>,
+    since: Instant,
 }
 
 impl Default for ProgramStatus {
@@ -61,6 +74,7 @@ impl Default for ProgramStatus {
         Self {
             scanner: OscScanner::new(FILTERS),
             records: ProgramStatusRecords::default(),
+            open_dialog: None,
         }
     }
 }
@@ -73,10 +87,23 @@ pub(super) struct ProgramStatusIngest {
 }
 
 impl ProgramStatus {
-    /// Applies one serialized PTY read in stream order.
-    pub(super) fn ingest(&mut self, bytes: &[u8]) -> ProgramStatusIngest {
-        let Self { scanner, records } = self;
+    /// Applies one serialized PTY read in stream order, received at `now`.
+    pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
+        let Self {
+            scanner,
+            records,
+            open_dialog,
+        } = self;
         let mut ingest = ProgramStatusIngest::default();
+        // Each change is followed on its own, so a dialog that closes and
+        // opens again within one read is a new dialog.
+        let mut changed = |records: &ProgramStatusRecords, changed: bool| {
+            if changed {
+                ingest.records_changed = true;
+                follow_blocked(records, open_dialog, now);
+            }
+        };
+        let mut probe_reply_owed = None;
         scanner.ingest(bytes, |event| match event {
             OscScanEvent::Osc {
                 filter: PROGRAM_STATUS,
@@ -91,16 +118,18 @@ impl ProgramStatus {
                 match report::parse(&payload[PROGRAM_STATUS_PREFIX.len()..]) {
                     // One reply per read at most: replayed or pasted probes
                     // cannot amplify into more PTY input than they occupy.
-                    Some(ProgramStatusCommand::Query) if ingest.probe_reply.is_empty() => {
-                        ingest.probe_reply = probe_reply(terminator);
+                    Some(ProgramStatusCommand::Query) if probe_reply_owed.is_none() => {
+                        probe_reply_owed = Some(probe_reply(terminator));
                         records.mark_probe_answered();
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
-                        ingest.records_changed |= records.report(id, record);
+                        let report = records.report(id, record);
+                        changed(records, report);
                     }
                     Some(ProgramStatusCommand::Clear { id }) => {
-                        ingest.records_changed |= records.clear(&id);
+                        let clear = records.clear(&id);
+                        changed(records, clear);
                     }
                 }
             }
@@ -110,12 +139,19 @@ impl ProgramStatus {
                 ..
             } => {
                 if is_prompt_start(&payload[PROMPT_MARK_PREFIX.len()..]) {
-                    ingest.records_changed |= records.end_activity();
+                    let ended = records.end_activity();
+                    changed(records, ended);
                 }
             }
             OscScanEvent::Osc { .. } => {}
-            OscScanEvent::FullReset => ingest.records_changed |= records.clear_all(),
+            OscScanEvent::FullReset => {
+                let cleared = records.clear_all();
+                changed(records, cleared);
+            }
         });
+        if let Some(reply) = probe_reply_owed {
+            ingest.probe_reply = reply;
+        }
         ingest
     }
 
@@ -141,16 +177,55 @@ impl ProgramStatus {
 
     /// An agent started, possibly after it reported (#901). Removes what an
     /// earlier command may have reported and returns whether any record was
-    /// removed.
+    /// removed. A dialog the agent kept stays dated from its report; one that
+    /// was removed is no longer open.
     pub(super) fn agent_started(&mut self, now: Instant) -> bool {
-        self.records.keep_for_starting_agent(now)
+        let removed = self.records.keep_for_starting_agent(now);
+        follow_blocked(&self.records, &mut self.open_dialog, now);
+        removed
+    }
+
+    /// Since when the program has reported its current dialog open
+    /// (`blocked`), while it still does. A blocked report of the same kind
+    /// keeps the time; one of another kind is another dialog, such as the
+    /// permission prompt a program draws once the person answered the last.
+    pub(super) fn blocked_since(&self) -> Option<Instant> {
+        self.open_dialog.map(|dialog| dialog.since)
+    }
+
+    /// The person submitted or pressed Escape while the program reported a
+    /// dialog open. That may have answered it, and the program may already
+    /// show the next one under the same report, so the dialog still reported
+    /// is dated from now.
+    pub(super) fn restart_dialog(&mut self, now: Instant) {
+        if let Some(dialog) = &mut self.open_dialog {
+            dialog.since = now;
+        }
     }
 
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
+        self.open_dialog = None;
         self.records.clear_all()
     }
+}
+
+/// Follows the root record after one change: the dialog it reports open,
+/// dated from its first report and from any change of kind.
+fn follow_blocked(
+    records: &ProgramStatusRecords,
+    open_dialog: &mut Option<OpenDialog>,
+    now: Instant,
+) {
+    let kind = records
+        .root()
+        .filter(|root| root.state == ProgramStatusState::Blocked)
+        .map(|root| root.blocked_kind);
+    *open_dialog = kind.map(|kind| match *open_dialog {
+        Some(open) if open.kind == kind => open,
+        _ => OpenDialog { kind, since: now },
+    });
 }
 
 impl TerminalReplay {
@@ -173,8 +248,9 @@ impl TerminalReplay {
     /// Nothing the provider reported changes, so semantic idle age stays put.
     pub(super) fn program_status_changed(
         &mut self,
+        now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        let projection = self.republish_presentation()?;
+        let projection = self.republish_presentation(now)?;
         if matches!(
             self.program_state(),
             Some(ProgramStatusState::Idle | ProgramStatusState::Done | ProgramStatusState::Error)
@@ -225,6 +301,10 @@ mod tests {
     use super::*;
     use crate::local_protocol::{ProgramStatusBlockedKind, ProgramStatusState};
 
+    fn at() -> Instant {
+        Instant::now()
+    }
+
     fn state(status: &ProgramStatus) -> Option<ProgramStatusState> {
         status.root().map(|root| root.state)
     }
@@ -233,17 +313,17 @@ mod tests {
     fn a_probe_is_answered_once_per_read_with_its_own_terminator() {
         let mut status = ProgramStatus::default();
         assert_eq!(
-            status.ingest(b"\x1b]7501;?\x1b\\").probe_reply,
+            status.ingest(b"\x1b]7501;?\x1b\\", at()).probe_reply,
             b"\x1b]7501;?\x1b\\"
         );
         assert_eq!(
-            status.ingest(b"\x1b]7501;?\x07").probe_reply,
+            status.ingest(b"\x1b]7501;?\x07", at()).probe_reply,
             b"\x1b]7501;?\x07"
         );
-        let repeated = status.ingest(&b"\x1b]7501;?\x07".repeat(50));
+        let repeated = status.ingest(&b"\x1b]7501;?\x07".repeat(50), at());
         assert_eq!(repeated.probe_reply, b"\x1b]7501;?\x07");
         assert!(!repeated.records_changed);
-        assert!(status.ingest(b"plain output").probe_reply.is_empty());
+        assert!(status.ingest(b"plain output", at()).probe_reply.is_empty());
     }
 
     #[test]
@@ -251,6 +331,7 @@ mod tests {
         let mut status = ProgramStatus::default();
         let ingest = status.ingest(
             b"\x1b]7501;state=working:app=claude-code\x07\x1b]133;A;redraw=0\x07\x1b]7501;state=blocked:kind=permission\x1b\\",
+            at(),
         );
         assert!(ingest.records_changed);
         let root = status.root().unwrap();
@@ -260,18 +341,18 @@ mod tests {
             Some(ProgramStatusBlockedKind::Permission)
         );
 
-        assert!(status.ingest(b"\x1b]133;A\x07").records_changed);
+        assert!(status.ingest(b"\x1b]133;A\x07", at()).records_changed);
         assert_eq!(state(&status), None, "a new prompt ends a blocked record");
 
-        status.ingest(b"\x1b]7501;state=done\x07\x1b]133;A\x07");
+        status.ingest(b"\x1b]7501;state=done\x07\x1b]133;A\x07", at());
         assert_eq!(state(&status), Some(ProgramStatusState::Done));
         assert!(
             !status
-                .ingest(b"\x1b]133;B\x07\x1b]133;D;0\x07")
+                .ingest(b"\x1b]133;B\x07\x1b]133;D;0\x07", at())
                 .records_changed
         );
 
-        assert!(status.ingest(b"\x1bc").records_changed);
+        assert!(status.ingest(b"\x1bc", at()).records_changed);
         assert_eq!(state(&status), None, "RIS removes every record");
     }
 
@@ -287,12 +368,12 @@ mod tests {
         for terminator in [b"\x07".as_slice(), b"\x1b\\"] {
             assert!(
                 !status
-                    .ingest(&report(terminator, MAX_SEQUENCE_BYTES + 1))
+                    .ingest(&report(terminator, MAX_SEQUENCE_BYTES + 1), at())
                     .records_changed
             );
             assert!(
                 status
-                    .ingest(&report(terminator, MAX_SEQUENCE_BYTES))
+                    .ingest(&report(terminator, MAX_SEQUENCE_BYTES), at())
                     .records_changed
             );
             status.clear();
@@ -303,8 +384,103 @@ mod tests {
     fn clearing_reports_whether_anything_was_removed() {
         let mut status = ProgramStatus::default();
         assert!(!status.clear());
-        status.ingest(b"\x1b]7501;state=error\x07");
+        status.ingest(b"\x1b]7501;state=error\x07", at());
         assert!(status.clear());
         assert_eq!(state(&status), None);
+    }
+
+    #[test]
+    fn a_dialog_is_dated_from_its_first_blocked_report_until_it_ends() {
+        let mut status = ProgramStatus::default();
+        let opened = at();
+        status.ingest(b"\x1b]7501;state=working\x07", opened);
+        assert_eq!(status.blocked_since(), None);
+
+        status.ingest(b"\x1b]7501;state=blocked\x07", opened);
+        assert_eq!(status.blocked_since(), Some(opened));
+        let later = opened + std::time::Duration::from_secs(5);
+        status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", later);
+        assert_eq!(
+            status.blocked_since(),
+            Some(opened),
+            "another report of the same dialog keeps its time"
+        );
+        status.ingest(b"plain output", later);
+        assert_eq!(status.blocked_since(), Some(opened));
+        status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", later);
+        assert_eq!(
+            status.blocked_since(),
+            Some(later),
+            "a dialog of another kind is another dialog"
+        );
+        let answered = later + std::time::Duration::from_secs(1);
+        status.restart_dialog(answered);
+        assert_eq!(
+            status.blocked_since(),
+            Some(answered),
+            "a submit or Escape dates the dialog still reported anew"
+        );
+
+        status.ingest(b"\x1b]7501;state=done\x07", later);
+        assert_eq!(status.blocked_since(), None);
+        status.ingest(b"\x1b]7501;state=blocked\x07", later);
+        assert_eq!(status.blocked_since(), Some(later), "a new dialog");
+        status.ingest(b"\x1b]133;A\x07", later);
+        assert_eq!(status.blocked_since(), None, "a new prompt ends it");
+
+        status.ingest(b"\x1b]7501;state=blocked\x07", later);
+        status.clear();
+        assert_eq!(status.blocked_since(), None);
+
+        // A dialog that closes and opens again within one read is new.
+        status.ingest(b"\x1b]7501;state=blocked\x07", opened);
+        status.ingest(
+            b"\x1b]7501;state=done\x07\x1b]7501;state=blocked\x07",
+            later,
+        );
+        assert_eq!(status.blocked_since(), Some(later));
+    }
+
+    /// A starting agent keeps what it reported before the Host saw it start
+    /// (#901), and with it the time its dialog opened. A dialog an earlier
+    /// command reported goes with that command's records.
+    #[test]
+    fn a_starting_agent_keeps_its_dialogs_time_and_drops_an_earlier_commands() {
+        const PROBE: &[u8] = b"\x1b]7501;?\x1b\\";
+        const BLOCKED: &[u8] = b"\x1b]7501;state=blocked\x07";
+        let opened = at();
+        let started = opened + std::time::Duration::from_secs(1);
+
+        let mut direct = ProgramStatus::default();
+        direct.direct_launch();
+        direct.ingest(PROBE, opened);
+        direct.ingest(BLOCKED, opened);
+        direct.agent_started(started);
+        assert_eq!(
+            direct.blocked_since(),
+            Some(opened),
+            "the agent's own dialog keeps its time"
+        );
+
+        // `tool; claude`: the tool probed and reported before the agent's
+        // own probe.
+        let mut chained = ProgramStatus::default();
+        chained.seen_without_agent(started + std::time::Duration::from_secs(2));
+        chained.ingest(PROBE, opened);
+        chained.ingest(BLOCKED, opened);
+        chained.ingest(PROBE, opened);
+        assert!(chained.agent_started(started));
+        assert_eq!(
+            chained.blocked_since(),
+            None,
+            "the tool's dialog went with its records"
+        );
+        let reported = started + std::time::Duration::from_secs(5);
+        chained.ingest(BLOCKED, reported);
+        assert_eq!(
+            chained.blocked_since(),
+            Some(reported),
+            "the agent's dialog is dated from its own report"
+        );
     }
 }

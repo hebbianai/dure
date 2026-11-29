@@ -57,6 +57,9 @@ export interface HomeRow extends SpacesFacetSource {
 	/** When the computer's backend continues the agent by itself after its
 	 * usage limit resets, while it waits for that. */
 	readonly continuesAtMs?: number;
+	/** The agent waits on a dialog its program shows in its terminal, as its
+	 * computer says: it is answered in that terminal, not with a reply. */
+	readonly terminalDialog?: true;
 	/**
 	 * Why only a person can move it forward, from the shared needs-person
 	 * authority; `needsPerson` is its reason, for the list's facets.

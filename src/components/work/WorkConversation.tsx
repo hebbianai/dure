@@ -47,9 +47,12 @@ import type { Agent } from "@/types";
  * what the composer cannot answer goes to the large window. */
 export function WorkConversation({
 	agent,
+	paneId,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
+	/** The agent's pane in a Space of this window; absent when it has none. */
+	paneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
 }) {
@@ -65,6 +68,7 @@ export function WorkConversation({
 			) : (
 				<WorkNativeConversation
 					agent={agent}
+					paneId={paneId}
 					onOpenLargeWindow={onOpenLargeWindow}
 				/>
 			)}
@@ -111,9 +115,11 @@ function WorkChatConversation({
 
 function WorkNativeConversation({
 	agent,
+	paneId,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
+	paneId?: string;
 	onOpenLargeWindow?: () => void;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
@@ -148,6 +154,7 @@ function WorkNativeConversation({
 					state={state}
 					chat={chat}
 					held={held}
+					paneId={paneId}
 					onOpenLargeWindow={onOpenLargeWindow}
 				/>
 			) : (
@@ -175,6 +182,7 @@ function WorkNativeTranscript({
 	state,
 	chat,
 	held,
+	paneId,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
@@ -183,6 +191,7 @@ function WorkNativeTranscript({
 	chat: NativeAgentChatState;
 	/** In the composer's place while the provider takes no prompt. */
 	held?: ReactNode;
+	paneId?: string;
 	onOpenLargeWindow?: () => void;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
@@ -245,6 +254,7 @@ function WorkNativeTranscript({
 					runtime={live.runtime}
 					state={state}
 					chat={chat}
+					paneId={paneId}
 					onContinueInTerminal={onOpenLargeWindow}
 				/>
 			) : (

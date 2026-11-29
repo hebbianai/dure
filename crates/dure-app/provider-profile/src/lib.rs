@@ -5,7 +5,9 @@
 //! Reviewed state is projected from the canonical provider home while auth
 //! remains private to each profile. See the credential-only switching design.
 
+pub mod claude_account_settings;
 pub mod claude_memory;
+mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shared_state;
 

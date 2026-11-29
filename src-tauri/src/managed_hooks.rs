@@ -330,40 +330,6 @@ fn inject_provider_settings_from(
     native_launcher: Option<&str>,
 ) -> Result<String, String> {
     match provider_id {
-        "claude" => {
-            let suffix = if command == "claude" {
-                ""
-            } else {
-                command.strip_prefix("claude ").ok_or_else(|| {
-                    "managed_hook_command_unsupported: Claude command must use the reviewed executable"
-                        .to_string()
-                })?
-            };
-            let path = claude_settings_path(control_dir);
-            let metadata = std::fs::symlink_metadata(&path)
-                .map_err(|error| format!("managed_hook_settings_unavailable: {error}"))?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(
-                    "managed_hook_settings_unavailable: Claude settings must be a regular file"
-                        .to_string(),
-                );
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if metadata.permissions().mode() & 0o077 != 0 {
-                    return Err(
-                        "managed_hook_settings_unavailable: Claude settings are not owner-only"
-                            .to_string(),
-                    );
-                }
-            }
-            let separator = if suffix.is_empty() { "" } else { " " };
-            Ok(format!(
-                "claude --settings {}{separator}{suffix}",
-                shell_quote(&path.to_string_lossy())
-            ))
-        }
         "codex" => {
             let suffix = if command == "codex" {
                 ""
@@ -427,11 +393,44 @@ fn activity_reporter_executable(provider_id: &str) -> Option<String> {
         .flatten()
 }
 
+/// The Claude command with the launch's one `--settings`: the published
+/// managed settings, composed on Unix with the settings that depend on the
+/// account and project.
+fn claude_command(
+    managed_settings: &Path,
+    provider_state_environment: &ProviderStateEnvironment,
+    cwd: &Path,
+    home: Option<&Path>,
+    command: &str,
+) -> Result<String, String> {
+    let suffix = command
+        .strip_prefix("claude")
+        .filter(|suffix| suffix.is_empty() || suffix.starts_with(' '))
+        .ok_or(
+            "managed_hook_command_unsupported: Claude command must use the reviewed executable",
+        )?;
+    let settings = managed_settings.to_string_lossy().into_owned();
+    #[cfg(unix)]
+    let settings = dure_provider_profile::claude_account_settings::prepare_arguments(
+        home,
+        provider_state_environment,
+        cwd,
+        &["--settings".into(), settings],
+    )?
+    .remove(1);
+    #[cfg(not(unix))]
+    let _ = (provider_state_environment, cwd, home);
+    Ok(format!(
+        "claude --settings {}{suffix}",
+        shell_quote(&settings)
+    ))
+}
+
 pub(crate) fn inject_provider_settings(
     provider_id: &str,
     command: &str,
     provider_state_environment: &ProviderStateEnvironment,
-    _cwd: &Path,
+    cwd: &Path,
 ) -> Result<String, String> {
     #[cfg(unix)]
     if (matches!(provider_id, "pi" | "gemini")
@@ -463,7 +462,7 @@ pub(crate) fn inject_provider_settings(
     }
     let channel = crate::app_channel::current()
         .map_err(|error| format!("managed_hook_settings_unavailable: {error}"))?;
-    let codex_user_notify = if provider_id == "claude" {
+    if provider_id == "claude" {
         let path = claude_settings_path(&channel.control_dir);
         let published = published_claude_settings()
             .lock()
@@ -476,50 +475,31 @@ pub(crate) fn inject_provider_settings(
                     .to_string()
             })?;
         validate_published_claude_settings(&path, &published)?;
-        #[cfg(unix)]
-        if provider_state_environment
-            .values()
-            .contains_key("CLAUDE_CONFIG_DIR")
-        {
-            let home = dirs::home_dir().ok_or("claude_memory_unavailable: home unavailable")?;
-            let arguments = dure_provider_profile::claude_memory::prepare_arguments(
-                &home,
-                provider_state_environment,
-                _cwd,
-                &["--settings".into(), path.to_string_lossy().into_owned()],
-            )?;
-            let suffix = command
-                .strip_prefix("claude")
-                .filter(|suffix| suffix.is_empty() || suffix.starts_with(' '))
-                .ok_or("managed_hook_command_unsupported: unsupported Claude executable")?;
-            return Ok(format!(
-                "claude --settings {}{suffix}",
-                shell_quote(&arguments[1])
-            ));
-        }
-        Vec::new()
-    } else {
-        let expected = codex_notify_script_path(&channel.control_dir);
-        let published = codex_notify_command().ok_or_else(|| {
-            "managed_codex_notify_unavailable: notify files were not published by this app process"
-                .to_string()
-        })?;
-        if Path::new(&published) != expected {
-            return Err(
-                "managed_codex_notify_unavailable: notify script belongs to another app channel"
-                    .to_string(),
-            );
-        }
-        codex_notify_chain(&effective_codex_config_root(provider_state_environment)?)?
-    };
+        return claude_command(
+            &path,
+            provider_state_environment,
+            cwd,
+            dirs::home_dir().as_deref(),
+            command,
+        );
+    }
+    let expected = codex_notify_script_path(&channel.control_dir);
+    let published = codex_notify_command().ok_or_else(|| {
+        "managed_codex_notify_unavailable: notify files were not published by this app process"
+            .to_string()
+    })?;
+    if Path::new(&published) != expected {
+        return Err(
+            "managed_codex_notify_unavailable: notify script belongs to another app channel"
+                .to_string(),
+        );
+    }
+    let codex_user_notify =
+        codex_notify_chain(&effective_codex_config_root(provider_state_environment)?)?;
     #[cfg(unix)]
-    let native_launcher = if provider_id == "codex" {
-        Some(codex_native::launcher_path()?.ok_or_else(|| {
-            "managed_codex_launcher_unavailable: native launcher was not published".to_string()
-        })?)
-    } else {
-        None
-    };
+    let native_launcher = Some(codex_native::launcher_path()?.ok_or_else(|| {
+        "managed_codex_launcher_unavailable: native launcher was not published".to_string()
+    })?);
     #[cfg(not(unix))]
     let native_launcher: Option<String> = None;
     inject_provider_settings_from(
@@ -1099,17 +1079,58 @@ mod tests {
         assert!(!claude_hook_script_path(&previous).exists());
         assert_eq!(std::fs::read(&unsafe_settings).unwrap(), unsafe_contents);
         assert!(!claude_settings_path(&app_root).exists());
-        let command =
-            inject_provider_settings_from(
-                "claude",
-                "claude --resume conversation-1",
-                &directory,
-                &[],
-                None,
+        // A provider-default account that stores no mode keeps the managed settings.
+        let home = app_root.join("home");
+        let cwd = app_root.join("project");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir(&cwd).unwrap();
+        let provider_default = ProviderStateEnvironment::from_mutations(
+            BTreeMap::new(),
+            std::collections::BTreeSet::from(["CLAUDE_CONFIG_DIR".into()]),
+        )
+        .unwrap();
+        let launch = |command| {
+            claude_command(
+                &path,
+                &provider_default,
+                &cwd,
+                Some(home.as_path()),
+                command,
             )
-            .unwrap();
-        assert!(command.starts_with("claude --settings '"));
-        assert!(command.ends_with("' --resume conversation-1"));
+        };
+        assert_eq!(
+            launch("claude --resume conversation-1").unwrap(),
+            format!(
+                "claude --settings {} --resume conversation-1",
+                shell_quote(&path.to_string_lossy())
+            )
+        );
+        assert!(launch("claude-other").is_err());
+        // One that stores a mode declares it in a composition beside them.
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            br#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+        )
+        .unwrap();
+        let command = launch("claude --resume conversation-1").unwrap();
+        let composed = command
+            .strip_prefix("claude --settings '")
+            .and_then(|rest| rest.strip_suffix("' --resume conversation-1"))
+            .expect("one composed --settings before the resume arguments");
+        assert_eq!(
+            Path::new(composed).parent().unwrap(),
+            directory
+                .canonicalize()
+                .unwrap()
+                .join("claude-launch-settings")
+        );
+        let composed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(composed).unwrap()).unwrap();
+        assert_eq!(composed["permissions"]["defaultMode"], "acceptEdits");
+        assert_eq!(
+            composed["hooks"],
+            claude_settings(&claude_hook_script_path(&directory))["hooks"]
+        );
 
         std::fs::remove_dir_all(app_root).unwrap();
     }

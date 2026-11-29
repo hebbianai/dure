@@ -85,6 +85,9 @@ export interface HmuxStateInput {
   turnCompletedCount?: string;
   /** The gate the provider is stopped at, beside `input_required`. */
   startupGate?: AgentStartupGate;
+  /** Why the Host itself waits on the person: a dialog the program shows in
+   * its terminal, which no provider report covers. */
+  inputReason?: "terminal_dialog";
 }
 
 /** Legacy presentation fallback before a runtime observation lifetime exists.

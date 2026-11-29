@@ -174,13 +174,15 @@ describe("NextUpChip", () => {
 				"Review",
 			].join(" · "),
 		);
-		// The program's words are attributed and only ever add to Host attention.
+		// The wait reads in Dure's words by the provider's name; the program's
+		// own words follow quoted, and only ever add to Host attention.
 		expect(question.textContent).toContain(
-			t("agents.row.programMessageFromApp", {
-				app: "claude-code",
-				message: "Which branch?",
-			}),
+			t("agents.row.terminalWait.question", { app: "Claude Code" }),
 		);
+		expect(question.textContent).toContain(
+			t("agents.row.programQuote", { message: "Which branch?" }),
+		);
+		expect(question.textContent).not.toContain("claude-code");
 		expect(approval.textContent).toContain("Agent approval");
 		expect(approval.textContent).toContain(
 			[activityLabel("blocked"), t("common.time.minutesAgo", { n: 2 }), "repo"].join(

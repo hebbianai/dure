@@ -72,7 +72,7 @@ fn a_report_republishes_only_presentation_and_never_semantics() {
             runtime.source,
             runtime.turn_completed_count,
         ),
-        "a program's self-report is never a Host semantic fact"
+        "a program's self-report is presentation, at least until a dialog's grace is up"
     );
     let status = published.program_status.as_ref().unwrap();
     assert_eq!(status.state, ProgramStatusState::Blocked);

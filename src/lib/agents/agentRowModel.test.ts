@@ -167,23 +167,52 @@ describe("the activity line", () => {
 	});
 
 	it("repeats a program's report only on a row the authority put there", () => {
-		const programNotice = { app: "claude-code", message: "Which branch?" };
-		expect(
-			agentRowModel({
-				...base,
-				needsPerson: { reason: "input" },
-				programNotice,
-			}).activity,
-		).toEqual({ kind: "program", app: "claude-code", message: "Which branch?" });
+		const programNotice = {
+			kind: "question" as const,
+			app: "Claude Code",
+			message: "Which branch?",
+		};
+		const input = { ...base, needsPerson: { reason: "input" as const } };
+		expect(agentRowModel({ ...input, programNotice }).activity).toEqual({
+			kind: "terminal_wait",
+			reason: "question",
+			app: "Claude Code",
+			message: "Which branch?",
+		});
 		expect(
 			agentRowModel({ ...base, hasResult: true, programNotice }).activity,
 		).toEqual({ kind: "asked", text: "Fix the build" });
+	});
+
+	it("names what a program waits on, without its status labels or the last prompt", () => {
+		const input = { ...base, needsPerson: { reason: "input" as const } };
+		// A label for the state is not repeated; the wait itself says it.
+		expect(
+			agentRowModel({
+				...input,
+				programNotice: { kind: "blocked", app: "Claude Code", message: "dialog open" },
+			}).activity,
+		).toEqual({ kind: "terminal_wait", reason: "dialog", app: "Claude Code" });
+		for (const [kind, reason] of [
+			["permission", "permission"],
+			["question", "question"],
+			["auth", "auth"],
+		] as const) {
+			expect(
+				agentRowModel({ ...input, programNotice: { kind } }).activity,
+			).toEqual({ kind: "terminal_wait", reason });
+		}
+		// The Host's own dialog wait reads as one even without a report.
+		expect(
+			agentRowModel({ ...input, inputReason: "terminal_dialog" }).activity,
+		).toEqual({ kind: "terminal_wait", reason: "dialog" });
+		// A failure keeps the program's words, attributed.
 		expect(
 			agentRowModel({
 				...base,
-				needsPerson: { reason: "input" },
-				programNotice: { app: "claude-code" },
+				needsPerson: { reason: "error" },
+				programNotice: { kind: "error", app: "Claude Code", message: "build failed" },
 			}).activity,
-		).toEqual({ kind: "asked", text: "Fix the build" });
+		).toEqual({ kind: "program_failure", app: "Claude Code", message: "build failed" });
 	});
 });

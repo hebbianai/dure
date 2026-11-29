@@ -608,7 +608,9 @@ impl CapturedViewportFrame {
             terminal_epoch: self.terminal_epoch,
             through_output_seq: self.through_output_seq,
             state_revision: self.state_revision,
-            body: Some(terminal_state_record::Body::ViewportFrame(viewport)),
+            body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
+                viewport,
+            ))),
         };
         terminal_state_protocol::validate_record(&record).map_err(|error| {
             TerminalReplayError::InvalidStructuredProjection {
@@ -709,7 +711,7 @@ impl DegradedViewportFrame {
                 terminal_epoch: self.terminal_epoch.clone(),
                 through_output_seq: self.through_output_seq,
                 state_revision: self.state_revision,
-                body: Some(terminal_state_record::Body::ViewportFrame(frame)),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame))),
             };
             terminal_state_protocol::validate_record(&record)
                 .is_ok()

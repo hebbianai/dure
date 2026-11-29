@@ -187,7 +187,15 @@ export function deriveAttentionResolution(
       }
       continue;
     }
-    if (!isAttentionTransition(prev, next)) continue;
+    // The Host's wait for a dialog in the terminal stands in for a report
+    // the provider never made. An approval the provider then reports is the
+    // prompt itself, often the next dialog the program drew: it is its own
+    // episode and is announced, not folded into that wait.
+    const replacesTerminalDialog =
+      episode === "blocked" &&
+      source.tiers.hmux?.attention === "approval_required" &&
+      approvalSignatures.get(source.agentId)?.endsWith(TERMINAL_DIALOG_SIGNATURE) === true;
+    if (!replacesTerminalDialog && !isAttentionTransition(prev, next)) continue;
     const kind = PERSON_WAIT_EPISODE_KIND[next];
     if (kind) {
       const signature = blockedSignature(source);
@@ -243,11 +251,15 @@ function decimalGreaterThan(left: string, right: string): boolean {
   return left > right;
 }
 
+/** Marks the signature of the Host's own wait for a dialog in the terminal. */
+const TERMINAL_DIALOG_SIGNATURE = ":terminal_dialog";
+
 /** blocked 에피소드의 Host-owned dedupe 서명. 프롬프트 해소 시 서명이
  * 리셋되므로 epoch 간 attentionId 재사용은 문제가 되지 않는다. */
 function blockedSignature(source: AgentAttentionSource): string {
   const hmux = source.tiers.hmux;
-  return `hmux:${hmux?.terminalEpoch ?? "na"}:${hmux?.attention ?? "none"}:${hmux?.attentionId ?? "na"}`;
+  const dialog = hmux?.inputReason === "terminal_dialog" ? TERMINAL_DIALOG_SIGNATURE : "";
+  return `hmux:${hmux?.terminalEpoch ?? "na"}:${hmux?.attention ?? "none"}:${hmux?.attentionId ?? "na"}${dialog}`;
 }
 
 /** Host generation + monotonic event discriminator. 같은 replay는 같은 id이고,

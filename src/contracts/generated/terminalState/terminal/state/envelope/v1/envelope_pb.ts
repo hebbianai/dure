@@ -7,16 +7,12 @@ import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { TerminalEvent } from "../../events/v1/events_pb";
 import { file_terminal_state_events_v1_events } from "../../events/v1/events_pb";
-import type { HistoryPage, HistoryRequest } from "../../history/v1/history_pb";
-import { file_terminal_state_history_v1_history } from "../../history/v1/history_pb";
 import type {
 	InputIntent,
 	InputReceipt,
 	ResizeReceipt,
 } from "../../input/v1/input_pb";
 import { file_terminal_state_input_v1_input } from "../../input/v1/input_pb";
-import type { StateMutation, StateSnapshot } from "../../model/v1/model_pb";
-import { file_terminal_state_model_v1_model } from "../../model/v1/model_pb";
 import type {
 	ViewportFrame,
 	ViewportFramePart,
@@ -31,12 +27,10 @@ import { file_terminal_state_projection_v1_projection } from "../../projection/v
 export const file_terminal_state_envelope_v1_envelope: GenFile =
 	/*@__PURE__*/
 	fileDesc(
-		"Cil0ZXJtaW5hbC9zdGF0ZS9lbnZlbG9wZS92MS9lbnZlbG9wZS5wcm90bxIadGVybWluYWwuc3RhdGUuZW52ZWxvcGUudjEi3wcKE1Rlcm1pbmFsU3RhdGVSZWNvcmQSFAoMc2NoZW1hX21pbm9yGAEgASgNEhYKDnRlcm1pbmFsX2Vwb2NoGAIgASgJEhoKEnRocm91Z2hfb3V0cHV0X3NlcRgDIAEoBBIWCg5zdGF0ZV9yZXZpc2lvbhgEIAEoBBI6CghzbmFwc2hvdBgKIAEoCzImLnRlcm1pbmFsLnN0YXRlLm1vZGVsLnYxLlN0YXRlU25hcHNob3RIABI6CghtdXRhdGlvbhgLIAEoCzImLnRlcm1pbmFsLnN0YXRlLm1vZGVsLnYxLlN0YXRlTXV0YXRpb25IABI+CgxoaXN0b3J5X3BhZ2UYDCABKAsyJi50ZXJtaW5hbC5zdGF0ZS5oaXN0b3J5LnYxLkhpc3RvcnlQYWdlSAASOAoFZXZlbnQYDSABKAsyJy50ZXJtaW5hbC5zdGF0ZS5ldmVudHMudjEuVGVybWluYWxFdmVudEgAEjwKDGlucHV0X2ludGVudBgOIAEoCzIkLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLklucHV0SW50ZW50SAASQQoNc25hcHNob3RfcGFydBgPIAEoCzIoLnRlcm1pbmFsLnN0YXRlLmVudmVsb3BlLnYxLlNuYXBzaG90UGFydEgAEkQKD2hpc3RvcnlfcmVxdWVzdBgQIAEoCzIpLnRlcm1pbmFsLnN0YXRlLmhpc3RvcnkudjEuSGlzdG9yeVJlcXVlc3RIABJFCg52aWV3cG9ydF9mcmFtZRgRIAEoCzIrLnRlcm1pbmFsLnN0YXRlLnByb2plY3Rpb24udjEuVmlld3BvcnRGcmFtZUgAEkcKD3ZpZXdwb3J0X2ludGVudBgSIAEoCzIsLnRlcm1pbmFsLnN0YXRlLnByb2plY3Rpb24udjEuVmlld3BvcnRJbnRlbnRIABI+Cg1pbnB1dF9yZWNlaXB0GBMgASgLMiUudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRSZWNlaXB0SAASQAoOcmVzaXplX3JlY2VpcHQYFCABKAsyJi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVSZWNlaXB0SAASTgoTdmlld3BvcnRfZnJhbWVfcGFydBgVIAEoCzIvLnRlcm1pbmFsLnN0YXRlLnByb2plY3Rpb24udjEuVmlld3BvcnRGcmFtZVBhcnRIABJDCg13aGVlbF9yZWNlaXB0GBYgASgLMioudGVybWluYWwuc3RhdGUucHJvamVjdGlvbi52MS5XaGVlbFJlY2VpcHRIAEIGCgRib2R5IoQBCgxTbmFwc2hvdFBhcnQSEAoIYmF0Y2hfaWQYASABKAwSEgoKcGFydF9pbmRleBgCIAEoDRISCgpwYXJ0X2NvdW50GAMgASgNEhwKFHRvdGFsX3NuYXBzaG90X2J5dGVzGAQgASgNEhYKDnNuYXBzaG90X2NodW5rGAYgASgMSgQIBRAGYgZwcm90bzM",
+		"Cil0ZXJtaW5hbC9zdGF0ZS9lbnZlbG9wZS92MS9lbnZlbG9wZS5wcm90bxIadGVybWluYWwuc3RhdGUuZW52ZWxvcGUudjEi/gUKE1Rlcm1pbmFsU3RhdGVSZWNvcmQSFAoMc2NoZW1hX21pbm9yGAEgASgNEhYKDnRlcm1pbmFsX2Vwb2NoGAIgASgJEhoKEnRocm91Z2hfb3V0cHV0X3NlcRgDIAEoBBIWCg5zdGF0ZV9yZXZpc2lvbhgEIAEoBBI4CgVldmVudBgNIAEoCzInLnRlcm1pbmFsLnN0YXRlLmV2ZW50cy52MS5UZXJtaW5hbEV2ZW50SAASPAoMaW5wdXRfaW50ZW50GA4gASgLMiQudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRJbnRlbnRIABJFCg52aWV3cG9ydF9mcmFtZRgRIAEoCzIrLnRlcm1pbmFsLnN0YXRlLnByb2plY3Rpb24udjEuVmlld3BvcnRGcmFtZUgAEkcKD3ZpZXdwb3J0X2ludGVudBgSIAEoCzIsLnRlcm1pbmFsLnN0YXRlLnByb2plY3Rpb24udjEuVmlld3BvcnRJbnRlbnRIABI+Cg1pbnB1dF9yZWNlaXB0GBMgASgLMiUudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRSZWNlaXB0SAASQAoOcmVzaXplX3JlY2VpcHQYFCABKAsyJi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVSZWNlaXB0SAASTgoTdmlld3BvcnRfZnJhbWVfcGFydBgVIAEoCzIvLnRlcm1pbmFsLnN0YXRlLnByb2plY3Rpb24udjEuVmlld3BvcnRGcmFtZVBhcnRIABJDCg13aGVlbF9yZWNlaXB0GBYgASgLMioudGVybWluYWwuc3RhdGUucHJvamVjdGlvbi52MS5XaGVlbFJlY2VpcHRIAEIGCgRib2R5SgQIChALSgQICxAMSgQIDBANSgQIDxAQSgQIEBARUghzbmFwc2hvdFIIbXV0YXRpb25SDGhpc3RvcnlfcGFnZVINc25hcHNob3RfcGFydFIPaGlzdG9yeV9yZXF1ZXN0YgZwcm90bzM",
 		[
 			file_terminal_state_events_v1_events,
-			file_terminal_state_history_v1_history,
 			file_terminal_state_input_v1_input,
-			file_terminal_state_model_v1_model,
 			file_terminal_state_projection_v1_projection,
 		],
 	);
@@ -74,27 +68,6 @@ export type TerminalStateRecord =
 		body:
 			| {
 					/**
-					 * @generated from field: terminal.state.model.v1.StateSnapshot snapshot = 10;
-					 */
-					value: StateSnapshot;
-					case: "snapshot";
-			  }
-			| {
-					/**
-					 * @generated from field: terminal.state.model.v1.StateMutation mutation = 11;
-					 */
-					value: StateMutation;
-					case: "mutation";
-			  }
-			| {
-					/**
-					 * @generated from field: terminal.state.history.v1.HistoryPage history_page = 12;
-					 */
-					value: HistoryPage;
-					case: "historyPage";
-			  }
-			| {
-					/**
 					 * @generated from field: terminal.state.events.v1.TerminalEvent event = 13;
 					 */
 					value: TerminalEvent;
@@ -109,23 +82,6 @@ export type TerminalStateRecord =
 					 */
 					value: InputIntent;
 					case: "inputIntent";
-			  }
-			| {
-					/**
-					 * @generated from field: terminal.state.envelope.v1.SnapshotPart snapshot_part = 15;
-					 */
-					value: SnapshotPart;
-					case: "snapshotPart";
-			  }
-			| {
-					/**
-					 * Upstream-only bounded history paging request. Downstream replicas reject
-					 * it; the Host responds to only the requesting subscriber.
-					 *
-					 * @generated from field: terminal.state.history.v1.HistoryRequest history_request = 16;
-					 */
-					value: HistoryRequest;
-					case: "historyRequest";
 			  }
 			| {
 					/**
@@ -191,44 +147,3 @@ export type TerminalStateRecord =
 export const TerminalStateRecordSchema: GenMessage<TerminalStateRecord> =
 	/*@__PURE__*/
 	messageDesc(file_terminal_state_envelope_v1_envelope, 0);
-
-/**
- * Ordered, revision-fenced chunks are installed only after complete assembly.
- *
- * @generated from message terminal.state.envelope.v1.SnapshotPart
- */
-export type SnapshotPart =
-	Message<"terminal.state.envelope.v1.SnapshotPart"> & {
-		/**
-		 * @generated from field: bytes batch_id = 1;
-		 */
-		batchId: Uint8Array;
-
-		/**
-		 * @generated from field: uint32 part_index = 2;
-		 */
-		partIndex: number;
-
-		/**
-		 * @generated from field: uint32 part_count = 3;
-		 */
-		partCount: number;
-
-		/**
-		 * @generated from field: uint32 total_snapshot_bytes = 4;
-		 */
-		totalSnapshotBytes: number;
-
-		/**
-		 * @generated from field: bytes snapshot_chunk = 6;
-		 */
-		snapshotChunk: Uint8Array;
-	};
-
-/**
- * Describes the message terminal.state.envelope.v1.SnapshotPart.
- * Use `create(SnapshotPartSchema)` to create a new message.
- */
-export const SnapshotPartSchema: GenMessage<SnapshotPart> =
-	/*@__PURE__*/
-	messageDesc(file_terminal_state_envelope_v1_envelope, 1);

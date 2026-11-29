@@ -25,6 +25,7 @@ export function NativeAgentChatView({
 	state,
 	chat,
 	shown,
+	paneId,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -33,6 +34,8 @@ export function NativeAgentChatView({
 	chat: NativeAgentChatState;
 	/** The pane is its group's shown tab. */
 	shown?: boolean;
+	/** The pane that presents the agent in this window, if any. */
+	paneId?: string;
 	onContinueInTerminal(): void;
 }) {
 	// The desktop reads background work for its own managed sessions; for a
@@ -91,6 +94,7 @@ export function NativeAgentChatView({
 				runtime={runtime}
 				state={state}
 				chat={chat}
+				paneId={paneId}
 				notices={
 					page &&
 					readFailure && (

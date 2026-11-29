@@ -28,6 +28,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "contracts/orchestration-request-schema.mjs",
   "contracts/local-file-pane.mjs",
   "contracts/dispatch-deadline.mjs",
+  "contracts/local-api-health.mjs",
   "managed-session-enrollment-evidence.mjs",
   "orchestration-backend-transport.mjs",
   "orchestration-failure.mjs",

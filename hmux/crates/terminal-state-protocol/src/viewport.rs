@@ -58,7 +58,7 @@ pub fn validate_viewport_frame(
     validate_rows(
         &frame.rows,
         frame.canonical_columns as usize,
-        Some(tables),
+        tables,
         schema_minor,
     )?;
     if let Some(cursor) = frame.cursor.as_ref() {

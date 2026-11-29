@@ -3,18 +3,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use terminal_state_protocol::{
-    BufferId, BufferState, CellStyle, ColorKind, CursorShape, CursorState, Grapheme, HistoryAnchor,
-    Hyperlink, InputModes, MAX_PAYLOAD_BYTES, MouseEncoding, MouseTrackingMode, RowTermination,
-    StateSnapshot, TerminalCell, TerminalColor, TerminalColorOverrides, TerminalMediaSupport,
-    TerminalPalette, TerminalRow, TerminalStateRecord, TerminalTables, UnderlineKind,
+    BufferId, CellStyle, ColorKind, CursorShape, CursorState, Grapheme, Hyperlink, InputModes,
+    MAX_PAYLOAD_BYTES, MouseEncoding, MouseTrackingMode, RowTermination, TerminalCell,
+    TerminalColor, TerminalColorOverrides, TerminalRow, TerminalTables, UnderlineKind,
     UnicodeWidthProfile, ViewportAnchorStatus, ViewportFrame, ViewportFrameBatch, decode_record,
-    encode_record, encode_viewport_frame_parts, terminal_state_record,
+    encode_viewport_frame_parts, terminal_state_record,
 };
-
-const CURRENT_SCHEMA_MINOR: u8 = 4;
-const CURRENT_THROUGH_OUTPUT_SEQ: u64 = 9_007_199_254_740_993;
-const CURRENT_STATE_REVISION: u64 = u64::MAX - 1;
-const CURRENT_RECORD_ID: u64 = u64::MAX;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -28,11 +22,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| protocol_dir.join("fixtures"));
     fs::create_dir_all(&out_dir)?;
-
-    fs::write(
-        out_dir.join("terminal-state-current-v1.bin"),
-        encode_record(CURRENT_RECORD_ID, &current_record())?,
-    )?;
 
     let frame = viewport_frame();
     let probe = encode_viewport_frame_parts(ViewportFrameBatch {
@@ -72,37 +61,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn current_record() -> TerminalStateRecord {
-    TerminalStateRecord {
-        schema_minor: u32::from(CURRENT_SCHEMA_MINOR),
-        terminal_epoch: "epoch-current".into(),
-        through_output_seq: CURRENT_THROUGH_OUTPUT_SEQ,
-        state_revision: CURRENT_STATE_REVISION,
-        body: Some(terminal_state_record::Body::Snapshot(Box::new(snapshot(
-            BufferId::Alternate,
-            true,
-        )))),
-    }
-}
-
 fn viewport_frame() -> ViewportFrame {
-    let state = snapshot(BufferId::Normal, true);
-    let normal = state.normal_buffer.as_ref().unwrap();
     ViewportFrame {
         projection_revision: 53,
         damage_base_projection_revision: 0,
-        canonical_columns: state.columns,
-        viewport_rows: state.rows,
+        canonical_columns: 4,
+        viewport_rows: 2,
         active_buffer: BufferId::Normal as i32,
-        rows: normal.rows.clone(),
-        tables: state.tables.clone(),
-        cursor: normal.cursor,
-        input_modes: state.input_modes,
+        rows: vec![row(101, 1, 1), row(102, 2, 1)],
+        tables: Some(tables()),
+        cursor: Some(CursorState {
+            row: 0,
+            column: 0,
+            style_index: 0,
+            visible: true,
+            shape: CursorShape::Block as i32,
+            blinking: false,
+            wrap_pending: true,
+        }),
+        input_modes: Some(InputModes {
+            application_cursor_keys: true,
+            bracketed_paste: true,
+            mouse_tracking: MouseTrackingMode::Any as i32,
+            mouse_encoding: MouseEncoding::Sgr as i32,
+            auto_wrap: true,
+            ..InputModes::default()
+        }),
         color_overrides: Some(TerminalColorOverrides::default()),
-        unicode_width: state.unicode_width.clone(),
-        through_event_id: state.through_event_id,
-        title: state.title.clone(),
-        working_directory_uri: state.working_directory_uri.clone(),
+        unicode_width: Some(UnicodeWidthProfile {
+            unicode_version: "15.1.0".into(),
+            ambiguous_width: 1,
+            emoji_width: 2,
+        }),
+        through_event_id: 7,
+        title: "fixture title".into(),
+        working_directory_uri: "file:///tmp/fixture".into(),
         follow_tail: true,
         has_more_before: true,
         has_more_after: false,
@@ -115,8 +108,8 @@ fn viewport_frame() -> ViewportFrame {
     }
 }
 
-fn snapshot(active_buffer: BufferId, current_fields: bool) -> StateSnapshot {
-    let tables = TerminalTables {
+fn tables() -> TerminalTables {
+    TerminalTables {
         graphemes: vec![
             Grapheme {
                 text: " ".into(),
@@ -143,99 +136,18 @@ fn snapshot(active_buffer: BufferId, current_fields: bool) -> StateSnapshot {
                 }),
                 flags: 1,
                 underline: UnderlineKind::Single as i32,
-                hyperlink_index: u32::from(current_fields),
+                hyperlink_index: 1,
                 ..CellStyle::default()
             },
         ],
-        hyperlinks: current_fields
-            .then(|| Hyperlink {
-                uri: "https://example.invalid/terminal".into(),
-                params: "id=fixture".into(),
-            })
-            .into_iter()
-            .collect(),
-    };
-    StateSnapshot {
-        columns: 4,
-        rows: 2,
-        active_buffer: active_buffer as i32,
-        normal_buffer: Some(buffer(
-            vec![
-                row(101, 1, 1, current_fields),
-                row(102, 2, 1, current_fields),
-            ],
-            current_fields,
-        )),
-        alternate_buffer: Some(buffer(
-            vec![
-                row(201, 2, 1, current_fields),
-                row(202, 0, 0, current_fields),
-            ],
-            current_fields,
-        )),
-        history: Some(HistoryAnchor {
-            before_cursor: vec![0x10, 0x20],
-            after_cursor: vec![0x30, 0x40],
-            has_more_before: true,
-            has_more_after: false,
-        }),
-        tables: Some(tables),
-        history_truncated: current_fields,
-        palette: current_fields.then(|| TerminalPalette {
-            indexed_rgb: (0..256).map(|index| index * 0x01_01_01).collect(),
-            default_foreground_rgb: 0xdd_dd_dd,
-            default_background_rgb: 0x11_11_11,
-            cursor_rgb: 0xee_ee_ee,
-            selection_background_rgb: 0x33_44_55,
-        }),
-        title: current_fields
-            .then_some("fixture title")
-            .unwrap_or_default()
-            .into(),
-        input_modes: current_fields.then(|| InputModes {
-            application_cursor_keys: true,
-            bracketed_paste: true,
-            mouse_tracking: MouseTrackingMode::Any as i32,
-            mouse_encoding: MouseEncoding::Sgr as i32,
-            auto_wrap: true,
-            ..InputModes::default()
-        }),
-        unicode_width: current_fields.then(|| UnicodeWidthProfile {
-            unicode_version: "15.1.0".into(),
-            ambiguous_width: 1,
-            emoji_width: 2,
-        }),
-        through_event_id: if current_fields { 7 } else { 0 },
-        working_directory_uri: current_fields
-            .then_some("file:///tmp/fixture")
-            .unwrap_or_default()
-            .into(),
-        media_support: if current_fields {
-            TerminalMediaSupport::Unsupported as i32
-        } else {
-            TerminalMediaSupport::Unspecified as i32
-        },
+        hyperlinks: vec![Hyperlink {
+            uri: "https://example.invalid/terminal".into(),
+            params: "id=fixture".into(),
+        }],
     }
 }
 
-fn buffer(rows: Vec<TerminalRow>, current_fields: bool) -> BufferState {
-    BufferState {
-        rows,
-        cursor: Some(CursorState {
-            row: 0,
-            column: 0,
-            style_index: 0,
-            visible: true,
-            shape: CursorShape::Block as i32,
-            blinking: false,
-            wrap_pending: current_fields,
-        }),
-        scroll_top: 0,
-        scroll_bottom: 1,
-    }
-}
-
-fn row(row_id: u64, grapheme_index: u32, style_index: u32, current_fields: bool) -> TerminalRow {
+fn row(row_id: u64, grapheme_index: u32, style_index: u32) -> TerminalRow {
     TerminalRow {
         row_id,
         continues_from_previous: false,
@@ -243,11 +155,7 @@ fn row(row_id: u64, grapheme_index: u32, style_index: u32, current_fields: bool)
             grapheme_index,
             style_index,
         }],
-        termination: if current_fields {
-            RowTermination::HardBreak as i32
-        } else {
-            RowTermination::None as i32
-        },
+        termination: RowTermination::HardBreak as i32,
         logical_line_id: row_id,
         logical_cell_offset: 0,
         logical_cell_span: if grapheme_index == 2 { 2 } else { 1 },

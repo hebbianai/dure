@@ -718,7 +718,7 @@ async function cmdDiagnostics(opts) {
   const hub = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
-    appProcessId: app.state === "running" ? app.processId : null,
+    appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
     sessionProcessId: process.pid,
     responsibleProcessId: readResponsibleProcessId(process.pid),
     controlDirectory: APP_CONTROL_DIR,
@@ -2952,18 +2952,36 @@ async function cmdWorkspace(opts) {
   );
 }
 
-/** Reports `dure stop` from the app's answer. An Agent the app does not
- * present, or any Agent on a host without the app, continues through its
- * backend Run record. */
-async function reportAgentStop(name, opts, receipt, httpOk) {
-  const { agentStopReport, collectRunRecordStop, formatAgentStopReport, stopsRunRecord } =
-    await import("./lib/agent-stop-command.mjs");
-  const report = stopsRunRecord(receipt, opts)
-    ? agentStopReport(await collectRunRecordStop({ selector: name, appReceipt: receipt,
-      resolveBackend: () => backendProfileQueryContext(
-        opts.backend === undefined ? {} : { backendSpecified: true, backend: opts.backend }) }), true)
-    : agentStopReport(receipt, httpOk);
-  const output = opts.json ? JSON.stringify(report) : formatAgentStopReport(report, name);
+/** The app refuses a stop without confirm, so a script passes --yes and an
+ * interactive terminal asks here first. */
+async function confirmAgentStop(selector) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    fail("dure stop is destructive. Non-interactive execution requires --yes.");
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  // Ctrl-D (close) never settles the question and readline swallows Ctrl-C
+  // without a listener, so both read as an empty answer, which cancels.
+  const answer = await new Promise((resolve) => {
+    rl.on("close", () => resolve(""));
+    rl.on("SIGINT", () => {
+      rl.close();
+      resolve("");
+    });
+    void rl.question(`Stop the provider for session '${selector}'? [y/N] `).then(resolve);
+  });
+  rl.close();
+  if (!/^y(es)?$/i.test(String(answer).trim())) fail("Stopping was cancelled.");
+}
+
+/** `dure stop` and its `dure hmux stop` alias. */
+async function cmdStop(opts) {
+  const { agentStopRequest, collectAgentStop, formatAgentStopReport } = await import("./lib/agent-stop-command.mjs");
+  const request = agentStopRequest(opts);
+  if (!opts.yes) await confirmAgentStop(request.selector);
+  const report = await collectAgentStop({ ...request, appServer: loadServer(),
+    resolveBackend: () => backendProfileQueryContext(
+      opts.backend === undefined ? {} : { backendSpecified: true, backend: opts.backend }) });
+  const output = opts.json ? JSON.stringify(report) : formatAgentStopReport(report, request.selector);
   (opts.json || report.ok ? process.stdout : process.stderr).write(`${output}\n`);
   if (!report.ok) process.exitCode = 1;
 }
@@ -3029,8 +3047,7 @@ async function cmdHmux(sub, opts) {
     action !== "attach" &&
     action !== "upgrade" &&
     action !== "rehost" &&
-    action !== "convert" &&
-    action !== "stop"
+    action !== "convert"
   ) {
     process.stdout.write(
       "dure hmux attach --name <exact-name> [--space-id ID] [--desktop-id ID (deprecated)] [--target-panel-id ID]\n" +
@@ -3074,35 +3091,7 @@ async function cmdHmux(sub, opts) {
   ) {
     fail("--permission-mode must be default or skip_permissions.");
   }
-  // A3: stop은 파괴적 라우트 — 서버가 confirm 없이는 428로 거절한다.
-  // 대화형이면 확인을 받고, 스크립트에서는 --yes 를 명시하게 한다.
-  if (action === "stop" && !opts.yes) {
-    if (process.stdin.isTTY && process.stdout.isTTY) {
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      // Ctrl-D(close)는 question promise가 영원히 안 풀리고, Ctrl-C(SIGINT)는
-      // 리스너가 없으면 readline이 삼킨다 — 둘 다 빈 답(=취소)으로 수렴시킨다.
-      const answer = await new Promise((resolve) => {
-        rl.on("close", () => resolve(""));
-        rl.on("SIGINT", () => {
-          rl.close();
-          resolve("");
-        });
-        void rl
-          .question(`Stop the provider for session '${name}'? [y/N] `)
-          .then(resolve);
-      });
-      rl.close();
-      if (!/^y(es)?$/i.test(String(answer).trim())) fail("Stopping was cancelled.");
-    } else {
-      fail("hmux stop is destructive. Non-interactive execution requires --yes.");
-    }
-  }
   const srv = loadServer();
-  if (!srv && action === "stop") {
-    // A headless host runs no app, so nothing there presents the Agent.
-    const { appServerMissingReceipt } = await import("./lib/agent-stop-command.mjs");
-    return await reportAgentStop(name, opts, appServerMissingReceipt(), false);
-  }
   if (!srv) {
     fail(`The app server was not found. Hmux pane ${action} requires the Dure app to be running.`);
   }
@@ -3124,8 +3113,6 @@ async function cmdHmux(sub, opts) {
   if (opts.agentName) body.agentName = opts.agentName;
   if (opts.confirmRestart) body.confirmRestart = true;
 
-  if (action === "stop") body.confirm = true;
-
   const res = await loopbackFetch(`http://127.0.0.1:${srv.port}/hmux/${action}`, {
     method: "POST",
     headers: {
@@ -3135,7 +3122,6 @@ async function cmdHmux(sub, opts) {
     body: JSON.stringify(body),
   }).catch((error) => fail(`App server request failed: ${error.message}`));
   const receipt = await res.json().catch(() => null);
-  if (action === "stop") return await reportAgentStop(name, opts, receipt, res.ok);
   const permissionRelaunch = receipt?.permissionModeRelaunch;
   if (permissionRelaunch?.outcome === "preview") {
     if (opts.json) {
@@ -3355,7 +3341,11 @@ function cmdOrch(sub) {
 
 async function cmdSchedule(sub, opts) {
   const { runScheduleCli } = await import("./lib/schedule-cli.mjs");
-  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail });
+  const stopAgent = async (selector, backend) => {
+    const { collectAgentStop } = await import("./lib/agent-stop-command.mjs");
+    return collectAgentStop({ selector, appServer: loadServer(), resolveBackend: async () => backend });
+  };
+  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, stopAgent });
 }
 
 // ---------- hooks (Claude Code SessionStart 훅 등록/해제) ----------
@@ -5099,7 +5089,7 @@ async function main() {
       process.stdout.write(`${AGENT_STOP_HELP}\n`);
       return;
     }
-    return await cmdHmux("stop", stopOptions);
+    return await cmdStop(stopOptions);
   }
   let opts;
   opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);

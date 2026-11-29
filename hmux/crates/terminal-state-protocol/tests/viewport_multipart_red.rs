@@ -174,7 +174,7 @@ fn input_output_timing_is_bounded_and_carries_a_correlation_record() {
         terminal_epoch: "viewport-parts".into(),
         through_output_seq: 7,
         state_revision: 9,
-        body: Some(terminal_state_record::Body::ViewportFrame(frame)),
+        body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame))),
     };
     validate_record(&record).unwrap();
 
@@ -241,7 +241,9 @@ fn encoder_and_assembler_preserve_every_fence_and_install_once() {
             assert_eq!(complete.record.schema_minor, 4);
             assert!(
                 complete.record.body
-                    == Some(terminal_state_record::Body::ViewportFrame(frame.clone()))
+                    == Some(terminal_state_record::Body::ViewportFrame(Box::new(
+                        frame.clone()
+                    )))
             );
         }
     }
@@ -319,7 +321,7 @@ fn assembler_rejects_duplicate_reorder_record_gap_and_interruption() {
                 terminal_epoch: "viewport-parts".into(),
                 through_output_seq: 7,
                 state_revision: 9,
-                body: Some(terminal_state_record::Body::ViewportFrame(frame)),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame))),
             },
         )
         .unwrap(),

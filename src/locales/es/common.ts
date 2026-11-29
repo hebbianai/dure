@@ -196,6 +196,7 @@ export const common: Record<string, string> = {
 	"common.conversationResumeFailed": "No se pudo reanudar la conversación",
 	"common.copiedToClipboard": "Copiado al portapapeles",
 	"common.copy": "Copiar",
+	"common.copyCode": "Copiar código",
 	"common.copyToClipboardFailed": "No se pudo copiar al portapapeles",
 	"common.default": "Predeterminado",
 	"common.delegateTask": "Delegar tarea",

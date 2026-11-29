@@ -760,6 +760,7 @@ export const en: Record<string, string> = {
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",
   "notification.signedOut.body": "{session} is signed out",
+  "home.needsYou.dialog": "A dialog is open in its terminal",
   "home.needsYou.approve": "Allow once",
   "home.needsYou.deny": "Deny",
   "home.needsYou.reply": "Reply",

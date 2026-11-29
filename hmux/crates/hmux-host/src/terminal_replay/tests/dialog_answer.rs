@@ -446,7 +446,7 @@ fn an_answer_during_a_turn_that_stops_first_waits_for_the_rest() {
 #[test]
 fn an_answer_then_escape_admits_prompts_once_the_program_rests() {
     let (mut replay, _) = answered_during_a_turn();
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
     replay.ingest_output(IDLE).unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);

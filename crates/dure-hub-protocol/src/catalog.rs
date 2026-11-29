@@ -183,6 +183,13 @@ pub struct SessionPresentation {
     /// desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_out: Option<bool>,
+    /// The agent waits on a dialog its program shows in its terminal, which
+    /// its provider never asked about (the Host's `input_required` with the
+    /// reason `terminal_dialog`). It is answered in that terminal, not with
+    /// a reply. Absent from older desktops; an older phone shows the plain
+    /// input wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_dialog: Option<bool>,
 }
 
 /// What the Host recorded about a provider that exited on its own: only
@@ -648,6 +655,28 @@ mod tests {
             wire,
             serde_json::json!({ "agentId": "agent-worker", "managerSessionId": "session-shell" })
         );
+    }
+
+    /// A dialog in the agent's terminal travels under the name the phone
+    /// reads, and an older desktop's presentation reads as a plain wait.
+    #[test]
+    fn a_terminal_dialog_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("input".into()),
+            terminal_dialog: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "input", "terminalDialog": true })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
+        assert_eq!(older.terminal_dialog, None);
     }
 
     /// A recovery wait travels under the name the phone's shared

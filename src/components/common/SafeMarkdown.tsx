@@ -2,6 +2,7 @@ import { ExternalLink, ImageOff } from "lucide-react";
 import { type CSSProperties, memo, useMemo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownList } from "@/components/common/MarkdownList";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -37,6 +38,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 		() => ({
 			ul: ({ node: _node, ...props }) => <MarkdownList {...props} />,
 			ol: ({ node: _node, ...props }) => <MarkdownList {...props} ordered />,
+			pre: MarkdownCodeBlock,
 			a: ({ href, children, node }) => {
 				const wrapsImage = containsImageNode(node);
 				if (!href || !/^https?:\/\//i.test(href) || !onOpenExternal) {

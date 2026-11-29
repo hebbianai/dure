@@ -4362,60 +4362,62 @@ mod tests {
             terminal_epoch: fence().terminal_epoch,
             through_output_seq: state_revision,
             state_revision,
-            body: Some(terminal_state_record::Body::ViewportFrame(ViewportFrame {
-                projection_revision,
-                damage_base_projection_revision: 0,
-                canonical_columns: 1,
-                viewport_rows: 1,
-                active_buffer: BufferId::Normal as i32,
-                rows: vec![TerminalRow {
-                    row_id: state_revision,
-                    continues_from_previous: false,
-                    cells: vec![TerminalCell {
-                        grapheme_index: 0,
-                        style_index: 0,
+            body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
+                ViewportFrame {
+                    projection_revision,
+                    damage_base_projection_revision: 0,
+                    canonical_columns: 1,
+                    viewport_rows: 1,
+                    active_buffer: BufferId::Normal as i32,
+                    rows: vec![TerminalRow {
+                        row_id: state_revision,
+                        continues_from_previous: false,
+                        cells: vec![TerminalCell {
+                            grapheme_index: 0,
+                            style_index: 0,
+                        }],
+                        termination: RowTermination::HardBreak as i32,
+                        logical_line_id: state_revision,
+                        logical_cell_offset: 0,
+                        logical_cell_span: 1,
                     }],
-                    termination: RowTermination::HardBreak as i32,
-                    logical_line_id: state_revision,
-                    logical_cell_offset: 0,
-                    logical_cell_span: 1,
-                }],
-                tables: Some(TerminalTables {
-                    graphemes: vec![Grapheme {
-                        text: "x".into(),
-                        display_width: 1,
-                    }],
-                    styles: vec![CellStyle {
-                        underline: UnderlineKind::None as i32,
-                        ..CellStyle::default()
-                    }],
-                    hyperlinks: Vec::new(),
-                }),
-                cursor: None,
-                input_modes: Some(InputModes {
-                    mouse_tracking: MouseTrackingMode::None as i32,
-                    mouse_encoding: MouseEncoding::Default as i32,
-                    ..InputModes::default()
-                }),
-                color_overrides: Some(TerminalColorOverrides::default()),
-                unicode_width: Some(UnicodeWidthProfile {
-                    unicode_version: "test".into(),
-                    ambiguous_width: 1,
-                    emoji_width: 2,
-                }),
-                through_event_id: 0,
-                title: "surface".into(),
-                working_directory_uri: String::new(),
-                follow_tail: true,
-                has_more_before: false,
-                has_more_after: false,
-                changed_row_indices: Vec::new(),
-                applied_intent_seq: 1,
-                anchor_status: ViewportAnchorStatus::FollowTail as i32,
-                rows_from_tail: Some(0),
-                input_output_timing: None,
-                find: None,
-            })),
+                    tables: Some(TerminalTables {
+                        graphemes: vec![Grapheme {
+                            text: "x".into(),
+                            display_width: 1,
+                        }],
+                        styles: vec![CellStyle {
+                            underline: UnderlineKind::None as i32,
+                            ..CellStyle::default()
+                        }],
+                        hyperlinks: Vec::new(),
+                    }),
+                    cursor: None,
+                    input_modes: Some(InputModes {
+                        mouse_tracking: MouseTrackingMode::None as i32,
+                        mouse_encoding: MouseEncoding::Default as i32,
+                        ..InputModes::default()
+                    }),
+                    color_overrides: Some(TerminalColorOverrides::default()),
+                    unicode_width: Some(UnicodeWidthProfile {
+                        unicode_version: "test".into(),
+                        ambiguous_width: 1,
+                        emoji_width: 2,
+                    }),
+                    through_event_id: 0,
+                    title: "surface".into(),
+                    working_directory_uri: String::new(),
+                    follow_tail: true,
+                    has_more_before: false,
+                    has_more_after: false,
+                    changed_row_indices: Vec::new(),
+                    applied_intent_seq: 1,
+                    anchor_status: ViewportAnchorStatus::FollowTail as i32,
+                    rows_from_tail: Some(0),
+                    input_output_timing: None,
+                    find: None,
+                },
+            ))),
         }
     }
 
@@ -4916,6 +4918,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         };
         let expected = provider_identity(7);
         let (gateway_connection, _local_host) = structured_connection(
@@ -5101,6 +5104,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         };
         let identity = ProviderConversationIdentityProjection {
             fence: fence(),

@@ -144,15 +144,16 @@ impl SessionHost {
     pub fn record_controller_interrupt_request(
         &mut self,
         expected_fence: &SessionFence,
-    ) -> Result<(), SessionHostError> {
+    ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
         };
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.record_controller_interrupt_request();
-        Ok(())
+        replay
+            .record_controller_interrupt_request()
+            .map_err(SessionHostError::from)
     }
 
     /// Reports whether a bare Escape reached a provider-reported working turn

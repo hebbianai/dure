@@ -17,6 +17,8 @@
 export const PROVIDERS = {
   claude: {
     label: "Claude Code",
+    // Claude Code 2.1.332 reports `app=claude-code` in OSC 7501.
+    programStatusApp: "claude-code",
     cmd: "claude",
     resumeCmd: "claude --continue",
     resumeId: (id) => `claude --resume ${id}`,

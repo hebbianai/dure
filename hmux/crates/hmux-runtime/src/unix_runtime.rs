@@ -6452,6 +6452,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
 
@@ -6503,6 +6504,7 @@ mod tests {
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,
+                input_reason: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 hmux_host::local_protocol::ProviderConversationIdentityProjection {
