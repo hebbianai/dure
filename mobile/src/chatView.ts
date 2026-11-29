@@ -60,6 +60,8 @@ import {
   transcriptFailure,
 } from "./chat";
 import { createChatFrame } from "./chatFrame";
+import { type AskImage, createImageReads } from "./chatImages";
+import { createChatImages } from "./chatImagesView";
 import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import {
   afterDelivery,
@@ -111,6 +113,11 @@ export interface ChatViewOptions {
     choice: AgentApprovalChoice,
     terminalEpoch: string,
   ) => Promise<AgentPromptAnswer | undefined>;
+  /**
+   * Read one image a message names. Given for a computer, which names images
+   * only where it answers this; a server names none yet.
+   */
+  readonly readImage?: AskImage;
 }
 
 export interface ChatController {
@@ -212,12 +219,23 @@ function block(item: ChatBlock): HTMLElement {
   }
 }
 
-/** One message as a bubble. The chat of a chat-owned agent draws the same rows. */
-export function messageRow(role: "user" | "agent", text: string, truncated: boolean): HTMLElement {
+/**
+ * One message as a bubble. The chat of a chat-owned agent draws the same
+ * rows. `images` (`chatImagesView`) sit above the person's words; a message
+ * of only images shows them without the bubble's fill.
+ */
+export function messageRow(
+  role: "user" | "agent",
+  text: string,
+  truncated: boolean,
+  images?: HTMLElement,
+): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
+  if (images) bubble.append(images);
   if (role === "agent") bubble.append(...chatBlocks(text).map(block));
-  else bubble.append(element("p", "chat__p", text));
+  else if (text.trim() !== "") bubble.append(element("p", "chat__p", text));
+  else if (images) bubble.classList.add("chat__bubble--pictures");
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);
   return row;
@@ -324,11 +342,20 @@ export function createChatView(options: ChatViewOptions): ChatController {
     saveReturnedDraft(options.storage, key, input.value, reason);
   };
 
+  const images = createChatImages(createImageReads(options.readImage));
+
   const paintRows = () => {
     older.hidden = !transcript || transcript.historyComplete;
+    const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
+    images.repaint();
     list.replaceChildren(
       ...chatRows(transcript?.entries ?? []).map((row) =>
-        messageRow(row.role, row.text, row.truncated),
+        messageRow(
+          row.role,
+          row.text,
+          row.truncated,
+          row.images.length > 0 ? images.render(conversationId, row.images) : undefined,
+        ),
       ),
     );
   };
@@ -788,6 +815,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     dispose() {
       disposed = true;
       stopPolling();
+      images.dispose();
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       retryTimer = undefined;
     },

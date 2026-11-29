@@ -9,10 +9,11 @@ import {
 } from "@/components/ui/dialog";
 import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
-	type PresentedMessageImage,
 	type ThumbnailLayout,
 	thumbnailBox,
-} from "@/lib/agents/chat/messageImages";
+	thumbnailLayout,
+} from "@/lib/agents/chat/imagePresentation";
+import type { PresentedMessageImage } from "@/lib/agents/chat/messageImages";
 import { t } from "@/lib/i18n";
 
 function imageLabel({ fileName, pasteId }: PresentedMessageImage) {
@@ -150,7 +151,7 @@ export function ChatMessageImages({
 			setUnavailable((keys) => (keys.has(key) ? keys : new Set(keys).add(key))),
 		[],
 	);
-	const layout: ThumbnailLayout = images.length > 1 ? "row" : "single";
+	const layout = thumbnailLayout(images.length);
 	const shown = images.filter(({ key }) => !unavailable.has(key));
 	const missing = images.length - shown.length;
 	return (

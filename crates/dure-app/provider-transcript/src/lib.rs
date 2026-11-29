@@ -28,7 +28,7 @@ use claude_local_command::{ClaudeLocalCommand, claude_local_command};
 pub use images::{
     MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
     ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
-    transcript_record_images,
+    transcript_record_image, transcript_record_images,
 };
 pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{

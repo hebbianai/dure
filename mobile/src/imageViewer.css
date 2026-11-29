@@ -1,0 +1,67 @@
+/* One image over everything: the scrim of a dialog, the picture fitted to
+   the screen inside its safe area, and one close button in the corner. */
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.88);
+  overscroll-behavior: contain;
+}
+
+.image-viewer__stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.image-viewer__image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  object-fit: contain;
+  cursor: zoom-in;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* At its own size the picture can be larger than the screen: the stage
+   scrolls, starting from its top left corner. */
+.image-viewer--actual .image-viewer__stage {
+  place-items: start;
+}
+
+.image-viewer--actual .image-viewer__image {
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  cursor: zoom-out;
+}
+
+.image-viewer__close {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--glass-hairline-soft);
+  border-radius: 999px;
+  background: var(--glass-overlay-glass);
+  color: var(--foreground);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.image-viewer__close:focus-visible {
+  outline: 2px solid var(--outline);
+  outline-offset: 2px;
+}

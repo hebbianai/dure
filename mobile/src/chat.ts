@@ -12,12 +12,14 @@
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
+import { presentImages } from "./chatImages";
 import type { AgentReadiness } from "./chatQueue";
 import { isCommandError } from "./commandError";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
   ConversationEntry,
+  ConversationImage,
   ConversationRefusal,
   ConversationTranscriptAnswer,
 } from "./ipc";
@@ -168,7 +170,8 @@ function sameEntries(
     (entry, index) =>
       entry.role === right[index].role &&
       entry.text === right[index].text &&
-      Boolean(entry.truncated) === Boolean(right[index].truncated),
+      Boolean(entry.truncated) === Boolean(right[index].truncated) &&
+      JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []),
   );
 }
 
@@ -340,17 +343,23 @@ export interface ChatRow {
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
+  /** The images the person attached, which stand where their tokens were. */
+  readonly images: readonly ConversationImage[];
 }
 
-/** Entries become rows one for one; empty messages are left out. */
+/**
+ * Entries become rows one for one; empty messages are left out. A person's
+ * message shows the images it names in place of their `[Image #N]` tokens
+ * (`presentImages`).
+ */
 export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
   return entries
-    .filter((entry) => entry.text.trim() !== "")
-    .map((entry) => ({
-      role: entry.role === "user" ? "user" : "agent",
-      text: entry.text,
-      truncated: entry.truncated === true,
-    }));
+    .map((entry): ChatRow => {
+      const role = entry.role === "user" ? "user" : "agent";
+      const { text, images } = role === "user" ? presentImages(entry.text, entry.images) : { text: entry.text, images: [] };
+      return { role, text, truncated: entry.truncated === true, images };
+    })
+    .filter((row) => row.text.trim() !== "" || row.images.length > 0);
 }
 
 /** A send now goes straight to the agent rather than into the queue. */

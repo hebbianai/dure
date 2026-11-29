@@ -4332,12 +4332,13 @@ export function startApp(root: HTMLElement): () => void {
   function chatChannel(
     screenState: Extract<Screen, { kind: "terminal" }>,
     key: string,
-  ): Pick<ChatViewOptions, "fetch" | "send" | "backgroundWork" | "answerApproval"> {
+  ): Pick<ChatViewOptions, "fetch" | "send" | "backgroundWork" | "answerApproval" | "readImage"> {
     const { source, session } = screenState;
     if (source.kind === "hub") {
       const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
       return {
         fetch: after => ipc.hubConversationTranscript(source.id, target, after, CHAT_TRANSCRIPT_LIMIT),
+        readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
         // Only a computer that lists background work for this session is asked.
         ...((session as Partial<HubProbeSession>).background_work === true
           ? { backgroundWork: () => ipc.hubAgentBackgroundWork(source.id, target) }
