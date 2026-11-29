@@ -3294,6 +3294,7 @@ pub fn run() {
             hub_conversation::hub_conversation_transcript,
             hub_conversation::hub_agent_prompt,
             hub_conversation::hub_agent_background_work,
+            hub_conversation::hub_conversation_image,
             hub_conversation::hub_agent_chat_timeline,
             hub_conversation::hub_agent_chat_action,
             hub_chat_watch::hub_agent_chat_watch,

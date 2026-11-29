@@ -5,7 +5,6 @@ import { t } from "@/lib/i18n";
 import {
 	presentUserMessage,
 	promptSummary,
-	thumbnailBox,
 	transcriptMessageImages,
 } from "./messageImages";
 
@@ -162,30 +161,5 @@ describe("promptSummary", () => {
 	it("leaves a prompt without images as written", () => {
 		expect(promptSummary("  run the tests\n")).toBe("run the tests");
 		expect(promptSummary("")).toBe("");
-	});
-});
-
-describe("thumbnailBox", () => {
-	const size = (width: number, height: number) => ({ width, height });
-
-	it("gives a row one height, each width clamped to 4–16rem", () => {
-		expect(thumbnailBox("row", size(960, 540))).toEqual(size(228, 128));
-		// A tall phone screen and a wide strip are cropped to the clamp.
-		expect(thumbnailBox("row", size(390, 844))).toEqual(size(64, 128));
-		expect(thumbnailBox("row", size(1600, 300))).toEqual(size(256, 128));
-		// A small image is brought up to the row's height.
-		expect(thumbnailBox("row", size(96, 64))).toEqual(size(192, 128));
-	});
-
-	it("keeps a single image's aspect within the caps, never enlarged", () => {
-		expect(thumbnailBox("single", size(960, 540))).toEqual(size(228, 128));
-		expect(thumbnailBox("single", size(390, 844))).toEqual(size(59, 128));
-		expect(thumbnailBox("single", size(1600, 300))).toEqual(size(256, 48));
-		expect(thumbnailBox("single", size(96, 64))).toEqual(size(96, 64));
-	});
-
-	it("holds the widest box for an image of unknown size", () => {
-		expect(thumbnailBox("row")).toEqual(size(256, 128));
-		expect(thumbnailBox("single")).toEqual(size(256, 128));
 	});
 });

@@ -46,6 +46,16 @@
 //! descriptions only (`background_work.rs`); commands and tool inputs and
 //! outputs never do.
 //!
+//! # Why images cross by reference
+//!
+//! A person's message names the images they attached ([`ConversationImage`]):
+//! where its transcript record holds each one, its type and its sizes, never
+//! its bytes. A conversation with many screenshots is read on every poll, so
+//! it stays a few bytes a picture. The phone reads one image's bytes
+//! (`ConversationImageV1`, [`HubConversationImageResult`]) only when it shows
+//! that image, from the conversation the Host observes now, and only from a
+//! message of the person's.
+//!
 //! # Why a separate version
 //!
 //! Like `session_account`, so a phone that meets a desktop speaking another
@@ -73,6 +83,19 @@ pub const MAX_TRANSCRIPT_ENTRIES: usize = 200;
 /// cut on a character boundary and the entry says so, so one pasted log
 /// cannot push every other message out of the frame.
 pub const MAX_ENTRY_TEXT_BYTES: usize = 64 * 1024;
+
+/// The most images one entry names. A message with more shows its first
+/// ones; the desktop's transcript reader references no more.
+pub const MAX_ENTRY_IMAGES: usize = 20;
+
+/// The largest image one image answer carries, decoded: the phone's own limit
+/// for an image it pastes (`session_file`), so the phone never reads a larger
+/// frame than it already sends.
+pub const MAX_CONVERSATION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// One image answer's limit: the image in base64 and the fields around it.
+pub const MAX_IMAGE_RESULT_BYTES: usize =
+    (MAX_CONVERSATION_IMAGE_BYTES as usize).div_ceil(3) * 4 + 4 * 1024;
 
 /// Room kept free for the fields around the entries when they are fitted to
 /// the frame.
@@ -105,6 +128,38 @@ pub struct ConversationEntry {
     /// The text was longer than [`MAX_ENTRY_TEXT_BYTES`] and was cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// The images the person attached, in their message's order, by
+    /// reference: at most [`MAX_ENTRY_IMAGES`]. Only a side that answers
+    /// `ConversationImageV1` names them, so the phone never asks one that
+    /// cannot answer. Absent from older desktops; an older phone ignores it
+    /// and shows the text as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ConversationImage>,
+}
+
+/// One image a person attached to a message: the `index`th image of the
+/// transcript record that starts at byte `record`. A request for its bytes
+/// echoes both.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationImage {
+    pub record: u64,
+    pub index: u32,
+    /// The media type the provider recorded; empty when it named none.
+    #[serde(default)]
+    pub media_type: String,
+    /// Its size decoded; 0 for an image the record does not hold inline.
+    #[serde(default)]
+    pub byte_size: u64,
+    /// The pixel size its header names, so the phone holds its place before
+    /// the bytes arrive; absent when the header names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The number of the `[Image #N]` token that stands for it in the
+    /// entry's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste_id: Option<u32>,
 }
 
 /// What the desktop observed when it answered. Echo it back as `after`.
@@ -417,6 +472,74 @@ impl HubAgentPromptResult {
     }
 }
 
+/// What an image answer holds.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageOutcome {
+    /// Here are the image's bytes.
+    Image,
+    /// The message holds no image there that the phone can show: it is not
+    /// held inline, is not a PNG, JPEG, GIF or WebP, or is larger than
+    /// [`MAX_CONVERSATION_IMAGE_BYTES`]. Asking again gives the same answer.
+    Unavailable,
+    /// No image. `code` says why.
+    Refused,
+}
+
+/// The answer to `ConversationImageV1`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubConversationImageResult {
+    pub hub_conversation_version: u16,
+    pub outcome: ImageOutcome,
+    /// The image's media type, as the provider recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    /// The image's bytes in base64, as the provider stored them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<ConversationRefusal>,
+    /// A sentence for a person. The screen branches on `outcome` and `code`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl HubConversationImageResult {
+    #[must_use]
+    pub fn image(media_type: impl Into<String>, data_b64: impl Into<String>) -> Self {
+        Self {
+            media_type: Some(media_type.into()),
+            data_b64: Some(data_b64.into()),
+            ..Self::empty(ImageOutcome::Image)
+        }
+    }
+
+    #[must_use]
+    pub fn unavailable() -> Self {
+        Self::empty(ImageOutcome::Unavailable)
+    }
+
+    #[must_use]
+    pub fn refused(code: ConversationRefusal, detail: impl Into<String>) -> Self {
+        Self {
+            code: Some(code),
+            detail: Some(detail.into()),
+            ..Self::empty(ImageOutcome::Refused)
+        }
+    }
+
+    fn empty(outcome: ImageOutcome) -> Self {
+        Self {
+            hub_conversation_version: HUB_CONVERSATION_VERSION,
+            outcome,
+            media_type: None,
+            data_b64: None,
+            code: None,
+            detail: None,
+        }
+    }
+}
+
 /// How many entries a request's `limit` asks for.
 #[must_use]
 pub fn effective_limit(limit: Option<u32>) -> usize {
@@ -429,6 +552,7 @@ pub fn effective_limit(limit: Option<u32>) -> usize {
 
 fn bounded(mut entry: ConversationEntry) -> ConversationEntry {
     entry.truncated |= truncate_on_char_boundary(&mut entry.text, MAX_ENTRY_TEXT_BYTES);
+    entry.images.truncate(MAX_ENTRY_IMAGES);
     entry
 }
 
@@ -449,7 +573,8 @@ pub(crate) fn serialized_len<T: Serialize>(value: &T) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-/// The bytes `serde_json` writes for one entry, counted without writing it.
+/// The bytes `serde_json` writes for one entry, counted without writing its
+/// text: the text is the part that can be long.
 fn entry_json_len(entry: &ConversationEntry) -> usize {
     let role = match entry.role {
         ConversationRole::User => "user".len(),
@@ -461,7 +586,13 @@ fn entry_json_len(entry: &ConversationEntry) -> usize {
     } else {
         0
     };
-    r#"{"role":"","text":}"#.len() + role + json_string_len(&entry.text) + truncated
+    // and, when it names images, ,"images":[…], a few short fields each
+    let images = if entry.images.is_empty() {
+        0
+    } else {
+        r#","images":"#.len() + serialized_len(&entry.images)
+    };
+    r#"{"role":"","text":}"#.len() + role + json_string_len(&entry.text) + truncated + images
 }
 
 /// The bytes `serde_json` writes for `text` as a JSON string, quotes included.
@@ -554,6 +685,24 @@ pub fn encode_transcript(result: &HubConversationTranscriptResult) -> Result<Vec
 /// When serialization fails or the answer exceeds the frame limit.
 pub fn encode_prompt(result: &HubAgentPromptResult) -> Result<Vec<u8>, FrameError> {
     frame::encode(result, MAX_PROMPT_RESULT_BYTES)
+}
+
+/// Hub side: one image answer as a frame.
+///
+/// # Errors
+/// When serialization fails or the answer exceeds the frame limit.
+pub fn encode_image(result: &HubConversationImageResult) -> Result<Vec<u8>, FrameError> {
+    frame::encode(result, MAX_IMAGE_RESULT_BYTES)
+}
+
+/// Phone side: read an image answer. Another version is refused.
+///
+/// # Errors
+/// When the frame is broken, the version differs or the document is unreadable.
+pub fn read_image<R: Read>(
+    reader: &mut R,
+) -> Result<HubConversationImageResult, ConversationError> {
+    read_versioned(reader, MAX_IMAGE_RESULT_BYTES)
 }
 
 /// Phone side: read a transcript answer. Another version is refused.
@@ -659,6 +808,19 @@ mod tests {
             role,
             text: text.into(),
             truncated: false,
+            images: Vec::new(),
+        }
+    }
+
+    fn image(record: u64, index: u32) -> ConversationImage {
+        ConversationImage {
+            record,
+            index,
+            media_type: "image/png".to_string(),
+            byte_size: 2_048,
+            width: Some(640),
+            height: Some(480),
+            paste_id: Some(index + 1),
         }
     }
 
@@ -920,12 +1082,19 @@ mod tests {
         ] {
             for role in [ConversationRole::User, ConversationRole::Agent] {
                 for truncated in [false, true] {
-                    let entry = ConversationEntry {
-                        role,
-                        text: text.to_string(),
-                        truncated,
-                    };
-                    assert_eq!(entry_json_len(&entry), serialized_len(&entry), "{text:?}");
+                    for images in [
+                        Vec::new(),
+                        vec![image(0, 0)],
+                        vec![image(7, 0), image(7, 1)],
+                    ] {
+                        let entry = ConversationEntry {
+                            role,
+                            text: text.to_string(),
+                            truncated,
+                            images,
+                        };
+                        assert_eq!(entry_json_len(&entry), serialized_len(&entry), "{text:?}");
+                    }
                 }
             }
         }
@@ -1053,19 +1222,126 @@ mod tests {
         ));
     }
 
+    /// A message's images cross as references under the names the phone
+    /// reads, and only where it has some: an entry without images is the
+    /// shape older phones and desktops already speak.
+    #[test]
+    fn an_entry_names_its_images_and_reads_without_them() {
+        let mut asked = entry(ConversationRole::User, "[Image #1] What is this?");
+        asked.images = vec![image(4_096, 0)];
+        let value = serde_json::to_value(&asked).expect("to value");
+        assert_eq!(
+            value["images"],
+            serde_json::json!([{
+                "record": 4_096,
+                "index": 0,
+                "media_type": "image/png",
+                "byte_size": 2_048,
+                "width": 640,
+                "height": 480,
+                "paste_id": 1,
+            }])
+        );
+        let plain = serde_json::to_value(entry(ConversationRole::User, "hi")).expect("to value");
+        assert!(plain.get("images").is_none());
+        let older: ConversationEntry =
+            serde_json::from_value(serde_json::json!({ "role": "user", "text": "hi" }))
+                .expect("an older desktop's entry");
+        assert!(older.images.is_empty());
+        // A reference with only its place reads too: the sizes are hints.
+        let bare: ConversationImage =
+            serde_json::from_value(serde_json::json!({ "record": 9, "index": 2 }))
+                .expect("a bare reference");
+        assert_eq!((bare.record, bare.index, bare.byte_size), (9, 2, 0));
+        assert_eq!(bare.media_type, "");
+    }
+
+    /// An entry names at most `MAX_ENTRY_IMAGES`, and its references count
+    /// toward the frame like its text.
+    #[test]
+    fn an_entry_keeps_its_first_images_within_the_bound() {
+        let mut asked = entry(ConversationRole::User, "many");
+        asked.images = (0..30).map(|index| image(1, index)).collect();
+        let sent = HubConversationTranscriptResult::transcript(parts(vec![asked]), None);
+        let images = &sent.entries[0].images;
+        assert_eq!(images.len(), MAX_ENTRY_IMAGES);
+        assert_eq!(images.last().map(|image| image.index), Some(19));
+
+        let budget = 64 * 1024;
+        let heavy = (0..200)
+            .map(|_| {
+                let mut entry = entry(ConversationRole::User, "x");
+                entry.images = (0..MAX_ENTRY_IMAGES as u32)
+                    .map(|index| image(1, index))
+                    .collect();
+                entry
+            })
+            .collect();
+        let fitted = HubConversationTranscriptResult::transcript_within(parts(heavy), None, budget);
+        assert!(serde_json::to_vec(&fitted).expect("encode").len() <= budget);
+        assert!(!fitted.entries.is_empty());
+        assert!(!fitted.history_complete);
+    }
+
+    #[test]
+    fn an_image_answer_round_trips_and_names_its_outcome() {
+        let sent = HubConversationImageResult::image("image/png", "iVBORw0KGgo=");
+        let framed = encode_image(&sent).expect("encode");
+        assert_eq!(read_image(&mut framed.as_slice()).expect("read"), sent);
+        assert_eq!(
+            serde_json::to_value(&sent).expect("to value"),
+            serde_json::json!({
+                "hub_conversation_version": HUB_CONVERSATION_VERSION,
+                "outcome": "image",
+                "media_type": "image/png",
+                "data_b64": "iVBORw0KGgo=",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(HubConversationImageResult::unavailable()).expect("to value"),
+            serde_json::json!({
+                "hub_conversation_version": HUB_CONVERSATION_VERSION,
+                "outcome": "unavailable",
+            })
+        );
+        let refused = HubConversationImageResult::refused(
+            ConversationRefusal::IdentityChanged,
+            "The agent is on another conversation",
+        );
+        let value = serde_json::to_value(&refused).expect("to value");
+        assert_eq!(value["outcome"], "refused");
+        assert_eq!(value["code"], "identity_changed");
+        assert!(value.get("data_b64").is_none());
+    }
+
+    /// The largest image the phone is sent fits the answer's frame, and a
+    /// larger one does not cross.
+    #[test]
+    fn the_largest_image_fits_its_frame() {
+        use base64::Engine as _;
+        let bytes = vec![0xA5u8; MAX_CONVERSATION_IMAGE_BYTES as usize];
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let largest = HubConversationImageResult::image("image/jpeg", data);
+        let framed = encode_image(&largest).expect("the largest image fits");
+        assert_eq!(read_image(&mut framed.as_slice()).expect("read"), largest);
+
+        let over = vec![0xA5u8; MAX_CONVERSATION_IMAGE_BYTES as usize + 4 * 1024];
+        let data = base64::engine::general_purpose::STANDARD.encode(&over);
+        assert!(encode_image(&HubConversationImageResult::image("image/jpeg", data)).is_err());
+    }
+
     #[test]
     fn a_newer_document_is_refused_rather_than_guessed() {
-        for limit in [MAX_TRANSCRIPT_BYTES, MAX_PROMPT_RESULT_BYTES] {
-            let framed = frame::encode(
-                &serde_json::json!({ "hub_conversation_version": HUB_CONVERSATION_VERSION + 1 }),
-                limit,
-            )
-            .expect("encode");
-            let error = if limit == MAX_TRANSCRIPT_BYTES {
-                read_transcript(&mut framed.as_slice()).err()
-            } else {
-                read_prompt(&mut framed.as_slice()).err()
-            };
+        let framed = frame::encode(
+            &serde_json::json!({ "hub_conversation_version": HUB_CONVERSATION_VERSION + 1 }),
+            MAX_PROMPT_RESULT_BYTES,
+        )
+        .expect("encode");
+        for error in [
+            read_transcript(&mut framed.as_slice()).err(),
+            read_prompt(&mut framed.as_slice()).err(),
+            read_image(&mut framed.as_slice()).err(),
+        ] {
             assert!(matches!(
                 error,
                 Some(ConversationError::UnsupportedVersion { .. })

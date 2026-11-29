@@ -245,6 +245,35 @@ export interface ConversationEntry {
   text: string;
   /** The computer cut a very long message. */
   truncated?: boolean;
+  /**
+   * The images the person attached, by their place in the transcript. Only a
+   * computer that answers `hubConversationImage` names them.
+   */
+  images?: ConversationImage[];
+}
+
+/** Rust `ConversationImage`: the `index`th image of the record at byte `record`. */
+export interface ConversationImage {
+  record: number;
+  index: number;
+  /** Empty when the provider named none. */
+  media_type?: string;
+  /** Decoded; 0 for an image the transcript does not hold inline. */
+  byte_size?: number;
+  width?: number;
+  height?: number;
+  /** The `[Image #N]` token that stands for it in the entry's text. */
+  paste_id?: number;
+}
+
+/** Rust `HubConversationImageResult`. */
+export interface ConversationImageAnswer {
+  /** `unavailable`: no image there the phone can show; asking again says the same. */
+  outcome: "image" | "unavailable" | "refused";
+  media_type?: string | null;
+  data_b64?: string | null;
+  code?: ConversationRefusal | null;
+  detail?: string | null;
 }
 
 /**
@@ -1025,6 +1054,21 @@ export const ipc = {
     invoke<ConversationTranscriptAnswer>("hub_conversation_transcript", {
       id: hubId,
       input: { ...session, limit: limit ?? null, after: after ?? null },
+    }),
+
+  /**
+   * The bytes of one image a transcript answer named (`ConversationImageV1`),
+   * from the conversation that answer was from.
+   */
+  hubConversationImage: (
+    hubId: string,
+    session: ConversationSession,
+    conversationId: string,
+    image: Pick<ConversationImage, "record" | "index">,
+  ) =>
+    invoke<ConversationImageAnswer>("hub_conversation_image", {
+      id: hubId,
+      input: { ...session, conversationId, record: image.record, index: image.index },
     }),
 
   /**

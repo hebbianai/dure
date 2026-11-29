@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
+import { IMAGE_RETRY_DELAYS_MS } from "./chatImages";
 import { loadChatEntry, queueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
-import type { AgentPromptAnswer, ConversationTranscriptAnswer } from "./ipc";
+import type {
+  AgentPromptAnswer,
+  ConversationImage,
+  ConversationImageAnswer,
+  ConversationTranscriptAnswer,
+} from "./ipc";
 
 /**
  * A session per test: deliveries in flight are held per session for as long
@@ -112,6 +118,173 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = undefined;
+});
+
+describe("images in the person's messages", () => {
+  const pasted = (index: number, overrides: Partial<ConversationImage> = {}): ConversationImage => ({
+    record: 4_096,
+    index,
+    media_type: "image/png",
+    byte_size: 2_048,
+    width: 960,
+    height: 540,
+    paste_id: index + 1,
+    ...overrides,
+  });
+  const withImages = (text: string, images: ConversationImage[]): ConversationTranscriptAnswer => ({
+    ...TRANSCRIPT,
+    entries: [{ role: "user", text, images }, TRANSCRIPT.entries[1]],
+  });
+  const PNG: ConversationImageAnswer = { outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" };
+
+  async function shown(answer: ConversationTranscriptAnswer, readImage: ChatViewOptions["readImage"]) {
+    const opened = open({ fetch: vi.fn(async () => answer), readImage });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    const bubble = opened.container.querySelector<HTMLElement>(".chat__row--user .chat__bubble");
+    if (!bubble) throw new Error("no person's bubble");
+    return { ...opened, bubble };
+  }
+
+  it("draws thumbnails above the words in place of their tokens, each in its final box", async () => {
+    const readImage = vi.fn(async () => PNG);
+    const { bubble } = await shown(withImages("[Image #1] [Image #2] which is right?", [pasted(0), pasted(1)]), readImage);
+    expect(bubble.querySelector(".chat__p")?.textContent).toBe("which is right?");
+    const thumbs = bubble.querySelectorAll<HTMLButtonElement>(".chat__image");
+    expect(thumbs).toHaveLength(2);
+    // The phone's row: one 6rem height, the width the aspect makes it.
+    expect([thumbs[0].style.width, thumbs[0].style.height]).toEqual(["10.6875rem", "6rem"]);
+    expect(thumbs[0].querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(readImage).toHaveBeenCalledWith("conversation-1", pasted(0));
+    expect(readImage).toHaveBeenCalledWith("conversation-1", pasted(1));
+    expect(bubble.firstElementChild?.classList.contains("chat__images")).toBe(true);
+  });
+
+  it("says once how many images could not be shown, never a broken picture", async () => {
+    const readImage = vi.fn(async (_: string, image: ConversationImage) =>
+      image.index === 0 ? PNG : ({ outcome: "unavailable" } as const),
+    );
+    const { bubble } = await shown(
+      withImages("[Image #1] [Image #2] [Image #3] compare", [
+        pasted(0),
+        pasted(1),
+        pasted(2, { byte_size: 0 }),
+      ]),
+      readImage,
+    );
+    expect(bubble.querySelectorAll(".chat__image")).toHaveLength(1);
+    const note = bubble.querySelector<HTMLElement>(".chat__images-unavailable");
+    expect(note?.hidden).toBe(false);
+    expect(note?.textContent).toBe(t("chat.image.unavailableCount", { count: 2 }));
+    // An image held elsewhere is not asked for.
+    expect(readImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a message of only images without the bubble's fill", async () => {
+    const { bubble } = await shown(withImages("[Image #1]", [pasted(0)]), vi.fn(async () => PNG));
+    expect(bubble.classList.contains("chat__bubble--pictures")).toBe(true);
+    expect(bubble.querySelector(".chat__p")).toBeNull();
+  });
+
+  it("opens a thumbnail in the viewer and gives focus back when it closes", async () => {
+    const { bubble } = await shown(withImages("[Image #1] look", [pasted(0)]), vi.fn(async () => PNG));
+    const thumb = bubble.querySelector<HTMLButtonElement>(".chat__image");
+    thumb?.focus();
+    thumb?.click();
+    const viewer = document.querySelector<HTMLElement>(".image-viewer");
+    expect(viewer?.getAttribute("role")).toBe("dialog");
+    expect(viewer?.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(viewer?.getAttribute("aria-label")).toBe(t("chat.image.pasted", { number: 1 }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(document.querySelector(".image-viewer")).toBeNull();
+    expect(document.activeElement).toBe(thumb);
+  });
+
+  it("reads an image once across repaints, and closes its viewer with the chat", async () => {
+    const readImage = vi.fn(async () => PNG);
+    const first = withImages("[Image #1] look", [pasted(0)]);
+    const answers = [first, { ...first, entries: [...first.entries, { role: "user" as const, text: "and?" }] }];
+    const opened = open({ fetch: vi.fn(async () => answers.shift() ?? first), readImage });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    controller?.observe(runtime({ turnCompletedCount: "3" }));
+    await flush();
+    await flush();
+    expect(opened.container.querySelectorAll(".chat__row--user")).toHaveLength(2);
+    expect(readImage).toHaveBeenCalledTimes(1);
+    opened.container.querySelector<HTMLButtonElement>(".chat__image")?.click();
+    expect(document.querySelector(".image-viewer")).not.toBeNull();
+    leave(opened);
+    expect(document.querySelector(".image-viewer")).toBeNull();
+  });
+
+  it("keeps the box and asks again when an ask gets no answer, then offers a tap", async () => {
+    vi.useFakeTimers();
+    try {
+      const readImage = vi.fn(async (): Promise<ConversationImageAnswer> => ({
+        outcome: "refused",
+        code: "probe_timeout",
+      }));
+      const opened = open({ fetch: vi.fn(async () => withImages("[Image #1] look", [pasted(0)])), readImage });
+      controller?.setVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      const thumb = () => opened.container.querySelector<HTMLButtonElement>(".chat__image");
+      // No answer is not "unavailable": the box stays and nothing says so.
+      expect(thumb()?.getAttribute("aria-busy")).toBe("true");
+      expect(opened.container.querySelector<HTMLElement>(".chat__images-unavailable")?.hidden).toBe(true);
+      expect(readImage).toHaveBeenCalledTimes(1);
+      for (const delay of IMAGE_RETRY_DELAYS_MS) await vi.advanceTimersByTimeAsync(delay);
+      expect(readImage).toHaveBeenCalledTimes(1 + IMAGE_RETRY_DELAYS_MS.length);
+      expect(thumb()?.classList.contains("chat__image--retry")).toBe(true);
+      expect(thumb()?.getAttribute("aria-label")).toBe(
+        t("chat.image.retry", { name: t("chat.image.pasted", { number: 1 }) }),
+      );
+
+      readImage.mockResolvedValueOnce(PNG);
+      thumb()?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(thumb()?.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the platform's Back to an open viewer, and takes it back when it closes", async () => {
+    const releases: Array<ReturnType<typeof vi.fn>> = [];
+    const backs: Array<() => void> = [];
+    const holdBack = vi.fn((close: () => void) => {
+      backs.push(close);
+      const release = vi.fn();
+      releases.push(release);
+      return release;
+    });
+    const opened = open({
+      fetch: vi.fn(async () => withImages("[Image #1] look", [pasted(0)])),
+      readImage: vi.fn(async () => PNG),
+      holdBack,
+    });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    opened.container.querySelector<HTMLButtonElement>(".chat__image")?.click();
+    expect(holdBack).toHaveBeenCalledOnce();
+    backs[0]?.();
+    expect(document.querySelector(".image-viewer")).toBeNull();
+    expect(releases[0]).toHaveBeenCalledOnce();
+  });
+
+  it("keeps every token of a server's message, which names no images", async () => {
+    const { bubble } = await shown(
+      { ...TRANSCRIPT, entries: [{ role: "user", text: "[Image #1] look" }, TRANSCRIPT.entries[1]] },
+      undefined,
+    );
+    expect(bubble.textContent).toBe("[Image #1] look");
+    expect(bubble.querySelector(".chat__images")).toBeNull();
+  });
 });
 
 describe("the chat view", () => {

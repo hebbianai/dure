@@ -160,6 +160,9 @@ fn transcript_answer(
                         },
                         text: entry.text,
                         truncated: false,
+                        // This box answers no image read yet, so its entries
+                        // name none and their `[Image #N]` tokens stay text.
+                        images: Vec::new(),
                     })
                     .collect(),
                 final_response: transcript.final_response,

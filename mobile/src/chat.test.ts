@@ -228,6 +228,18 @@ describe("applyTranscriptAnswer", () => {
     expect(applyTranscriptAnswer(previous, other)).toMatchObject({ kind: "show", changed: true });
   });
 
+  it("repaints when a message's images change under the same words", () => {
+    const entries = transcriptAnswer().entries;
+    const previous = shown(transcriptAnswer());
+    const withImage = transcriptAnswer({
+      entries: entries.map((entry, index) =>
+        index === 0 ? { ...entry, images: [{ record: 1, index: 0, byte_size: 8, media_type: "image/png" }] } : entry,
+      ),
+    });
+    expect(applyTranscriptAnswer(previous, withImage)).toMatchObject({ kind: "show", changed: true });
+    expect(applyTranscriptAnswer(shown(withImage), withImage)).toMatchObject({ kind: "show", changed: false });
+  });
+
   it("falls back to the terminal for remote and non-agent sessions", () => {
     for (const code of ["remote_unsupported", "unsupported_runtime"] as const) {
       expect(
@@ -393,8 +405,23 @@ describe("chatRows", () => {
         { role: "agent", text: "Done", truncated: true },
       ]),
     ).toEqual([
-      { role: "user", text: "Run the tests", truncated: false },
-      { role: "agent", text: "Done", truncated: true },
+      { role: "user", text: "Run the tests", truncated: false, images: [] },
+      { role: "agent", text: "Done", truncated: true, images: [] },
+    ]);
+  });
+
+  it("shows a person's images where their tokens were, and keeps a message of only images", () => {
+    const pasted = { record: 9, index: 0, media_type: "image/png", byte_size: 8, paste_id: 1 };
+    expect(
+      chatRows([
+        { role: "user", text: "[Image #1] why is this red? [Image #7]", images: [pasted] },
+        { role: "user", text: "[Image #1]", images: [pasted] },
+        { role: "user", text: "[Image #1] from an older computer" },
+      ]),
+    ).toEqual([
+      { role: "user", text: "why is this red? [Image #7]", truncated: false, images: [pasted] },
+      { role: "user", text: "", truncated: false, images: [pasted] },
+      { role: "user", text: "[Image #1] from an older computer", truncated: false, images: [] },
     ]);
   });
 });

@@ -1,0 +1,88 @@
+/* The images of a person's message, above its words in their bubble: one
+   row of thumbnails, starting where the words start, that scrolls sideways
+   when it does not fit, so pictures never take more than one line. Each
+   one keeps the box `THUMBNAIL_LAYOUT.phone` gives it: 6rem tall, 4rem to
+   16rem wide, rounded, with a hairline. */
+.chat__images {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.chat__images-row {
+  display: flex;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.chat__images-row::-webkit-scrollbar {
+  display: none;
+}
+
+.chat__image {
+  display: block;
+  flex: none;
+  scroll-snap-align: start;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--glass-hairline-soft);
+  border-radius: 8px;
+  background: var(--glass-chip);
+}
+
+/* Not yet read: the box alone, without a hairline drawn around nothing. */
+.chat__image[aria-busy="true"] {
+  border-color: transparent;
+}
+
+/* An image that did not come after a few asks: the same box, quiet, with a
+   way to ask again. */
+.chat__image--retry {
+  display: grid;
+  place-items: center;
+  border-style: dashed;
+  border-color: var(--glass-hairline-soft);
+  background: none;
+  color: var(--muted-foreground);
+}
+
+.chat__image:focus-visible {
+  outline: 2px solid var(--outline);
+  outline-offset: 2px;
+}
+
+.chat__image-picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-touch-callout: none;
+}
+
+/* The images that cannot be shown, said once for the message, at the size
+   of the other quiet lines in a bubble. */
+.chat__images-unavailable {
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 400 12px/16px var(--font-ui);
+}
+
+/* A message of only pictures: they stand on the page without the bubble's
+   fill, kept to its right edge. */
+.chat__row--user .chat__bubble--pictures {
+  padding: 0;
+  background: none;
+}
+
+/* The row itself stays start-aligned: one that scrolls must be reachable
+   from its first picture. A row narrower than the bubble sits at its right
+   edge as a whole. */
+.chat__bubble--pictures .chat__images {
+  align-items: flex-end;
+}

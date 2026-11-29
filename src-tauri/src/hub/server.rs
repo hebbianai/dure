@@ -1145,6 +1145,36 @@ fn serve_one(
         return;
     }
 
+    if let HubRequest::ConversationImageV1 {
+        box_id,
+        workspace_id,
+        session_id,
+        expected_conversation_id,
+        record,
+        index,
+    } = hello.request
+    {
+        let result = conversation::answer_image(
+            hub.conversations,
+            box_route(&hub, &box_id),
+            conversation::ImageRequest {
+                workspace_id,
+                session_id,
+                expected_conversation_id,
+                record,
+                index,
+            },
+        );
+        match dure_hub_protocol::conversation::encode_image(&result) {
+            Ok(framed) => {
+                let _ = tls.write_all(&framed);
+                let _ = tls.flush();
+            }
+            Err(error) => eprintln!("[hub] Could not encode the image in a frame: {error}"),
+        }
+        return;
+    }
+
     if let HubRequest::AgentBackgroundWorkV1 {
         box_id,
         workspace_id,
