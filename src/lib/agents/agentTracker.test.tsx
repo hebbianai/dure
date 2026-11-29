@@ -33,19 +33,12 @@ describe("installAgentTracker", () => {
 			agents: [],
 			agentActivity: {},
 			sessionAgentRuntimeState: {},
-			stats: {
-				agentsStarted: 0,
-				prsCreated: 0,
-				activeMs: 0,
-				since: 1,
-			},
 		});
 	});
 
 	afterEach(() => {
 		stop?.();
 		stop = undefined;
-		vi.useRealTimers();
 	});
 
 	it("does not scan agent runtime collections for sequence-only pane health", () => {
@@ -147,24 +140,6 @@ describe("installAgentTracker", () => {
 		});
 
 		expect(useStore.getState().agentActivity["agent-semantic"]).toBe("working");
-	});
-
-	it("flushes completed working time on pagehide", () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(new Date("2026-08-29T00:00:10.000Z"));
-		const agent = agentFixture({ id: "agent-timed" });
-		useStore.setState({
-			agents: [agent],
-			agentActivity: { [agent.id]: "waiting" },
-		});
-		stop = installAgentTracker();
-
-		act(() => useStore.getState().setAgentActivity(agent.id, "working"));
-		act(() => vi.advanceTimersByTime(2_500));
-		act(() => useStore.getState().setAgentActivity(agent.id, "waiting"));
-		act(() => window.dispatchEvent(new Event("pagehide")));
-
-		expect(useStore.getState().stats.activeMs).toBe(2_500);
 	});
 
 	it("preserves waiting and exited projections with one exit notification", () => {
