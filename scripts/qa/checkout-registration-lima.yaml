@@ -1,8 +1,9 @@
-# Pinned Linux execution environment for shipped Hmux musl archives.
+# Pinned Linux guest for scripts/qa/checkout-registration-ssh-smoke.mjs.
+# Rosetta binfmt lets the ARM64 guest run the x86_64 checkout helper too.
 #
 # This is intentionally not based on template://ubuntu-lts: that alias and its
 # fallback image move without a repository diff. A disappeared dated image
-# makes CI fail closed until a reviewer updates both URL and digest.
+# makes the smoke fail closed until a reviewer updates both URL and digest.
 minimumLimaVersion: 1.2.1
 vmType: vz
 os: Linux
