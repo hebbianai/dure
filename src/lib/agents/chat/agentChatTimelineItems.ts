@@ -1,47 +1,141 @@
 import {
+	type AgentChatProjectedRow,
 	type AgentChatRowSegment,
 	type AgentChatTranscriptBlock,
 	type AgentChatTurnBlock,
 	segmentAgentChatRows,
 	segmentTranscriptBlocks,
 } from "@/lib/agents/chat/agentChatProjection";
+import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 
-export type AgentChatTimelineItem =
+/** What a finished turn's footer says. A completed turn is the norm and
+ * stays quiet. The footer names how long the turn worked once that took a
+ * minute or more. It names how the turn ended only when it did not
+ * complete. */
+export interface AgentChatTurnNote {
+	workedMs: number | null;
+	outcome: {
+		state: Exclude<AgentChatTurnBlock["state"], "active" | "completed">;
+		failureReason?: TurnFailureReason;
+	} | null;
+}
+
+export type AgentChatTimelineItem = {
+	key: string;
+	/** True when the item ends its block: a standalone row or a finished
+	 * turn's last item. The gap after it then separates blocks rather than
+	 * rows within a turn. */
+	closes: boolean;
+	/** Set on a finished turn's last segment: the turn's whole response,
+	 * which its copy control copies. */
+	copyText?: string;
+} & (
 	| {
 			kind: "segment";
-			key: string;
 			segment: AgentChatRowSegment;
 			turn: AgentChatTurnBlock | null;
 	  }
-	| { kind: "footer"; key: string; turn: AgentChatTurnBlock };
+	| { kind: "footer"; note: AgentChatTurnNote }
+);
 
-/** A turn can itself be arbitrarily long. Window its message/tool segments,
- * keeping the footer's copy action backed by the complete projected turn. */
+const WORKED_NOTE_MIN_MS = 60_000;
+
+/** Null while the turn runs, and for a finished turn with nothing to say. */
+function turnNote(turn: AgentChatTurnBlock): AgentChatTurnNote | null {
+	if (turn.state === "active") return null;
+	const workedMs =
+		turn.workedMs !== null && turn.workedMs >= WORKED_NOTE_MIN_MS
+			? turn.workedMs
+			: null;
+	const outcome =
+		turn.state === "completed"
+			? null
+			: {
+					state: turn.state,
+					...(turn.failureReason ? { failureReason: turn.failureReason } : {}),
+				};
+	return workedMs === null && outcome === null ? null : { workedMs, outcome };
+}
+
+/** Rows the timeline keeps but the transcript never shows. These are a
+ * queued input that is not one of the waiting inputs, provider evidence and
+ * hidden lifecycle bookkeeping, such as a turn's own lazy session start.
+ * Each would otherwise leave an empty band. */
+function shownInTranscript({ timeline }: AgentChatProjectedRow): boolean {
+	const { body } = timeline.item;
+	switch (body.type) {
+		case "queued_input":
+		case "provider_evidence":
+			return false;
+		case "lifecycle":
+			return presentLifecycleRow(body.state, body.detail).kind !== "hidden";
+		default:
+			return true;
+	}
+}
+
+/** A turn can itself be arbitrarily long, so its message and tool segments
+ * are windowed one by one. A finished turn's copy action sits on its last
+ * segment and copies the complete projected turn. A footer row follows only
+ * when the turn has something to say. */
 export function agentChatTimelineItems(
 	transcript: readonly AgentChatTranscriptBlock[],
 ): AgentChatTimelineItem[] {
-	return segmentTranscriptBlocks(transcript).flatMap((entry) => {
-		if (entry.kind === "tools") {
-			return [{ kind: "segment", key: entry.key, segment: entry, turn: null }];
-		}
-		if (entry.block.kind === "row") {
-			const { key, row } = entry.block;
-			return [
-				{
+	return segmentTranscriptBlocks(transcript).flatMap(
+		(entry): AgentChatTimelineItem[] => {
+			if (entry.kind === "tools") {
+				return [
+					{
+						kind: "segment",
+						key: entry.key,
+						segment: entry,
+						turn: null,
+						closes: true,
+					},
+				];
+			}
+			if (entry.block.kind === "row") {
+				const { key, row } = entry.block;
+				if (!shownInTranscript(row)) return [];
+				return [
+					{
+						kind: "segment",
+						key,
+						segment: { kind: "single", key, row },
+						turn: null,
+						closes: true,
+					},
+				];
+			}
+			const turn = entry.block;
+			const finished = turn.state !== "active";
+			const note = turnNote(turn);
+			const segments = segmentAgentChatRows(
+				turn.rows.filter(shownInTranscript),
+			);
+			const items = segments.map((segment, index): AgentChatTimelineItem => {
+				const last = finished && index === segments.length - 1;
+				return {
 					kind: "segment",
-					key,
-					segment: { kind: "single", key, row },
-					turn: null,
-				},
-			];
-		}
-		const turn = entry.block;
-		const items: AgentChatTimelineItem[] = segmentAgentChatRows(turn.rows).map(
-			(segment) => ({ kind: "segment", key: segment.key, segment, turn }),
-		);
-		if (turn.state !== "active") {
-			items.push({ kind: "footer", key: `footer:${turn.key}`, turn });
-		}
-		return items;
-	});
+					key: segment.key,
+					segment,
+					turn,
+					closes: last && note === null,
+					...(last && turn.assistantMarkdown
+						? { copyText: turn.assistantMarkdown }
+						: {}),
+				};
+			});
+			if (note) {
+				items.push({
+					kind: "footer",
+					key: `footer:${turn.key}`,
+					note,
+					closes: true,
+				});
+			}
+			return items;
+		},
+	);
 }

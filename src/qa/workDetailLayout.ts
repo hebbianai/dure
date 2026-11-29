@@ -63,9 +63,6 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 	const root = column(key);
 	check(root, `No Work column for ${key}`);
 	const managed = root.querySelector<HTMLElement>('[data-slot="work-managed"]');
-	const heading = Array.from(root.querySelectorAll("h3")).find(
-		(element) => element.textContent === t("work.conversation.label"),
-	);
 	const conversation = root.querySelector<HTMLElement>(
 		'[data-slot="work-conversation"]',
 	);
@@ -119,6 +116,19 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 		? scroller.getBoundingClientRect().top - scroller.scrollTop
 		: 0;
 	const card = root.querySelector("header");
+	const cardRow = card?.querySelector<HTMLElement>('[data-slot="agent-row"]');
+	// The detail's controls: in the card's frame beside its row, or on a
+	// line of their own under it.
+	const showInSpace = Array.from(card?.querySelectorAll("button") ?? []).find(
+		(button) =>
+			(button.getAttribute("aria-label") ?? button.textContent) ===
+			t("work.detail.showInSpace"),
+	);
+	const controlsLine =
+		showInSpace && card
+			? Array.from(card.children).find((child) => child.contains(showInSpace))
+			: undefined;
+	const log = conversation?.querySelector('[role="log"]');
 	const visible = (text: string) => {
 		const walker = document.createTreeWalker(
 			conversation ?? root,
@@ -157,6 +167,31 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 			/** The space, in CSS pixels, between each answer's last line and
 			 * the next prompt: the transcript's turn rhythm. */
 			turnGaps: turnGaps(conversation),
+			/** Footer rows rendered, and each copy control with whether it
+			 * overlays its own row instead of standing on a row of its own. */
+			footers:
+				conversation?.querySelectorAll("[data-agent-turn-footer]").length ?? 0,
+			copies: copyControls(conversation),
+		},
+		/** Each vertical band of the detail, top to bottom. */
+		bands: {
+			header: rect(card),
+			card: rect(cardRow),
+			controls: controlsLine
+				? {
+						ownLine: Boolean(cardRow && !controlsLine.contains(cardRow)),
+						...rect(controlsLine),
+					}
+				: null,
+			managed: rect(managed),
+			conversation: rect(conversation),
+			transcript: rect(log),
+			/** The composer, or the line an ended session shows in its place. */
+			tail:
+				log && conversation
+					? conversation.getBoundingClientRect().bottom -
+						log.getBoundingClientRect().bottom
+					: null,
 		},
 		managed: managed
 			? {
@@ -181,14 +216,6 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 					),
 					borderTop: getComputedStyle(managed).borderTopWidth,
 					borderColor: getComputedStyle(managed).borderTopColor,
-				}
-			: null,
-		heading: heading
-			? {
-					rect: rect(heading),
-					labelLeft: labelLeft(heading),
-					borderTop: getComputedStyle(heading).borderTopWidth,
-					borderColor: getComputedStyle(heading).borderTopColor,
 				}
 			: null,
 		conversation: rect(conversation),
@@ -227,6 +254,32 @@ function turnGaps(conversation: Element | null): number[] {
 		}
 	}
 	return gaps;
+}
+
+/** Each copy control in the conversation: whether it overlays the row it
+ * belongs to and how far it sits inside it, and how visible it is now. */
+function copyControls(conversation: Element | null) {
+	const label = JSON.stringify(t("agents.chat.copyResponse"));
+	return Array.from(
+		conversation?.querySelectorAll<HTMLElement>(
+			`button[aria-label=${label}]`,
+		) ?? [],
+		(button) => {
+			const row = button.closest("[data-agent-chat-row-anchors]");
+			const own = button.getBoundingClientRect();
+			const box = row?.getBoundingClientRect();
+			return {
+				overlay: getComputedStyle(button).position === "absolute",
+				inRow: Boolean(
+					box &&
+						own.top >= box.top - 0.5 &&
+						own.bottom <= box.bottom + 0.5 &&
+						own.right <= box.right + 0.5,
+				),
+				opacity: getComputedStyle(button).opacity,
+			};
+		},
+	);
 }
 
 function facts(key: string, beside: string, expected?: readonly string[]) {
@@ -351,8 +404,12 @@ async function run(report: (phase: string, facts?: object) => void) {
 	await waitFor("The agent registry did not hydrate", () =>
 		useStore.persist.hasHydrated(),
 	);
+	const seeded = new Set(fixture.agents.map((agent) => agent.id));
 	useStore.setState((state) => ({
-		agents: [...state.agents, ...fixture.agents],
+		agents: [
+			...state.agents.filter((agent) => !seeded.has(agent.id)),
+			...fixture.agents,
+		],
 	}));
 	useWorkViewStore.getState().setManagedOpen(true);
 	useWindowSidebarStore.getState().setTab("work");
@@ -451,6 +508,29 @@ async function run(report: (phase: string, facts?: object) => void) {
 			ended(endedMany, ENDED_TEXT.many),
 		],
 		[
+			"ended-many-copy-dark",
+			endedMany,
+			async () => {
+				show(endedMany, "dark")();
+				await waitFor("The long conversation did not show", () =>
+					columnFacts(endedMany, ENDED_TEXT.many).transcript.shows.every(
+						Boolean,
+					),
+				);
+				const label = JSON.stringify(t("agents.chat.copyResponse"));
+				const copies = column(endedMany)?.querySelectorAll<HTMLElement>(
+					`[data-slot="work-conversation"] button[aria-label=${label}]`,
+				);
+				const last = copies?.[copies.length - 1];
+				check(last, "The long conversation has no copy control");
+				// The QA window takes neither the pointer nor focus, so neither
+				// hover nor :focus-visible can match here. Show the control the
+				// way they would, to capture where it sits.
+				last.style.opacity = "1";
+			},
+			ended(endedMany, ENDED_TEXT.many),
+		],
+		[
 			"pinned-light",
 			five,
 			() => {
@@ -514,11 +594,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 			"closed-by-esc-dark",
 			[five, few],
 			() => {
-				const control = Array.from(
-					column(many)?.querySelectorAll<HTMLButtonElement>("header button") ??
-						[],
-				).find(
-					(button) => button.textContent === t("work.detail.showInSpace"),
+				const control = column(many)?.querySelector<HTMLButtonElement>(
+					`header button[aria-label=${JSON.stringify(t("work.detail.showInSpace"))}]`,
 				);
 				check(control, "The selection's column has no control to focus");
 				control.focus();

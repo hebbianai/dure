@@ -15,7 +15,8 @@ assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state 
 const LAYOUT_PHASES = [
   "five-light", "five-dark", "few-light", "few-dark", "many-light", "many-dark",
   "empty-light", "empty-dark", "many-folded-dark", "ended-few-light",
-  "ended-few-dark", "ended-many-light", "ended-many-dark", "pinned-light",
+  "ended-few-dark", "ended-many-light", "ended-many-dark", "ended-many-copy-dark",
+  "pinned-light",
 ];
 const COLUMN_PHASES = [
   "columns-light", "columns-dark", "closed-by-esc-dark", "empty-detail-light", "empty-detail-dark",
@@ -30,17 +31,21 @@ function receipt(phase, timeoutMs = 240_000) {
 
 const near = (value, target, slack = 1) => Math.abs(value - target) <= slack;
 
-/** The managed agents, a hairline, then the labelled conversation: both
- * labels on one edge with the rows' dots under them, the card not saying
- * what the fold says, each request on one line, and the fold line, its rows
- * and the label within a third of the detail, the rows ending on a whole
- * row. */
+/** The card with the detail's controls at its trailing edge, the managed
+ * agents under a hairline, then the conversation with no label: the fold's
+ * label on the rows' dots, the card not saying what the fold says, each
+ * request on one line, the fold line and its rows within a third of the
+ * detail, the rows ending on a whole row. */
 function verifyLayout(phase, facts) {
   const shown = facts.shown;
-  assert.ok(shown.heading, `${phase}: the conversation has no label`);
-  assert.equal(shown.heading.borderTop, "1px", `${phase}: no hairline above the conversation`);
-  assert.ok(shown.conversation && shown.conversation.top >= shown.heading.rect.bottom - 0.5,
-    `${phase}: the conversation starts above its label`);
+  const { bands } = shown;
+  assert.ok(bands.controls, `${phase}: the detail has no controls`);
+  assert.equal(bands.controls.ownLine, false, `${phase}: the controls take a line of their own`);
+  assert.ok(near(bands.header.bottom, bands.card.bottom + 12, 1),
+    `${phase}: the header ends ${bands.header.bottom - bands.card.bottom}px below the card`);
+  const above = shown.managed ? shown.managed.rect.bottom : bands.header.bottom;
+  assert.ok(shown.conversation && near(shown.conversation.top, above, 0.5),
+    `${phase}: the conversation starts ${shown.conversation?.top - above}px below what is above it`);
   assert.ok(shown.conversation.bottom <= facts.viewport.height + 0.5 && shown.conversation.height > 200,
     `${phase}: the conversation is pushed off screen`);
   assert.equal(shown.cardSaysManaged, false, `${phase}: the card repeats what it manages`);
@@ -53,10 +58,6 @@ function verifyLayout(phase, facts) {
   const managed = shown.managed;
   assert.ok(managed, `${phase}: no managed part`);
   assert.equal(managed.borderTop, "1px", `${phase}: no hairline above the managed agents`);
-  assert.equal(managed.borderColor, shown.heading.borderColor, `${phase}: the two hairlines differ`);
-  assert.ok(managed.rect.bottom <= shown.heading.rect.top + 0.5, `${phase}: the label overlaps the list`);
-  assert.ok(near(managed.labelLeft, shown.heading.labelLeft),
-    `${phase}: the two labels start at ${managed.labelLeft} and ${shown.heading.labelLeft}`);
   if (!facts.managedOpen) {
     assert.equal(managed.open, false);
     assert.deepEqual(managed.variants, [], `${phase}: a folded list still shows rows`);
@@ -71,8 +72,8 @@ function verifyLayout(phase, facts) {
     assert.equal(activity.clamp, "1", `${phase}: a request is not clamped to one line`);
     assert.ok(near(activity.height, activity.lineHeight), `${phase}: a request takes more than one line`);
   }
-  assert.ok(managed.rect.height + shown.heading.rect.height <= shown.detailHeight * 0.35 + 1,
-    `${phase}: the managed part and the label take more than a third of the detail`);
+  assert.ok(managed.rect.height <= shown.detailHeight * 0.35 + 1,
+    `${phase}: the managed part takes more than a third of the detail`);
   if (managed.scroller.scrollHeight > managed.scroller.clientHeight + 1) {
     assert.ok(managed.rowBottoms.some((bottom) => near(bottom, managed.scroller.clientHeight)),
       `${phase}: the capped rows end inside a row (${managed.scroller.clientHeight} of ${managed.rowBottoms})`);
@@ -96,10 +97,18 @@ function verifyEnded(phase, transcript) {
   assert.ok(transcript.shows.length > 0 && transcript.shows.every(Boolean),
     `${phase}: the conversation misses a message (${transcript.shows})`);
   assert.equal(transcript.lastVisible, true, `${phase}: the last message is out of view`);
+  // Its turns completed quickly: no footer row, and each copy control
+  // overlays its answer's own row, so turns sit one block gap (plus the
+  // text's leading) apart; a footer row once put them 55px apart.
+  assert.equal(transcript.footers, 0, `${phase}: a quiet completed turn has a footer row`);
+  assert.ok(transcript.copies.length > 0 && transcript.copies.every(({ overlay, inRow }) => overlay && inRow),
+    `${phase}: a copy control takes room of its own (${JSON.stringify(transcript.copies)})`);
+  assert.ok(transcript.turnGaps.length > 0 && transcript.turnGaps.every((gap) => gap <= 32),
+    `${phase}: turns stand ${transcript.turnGaps} px apart`);
 }
 
-/** Every column ends its action row with the control that closes it, at the
- * column's trailing inset; a pinned one moves among the others and closes
+/** Every column ends its controls with the one that closes it, at its
+ * card's trailing inset; a pinned one moves among the others and closes
  * by unpinning, the selection's pins or closes. Esc from a control closes
  * the selection's column, and each close gives focus back to the list: to
  * the closed Ended fold that holds the row, or to the row once it shows. */
@@ -109,7 +118,8 @@ function verifyColumns(phase, facts) {
   for (const [key, control] of Object.entries(controls)) {
     const last = control.actions.at(-1);
     assert.ok(last && [labels.unpin, labels.close].includes(last.label), `${phase}: ${key} does not end with its close control`);
-    assert.ok(near(control.lastRight, control.columnRight - 12, 2),
+    // The header's 12px inset, then the card's own 8px.
+    assert.ok(near(control.lastRight, control.columnRight - 20, 2),
       `${phase}: ${key}'s close stands at ${control.lastRight}, its column ends at ${control.columnRight}`);
   }
   if (phase.startsWith("columns")) {
@@ -161,6 +171,7 @@ for (const phase of PHASES) {
     failures.push(error.message);
   }
 }
+const shownCopy = reports["ended-many-copy-dark"].shown.transcript;
 const five = reports["five-light"].shown.managed;
 const many = reports["many-light"].shown.managed;
 const folded = reports["many-folded-dark"];
@@ -172,6 +183,9 @@ try {
   assert.ok(many.scroller.scrollHeight > many.scroller.clientHeight, "Many agents do not scroll within their cap");
   assert.ok(near(folded.headerBeforeFold, folded.headerAfterFold, 0.5), "Folding moved what is above it");
   assert.deepEqual(pinned.columns, ["qa-lead-five", "qa-solo"], "The pinned column is not beside the selection");
+  assert.equal(shownCopy.copies.at(-1).opacity, "1", "The shown copy control is not visible");
+  assert.deepEqual(shownCopy.turnGaps, reports["ended-many-dark"].shown.transcript.turnGaps,
+    "Showing a copy control moved the conversation");
   assert.equal(pinned.beside?.managed ?? null, null, "The selection beside the pin shows a managed part");
 } catch (error) {
   failures.push(error.message);
@@ -181,4 +195,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: Work detail shows the managed agents, a hairline and the labelled conversation in light and dark, folded and pinned, an ended agent's last conversation read only, and closes columns down to the empty detail", { imageDir });
+console.log("PASS: Work detail shows its controls at the card's edge, the managed agents under a hairline and the conversation with no footer rows for quiet turns, in light and dark, folded and pinned, an ended agent's last conversation read only, and closes columns down to the empty detail", { imageDir });

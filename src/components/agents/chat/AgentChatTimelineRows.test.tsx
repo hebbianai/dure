@@ -567,7 +567,7 @@ describe("TranscriptContents", () => {
 			expect(view.getByText("client prompt")).toBeTruthy();
 			expect(view.getByText("provider answer")).toBeTruthy();
 			expect(
-				view.container.querySelectorAll('[class~="group/turn"]'),
+				view.getAllByRole("button", { name: t("agents.chat.copyResponse") }),
 			).toHaveLength(1);
 			expect(
 				consoleError.mock.calls.filter(
@@ -578,6 +578,60 @@ describe("TranscriptContents", () => {
 		} finally {
 			consoleError.mockRestore();
 		}
+	});
+
+	it("gives a quiet completed turn no footer row, and keeps its copy reachable by keyboard", () => {
+		const view = render(
+			<TranscriptContents
+				page={pageWithDuplicateTurnStart()}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		// It completed within a minute and did not fail: nothing to say.
+		expect(view.container.querySelector("[data-agent-turn-footer]")).toBeNull();
+		const copy = view.getByRole("button", {
+			name: t("agents.chat.copyResponse"),
+		});
+		// The control overlays the answer's own row instead of adding one.
+		const answerRow = view
+			.getByText("provider answer")
+			.closest("[data-agent-chat-row-anchors]");
+		expect(answerRow?.contains(copy)).toBe(true);
+		expect(copy.className).toContain("absolute");
+		// Hidden only by opacity: it stays in the tab order and shows on focus.
+		expect(copy.tabIndex).toBe(0);
+		expect((copy as HTMLButtonElement).disabled).toBe(false);
+		expect(copy.className).toContain("focus-visible:opacity-100");
+		copy.focus();
+		expect(document.activeElement).toBe(copy);
+	});
+
+	it("keeps a footer row for a turn that worked a minute or more", () => {
+		const source = pageWithDuplicateTurnStart();
+		const terminal = source.rows[source.rows.length - 1];
+		if (!terminal) throw new Error("expected the terminal row");
+		terminal.item.createdAtMs = 1 + 90_000;
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const footer = view.container.querySelector("[data-agent-turn-footer]");
+		expect(footer?.textContent).toBe(
+			t("agents.chat.workedFor", { duration: "1m 30s" }),
+		);
+		// The copy control stays on the answer, not on the footer.
+		expect(
+			footer?.querySelector(`[aria-label="${t("agents.chat.copyResponse")}"]`),
+		).toBeNull();
+		expect(
+			view.getByRole("button", { name: t("agents.chat.copyResponse") }),
+		).toBeTruthy();
 	});
 
 	it("gives a backfilled span of the same failed turn a unique render key", () => {
@@ -602,7 +656,7 @@ describe("TranscriptContents", () => {
 			expect(view.getByText("provider answer")).toBeTruthy();
 			expect(view.getByText("backfilled answer")).toBeTruthy();
 			expect(
-				view.container.querySelectorAll('[class~="group/turn"]'),
+				view.getAllByRole("button", { name: t("agents.chat.copyResponse") }),
 			).toHaveLength(2);
 			expect(
 				consoleError.mock.calls.filter(

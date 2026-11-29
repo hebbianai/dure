@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
@@ -141,12 +142,16 @@ export function AgentRow({
 	variant = "list",
 	selected = false,
 	onSelect,
+	actions,
 }: {
 	row: AgentRowModel;
 	variant?: AgentRowVariant;
 	/** The row a list shows in detail beside it (the Work view). */
 	selected?: boolean;
 	onSelect?: (agentId: string) => void;
+	/** A card's controls, at its trailing edge beside the title. They use the
+	 * card's top corner, not a line of their own. Cards only. */
+	actions?: ReactNode;
 }) {
 	const now = useNowTick();
 	const meta = [
@@ -197,7 +202,7 @@ export function AgentRow({
 	}
 
 	const card = variant === "card";
-	return (
+	const button = (
 		<button
 			type="button"
 			data-slot="agent-row"
@@ -205,11 +210,11 @@ export function AgentRow({
 			data-agent-row-key={row.agentId}
 			aria-current={selected ? "true" : undefined}
 			className={cn(
-				"flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
+				"flex min-w-0 items-start gap-2 text-left outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
 				card
-					? "rounded-lg bg-glass-tint p-3 inset-ring-1 inset-ring-glass-hairline hover:bg-glass-tint-hover"
+					? "flex-1 rounded-lg p-3"
 					: cn(
-							"rounded-md px-2 py-1.5",
+							"w-full rounded-md px-2 py-1.5",
 							selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
 						),
 			)}
@@ -260,5 +265,18 @@ export function AgentRow({
 				)}
 			</span>
 		</button>
+	);
+	if (!card) return button;
+	// A button cannot hold buttons, so the card's frame holds its button and
+	// its controls side by side.
+	return (
+		<div className="flex min-w-0 items-start rounded-lg bg-glass-tint inset-ring-1 inset-ring-glass-hairline has-[>button:hover]:bg-glass-tint-hover">
+			{button}
+			{actions && (
+				<div className="flex shrink-0 items-center gap-0.5 pt-2.5 pe-2">
+					{actions}
+				</div>
+			)}
+		</div>
 	);
 }

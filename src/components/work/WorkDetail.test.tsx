@@ -429,6 +429,39 @@ describe("Work detail", () => {
 		).toBeTruthy();
 	});
 
+	it("puts the detail's controls at its card's trailing edge, in keyboard order, with no line of their own", () => {
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const header = column("solo").querySelector("header") as HTMLElement;
+		const card = header.querySelector('[data-slot="agent-row"]') as HTMLElement;
+		// The card's frame holds its row and its controls side by side; the
+		// header has nothing else to show for a top-level agent.
+		const frame = card.parentElement as HTMLElement;
+		expect(Array.from(header.children)).toEqual([frame]);
+		const controls = within(frame)
+			.getAllByRole("button")
+			.filter((button) => button !== card);
+		expect(controls.map((button) => button.getAttribute("aria-label"))).toEqual(
+			[
+				t("work.detail.openLargeWindow"),
+				t("work.detail.showInSpace"),
+				t("work.detail.pin"),
+				t("common.close"),
+			],
+		);
+		// Icons only: each says what it does through its name and tooltip.
+		expect(controls.every((button) => button.textContent === "")).toBe(true);
+		// Tab order is document order: the card, its own controls, then the
+		// column's, ending with the one that closes it.
+		expect(
+			within(frame)
+				.getAllByRole("button")
+				.every((button) => button.tabIndex === 0),
+		).toBe(true);
+		act(() => controls[1]?.click());
+		expect(mocks.revealAgent).toHaveBeenCalledWith("solo");
+	});
+
 	it("folds the agents it manages once for every column, open by default", async () => {
 		useWorkViewStore.setState({ pinned: ["a"], selected: "b" });
 		render(<WorkMain />);
