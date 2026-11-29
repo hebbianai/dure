@@ -8,6 +8,7 @@ import {
   useQuickStartProviders,
 } from "@/lib/agents/agentInstalls";
 import { agentLogoIds } from "@/lib/agents/agentLogos";
+import { providerGlyphShape } from "@/lib/agents/providerGlyphs";
 import { useStore } from "@/store";
 import { PROVIDERS, type Provider } from "@/types";
 
@@ -65,14 +66,26 @@ describe("로고 연결", () => {
     expect(missing).toEqual([]);
   });
 
-  it("claude/codex는 내장 글리프를 쓰므로 로고 파일을 지정하지 않는다", () => {
-    expect(PROVIDERS.claude.logo).toBeUndefined();
-    expect(PROVIDERS.codex.logo).toBeUndefined();
+  it("번들된 로고 파일은 모두 글리프가 없는 spec의 logo가 가리킨다", () => {
+    const providers = Object.keys(PROVIDERS) as Provider[];
+    const shown = new Set(
+      providers
+        .filter((id) => !providerGlyphShape(id))
+        .map((id) => PROVIDERS[id].logo),
+    );
+    expect(agentLogoIds().filter((logo) => !shown.has(logo))).toEqual([]);
   });
 
-  it("claude/codex 말고는 모두 로고가 붙어 있다", () => {
+  it("내장 글리프가 있는 에이전트는 로고 파일을 지정하지 않는다", () => {
+    const providers = Object.keys(PROVIDERS) as Provider[];
+    expect(
+      providers.filter((id) => providerGlyphShape(id) && PROVIDERS[id].logo),
+    ).toEqual([]);
+  });
+
+  it("내장 글리프가 없는 에이전트는 모두 로고가 붙어 있다", () => {
     const withoutLogo = (Object.keys(PROVIDERS) as Provider[]).filter(
-      (id) => !PROVIDERS[id].logo && id !== "claude" && id !== "codex",
+      (id) => !PROVIDERS[id].logo && !providerGlyphShape(id),
     );
     expect(withoutLogo).toEqual([]);
   });
