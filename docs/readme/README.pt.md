@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://www.dureai.dev/">
-  <img src="../../public/readme/dure-logo.png" alt="Dure" width="88" height="88" />
+  <img src="media/dure-logo.png" alt="Dure" width="88" height="88" />
 </a>
 
 # Dure
@@ -20,10 +20,10 @@ Coordene Claude Code, Codex e Pi entre projetos e hosts SSH, com worktrees dedic
 <br>
 
 <a href="https://www.dureai.dev/#hero-film">
-  <img src="../../public/readme/workspace-tour.webp" alt="Dure com Claude Code, Codex, Pi e um shell em seis painéis, com projetos e sessões no Spaces" width="960" />
+  <img src="media/workspace-tour.webp" alt="Dure com Claude Code, Codex, Pi e um shell em seis painéis, com projetos e sessões no Spaces" width="960" />
 </a>
 
-**[▶ Conheça o Dure em 29 segundos](https://www.dureai.dev/#hero-film)** · [Baixar MP4](https://raw.githubusercontent.com/hebbianai/dure/main/public/readme/workspace-tour.mp4)
+**[▶ Conheça o Dure em 29 segundos](https://www.dureai.dev/#hero-film)** · [Baixar MP4](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)
 
 <sub>Gravação do aplicativo nativo com CLIs de agentes reais em um projeto de exemplo.<br>A lista de issues do GitHub usa dados de demonstração. A gravação foi feita em uma versão de desenvolvimento; a versão baixada pode ser diferente.</sub>
 
@@ -40,7 +40,7 @@ Inicie um agente com **⌘N** ou a partir de uma issue do GitHub. Escolha o proj
 [Iniciar tarefas em paralelo →](https://docs.dureai.dev/en/first-parallel-workflow)
 
 <a href="https://docs.dureai.dev/en/first-parallel-workflow">
-  <img src="../../public/readme/start-agent.png" alt="Escolha a tarefa, o provedor e a opção de worktree dedicada." width="880" />
+  <img src="media/start-agent.png" alt="Escolha a tarefa, o provedor e a opção de worktree dedicada." width="880" />
 </a>
 
 <sub>Escolha a tarefa, o provedor e a opção de worktree dedicada.</sub>
@@ -52,7 +52,7 @@ Agrupe projetos e sessões em Spaces. Divida painéis, mova abas e abra janelas 
 [Spaces e painéis →](https://docs.dureai.dev/en/spaces-and-panes) · [Configurar SSH](https://docs.dureai.dev/en/remote-and-ssh)
 
 <a href="https://docs.dureai.dev/en/spaces-and-panes">
-  <img src="../../public/readme/pane-arrangement.png" alt="Organize os painéis de agentes em execução em um projeto de exemplo." width="880" />
+  <img src="media/pane-arrangement.png" alt="Organize os painéis de agentes em execução em um projeto de exemplo." width="880" />
 </a>
 
 <sub>Organize os painéis de agentes em execução em um projeto de exemplo.</sub>
@@ -64,7 +64,7 @@ Inspecione diffs locais, incluindo alterações sem commit e arquivos novos. Com
 [Revisão e feedback →](https://docs.dureai.dev/en/review-and-feedback)
 
 <a href="https://docs.dureai.dev/en/review-and-feedback">
-  <img src="../../docs/public/images/diff-review.png" alt="Inspecione o diff de um projeto de exemplo antes de adicionar comentários." width="880" />
+  <img src="media/diff-review.png" alt="Inspecione o diff de um projeto de exemplo antes de adicionar comentários." width="880" />
 </a>
 
 <sub>Inspecione o diff de um projeto de exemplo antes de adicionar comentários.</sub>
