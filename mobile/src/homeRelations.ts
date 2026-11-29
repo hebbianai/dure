@@ -23,7 +23,9 @@
  * (`@/lib/agents/relations/endedFold`) over this same forest: a row folds
  * when its whole tree, from its outermost manager down, ended, or rested
  * for over an hour, and none of it is news: it needs a person, or it has a
- * result today.
+ * result today. A row its computer reports no state for, such as a plain
+ * shell with no provider in it, never rests on its own: it is as idle as the
+ * agents it started, as on the desktop's Work list.
  */
 
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -52,6 +54,9 @@ export interface HomeRelationRow {
 	readonly idleSince?: number;
 	/** It has a result from today: news, as a person being needed is. */
 	readonly hasResult?: boolean;
+	/** Its computer answers but reports no state for it, and nothing is
+	 * starting it: it rests only through what it manages. */
+	readonly stateless?: boolean;
 }
 
 /** The fold home puts a row's whole tree in. */
@@ -102,6 +107,7 @@ export function homeRelations(rows: readonly HomeRelationRow[]): HomeRelations {
 	const ended = new Set<string>();
 	const idleSince = new Map<string, number>();
 	const results = new Set<string>();
+	const stateless: string[] = [];
 	for (const view of rows) {
 		const node = homeNodeOf(view);
 		nodes.push(node);
@@ -112,6 +118,7 @@ export function homeRelations(rows: readonly HomeRelationRow[]): HomeRelations {
 		if (view.ended) ended.add(node);
 		if (view.idleSince !== undefined) idleSince.set(node, view.idleSince);
 		if (view.hasResult) results.add(node);
+		if (view.stateless) stateless.push(node);
 		displayStates[node] = view.displayState;
 		const manager = managerNodeOf(view);
 		if (manager) edges.push({ child: node, manager, source: "computer_reported" });
@@ -123,7 +130,11 @@ export function homeRelations(rows: readonly HomeRelationRow[]): HomeRelations {
 	});
 	const foldSets = {
 		ended,
-		idle: new Set(idleSince.keys()),
+		// A stateless row is idle only as a manager: alone, it stays in view.
+		idle: new Set([
+			...idleSince.keys(),
+			...stateless.filter((node) => relations.managedBy(node).length > 0),
+		]),
 		news: new Set([...needsPerson.keys(), ...results]),
 	};
 	const rootOf = (node: string) => relations.chain(node)[0] ?? node;

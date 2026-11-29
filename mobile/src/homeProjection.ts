@@ -281,20 +281,35 @@ function currentFailure(session: HubProbeSession): NeedsPersonFailure | undefine
 }
 
 /**
- * The state a row's mark shows. A session its computer lists as ended has
- * ended, whatever was said of it before: that is the Host's own fact.
- * Otherwise the desktop's word for the agent while its computer answers,
- * else what the lifecycle alone can say, so a session that is starting or
- * restoring shows that. A computer that went quiet no longer vouches for
- * cached work.
+ * The state a row's computer reported for it while it answers: ended when
+ * it lists the session as ended, whatever was said of it before (the Host's
+ * own fact), else the desktop's word for the agent. Absent for a row it
+ * reports no state for, such as a plain shell with no provider in it or a
+ * session only an SSH census lists, and for any row while its computer is
+ * quiet: it no longer vouches for cached work.
+ */
+function reportedDisplayState(
+	view: Pick<HomeRow, "row" | "displayState">,
+): AgentDisplayState | undefined {
+	const source = view.row.source;
+	if (!source.reachable) return undefined;
+	return lifecycleDisplayState(source.session.lifecycle) === "exited"
+		? "exited"
+		: view.displayState;
+}
+
+/**
+ * The state a row's mark shows: an ended session reads ended even from a
+ * computer that went quiet, then what its computer reported, else what the
+ * lifecycle alone can say, so a session that is starting or restoring shows
+ * that.
  */
 export function homeRowDisplayState(
 	view: Pick<HomeRow, "row" | "displayState">,
 ): AgentDisplayState {
-	const source = view.row.source;
-	const lifecycle = lifecycleDisplayState(source.session.lifecycle);
+	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
 	if (lifecycle === "exited") return "exited";
-	return (source.reachable ? view.displayState : undefined) ?? lifecycle;
+	return reportedDisplayState(view) ?? lifecycle;
 }
 
 /** A presentation as this phone reads it: the catalog's display state
@@ -303,16 +318,17 @@ type PresentedSession = Omit<SessionPresentation, "displayState"> & {
 	readonly displayState?: AgentDisplayState;
 };
 
-/** What the rest rule reads of a row (`@/lib/agents/agentIdle`): the state
- * its mark shows, while its computer answers; a computer that went quiet
- * says nothing, so it can say nothing ended or rests. The Host's starting or
- * restoring stands for the client's lifecycle, which decides only while the
- * mark is unknown. */
+/** What the rest rule reads of a row (`@/lib/agents/agentIdle`): only the
+ * state its computer reported (`reportedDisplayState`). A row with none
+ * makes no sighting: its lifecycle alone reads a running session's quiet
+ * prompt as a rest, while the person may be typing into that shell. The
+ * Host's starting or restoring stands for the client's lifecycle, which
+ * decides only while the mark is unknown. */
 function restFacts(view: HomeRow): AgentRestFacts {
 	const source = view.row.source;
 	return {
 		key: homeNodeOf(view),
-		state: source.reachable ? homeRowDisplayState(view) : undefined,
+		state: reportedDisplayState(view),
 		...(lifecycleDisplayState(source.session.lifecycle) === "connecting"
 			? { lifecycle: "connecting" as const }
 			: {}),
@@ -437,6 +453,12 @@ export function homeRows(
 				...view,
 				ended: facts.state === "exited",
 				...(isIdle(since, now) ? { idleSince: since } : {}),
+				// A row its computer answers for but reports no state for, and
+				// that nothing is starting: as idle as the agents it started.
+				stateless:
+					view.row.source.reachable &&
+					facts.state === undefined &&
+					facts.lifecycle === undefined,
 				hasResult: hasResultSince(view, today),
 			};
 		}),

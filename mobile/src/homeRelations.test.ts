@@ -215,6 +215,26 @@ describe("home relations", () => {
 		const ended = resting("worker", 2, "lead", { lifecycle: "exited", ready: false });
 		expect(folds([resting("lead", 5), ended]).map(([, kind]) => kind)).toEqual(["idle", "idle"]);
 		expect(folds([ended]).map(([, kind]) => kind)).toEqual(["ended"]);
+
+		// A plain shell reports no state: it is as idle as the agents it
+		// started, and alone it stays in view (censusView.test.ts).
+		const { presentation: _none, ...shellSession } = session("shell", "waiting");
+		const shell: HubProbeSession = {
+			...shellSession,
+			provider_id: "local-shell",
+			presentation: { kind: "term" },
+		};
+		const startedBy = (id: string, state: string, hours: number) =>
+			session(id, state, undefined, {
+				presentation: { managerSessionId: "session-shell", activityAt: now - hours * HOUR },
+			});
+		expect(folds([shell, startedBy("worker", "unknown", 5), startedBy("helper", "waiting", 30)]))
+			.toEqual([
+				["session-shell", "idle", now - 5 * HOUR],
+				["session-worker", "idle", now - 5 * HOUR],
+				["session-helper", "idle", now - 5 * HOUR],
+			]);
+		expect(folds([shell, startedBy("worker", "unknown", 5), startedBy("busy", "working", 0)])).toEqual([]);
 	});
 
 	/** What this phone remembers between catalog reads (`nextHomeRests`). */

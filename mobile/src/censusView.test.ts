@@ -673,6 +673,25 @@ describe("idle fold", () => {
     expect(folds(screen)).toEqual([`${t("work.list.idle")}1`]);
   });
 
+  /**
+   * A row its computer reports no state for — a plain shell with no provider
+   * in it, a session only an SSH census lists — reads its lifecycle alone,
+   * and a running session's quiet mark is no rest: the person may be typing
+   * into that shell. It never folds on its own.
+   */
+  it("keeps a row with no reported state in view long after it was first read", () => {
+    const shell = { ...hubSession("zsh", { provider_id: "local-shell" }), presentation: { kind: "term" as const } };
+    const listing = model({
+      census: [censusRow("server-tmux")],
+      hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: [shell] }],
+      layout: placed(["server-tmux", "zsh"]),
+    });
+    const firstRead = nextHomeRests(new Map(), listing, Date.now() - 2 * HOUR);
+    const screen = homeOf([shell], { census: listing.census, layout: listing.layout, rests: firstRead });
+    expect(screen.querySelector(".home__fold")).toBeNull();
+    expect(titles(screen)).toEqual(["server-tmux", "zsh"]);
+  });
+
   it("draws no Idle fold before this phone has seen anything rest", () => {
     const listing = model({
       hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: catchtype() }],
