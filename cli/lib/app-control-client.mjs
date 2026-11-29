@@ -16,6 +16,11 @@ export class AppControlClientError extends Error {
   }
 }
 
+/** Whether the app could not be reached or answered unreadably, rather than refusing the request. */
+export function isAppConnectionError(error) {
+  return error instanceof AppControlClientError && APP_CONNECTION_ERRORS.has(error.code);
+}
+
 export function publicAppControlIdentity(descriptor) {
   const identity = {};
   for (const [key, value] of [

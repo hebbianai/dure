@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -1107,15 +1108,17 @@ process.stdout.write(JSON.stringify({
   return { bin, log, identity, knownHosts };
 }
 
-/** A preview backend that also lists one registered account, `work`. */
-function installAccountRemoteFixture(root) {
-  const remote = installRemoteFixture(root);
+/** A backend (the preview fixture unless another is given) that also lists
+ * one registered account, `work`. */
+function installAccountRemoteFixture(root, installBackend = installRemoteFixture) {
+  const remote = installBackend(root);
   const profilesPath = join(root, "backend-profiles.json");
   const profiles = JSON.parse(readFileSync(profilesPath, "utf8"));
-  profiles.profiles[0].expected.capabilities.push("account_recovery.v1");
+  const { capabilities } = profiles.profiles[0].expected;
+  capabilities.push("account_recovery.v1");
   writeFileSync(profilesPath, JSON.stringify(profiles), { mode: 0o600 });
   const ssh = join(remote.bin, "ssh");
-  renameSync(ssh, join(remote.bin, "ssh-preview"));
+  renameSync(ssh, join(remote.bin, "ssh-backend"));
   writeFileSync(
     ssh,
     `#!/usr/bin/env node
@@ -1148,15 +1151,13 @@ const response = request.operation === "provider_recovery.get"
         }]
       }
     }
-  : JSON.parse(execFileSync(join(__dirname, "ssh-preview"), process.argv.slice(2), { input }));
+  : JSON.parse(execFileSync(join(__dirname, "ssh-backend"), process.argv.slice(2), { input }));
 // The backend resolves the base of a dedicated checkout when none was given.
 const worktree = response.result?.receipt?.plan.request.worktree;
 if (worktree?.kind === "dedicated" && worktree.base_commit_sha === undefined) {
   worktree.base_commit_sha = "${"c".repeat(40)}";
 }
-response.backend.capabilities = [
-  "agent_spawn.preview.v2", "agent_spawn.status", "account_recovery.v1"
-];
+response.backend.capabilities = ${JSON.stringify(capabilities)};
 process.stdout.write(JSON.stringify(response));
 `,
   );
@@ -1442,6 +1443,46 @@ function runCliAsync(root, args, environment = {}, cwd = process.cwd()) {
   });
 }
 
+/** Listen on a free loopback port and publish it as the app's descriptor. */
+async function listenAndPublishClient(root, server, capabilities) {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("fixture client did not bind a TCP port");
+  }
+  writeFileSync(
+    join(root, "server.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      apiVersion: 1,
+      packageVersion: "0.1.4",
+      buildId: "0.1.4+fixture",
+      port: address.port,
+      token: "client-control-token",
+      channel: "stable",
+      generation: "client-generation-1",
+      processId: 42,
+      ...(capabilities ? { capabilities } : {}),
+    }),
+    { mode: 0o600 },
+  );
+}
+
+/** A running app whose published port accepts each connection and closes it
+ * at once, as a broken app listener does (#908). */
+async function installUnreachableAppFixture(root, capabilities) {
+  let connections = 0;
+  const server = createTcpServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await listenAndPublishClient(root, server, capabilities);
+  return {
+    connections: () => connections,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
 async function installClientControlFixture(
   root,
   { error: clientError = null, result: clientResult = null, interactionPreference } = {},
@@ -1488,26 +1529,10 @@ async function installClientControlFixture(
       );
     });
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("fixture client did not bind a TCP port");
-  }
-  writeFileSync(
-    join(root, "server.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      apiVersion: 1,
-      packageVersion: "0.1.4",
-      buildId: "0.1.4+fixture",
-      port: address.port,
-      token: "client-control-token",
-      channel: "stable",
-      generation: "client-generation-1",
-      processId: 42,
-      ...(interactionPreference !== undefined ? { capabilities: ["agent.launch_preference_v1"] } : {}),
-    }),
-    { mode: 0o600 },
+  await listenAndPublishClient(
+    root,
+    server,
+    interactionPreference !== undefined ? ["agent.launch_preference_v1"] : undefined,
   );
   writeFileSync(
     join(root, "agents.json"),
@@ -2015,6 +2040,48 @@ describe("dure run and spawn CLI", () => {
     expect(replayedObservations[2].request.body.agentName).toBe(
       replayedObservations[0].request.body.agentName,
     );
+  });
+
+  // #908: a running app whose listener closed every connection stopped each
+  // scheduled headless Run before anything started.
+  it("starts a headless Run on a backend-registered account when the app cannot be reached", async () => {
+    const root = temporaryRoot();
+    const remote = installAccountRemoteFixture(root, installRunRemoteFixture);
+    const app = await installUnreachableAppFixture(root, ["agent.launch_account_v1"]);
+    try {
+      const result = await runCliAsync(
+        root,
+        ["run", prompt, "--project", "dure", "--provider", "codex", "--account", "work",
+          "--idempotency-key", "run-unreachable-app-1", "--backend", "remote-a", "--json"],
+        { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
+      );
+
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        summary: { state: "succeeded", presentation: "headless" },
+        receipt: {
+          state: "succeeded",
+          plan: {
+            request: {
+              executionProfile: {
+                kind: "credential_reference",
+                reference_id: "work",
+                credential_generation: "generation-2",
+              },
+            },
+          },
+        },
+        presentation: { state: "headless", reason: "source_pane_unavailable" },
+      });
+      expect(readFileSync(`${remote.log}.operations`, "utf8").trim().split("\n")).toEqual([
+        "provider_recovery.get",
+        "agent_spawn.preview",
+        "agent_spawn.apply",
+      ]);
+      expect(app.connections()).toBe(1);
+    } finally {
+      await app.close();
+    }
   });
 
   it("runs one dedicated worktree through the same durable spawn operation", () => {
