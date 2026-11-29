@@ -8,13 +8,13 @@ import {
 	writePresentationItem,
 } from "@/lib/persistence/windowPresentationStorage";
 import { windowSidebarScope } from "@/lib/sidebar/windowSidebarState";
+import { withKey } from "@/lib/orderedKeys";
 import type { WorkDepth, WorkGrouping } from "@/lib/work/workViewList";
 import {
 	parseWorkViewState,
 	serializeWorkViewState,
 	type WorkViewState,
 	withFoldOpen,
-	withKey,
 	withoutColumn,
 	withPinMoved,
 } from "@/lib/work/workViewState";
