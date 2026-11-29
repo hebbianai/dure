@@ -1,3 +1,4 @@
+import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { spaceRepositoryGroupKey } from "@/lib/spaces/spaceRepositoryGroups";
@@ -187,9 +188,10 @@ function compareSpacesRowFacets(
 ): number {
 	if (orderBy === "stable") return 0;
 	if (orderBy === "updated") {
-		if (a.updatedAt === undefined) return b.updatedAt === undefined ? 0 : 1;
-		if (b.updatedAt === undefined) return -1;
-		return b.updatedAt - a.updatedAt;
+		return compareRecentActivity(
+			{ activityAt: a.updatedAt },
+			{ activityAt: b.updatedAt },
+		);
 	}
 	return STATUS_RANK[a.status] - STATUS_RANK[b.status];
 }

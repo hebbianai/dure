@@ -14,6 +14,6 @@ if (home !== realpathSync(path.join(required("DURE_QA_STATE_ROOT"), "home"))) {
 
 // The probe's projects are plain local folders; no session ever exists for
 // the agents bound to them, so the Host and the census both report them gone.
-for (const name of ["dure", "api", "docs", "website"]) {
+for (const name of ["dure", "api", "docs", "website", "catchtype"]) {
   mkdirSync(path.join(home, "projects", name), { mode: 0o700, recursive: true });
 }

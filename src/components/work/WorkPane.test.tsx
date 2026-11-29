@@ -17,8 +17,8 @@ import {
 	windowContentPainted,
 } from "@/lib/workspace/boot/windowBootState";
 import {
-	endedFoldKey,
 	RESULTS_TODAY_FOLD_KEY,
+	workFoldKey,
 	workGroupKey,
 } from "@/lib/work/workViewList";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
@@ -87,7 +87,8 @@ beforeEach(() => {
 			{ id: "p-api", name: "api", path: "/api", kind: "local", isRepo: true },
 		] as Project[],
 		hmuxSessionMetadata: {},
-		sessionActivity: {},
+		// The solo agent was asked something a moment ago, so it is not idle.
+		sessionActivity: { "s-solo": { text: "Check the API", at: Date.now() } },
 		sessionAgentRuntimeState: {},
 	});
 	useAgentAttention.setState({
@@ -234,6 +235,59 @@ describe("ended agents", () => {
 		expect(within(app).getByText("Agent coordinator")).toBeTruthy();
 	});
 
+	it("folds a project's agents nothing happened in for over an hour under Idle, most recently active first", () => {
+		const now = Date.now();
+		const hoursAgo = (hours: number) => now - hours * 60 * 60 * 1000;
+		useStore.setState({
+			agents: [
+				agent("lead", "p-app"),
+				agent("old", "p-app"),
+				agent("unavailable", "p-app"),
+				agent("recent", "p-app"),
+				agent("asked", "p-app"),
+				agent("gone", "p-app"),
+			],
+			sessionActivity: {
+				"s-lead": { text: "Lead the batch", at: hoursAgo(5) },
+				"s-old": { text: "Read the brief", at: hoursAgo(9) },
+				"s-recent": { text: "Read the grammar brief", at: hoursAgo(2) },
+				"s-asked": { text: "Measure the latency", at: now },
+			},
+		});
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: {
+				lead: "working",
+				old: "waiting",
+				unavailable: "unknown",
+				recent: "waiting",
+				asked: "waiting",
+				gone: "exited",
+			},
+		});
+		render(<WorkPane />);
+		const app = screen.getByRole("region", { name: "app" });
+		const idle = within(app)
+			.getByText(`${t("work.list.idle")} · 3`)
+			.closest("details") as HTMLDetailsElement;
+		expect(idle.open).toBe(false);
+		const keysIn = (root: Element, folded = true) =>
+			Array.from(root.querySelectorAll<HTMLElement>("[data-agent-row-key]"))
+				.filter((row) => folded || !row.closest("details"))
+				.map((row) => row.dataset.agentRowKey);
+		// Working and recently asked stay in view, whatever their last activity.
+		expect(keysIn(app, false)).toEqual(["lead", "asked"]);
+		expect(keysIn(idle)).toEqual(["recent", "old", "unavailable"]);
+		// The ended agent folds into Ended, below Idle.
+		const folds = Array.from(app.querySelectorAll("details")).map((fold) =>
+			fold.querySelector("summary")?.textContent?.trim(),
+		);
+		expect(folds).toEqual([
+			`${t("work.list.idle")} · 3`,
+			`${t("work.list.ended")} · 1`,
+		]);
+	});
+
 	it("opens one project's fold without opening the others", () => {
 		useAgentAttention.setState({
 			...useAgentAttention.getInitialState(),
@@ -255,8 +309,8 @@ describe("ended agents", () => {
 					).open,
 			);
 		expect(folds()).toEqual([false, false]);
-		const appFold = endedFoldKey(workGroupKey("project", "p-app"));
-		const apiFold = endedFoldKey(workGroupKey("project", "p-api"));
+		const appFold = workFoldKey("ended", workGroupKey("project", "p-app"));
+		const apiFold = workFoldKey("ended", workGroupKey("project", "p-api"));
 		act(() =>
 			useWorkViewStore
 				.getState()
