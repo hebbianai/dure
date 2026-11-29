@@ -74,7 +74,8 @@ mod tests {
     use crate::provider_epoch::{ProviderExitKind, ProviderExitStatus};
     use crate::terminal_replay::{
         AgentIdentityObservation, AgentRuntimeObservation, ExecutionLocationObservation,
-        ProviderConversationIdentityObservation, TerminalReplayLimits, WorkingDirectoryObservation,
+        ProcessLoadObservation, ProviderConversationIdentityObservation, TerminalReplayLimits,
+        WorkingDirectoryObservation,
     };
 
     fn fence(epoch: u64) -> SessionFence {
@@ -204,6 +205,66 @@ mod tests {
             host.inspect(&current),
             Err(SessionHostError::FenceMismatch)
         ));
+    }
+
+    #[test]
+    fn process_load_is_reported_while_current_and_never_for_an_exited_epoch() {
+        use crate::local_protocol::ProcessLoadProjection;
+        use std::time::{Duration, Instant};
+
+        let mut host = host();
+        let current = fence(1);
+        let load = ProcessLoadProjection {
+            cpu_percent: 150,
+            process_count: 4,
+            window_ms: 3_000,
+        };
+        host.observe_process_load(
+            &current,
+            ProcessLoadObservation {
+                load,
+                current_until: Instant::now() + Duration::from_secs(60),
+            },
+        )
+        .unwrap();
+        assert_eq!(host.inspect(&current).unwrap().0.process_load, Some(load));
+        assert_eq!(
+            host.inspect_metadata(&current).unwrap().0.process_load,
+            Some(load)
+        );
+        assert!(matches!(
+            host.observe_process_load(
+                &fence(2),
+                ProcessLoadObservation {
+                    load,
+                    current_until: Instant::now() + Duration::from_secs(60),
+                },
+            ),
+            Err(SessionHostError::FenceMismatch)
+        ));
+
+        // A Host that stopped measuring reads as unknown, not as its last load.
+        host.observe_process_load(
+            &current,
+            ProcessLoadObservation {
+                load,
+                current_until: Instant::now(),
+            },
+        )
+        .unwrap();
+        assert_eq!(host.inspect(&current).unwrap().0.process_load, None);
+
+        host.observe_process_load(
+            &current,
+            ProcessLoadObservation {
+                load,
+                current_until: Instant::now() + Duration::from_secs(60),
+            },
+        )
+        .unwrap();
+        complete(&mut host, 1);
+        assert_eq!(host.inspect(&current).unwrap().0.process_load, None);
+        assert_matches_snapshot(&host, 1);
     }
 
     #[test]

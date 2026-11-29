@@ -175,6 +175,12 @@ fn validate_body(
             {
                 return Err(inconsistent("screen_snapshot.semantic_idle_ms"));
             }
+            if frame
+                .process_load
+                .is_some_and(|load| load.process_count == 0 || load.window_ms == 0)
+            {
+                return Err(inconsistent("screen_snapshot.process_load"));
+            }
             if let Some(projection) = &frame.provider_conversation_identity {
                 validate_provider_conversation_identity_projection(
                     projection,
@@ -1297,8 +1303,8 @@ mod tests {
         AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
         AgentRuntimeStateSource, AttachMode, AuthorizationPosture, ControlReceipt, ControlRelease,
         ControlRequest, FrameCodec, InputReceipt, LifecycleState, OperationReceiptReason,
-        OutputDelta, PROTOCOL_V1, ReconnectCursor, ResizeReceipt, ScreenSnapshot,
-        ScreenSnapshotEncoding, ScreenSnapshotRequest, StandaloneTerminateReceipt,
+        OutputDelta, PROTOCOL_V1, ProcessLoadProjection, ReconnectCursor, ResizeReceipt,
+        ScreenSnapshot, ScreenSnapshotEncoding, ScreenSnapshotRequest, StandaloneTerminateReceipt,
         WorkingDirectoryProjection, WorkingDirectorySource,
     };
 
@@ -1688,12 +1694,80 @@ mod tests {
             agent_identity: None,
             agent_runtime_state: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             actual_profile: None,
             in_reply_to_request_id: Some("i".repeat(limits.max_identifier_bytes)),
         }));
 
         assert!(FrameCodec::new(limits).encode(&snapshot).is_ok());
+    }
+
+    #[test]
+    fn process_load_snapshot_is_additive_and_names_a_measured_tree() {
+        let load = ProcessLoadProjection {
+            cpu_percent: 230,
+            process_count: 12,
+            window_ms: 3_250,
+        };
+        let snapshot = ScreenSnapshot {
+            fence: fence("terminal-1"),
+            sequence_through: 4,
+            rows: 24,
+            columns: 80,
+            encoding: ScreenSnapshotEncoding::AnsiRedrawV1,
+            controller_input_pending: None,
+            semantic_idle_ms: None,
+            repaint_bytes: b"screen".to_vec(),
+            alternate_screen: false,
+            cursor_visible: true,
+            truncated: false,
+            working_directory: None,
+            execution_location: None,
+            agent_identity: None,
+            agent_runtime_state: None,
+            provider_conversation_identity: None,
+            process_load: Some(load),
+            recovered_presentation: None,
+            actual_profile: None,
+            in_reply_to_request_id: None,
+        };
+        let limits = FrameLimits::default();
+        assert_eq!(
+            frame(FrameBody::ScreenSnapshot(snapshot.clone())).validate(&limits),
+            Ok(())
+        );
+        let wire = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(
+            wire["process_load"],
+            serde_json::json!({ "cpu_percent": 230, "process_count": 12, "window_ms": 3250 })
+        );
+        // Older Hosts omit it, and older clients ignore it.
+        let mut legacy = wire;
+        legacy.as_object_mut().unwrap().remove("process_load");
+        let legacy: ScreenSnapshot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.process_load, None);
+        for malformed in [
+            ProcessLoadProjection {
+                process_count: 0,
+                ..load
+            },
+            ProcessLoadProjection {
+                window_ms: 0,
+                ..load
+            },
+        ] {
+            let snapshot = ScreenSnapshot {
+                process_load: Some(malformed),
+                ..snapshot.clone()
+            };
+            assert_eq!(
+                frame(FrameBody::ScreenSnapshot(snapshot)).validate(&limits),
+                Err(FrameValidationError::Inconsistent {
+                    field: "screen_snapshot.process_load"
+                })
+            );
+        }
     }
 
     #[test]
@@ -2005,6 +2079,7 @@ mod tests {
             agent_identity: None,
             agent_runtime_state: Some(valid),
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             actual_profile: None,
             in_reply_to_request_id: None,
@@ -2054,6 +2129,7 @@ mod tests {
                 input_reason: None,
             }),
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             actual_profile: None,
             in_reply_to_request_id: None,

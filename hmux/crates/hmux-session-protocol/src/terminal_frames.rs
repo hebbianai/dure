@@ -632,6 +632,20 @@ impl fmt::Debug for ExecutionLocationProjection {
     }
 }
 
+/// CPU use and size of the provider's process tree, as the Host measured
+/// them over its last sampling window. Snapshot-only: the Host includes it
+/// while the measurement is current, and absence means unknown, never idle.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProcessLoadProjection {
+    /// Percent of one logical CPU the tree used over the window, so a tree
+    /// keeping two cores busy reads 200.
+    pub cpu_percent: u32,
+    /// Live processes in the tree, the provider included.
+    pub process_count: u32,
+    /// How long the measured window was.
+    pub window_ms: u32,
+}
+
 /// How much retained history a canonical snapshot reconstructs. `ViewportOnly`
 /// paints just the visible grid so a cold attach can present immediately; the
 /// client follows up with a `Full` one-shot request when it wants scrollback.
@@ -691,6 +705,9 @@ pub struct ScreenSnapshot {
     pub semantic_idle_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_conversation_identity: Option<Box<ProviderConversationIdentityProjection>>,
+    /// Load of the provider's process tree. Older Hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_load: Option<ProcessLoadProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovered_presentation: Option<Box<RecoveredPresentation>>,
     /// `Some(ViewportOnly)` means retained scrollback was intentionally
@@ -729,6 +746,7 @@ impl fmt::Debug for ScreenSnapshot {
                 "provider_conversation_identity",
                 &self.provider_conversation_identity,
             )
+            .field("process_load", &self.process_load)
             .field("recovered_presentation", &self.recovered_presentation)
             .field("actual_profile", &self.actual_profile)
             .field("in_reply_to_request_id", &self.in_reply_to_request_id)

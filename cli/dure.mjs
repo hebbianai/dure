@@ -1816,6 +1816,13 @@ IDLE and idleSinceMs say how long, and since when (Unix ms), the Host has seen a
 agent waiting at a quiet prompt; runtime.semanticIdleMs is the raw age. IDLE shows
 - and idleSinceMs is null while the agent works or needs input or approval, and
 when the Host cannot say.
+CPU and PROCS, and processLoad ({cpuPercent, processCount, windowMs}), say how
+much the Session's provider process tree used over the Host's last few seconds:
+percent of one CPU, so two busy cores read 200%, and its live processes,
+including sub-agents, shells and test runs. Sessions of every project on the
+backend are listed; add --all-backends for the other backends. They show - and
+processLoad is null until the Host has measured once, for exited Sessions, and
+for Hosts that predate the fact.
 ACTIVITY shows error:usage_limit, error:rate_limit or error:provider_error, and
 runtime.agentRuntimeState.turnFailure the same reason, when the agent's last
 turn failed and its provider said why. Claude reports its 5-hour, weekly and

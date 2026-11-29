@@ -118,6 +118,7 @@ const CLI_CAPABILITIES: &[&str] = &[
     exact_probe_batch::RUNTIME_STATE_CAPABILITY,
     exact_probe_batch::WORKING_DIRECTORY_CAPABILITY,
     exact_probe_batch::SEMANTIC_IDLE_CAPABILITY,
+    exact_probe_batch::PROCESS_LOAD_CAPABILITY,
     "session_retirement_v1",
     "exited_session_cleanup_v1",
     "process_generation_probe_v1",
@@ -155,6 +156,7 @@ const CLI_CAPABILITIES: &[&str] = &[
     exact_probe_batch::RUNTIME_STATE_CAPABILITY,
     exact_probe_batch::WORKING_DIRECTORY_CAPABILITY,
     exact_probe_batch::SEMANTIC_IDLE_CAPABILITY,
+    exact_probe_batch::PROCESS_LOAD_CAPABILITY,
     "session_retirement_v1",
     runtime_status::RUNTIME_STATUS_CAPABILITY,
 ];
@@ -4176,11 +4178,17 @@ mod tests {
             source: hmux_client::WorkingDirectorySource::ProcessInspection,
         });
         inspection.semantic_idle_ms = Some("125000".into());
+        inspection.process_load = Some(hmux_client::ProcessLoadDescriptor {
+            cpu_percent: 230,
+            process_count: 12,
+            window_ms: 3_250,
+        });
         let projections =
             |runtime_state, working_directory| exact_probe_batch::ReceiptProjections {
                 runtime_state,
                 working_directory,
                 semantic_idle: false,
+                process_load: false,
             };
         let render = |inspection: SessionInspection, include| {
             serde_json::from_str::<serde_json::Value>(
@@ -4230,6 +4238,21 @@ mod tests {
         );
         assert_eq!(idle["semanticIdleMs"], "125000");
         assert_eq!(idle["agentRuntimeState"]["revision"], "3");
+        // Readers through 0.2.77 refuse unrequested keys, so no earlier flag
+        // adds the process load either.
+        assert!(idle.get("processLoad").is_none());
+        let load = render(
+            inspection.clone(),
+            exact_probe_batch::ReceiptProjections {
+                process_load: true,
+                ..projections(false, false)
+            },
+        );
+        assert_eq!(
+            load["processLoad"],
+            serde_json::json!({ "cpu_percent": 230, "process_count": 12, "window_ms": 3250 })
+        );
+        assert!(load.get("outputSequence").is_none());
         let legacy = render(inspection.clone(), projections(false, false));
         assert!(legacy.get("agentRuntimeState").is_none());
         assert!(legacy.get("outputSequence").is_none());
@@ -4247,11 +4270,13 @@ mod tests {
                 inspection.clone(),
                 exact_probe_batch::ReceiptProjections {
                     semantic_idle: true,
+                    process_load: true,
                     ..projections(true, true)
                 },
             );
             assert!(unavailable.get("agentRuntimeState").is_none());
             assert!(unavailable.get("semanticIdleMs").is_none());
+            assert!(unavailable.get("processLoad").is_none());
             assert!(unavailable.get("workingDirectory").is_none());
             assert!(unavailable.get("outputSequence").is_none());
             if health == SessionHealth::Unprobed {
@@ -4272,6 +4297,7 @@ mod tests {
         assert!(CLI_CAPABILITIES.contains(&exact_probe_batch::RUNTIME_STATE_CAPABILITY));
         assert!(CLI_CAPABILITIES.contains(&exact_probe_batch::WORKING_DIRECTORY_CAPABILITY));
         assert!(CLI_CAPABILITIES.contains(&exact_probe_batch::SEMANTIC_IDLE_CAPABILITY));
+        assert!(CLI_CAPABILITIES.contains(&exact_probe_batch::PROCESS_LOAD_CAPABILITY));
         assert!(CLI_CAPABILITIES.contains(&"generation_fenced_kill_v1"));
         assert!(CLI_CAPABILITIES.contains(&"managed_generation_fenced_kill_v1"));
         assert!(CLI_CAPABILITIES.contains(&"managed_rehost_exact_fence_v1"));
