@@ -2802,6 +2802,7 @@ fn describe(
                 agent_chat: false,
                 agent_chat_watch: false,
                 approval_answer: entry.approval_answer,
+                prompt_while_working: entry.prompt_while_working,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -2876,6 +2877,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         agent_chat: true,
         agent_chat_watch: entry.watch,
         approval_answer: false,
+        prompt_while_working: false,
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -2985,6 +2987,11 @@ pub struct HubProbeSession {
     /// The computer answers this session's approvals from the chat card
     /// (`HubCatalogEntry::approval_answer`). False from an older computer.
     pub approval_answer: bool,
+    /// The computer asks the session's Host to take a prompt during a turn
+    /// too (`HubCatalogEntry::prompt_while_working`). False from an older
+    /// computer, from a Host that predates it and for providers whose prompt
+    /// takes input only when idle.
+    pub prompt_while_working: bool,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3464,6 +3471,7 @@ mod tests {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                prompt_while_working: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3493,6 +3501,8 @@ mod tests {
         assert!(!session.ready);
         assert_eq!(session.failure.as_ref(), Some(&failure));
         assert_eq!(chat.failure, None);
+        assert!(session.prompt_while_working);
+        assert!(!chat.prompt_while_working);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");

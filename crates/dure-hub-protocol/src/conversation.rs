@@ -4,18 +4,21 @@
 //!
 //! The observer chat of the chat-view design: the phone reads the newest
 //! user and agent messages of a native Claude Code or Codex session, and types
-//! one prompt into that agent while it waits for input. It never owns the
+//! one prompt into that agent while it waits for input, or during a turn where
+//! the catalog entry carries `prompt_while_working`. It never owns the
 //! provider process and never shares it — the terminal stays the other view of
 //! the same agent.
 //!
 //! # Why the desktop answers
 //!
-//! The provider transcript and the idle-prompt admission both already live
-//! there: the transcript reader is the one the desktop's own response view
-//! uses, and the prompt goes through the Hmux Host's agent-prompt input, which
-//! writes only when the Host itself observes the agent idle, without attention,
-//! on the expected conversation. This document only carries the question and
-//! the answer, so neither rule gains a second owner.
+//! The provider transcript and the prompt admission both already live there:
+//! the transcript reader is the one the desktop's own response view uses, and
+//! the prompt goes through the Hmux Host's agent-prompt input, which writes
+//! only when the Host itself observes the agent idle — or, for a provider
+//! whose prompt takes typed input during a turn, the program reporting it
+//! works — without attention, on the expected conversation. This document
+//! only carries the question and the answer, so neither rule gains a second
+//! owner.
 //!
 //! # Why the cursor
 //!
@@ -215,7 +218,8 @@ pub enum ConversationRefusal {
     ConversationUnknown,
     /// The provider's transcript could not be read.
     TranscriptUnavailable,
-    /// The agent is working, starting or has exited; nothing was written.
+    /// The agent is working (and does not take a prompt now), starting or
+    /// has exited; nothing was written.
     NotIdle,
     /// The agent is waiting for an approval or an answer in the terminal;
     /// nothing was written.

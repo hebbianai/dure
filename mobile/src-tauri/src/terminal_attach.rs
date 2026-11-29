@@ -420,10 +420,15 @@ pub(crate) fn detach_session(
 /// viewport seed rather than among its records, so without this the chat
 /// would not know whether the agent is idle until the state next changed.
 /// Only the fields the screen reads are written; an absent attention id is
-/// absent, as on the wire, because the screen refuses a null one.
+/// absent, as on the wire, because the screen refuses a null one. Of the
+/// program's own status only its state is read.
 fn initial_runtime_record(
     state: &hmux_client::AgentRuntimeStateDescriptor,
 ) -> Result<Vec<u8>, CommandError> {
+    #[derive(Serialize)]
+    struct ProgramStatus {
+        state: hmux_client::ProgramStatusState,
+    }
     #[derive(Serialize)]
     struct Payload<'a> {
         terminal_epoch: &'a str,
@@ -438,6 +443,8 @@ fn initial_runtime_record(
         background_work: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         approval_request: Option<&'a hmux_client::AgentApprovalRequest>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        program_status: Option<ProgramStatus>,
     }
     #[derive(Serialize)]
     struct Body<'a> {
@@ -463,6 +470,9 @@ fn initial_runtime_record(
                 turn_completed_count: &state.turn_completed_count,
                 background_work: state.background_work,
                 approval_request: state.approval_request.as_deref(),
+                program_status: state.program_status.as_ref().map(|status| ProgramStatus {
+                    state: status.state,
+                }),
             },
         },
     })
@@ -493,12 +503,22 @@ mod tests {
             attention_id: attention_id.map(str::to_string),
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "3".into(),
-            program_status: None,
+            program_status: Some(Box::new(program_status())),
             background_work: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+        }
+    }
+
+    /// What Claude Code reports through a turn: the composer reads its state.
+    fn program_status() -> hmux_client::ProgramStatusProjection {
+        hmux_client::ProgramStatusProjection {
+            state: hmux_client::ProgramStatusState::Working,
+            blocked_kind: None,
+            app: Some("claude-code".into()),
+            message: None,
         }
     }
 
@@ -524,7 +544,7 @@ mod tests {
             attention_id: attention_id.map(str::to_string),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 3,
-            program_status: None,
+            program_status: Some(Box::new(program_status())),
             background_work: false,
             held_prompts: None,
             turn_failure: None,
@@ -585,6 +605,14 @@ mod tests {
                     "{field}"
                 );
             }
+            assert_eq!(
+                synthetic["body"]["payload"]["program_status"]["state"],
+                "working"
+            );
+            assert_eq!(
+                synthetic["body"]["payload"]["program_status"]["state"],
+                live["body"]["payload"]["program_status"]["state"]
+            );
         }
     }
 
