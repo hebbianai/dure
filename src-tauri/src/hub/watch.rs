@@ -9,6 +9,7 @@
 //! own framing.
 
 use dure_hub_protocol::frame::FrameError;
+use dure_hub_protocol::hello::CLIENT_READ_TIMEOUT;
 use dure_hub_protocol::watch::WatchSignal;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -40,11 +41,15 @@ pub struct WatchPace {
 
 impl WatchPace {
     /// The quiet interval every watch is served at: well below the phone's
-    /// read timeout (20 s, `hub_client::REQUEST_TIMEOUT`), so a quiet watch is
-    /// not taken for a lost one, and a phone that left is noticed on the next
-    /// write.
+    /// read timeout ([`CLIENT_READ_TIMEOUT`]), so a quiet watch is not taken
+    /// for a lost one, and a phone that left is noticed on the next write.
     pub const QUIET: Duration = Duration::from_secs(8);
 }
+
+const _: () = assert!(
+    WatchPace::QUIET.as_millis() * 2 <= CLIENT_READ_TIMEOUT.as_millis(),
+    "a quiet watch must speak at least twice within the phone's read timeout"
+);
 
 /// Write one frame.
 pub fn tell(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>) -> std::io::Result<()> {

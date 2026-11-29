@@ -10,18 +10,26 @@
 //! 그래서 규칙은 여기 한 벌이고, 종류별로 다른 것은 마감을 넘겼을 때 무엇을
 //! 돌려주는가뿐이다.
 
+use dure_hub_protocol::hello::CLIENT_READ_TIMEOUT;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
-/// 화면이 답할 때까지 기다리는 시간, 종류가 따로 정하지 않았을 때.
+/// What the hub keeps back from the phone's wait. After the deadline the
+/// answer still has to be written and cross the relay before the phone's
+/// socket gives up on it.
+const ANSWER_HEADROOM: Duration = Duration::from_secs(4);
+
+/// The longest any kind waits for the screen, and the wait of a kind that
+/// sets nothing shorter.
 ///
-/// 백엔드 왕복 하나에 넉넉하고, 사용자가 버튼을 누른 채 견딜 만한 길이다. 넘기면
-/// 실패로 돌려준다 — 영원히 기다리면 폰의 버튼은 영원히 회색으로 남고, 사용자는
-/// 앱이 멈춘 것으로 읽는다.
-pub const ROUND_TRIP_DEADLINE: Duration = Duration::from_secs(20);
+/// It sits under the phone's read timeout, so a screen that never answers
+/// reaches the person as this kind's `timed_out` rather than as the phone
+/// giving up on the connection first (#888). Past it the trip fails rather
+/// than waiting on: a phone whose button stays grey reads as a frozen app.
+pub const ROUND_TRIP_DEADLINE: Duration = CLIENT_READ_TIMEOUT.saturating_sub(ANSWER_HEADROOM);
 
 /// 한 종류의 왕복이 자기에 대해 아는 것.
 ///
@@ -38,8 +46,9 @@ pub trait RoundTrip: Sized {
     const EVENT: &'static str;
 
     /// How long the hub waits for the screen. A kind the screen answers at
-    /// once sets a shorter one, below the phone's own read timeout, so the
-    /// phone hears this kind's `timed_out` instead of giving up first.
+    /// once sets a shorter one; none may set a longer one than
+    /// [`ROUND_TRIP_DEADLINE`], which [`PendingRoundTrips::ask`] checks when
+    /// the kind is compiled.
     const DEADLINE: Duration = ROUND_TRIP_DEADLINE;
 
     fn timed_out() -> Self;
@@ -66,12 +75,34 @@ impl<T> Default for PendingRoundTrips<T> {
 }
 
 impl<T: RoundTrip> PendingRoundTrips<T> {
+    /// One whole round trip: name it, hand it to the screen, wait for the answer.
+    ///
+    /// `deliver` gets the trip's name and says whether a screen heard the
+    /// question. When none did, the answer is [`RoundTrip::undeliverable`] at
+    /// once and the seat is taken back: waiting out the deadline for a screen
+    /// that never heard the question only makes the phone wait for nothing,
+    /// and a phone pressing again while the window is closed would pile up
+    /// seats nobody answers.
+    pub fn ask(&self, deliver: impl FnOnce(&str) -> bool) -> T {
+        const {
+            assert!(
+                T::DEADLINE.as_millis() <= ROUND_TRIP_DEADLINE.as_millis(),
+                "a round trip may not outwait the phone's read timeout"
+            );
+        }
+        let (request_id, slot) = self.open();
+        if !deliver(&request_id) {
+            self.cancel(&request_id);
+            return T::undeliverable();
+        }
+        self.wait(&request_id, &slot)
+    }
+
     /// 왕복 하나를 연다. 돌려주는 것은 그 이름과, 결과가 도착할 자리다.
     ///
     /// 이름을 붙이는 곳은 기다리는 표를 가진 이쪽 하나다. 폰이 이름을 정하면 두
     /// 폰이 같은 이름을 보내는 날 한쪽의 답이 다른 쪽 질문에 붙는다.
-    #[must_use]
-    pub fn open(&self) -> (String, Receiver<T>) {
+    fn open(&self) -> (String, Receiver<T>) {
         let request_id = format!("{}-{}", T::PREFIX, self.next.fetch_add(1, Ordering::Relaxed));
         // 용량 1: 보내는 쪽이 받는 쪽을 기다리지 않는다. 마감을 넘겨 아무도 받지
         // 않게 된 자리에 화면이 뒤늦게 답해도, 그 답은 여기 담겼다가 조용히
@@ -98,28 +129,20 @@ impl<T: RoundTrip> PendingRoundTrips<T> {
         sender.send(result).is_ok()
     }
 
-    /// 아무에게도 넘기지 못한 왕복을 표에서 뺀다.
-    ///
-    /// 빼지 않으면 아무도 답하지 않을 자리가 표에 남는다. 하나하나는 작지만,
-    /// 화면이 닫힌 동안 폰이 계속 누르면 그 자리들이 쌓인다.
-    pub fn cancel(&self, request_id: &str) {
+    /// Takes back a seat nobody will answer: the screen never heard the
+    /// question, or the deadline passed.
+    fn cancel(&self, request_id: &str) {
         if let Ok(mut waiting) = self.waiting.lock() {
             waiting.remove(request_id);
         }
     }
 
     /// 결과를 기다린다. 마감을 넘기면 그 왕복을 걷어 내고 실패로 답한다.
-    #[must_use]
-    pub fn wait(&self, request_id: &str, receiver: &Receiver<T>) -> T {
-        match receiver.recv_timeout(T::DEADLINE) {
-            Ok(result) => result,
-            Err(_) => {
-                if let Ok(mut waiting) = self.waiting.lock() {
-                    waiting.remove(request_id);
-                }
-                T::timed_out()
-            }
-        }
+    fn wait(&self, request_id: &str, receiver: &Receiver<T>) -> T {
+        receiver.recv_timeout(T::DEADLINE).unwrap_or_else(|_| {
+            self.cancel(request_id);
+            T::timed_out()
+        })
     }
 }
 
@@ -166,6 +189,40 @@ mod tests {
 
         assert!(pending.settle(&request_id, Probe("적용됨")));
         assert_eq!(pending.wait(&request_id, &receiver), Probe("적용됨"));
+    }
+
+    /// The screen may answer while the question is still being handed over;
+    /// the answer waits in its seat rather than being lost.
+    #[test]
+    fn asking_waits_for_the_screen_that_heard_the_question() {
+        let pending = PendingRoundTrips::<Probe>::default();
+
+        let answer = pending.ask(|request_id| pending.settle(request_id, Probe("적용됨")));
+
+        assert_eq!(answer, Probe("적용됨"));
+    }
+
+    /// No screen heard the question: the answer comes at once, not after the
+    /// deadline, and no seat is left behind for an answer that will not come.
+    #[test]
+    fn a_question_no_screen_heard_is_answered_at_once() {
+        let pending = PendingRoundTrips::<Probe>::default();
+        let mut asked = None;
+        let started = std::time::Instant::now();
+
+        let answer = pending.ask(|request_id| {
+            asked = Some(request_id.to_string());
+            false
+        });
+
+        assert_eq!(answer, Probe("전달 실패"));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        let asked = asked.expect("the question was offered to the screen");
+        assert!(!pending.settle(&asked, Probe("늦은 답")));
     }
 
     /// 두 왕복이 서로의 답을 받아 가지 않는다. 받아 가면 승인 하나가 다른 질문에

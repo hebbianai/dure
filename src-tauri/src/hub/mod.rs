@@ -23,6 +23,7 @@ pub mod folder_browser;
 pub mod git_status;
 pub mod start_agent;
 pub mod roundtrip;
+mod screen;
 pub mod layout;
 pub mod commands;
 pub mod devices;

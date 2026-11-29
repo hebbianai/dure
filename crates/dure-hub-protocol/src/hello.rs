@@ -8,9 +8,19 @@
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::time::Duration;
 
 /// 이 빌드가 말하는 판.
 pub const HUB_HELLO_VERSION: u16 = 2;
+
+/// How long a paired phone waits on its socket for the hub's next bytes
+/// before it tells the person the computer is not answering.
+///
+/// The hub answers every request inside this wait, so a computer that is
+/// slow to answer still says why (`src-tauri/src/hub/roundtrip.rs`). Phones
+/// in the field wait exactly this long: lowering it here shortens no
+/// installed phone's wait, and raising it would let the hub outwait them.
+pub const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 폰이 보내는 것.
 #[derive(Clone, Serialize, Deserialize)]

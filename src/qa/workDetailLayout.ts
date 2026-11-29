@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
+import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -63,9 +64,6 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 	const root = column(key);
 	check(root, `No Work column for ${key}`);
 	const managed = root.querySelector<HTMLElement>('[data-slot="work-managed"]');
-	const heading = Array.from(root.querySelectorAll("h3")).find(
-		(element) => element.textContent === t("work.conversation.label"),
-	);
 	const conversation = root.querySelector<HTMLElement>(
 		'[data-slot="work-conversation"]',
 	);
@@ -119,6 +117,19 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 		? scroller.getBoundingClientRect().top - scroller.scrollTop
 		: 0;
 	const card = root.querySelector("header");
+	const cardRow = card?.querySelector<HTMLElement>('[data-slot="agent-row"]');
+	// The detail's controls: in the card's frame beside its row, or on a
+	// line of their own under it.
+	const showInSpace = Array.from(card?.querySelectorAll("button") ?? []).find(
+		(button) =>
+			(button.getAttribute("aria-label") ?? button.textContent) ===
+			t("work.detail.showInSpace"),
+	);
+	const controlsLine =
+		showInSpace && card
+			? Array.from(card.children).find((child) => child.contains(showInSpace))
+			: undefined;
+	const log = conversation?.querySelector('[role="log"]');
 	const visible = (text: string) => {
 		const walker = document.createTreeWalker(
 			conversation ?? root,
@@ -158,6 +169,26 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 			 * the next prompt: the transcript's turn rhythm. */
 			turnGaps: turnGaps(conversation),
 		},
+		/** Each vertical band of the detail, top to bottom. */
+		bands: {
+			header: rect(card),
+			card: rect(cardRow),
+			controls: controlsLine
+				? {
+						ownLine: Boolean(cardRow && !controlsLine.contains(cardRow)),
+						...rect(controlsLine),
+					}
+				: null,
+			managed: rect(managed),
+			conversation: rect(conversation),
+			transcript: rect(log),
+			/** The composer, or the line an ended session shows in its place. */
+			tail:
+				log && conversation
+					? conversation.getBoundingClientRect().bottom -
+						log.getBoundingClientRect().bottom
+					: null,
+		},
 		managed: managed
 			? {
 					open: details?.open ?? false,
@@ -181,14 +212,6 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 					),
 					borderTop: getComputedStyle(managed).borderTopWidth,
 					borderColor: getComputedStyle(managed).borderTopColor,
-				}
-			: null,
-		heading: heading
-			? {
-					rect: rect(heading),
-					labelLeft: labelLeft(heading),
-					borderTop: getComputedStyle(heading).borderTopWidth,
-					borderColor: getComputedStyle(heading).borderTopColor,
 				}
 			: null,
 		conversation: rect(conversation),
@@ -227,6 +250,34 @@ function turnGaps(conversation: Element | null): number[] {
 		}
 	}
 	return gaps;
+}
+
+/** A column's card: how wide its column is, its controls and diff badge,
+ * where its first line ends against the controls, and where the lines
+ * below it end. */
+function cardFacts(key: string) {
+	const root = column(key);
+	const card = root?.querySelector<HTMLElement>(
+		'header [data-slot="agent-row"]',
+	);
+	const controls = root?.querySelector<HTMLElement>(
+		'[data-slot="agent-card-actions"]',
+	);
+	const lines = card?.lastElementChild;
+	const [first, ...below] = Array.from(lines?.children ?? []);
+	const end = (element: Element) => element.getBoundingClientRect().right;
+	return {
+		columnWidth: root?.getBoundingClientRect().width ?? null,
+		controls: controls?.querySelectorAll("button").length ?? 0,
+		badge: Boolean(first?.querySelector(".font-mono")),
+		titleWidth: first?.firstElementChild?.getBoundingClientRect().width ?? null,
+		firstLineEnd: first
+			? Math.max(...Array.from(first.children, end), 0)
+			: null,
+		controlsStart: controls?.getBoundingClientRect().left ?? null,
+		linesEnd: lines ? end(lines) : null,
+		belowEnds: below.map(end),
+	};
 }
 
 function facts(key: string, beside: string, expected?: readonly string[]) {
@@ -351,8 +402,12 @@ async function run(report: (phase: string, facts?: object) => void) {
 	await waitFor("The agent registry did not hydrate", () =>
 		useStore.persist.hasHydrated(),
 	);
+	const seeded = new Set(fixture.agents.map((agent) => agent.id));
 	useStore.setState((state) => ({
-		agents: [...state.agents, ...fixture.agents],
+		agents: [
+			...state.agents.filter((agent) => !seeded.has(agent.id)),
+			...fixture.agents,
+		],
 	}));
 	useWorkViewStore.getState().setManagedOpen(true);
 	useWindowSidebarStore.getState().setTab("work");
@@ -397,11 +452,46 @@ async function run(report: (phase: string, facts?: object) => void) {
 		expected: texts,
 		settled: () => columnFacts(key, texts).transcript.shows.every(Boolean),
 	});
+	const diffBadge = {
+		added: 140,
+		deleted: 32,
+		binary: 0,
+		files: 5,
+		committed: { added: 120, deleted: 20, binary: 0, files: 3 },
+		worktree: { added: 20, deleted: 12, binary: 0, files: 2 },
+		ahead: 4,
+		behind: 1,
+	};
+	/** Five controls and a diff badge on a pinned card at the column's least
+	 * width, 22rem: four pinned columns and no selection, which would scroll
+	 * the last into view. */
+	const narrow = (theme: "light" | "dark") => () => {
+		useWorkViewStore.setState({
+			pinned: [endedFew, endedMany, solo, five],
+			selected: null,
+		});
+		useStore.getState().setUiPrefs({ theme });
+	};
+	const narrowSettled = {
+		expected: ENDED_TEXT.few,
+		settled: () => {
+			// The app's own poll replaces the badge with what it reads from
+			// the fixture's worktree, which has no changes; hold the seeded
+			// one (setting the same badge again changes nothing).
+			useDiffBadges.getState().setBadge(endedFew, diffBadge);
+			return (
+				ended(endedFew, ENDED_TEXT.few).settled() &&
+				cardFacts(endedFew).badge &&
+				document.querySelectorAll("[data-work-column]").length === 4
+			);
+		},
+	};
 	const phases: [
 		string,
 		string,
 		() => void | Promise<void>,
 		ReturnType<typeof ended>?,
+		(() => object)?,
 	][] = [
 		["five-light", five, show(five, "light")],
 		["five-dark", five, show(five, "dark")],
@@ -417,7 +507,11 @@ async function run(report: (phase: string, facts?: object) => void) {
 			async () => {
 				show(many, "dark")();
 				await waitFor("The many-agent lead did not show", () =>
-					Boolean(column(many)?.querySelector("details")?.open),
+					Boolean(
+						column(many)?.querySelector<HTMLDetailsElement>(
+							'[data-slot="work-managed"] details',
+						)?.open,
+					),
 				);
 				await painted();
 				headerBeforeFold = headerBottom(many);
@@ -459,8 +553,22 @@ async function run(report: (phase: string, facts?: object) => void) {
 				useWorkViewStore.getState().setManagedOpen(true);
 			},
 		],
+		[
+			"narrow-light",
+			endedFew,
+			narrow("light"),
+			narrowSettled,
+			() => ({ card: cardFacts(endedFew) }),
+		],
+		[
+			"narrow-dark",
+			endedFew,
+			narrow("dark"),
+			narrowSettled,
+			() => ({ card: cardFacts(endedFew) }),
+		],
 	];
-	for (const [phase, key, apply, transcript] of phases) {
+	for (const [phase, key, apply, transcript, measure] of phases) {
 		await apply();
 		await holdTheme(phase);
 		// The app reads each worker's last prompt from its transcript on its
@@ -471,7 +579,10 @@ async function run(report: (phase: string, facts?: object) => void) {
 				const root = column(key);
 				if (!root) return false;
 				if (transcript && !transcript.settled()) return false;
-				const fold = root.querySelector("details");
+				// The managed fold's, not a tool burst's in the conversation.
+				const fold = root.querySelector<HTMLDetailsElement>(
+					'[data-slot="work-managed"] details',
+				);
 				if (!fold) return true;
 				if (fold.open !== useWorkViewStore.getState().managedOpen) return false;
 				const shown = columnFacts(key).managed;
@@ -487,14 +598,17 @@ async function run(report: (phase: string, facts?: object) => void) {
 				? { headerBeforeFold, headerAfterFold: headerBottom(key) }
 				: {}),
 			...facts(key, solo, transcript?.expected),
+			...measure?.(),
 		});
 		await captured(home, phase);
 	}
+	useWorkViewStore.setState({ pinned: [], selected: null });
 
 	// Closing columns: three side by side, then the selection's closed with
 	// Esc from a control inside it (its ended row is in the closed Ended
 	// fold, so focus goes to the fold), then the fold opened and each pinned
 	// one closed with its close control, down to the empty detail.
+	let escPath: object | undefined;
 	const closeOf = (key: string) =>
 		column(key)?.querySelector<HTMLButtonElement>(
 			'[data-slot="work-column-actions"] button:last-of-type',
@@ -513,18 +627,46 @@ async function run(report: (phase: string, facts?: object) => void) {
 		[
 			"closed-by-esc-dark",
 			[five, few],
-			() => {
-				const control = Array.from(
-					column(many)?.querySelectorAll<HTMLButtonElement>("header button") ??
-						[],
-				).find(
-					(button) => button.textContent === t("work.detail.showInSpace"),
+			async () => {
+				const control = column(many)?.querySelector<HTMLButtonElement>(
+					`header button[aria-label=${JSON.stringify(t("work.detail.showInSpace"))}]`,
 				);
 				check(control, "The selection's column has no control to focus");
+				// Cancelable like a real key press, so a handler can claim it.
+				const key = (type: string, name: string, target: Element) =>
+					target.dispatchEvent(
+						new KeyboardEvent(type, {
+							key: name,
+							bubbles: true,
+							cancelable: true,
+						}),
+					);
+				const tooltipOpen = () =>
+					Boolean(control.getAttribute("data-state")?.endsWith("open"));
+				// Tab moves focus to the control, which opens its tooltip. The QA
+				// window takes no focus of its own, so when focus() fires no focus
+				// event, the probe delivers the one a focused window would.
+				key("keydown", "Tab", document.body);
 				control.focus();
-				control.dispatchEvent(
-					new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-				);
+				const nativeFocus = tooltipOpen();
+				if (!nativeFocus) {
+					control.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+				}
+				key("keyup", "Tab", document.body);
+				await waitFor("The control's tooltip did not open", tooltipOpen, 5_000);
+				key("keydown", "Escape", control);
+				await painted();
+				escPath = {
+					nativeFocus,
+					afterFirst: {
+						tooltipOpen: tooltipOpen(),
+						columns: Array.from(
+							document.querySelectorAll<HTMLElement>("[data-work-column]"),
+							(element) => element.dataset.workColumn,
+						),
+					},
+				};
+				key("keydown", "Escape", control);
 			},
 		],
 		[
@@ -562,7 +704,10 @@ async function run(report: (phase: string, facts?: object) => void) {
 		});
 		dismissNotices();
 		await painted();
-		report(phase, columnControls());
+		report(phase, {
+			...columnControls(),
+			...(phase === "closed-by-esc-dark" ? { escPath } : {}),
+		});
 		await captured(home, phase);
 	}
 	report("done");

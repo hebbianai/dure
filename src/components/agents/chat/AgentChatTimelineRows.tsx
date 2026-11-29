@@ -448,10 +448,22 @@ function TimelineRow({
 	}
 }
 
-// A completed turn is the norm and stays quiet: the footer keeps only a
-// hover-revealed copy affordance (space reserved, no layout shift) and a real
-// worked-for duration when the turn ran a minute or longer. Failed/canceled
-// outcomes surface their status; success is never announced.
+/** The transcript's vertical rhythm, the same on every surface that shows
+ * one: the rows of a turn sit a row apart, and a turn, or a block outside
+ * any turn, ends with the turn separation (`agentChatTimelineItems` says
+ * which). */
+const TRANSCRIPT_GAP = {
+	row: "pb-2 @2xl/chat:pb-2.5",
+	turn: "pb-chat-turn",
+} as const;
+
+// A completed turn is the norm and stays quiet: the footer shows a real
+// worked-for duration when the turn ran a minute or longer, and a failed or
+// canceled outcome; success is never announced. The copy action appears on
+// hover or keyboard focus, after any words, so the words stay aligned with
+// the turn's text. With nothing else to show, the footer takes no row: it
+// overlays the turn separation below the turn's last row, so revealing the
+// action never moves the transcript.
 function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 	if (turn.state === "active") return null;
 	const exceptional = turn.state !== "completed";
@@ -459,21 +471,17 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 		turn.workedMs !== null && turn.workedMs >= 60_000
 			? formatWorkedDuration(turn.workedMs)
 			: null;
-	if (!exceptional && !turn.assistantMarkdown && !worked) return null;
+	const facts = exceptional || worked !== null;
+	if (!facts && !turn.assistantMarkdown) return null;
 	return (
 		<div
 			data-agent-turn-footer
-			className="flex items-center gap-1.5 text-[0.85em] text-muted-foreground"
+			className={`flex items-center gap-1.5 text-[0.85em] text-muted-foreground ${
+				facts
+					? "not-first:mt-2 @2xl/chat:not-first:mt-2.5"
+					: "absolute bottom-0 left-0 h-chat-turn"
+			}`}
 		>
-			{turn.assistantMarkdown && (
-				<IconButton
-					title={t("agents.chat.copyResponse")}
-					className="size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100"
-					onClick={() => void copyTextToClipboard(turn.assistantMarkdown)}
-				>
-					<Copy aria-hidden="true" />
-				</IconButton>
-			)}
 			{worked && (
 				<span>{t("agents.chat.workedFor", { duration: worked })}</span>
 			)}
@@ -485,6 +493,15 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 						? t(TURN_FAILURE_REASON_COPY[turn.failureReason])
 						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
 				</span>
+			)}
+			{turn.assistantMarkdown && (
+				<IconButton
+					title={t("agents.chat.copyResponse")}
+					className="size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100"
+					onClick={() => void copyTextToClipboard(turn.assistantMarkdown)}
+				>
+					<Copy aria-hidden="true" />
+				</IconButton>
 			)}
 		</div>
 	);
@@ -508,24 +525,18 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	lastUserKey: string | null;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 }) {
-	if (item.kind === "footer") {
-		return (
-			<div className="group/turn pb-3 @2xl/chat:pb-4">
-				<TurnFooter turn={item.turn} />
-			</div>
-		);
-	}
-	const { segment, turn } = item;
+	const { segment, turn, closesTurn, gap } = item;
 	return (
 		<div
-			data-agent-chat-row-anchors={rowAnchors(
-				segment.kind === "tools" ? segment.rows : [segment.row],
-			)}
-			className={
-				turn ? "w-full pb-2 @2xl/chat:pb-2.5" : "w-full pb-3 @2xl/chat:pb-4"
+			data-agent-chat-row-anchors={
+				segment &&
+				rowAnchors(segment.kind === "tools" ? segment.rows : [segment.row])
 			}
+			className={`w-full ${TRANSCRIPT_GAP[gap]} ${
+				closesTurn ? "group/turn relative" : ""
+			}`}
 		>
-			{segment.kind === "tools" ? (
+			{segment?.kind === "tools" && (
 				<ChatToolBurst
 					rows={segment.rows}
 					shimmerToolKey={
@@ -536,7 +547,8 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 							: null
 					}
 				/>
-			) : (
+			)}
+			{segment?.kind === "single" && (
 				<TimelineRow
 					projected={segment.row}
 					dimmed={
@@ -544,6 +556,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 					}
 				/>
 			)}
+			{closesTurn && turn && <TurnFooter turn={turn} />}
 		</div>
 	);
 });
@@ -604,7 +617,9 @@ export const TranscriptContents = memo(function TranscriptContents({
 	let header: ReactNode;
 	if (page.hasMore || olderHistoryError) {
 		header = (
-			<div className="flex flex-col items-center gap-1 pb-3 @2xl/chat:pb-4">
+			<div
+				className={`flex flex-col items-center gap-1 ${TRANSCRIPT_GAP.turn}`}
+			>
 				{page.hasMore && (
 					<Button
 						type="button"
@@ -634,7 +649,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		items.push({
 			key: `live:${head.streamId}`,
 			content: (
-				<div className="w-full pb-3 @2xl/chat:pb-4">
+				<div className={`w-full ${TRANSCRIPT_GAP.row}`}>
 					{head.kind === "assistant" ? (
 						<ChatMarkdown
 							key={JSON.stringify([
@@ -664,7 +679,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 			key: `pending:${pending.request.requestId}`,
 			keepMounted: true,
 			content: (
-				<div className="pb-3 @2xl/chat:pb-4">
+				<div className={TRANSCRIPT_GAP.row}>
 					{renderPending?.(pending) ?? (
 						<CodeBlock maxHeightClass="max-h-64">
 							{opaqueJsonText(pending.request.payload)}
@@ -691,7 +706,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		items.push({
 			key: `waiting:${input.key}`,
 			content: (
-				<div className="w-full pb-3 @2xl/chat:pb-4">
+				<div className={`w-full ${TRANSCRIPT_GAP.turn}`}>
 					<UserBubble markdown={input.markdown} queued />
 				</div>
 			),

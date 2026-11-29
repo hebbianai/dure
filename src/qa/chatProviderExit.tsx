@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
+import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { useStore } from "@/store";
 
 /** The composer of a Chat Agent whose Claude exited, in each state of its
@@ -86,63 +87,10 @@ const PHASES: ReadonlyArray<
 	],
 ];
 
-const noop = async () => {};
-
 function sessionView(
 	providerResume: AgentChatProviderResume | undefined,
 ): AgentChatSessionView {
-	return {
-		draftIdentity: identity,
-		phase: "ready",
-		reconnecting: false,
-		sending: false,
-		savingGoal: false,
-		retryTurnAvailable: false,
-		interrupting: false,
-		loadingOlder: false,
-		queuedMessages: [],
-		providerResume,
-		page: {
-			binding: {
-				schemaVersion: 1,
-				interactionSessionId: identity.interactionSessionId,
-				agentId: identity.agentId,
-				providerId: "claude",
-				executionProfile: { kind: "provider_default" },
-				providerConversationRef: "qa-claude-session",
-				runtime: { runtimeGeneration: "qa-runtime", providerEpoch: "qa-query" },
-				timelineEpoch: "qa-timeline",
-				bindingRevision: 1,
-				historyComplete: true,
-				createdAtMs: 1,
-				updatedAtMs: 1,
-			},
-			rows: ROWS,
-			liveText: [],
-			pendingRequests: [],
-			activeTurn: null,
-			recovery: null,
-			latestFailure: null,
-			goal: null,
-			finalCursor: { epoch: "qa-timeline", sequence: ROWS.length },
-			hasMore: false,
-		},
-		putGoal: async () => true,
-		retryConnection: () => {},
-		loadOlder: noop,
-		readProviderHistory: async () => null,
-		send: noop,
-		retryTurn: noop,
-		editRetryableTurn: async () => undefined,
-		answerPending: noop,
-		interrupt: noop,
-		resumeProvider: noop,
-		dismissActionError: () => {},
-		loadMoreQueued: noop,
-		queueMessage: noop,
-		steerOrQueue: async () => "queued",
-		dequeueMessage: async () => "",
-	};
+	return qaChatSessionView({ identity, rows: ROWS, providerResume });
 }
 
 let current = sessionView(undefined);
