@@ -12,7 +12,7 @@ import type {
 } from "@/lib/agents/agentRowModel";
 import { currentLang, t } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
-import { PICKED_ROW_SURFACE } from "@/lib/ui/rowPicks";
+import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { cn } from "@/lib/utils";
 
 const STATUS_LABEL: Record<AgentRowStatus, () => string> = {
@@ -142,7 +142,7 @@ export function AgentRow({
 	row,
 	variant = "list",
 	selected = false,
-	picked = false,
+	picked,
 	onSelect,
 	actions,
 }: {
@@ -150,8 +150,9 @@ export function AgentRow({
 	variant?: AgentRowVariant;
 	/** The row a list shows in detail beside it (the Work view). */
 	selected?: boolean;
-	/** One of the rows a list picked to act on together (rowPicks.ts). */
-	picked?: boolean;
+	/** Where it sits among the rows a list picked to act on together
+	 * (rowPicks.ts); absent when it is not picked. */
+	picked?: PickedRun;
 	onSelect?: (agentId: string, event: MouseEvent<HTMLButtonElement>) => void;
 	/** A card's controls, at its trailing edge beside the title. They use the
 	 * card's top corner, not a line of their own. Cards only. */
@@ -215,7 +216,7 @@ export function AgentRow({
 			data-variant={variant}
 			data-agent-row-key={row.agentId}
 			aria-current={selected ? "true" : undefined}
-			data-picked={picked ? "" : undefined}
+			data-picked={picked}
 			className={cn(
 				"flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
 				card
@@ -223,7 +224,7 @@ export function AgentRow({
 					: cn(
 							"rounded-md px-2 py-1.5",
 							picked
-								? PICKED_ROW_SURFACE
+								? pickedRowSurface(picked)
 								: selected
 									? "bg-glass-tint-selected"
 									: "hover:bg-glass-tint-hover",

@@ -177,9 +177,13 @@ describe("AgentRow", () => {
 		const button = screen.getByRole("button");
 		expect(button.getAttribute("aria-current")).toBe("true");
 		expect(button.hasAttribute("data-picked")).toBe(false);
-		rerender(<AgentRow row={row} selected picked />);
-		expect(button.hasAttribute("data-picked")).toBe(true);
+		rerender(<AgentRow row={row} selected picked="alone" />);
+		expect(button.dataset.picked).toBe("alone");
 		expect(button.className).toContain("bg-glass-pane/75");
 		expect(button.className).not.toContain("bg-glass-tint-selected");
+		// Inside a run of picks it keeps its outer edges only.
+		rerender(<AgentRow row={row} selected picked="middle" />);
+		expect(button.classList.contains("rounded-none")).toBe(true);
+		expect(button.classList.contains("inset-ring-1")).toBe(false);
 	});
 });

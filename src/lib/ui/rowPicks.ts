@@ -2,8 +2,9 @@
 // adds or removes one, Shift-click takes every row from the last one clicked,
 // and a plain click picks none and goes to that row alone. An action started
 // from a picked row acts on every picked row; from any other row, on that row
-// alone. Every list with picks (Spaces, Work) follows these rules and shows a
-// picked row the same way. The module imports no store or React.
+// alone. Every list with picks (Spaces, Work) follows these rules and draws
+// picked rows the same way, adjacent ones as one surface. The module imports
+// no store or React.
 
 export interface RowPicks {
 	readonly keys: ReadonlySet<string>;
@@ -88,9 +89,58 @@ export function rowPicksTargets(
 	return keys.has(key) ? keys : new Set([key]);
 }
 
+/** Where a picked row sits among the picked rows drawn next to it. A run of
+ * adjacent picked rows is one surface: rounded at its outer corners, with no
+ * hairline or gap inside it. */
+export type PickedRun = "alone" | "first" | "middle" | "last";
+
+/** One line a list draws, in order: a row, with how far it is indented, or
+ * anything else between rows (a heading, a fold's summary, an inline
+ * question), which ends a run. */
+export type PickRunLine = {
+	readonly key: string;
+	readonly level: number;
+} | null;
+
+/** Each picked row's place in its run. Rows join a run only when they are
+ * drawn one after the other at the same indent. */
+export function pickedRuns(
+	lines: readonly PickRunLine[],
+	picked: ReadonlySet<string>,
+): ReadonlyMap<string, PickedRun> {
+	const runs = new Map<string, PickedRun>();
+	const isPicked = (
+		line: PickRunLine | undefined,
+	): line is NonNullable<PickRunLine> => Boolean(line && picked.has(line.key));
+	lines.forEach((line, index) => {
+		if (!isPicked(line)) return;
+		const previous = lines[index - 1];
+		const next = lines[index + 1];
+		const before = isPicked(previous) && previous.level === line.level;
+		const after = isPicked(next) && next.level === line.level;
+		runs.set(
+			line.key,
+			before ? (after ? "middle" : "last") : after ? "first" : "alone",
+		);
+	});
+	return runs;
+}
+
+/** The pane's hairline drawn only on the sides a run shows. Tailwind reads
+ * classes as written, so each run spells its own. */
+const PICKED_RUN_EDGES: Readonly<Record<PickedRun, string>> = {
+	alone: "inset-ring-1 inset-ring-glass-pane-border",
+	first:
+		"rounded-b-none shadow-[inset_0_1px_0_var(--color-glass-pane-border),inset_1px_0_0_var(--color-glass-pane-border),inset_-1px_0_0_var(--color-glass-pane-border)]",
+	middle:
+		"rounded-none shadow-[inset_1px_0_0_var(--color-glass-pane-border),inset_-1px_0_0_var(--color-glass-pane-border)]",
+	last: "rounded-t-none shadow-[inset_0_-1px_0_var(--color-glass-pane-border),inset_1px_0_0_var(--color-glass-pane-border),inset_-1px_0_0_var(--color-glass-pane-border)]",
+};
+
 /** A picked row's surface: one step above the selection's tint, so it reads
  * as picked over the row in focus. Light lays the pane's face and hairline on
- * the glass, dark a brighter tint (the rail's active chip, railTone.ts). It
- * holds under the pointer. */
-export const PICKED_ROW_SURFACE =
-	"bg-glass-pane/75 inset-ring-1 inset-ring-glass-pane-border hover:bg-glass-pane/75 hover:inset-ring-glass-pane-border dark:bg-foreground/[0.13] dark:inset-ring-0 dark:hover:bg-foreground/[0.13] dark:hover:inset-ring-0";
+ * the glass, dark a brighter tint (the rail's active chip, railTone.ts). A
+ * run shares one face and one outline. It holds under the pointer. */
+export function pickedRowSurface(run: PickedRun): string {
+	return `bg-glass-pane/75 hover:bg-glass-pane/75 dark:bg-foreground/[0.13] dark:hover:bg-foreground/[0.13] dark:inset-ring-0 dark:shadow-none ${PICKED_RUN_EDGES[run]}`;
+}

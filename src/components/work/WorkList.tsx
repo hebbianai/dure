@@ -33,7 +33,12 @@ import {
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
-import { rowClickOf, rowPicksTargets } from "@/lib/ui/rowPicks";
+import {
+	type PickedRun,
+	pickedRuns,
+	rowClickOf,
+	rowPicksTargets,
+} from "@/lib/ui/rowPicks";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import { focusWorkListRow, workListRowKey } from "@/lib/work/workListFocus";
@@ -324,10 +329,18 @@ function WorkRows({
 	selection: WorkRowSelection;
 }) {
 	if (rows.length === 0) return null;
+	// The rows of one list follow each other: adjacent picks are one surface.
+	const runs = pickedRuns(rows, selection.picked);
 	return (
 		<ul>
 			{rows.map((row) => (
-				<WorkRow key={row.key} row={row} view={view} selection={selection} />
+				<WorkRow
+					key={row.key}
+					row={row}
+					view={view}
+					selection={selection}
+					pickedRun={runs.get(row.key)}
+				/>
 			))}
 		</ul>
 	);
@@ -337,10 +350,12 @@ function WorkRow({
 	row,
 	view,
 	selection,
+	pickedRun,
 }: {
 	row: WorkListRow;
 	view: WorkView;
 	selection: WorkRowSelection;
+	pickedRun: PickedRun | undefined;
 }) {
 	const shell = view.shells.get(row.key);
 	const selected = selection.selected === row.key;
@@ -350,7 +365,7 @@ function WorkRow({
 				<WorkShellRow
 					shell={shell}
 					selected={selected}
-					picked={selection.picked.has(row.key)}
+					picked={pickedRun}
 					onSelect={selection.onClick}
 				/>
 			) : (
@@ -361,6 +376,7 @@ function WorkRow({
 					dayStart={view.dayStart}
 					selected={selected}
 					picks={selection.picked}
+					pickedRun={pickedRun}
 					onSelect={selection.onClick}
 					onMoved={selection.onMoved}
 				/>
@@ -384,6 +400,7 @@ export function WorkAgentRow({
 	dayStart,
 	selected = false,
 	picks = NO_PICKS,
+	pickedRun,
 	variant = "list",
 	onSelect,
 	onMoved,
@@ -393,8 +410,11 @@ export function WorkAgentRow({
 	spaceName: string | undefined;
 	dayStart: number;
 	selected?: boolean;
-	/** The rows picked in its list. */
+	/** The rows picked in its list; its menu acts on all of them when it is
+	 * one of them. */
 	picks?: ReadonlySet<string>;
+	/** Where it sits among the picked rows next to it; absent unpicked. */
+	pickedRun?: PickedRun;
 	variant?: AgentListRowVariant;
 	onSelect?: (key: string, event: MouseEvent) => void;
 	/** After its menu moved agents. */
@@ -419,7 +439,7 @@ export function WorkAgentRow({
 						row={agentRowModel(facts)}
 						variant={variant}
 						selected={selected}
-						picked={picks.has(agentId)}
+						picked={pickedRun}
 						onSelect={onSelect}
 					/>
 				</div>
@@ -440,7 +460,7 @@ function WorkShellRow({
 }: {
 	shell: WorkShellEntry;
 	selected: boolean;
-	picked: boolean;
+	picked: PickedRun | undefined;
 	onSelect: (key: string, event: MouseEvent) => void;
 }) {
 	const managed = useAgentManagedSummary(shell.key);

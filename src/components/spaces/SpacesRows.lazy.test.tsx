@@ -101,7 +101,7 @@ function openRow() {
 			spaceHeading
 			showSpaces
 			canViewDiff={false}
-			isSelected={false}
+			pickedRun={undefined}
 			isContextTarget={false}
 			selectionCount={1}
 			promotionEligibleCount={1}

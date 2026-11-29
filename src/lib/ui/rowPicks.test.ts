@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
 	NO_ROW_PICKS,
+	type PickRunLine,
+	pickedRowSurface,
+	pickedRuns,
 	type RowPicks,
 	rowClickOf,
 	rowPicksAfterClick,
@@ -94,5 +97,57 @@ describe("rowPicksTargets", () => {
 		const keys = new Set(["a", "c"]);
 		expect(rowPicksTargets(keys, "c")).toBe(keys);
 		expect(sorted(rowPicksTargets(keys, "b"))).toEqual(["b"]);
+	});
+});
+
+describe("pickedRuns", () => {
+	const row = (key: string, level = 0): PickRunLine => ({ key, level });
+	const runsOf = (lines: readonly PickRunLine[], keys: string[]) =>
+		Object.fromEntries(pickedRuns(lines, new Set(keys)));
+
+	it("makes rows picked one after the other one run, and a lone pick alone", () => {
+		const lines = ["a", "b", "c", "d", "e"].map((key) => row(key));
+		expect(runsOf(lines, ["a", "b", "c", "e"])).toEqual({
+			a: "first",
+			b: "middle",
+			c: "last",
+			e: "alone",
+		});
+	});
+
+	it("ends a run at a line between rows and at a change of indent", () => {
+		const lines = [
+			row("a"),
+			null,
+			row("b"),
+			row("c"),
+			row("d", 1),
+			row("e", 1),
+		];
+		expect(runsOf(lines, ["a", "b", "c", "d", "e"])).toEqual({
+			a: "alone",
+			b: "first",
+			c: "last",
+			d: "first",
+			e: "last",
+		});
+	});
+
+	it("leaves rows nobody picked out", () => {
+		expect(runsOf([row("a"), row("b")], [])).toEqual({});
+	});
+});
+
+describe("pickedRowSurface", () => {
+	it("rounds a run's outer corners and draws no hairline inside it", () => {
+		expect(pickedRowSurface("alone")).toContain("inset-ring-1");
+		expect(pickedRowSurface("first")).toContain("rounded-b-none");
+		expect(pickedRowSurface("middle")).toContain("rounded-none");
+		expect(pickedRowSurface("last")).toContain("rounded-t-none");
+		for (const run of ["first", "middle", "last"] as const) {
+			expect(pickedRowSurface(run)).not.toContain("inset-ring-1");
+		}
+		expect(pickedRowSurface("first")).not.toContain("inset_0_-1px_0");
+		expect(pickedRowSurface("last")).not.toContain("inset_0_1px_0");
 	});
 });

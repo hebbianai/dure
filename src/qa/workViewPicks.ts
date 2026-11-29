@@ -9,6 +9,7 @@ import {
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { createHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
@@ -277,6 +278,36 @@ function menuItem(name: string): HTMLElement | undefined {
 	).find((item) => item.textContent?.trim() === name);
 }
 
+/** Plain shells beside the agents, each running one titled command, so
+ * Spaces lists their rows. A command prints no prompt, so no user or host
+ * name reaches a capture. */
+const SHELLS = ["api build", "web dev", "db migrate", "logs", "e2e"];
+const shellPanels: string[] = [];
+
+async function openShells(home: string) {
+	const desktopId = useStore.getState().activeSpaceId;
+	const dockview = getDockview(desktopId);
+	check(dockview, "The active Space has no Dockview");
+	for (const title of SHELLS) {
+		const session = await createHmuxStandaloneTerminalOn(
+			dockview,
+			`${home}/projects/${PROJECT}`,
+			undefined,
+			undefined,
+			desktopId,
+			{ commandLine: `printf '\\033]0;${title}\\007'; exec sleep 3600` },
+		);
+		shellPanels.push(session.panelId);
+	}
+}
+
+/** The shells' Spaces rows in the order drawn. */
+function shellRows(): HTMLElement[] {
+	return Array.from(
+		document.querySelectorAll<HTMLElement>("[data-space-key]"),
+	).filter((row) => shellPanels.includes(row.dataset.spaceKey ?? ""));
+}
+
 /** What the list and an open menu show: the rows in order with how each
  * reads, and the menus' entries. */
 function facts() {
@@ -287,6 +318,7 @@ function facts() {
 		key: row.dataset.agentRowKey,
 		folded: Boolean(row.closest("details:not([open])")),
 		picked: row.hasAttribute("data-picked"),
+		run: row.dataset.picked,
 		selected: row.getAttribute("aria-current") === "true",
 		background: getComputedStyle(row).backgroundColor,
 		managed: row.textContent?.includes(
@@ -315,6 +347,10 @@ function facts() {
 	const state = useWorkViewStore.getState();
 	const store = useStore.getState();
 	return {
+		spaces: shellRows().map((row) => ({
+			key: row.dataset.spaceKey,
+			run: row.dataset.spaceSelected,
+		})),
 		dark: document.documentElement.classList.contains("dark"),
 		theme: store.uiPrefs?.theme,
 		leadState: useAgentAttention.getState().displayStates[LEAD],
@@ -385,6 +421,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	};
 
 	for (const theme of THEMES) {
+		useWindowSidebarStore.getState().setTab("work");
 		seed(home);
 		useStore.getState().setUiPrefs({ theme });
 		await durableAppStorage.flush();
@@ -456,6 +493,28 @@ async function run(report: (phase: string, facts?: object) => void) {
 			() => !idleSummary() && !useWorkViewStore.getState().picks.keys.size,
 		);
 		await show(`moved-${theme}`);
+
+		// Spaces picks the same way and draws adjacent picks as one surface.
+		if (shellPanels.length === 0) await openShells(home);
+		useWindowSidebarStore.getState().setTab("spaces");
+		await waitFor(
+			"The shells' Spaces rows did not render",
+			() => shellRows().length === SHELLS.length,
+		);
+		const focus = (row: HTMLElement) => {
+			const button = row.querySelector<HTMLElement>("button");
+			check(button, `No button on ${row.dataset.spaceKey}`);
+			return button;
+		};
+		const rows = shellRows();
+		click(focus(rows[0]));
+		click(focus(rows[2]), { shiftKey: true });
+		click(focus(rows[4]), { metaKey: true });
+		await waitFor("The shells were not picked", () =>
+			Boolean(shellRows()[4]?.dataset.spaceSelected),
+		);
+		await show(`spaces-${theme}`);
+		click(focus(shellRows()[0]));
 	}
 	for (const stream of hostStreams.values()) stream.dispose();
 	report("done");

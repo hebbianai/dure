@@ -356,8 +356,13 @@ describe("picking agents to move together", () => {
 
 		fireEvent.click(rowOf("a3"), { shiftKey: true });
 		expect(picked()).toEqual(["a1", "a2", "a3"]);
+		// Adjacent picks are one surface; a gap splits it.
+		const runs = () =>
+			["a1", "a2", "a3"].map((key) => rowOf(key).dataset.picked);
+		expect(runs()).toEqual(["first", "middle", "last"]);
 		fireEvent.click(rowOf("a2"), { metaKey: true });
 		expect(picked()).toEqual(["a1", "a3"]);
+		expect(runs()).toEqual(["alone", undefined, "alone"]);
 		fireEvent.click(rowOf("solo"), { ctrlKey: true });
 		expect(picked()).toEqual(["a1", "a3", "solo"]);
 		// Picking changes nothing the detail shows.

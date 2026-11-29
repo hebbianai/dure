@@ -14,7 +14,7 @@ assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state 
 
 const LEAD = "qa-picks-lead";
 const BATCH = Array.from({ length: 12 }, (_, index) => `qa-picks-batch-${index}`);
-const SCENES = ["none", "few", "many", "menu", "moved"];
+const SCENES = ["none", "few", "many", "menu", "moved", "spaces"];
 
 function receipt(phase, timeoutMs = 300_000) {
   return waitForQaLogReceipt(`work-view-picks-${phase}`, proof, {
@@ -74,6 +74,8 @@ for (const theme of ["light", "dark"]) {
     const facts = at("few");
     assert.deepEqual(facts.picks.sort(), [BATCH[2], BATCH[5]].sort());
     assert.deepEqual(picked(facts).sort(), [BATCH[2], BATCH[5]].sort());
+    // Two picks apart are two chips.
+    for (const key of [BATCH[2], BATCH[5]]) assert.equal(row(facts, key).run, "alone", key);
     // The selection stays where it was, and reads apart from a picked row and a plain one.
     assert.equal(facts.selected, LEAD);
     const lead = row(facts, LEAD);
@@ -88,6 +90,9 @@ for (const theme of ["light", "dark"]) {
     assert.deepEqual(facts.picks.sort(), [...BATCH].sort());
     assert.deepEqual(picked(facts).sort(), [...BATCH].sort());
     assert.ok(BATCH.includes(facts.selected), "the plain click selected a row of the batch");
+    // Twelve adjacent picks are one surface.
+    const runs = facts.rows.filter((entry) => entry.picked).map((entry) => entry.run);
+    assert.deepEqual(runs, ["first", ...Array(10).fill("middle"), "last"]);
   });
   check("menu", () => {
     const [menu, submenu] = at("menu").menus;
@@ -112,9 +117,13 @@ for (const theme of ["light", "dark"]) {
     }
     assert.equal(row(facts, LEAD)?.managed, true, "the lead manages the batch");
   });
+  check("spaces", () => {
+    // Shift-click takes three adjacent rows as one surface; a Cmd-click past a gap is its own.
+    assert.deepEqual(at("spaces").spaces.map((entry) => entry.run), ["first", "middle", "last", undefined, "alone"]);
+  });
 }
 const report = { result: failures.length === 0 ? "passed" : "failed", failures, images, results };
 writeFileSync(join(evidence, "work-view-picks.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "work-view-picks.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures, null, 2));
-console.log("PASS: Cmd- and Shift-click pick Work rows, a picked row's menu moves all of them under the lead in one pick, in light and dark", { imageDir });
+console.log("PASS: Cmd- and Shift-click pick Work and Spaces rows, adjacent picks draw as one surface, and a picked row's menu moves all of them under the lead in one pick, in light and dark", { imageDir });
