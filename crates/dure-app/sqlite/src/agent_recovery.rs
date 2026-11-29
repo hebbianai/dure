@@ -987,23 +987,11 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .begin()
                 .await
                 .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
-            let candidates = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
-                "SELECT selections.agent_id FROM agent_runtime_selections AS selections \
-                JOIN provider_recovery_policies AS policies \
-                ON selections.provider_id = policies.provider_id \
-                WHERE selections.interaction_profile = 'native_cli' \
-                AND json_extract(policies.record_json, '$.enabled') = 1 \
-                UNION SELECT agent_id FROM agent_recoveries \
-                WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED} \
-                ORDER BY 1"
-            )))
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+            // The native scanner's own candidates: the owner moves no other.
+            let candidates =
+                native_recovery_candidates_on(&mut transaction, None, u32::MAX).await?;
             let mut switches = Vec::new();
-            for agent_id in candidates {
-                let agent_id = AgentIdV1::new(agent_id)
-                    .map_err(|error| corrupt_identifier("recovery agent", error))?;
+            for NativeRecoveryCandidateV1 { agent_id, .. } in candidates {
                 if let Some(switch) =
                     signed_out_switch_on(&mut transaction, &agent_id, observed_at_ms).await?
                 {
@@ -1208,6 +1196,43 @@ pub struct NativeRecoveryCandidateV1 {
     pub unfinished_attempt: bool,
 }
 
+/// Native terminal Agents whose provider switches accounts or continues after
+/// a reset, and Agents with an unfinished native attempt, in Agent order after
+/// `after`. Selection proves nothing about a failure.
+async fn native_recovery_candidates_on(
+    connection: &mut SqliteConnection,
+    after: Option<&AgentIdV1>,
+    limit: u32,
+) -> Result<Vec<NativeRecoveryCandidateV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query_as::<_, (String, bool)>(AssertSqlSafe(format!(
+        "SELECT agent_id, MAX(unfinished) FROM (\
+         SELECT selections.agent_id AS agent_id, 0 AS unfinished \
+         FROM agent_runtime_selections AS selections \
+         JOIN provider_recovery_policies AS policies \
+         ON selections.provider_id = policies.provider_id \
+         WHERE selections.interaction_profile = 'native_cli' \
+         AND (json_extract(policies.record_json, '$.enabled') = 1 \
+         OR json_extract(policies.record_json, '$.continueAfterReset') = 1) \
+         UNION ALL SELECT agent_id, 1 FROM agent_recoveries \
+         WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
+         WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
+    )))
+    .bind(after.map(AgentIdV1::as_str))
+    .bind(limit)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_native_recovery_candidates", error))?;
+    rows.into_iter()
+        .map(|(agent_id, unfinished_attempt)| {
+            Ok(NativeRecoveryCandidateV1 {
+                agent_id: AgentIdV1::new(agent_id)
+                    .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
+                unfinished_attempt,
+            })
+        })
+        .collect()
+}
+
 impl SqliteDomainStore {
     /// Candidate enumeration for native account recovery, in pages: native
     /// terminal Agents whose provider switches accounts or continues after a
@@ -1218,32 +1243,11 @@ impl SqliteDomainStore {
         after: Option<&AgentIdV1>,
         limit: u32,
     ) -> Result<Vec<NativeRecoveryCandidateV1>, DomainStoreErrorV1> {
-        let rows = sqlx::query_as::<_, (String, bool)>(AssertSqlSafe(format!(
-            "SELECT agent_id, MAX(unfinished) FROM (\
-             SELECT selections.agent_id AS agent_id, 0 AS unfinished \
-             FROM agent_runtime_selections AS selections \
-             JOIN provider_recovery_policies AS policies \
-             ON selections.provider_id = policies.provider_id \
-             WHERE selections.interaction_profile = 'native_cli' \
-             AND (json_extract(policies.record_json, '$.enabled') = 1 \
-             OR json_extract(policies.record_json, '$.continueAfterReset') = 1) \
-             UNION ALL SELECT agent_id, 1 FROM agent_recoveries \
-             WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
-             WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
-        )))
-        .bind(after.map(AgentIdV1::as_str))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("read_native_recovery_candidates", error))?;
-        rows.into_iter()
-            .map(|(agent_id, unfinished_attempt)| {
-                Ok(NativeRecoveryCandidateV1 {
-                    agent_id: AgentIdV1::new(agent_id)
-                        .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
-                    unfinished_attempt,
-                })
-            })
-            .collect()
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_native_recovery_candidates", error))?;
+        native_recovery_candidates_on(&mut connection, after, limit).await
     }
 }
