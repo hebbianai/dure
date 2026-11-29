@@ -128,7 +128,24 @@ describe("Hmux session conversion CAS", () => {
 				panels: {
 					[PANEL_ID]: {
 						contentComponent: "terminal",
-						params: { sessionId: target.sessionId, binding: target },
+						// The pane remembers the Session it showed, so a Run its shell
+						// started keeps its lead.
+						params: {
+							sessionId: target.sessionId,
+							binding: target,
+							bindingLineage: {
+								through: {
+									sessionId: target.sessionId,
+									workspaceId: target.workspaceId,
+								},
+								sessions: [
+									{
+										sessionId: source.sessionId,
+										workspaceId: source.workspaceId,
+									},
+								],
+							},
+						},
 					},
 				},
 			},

@@ -37,6 +37,7 @@ import {
 	sameHmuxConversionBinding,
 	selectHmuxConversionSourceBinding,
 } from "@/lib/hmux/conversion/hmuxSessionConversionIdentity";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	bindingFromPane,
 	hmuxManagedBinding,
@@ -787,12 +788,9 @@ export async function retargetConvertedHmuxPane(
 	} else if (paneState === "source") {
 		panel.api.updateParameters(
 			pane.component === "agent"
-				? { agentRef: { agentId: agentIdFromPaneParameters(params) } }
-				: {
-						...params,
-						sessionId: payload.binding.sessionId,
-						binding: payload.binding,
-					},
+				? // Dockview merges the update: the pane keeps its lineage.
+					{ agentRef: { agentId: agentIdFromPaneParameters(params) } }
+				: replacePaneBinding(params, payload.binding),
 		);
 	}
 	activePanel.api.setActive();

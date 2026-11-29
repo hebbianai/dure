@@ -21,8 +21,9 @@ const AGENT_RELATION_SOURCES = [
 	/** The Agent that owned that Session when this client first presented
 	 * the Run. */
 	"run_parent_recorded",
-	/** The one plain shell row that holds the Run's parent Session now, when
-	 * no Agent is bound to it: a lead started the Run from a shell pane. */
+	/** The shell the Run was started in, when no Agent is bound to the Run's
+	 * parent Session: the plain shell row showing that Session, or showing
+	 * its pane's later Session, or the Agent that shell was converted into. */
 	"run_parent_shell",
 	/** The display manager the agent's computer reported in its catalog
 	 * (`SessionPresentation.managerAgentId`). It is the phone's only fact:

@@ -27,6 +27,7 @@ import {
 	sshConfigHosts,
 } from "@/lib/ipc";
 import { registerSshLoginHostDurably } from "@/lib/ssh/sshCredentialLifecycle";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	bindingFromPane,
 	type HmuxManagedPaneBindingV1,
@@ -314,9 +315,7 @@ export async function handleRemoteHmuxShellHandoff(
 			api: resolved.api,
 			mutate: () => {
 				livePanel.api.updateParameters({
-					...liveParams,
-					sessionId: targetBinding.sessionId,
-					binding: targetBinding,
+					...replacePaneBinding(liveParams, targetBinding),
 					remoteHmuxTransition: transition,
 				});
 				livePanel.api.setActive();
