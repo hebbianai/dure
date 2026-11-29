@@ -460,6 +460,7 @@ impl ScriptedHost {
             provider_conversation_identity: None,
             actual_profile: None,
             in_reply_to_request_id: None,
+            process_load: None,
             recovered_presentation: None,
         };
         let mut replies = vec![

@@ -287,7 +287,9 @@ private channel in [SECURITY.md](SECURITY.md).
    decide when a pull request is ready to merge.
 
 English is the canonical documentation language. The English [README](README.md)
-lives at the root; the six translations live in [docs/readme/](docs/readme/).
+lives at the root; the six translations live in [docs/readme/](docs/readme/), and
+the images all seven share live in [docs/readme/media/](docs/readme/media/). Files
+in `public/` ship inside the desktop app, so README media does not belong there.
 Keep facts consistent across all seven languages when changing shared product
 information. If you cannot update a translation confidently, call that out in the
 pull request so a maintainer can coordinate it. Translation corrections for one

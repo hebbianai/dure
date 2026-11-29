@@ -168,6 +168,30 @@ describe("Host runtime state in session inspection", () => {
     expect(session.fieldSources.idleSinceMs).toBe("unavailable");
   });
 
+  const load = { cpu_percent: 230, process_count: 12, window_ms: 3250 };
+
+  it.each(["local", "ssh"])("reports the Host-measured load of the process tree through the %s backend", async (transport) => {
+    const session = await query(hmuxSession(1, { processLoad: load }), transport);
+    expect(session.processLoad).toEqual({ cpuPercent: 230, processCount: 12, windowMs: 3250 });
+    expect(session.fieldSources.processLoad).toBe("hmux_host");
+  });
+
+  it.each([
+    ["an older Host", {}],
+    ["an unmeasured tree", { processLoad: null }],
+    ["a tree without its provider", { processLoad: { ...load, process_count: 0 } }],
+    ["an empty window", { processLoad: { ...load, window_ms: 0 } }],
+    ["a negative share", { processLoad: { ...load, cpu_percent: -1 } }],
+    ["a decimal-string share", { processLoad: { ...load, cpu_percent: "230" } }],
+    ["a share past the wire width", { processLoad: { ...load, cpu_percent: 2 ** 32 } }],
+    ["an exited generation", { processLoad: load, health: "exited" }],
+    ["an unprobed generation", { processLoad: load, health: "unprobed" }],
+  ])("reports no load for %s", async (_, overrides) => {
+    const session = await query(hmuxSession(1, overrides));
+    expect(session.processLoad).toBeNull();
+    expect(session.fieldSources.processLoad).toBe("unavailable");
+  });
+
   it("retains large decimal counters exactly and allows the captured output boundary", async () => {
     const counter = "18446744073709551615";
     const session = await query(hmuxSession(1, {

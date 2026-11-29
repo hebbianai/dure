@@ -109,6 +109,7 @@ mod orchestration_event_batch;
 mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
+mod owner_write_access;
 #[cfg(unix)]
 pub mod pi_connection_driver;
 #[cfg(unix)]

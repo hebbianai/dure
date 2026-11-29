@@ -61,7 +61,9 @@ export function ProgramStatusNoticeBadge({
  * agent glyph. The badge is the program's own report. The Host turns it into
  * attention only for a dialog no provider report covers that outlasts its
  * grace (`input_required` with the reason `terminal_dialog`), and that wait,
- * not this badge, is what lists and notifications read. The next-up list
+ * not this badge, is what lists and notifications read. The same wait also
+ * stands for a provider's confirmation after its sign-in, which the program
+ * reports as idle, so no badge shows beside that wait. The next-up list
  * repeats the program's words only on a row Host attention already put there
  * (NextUpChip). The Spaces row and heading rollup repeat a waiting report,
  * attributed, so a pane out of sight can be noticed while the app is in use

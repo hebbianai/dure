@@ -55,7 +55,6 @@ import type {
 	HmuxManagedCreateChainStopReceipt,
 	HmuxManagedStopReceipt,
 	HmuxPaneDepartureReceipt,
-	HmuxSessionSummary,
 	ProviderPreflight,
 } from "./hmux";
 import {
@@ -68,10 +67,6 @@ import {
 // The legacy PTY/SSH session daemons are fully retired (2026-08-16). Only
 // remote-exec (opts-based), credential overlay, conversation listing, and the
 // remote-hmux transport wrappers remain in this module.
-
-/** `hmux attach`로 연결된 durable Hmux session (pane-set 승인 검사용). */
-export const querySessionHmux = (id: string) =>
-	invoke<HmuxSessionSummary | null>("session_hmux", { id }).catch(() => null);
 
 export const providerPreflight = (opts: {
 	provider: Provider;

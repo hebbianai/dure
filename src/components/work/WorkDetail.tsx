@@ -138,12 +138,13 @@ function signsInOnItsHost(agent: Agent): boolean {
 	);
 }
 
-/** While the agent is signed out, the account control its pane offers: a
- * switch moves its conversation to a signed-in account, the other way out
- * besides signing in again in its terminal. It stays mounted, and a pending
- * switch, a failure or an open menu keeps it shown (`mustShow`, as in the
- * pane's toolbar), so a sign-in in the terminal does not cut a switch off
- * mid-flow. */
+/** The account control the agent's pane offers, shown while the agent is
+ * signed out: a switch moves its conversation to a signed-in account, the
+ * other way out besides signing in again in its terminal. It stays mounted,
+ * and whenever the pane's toolbar must show it (`mustShow`: a pending switch,
+ * a failure or an open menu) it shows here too, signed in or not. So a
+ * sign-in in the terminal does not cut a switch off mid-flow, and a switch
+ * started from the pane reads the same here. */
 function WorkAccountSwitch({
 	agent,
 	signedOut,

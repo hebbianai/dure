@@ -20,6 +20,7 @@ mod ghostty_state_projection;
 #[cfg(feature = "ghostty-core-proof")]
 mod history_find;
 mod osc_scanner;
+mod process_load;
 mod program_status;
 mod tab_stop_repaint;
 mod terminal_core;
@@ -51,8 +52,10 @@ pub use agent_runtime::{
 use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
 pub use execution_location::ExecutionLocationObservation;
+pub use process_load::ProcessLoadObservation;
 use std::time::{Duration, Instant};
 pub use tab_stop_repaint::home_column_after_tab_stops;
+use terminal_dialog::SignInConfirmation;
 
 const DEFAULT_WORKING_TTL_MS: u64 = 30_000;
 /// A source-issued completion identity makes delivery retry-safe, so the Host
@@ -498,6 +501,7 @@ pub struct TerminalReplay {
     /// newer work is reported. See `completion_ends_submitted_over_turn`.
     submitted_over_work_id: Option<String>,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
+    process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
     #[cfg(feature = "ghostty-core-proof")]
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
@@ -537,15 +541,12 @@ pub struct TerminalReplay {
     // the turn could only end once its prompt was answered or dismissed. See
     // `has_open_provider_prompt`.
     provider_prompt_open: bool,
-    // The provider moved past its sign-in gate and shows its confirmation
-    // of that until the person's next Enter, which its program status does
-    // not report as a dialog (Claude Code's "Login successful. Press Enter
-    // to continue"). Host-owned and not on the wire: while it shows, the
-    // terminal's keys are its (`terminal_dialog_open`), and the published
-    // projection raises it as a terminal dialog. The person's next submit
-    // closes it; like `provider_prompt_open`, only the episode's idle
-    // reports keep it.
-    gate_confirmation_open: bool,
+    // The confirmation the provider shows once it signed in, which its
+    // program status does not report as a dialog. Host-owned and not on the
+    // wire: while it holds the keys (`terminal_dialog_open`), the published
+    // projection raises it as a terminal dialog unless a provider attention
+    // stands. See `SignInConfirmation`.
+    sign_in_confirmation: SignInConfirmation,
     limits: TerminalReplayLimits,
 }
 
@@ -857,6 +858,7 @@ impl TerminalReplay {
             report_causality: None,
             submitted_over_work_id: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
@@ -866,7 +868,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             provider_prompt_open: false,
-            gate_confirmation_open: false,
+            sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
     }
@@ -910,6 +912,7 @@ impl TerminalReplay {
             report_causality: None,
             submitted_over_work_id: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             pending_controller_input: PendingControllerInput::None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
@@ -918,7 +921,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             provider_prompt_open: false,
-            gate_confirmation_open: false,
+            sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
     }
@@ -1188,6 +1191,13 @@ impl TerminalReplay {
         });
         self.execution_location = Some(projection);
         Ok(changed)
+    }
+
+    /// Keeps the latest load reading. Load is pulled with snapshots, never
+    /// broadcast, so a reading changing every window costs no subscriber
+    /// traffic.
+    pub fn observe_process_load(&mut self, observation: ProcessLoadObservation) {
+        self.process_load = Some(observation);
     }
 
     pub fn observe_agent_identity(
@@ -1489,6 +1499,9 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::NoOp);
         }
+        if self.signs_in_at_no_gate(&report) {
+            return self.open_sign_in_confirmation(&report, now, settle_identified_completion);
+        }
         if settle_identified_completion && report.turn_completed {
             if let Some(completion_id) = report.turn_completion_id.as_ref() {
                 if self
@@ -1558,7 +1571,7 @@ impl TerminalReplay {
                 // asked, and any confirmation. Its projected gate ends when
                 // the completion settles.
                 self.provider_prompt_open = false;
-                self.gate_confirmation_open = false;
+                self.sign_in_confirmation = SignInConfirmation::Closed;
                 return Ok(
                     input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
                         AgentStateReportFold::Applied(Box::new(projection))
@@ -1579,8 +1592,8 @@ impl TerminalReplay {
         // attention always implies waiting.
         let activity = report.projected_activity();
         // The provider moved past the gate it is stopped at: that ends the
-        // episode an idle report would keep. Naming another gate, or none
-        // being current, leaves this a plain idle report.
+        // episode an idle report would keep. A sign-in at no gate changes
+        // nothing here (`signs_in_at_no_gate`).
         let resolves_gate = self.resolves_current_startup_gate(&report);
         let attention = match (activity, report.attention) {
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None) if resolves_gate => {
@@ -1631,12 +1644,19 @@ impl TerminalReplay {
             report.activity == AgentRuntimeActivity::Working || report.turn_completed;
         let previous_progress = self.agent_progress.clone();
         self.observe_progress(report.progress.as_ref(), now)?;
-        // A resolved sign-in ends the episode but leaves its confirmation on
-        // screen. Set before the fold publishes, so the wait the person has
-        // left reads as that dialog at once and no sender writes into it.
-        let previous_gate_confirmation_open = self.gate_confirmation_open;
-        self.gate_confirmation_open =
-            resolves_gate || (keeps_attention_episode && previous_gate_confirmation_open);
+        // A sign-in leaves its confirmation on screen. Set before the fold
+        // publishes, so the wait the person has left reads as that dialog at
+        // once and no sender writes into it.
+        let previous_sign_in_confirmation = self.sign_in_confirmation;
+        self.sign_in_confirmation = if report.resolved_startup_gate.is_some()
+            && lifecycle == AgentRuntimeLifecycle::Running
+        {
+            SignInConfirmation::Open
+        } else if keeps_attention_episode {
+            previous_sign_in_confirmation
+        } else {
+            SignInConfirmation::Closed
+        };
         let projection = self
             .fold_agent_runtime_observation_with_request(
                 observation,
@@ -1647,7 +1667,7 @@ impl TerminalReplay {
             )
             .inspect_err(|_| {
                 self.agent_progress = previous_progress;
-                self.gate_confirmation_open = previous_gate_confirmation_open;
+                self.sign_in_confirmation = previous_sign_in_confirmation;
             })?;
         if settle_identified_completion {
             self.remember_report_causality(&report);
@@ -1738,6 +1758,9 @@ impl TerminalReplay {
                 AgentStateReportFold::NoOp | AgentStateReportFold::DroppedExited => Ok(None),
             };
         }
+        // An answered confirmation of a sign-in ends with its grace, and
+        // whatever publishes next shows that.
+        self.settle_sign_in_confirmation(now);
         if let Some(projection) = self.expire_progress(now)? {
             return Ok(Some(projection));
         }
@@ -1861,7 +1884,7 @@ impl TerminalReplay {
         let previous_completion_ids = self.accepted_turn_completion_ids.clone();
         let previous_report_causality = self.report_causality.clone();
         let previous_submitted_over_work_id = self.submitted_over_work_id.clone();
-        let previous_gate_confirmation_open = self.gate_confirmation_open;
+        let previous_sign_in_confirmation = self.sign_in_confirmation;
         // A newer report may retire a pending completion before its fallible
         // state fold. Snapshot the bounded identity index with the projections
         // so a late failure cannot leave a partial duplicate-suppression write.
@@ -1896,7 +1919,7 @@ impl TerminalReplay {
             self.accepted_turn_completion_ids = previous_completion_ids;
             self.report_causality = previous_report_causality;
             self.submitted_over_work_id = previous_submitted_over_work_id;
-            self.gate_confirmation_open = previous_gate_confirmation_open;
+            self.sign_in_confirmation = previous_sign_in_confirmation;
             self.provider_conversation_identity = previous_conversation_identity;
         }
         result

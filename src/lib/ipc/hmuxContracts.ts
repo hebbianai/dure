@@ -280,16 +280,6 @@ export interface HmuxManagedIdleReplacementGuardV1 {
 	conversationId: string;
 }
 
-/** A legacy terminal can host an inner Hmux client. The adapter flattens the
- *  inner session summary with the runtime projections from the same bounded
- *  screen read so legacy presentation code does not spawn separate cwd/agent
- *  helper processes every few seconds. */
-export interface LegacyAttachedHmuxSessionSummary extends HmuxSessionSummary {
-	projectionRead: boolean;
-	workingDirectory: string | null;
-	agent: Provider | null;
-}
-
 export interface HmuxManagedConversationIdentity {
 	sessionId: string;
 	workspaceId: string;
