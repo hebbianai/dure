@@ -58,6 +58,8 @@ function draw(
 		busy: false,
 		emptyMessage: "",
 		opening,
+		// An ended row folds under Ended; these read its mark, so it is open.
+		endedOpen: ["Dure"],
 	};
 	return renderHomeScreen(model, actions).querySelector(".session-row__lead")!;
 }
@@ -97,10 +99,16 @@ describe("Home live activity", () => {
 	it("rests a ready session the desktop says nothing about", () => {
 		expect(badge(draw(undefined))).toBeNull();
 	});
-	it("marks a session its computer cannot attach with the table's exited mark", () => {
+	it("marks a session its computer lists as exited with the table's exited mark, whatever was said before", () => {
 		const mark = badge(draw("working", true, undefined, { ready: false, lifecycle: "exited" }));
 		expect(mark?.dataset.agentFill).toBe("hollow");
 		expect(mark?.getAttribute("aria-label")).toBe(t("common.exited"));
+	});
+	it("shows a session that is not ready yet in its real state", () => {
+		const starting = badge(draw(undefined, true, undefined, { ready: false, lifecycle: "starting" }));
+		expect(starting?.getAttribute("aria-label")).toBe(t("common.connecting"));
+		const reported = badge(draw("working", true, undefined, { ready: false, lifecycle: "restoring" }));
+		expect(reported?.getAttribute("aria-label")).toBe(t("common.working"));
 	});
 	it("stops claiming cached work after the computer goes offline", () => {
 		expect(badge(draw("working", false))).toBeNull();

@@ -1,4 +1,5 @@
 import "../src/styles.css";
+import { withKey, withoutKey } from "@/lib/work/workViewState";
 import {
 	renderHomeScreen,
 	type CensusActions,
@@ -7,9 +8,15 @@ import {
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
-import { createHomeFixture } from "./homeFixture";
+import { createHomeFixture, type EndedScenario } from "./homeFixture";
 
-let model: CensusModel = createHomeFixture();
+// `?ended=none|few|many` picks how many agents ended; `&open` opens the fold,
+// and `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture.
+const query = new URLSearchParams(location.search);
+let model: CensusModel = {
+	...createHomeFixture((query.get("ended") ?? "few") as EndedScenario),
+	endedOpen: query.has("open") ? ["Dure"] : [],
+};
 const root = document.getElementById("home-qa")!;
 function draw(): void {
 	root.replaceChildren(renderHomeScreen(model, actions));
@@ -24,6 +31,10 @@ function draw(): void {
 const actions: CensusActions = {
 	open: (source) => {
 		model = { ...model, opening: source.session.session_id };
+		preserveHomeScroll(root, draw);
+	},
+	setEndedOpen: (group, open) => {
+		model = { ...model, endedOpen: (open ? withKey : withoutKey)(model.endedOpen ?? [], group) };
 		preserveHomeScroll(root, draw);
 	},
 	selectDesktop: (desktop) => {
@@ -68,3 +79,14 @@ const actions: CensusActions = {
 	},
 };
 draw();
+const at = query.get("at");
+if (at)
+	root
+		.querySelector(
+			at === "fold"
+				? ".home__fold"
+				: at === "end"
+					? ".home__list > li:last-child"
+					: `[data-session-id="${CSS.escape(at)}"]`,
+		)
+		?.scrollIntoView({ block: at === "end" ? "end" : "center" });

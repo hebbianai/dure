@@ -5,7 +5,8 @@ import type { HomeGroup } from "./homeProjection";
 import { renderHomeSessionRow } from "./homeSessionRow";
 import { t } from "./i18n";
 
-export type SessionSibling = HomeGroup;
+/** A group of sessions the switcher can open; Home's Ended fold is not drawn here. */
+export type SessionSibling = Pick<HomeGroup, "key" | "label" | "rows">;
 
 /** The switcher uses Home's row projection and display preferences. */
 export function renderSessionSwitcher(

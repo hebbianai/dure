@@ -2,6 +2,7 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { activatedApproval, activatedRow, type PushActivation } from "./pushActivation";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
+import { withKey, withoutKey } from "@/lib/work/workViewState";
 import type { HomeMenuSection } from "./homeViewMenu";
 import { loadHomeViewOptions, saveHomeViewOptions } from "./homeViewPreferences";
 import { preserveHomeScroll } from "./homeScroll";
@@ -581,6 +582,9 @@ interface State {
   desktop?: string;
   homeOptions?: SpacesViewOptions;
   homeMenu?: HomeMenuSection;
+  /** The home groups, by key, whose Ended fold the person opened while the
+   * app runs. Presentation state, like the selected tab. */
+  homeEndedOpen?: readonly string[];
   /**
    * The session this phone is attaching to right now.
    *
@@ -2630,6 +2634,7 @@ export function startApp(root: HTMLElement): () => void {
         viewMenu: state.homeMenu,
         approvalAnswers: state.homeApprovals,
         finishedAnswers: finalResponses.lines(),
+        endedOpen: state.homeEndedOpen,
         opening: state.opening,
         selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
         // Not having asked and having asked and found nothing are different
@@ -2658,6 +2663,8 @@ export function startApp(root: HTMLElement): () => void {
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeApproval(card, choice),
         readFinished: (cards) => finalResponses.observe(cards),
+        setEndedOpen: (group, open) =>
+          setState({ homeEndedOpen: (open ? withKey : withoutKey)(state.homeEndedOpen ?? [], group) }),
       },
     );
   }
@@ -4635,9 +4642,13 @@ export function startApp(root: HTMLElement): () => void {
    * where you are reads as one that lost it.
    */
   function siblingSessions(currentId: string) {
-    return projectedHome().groups.map(group => ({...group, rows: group.rows.filter(
-      ({row}) => row.sessionId === currentId || sourceOpenable(row.source),
-    )})).filter(group => group.rows.length > 0);
+    return projectedHome().groups.map(group => ({
+      key: group.key,
+      label: group.label,
+      rows: [...group.rows, ...group.ended].filter(
+        ({row}) => row.sessionId === currentId || sourceOpenable(row.source),
+      ),
+    })).filter(group => group.rows.length > 0);
   }
 
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
