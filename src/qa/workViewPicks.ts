@@ -2,6 +2,10 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
+import {
+	hasSessionAgentRuntimeObservation,
+	type SessionAgentRuntimeObservation,
+} from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -169,7 +173,11 @@ function seed(home: string) {
 	useWorkViewStore.setState({ ...WORK_VIEW_DEFAULT, picks: NO_ROW_PICKS });
 }
 
-/** Writes the Host's report for the agents it reports on, again whenever a
+/** The Host streams the probe stands in for, one per reported session, open
+ * for the whole run: a report counts only while a stream observes it. */
+const hostStreams = new Map<string, SessionAgentRuntimeObservation>();
+
+/** Publishes the Host's report for the agents it reports on, again whenever a
  * projection drops one, and says whether every one is in place. */
 function seedHostStates(): boolean {
 	const store = useStore.getState();
@@ -179,15 +187,28 @@ function seedHostStates(): boolean {
 		const sessionId = sessionIdOf(entry.id);
 		const terminalEpoch = `qa-picks-terminal-${entry.id}`;
 		const current = store.sessionAgentRuntimeState[sessionId];
-		if (current?.lifecycle === "running" && current.activity === entry.activity)
+		const observed = hasSessionAgentRuntimeObservation(
+			current,
+			store.sessionAgentRuntimeObservers[sessionId],
+		);
+		if (
+			observed &&
+			current?.lifecycle === "running" &&
+			current.activity === entry.activity
+		)
 			continue;
 		reported = false;
+		let stream = hostStreams.get(sessionId);
+		if (!stream) {
+			stream = store.beginSessionAgentRuntimeObservation(sessionId);
+			hostStreams.set(sessionId, stream);
+		}
 		// A report is taken only when it is newer than the one it replaces.
 		const revision =
 			current?.terminalEpoch === terminalEpoch
 				? String(BigInt(current.revision) + 1n)
 				: "1";
-		store.setSessionAgentRuntimeState(sessionId, {
+		stream.publish({
 			terminalEpoch,
 			revision,
 			observedThroughOutputSeq: "0",
@@ -436,6 +457,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		);
 		await show(`moved-${theme}`);
 	}
+	for (const stream of hostStreams.values()) stream.dispose();
 	report("done");
 }
 
