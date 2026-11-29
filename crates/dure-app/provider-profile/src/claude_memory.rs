@@ -12,7 +12,6 @@ use super::{
     create_or_require_owned_directory, lock_profile, require_owned_real_directory, typed_error,
     unique_sidecar_path,
 };
-use hmux_runtime_contract::ProviderStateEnvironment;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -25,14 +24,6 @@ const MAX_ENTRIES: usize = 4096;
 
 fn error(detail: &str) -> String {
     typed_error("claude_memory_unavailable", detail)
-}
-
-fn settings(value: &str) -> Result<Map<String, Value>, String> {
-    if generated_settings_path(value) {
-        claude_settings::read_published(Path::new(value))
-    } else {
-        claude_settings::read(value)
-    }
 }
 
 // Claude Agent SDK 0.3.234 project-key contract: ASCII sanitization over JS
@@ -269,10 +260,10 @@ pub fn prepare_directory(
     // replaces only the provider's implicit config-directory default.
     // Observe explicit project choices without copying them into a trusted
     // launch setting. Claude still owns workspace trust and scope precedence.
-    let project_settings = cwd.join(".claude");
-    for path in [&profile, &project_settings]
+    for path in ["settings.json", "settings.local.json"]
+        .map(|file| profile.join(file))
         .into_iter()
-        .flat_map(|root| ["settings.json", "settings.local.json"].map(|file| root.join(file)))
+        .chain(claude_settings::project_layers(cwd))
     {
         match fs::symlink_metadata(&path) {
             Ok(_) => {
@@ -442,7 +433,11 @@ fn legacy_memory(
     }
 }
 
-fn publish_settings(config: &Path, document: &Map<String, Value>) -> Result<String, String> {
+/// Publish a launch's settings document in the account profile `config`.
+pub(crate) fn publish_settings(
+    config: &Path,
+    document: &Map<String, Value>,
+) -> Result<String, String> {
     let profile = require_owned_real_directory(config, "Claude profile")?;
     let name = profile
         .file_name()
@@ -464,7 +459,8 @@ fn publish_settings(config: &Path, document: &Map<String, Value>) -> Result<Stri
         .into_owned())
 }
 
-fn generated_settings_path(value: &str) -> bool {
+/// Whether `value` names a settings document [`publish_settings`] published.
+pub(crate) fn generated_settings_path(value: &str) -> bool {
     let Some(directory) = Path::new(value).parent() else {
         return false;
     };
@@ -483,78 +479,86 @@ fn generated_settings_path(value: &str) -> bool {
             .is_some_and(|name| name == "accounts")
 }
 
-/// Compose the existing hooks/settings with the per-project setting. One
-/// --settings value avoids last-flag-wins loss of the managed lifecycle hooks.
-pub fn prepare_arguments(
+/// How a launch's settings document carries the per-project memory directory.
+pub(crate) enum MemoryUpdate {
+    /// The document keeps what it has.
+    Unchanged,
+    /// The document names `directory`, published in the account `profile`.
+    Set {
+        profile: PathBuf,
+        directory: PathBuf,
+    },
+    /// A persisted resume recipe may carry our old generated setting. The
+    /// document drops only that default, now that the user has chosen their
+    /// own directory, and is republished in the account `profile`.
+    Clear { profile: PathBuf },
+}
+
+impl MemoryUpdate {
+    pub(crate) fn apply(&self, document: &mut Map<String, Value>) {
+        match self {
+            Self::Unchanged => {}
+            Self::Set { directory, .. } => {
+                document.insert(
+                    "autoMemoryDirectory".into(),
+                    Value::from(directory.to_string_lossy().into_owned()),
+                );
+            }
+            Self::Clear { .. } => {
+                document.remove("autoMemoryDirectory");
+            }
+        }
+    }
+
+    /// The account profile the changed document is published in, keeping the
+    /// immutable owner-only file inside the protected config profile.
+    pub(crate) fn profile(&self) -> Option<&Path> {
+        match self {
+            Self::Unchanged => None,
+            Self::Set { profile, .. } | Self::Clear { profile } => Some(profile),
+        }
+    }
+}
+
+/// The memory directory of a launch whose account config directory is
+/// `config`, given the launch's `arguments`.
+pub(crate) fn update(
     home: &Path,
-    environment: &ProviderStateEnvironment,
+    config: Option<&Path>,
     cwd: &Path,
     arguments: &[String],
-) -> Result<Vec<String>, String> {
-    let Some(config) = environment.values().get("CLAUDE_CONFIG_DIR").map(Path::new) else {
-        return Ok(arguments.to_vec());
+) -> Result<MemoryUpdate, String> {
+    let Some(config) = config else {
+        return Ok(MemoryUpdate::Unchanged);
     };
     // Existing explicit flag settings have the same authority as user settings.
     for pair in arguments.windows(2).filter(|pair| pair[0] == "--settings") {
         if !generated_settings_path(&pair[1])
-            && settings(&pair[1])?
+            && claude_settings::read(&pair[1])?
                 .get("autoMemoryDirectory")
                 .and_then(Value::as_str)
                 .is_some_and(|value| !value.is_empty())
         {
-            return Ok(arguments.to_vec());
+            return Ok(MemoryUpdate::Unchanged);
         }
     }
-    let directory = prepare_directory(home, Some(config), cwd)?;
-    if directory.is_none()
-        && !arguments
+    let profile = config.to_path_buf();
+    Ok(match prepare_directory(home, Some(config), cwd)? {
+        Some(directory) => MemoryUpdate::Set { profile, directory },
+        None if arguments
             .windows(2)
-            .any(|pair| pair[0] == "--settings" && generated_settings_path(&pair[1]))
-    {
-        return Ok(arguments.to_vec());
-    }
-    let mut arguments = arguments.to_vec();
-    let indices: Vec<_> = arguments
-        .iter()
-        .enumerate()
-        .filter_map(|(i, value)| (value == "--settings").then_some(i))
-        .collect();
-    if indices.len() > 1 || arguments.iter().any(|arg| arg.starts_with("--settings=")) {
-        return Err(error("ambiguous Claude launch settings"));
-    }
-    let mut document = match indices.first() {
-        Some(index) => settings(
-            arguments
-                .get(index + 1)
-                .ok_or_else(|| error("missing Claude settings"))?,
-        )?,
-        None => Map::new(),
-    };
-    if let Some(directory) = directory {
-        document.insert(
-            "autoMemoryDirectory".into(),
-            Value::from(directory.to_string_lossy().into_owned()),
-        );
-    } else {
-        // A persisted resume recipe may carry our old generated setting. Remove
-        // only that default when the user has since chosen their own directory.
-        document.remove("autoMemoryDirectory");
-    }
-    // Keep settings contents out of argv and durable command recipes. The
-    // immutable owner-only file remains inside the protected config profile.
-    let value = publish_settings(config, &document)?;
-    match indices.first() {
-        Some(index) => arguments[index + 1] = value,
-        None => arguments
-            .splice(0..0, ["--settings".into(), value])
-            .for_each(drop),
-    }
-    Ok(arguments)
+            .any(|pair| pair[0] == "--settings" && generated_settings_path(&pair[1])) =>
+        {
+            MemoryUpdate::Clear { profile }
+        }
+        None => MemoryUpdate::Unchanged,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude_account_settings::prepare_arguments;
     use crate::prepare_managed_provider_profile;
 
     #[test]
@@ -613,6 +617,8 @@ mod tests {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+    use crate::claude_account_settings::{prepare_arguments, read_argument as settings};
+    use hmux_runtime_contract::ProviderStateEnvironment;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     struct Fixture {

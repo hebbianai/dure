@@ -5,12 +5,14 @@
 //! first stop running. Every Dure-owned Claude setting of a launch is therefore
 //! composed into one document: the managed hooks the runtime integration
 //! publishes, the settings the launch selection contributes (such as
-//! `ultracode`) and the per-project memory directory
-//! ([`crate::claude_memory`]). A composition is an immutable owner-only file
-//! named by its digest, which keeps settings contents out of argv and durable
-//! command recipes.
+//! `ultracode`) and the settings that depend on the account and project
+//! ([`crate::claude_account_settings`]). A composition is an immutable
+//! owner-only file named by its digest, which keeps settings contents out of
+//! argv and durable command recipes.
 
-use super::{create_or_require_owned_directory, lock_profile, typed_error};
+use super::{
+    create_or_require_owned_directory, lock_profile, require_owned_real_directory, typed_error,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -22,8 +24,14 @@ const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Compositions of a published settings document live beside it.
 const COMPOSITIONS_DIRECTORY: &str = "claude-launch-settings";
 
-fn error(detail: &str) -> String {
+pub(crate) fn error(detail: &str) -> String {
     typed_error("claude_settings_unavailable", detail)
+}
+
+/// The project and local settings files Claude reads for a launch in `cwd`.
+pub(crate) fn project_layers(cwd: &Path) -> [PathBuf; 2] {
+    let directory = cwd.join(".claude");
+    ["settings.json", "settings.local.json"].map(|name| directory.join(name))
 }
 
 /// Read a bounded, owned, single-link regular file that does not change while
@@ -138,12 +146,16 @@ pub(crate) fn publish(root: &Path, document: &Map<String, Value>) -> Result<Path
     Ok(path)
 }
 
-/// Publish `document`, a composition of the settings file at `base`, beside
-/// `base`. A launch passes the returned path as its one `--settings`.
-pub fn publish_beside(base: &str, document: &Map<String, Value>) -> Result<String, String> {
-    let directory = Path::new(base)
+/// Whether `value` names a composition published by [`publish_beside`] or
+/// [`publish_in_dure_home`].
+pub(crate) fn is_composition(value: &str) -> bool {
+    Path::new(value)
         .parent()
-        .ok_or_else(|| error("Claude settings file has no directory"))?;
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == COMPOSITIONS_DIRECTORY)
+}
+
+fn publish_composition(directory: &Path, document: &Map<String, Value>) -> Result<String, String> {
     let root = create_or_require_owned_directory(
         &directory.join(COMPOSITIONS_DIRECTORY),
         "Claude launch settings",
@@ -151,6 +163,29 @@ pub fn publish_beside(base: &str, document: &Map<String, Value>) -> Result<Strin
     )?;
     let _lock = lock_profile(&root, COMPOSITIONS_DIRECTORY)?;
     Ok(publish(&root, document)?.to_string_lossy().into_owned())
+}
+
+/// Publish `document`, a composition of the settings file at `base`, beside
+/// `base`. A launch passes the returned path as its one `--settings`.
+pub fn publish_beside(base: &str, document: &Map<String, Value>) -> Result<String, String> {
+    publish_composition(
+        Path::new(base)
+            .parent()
+            .ok_or_else(|| error("Claude settings file has no directory"))?,
+        document,
+    )
+}
+
+/// Publish `document` in the Dure root of `home`, for a launch whose account
+/// has no Dure profile to hold its composition.
+pub(crate) fn publish_in_dure_home(
+    home: &Path,
+    document: &Map<String, Value>,
+) -> Result<String, String> {
+    publish_composition(
+        &require_owned_real_directory(&home.join(super::app_home::DIR_NAME), "Dure root")?,
+        document,
+    )
 }
 
 #[cfg(test)]

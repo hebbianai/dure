@@ -427,6 +427,35 @@ fn activity_reporter_executable(provider_id: &str) -> Option<String> {
         .flatten()
 }
 
+/// The Claude command with the launch's one `--settings`: the published managed
+/// settings composed with the settings that depend on the account and project.
+#[cfg(unix)]
+fn claude_settings_command(
+    managed_settings: &Path,
+    provider_state_environment: &ProviderStateEnvironment,
+    cwd: &Path,
+    command: &str,
+) -> Result<String, String> {
+    let home = dirs::home_dir().ok_or("claude_settings_unavailable: home unavailable")?;
+    let arguments = dure_provider_profile::claude_account_settings::prepare_arguments(
+        &home,
+        provider_state_environment,
+        cwd,
+        &[
+            "--settings".into(),
+            managed_settings.to_string_lossy().into_owned(),
+        ],
+    )?;
+    let suffix = command
+        .strip_prefix("claude")
+        .filter(|suffix| suffix.is_empty() || suffix.starts_with(' '))
+        .ok_or("managed_hook_command_unsupported: unsupported Claude executable")?;
+    Ok(format!(
+        "claude --settings {}{suffix}",
+        shell_quote(&arguments[1])
+    ))
+}
+
 pub(crate) fn inject_provider_settings(
     provider_id: &str,
     command: &str,
@@ -477,26 +506,8 @@ pub(crate) fn inject_provider_settings(
             })?;
         validate_published_claude_settings(&path, &published)?;
         #[cfg(unix)]
-        if provider_state_environment
-            .values()
-            .contains_key("CLAUDE_CONFIG_DIR")
-        {
-            let home = dirs::home_dir().ok_or("claude_memory_unavailable: home unavailable")?;
-            let arguments = dure_provider_profile::claude_memory::prepare_arguments(
-                &home,
-                provider_state_environment,
-                _cwd,
-                &["--settings".into(), path.to_string_lossy().into_owned()],
-            )?;
-            let suffix = command
-                .strip_prefix("claude")
-                .filter(|suffix| suffix.is_empty() || suffix.starts_with(' '))
-                .ok_or("managed_hook_command_unsupported: unsupported Claude executable")?;
-            return Ok(format!(
-                "claude --settings {}{suffix}",
-                shell_quote(&arguments[1])
-            ));
-        }
+        return claude_settings_command(&path, provider_state_environment, _cwd, command);
+        #[cfg(not(unix))]
         Vec::new()
     } else {
         let expected = codex_notify_script_path(&channel.control_dir);
