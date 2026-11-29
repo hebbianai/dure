@@ -406,7 +406,7 @@ describe("push-gate-scope", () => {
         "hmux/docs/protocol-v1.md",
         "marketing-labs/OPERATING_SYSTEM.md",
         "marketing-labs/experiments/ML-THR-001-ACCOUNT-REACTIVATION.md",
-        "public/readme/workspace-overview.png",
+        "docs/readme/media/workspace-tour.webp",
         "hmux/AGENTS.md",
         ".beads/issues.jsonl",
         "README.md",
@@ -671,7 +671,7 @@ describe("push-gate-scope", () => {
   it("does not treat a documentation path as a gate-free executable", () => {
     const before = rootManifest();
     const after = rootManifest({
-      scripts: { "test:ambiguous": "public/readme/workspace-overview.png" },
+      scripts: { "test:ambiguous": "docs/readme/media/workspace-tour.webp" },
     });
     expect(classifyRootManifestChange(before, after)).toEqual(PUSH_GATE_SCOPES);
   });
