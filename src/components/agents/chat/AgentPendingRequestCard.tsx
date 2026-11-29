@@ -1,11 +1,13 @@
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
+import { ActivityDot } from "@/components/agents/StatusBits";
 import { CodeBlock } from "@/components/common/CodeBlock";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	buildPendingQuestionAnswers,
+	PENDING_REQUEST_DISPLAY_STATE,
 	parsePendingPermissionPresentation,
 	parsePendingPlanApproval,
 	parsePendingQuestions,
@@ -13,6 +15,8 @@ import {
 import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { Disclosure } from "@/components/ui/disclosure";
 import { t } from "@/lib/i18n";
+import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
+import { cn } from "@/lib/utils";
 
 function PendingQuestionForm({
 	questions,
@@ -121,11 +125,13 @@ function PendingQuestionForm({
 									return (
 										<label
 											key={`${optionIndex}:${option.label}`}
-											className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+											className={cn(
+												"flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors",
 												isSelected
-													? "border-foreground/30 bg-muted/70"
-													: "border-border/70 bg-background hover:bg-muted/35"
-											} ${busy ? "cursor-not-allowed opacity-50" : ""}`}
+													? "border-foreground/30 bg-glass-tint-selected"
+													: "border-glass-hairline hover:bg-glass-tint-hover",
+												busy && "cursor-not-allowed opacity-50",
+											)}
 										>
 											<input
 												type={question.multiSelect ? "checkbox" : "radio"}
@@ -264,13 +270,20 @@ export function AgentPendingRequestCard({
 					? headingId
 					: undefined
 			}
-			className="min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border/70 bg-background px-3 py-3 text-xs"
+			className={cn(
+				"min-w-0 [overflow-wrap:anywhere] rounded-xl px-3 py-3 text-xs",
+				CHAT_GLASS_SURFACE,
+			)}
 		>
 			<div className="flex gap-2.5">
-				<span
-					aria-hidden="true"
-					className="mt-1.5 size-2 shrink-0 rounded-full bg-primary"
-				/>
+				{/* The heading names the request, so the mark is decorative;
+				    its box is the heading's first line, which centres it there. */}
+				<span className="flex h-4 shrink-0 items-center">
+					<ActivityDot
+						activity={PENDING_REQUEST_DISPLAY_STATE[pending.request.kind]}
+						decorative
+					/>
+				</span>
 				<div className="min-w-0">
 					<h3 id={headingId} className="font-medium text-foreground">
 						{planApproval
@@ -311,7 +324,7 @@ export function AgentPendingRequestCard({
 			{planApproval?.plan && (
 				<div
 					data-selectable
-					className="mt-3 max-h-96 overflow-y-auto rounded-lg border border-border/70 px-3 py-2 text-[13px]"
+					className="mt-3 max-h-96 overflow-y-auto rounded-lg border border-glass-hairline px-3 py-2 text-[13px]"
 				>
 					<ChatMarkdown markdown={planApproval.plan} />
 				</div>
