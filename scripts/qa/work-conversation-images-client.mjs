@@ -19,8 +19,9 @@ const CONVERSATION_PHASES = [
 ];
 const VIEWER_PHASES = stage === "before" ? [] : ["viewer-light", "viewer-dark"];
 const PHASES = [...CONVERSATION_PHASES, ...VIEWER_PHASES];
-/** The tallest a thumbnail grows: 8rem. */
+/** The tallest a thumbnail grows, 8rem, and the widest, twice that. */
 const THUMBNAIL_HEIGHT = 128;
+const THUMBNAIL_WIDTH = 256;
 
 function receipt(phase, timeoutMs = 240_000) {
   return waitForQaLogReceipt(`work-conversation-images-${phase}`, proof, {
@@ -35,6 +36,8 @@ function verifyImages(phase, facts) {
   for (const image of facts.thumbnails) {
     assert.ok(image.loaded, `${phase}: ${image.alt} did not load`);
     assert.ok(image.height <= THUMBNAIL_HEIGHT + 0.5, `${phase}: ${image.alt} is ${image.height}px tall`);
+    // The frame's hairline sits outside the image.
+    assert.ok(image.width <= THUMBNAIL_WIDTH - 2 + 0.5, `${phase}: ${image.alt} is ${image.width}px wide`);
     assert.ok(Math.abs(image.ratio - image.naturalRatio) / image.naturalRatio < 0.03,
       `${phase}: ${image.alt} lost its aspect ratio (${image.ratio} for ${image.naturalRatio})`);
     assert.equal(image.border, "1px", `${phase}: ${image.alt} has no hairline`);
@@ -68,6 +71,9 @@ function verify(phase, facts) {
     assert.equal(facts.thumbnails.length, 1, `${phase}: the pasted image does not show`);
   } else if (phase.startsWith("many-top")) {
     assert.ok(facts.thumbnails.length >= 3, `${phase}: the three pasted images do not show`);
+    const [phone, strip, icon] = facts.thumbnails;
+    assert.equal(phone.top, strip.top, `${phase}: the pasted images do not share a row`);
+    assert.ok(Math.abs(icon.height - 64) <= 0.5, `${phase}: a small image is not shown at its own size`);
   } else {
     assert.equal(facts.tiles.length, 2, `${phase}: the two images that cannot show leave ${facts.tiles.length} tiles`);
     assert.ok(facts.thumbnails.some(({ alt }) => alt === "1-diagram.png"), `${phase}: the composer's file reference does not show`);

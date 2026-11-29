@@ -134,8 +134,7 @@ function settled(key: string, expected: Expected) {
 	);
 	return (
 		visible(key, expected.text) &&
-		facts.thumbnails.filter(({ loaded }) => loaded).length >=
-			expected.loaded &&
+		facts.thumbnails.filter(({ loaded }) => loaded).length >= expected.loaded &&
 		unavailable.length >= expected.unavailable &&
 		facts.tiles.every(({ busy }) => !busy)
 	);
@@ -216,21 +215,62 @@ async function run(
 			return steady >= 10;
 		});
 	};
-	const none = (text: string): Expected => ({ loaded: 0, unavailable: 0, text });
+	const none = (text: string): Expected => ({
+		loaded: 0,
+		unavailable: 0,
+		text,
+	});
 	const scrollTo = (key: string, end: "top" | "bottom") => () => {
-		const scroller = conversation(key)?.querySelector<HTMLElement>(
-			'[role="log"] > div',
-		);
+		const scroller =
+			conversation(key)?.querySelector<HTMLElement>('[role="log"] > div');
 		if (scroller)
 			scroller.scrollTop = end === "top" ? 0 : scroller.scrollHeight;
 	};
 	const phases: [string, string, Expected, (() => void)?][] = [
-		["few-light", fixture.few, before ? none("What is wrong?") : { loaded: 1, unavailable: 0, text: "What is wrong?" }],
-		["few-dark", fixture.few, before ? none("What is wrong?") : { loaded: 1, unavailable: 0, text: "What is wrong?" }],
-		["many-light", fixture.many, before ? none("compare it with the diagram") : { loaded: 1, unavailable: 2, text: "compare it with the diagram" }],
-		["many-dark", fixture.many, before ? none("compare it with the diagram") : { loaded: 1, unavailable: 2, text: "compare it with the diagram" }],
-		["many-top-light", fixture.many, before ? none("Which one is off?") : { loaded: 3, unavailable: 0, text: "Which one is off?" }, scrollTo(fixture.many, "top")],
-		["many-top-dark", fixture.many, before ? none("Which one is off?") : { loaded: 3, unavailable: 0, text: "Which one is off?" }, scrollTo(fixture.many, "top")],
+		[
+			"few-light",
+			fixture.few,
+			before
+				? none("What is wrong?")
+				: { loaded: 1, unavailable: 0, text: "What is wrong?" },
+		],
+		[
+			"few-dark",
+			fixture.few,
+			before
+				? none("What is wrong?")
+				: { loaded: 1, unavailable: 0, text: "What is wrong?" },
+		],
+		[
+			"many-light",
+			fixture.many,
+			before
+				? none("compare it with the diagram")
+				: { loaded: 1, unavailable: 2, text: "compare it with the diagram" },
+		],
+		[
+			"many-dark",
+			fixture.many,
+			before
+				? none("compare it with the diagram")
+				: { loaded: 1, unavailable: 2, text: "compare it with the diagram" },
+		],
+		[
+			"many-top-light",
+			fixture.many,
+			before
+				? none("Which one is off?")
+				: { loaded: 3, unavailable: 0, text: "Which one is off?" },
+			scrollTo(fixture.many, "top"),
+		],
+		[
+			"many-top-dark",
+			fixture.many,
+			before
+				? none("Which one is off?")
+				: { loaded: 3, unavailable: 0, text: "Which one is off?" },
+			scrollTo(fixture.many, "top"),
+		],
 		["none-light", fixture.none, none("[Image #9] the release notes")],
 		["none-dark", fixture.none, none("[Image #9] the release notes")],
 	];
@@ -282,7 +322,7 @@ async function run(
 					imageWidth: image?.getBoundingClientRect().width ?? 0,
 					zoomIn: Boolean(
 						dialog?.querySelector(
-							`[title=${JSON.stringify(t("panels.imageViewer.zoomIn"))}]`,
+							`[aria-label=${JSON.stringify(t("panels.imageViewer.zoomIn"))}]`,
 						),
 					),
 					viewport: { width: innerWidth, height: innerHeight },
@@ -292,7 +332,10 @@ async function run(
 			document.dispatchEvent(
 				new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
 			);
-			await waitFor("The image viewer did not close", () => !document.querySelector('[role="dialog"]'));
+			await waitFor(
+				"The image viewer did not close",
+				() => !document.querySelector('[role="dialog"]'),
+			);
 		}
 	}
 	report("done");

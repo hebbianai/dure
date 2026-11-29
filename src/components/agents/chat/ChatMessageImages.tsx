@@ -39,7 +39,8 @@ function imageLabel({ fileName, pasteId }: PresentedMessageImage) {
 
 /** The thumbnail's frame: the tile it reserves before its bytes arrive and
  * the one it leaves when they cannot be shown are the same size, the tallest
- * a thumbnail grows, so nothing below it moves. */
+ * a thumbnail grows, so nothing below it moves. A thumbnail is at most twice
+ * as wide as it is tall, so a wide strip stays compact and a row wraps. */
 const TILE_CLASS =
 	"flex size-32 items-center justify-center rounded-md border border-glass-hairline";
 
@@ -119,7 +120,7 @@ function MessageImageThumbnail({ image }: { image: PresentedMessageImage }) {
 				type="button"
 				aria-label={t("agents.chat.image.open", { name: label })}
 				onClick={() => setViewing(true)}
-				className="block min-w-0 max-w-full cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+				className="block min-w-0 max-w-[min(100%,16rem)] cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 			>
 				<img
 					src={source}
@@ -150,7 +151,10 @@ export function ChatMessageImages({
 	images: readonly PresentedMessageImage[];
 }) {
 	return (
-		<span data-slot="message-images" className="flex flex-wrap gap-1.5">
+		<span
+			data-slot="message-images"
+			className="flex flex-wrap items-start gap-1.5"
+		>
 			{images.map((image) => (
 				<MessageImageThumbnail key={image.key} image={image} />
 			))}
