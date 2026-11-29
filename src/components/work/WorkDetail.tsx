@@ -335,8 +335,12 @@ function WorkColumnNotice({
 }) {
 	return (
 		<>
+			{/* Where a card's controls stand in the columns beside it: the
+			    header's 12px inset, then the card's own (AgentRow). */}
 			<div className="flex shrink-0 justify-end p-3">
-				<WorkColumnActions column={column} />
+				<div className="pe-2 pt-2.5">
+					<WorkColumnActions column={column} />
+				</div>
 			</div>
 			<p className="m-auto max-w-72 p-4 text-center text-xs text-muted-foreground">
 				{message}

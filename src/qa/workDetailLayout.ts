@@ -3,8 +3,10 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
+import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { mountTranscriptPanel } from "@/qa/workDetailTranscriptPanel";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -256,30 +258,94 @@ function turnGaps(conversation: Element | null): number[] {
 	return gaps;
 }
 
-/** Each copy control in the conversation: whether it overlays the row it
- * belongs to and how far it sits inside it, and how visible it is now. */
-function copyControls(conversation: Element | null) {
+/** The copy controls in `scope`. */
+function copyButtons(scope: Element | null): HTMLElement[] {
 	const label = JSON.stringify(t("agents.chat.copyResponse"));
 	return Array.from(
-		conversation?.querySelectorAll<HTMLElement>(
-			`button[aria-label=${label}]`,
-		) ?? [],
-		(button) => {
-			const row = button.closest("[data-agent-chat-row-anchors]");
-			const own = button.getBoundingClientRect();
-			const box = row?.getBoundingClientRect();
-			return {
-				overlay: getComputedStyle(button).position === "absolute",
-				inRow: Boolean(
-					box &&
-						own.top >= box.top - 0.5 &&
-						own.bottom <= box.bottom + 0.5 &&
-						own.right <= box.right + 0.5,
-				),
-				opacity: getComputedStyle(button).opacity,
-			};
-		},
+		scope?.querySelectorAll<HTMLElement>(`button[aria-label=${label}]`) ?? [],
 	);
+}
+
+/** Everything a person reads or clicks in `scope`, other than `except`:
+ * each line of text, and each code block, table, image, alert, link and
+ * control. */
+function contentRects(scope: Element, except: readonly Element[]): DOMRect[] {
+	const skipped = (node: Node) =>
+		except.some((element) => element === node || element.contains(node));
+	const rects: DOMRect[] = [];
+	const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (!node.textContent?.trim() || skipped(node)) continue;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		rects.push(...Array.from(range.getClientRects()));
+	}
+	for (const element of scope.querySelectorAll(
+		'pre, table, img, a, button, [role="alert"]',
+	)) {
+		if (!skipped(element)) rects.push(element.getBoundingClientRect());
+	}
+	return rects.filter(({ width, height }) => width > 0 && height > 0);
+}
+
+const overlaps = (a: DOMRect, b: DOMRect) =>
+	a.left < b.right - 0.5 &&
+	b.left < a.right - 0.5 &&
+	a.top < b.bottom - 0.5 &&
+	b.top < a.bottom - 0.5;
+
+/** Each copy control in `scope`: whether it overlays its answer's row or
+ * ends a footer's row, whether anything a person reads or clicks lies under
+ * it, and how visible it is now. */
+function copyControls(scope: Element | null) {
+	const buttons = copyButtons(scope);
+	const content = scope ? contentRects(scope, buttons) : [];
+	return buttons.map((button) => {
+		const own = button.getBoundingClientRect();
+		const box = button
+			.closest("[data-agent-chat-row-anchors]")
+			?.getBoundingClientRect();
+		return {
+			overlay: getComputedStyle(button).position === "absolute",
+			inFooter: Boolean(button.closest("[data-agent-turn-footer]")),
+			inRow: Boolean(
+				box &&
+					own.top >= box.top - 0.5 &&
+					own.bottom <= box.bottom + 0.5 &&
+					own.right <= box.right + 0.5,
+			),
+			clear: content.every((rect) => !overlaps(rect, own)),
+			opacity: getComputedStyle(button).opacity,
+		};
+	});
+}
+
+/** A column's card: how wide its column is, its controls and diff badge,
+ * where its first line ends against the controls, and where the lines
+ * below it end. */
+function cardFacts(key: string) {
+	const root = column(key);
+	const card = root?.querySelector<HTMLElement>(
+		'header [data-slot="agent-row"]',
+	);
+	const controls = root?.querySelector<HTMLElement>(
+		'[data-slot="agent-card-actions"]',
+	);
+	const lines = card?.lastElementChild;
+	const [first, ...below] = Array.from(lines?.children ?? []);
+	const end = (element: Element) => element.getBoundingClientRect().right;
+	return {
+		columnWidth: root?.getBoundingClientRect().width ?? null,
+		controls: controls?.querySelectorAll("button").length ?? 0,
+		badge: Boolean(first?.querySelector(".font-mono")),
+		titleWidth: first?.firstElementChild?.getBoundingClientRect().width ?? null,
+		firstLineEnd: first
+			? Math.max(...Array.from(first.children, end), 0)
+			: null,
+		controlsStart: controls?.getBoundingClientRect().left ?? null,
+		linesEnd: lines ? end(lines) : null,
+		belowEnds: below.map(end),
+	};
 }
 
 function facts(key: string, beside: string, expected?: readonly string[]) {
@@ -454,11 +520,82 @@ async function run(report: (phase: string, facts?: object) => void) {
 		expected: texts,
 		settled: () => columnFacts(key, texts).transcript.shows.every(Boolean),
 	});
+	/** Sets a phase up. A function it returns undoes the phase once it is
+	 * captured. */
+	type PhaseApply = () => unknown;
+	const diffBadge = {
+		added: 140,
+		deleted: 32,
+		binary: 0,
+		files: 5,
+		committed: { added: 120, deleted: 20, binary: 0, files: 3 },
+		worktree: { added: 20, deleted: 12, binary: 0, files: 2 },
+		ahead: 4,
+		behind: 1,
+	};
+	/** Five controls and a diff badge on a pinned card at the column's least
+	 * width, 22rem: four columns, three pinned, the selection last. */
+	const narrow = (theme: "light" | "dark") => () => {
+		useWorkViewStore.setState({
+			pinned: [endedFew, endedMany, solo],
+			selected: five,
+		});
+		useStore.getState().setUiPrefs({ theme });
+	};
+	const narrowSettled = {
+		expected: ENDED_TEXT.few,
+		settled: () => {
+			// The app's own poll may drop a badge it cannot read for the
+			// fixture's worktree; hold it.
+			if (!useDiffBadges.getState().badges[endedFew]) {
+				useDiffBadges.getState().setBadge(endedFew, diffBadge);
+			}
+			return (
+				ended(endedFew, ENDED_TEXT.few).settled() &&
+				cardFacts(endedFew).badge &&
+				document.querySelectorAll("[data-work-column]").length === 4
+			);
+		},
+	};
+	/** The real transcript component with turns a native transcript cannot
+	 * show, over the long conversation's column, its copy controls shown. */
+	const transcriptPanel = (theme: "light" | "dark") => async () => {
+		show(endedMany, theme)();
+		await waitFor("The long conversation did not show", () =>
+			Boolean(
+				column(endedMany)?.querySelector('[data-slot="work-conversation"]'),
+			),
+		);
+		const over = column(endedMany)?.querySelector<HTMLElement>(
+			'[data-slot="work-conversation"]',
+		);
+		check(over, "The long conversation has no conversation region");
+		const mounted = mountTranscriptPanel(over);
+		await waitFor("The transcript panel did not render", () =>
+			copyButtons(mounted.panel).length === 3,
+		);
+		// The QA window takes neither the pointer nor focus: show the copy
+		// controls the way hover would, to capture where they sit.
+		for (const button of copyButtons(mounted.panel)) {
+			button.style.opacity = "1";
+		}
+		return mounted.unmount;
+	};
+	const panelFacts = () => {
+		const panel = document.querySelector("[data-qa-transcript-panel]");
+		return {
+			panel: {
+				footers: panel?.querySelectorAll("[data-agent-turn-footer]").length,
+				copies: copyControls(panel),
+			},
+		};
+	};
 	const phases: [
 		string,
 		string,
-		() => void | Promise<void>,
+		PhaseApply,
 		ReturnType<typeof ended>?,
+		(() => object)?,
 	][] = [
 		["five-light", five, show(five, "light")],
 		["five-dark", five, show(five, "dark")],
@@ -531,6 +668,20 @@ async function run(report: (phase: string, facts?: object) => void) {
 			ended(endedMany, ENDED_TEXT.many),
 		],
 		[
+			"transcript-light",
+			endedMany,
+			transcriptPanel("light"),
+			ended(endedMany, ENDED_TEXT.many),
+			panelFacts,
+		],
+		[
+			"transcript-dark",
+			endedMany,
+			transcriptPanel("dark"),
+			ended(endedMany, ENDED_TEXT.many),
+			panelFacts,
+		],
+		[
 			"pinned-light",
 			five,
 			() => {
@@ -539,9 +690,23 @@ async function run(report: (phase: string, facts?: object) => void) {
 				useWorkViewStore.getState().setManagedOpen(true);
 			},
 		],
+		[
+			"narrow-light",
+			endedFew,
+			narrow("light"),
+			narrowSettled,
+			() => ({ card: cardFacts(endedFew) }),
+		],
+		[
+			"narrow-dark",
+			endedFew,
+			narrow("dark"),
+			narrowSettled,
+			() => ({ card: cardFacts(endedFew) }),
+		],
 	];
-	for (const [phase, key, apply, transcript] of phases) {
-		await apply();
+	for (const [phase, key, apply, transcript, measure] of phases) {
+		const undo = await apply();
 		await holdTheme(phase);
 		// The app reads each worker's last prompt from its transcript on its
 		// own; a phase is measured once every open row shows it.
@@ -567,14 +732,18 @@ async function run(report: (phase: string, facts?: object) => void) {
 				? { headerBeforeFold, headerAfterFold: headerBottom(key) }
 				: {}),
 			...facts(key, solo, transcript?.expected),
+			...measure?.(),
 		});
 		await captured(home, phase);
+		if (typeof undo === "function") undo();
 	}
+	useWorkViewStore.setState({ pinned: [], selected: null });
 
 	// Closing columns: three side by side, then the selection's closed with
 	// Esc from a control inside it (its ended row is in the closed Ended
 	// fold, so focus goes to the fold), then the fold opened and each pinned
 	// one closed with its close control, down to the empty detail.
+	let escPath: object | undefined;
 	const closeOf = (key: string) =>
 		column(key)?.querySelector<HTMLButtonElement>(
 			'[data-slot="work-column-actions"] button:last-of-type',
@@ -593,15 +762,41 @@ async function run(report: (phase: string, facts?: object) => void) {
 		[
 			"closed-by-esc-dark",
 			[five, few],
-			() => {
+			async () => {
 				const control = column(many)?.querySelector<HTMLButtonElement>(
 					`header button[aria-label=${JSON.stringify(t("work.detail.showInSpace"))}]`,
 				);
 				check(control, "The selection's column has no control to focus");
+				const key = (type: string, name: string, target: Element) =>
+					target.dispatchEvent(
+						new KeyboardEvent(type, { key: name, bubbles: true }),
+					);
+				const tooltipOpen = () =>
+					Boolean(control.getAttribute("data-state")?.endsWith("open"));
+				// Tab moves focus to the control, which opens its tooltip. The QA
+				// window takes no focus of its own, so when focus() fires no focus
+				// event, the probe delivers the one a focused window would.
+				key("keydown", "Tab", document.body);
 				control.focus();
-				control.dispatchEvent(
-					new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-				);
+				const nativeFocus = tooltipOpen();
+				if (!nativeFocus) {
+					control.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+				}
+				key("keyup", "Tab", document.body);
+				await waitFor("The control's tooltip did not open", tooltipOpen, 5_000);
+				key("keydown", "Escape", control);
+				await painted();
+				escPath = {
+					nativeFocus,
+					afterFirst: {
+						tooltipOpen: tooltipOpen(),
+						columns: Array.from(
+							document.querySelectorAll<HTMLElement>("[data-work-column]"),
+							(element) => element.dataset.workColumn,
+						),
+					},
+				};
+				key("keydown", "Escape", control);
 			},
 		],
 		[
@@ -639,7 +834,10 @@ async function run(report: (phase: string, facts?: object) => void) {
 		});
 		dismissNotices();
 		await painted();
-		report(phase, columnControls());
+		report(phase, {
+			...columnControls(),
+			...(phase === "closed-by-esc-dark" ? { escPath } : {}),
+		});
 		await captured(home, phase);
 	}
 	report("done");

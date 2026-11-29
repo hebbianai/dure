@@ -490,8 +490,15 @@ function TimelineRow({
 }
 
 /** A finished turn's footer: how long it worked and how it ended, as
- * agentChatTimelineItems decides. It only exists when it has words to show. */
-function TurnFooter({ note }: { note: AgentChatTurnNote }) {
+ * agentChatTimelineItems decides, then the turn's copy control at the row's
+ * trailing end. It only exists when it has words to show. */
+function TurnFooter({
+	note,
+	children,
+}: {
+	note: AgentChatTurnNote;
+	children?: ReactNode;
+}) {
 	const { workedMs, outcome } = note;
 	return (
 		<div
@@ -516,19 +523,45 @@ function TurnFooter({ note }: { note: AgentChatTurnNote }) {
 						: t(`agents.chat.lifecycle.turn_${outcome.state}`)}
 				</span>
 			)}
+			{children}
 		</div>
 	);
 }
 
-/** Copies a finished turn's response. It overlays the trailing corner of the
- * turn's last segment and takes no room. It shows on hover and on keyboard
- * focus, and always where a touch screen has no hover, the same way a code
- * block's copy control does. */
-function CopyResponseButton({ markdown }: { markdown: string }) {
+/** Where a turn's copy control sits on the item that carries it. It never
+ * takes a row of its own, and nothing it covers can be read or clicked.
+ * - On a footer it goes at the trailing end of the footer's row, which
+ *   already has room.
+ * - On the turn's last segment it goes in a gutter that the segment keeps
+ *   free at its inline end. It is level with the segment's last line, above
+ *   the closing padding. */
+const COPY_LAYOUT: Readonly<
+	Record<AgentChatTimelineItem["kind"], { item: string; control: string }>
+> = {
+	footer: { item: "", control: "-my-0.5 ms-auto" },
+	segment: {
+		item: "pe-6",
+		control: "absolute end-0 bottom-3 @2xl/chat:bottom-4",
+	},
+};
+
+/** Copies a finished turn's response. It shows on hover and on keyboard
+ * focus. Where a touch screen has no hover it always shows, the same way a
+ * code block's copy control does. */
+function CopyResponseButton({
+	markdown,
+	className,
+}: {
+	markdown: string;
+	className: string;
+}) {
 	return (
 		<IconButton
 			title={t("agents.chat.copyResponse")}
-			className="absolute end-0 bottom-0 size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100"
+			className={cn(
+				"size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
+				className,
+			)}
 			onClick={() => void copyTextToClipboard(markdown)}
 		>
 			<Copy aria-hidden="true" />
@@ -596,27 +629,34 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 						: [item.segment.row],
 				)
 			: undefined;
+	const copy =
+		item.copyText === undefined
+			? undefined
+			: { text: item.copyText, ...COPY_LAYOUT[item.kind] };
+	const copyControl = copy && (
+		<CopyResponseButton markdown={copy.text} className={copy.control} />
+	);
 	return (
 		<div
 			data-agent-chat-row-anchors={anchors}
 			className={cn(
 				"relative w-full",
 				item.closes ? "pb-3 @2xl/chat:pb-4" : "pb-2 @2xl/chat:pb-2.5",
-				item.copyText !== undefined && "group/turn",
+				copy && cn("group/turn", copy.item),
 			)}
 		>
 			{item.kind === "footer" ? (
-				<TurnFooter note={item.note} />
+				<TurnFooter note={item.note}>{copyControl}</TurnFooter>
 			) : (
-				<TimelineSegment
-					segment={item.segment}
-					turn={item.turn}
-					lastUserKey={lastUserKey}
-					shimmerTarget={shimmerTarget}
-				/>
-			)}
-			{item.copyText !== undefined && (
-				<CopyResponseButton markdown={item.copyText} />
+				<>
+					<TimelineSegment
+						segment={item.segment}
+						turn={item.turn}
+						lastUserKey={lastUserKey}
+						shimmerTarget={shimmerTarget}
+					/>
+					{copyControl}
+				</>
 			)}
 		</div>
 	);

@@ -1166,6 +1166,31 @@ describe("closing a column", () => {
 		expect(document.activeElement).toBe(listRow("a"));
 	});
 
+	it("dismisses a keyboard-focused control's tooltip with the first Esc and closes the column with the next", async () => {
+		useWorkViewStore.setState({ pinned: ["a"], selected: "d" });
+		renderWork();
+		const control = within(column("a")).getByRole("button", {
+			name: t("work.detail.showInSpace"),
+		});
+		// Tab moves focus there, which opens the control's tooltip.
+		fireEvent.keyDown(document.body, { key: "Tab" });
+		act(() => control.focus());
+		fireEvent.keyUp(document.body, { key: "Tab" });
+		expect(
+			await screen.findByRole("tooltip", {
+				name: t("work.detail.showInSpace"),
+			}),
+		).toBeTruthy();
+
+		fireEvent.keyDown(control, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+		expect(columnKeys()).toEqual(["a", "d"]);
+
+		fireEvent.keyDown(control, { key: "Escape" });
+		expect(columnKeys()).toEqual(["d"]);
+		expect(document.activeElement).toBe(listRow("a"));
+	});
+
 	it("takes the Esc it closes on, so a maximized pane behind the Work view stays maximized", () => {
 		// The pane shortcuts restore a maximized pane on an Esc still unclaimed
 		// when it reaches the window.

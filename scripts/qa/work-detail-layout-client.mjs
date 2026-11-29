@@ -16,7 +16,7 @@ const LAYOUT_PHASES = [
   "five-light", "five-dark", "few-light", "few-dark", "many-light", "many-dark",
   "empty-light", "empty-dark", "many-folded-dark", "ended-few-light",
   "ended-few-dark", "ended-many-light", "ended-many-dark", "ended-many-copy-dark",
-  "pinned-light",
+  "transcript-light", "transcript-dark", "pinned-light", "narrow-light", "narrow-dark",
 ];
 const COLUMN_PHASES = [
   "columns-light", "columns-dark", "closed-by-esc-dark", "empty-detail-light", "empty-detail-dark",
@@ -103,8 +103,42 @@ function verifyEnded(phase, transcript) {
   assert.equal(transcript.footers, 0, `${phase}: a quiet completed turn has a footer row`);
   assert.ok(transcript.copies.length > 0 && transcript.copies.every(({ overlay, inRow }) => overlay && inRow),
     `${phase}: a copy control takes room of its own (${JSON.stringify(transcript.copies)})`);
+  assert.ok(transcript.copies.every(({ clear }) => clear),
+    `${phase}: a copy control lies over text or a control (${JSON.stringify(transcript.copies)})`);
   assert.ok(transcript.turnGaps.length > 0 && transcript.turnGaps.every((gap) => gap <= 32),
     `${phase}: turns stand ${transcript.turnGaps} px apart`);
+}
+
+/** The real transcript with turns a native transcript cannot show: the
+ * quick turn's copy control in its answer's gutter, the two turns with a
+ * footer (worked 2m 30s, failed) each ending that footer's row with theirs,
+ * and nothing a person reads or clicks under any of them. */
+function verifyPanel(phase, facts) {
+  const { footers, copies } = facts.panel;
+  assert.equal(footers, 2, `${phase}: ${footers} footer rows, not 2`);
+  assert.equal(copies.length, 3, `${phase}: ${copies.length} copy controls, not 3`);
+  const [quick, ...withFooter] = copies;
+  assert.ok(quick.overlay && quick.inRow && !quick.inFooter,
+    `${phase}: the quick turn's copy control is not in its answer's row (${JSON.stringify(quick)})`);
+  assert.ok(withFooter.every(({ inFooter, overlay }) => inFooter && !overlay),
+    `${phase}: a footer's copy control is not in its row (${JSON.stringify(withFooter)})`);
+  assert.ok(copies.every(({ clear, opacity }) => clear && opacity === "1"),
+    `${phase}: a copy control lies over text or a control (${JSON.stringify(copies)})`);
+}
+
+/** A pinned card at the column's least width with five controls and a diff
+ * badge: the controls stand beside its first line only, which ends before
+ * them, and the lines below run the card's full width. */
+function verifyCard(phase, facts) {
+  const { card } = facts;
+  assert.ok(near(card.columnWidth, 352, 1), `${phase}: the column is ${card.columnWidth}px, not 22rem`);
+  assert.equal(card.controls, 5, `${phase}: ${card.controls} controls, not 5`);
+  assert.equal(card.badge, true, `${phase}: the card shows no diff badge`);
+  assert.ok(card.firstLineEnd <= card.controlsStart - 4 + 0.5,
+    `${phase}: the first line ends at ${card.firstLineEnd}, the controls start at ${card.controlsStart}`);
+  assert.ok(card.belowEnds.length > 0 && card.belowEnds.every((end) => near(end, card.linesEnd, 1)),
+    `${phase}: a line below the first ends at ${card.belowEnds}, not ${card.linesEnd}`);
+  assert.ok(card.titleWidth >= 48, `${phase}: the title has ${card.titleWidth}px`);
 }
 
 /** Every column ends its controls with the one that closes it, at its
@@ -128,6 +162,12 @@ function verifyColumns(phase, facts) {
     assert.deepEqual(actions("qa-lead-few"), [labels.moveLeft, `${labels.moveRight} (off)`, labels.unpin]);
     assert.deepEqual(actions("qa-lead-many"), [labels.pin, labels.close]);
   } else if (phase === "closed-by-esc-dark") {
+    // A keyboard-focused control shows its tooltip: the first Esc closes
+    // the tooltip and leaves the column, the next closes the column.
+    const { afterFirst } = facts.escPath;
+    assert.equal(afterFirst.tooltipOpen, false, `${phase}: the first Esc left the tooltip open`);
+    assert.deepEqual(afterFirst.columns, ["qa-lead-five", "qa-lead-few", "qa-lead-many"],
+      `${phase}: the first Esc, which closed the tooltip, also closed a column`);
     assert.deepEqual(facts.columns, ["qa-lead-five", "qa-lead-few"], `${phase}: Esc did not close the selection's column`);
     assert.ok(facts.focusedFold?.startsWith(`${labels.ended} · `),
       `${phase}: focus did not return to the closed Ended fold holding the row (${facts.focusedFold}, ${facts.focusedRow})`);
@@ -166,7 +206,11 @@ for (const phase of PHASES) {
   try {
     const facts = reports[phase];
     assert.equal(facts.dark, phase.includes("dark"), `${phase}: wrong theme`);
-    (COLUMN_PHASES.includes(phase) ? verifyColumns : verifyLayout)(phase, facts);
+    const verify = COLUMN_PHASES.includes(phase) ? verifyColumns
+      : phase.startsWith("transcript-") ? verifyPanel
+        : phase.startsWith("narrow-") ? verifyCard
+          : verifyLayout;
+    verify(phase, facts);
   } catch (error) {
     failures.push(error.message);
   }

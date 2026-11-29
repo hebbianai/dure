@@ -1,4 +1,11 @@
-import type { ReactNode } from "react";
+import {
+	type CSSProperties,
+	type ReactNode,
+	type RefObject,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
@@ -210,18 +217,23 @@ export function AgentRow({
 			data-agent-row-key={row.agentId}
 			aria-current={selected ? "true" : undefined}
 			className={cn(
-				"flex min-w-0 items-start gap-2 text-left outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
+				"flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
 				card
-					? "flex-1 rounded-lg p-3"
+					? "rounded-lg p-3"
 					: cn(
-							"w-full rounded-md px-2 py-1.5",
+							"rounded-md px-2 py-1.5",
 							selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
 						),
 			)}
 			onClick={select}
 		>
 			<span className="flex h-4 shrink-0 items-center">{dot}</span>
-			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+			<span
+				className={cn(
+					"flex min-w-0 flex-1 flex-col gap-0.5",
+					card && actions !== undefined && CARD_FIRST_LINE_CLEARANCE,
+				)}
+			>
 				{path && (
 					<span className="truncate text-meta leading-4 text-muted-foreground">
 						{path}
@@ -267,16 +279,73 @@ export function AgentRow({
 		</button>
 	);
 	if (!card) return button;
-	// A button cannot hold buttons, so the card's frame holds its button and
-	// its controls side by side.
+	return <AgentCardFrame actions={actions}>{button}</AgentCardFrame>;
+}
+
+/** A card's frame around its row button. A button cannot hold buttons, so the
+ * card's controls sit beside it in the frame's top-trailing corner. They are
+ * level with the first line, which keeps clear of them by their measured
+ * width. The lines below run the card's full width. */
+function AgentCardFrame({
+	actions,
+	children,
+}: {
+	actions?: ReactNode;
+	children: ReactNode;
+}) {
+	const controls = useRef<HTMLDivElement>(null);
+	const width = useInlineSize(controls, actions !== undefined);
 	return (
-		<div className="flex min-w-0 items-start rounded-lg bg-glass-tint inset-ring-1 inset-ring-glass-hairline has-[>button:hover]:bg-glass-tint-hover">
-			{button}
+		<div
+			className="relative min-w-0 rounded-lg bg-glass-tint inset-ring-1 inset-ring-glass-hairline has-[>button:hover]:bg-glass-tint-hover"
+			style={
+				width === undefined
+					? undefined
+					: ({ [CARD_ACTIONS_WIDTH]: `${width}px` } as CSSProperties)
+			}
+		>
+			{children}
 			{actions && (
-				<div className="flex shrink-0 items-center gap-0.5 pt-2.5 pe-2">
+				<div
+					ref={controls}
+					data-slot="agent-card-actions"
+					className="absolute end-2 top-2.5 flex items-center gap-0.5"
+				>
 					{actions}
 				</div>
 			)}
 		</div>
 	);
+}
+
+/** Carries the card controls' width to its first line. Tailwind reads
+ * classes as written, so the clearance below names it literally. */
+const CARD_ACTIONS_WIDTH = "--agent-card-actions";
+
+/** The card's first line ends this far before its padding, clear of the
+ * controls: their width plus 4px. The frame insets them 8px where the row
+ * insets its text 12px, and 8px separates the two. */
+const CARD_FIRST_LINE_CLEARANCE =
+	"[&>:first-child]:pe-[calc(var(--agent-card-actions,0px)+0.25rem)]";
+
+/** An element's rendered width, kept current as it changes. Undefined while
+ * `active` is false or before the first measure. */
+function useInlineSize(
+	element: RefObject<HTMLElement | null>,
+	active: boolean,
+): number | undefined {
+	const [width, setWidth] = useState<number>();
+	useLayoutEffect(() => {
+		const target = element.current;
+		if (!active || !target) {
+			setWidth(undefined);
+			return;
+		}
+		const measure = () => setWidth(target.getBoundingClientRect().width);
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(target);
+		return () => observer.disconnect();
+	}, [element, active]);
+	return width;
 }

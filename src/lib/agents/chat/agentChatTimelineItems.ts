@@ -27,8 +27,9 @@ export type AgentChatTimelineItem = {
 	 * turn's last item. The gap after it then separates blocks rather than
 	 * rows within a turn. */
 	closes: boolean;
-	/** Set on a finished turn's last segment: the turn's whole response,
-	 * which its copy control copies. */
+	/** Set on a finished turn's last item: the turn's whole response, which
+	 * its copy control copies. That item is the footer when there is one,
+	 * since the footer row already has room, and the last segment otherwise. */
 	copyText?: string;
 } & (
 	| {
@@ -76,9 +77,9 @@ function shownInTranscript({ timeline }: AgentChatProjectedRow): boolean {
 }
 
 /** A turn can itself be arbitrarily long, so its message and tool segments
- * are windowed one by one. A finished turn's copy action sits on its last
- * segment and copies the complete projected turn. A footer row follows only
- * when the turn has something to say. */
+ * are windowed one by one. A footer row follows a finished turn only when
+ * the turn has something to say. The turn's copy action sits on its last
+ * item and copies the complete projected turn. */
 export function agentChatTimelineItems(
 	transcript: readonly AgentChatTranscriptBlock[],
 ): AgentChatTimelineItem[] {
@@ -114,19 +115,15 @@ export function agentChatTimelineItems(
 			const segments = segmentAgentChatRows(
 				turn.rows.filter(shownInTranscript),
 			);
-			const items = segments.map((segment, index): AgentChatTimelineItem => {
-				const last = finished && index === segments.length - 1;
-				return {
+			const items = segments.map(
+				(segment): AgentChatTimelineItem => ({
 					kind: "segment",
 					key: segment.key,
 					segment,
 					turn,
-					closes: last && note === null,
-					...(last && turn.assistantMarkdown
-						? { copyText: turn.assistantMarkdown }
-						: {}),
-				};
-			});
+					closes: false,
+				}),
+			);
 			if (note) {
 				items.push({
 					kind: "footer",
@@ -135,6 +132,10 @@ export function agentChatTimelineItems(
 					closes: true,
 				});
 			}
+			const last = items[items.length - 1];
+			if (!finished || !last) return items;
+			last.closes = true;
+			if (turn.assistantMarkdown) last.copyText = turn.assistantMarkdown;
 			return items;
 		},
 	);

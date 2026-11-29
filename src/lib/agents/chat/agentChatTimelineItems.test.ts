@@ -47,16 +47,18 @@ describe("agentChatTimelineItems", () => {
 		);
 		const items = agentChatTimelineItems([source]);
 		expect(items.filter((item) => item.kind === "segment")).toHaveLength(1_000);
+		// The footer row has room, so the copy goes there.
 		expect(items[items.length - 2]).toMatchObject({
 			kind: "segment",
 			closes: false,
-			copyText: "Complete answer for copying",
 		});
+		expect(items[items.length - 2]?.copyText).toBeUndefined();
 		expect(items[items.length - 1]).toEqual({
 			kind: "footer",
 			key: "footer:turn-span",
 			note: { workedMs: 90_000, outcome: null },
 			closes: true,
+			copyText: "Complete answer for copying",
 		});
 		const keys = new Set(items.map((item) => item.key));
 		expect(keys.size).toBe(items.length);
@@ -125,6 +127,7 @@ describe("agentChatTimelineItems", () => {
 				outcome: { state: "failed", failureReason: "usage_limit" },
 			},
 			closes: true,
+			copyText: "Complete answer for copying",
 		});
 	});
 

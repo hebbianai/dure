@@ -594,12 +594,15 @@ describe("TranscriptContents", () => {
 		const copy = view.getByRole("button", {
 			name: t("agents.chat.copyResponse"),
 		});
-		// The control overlays the answer's own row instead of adding one.
+		// The control overlays the answer's own row instead of adding one, in
+		// a gutter the row keeps free at its end, so it covers no content.
 		const answerRow = view
 			.getByText("provider answer")
-			.closest("[data-agent-chat-row-anchors]");
+			.closest<HTMLElement>("[data-agent-chat-row-anchors]");
 		expect(answerRow?.contains(copy)).toBe(true);
+		expect(answerRow?.className).toContain("pe-6");
 		expect(copy.className).toContain("absolute");
+		expect(copy.className).toContain("end-0");
 		// Hidden only by opacity: it stays in the tab order and shows on focus.
 		expect(copy.tabIndex).toBe(0);
 		expect((copy as HTMLButtonElement).disabled).toBe(false);
@@ -625,13 +628,19 @@ describe("TranscriptContents", () => {
 		expect(footer?.textContent).toBe(
 			t("agents.chat.workedFor", { duration: "1m 30s" }),
 		);
-		// The copy control stays on the answer, not on the footer.
+		// The footer row has room: the copy control ends it, in the row's own
+		// flow, and the answer above keeps its full width.
+		const copy = view.getByRole("button", {
+			name: t("agents.chat.copyResponse"),
+		});
+		expect(footer?.contains(copy)).toBe(true);
+		expect(copy.className).not.toContain("absolute");
+		expect(copy.className).toContain("ms-auto");
 		expect(
-			footer?.querySelector(`[aria-label="${t("agents.chat.copyResponse")}"]`),
-		).toBeNull();
-		expect(
-			view.getByRole("button", { name: t("agents.chat.copyResponse") }),
-		).toBeTruthy();
+			view
+				.getByText("provider answer")
+				.closest<HTMLElement>("[data-agent-chat-row-anchors]")?.className,
+		).not.toContain("pe-6");
 	});
 
 	it("gives a backfilled span of the same failed turn a unique render key", () => {
