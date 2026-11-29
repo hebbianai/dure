@@ -311,6 +311,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     refresh: () => void refresh(true),
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  input.placeholder = t("chat.composer.placeholder");
 
   const readiness = () => agentReadiness(runtime);
   const admission = () =>
@@ -368,13 +369,14 @@ export function createChatView(options: ChatViewOptions): ChatController {
     if (delivering) {
       meta.append(loader(12), element("span", undefined, t("chat.queue.sending")));
     } else {
+      // One line says where it is and when it goes; a second only while the
+      // computer cannot be reached.
       const lines = element("div", "chat__meta-text");
       lines.append(element("span", undefined, t("chat.queue.queued")));
-      lines.append(element("span", "chat__meta-hint", t("chat.queue.keepOpen")));
       if (prompt.wait === "unreachable" || prompt.wait === "probe_timeout") {
         lines.append(element("span", "chat__meta-hint", t("chat.queue.retrying")));
       }
-      const edit = element("button", "chat__meta-action", t("chat.queue.edit"));
+      const edit = element("button", "chat__meta-link", t("chat.queue.edit"));
       edit.type = "button";
       edit.addEventListener("click", () => {
         if (!queued || delivering) return;
@@ -384,7 +386,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
         paint();
         input.focus();
       });
-      const cancel = element("button", "chat__meta-action", t("chat.queue.cancel"));
+      const cancel = element("button", "chat__meta-link", t("chat.queue.cancel"));
       cancel.type = "button";
       cancel.addEventListener("click", () => {
         if (!queued || delivering) return;
@@ -507,8 +509,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintComposer = () => {
     fitInput();
+    // The placeholder is true whatever happens to a message; its caption
+    // says whether it went or waits. The button names it for a screen reader.
     const now = sendsNow(admission(), queued !== undefined);
-    input.placeholder = now ? t("chat.composer.placeholder") : t("chat.composer.placeholderQueued");
     send.setAttribute("aria-label", now ? t("chat.composer.send") : t("chat.composer.queue"));
     send.disabled = input.value.trim() === "";
     if (!note) {

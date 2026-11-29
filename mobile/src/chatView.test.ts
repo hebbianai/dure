@@ -228,7 +228,12 @@ describe("the chat view", () => {
       type(container, "Now lint");
       await flush();
       expect(options.send).not.toHaveBeenCalled();
-      expect(container.querySelector(".chat__row--queued")).not.toBeNull();
+      // One caption line says where it waits and when it goes; the field's
+      // placeholder stays true whatever happens to a message.
+      const caption = container.querySelector(".chat__row--queued .chat__meta-text");
+      expect(caption?.childElementCount).toBe(1);
+      expect(caption?.textContent).toBe(t("chat.queue.queued"));
+      expect(composer(container).placeholder).toBe(t("chat.composer.placeholder"));
     });
 
     /** The Host admits during a turn only on the program's own word that it works. */
@@ -367,10 +372,10 @@ describe("the chat view", () => {
     const { container } = open();
     controller?.observe(runtime({ activity: "working" }));
     type(container, "next");
-    const edit = container.querySelector(".chat__row--queued .chat__meta-action");
+    const edit = container.querySelector(".chat__row--queued .chat__meta-link");
     controller?.observe(runtime({ activity: "working", revision: "2" }));
     controller?.observe(runtime({ activity: "working", revision: "3" }));
-    expect(container.querySelector(".chat__row--queued .chat__meta-action")).toBe(edit);
+    expect(container.querySelector(".chat__row--queued .chat__meta-link")).toBe(edit);
   });
 
   it("edits and cancels a queued prompt", async () => {
@@ -380,7 +385,7 @@ describe("the chat view", () => {
     const input = composer(container);
     input.value = "draft";
     const [edit, cancel] = container.querySelectorAll<HTMLButtonElement>(
-      ".chat__row--queued .chat__meta-action",
+      ".chat__row--queued .chat__meta-link",
     );
     expect(cancel).toBeDefined();
     edit.click();
@@ -390,7 +395,7 @@ describe("the chat view", () => {
 
     type(container, "again");
     container
-      .querySelectorAll<HTMLButtonElement>(".chat__row--queued .chat__meta-action")[1]
+      .querySelectorAll<HTMLButtonElement>(".chat__row--queued .chat__meta-link")[1]
       ?.click();
     expect(container.querySelector(".chat__row--queued")).toBeNull();
     expect(loadChatEntry(localStorage, key)).toBeUndefined();
