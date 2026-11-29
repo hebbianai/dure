@@ -28,7 +28,6 @@ vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
 }));
 
 vi.mock("@/lib/ipc", () => ({
-  querySessionHmux: vi.fn(async () => null),
   hmux: { listSessions: vi.fn(async () => []) },
   invoke: vi.fn(),
 }));
