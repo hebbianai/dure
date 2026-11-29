@@ -15,8 +15,8 @@ assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state 
 const LAYOUT_PHASES = [
   "five-light", "five-dark", "few-light", "few-dark", "many-light", "many-dark",
   "empty-light", "empty-dark", "many-folded-dark", "ended-few-light",
-  "ended-few-dark", "ended-many-light", "ended-many-dark", "ended-many-copy-dark",
-  "transcript-light", "transcript-dark", "pinned-light", "narrow-light", "narrow-dark",
+  "ended-few-dark", "ended-many-light", "ended-many-dark", "pinned-light",
+  "narrow-light", "narrow-dark",
 ];
 const COLUMN_PHASES = [
   "columns-light", "columns-dark", "closed-by-esc-dark", "empty-detail-light", "empty-detail-dark",
@@ -97,33 +97,6 @@ function verifyEnded(phase, transcript) {
   assert.ok(transcript.shows.length > 0 && transcript.shows.every(Boolean),
     `${phase}: the conversation misses a message (${transcript.shows})`);
   assert.equal(transcript.lastVisible, true, `${phase}: the last message is out of view`);
-  // Its turns completed quickly: no footer row, and each copy control
-  // overlays its answer's own row, so turns sit one block gap (plus the
-  // text's leading) apart; a footer row once put them 55px apart.
-  assert.equal(transcript.footers, 0, `${phase}: a quiet completed turn has a footer row`);
-  assert.ok(transcript.copies.length > 0 && transcript.copies.every(({ overlay, inRow }) => overlay && inRow),
-    `${phase}: a copy control takes room of its own (${JSON.stringify(transcript.copies)})`);
-  assert.ok(transcript.copies.every(({ clear }) => clear),
-    `${phase}: a copy control lies over text or a control (${JSON.stringify(transcript.copies)})`);
-  assert.ok(transcript.turnGaps.length > 0 && transcript.turnGaps.every((gap) => gap <= 32),
-    `${phase}: turns stand ${transcript.turnGaps} px apart`);
-}
-
-/** The real transcript with turns a native transcript cannot show: the
- * quick turn's copy control in its answer's gutter, the two turns with a
- * footer (worked 2m 30s, failed) each ending that footer's row with theirs,
- * and nothing a person reads or clicks under any of them. */
-function verifyPanel(phase, facts) {
-  const { footers, copies } = facts.panel;
-  assert.equal(footers, 2, `${phase}: ${footers} footer rows, not 2`);
-  assert.equal(copies.length, 3, `${phase}: ${copies.length} copy controls, not 3`);
-  const [quick, ...withFooter] = copies;
-  assert.ok(quick.overlay && quick.inRow && !quick.inFooter,
-    `${phase}: the quick turn's copy control is not in its answer's row (${JSON.stringify(quick)})`);
-  assert.ok(withFooter.every(({ inFooter, overlay }) => inFooter && !overlay),
-    `${phase}: a footer's copy control is not in its row (${JSON.stringify(withFooter)})`);
-  assert.ok(copies.every(({ clear, opacity }) => clear && opacity === "1"),
-    `${phase}: a copy control lies over text or a control (${JSON.stringify(copies)})`);
 }
 
 /** A pinned card at the column's least width with five controls and a diff
@@ -207,15 +180,13 @@ for (const phase of PHASES) {
     const facts = reports[phase];
     assert.equal(facts.dark, phase.includes("dark"), `${phase}: wrong theme`);
     const verify = COLUMN_PHASES.includes(phase) ? verifyColumns
-      : phase.startsWith("transcript-") ? verifyPanel
-        : phase.startsWith("narrow-") ? verifyCard
-          : verifyLayout;
+      : phase.startsWith("narrow-") ? verifyCard
+        : verifyLayout;
     verify(phase, facts);
   } catch (error) {
     failures.push(error.message);
   }
 }
-const shownCopy = reports["ended-many-copy-dark"].shown.transcript;
 const five = reports["five-light"].shown.managed;
 const many = reports["many-light"].shown.managed;
 const folded = reports["many-folded-dark"];
@@ -227,9 +198,6 @@ try {
   assert.ok(many.scroller.scrollHeight > many.scroller.clientHeight, "Many agents do not scroll within their cap");
   assert.ok(near(folded.headerBeforeFold, folded.headerAfterFold, 0.5), "Folding moved what is above it");
   assert.deepEqual(pinned.columns, ["qa-lead-five", "qa-solo"], "The pinned column is not beside the selection");
-  assert.equal(shownCopy.copies.at(-1).opacity, "1", "The shown copy control is not visible");
-  assert.deepEqual(shownCopy.turnGaps, reports["ended-many-dark"].shown.transcript.turnGaps,
-    "Showing a copy control moved the conversation");
   assert.equal(pinned.beside?.managed ?? null, null, "The selection beside the pin shows a managed part");
 } catch (error) {
   failures.push(error.message);
@@ -239,4 +207,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: Work detail shows its controls at the card's edge, the managed agents under a hairline and the conversation with no footer rows for quiet turns, in light and dark, folded and pinned, an ended agent's last conversation read only, and closes columns down to the empty detail", { imageDir });
+console.log("PASS: Work detail shows its controls beside the card's first line, the managed agents under a hairline and the conversation, in light and dark, folded, pinned and at 22rem, an ended agent's last conversation read only, and closes columns down to the empty detail, through a control's tooltip on Esc", { imageDir });

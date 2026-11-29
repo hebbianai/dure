@@ -516,7 +516,7 @@ describe("AgentChatSurface", () => {
 		).toBeNull();
 	});
 
-	it("projects a completed turn into one copyable response with no footer row", () => {
+	it("projects a completed turn into one copyable status footer", () => {
 		mocks.copyTextToClipboard.mockClear();
 		const response = `## Done\n\nFirst answer.\n\n${Array.from(
 			{ length: 2000 },
@@ -594,8 +594,8 @@ describe("AgentChatSurface", () => {
 		expect(
 			screen.queryByText(t("agents.chat.lifecycle.turn_started")),
 		).toBeNull();
-		// It completed in three seconds: no footer row says so.
-		expect(view.container.querySelector("[data-agent-turn-footer]")).toBeNull();
+		const footer = view.container.querySelector("[data-agent-turn-footer]");
+		expect(footer).toBeTruthy();
 		expect(view.container.querySelectorAll("li").length).toBeLessThan(100);
 		expect(screen.queryByText("Item 1999")).toBeNull();
 		// A completed turn stays quiet — no per-turn status announcement.

@@ -6,7 +6,6 @@ import { qaLog } from "@/lib/qa/qaLog";
 import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
-import { mountTranscriptPanel } from "@/qa/workDetailTranscriptPanel";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -169,11 +168,6 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 			/** The space, in CSS pixels, between each answer's last line and
 			 * the next prompt: the transcript's turn rhythm. */
 			turnGaps: turnGaps(conversation),
-			/** Footer rows rendered, and each copy control with whether it
-			 * overlays its own row instead of standing on a row of its own. */
-			footers:
-				conversation?.querySelectorAll("[data-agent-turn-footer]").length ?? 0,
-			copies: copyControls(conversation),
 		},
 		/** Each vertical band of the detail, top to bottom. */
 		bands: {
@@ -256,68 +250,6 @@ function turnGaps(conversation: Element | null): number[] {
 		}
 	}
 	return gaps;
-}
-
-/** The copy controls in `scope`. */
-function copyButtons(scope: Element | null): HTMLElement[] {
-	const label = JSON.stringify(t("agents.chat.copyResponse"));
-	return Array.from(
-		scope?.querySelectorAll<HTMLElement>(`button[aria-label=${label}]`) ?? [],
-	);
-}
-
-/** Everything a person reads or clicks in `scope`, other than `except`:
- * each line of text, and each code block, table, image, alert, link and
- * control. */
-function contentRects(scope: Element, except: readonly Element[]): DOMRect[] {
-	const skipped = (node: Node) =>
-		except.some((element) => element === node || element.contains(node));
-	const rects: DOMRect[] = [];
-	const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
-	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-		if (!node.textContent?.trim() || skipped(node)) continue;
-		const range = document.createRange();
-		range.selectNodeContents(node);
-		rects.push(...Array.from(range.getClientRects()));
-	}
-	for (const element of scope.querySelectorAll(
-		'pre, table, img, a, button, [role="alert"]',
-	)) {
-		if (!skipped(element)) rects.push(element.getBoundingClientRect());
-	}
-	return rects.filter(({ width, height }) => width > 0 && height > 0);
-}
-
-const overlaps = (a: DOMRect, b: DOMRect) =>
-	a.left < b.right - 0.5 &&
-	b.left < a.right - 0.5 &&
-	a.top < b.bottom - 0.5 &&
-	b.top < a.bottom - 0.5;
-
-/** Each copy control in `scope`: whether it overlays its answer's row or
- * ends a footer's row, whether anything a person reads or clicks lies under
- * it, and how visible it is now. */
-function copyControls(scope: Element | null) {
-	const buttons = copyButtons(scope);
-	const content = scope ? contentRects(scope, buttons) : [];
-	return buttons.map((button) => {
-		const own = button.getBoundingClientRect();
-		const box = button
-			.closest("[data-agent-chat-row-anchors]")
-			?.getBoundingClientRect();
-		return {
-			overlay: getComputedStyle(button).position === "absolute",
-			inFooter: Boolean(button.closest("[data-agent-turn-footer]")),
-			inRow: Boolean(
-				box &&
-					own.top >= box.top - 0.5 &&
-					own.bottom <= box.bottom + 0.5 &&
-					own.right <= box.right + 0.5,
-			),
-			clear: content.every((rect) => !overlaps(rect, own)),
-			opacity: getComputedStyle(button).opacity,
-		};
-	});
 }
 
 /** A column's card: how wide its column is, its controls and diff badge,
@@ -557,39 +489,6 @@ async function run(report: (phase: string, facts?: object) => void) {
 			);
 		},
 	};
-	/** The real transcript component with turns a native transcript cannot
-	 * show, over the long conversation's column, its copy controls shown. */
-	const transcriptPanel = (theme: "light" | "dark") => async () => {
-		show(endedMany, theme)();
-		await waitFor("The long conversation did not show", () =>
-			Boolean(
-				column(endedMany)?.querySelector('[data-slot="work-conversation"]'),
-			),
-		);
-		const over = column(endedMany)?.querySelector<HTMLElement>(
-			'[data-slot="work-conversation"]',
-		);
-		check(over, "The long conversation has no conversation region");
-		const mounted = mountTranscriptPanel(over);
-		await waitFor("The transcript panel did not render", () =>
-			copyButtons(mounted.panel).length === 3,
-		);
-		// The QA window takes neither the pointer nor focus: show the copy
-		// controls the way hover would, to capture where they sit.
-		for (const button of copyButtons(mounted.panel)) {
-			button.style.opacity = "1";
-		}
-		return mounted.unmount;
-	};
-	const panelFacts = () => {
-		const panel = document.querySelector("[data-qa-transcript-panel]");
-		return {
-			panel: {
-				footers: panel?.querySelectorAll("[data-agent-turn-footer]").length,
-				copies: copyControls(panel),
-			},
-		};
-	};
 	const phases: [
 		string,
 		string,
@@ -643,43 +542,6 @@ async function run(report: (phase: string, facts?: object) => void) {
 			endedMany,
 			show(endedMany, "dark"),
 			ended(endedMany, ENDED_TEXT.many),
-		],
-		[
-			"ended-many-copy-dark",
-			endedMany,
-			async () => {
-				show(endedMany, "dark")();
-				await waitFor("The long conversation did not show", () =>
-					columnFacts(endedMany, ENDED_TEXT.many).transcript.shows.every(
-						Boolean,
-					),
-				);
-				const label = JSON.stringify(t("agents.chat.copyResponse"));
-				const copies = column(endedMany)?.querySelectorAll<HTMLElement>(
-					`[data-slot="work-conversation"] button[aria-label=${label}]`,
-				);
-				const last = copies?.[copies.length - 1];
-				check(last, "The long conversation has no copy control");
-				// The QA window takes neither the pointer nor focus, so neither
-				// hover nor :focus-visible can match here. Show the control the
-				// way they would, to capture where it sits.
-				last.style.opacity = "1";
-			},
-			ended(endedMany, ENDED_TEXT.many),
-		],
-		[
-			"transcript-light",
-			endedMany,
-			transcriptPanel("light"),
-			ended(endedMany, ENDED_TEXT.many),
-			panelFacts,
-		],
-		[
-			"transcript-dark",
-			endedMany,
-			transcriptPanel("dark"),
-			ended(endedMany, ENDED_TEXT.many),
-			panelFacts,
 		],
 		[
 			"pinned-light",

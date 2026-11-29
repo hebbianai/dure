@@ -29,7 +29,6 @@ import {
 import {
 	type AgentChatActiveTurnV1,
 	type AgentChatProjectedRow,
-	type AgentChatRowSegment,
 	type AgentChatTranscriptTailFacts,
 	type AgentChatTurnBlock,
 	projectAgentChatTranscript,
@@ -38,7 +37,6 @@ import {
 } from "@/lib/agents/chat/agentChatProjection";
 import {
 	type AgentChatTimelineItem,
-	type AgentChatTurnNote,
 	agentChatTimelineItems,
 } from "@/lib/agents/chat/agentChatTimelineItems";
 import type {
@@ -64,7 +62,6 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
-import { cn } from "@/lib/utils";
 
 /** Marks input that arrived through `dure send`, apart from what the person
  * typed. The header is in-band text, so this is a reading aid, not proof of
@@ -350,8 +347,7 @@ function TimelineRow({
 			);
 		case "queued_input":
 			// One whose text is known waits after the conversation
-			// (`splitWaitingInputs`). A Chat session's queue is the composer's,
-			// and agentChatTimelineItems leaves the rest out.
+			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
 			return null;
 		case "pending_answer": {
 			const answer = presentPendingAnswer(body.request.request, body.answer);
@@ -452,83 +448,45 @@ function TimelineRow({
 	}
 }
 
-/** A finished turn's footer: how long it worked and how it ended, as
- * agentChatTimelineItems decides, then the turn's copy control at the row's
- * trailing end. It only exists when it has words to show. */
-function TurnFooter({
-	note,
-	children,
-}: {
-	note: AgentChatTurnNote;
-	children?: ReactNode;
-}) {
-	const { workedMs, outcome } = note;
+// A completed turn is the norm and stays quiet: the footer keeps only a
+// hover-revealed copy affordance (space reserved, no layout shift) and a real
+// worked-for duration when the turn ran a minute or longer. Failed/canceled
+// outcomes surface their status; success is never announced.
+function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
+	if (turn.state === "active") return null;
+	const exceptional = turn.state !== "completed";
+	const worked =
+		turn.workedMs !== null && turn.workedMs >= 60_000
+			? formatWorkedDuration(turn.workedMs)
+			: null;
+	if (!exceptional && !turn.assistantMarkdown && !worked) return null;
 	return (
 		<div
 			data-agent-turn-footer
 			className="flex items-center gap-1.5 text-[0.85em] text-muted-foreground"
 		>
-			{workedMs !== null && (
-				<span>
-					{t("agents.chat.workedFor", {
-						duration: formatWorkedDuration(workedMs),
-					})}
-				</span>
-			)}
-			{outcome && (
-				<span
-					className={
-						outcome.state === "failed" ? "text-destructive" : undefined
-					}
+			{turn.assistantMarkdown && (
+				<IconButton
+					title={t("agents.chat.copyResponse")}
+					className="size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100"
+					onClick={() => void copyTextToClipboard(turn.assistantMarkdown)}
 				>
-					{outcome.failureReason
-						? t(TURN_FAILURE_REASON_COPY[outcome.failureReason])
-						: t(`agents.chat.lifecycle.turn_${outcome.state}`)}
+					<Copy aria-hidden="true" />
+				</IconButton>
+			)}
+			{worked && (
+				<span>{t("agents.chat.workedFor", { duration: worked })}</span>
+			)}
+			{exceptional && (
+				<span
+					className={turn.state === "failed" ? "text-destructive" : undefined}
+				>
+					{turn.failureReason
+						? t(TURN_FAILURE_REASON_COPY[turn.failureReason])
+						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
 				</span>
 			)}
-			{children}
 		</div>
-	);
-}
-
-/** Where a turn's copy control sits on the item that carries it. It never
- * takes a row of its own, and nothing it covers can be read or clicked.
- * - On a footer it goes at the trailing end of the footer's row, which
- *   already has room.
- * - On the turn's last segment it goes in a gutter that the segment keeps
- *   free at its inline end. It is level with the segment's last line, above
- *   the closing padding. */
-const COPY_LAYOUT: Readonly<
-	Record<AgentChatTimelineItem["kind"], { item: string; control: string }>
-> = {
-	footer: { item: "", control: "-my-0.5 ms-auto" },
-	segment: {
-		item: "pe-6",
-		control: "absolute end-0 bottom-3 @2xl/chat:bottom-4",
-	},
-};
-
-/** Copies a finished turn's response. It shows on hover and on keyboard
- * focus. Where a touch screen has no hover it always shows, the same way a
- * code block's copy control does. */
-function CopyResponseButton({
-	markdown,
-	className,
-}: {
-	markdown: string;
-	className: string;
-}) {
-	return (
-		<IconButton
-			title={t("agents.chat.copyResponse")}
-			className={cn(
-				"size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
-				className,
-			)}
-			onClick={() => void copyTextToClipboard(markdown)}
-		>
-			<Copy aria-hidden="true" />
-		</IconButton>
 	);
 }
 
@@ -541,40 +499,6 @@ function isUserMessageRow(row: AgentChatProjectedRow): boolean {
 	return body.type === "message" && body.role === "user";
 }
 
-/** One message, or one burst of tool calls, of the history. */
-function TimelineSegment({
-	segment,
-	turn,
-	lastUserKey,
-	shimmerTarget,
-}: {
-	segment: AgentChatRowSegment;
-	turn: AgentChatTurnBlock | null;
-	lastUserKey: string | null;
-	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
-}) {
-	if (segment.kind === "tools") {
-		return (
-			<ChatToolBurst
-				rows={segment.rows}
-				shimmerToolKey={
-					turn &&
-					shimmerTarget?.turnId === turn.turnId &&
-					shimmerTarget.clientMessageId === turn.clientMessageId
-						? shimmerTarget.toolKey
-						: null
-				}
-			/>
-		);
-	}
-	return (
-		<TimelineRow
-			projected={segment.row}
-			dimmed={isUserMessageRow(segment.row) && segment.row.key !== lastUserKey}
-		/>
-	);
-}
-
 const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
@@ -584,42 +508,41 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	lastUserKey: string | null;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 }) {
-	const anchors =
-		item.kind === "segment"
-			? rowAnchors(
-					item.segment.kind === "tools"
-						? item.segment.rows
-						: [item.segment.row],
-				)
-			: undefined;
-	const copy =
-		item.copyText === undefined
-			? undefined
-			: { text: item.copyText, ...COPY_LAYOUT[item.kind] };
-	const copyControl = copy && (
-		<CopyResponseButton markdown={copy.text} className={copy.control} />
-	);
+	if (item.kind === "footer") {
+		return (
+			<div className="group/turn pb-3 @2xl/chat:pb-4">
+				<TurnFooter turn={item.turn} />
+			</div>
+		);
+	}
+	const { segment, turn } = item;
 	return (
 		<div
-			data-agent-chat-row-anchors={anchors}
-			className={cn(
-				"relative w-full",
-				item.closes ? "pb-3 @2xl/chat:pb-4" : "pb-2 @2xl/chat:pb-2.5",
-				copy && cn("group/turn", copy.item),
+			data-agent-chat-row-anchors={rowAnchors(
+				segment.kind === "tools" ? segment.rows : [segment.row],
 			)}
+			className={
+				turn ? "w-full pb-2 @2xl/chat:pb-2.5" : "w-full pb-3 @2xl/chat:pb-4"
+			}
 		>
-			{item.kind === "footer" ? (
-				<TurnFooter note={item.note}>{copyControl}</TurnFooter>
+			{segment.kind === "tools" ? (
+				<ChatToolBurst
+					rows={segment.rows}
+					shimmerToolKey={
+						turn &&
+						shimmerTarget?.turnId === turn.turnId &&
+						shimmerTarget.clientMessageId === turn.clientMessageId
+							? shimmerTarget.toolKey
+							: null
+					}
+				/>
 			) : (
-				<>
-					<TimelineSegment
-						segment={item.segment}
-						turn={item.turn}
-						lastUserKey={lastUserKey}
-						shimmerTarget={shimmerTarget}
-					/>
-					{copyControl}
-				</>
+				<TimelineRow
+					projected={segment.row}
+					dimmed={
+						isUserMessageRow(segment.row) && segment.row.key !== lastUserKey
+					}
+				/>
 			)}
 		</div>
 	);
