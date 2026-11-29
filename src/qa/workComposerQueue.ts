@@ -10,6 +10,8 @@ import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
+import { paneActionPending } from "@/lib/workspace/pane/paneActionRegistry";
 import { durableAppStorage, useStore } from "@/store";
 
 /** What work-composer-queue-home-setup.mjs wrote. */
@@ -283,10 +285,12 @@ async function captureBoth(
 }
 
 /** Inside the real App in WKWebView: a real Claude Code agent, started the
- * way the Add Agent dialog starts one, takes a message from the Work detail
- * while it works and shows where it took it up; its next turn asks to run a
- * command, which the Work detail offers on its approval card while typed
- * text waits in the composer. */
+ * way the Add Agent dialog starts one, first stands for one whose Host
+ * started before the update, so its pane and the Work detail say why Send
+ * waits and offer the pane's rehost; it then takes a message from the Work
+ * detail while it works and shows where it took it up; its next turn asks
+ * to run a command, which the Work detail offers on its approval card while
+ * typed text waits in the composer. */
 async function run(report: Report) {
 	const home = await homeDir();
 	check(
@@ -393,17 +397,8 @@ async function run(report: Report) {
 		column(id).conversation
 			? composerParts(column(id).conversation as HTMLElement)
 			: undefined;
-	await waitFor(
-		"The Work detail did not offer the rehost",
-		() => offered(workParts()),
-		30_000,
-		() => describe(id),
-	);
-	await captureBoth(step, "host-outdated", () => ({
-		working: working(id),
-		sendEnabled: column(id).send?.disabled === false,
-		draft: column(id).input?.value,
-	}));
+	// The pane first: showing it sizes the agent's terminal to the pane, as
+	// it always does, and the Work detail never changes that size after.
 	setNativeAgentView(id, "conversation");
 	useWindowSidebarStore.getState().setTab("spaces");
 	await waitFor(
@@ -416,27 +411,35 @@ async function run(report: Report) {
 		working: working(id),
 	}));
 	useWindowSidebarStore.getState().setTab("work");
-	await waitFor("The Work detail did not come back", () =>
-		offered(workParts()),
+	await waitFor(
+		"The Work detail did not offer the rehost",
+		() => offered(workParts()),
+		30_000,
+		() => describe(id),
 	);
-	// The real rehost, through the pane: this Host already runs the current
-	// build, so the transaction replaces nothing and the turn runs on.
-	let rehostBusySeen = false;
+	await captureBoth(step, "host-outdated", () => ({
+		working: working(id),
+		sendEnabled: column(id).send?.disabled === false,
+		draft: column(id).input?.value,
+	}));
+	// The real rehost, through the agent's pane: this Host already runs the
+	// current build, so the transaction replaces nothing and the turn runs on.
+	const paneId = getDockview(useStore.getState().activeSpaceId)?.panels.find(
+		(panel) => agentIdFromPaneParameters(panel.params) === id,
+	)?.id;
+	check(paneId, "The agent has no pane in the active Space");
 	workParts()?.rehost?.click();
+	const rehostStarted = paneActionPending(paneId, "rehost");
+	const rehostAt = performance.now();
 	await waitFor(
 		"The rehost did not settle",
-		() => {
-			const parts = workParts();
-			if (parts?.rehost?.disabled) rehostBusySeen = true;
-			return (
-				Boolean(parts?.alert) ||
-				(parts?.rehost?.disabled === false &&
-					parts.rehost.textContent === t("workspace.rehost.action"))
-			);
-		},
+		() => !paneActionPending(paneId, "rehost"),
 		60_000,
 		() => describe(id),
 	);
+	const rehostMs = Math.round(performance.now() - rehostAt);
+	// The strip renders a failure after the promise settles.
+	await new Promise((done) => setTimeout(done, 500));
 	check(!workParts()?.alert, `The rehost failed: ${workParts()?.alert}`);
 	const afterRehost = useStore
 		.getState()
@@ -447,7 +450,12 @@ async function run(report: Report) {
 			working(id),
 		`A same-build rehost replaced the agent: ${JSON.stringify(describe(id))}`,
 	);
-	const rehost = { busySeen: rehostBusySeen, turnRanOn: working(id) };
+	check(rehostStarted, "The rehost button did not start the pane's rehost");
+	const rehost = {
+		started: rehostStarted,
+		ms: rehostMs,
+		turnRanOn: working(id),
+	};
 	// Once the Host takes a message while the agent works, Send opens.
 	hostRestored();
 	await waitFor(
