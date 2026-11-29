@@ -26,8 +26,7 @@ async fn change_launch_projection(
         }
         LaunchProjectionChange::ReplacedProvider => {
             let provider = root.join("replacement-provider");
-            fs::write(&provider, "#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+            write_fixture_executable(&provider, "#!/bin/sh\nexit 0\n");
             state.agent_providers = Arc::new(provider_extension::test_agent_provider_registry(
                 provider.to_str().unwrap(),
             ));

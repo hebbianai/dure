@@ -7,7 +7,13 @@ import {
 	Pin,
 	X,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	useCallback,
+	useMemo,
+	useState,
+} from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentRow } from "@/components/agents/AgentRow";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
@@ -23,7 +29,6 @@ import {
 	useAgentRevealSpaceNames,
 	useAgentRevealTargets,
 } from "@/components/agents/useNextUp";
-import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcrumb";
 import { WorkConversation } from "@/components/work/WorkConversation";
@@ -54,11 +59,10 @@ import type { Agent } from "@/types";
 
 /** One detail column: an agent with the agents above it, the other agents
  * that manage it, the agents it manages and its conversation with a
- * composer, each part below the header under a hairline and its own label.
- * Every column is this same view, the selection's and each pinned one's.
- * Selecting any agent in it drills in by selecting that agent. Its action
- * row ends with the control that closes it, and an Esc that nothing inside
- * it claimed closes it the same way. */
+ * composer. Every column is this same view, the selection's and each pinned
+ * one's. Selecting any agent in it drills in by selecting that agent. The
+ * controls at its card's trailing edge end with the one that closes it, and
+ * an Esc that nothing inside it claimed closes it the same way. */
 export function WorkDetailColumn({
 	column,
 	alone,
@@ -224,27 +228,40 @@ function WorkAgentDetail({
 		>
 			<header className="flex shrink-0 flex-col gap-1.5 p-3">
 				<WorkBreadcrumb agentId={agent.id} onSelect={select} />
-				<AgentRow row={agentRowModel(cardFacts)} variant="card" />
-				<WorkAlsoManagedBy agentId={agent.id} onSelect={select} />
-				<div className="flex flex-wrap items-center gap-1">
-					{openLargeWindow && (
-						<Button variant="ghost" size="xs" onClick={openLargeWindow}>
-							<Expand />
-							{t("work.detail.openLargeWindow")}
-						</Button>
-					)}
-					<Button variant="ghost" size="xs" onClick={() => revealAgent(agent.id)}>
-						<LayoutGrid />
-						{t("work.detail.showInSpace")}
-					</Button>
-					{!signsInOnItsHost(agent) && (
-						<WorkAccountSwitch
-							agent={agent}
-							signedOut={state === "signedOut"}
+				<AgentRow
+					row={agentRowModel(cardFacts)}
+					variant="card"
+					actions={
+						<WorkDetailActions
+							column={column}
+							account={
+								!signsInOnItsHost(agent) && (
+									<WorkAccountSwitch
+										agent={agent}
+										signedOut={state === "signedOut"}
+									/>
+								)
+							}
+							actions={[
+								...(openLargeWindow
+									? [
+											{
+												icon: Expand,
+												labelKey: "work.detail.openLargeWindow",
+												run: openLargeWindow,
+											},
+										]
+									: []),
+								{
+									icon: LayoutGrid,
+									labelKey: "work.detail.showInSpace",
+									run: () => revealAgent(agent.id),
+								},
+							]}
 						/>
-					)}
-					<WorkColumnActions column={column} />
-				</div>
+					}
+				/>
+				<WorkAlsoManagedBy agentId={agent.id} onSelect={select} />
 			</header>
 			<WorkManagedList
 				agentId={agent.id}
@@ -258,6 +275,39 @@ function WorkAgentDetail({
 				onOpenLargeWindow={openLargeWindow}
 			/>
 		</section>
+	);
+}
+
+/** One of a detail's own controls: the way to its large window or Space. */
+interface WorkDetailAction {
+	readonly icon: LucideIcon;
+	readonly labelKey: string;
+	readonly run: () => void;
+}
+
+/** A detail's controls at its card's trailing edge: its own first, then its
+ * account control when it shows (`WorkAccountSwitch`), then its column's,
+ * ending with the one that closes it. Icons with tooltips and accessible
+ * names, so the header spends no line on them. */
+function WorkDetailActions({
+	column,
+	actions,
+	account,
+}: {
+	column: WorkDetailColumnPlace;
+	actions: readonly WorkDetailAction[];
+	account?: ReactNode;
+}) {
+	return (
+		<>
+			{actions.map(({ icon: Icon, labelKey, run }) => (
+				<IconButton key={labelKey} title={t(labelKey)} onClick={run}>
+					<Icon />
+				</IconButton>
+			))}
+			{account}
+			<WorkColumnActions column={column} className="ms-1.5" />
+		</>
 	);
 }
 
@@ -296,15 +346,21 @@ const COLUMN_ACTIONS: Readonly<
 	close: { icon: X, labelKey: "common.close", run: (_, close) => close() },
 };
 
-/** A column's controls at the trailing edge of its action row, ending with
- * the one that closes it (workColumnActions). */
-function WorkColumnActions({ column }: { column: WorkDetailColumnPlace }) {
+/** A column's controls, ending with the one that closes it
+ * (workColumnActions). */
+function WorkColumnActions({
+	column,
+	className,
+}: {
+	column: WorkDetailColumnPlace;
+	className?: string;
+}) {
 	const pinned = useWorkViewStore((state) => state.pinned);
 	const close = useCloseWorkColumn();
 	return (
 		<span
 			data-slot="work-column-actions"
-			className="ml-auto flex items-center gap-0.5"
+			className={cn("flex items-center gap-0.5", className)}
 		>
 			{workColumnActions(column, pinned).map(({ kind, disabled }) => {
 				const { icon: Icon, labelKey, run } = COLUMN_ACTIONS[kind];
@@ -355,8 +411,12 @@ function WorkColumnNotice({
 }) {
 	return (
 		<>
-			<div className="flex shrink-0 p-3">
-				<WorkColumnActions column={column} />
+			{/* Where a card's controls stand in the columns beside it: the
+			    header's 12px inset, then the card's own (AgentRow). */}
+			<div className="flex shrink-0 justify-end p-3">
+				<div className="pe-2 pt-2.5">
+					<WorkColumnActions column={column} />
+				</div>
 			</div>
 			<p className="m-auto max-w-72 p-4 text-center text-xs text-muted-foreground">
 				{message}
@@ -396,19 +456,23 @@ function WorkShellDetail({
 	const cardFacts = workShellRowFacts(shell);
 	return (
 		<section aria-label={shell.title} className="flex min-h-0 flex-1 flex-col">
-			<header className="flex shrink-0 flex-col gap-1.5 p-3">
-				<AgentRow row={agentRowModel(cardFacts)} variant="card" />
-				<div className="flex flex-wrap items-center gap-1">
-					<Button
-						variant="ghost"
-						size="xs"
-						onClick={() => navigateToPanel(shell.desktopId, shell.panelId)}
-					>
-						<LayoutGrid />
-						{t("work.detail.showInSpace")}
-					</Button>
-					<WorkColumnActions column={column} />
-				</div>
+			<header className="flex shrink-0 flex-col p-3">
+				<AgentRow
+					row={agentRowModel(cardFacts)}
+					variant="card"
+					actions={
+						<WorkDetailActions
+							column={column}
+							actions={[
+								{
+									icon: LayoutGrid,
+									labelKey: "work.detail.showInSpace",
+									run: () => navigateToPanel(shell.desktopId, shell.panelId),
+								},
+							]}
+						/>
+					}
+				/>
 			</header>
 			{/* Nothing stands below the agents it started, so their rows take
 			    the rest of the column, less the fold line above them. */}

@@ -55,6 +55,73 @@ describe("AgentCredentialSwitcher", () => {
 		expect(screen.queryByRole("status")).toBeNull();
 	});
 
+	it("shows the account at rest and only the target of a waiting switch", () => {
+		const work = {
+			id: "account-work",
+			provider: "claude" as const,
+			name: "Work",
+			dir: "/credentials/work",
+		};
+		const personal = {
+			id: "account-personal",
+			provider: "claude" as const,
+			name: "Personal research account for long experiments",
+			dir: "/credentials/personal",
+		};
+		const props = {
+			provider: "claude" as const,
+			accounts: [work, personal],
+			currentAccount: work,
+			followsGlobal: false,
+			accountBusy: false,
+			disabled: false,
+			disabledTitle: "Pane account",
+			onSwitch: vi.fn(),
+			onApplyNow: vi.fn(),
+			onCancel: vi.fn(),
+			onRemoteLogin: vi.fn(),
+			onCopyToHost: vi.fn(),
+			onManageAccounts: vi.fn(),
+		};
+		const view = render(<AgentCredentialSwitcher {...props} />);
+		const resting = screen.getByRole("button", { name: "Pane account" });
+		expect(resting.textContent).toBe("Work");
+		expect(resting.getAttribute("data-credential-state")).toBe("ready");
+
+		view.rerender(
+			<AgentCredentialSwitcher
+				{...props}
+				pending={{
+					schemaVersion: 1,
+					requestId: "switch-after-turn",
+					targetCredentialId: personal.id,
+					targetCredentialDirectory: personal.dir,
+					sourceSessionId: "source-session",
+					sourceWorkspaceId: "source-workspace",
+					sourceConversationId: "source-conversation",
+					sourceCredentialId: work.id,
+					sourceCreateIdempotencyKey: null,
+					sourceCredentialGeneration: null,
+					sourceTerminalEpoch: "source-epoch",
+					baselineRuntimeRevision: "1",
+					baselineTurnCompletedCount: "0",
+					panelId: "source-pane",
+					requestedAtMs: 1,
+				}}
+			/>,
+		);
+		const waiting = screen.getByRole("button", {
+			name: t("agents.account.switchAfterTurn", { name: personal.name }),
+		});
+		// The arrow and the target are the whole visible label: no status words
+		// compete with the account name for the capped width.
+		expect(waiting.textContent).toBe(
+			t("agents.account.switchTarget", { name: personal.name }),
+		);
+		expect(waiting.getAttribute("data-credential-state")).toBe("pending");
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
 	it("keeps remote login usable before a runtime can accept account switches", async () => {
 		const account = {
 			id: "account-work",

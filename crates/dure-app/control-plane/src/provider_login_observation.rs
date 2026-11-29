@@ -26,8 +26,8 @@ const MAX_LOGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProviderLoginObservationV1 {
     /// The fuller current limit window the app recorded and when. A window
-    /// that has reset since then, or a full one that purchased credits keep
-    /// working, is unknown.
+    /// that has reset since then, or a full one that paid usage keeps
+    /// working past, is unknown.
     pub(crate) usage: Option<(Option<f64>, i64)>,
     /// When that fuller window resets, as the provider reported it.
     pub(crate) limit_resets_at_ms: Option<i64>,
@@ -42,6 +42,31 @@ pub(crate) struct ProviderLoginObservationV1 {
 }
 
 impl ProviderLoginObservationV1 {
+    /// The login's use as its newest reading records it. Paid usage (Codex
+    /// credits, Claude extra usage) keeps an account working past a full
+    /// window, so such a window says nothing about the login's headroom.
+    fn from_reading(reading: Option<UsageReading>, paid_usage: bool) -> Self {
+        let Some((used, captured_at_ms)) = reading else {
+            return Self::default();
+        };
+        let used = used.filter(|window| !(paid_usage && window.used >= 100.0));
+        Self {
+            usage: Some((used.map(|window| window.used), captured_at_ms)),
+            limit_resets_at_ms: used.and_then(|window| window.resets_at_ms),
+            ..Self::default()
+        }
+    }
+
+    /// When the login's used-up limit window resets, if the app's latest
+    /// reading found the fuller window used up and its reset is still ahead.
+    /// A window short of its limit (Claude also reports a passing capacity
+    /// throttle as a rate limit) or a reset already passed says nothing.
+    pub(crate) fn used_up_until(&self, observed_at_ms: i64) -> Option<i64> {
+        let used = self.usage?.0?;
+        self.limit_resets_at_ms
+            .filter(|resets_at_ms| used >= 100.0 && *resets_at_ms > observed_at_ms)
+    }
+
     /// Whether this login refuses an agent that runs `model` because that
     /// model's own window is used up. Without a selected model the provider
     /// picks one, so only windows over every model (in `usage`) apply.
@@ -86,7 +111,7 @@ pub(crate) fn observe(
 ) -> ProviderLoginObservationV1 {
     match provider_id {
         "claude" => {
-            let (check, exhausted_models) = read_json(
+            let check = read_json(
                 &location.application_home.join(CLAUDE_USAGE_CHECK),
                 MAX_USAGE_CACHE_BYTES,
             )
@@ -97,7 +122,8 @@ pub(crate) fn observe(
                 None => Some("default"),
             };
             // The statusLine reading stays the fallback, and an active
-            // session's newer reading describes current use better.
+            // session's newer reading describes current use better. Only the
+            // check records extra usage, which covers either reading.
             let status_line = key
                 .and_then(|key| {
                     read_json(
@@ -109,28 +135,20 @@ pub(crate) fn observe(
                     )
                 })
                 .and_then(|cache| claude_usage(&cache, observed_at_ms));
-            let (usage, limit_resets_at_ms) = match (check, status_line) {
+            let reading = match (check.reading, status_line) {
                 (Some(check), Some(line)) => Some(if line.1 > check.1 { line } else { check }),
                 (check, line) => check.or(line),
-            }
-            .map_or((None, None), |(used, captured_at_ms)| {
-                (
-                    Some((used.map(|window| window.used), captured_at_ms)),
-                    used.and_then(|window| window.resets_at_ms),
-                )
-            });
+            };
             // Without CLAUDE_CONFIG_DIR, Claude Code keeps it in the home root.
             let record = location
                 .profile_directory
                 .unwrap_or(location.platform_home)
                 .join(".claude.json");
             ProviderLoginObservationV1 {
-                usage,
-                limit_resets_at_ms,
                 account: read_json(&record, MAX_LOGIN_RECORD_BYTES)
                     .and_then(|record| text(record.pointer("/oauthAccount/accountUuid"))),
-                signed_in: None,
-                exhausted_models,
+                exhausted_models: check.exhausted_models,
+                ..ProviderLoginObservationV1::from_reading(reading, check.extra_usage)
             }
         }
         "codex" => {
@@ -215,6 +233,10 @@ struct LimitWindow {
     resets_at_ms: Option<i64>,
 }
 
+/// One reading of a login's use: its fuller current window, when it reports
+/// one, and when it was captured.
+type UsageReading = (Option<LimitWindow>, i64);
+
 /// The fullest reported window; of equally full ones, the one that resets
 /// last, since the limit holds until both have reset.
 fn fuller(windows: impl IntoIterator<Item = Option<LimitWindow>>) -> Option<LimitWindow> {
@@ -227,7 +249,7 @@ fn fuller(windows: impl IntoIterator<Item = Option<LimitWindow>>) -> Option<Limi
 
 /// `{captured_at, rate_limits: {five_hour, seven_day}}`, each window with
 /// `used_percentage` and `resets_at` in seconds.
-fn claude_usage(cache: &Value, observed_at_ms: i64) -> Option<(Option<LimitWindow>, i64)> {
+fn claude_usage(cache: &Value, observed_at_ms: i64) -> Option<UsageReading> {
     let captured_at_ms = seconds_ms(cache.get("captured_at")).filter(|at| *at <= observed_at_ms)?;
     let limits = cache.get("rate_limits")?;
     let window = |name: &str| {
@@ -297,18 +319,26 @@ fn check_window(
     })
 }
 
+/// What the app's account usage check last read for one Claude login.
+#[derive(Debug, Default, PartialEq)]
+struct ClaudeCheck {
+    /// The fuller current window over every model.
+    reading: Option<UsageReading>,
+    /// Models whose own weekly window is full and has not reset.
+    exhausted_models: Vec<String>,
+    /// Whether extra usage keeps the account working past a full window.
+    extra_usage: bool,
+}
+
 /// The account usage request's windows, each `{kind, model, usedPercent,
-/// resetsAt}`. The 5-hour and weekly windows over every model give the
-/// login's use, and the models whose own weekly window is full and has not
-/// reset, however old the reading, because use only grows until the reset.
-fn claude_check(
-    cache: &Value,
-    reference_ids: &[String],
-    observed_at_ms: i64,
-) -> (Option<(Option<LimitWindow>, i64)>, Vec<String>) {
+/// resetsAt}`, and its `extraUsage`. The 5-hour and weekly windows over every
+/// model give the login's use, and the models whose own weekly window is full
+/// and has not reset, however old the reading, because use only grows until
+/// the reset.
+fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) -> ClaudeCheck {
     let (snapshot, _) = latest_check(cache, reference_ids, observed_at_ms);
     let Some((captured_at_ms, snapshot)) = snapshot else {
-        return (None, Vec::new());
+        return ClaudeCheck::default();
     };
     let windows = snapshot
         .get("windows")
@@ -332,7 +362,21 @@ fn claude_check(
         })
         .filter_map(|window| text(window.get("model")))
         .collect();
-    (Some((used, captured_at_ms)), exhausted_models)
+    ClaudeCheck {
+        reading: Some((used, captured_at_ms)),
+        exhausted_models,
+        extra_usage: snapshot.get("extraUsage").is_some_and(extra_usage_covers),
+    }
+}
+
+/// `{isEnabled, usedPercent}`: extra usage covers sends while it is enabled
+/// and short of the period's spend limit, when it has one.
+fn extra_usage_covers(extra_usage: &Value) -> bool {
+    extra_usage.get("isEnabled").and_then(Value::as_bool) == Some(true)
+        && match extra_usage.get("usedPercent") {
+            None | Some(Value::Null) => true,
+            used => percent(used).is_some_and(|used| used < 100.0),
+        }
 }
 
 /// The login's newest App Server snapshot and whether the newest check, which
@@ -343,22 +387,24 @@ fn codex_check(
     observed_at_ms: i64,
 ) -> ProviderLoginObservationV1 {
     let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
-    let usage = snapshot.map(|(captured_at_ms, snapshot)| {
-        let general = snapshot
-            .get("rateLimits")
-            .and_then(Value::as_array)
-            .and_then(|limits| {
-                limits
-                    .iter()
-                    .find(|limit| limit.get("limitId").and_then(Value::as_str) == Some("codex"))
-            });
-        let window = |used: &str, reset: &str| check_window(general?, used, reset, observed_at_ms);
+    let general = snapshot.and_then(|(_, snapshot)| {
+        snapshot
+            .get("rateLimits")?
+            .as_array()?
+            .iter()
+            .find(|limit| limit.get("limitId").and_then(Value::as_str) == Some("codex"))
+    });
+    let window = |used: &str, reset: &str| check_window(general?, used, reset, observed_at_ms);
+    let reading = snapshot.map(|(captured_at_ms, _)| {
         let used = fuller([
             window("usedPercent", "resetsAt"),
             window("usedPercentWeekly", "weeklyResetsAt"),
         ]);
-        let credits = general.and_then(|general| general.get("credits"));
-        let has_credits = credits.is_some_and(|credits| {
+        (used, captured_at_ms)
+    });
+    let has_credits = general
+        .and_then(|general| general.get("credits"))
+        .is_some_and(|credits| {
             credits.get("unlimited").and_then(Value::as_bool) == Some(true)
                 || credits
                     .get("balance")
@@ -366,19 +412,13 @@ fn codex_check(
                     .and_then(|balance| balance.trim().parse::<f64>().ok())
                     .is_some_and(|balance| balance.is_finite() && balance > 0.0)
         });
-        // Credits keep an account working past a full window.
-        let used = used.filter(|window| !(has_credits && window.used >= 100.0));
-        (used, captured_at_ms)
-    });
     let signed_out = attempt.is_some_and(|(attempted_at_ms, attempt)| {
         attempt.get("error").and_then(Value::as_str) == Some(CODEX_NOT_SIGNED_IN)
             && snapshot.is_none_or(|(captured_at_ms, _)| attempted_at_ms >= captured_at_ms)
     });
     ProviderLoginObservationV1 {
-        usage: usage.map(|(used, captured_at_ms)| (used.map(|window| window.used), captured_at_ms)),
-        limit_resets_at_ms: usage.and_then(|(used, _)| used?.resets_at_ms),
         signed_in: signed_out.then_some(false),
-        ..ProviderLoginObservationV1::default()
+        ..ProviderLoginObservationV1::from_reading(reading, has_credits)
     }
 }
 
@@ -534,6 +574,100 @@ mod tests {
             observe_at(Some(&other), &["acc-other"]).usage,
             Some((Some(55.0), (NOW_S - 60) * 1000))
         );
+    }
+
+    /// Extra usage keeps a Claude account working past a full 5-hour or
+    /// weekly window, as credits do for Codex, while it is enabled and short
+    /// of its spend limit; it covers a newer statusLine reading too.
+    #[test]
+    fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let application_home = home.join(".dure");
+        let window = |kind: &str, model: Value, used: f64| {
+            json!({"id": "w", "kind": kind, "model": model, "usedPercent": used,
+                "resetsAt": NOW_S + 6000})
+        };
+        let full = json!([
+            window("fiveHour", Value::Null, 30.0),
+            window("weekly", Value::Null, 100.0),
+            window("modelWeekly", json!("Fable"), 100.0),
+        ]);
+        let entry = |id: &str, captured_at: i64, windows: &Value, extra: Value| {
+            let mut entry = json!({"credentialId": id, "capturedAt": captured_at,
+                "attemptedAt": captured_at, "error": null, "windows": windows});
+            if !extra.is_null() {
+                entry["extraUsage"] = extra;
+            }
+            entry
+        };
+        let enabled = json!({"isEnabled": true, "usedPercent": 20.0});
+        write(
+            &application_home.join(CLAUDE_USAGE_CHECK),
+            &json!({"schemaVersion": 1, "snapshots": [
+                entry("acc-extra", NOW_S - 60, &full, enabled.clone()),
+                entry("acc-unlimited", NOW_S - 60, &full,
+                    json!({"isEnabled": true, "usedPercent": null})),
+                entry("acc-spent", NOW_S - 60, &full,
+                    json!({"isEnabled": true, "usedPercent": 100.0})),
+                entry("acc-off", NOW_S - 60, &full,
+                    json!({"isEnabled": false, "usedPercent": null})),
+                entry("acc-older", NOW_S - 60, &full, Value::Null),
+                entry("acc-room", NOW_S - 60, &json!([window("weekly", Value::Null, 60.0)]),
+                    enabled.clone()),
+                entry("acc-line", NOW_S - 600, &json!([window("weekly", Value::Null, 70.0)]),
+                    enabled),
+            ]}),
+        );
+        write(
+            &home.join(CLAUDE_USAGE_CACHE).join("claude-line.json"),
+            &json!({"captured_at": NOW_S - 60, "rate_limits": {
+                "seven_day": {"used_percentage": 100.0, "resets_at": NOW_S + 6000}}}),
+        );
+        let observe_as = |id: &str| {
+            let profile = application_home
+                .join("accounts")
+                .join(id.replace("acc-", "claude-"));
+            observe(
+                "claude",
+                &ProviderLoginLocationV1 {
+                    application_home: &application_home,
+                    platform_home: home,
+                    profile_directory: Some(&profile),
+                    reference_ids: &[id.to_owned()],
+                },
+                NOW_MS,
+            )
+        };
+        let reset_ms = (NOW_S + 6000) * 1000;
+        for id in ["acc-extra", "acc-unlimited"] {
+            let login = observe_as(id);
+            assert_eq!(login.usage, Some((None, (NOW_S - 60) * 1000)), "{id}");
+            assert_eq!(login.limit_resets_at_ms, None, "{id}");
+            assert_eq!(login.used_up_until(NOW_MS), None, "{id}");
+            // A model's own weekly window is not the account's limit.
+            assert_eq!(login.exhausted_models, ["Fable"], "{id}");
+        }
+        // Spent or disabled extra usage, or a reading without it, stops
+        // the login until the window resets.
+        for id in ["acc-spent", "acc-off", "acc-older"] {
+            let login = observe_as(id);
+            assert_eq!(
+                login.usage,
+                Some((Some(100.0), (NOW_S - 60) * 1000)),
+                "{id}"
+            );
+            assert_eq!(login.used_up_until(NOW_MS), Some(reset_ms), "{id}");
+        }
+        // A window short of full still describes use.
+        let room = observe_as("acc-room");
+        assert_eq!(room.usage, Some((Some(60.0), (NOW_S - 60) * 1000)));
+        assert_eq!(room.limit_resets_at_ms, Some(reset_ms));
+        // An active session's newer statusLine reading wins, and the check's
+        // extra usage still covers its full window.
+        let line = observe_as("acc-line");
+        assert_eq!(line.usage, Some((None, (NOW_S - 60) * 1000)));
+        assert_eq!(line.used_up_until(NOW_MS), None);
     }
 
     #[test]

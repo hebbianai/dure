@@ -63,6 +63,9 @@ vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
 vi.mock("@/lib/agents/appIconBadge", () => ({
 	installAppIconBadge: () => () => undefined,
 }));
+vi.mock("@/lib/agents/agentWorkTimeStats", () => ({
+	installAgentWorkTimeStats: () => () => undefined,
+}));
 vi.mock("@/lib/agents/providerConversationMetadataRuntime", () => ({
 	installProviderConversationMetadataRuntime: () => () => undefined,
 }));

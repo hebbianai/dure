@@ -5,6 +5,7 @@ import {
 	isHmuxLocalShellBinding,
 } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { type HmuxManagedStopFenceV1, hmux, homeDir } from "@/lib/ipc";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	type HmuxManagedPaneBindingV1,
 	hmuxManagedBinding,
@@ -377,10 +378,8 @@ export async function tryUpgradeManagedHmuxShell(
 		api: resolved.api,
 		mutate: () => {
 			livePanel.api.updateParameters({
-				...liveParams,
-				sessionId: created.session.sessionId,
+				...replacePaneBinding(liveParams, targetBinding),
 				cwd,
-				binding: targetBinding,
 				managedShellUpgrade: upgradeMarker,
 			});
 			if (params.activate !== false) livePanel.api.setActive();

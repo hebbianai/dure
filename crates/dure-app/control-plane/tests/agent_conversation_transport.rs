@@ -1,10 +1,15 @@
 #![cfg(unix)]
 
-use std::fs::{self, OpenOptions};
+// Shared with the library's tests; this binary only writes scripts.
+#[allow(dead_code)]
+#[path = "../src/fixture_executable.rs"]
+mod fixture_executable;
+use fixture_executable::write_fixture_executable;
+
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -70,17 +75,6 @@ impl AgentProviderCommands for FakeProviderCommands {
             Ok(json!({ "interruptRequestId": request.interrupt_request_id }))
         })
     }
-}
-
-fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(if executable { 0o700 } else { 0o600 })
-        .open(path)
-        .unwrap();
-    file.write_all(source).unwrap();
-    file.sync_all().unwrap();
 }
 
 fn binding() -> AgentInteractionBindingV1 {
@@ -190,7 +184,7 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
     fs::set_permissions(&accounts_root, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&claude_profile, fs::Permissions::from_mode(0o700)).unwrap();
     let hmux = root.join("unused-hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let database = backend_root.join("application-state.sqlite3");
 
     let runtime = tokio::runtime::Builder::new_current_thread()

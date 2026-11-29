@@ -1,18 +1,27 @@
 // Store wiring for the Work view's list. Who manages whom comes from the
 // relation owner, who needs a person and what has a result from the Next up
 // order (with the Work view's own window, the local day), what ended from the
-// display state each row's dot shows, and plain shell panes from the Spaces
-// rows, which already find them. The list arrangement itself is
-// workViewList.
+// display state each row's dot shows, what is idle from when each entry came
+// to rest, which the window's rest watch records whether or not a list is
+// open (agentRestWatch), and plain shell panes from the Spaces rows, which
+// already find them. The list arrangement itself is workViewList.
 import { useMemo } from "react";
+import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import {
 	useAgentRevealSpaceNames,
 	useNextUp,
 } from "@/components/agents/useNextUp";
-import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { useClockValue, useLocalDayTick } from "@/components/spaces/useNowTick";
 import { type SpaceRow, useSpaces } from "@/components/spaces/useSpaces";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import {
+	type AgentRestFacts,
+	isIdle,
+	type RestSighting,
+	restingSince,
+} from "@/lib/agents/agentIdle";
+import { useAgentRests } from "@/lib/agents/agentRestWatch";
 import type {
 	AgentRowFacts,
 	AgentRowManagedSummary,
@@ -21,7 +30,6 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
-import { shellRowState } from "@/lib/spaces/shellRow";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -33,15 +41,19 @@ import { useStore } from "@/store";
 export interface WorkShellEntry {
 	/** Its relation node (`shellNodeKey`). */
 	readonly key: string;
-	/** The first pane that shows it. */
+	/** The first pane that shows it, and that pane's terminal session, which
+	 * the rest watch follows. */
 	readonly desktopId: string;
 	readonly panelId: string;
+	readonly sessionId: string;
 	readonly title: string;
-	/** Its mark's state, which every shell row has (shellRowState). */
+	/** Its mark's state, which every shell row has (shellPaneState). */
 	readonly state: AgentDisplayState;
 	/** Whether a provider runs in it. A shell without one is listed only for
 	 * the agents it started, so it has no state of its own to end with. */
 	readonly runsProvider: boolean;
+	/** When it was last active, as its Spaces row shows. */
+	readonly activityAt?: number;
 	readonly needsPerson?: NeedsPersonReason;
 	readonly projectId?: string;
 	readonly projectName?: string;
@@ -65,7 +77,13 @@ function shellEntries(
 	for (const row of rows) {
 		const key = row.relationKey;
 		// Two panes can show one shell; its first pane stands for it.
-		if (!key || !isShellNodeKey(key) || row.hidden || entries.has(key)) {
+		if (
+			!key ||
+			!isShellNodeKey(key) ||
+			!row.shellState ||
+			row.hidden ||
+			entries.has(key)
+		) {
 			continue;
 		}
 		const runsProvider = Boolean(row.provider);
@@ -74,12 +92,11 @@ function shellEntries(
 			key,
 			desktopId: row.desktopId,
 			panelId: row.key,
+			sessionId: row.sessionId,
 			title: row.title,
-			state: shellRowState({
-				displayState: row.displayState as AgentDisplayState | undefined,
-				sessionEnded: row.hmuxSessionEnded,
-			}),
+			state: row.shellState,
 			runsProvider,
+			...(row.activityAt === undefined ? {} : { activityAt: row.activityAt }),
 			...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
 			...(row.projectId ? { projectId: row.projectId } : {}),
 			...(row.projectId && row.projectName
@@ -129,6 +146,10 @@ export function useWorkView(): WorkView {
 	const depth = useWorkViewStore((state) => state.depth);
 	const grouping = useWorkViewStore((state) => state.grouping);
 	const displayStates = useAgentAttention((state) => state.displayStates);
+	const lifecycles = useStore((state) => state.agentActivity);
+	const activityTimes = useAgentsActivityAt(agents);
+	const agentRests = useAgentRests((state) => state.agents);
+	const sessionRests = useAgentRests((state) => state.sessions);
 
 	const shells = useMemo(
 		() => shellEntries(spaceRows, relations),
@@ -146,6 +167,61 @@ export function useWorkView(): WorkView {
 		() => (endedKeys ? endedKeys.split("\n") : []),
 		[endedKeys],
 	);
+	// When each resting entry came to rest: the window's sighting with what
+	// the entry reads now. A shell with no provider has no state of its own:
+	// the list reads it from what it started.
+	const restTimes = useMemo(() => {
+		const times = new Map<string, number>();
+		const note = (
+			facts: AgentRestFacts,
+			sighting: RestSighting | undefined,
+		) => {
+			const since = restingSince(facts, sighting);
+			if (since !== undefined) times.set(facts.key, since);
+		};
+		for (const agent of agents) {
+			note(
+				{
+					key: agent.id,
+					state: displayStates[agent.id],
+					lifecycle: lifecycles[agent.id],
+					activityAt: activityTimes.get(agent.id),
+				},
+				agentRests[agent.id],
+			);
+		}
+		for (const shell of shells) {
+			if (!shell.runsProvider) continue;
+			note(
+				{ key: shell.key, state: shell.state, activityAt: shell.activityAt },
+				sessionRests[shell.sessionId],
+			);
+		}
+		return times;
+	}, [
+		agents,
+		displayStates,
+		lifecycles,
+		activityTimes,
+		agentRests,
+		shells,
+		sessionRests,
+	]);
+	// Only the idle keys are read off the clock, so a tick re-renders the list
+	// only when an entry turns idle or stops being idle.
+	const idleKeys = useClockValue((now) =>
+		[...restTimes]
+			.flatMap(([key, since]) => (isIdle(since, now) ? [key] : []))
+			.join("\n"),
+	);
+	const idle = useMemo(
+		() =>
+			idleKeys.split("\n").flatMap((key) => {
+				const since = restTimes.get(key);
+				return since === undefined ? [] : [{ key, restingSince: since }];
+			}),
+		[idleKeys, restTimes],
+	);
 	const list = useMemo(
 		() =>
 			workViewList({
@@ -158,11 +234,12 @@ export function useWorkView(): WorkView {
 				needsYou: nextUp.needsYou.map((entry) => entry.agentId),
 				resultsToday: nextUp.results.map((entry) => entry.agentId),
 				ended,
+				idle,
 				projects,
 				depth,
 				grouping,
 			}),
-		[agents, shells, relations, nextUp, ended, projects, depth, grouping],
+		[agents, shells, relations, nextUp, ended, idle, projects, depth, grouping],
 	);
 	return useMemo(
 		() => ({

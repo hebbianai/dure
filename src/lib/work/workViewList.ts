@@ -4,14 +4,18 @@
 // were started from. Who manages whom comes only from the relation owner
 // (agentRelations.ts), who needs a person only from the needs-person order
 // Next up keeps, what has a result only from agentResult, and which trees
-// fold as ended only from the shared fold rule (endedFold.ts); this module
-// arranges what they say. Missing facts never exclude an entry: without a
-// manager this list shows it is a top-level row in its project, without a
-// project it is in the no-project group, and an ended tree is folded at the
-// bottom of its group, never left out. The module imports no store, i18n or
-// React.
+// fold as ended only from the shared fold rule (endedFold.ts), and what is
+// idle only from agentIdle; this module arranges what they say. Missing facts
+// never exclude an entry: without a manager this list shows it is a top-level
+// row in its project, without a project it is in the no-project group, and a
+// tree that ended or that has rested for over an hour is folded at the bottom
+// of its group, never left out. The module imports no store, i18n or React.
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
-import { type EndedFoldFacts, foldsAsEnded } from "@/lib/agents/relations/endedFold";
+import {
+	type EndedFoldFacts,
+	foldsAsEnded,
+	foldsWholeTree,
+} from "@/lib/agents/relations/endedFold";
 
 /** Top level lists only the agents with no manager, each summing up what it
  * manages on its own row; Expand all lists every agent under its manager. */
@@ -44,17 +48,32 @@ export interface WorkViewListFacts {
 	/** Entries whose row reads Exited: their session is gone. An entry whose
 	 * state is unknown is not among them. */
 	readonly ended: readonly string[];
+	/** Entries resting since over an hour ago (agentIdle), each with when it
+	 * came to rest. */
+	readonly idle: readonly {
+		readonly key: string;
+		readonly restingSince: number;
+	}[];
 	/** Registered projects, in the order the person keeps them. */
 	readonly projects: readonly { readonly id: string; readonly name: string }[];
 	readonly depth: WorkDepth;
 	readonly grouping: WorkGrouping;
 }
 
+/** What a fold holds: a group's trees resting since over an hour ago, a
+ * group's ended trees, or today's results below every group. */
+export type WorkListFoldKind = "idle" | "ended" | "resultsToday";
+
+type WorkGroupFoldKind = Exclude<WorkListFoldKind, "resultsToday">;
+/** The folds every group has, in the order they follow its open rows. */
+const GROUP_FOLDS: readonly WorkGroupFoldKind[] = ["idle", "ended"];
+
 /** A folded part of the list: its rows show only while the person has it
  * open. */
 export interface WorkListFold {
 	/** The identity its open state is kept under. */
 	readonly key: string;
+	readonly kind: WorkListFoldKind;
 	readonly rows: readonly WorkListRow[];
 }
 
@@ -71,9 +90,9 @@ export function workGroupKey(
 	return projectId === undefined ? "no-project" : `project:${projectId}`;
 }
 
-/** The key of a group's Ended fold. */
-export function endedFoldKey(groupKey: string): string {
-	return `ended:${groupKey}`;
+/** The key of one of a group's folds, such as `ended:project:<id>`. */
+export function workFoldKey(kind: WorkGroupFoldKind, groupKey: string): string {
+	return `${kind}:${groupKey}`;
 }
 
 export interface WorkListRow {
@@ -93,10 +112,11 @@ interface WorkListGroup {
 	readonly projectId?: string;
 	readonly projectName?: string;
 	readonly rows: readonly WorkListRow[];
-	/** Trees in which every agent ended, folded at the bottom of the group.
-	 * A tree with anything working, unknown, needing a person or with a
-	 * result today stays in `rows`. */
-	readonly ended: WorkListFold;
+	/** Below its rows: the trees resting since over an hour ago, most recently
+	 * come to rest first, then the trees in which every agent ended. A
+	 * tree with anything needing a person or with a result today stays in
+	 * `rows`. */
+	readonly folds: readonly WorkListFold[];
 }
 
 export interface WorkViewList {
@@ -107,6 +127,19 @@ export interface WorkViewList {
 	/** Results since the start of the day, folded. An entry that needs a
 	 * person is listed there instead. */
 	readonly resultsToday: WorkListFold;
+}
+
+/** The latest of a tree's times; absent when it has none. */
+function latestOf(
+	tree: readonly string[],
+	times: ReadonlyMap<string, number>,
+): number | undefined {
+	let latest: number | undefined;
+	for (const key of tree) {
+		const at = times.get(key);
+		if (at !== undefined && (latest === undefined || at > latest)) latest = at;
+	}
+	return latest;
 }
 
 /** One entry's subtree below its own row, depth first in start order. */
@@ -153,14 +186,32 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	const listed = new Set(project.keys());
 	const needsYou = facts.needsYou.filter((key) => listed.has(key));
 	const waiting = new Set(needsYou);
-	// The shared fold rule decides which trees end (endedFold.ts); news here
-	// is what a person must answer and today's results.
-	const foldFacts: EndedFoldFacts = {
-		ended: new Set([
-			...facts.ended,
-			...facts.shells.flatMap((shell) => (shell.runsProvider ? [] : [shell.key])),
-		]),
-		news: new Set([...waiting, ...facts.resultsToday]),
+	// A tree folds only when every entry in it is no news: nothing a person
+	// must answer and no result today. It folds into Ended by the shared rule
+	// (endedFold.ts), and otherwise into Idle when every entry is idle, by the
+	// same whole-tree rule, so a tree that ended is Ended even though it is
+	// idle too. A shell with no provider running in it has no state of its
+	// own, so it is as ended and as idle as what it started.
+	const stateless = facts.shells.flatMap((shell) =>
+		shell.runsProvider ? [] : [shell.key],
+	);
+	const news = new Set([...waiting, ...facts.resultsToday]);
+	const endedFacts: EndedFoldFacts = {
+		ended: new Set([...facts.ended, ...stateless]),
+		news,
+	};
+	const restingSince = new Map(
+		facts.idle.map((entry) => [entry.key, entry.restingSince]),
+	);
+	const idleFacts = {
+		takes: new Set([...restingSince.keys(), ...stateless]),
+		news,
+	};
+	const foldOf = (root: string): WorkGroupFoldKind | undefined => {
+		if (foldsAsEnded(facts.relations, root, endedFacts)) return "ended";
+		return foldsWholeTree(facts.relations, root, idleFacts)
+			? "idle"
+			: undefined;
 	};
 	const rowsFor = (keys: readonly string[]): WorkListRow[] =>
 		keys.flatMap((key) => [
@@ -172,14 +223,37 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		keys: readonly string[],
 	): WorkListGroup => {
 		const open: string[] = [];
-		const folded: string[] = [];
+		const folded: Record<
+			WorkGroupFoldKind,
+			{ key: string; restingSince?: number }[]
+		> = { idle: [], ended: [] };
 		for (const key of keys) {
-			(foldsAsEnded(facts.relations, key, foldFacts) ? folded : open).push(key);
+			const kind = foldOf(key);
+			if (kind === undefined) open.push(key);
+			else if (kind === "ended") folded.ended.push({ key });
+			else {
+				const tree = [
+					key,
+					...subtreeRows(facts.relations, key).map((row) => row.key),
+				];
+				folded.idle.push({ key, restingSince: latestOf(tree, restingSince) });
+			}
 		}
+		// Idle trees by when they last came to rest, so the longest at rest
+		// is last. Every idle tree has an entry with a rest time (a shell
+		// without a provider is listed only for what it started); ended trees
+		// keep start order.
+		folded.idle.sort(
+			(left, right) => (right.restingSince ?? 0) - (left.restingSince ?? 0),
+		);
 		return {
 			...identity,
 			rows: rowsFor(open),
-			ended: { key: endedFoldKey(identity.key), rows: rowsFor(folded) },
+			folds: GROUP_FOLDS.map((kind) => ({
+				key: workFoldKey(kind, identity.key),
+				kind,
+				rows: rowsFor(folded[kind].map((tree) => tree.key)),
+			})),
 		};
 	};
 
@@ -201,7 +275,11 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 			if (keys) {
 				groups.push(
 					group(
-						{ key: workGroupKey("project", id), projectId: id, projectName: name },
+						{
+							key: workGroupKey("project", id),
+							projectId: id,
+							projectName: name,
+						},
 						keys,
 					),
 				);
@@ -209,7 +287,9 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		}
 		const unassigned = rootsByGroup.get(undefined);
 		if (unassigned) {
-			groups.push(group({ key: workGroupKey("project", undefined) }, unassigned));
+			groups.push(
+				group({ key: workGroupKey("project", undefined) }, unassigned),
+			);
 		}
 	}
 
@@ -218,6 +298,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		groups,
 		resultsToday: {
 			key: RESULTS_TODAY_FOLD_KEY,
+			kind: "resultsToday",
 			rows: facts.resultsToday
 				.filter((key) => listed.has(key) && !waiting.has(key))
 				.map((key) => ({ key, level: 0 })),
@@ -227,7 +308,10 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 
 /** The keys of every fold the list has, empty or not. */
 export function workListFoldKeys(list: WorkViewList): readonly string[] {
-	return [...list.groups.map((group) => group.ended.key), list.resultsToday.key];
+	return [
+		...list.groups.flatMap((group) => group.folds.map((fold) => fold.key)),
+		list.resultsToday.key,
+	];
 }
 
 /** Every row the list shows, in reading order, for keyboard movement. A
@@ -251,7 +335,7 @@ export function workListOrder(
 	add(list.needsYou);
 	for (const group of list.groups) {
 		add(group.rows);
-		addFold(group.ended);
+		for (const fold of group.folds) addFold(fold);
 	}
 	addFold(list.resultsToday);
 	return keys;

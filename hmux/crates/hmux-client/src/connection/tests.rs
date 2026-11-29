@@ -3640,6 +3640,10 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
             assert_eq!(target.expected_provider_id, "codex");
             assert_eq!(target.expected_conversation_id, "conversation-1");
             assert_eq!(target.accepts_input_while_working, asked && negotiated);
+            assert_eq!(
+                target.limit_hold_until_unix_ms, 0,
+                "the person's prompt is never held"
+            );
             write_opaque_payload(
                 &mut host,
                 &encode_record(
@@ -3678,6 +3682,74 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         assert_eq!(receipt.admitted_agent_runtime_revision(), Some(3));
         host_task.join().unwrap();
     }
+}
+
+/// An inbox wake declares the reset its sender knows; a Host that holds it at
+/// that provider limit names the hold with its own stable code and nothing
+/// written, so the sender retries once the limit resets or the conversation
+/// continues.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
+    use std::thread;
+    use terminal_state_protocol::{
+        InputReceipt, InputRefusalReason, InputRefused, TerminalStateRecord,
+        agent_prompt_input_intent, encode_record, input_intent, input_receipt,
+        terminal_state_record,
+    };
+
+    let (mut surface, mut host) = agent_prompt_surface();
+    let host_task = thread::spawn(move || {
+        let hello = host.read_frame(&codec()).unwrap().unwrap();
+        assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
+        let encoded = read_agent_prompt_payload(&mut host);
+        let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
+        let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
+            panic!("an agent message did not send an input intent");
+        };
+        let Some(input_intent::Intent::AgentPrompt(prompt)) = intent.intent else {
+            panic!("an agent message used ordinary terminal input");
+        };
+        let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) = prompt.target
+        else {
+            panic!("an agent message did not carry its exact target");
+        };
+        assert_eq!(target.limit_hold_until_unix_ms, 1_900_000_000_000);
+        assert!(!target.accepts_input_while_working);
+        write_opaque_payload(
+            &mut host,
+            &encode_record(
+                101,
+                &TerminalStateRecord {
+                    schema_minor: u32::from(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
+                    terminal_epoch: fence().terminal_epoch,
+                    through_output_seq: 8,
+                    state_revision: 3,
+                    body: Some(terminal_state_record::Body::InputReceipt(InputReceipt {
+                        in_reply_to_record_id: decoded.metadata.record_id,
+                        outcome: Some(input_receipt::Outcome::Refused(InputRefused {
+                            reason: InputRefusalReason::ProviderLimit as i32,
+                            detail: None,
+                        })),
+                    })),
+                },
+            )
+            .unwrap(),
+        );
+    });
+
+    let expected = crate::ProviderConversationIdentitySeed::new("codex", "conversation-1").unwrap();
+    let error = surface
+        .send_existing_agent_message_confirmed(
+            "read your inbox".into(),
+            &expected,
+            Some(1_900_000_000_000),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "hmux_input_held_at_limit");
+    assert_eq!(error.delivery_state(), "not_written");
+    host_task.join().unwrap();
 }
 
 #[cfg(feature = "terminal-state-stream")]

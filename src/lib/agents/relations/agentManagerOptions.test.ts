@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import {
+	type AgentManagerCandidateFacts,
+	agentManagerCandidateDetails,
+	agentManagerCandidates,
+} from "@/lib/agents/relations/agentManagerOptions";
+import { buildAgentRelations } from "@/lib/agents/relations/agentRelations";
+
+describe("agentManagerCandidates", () => {
+	const agents = [
+		{ id: "lead", projectId: "catchtype" },
+		{ id: "worker", projectId: "catchtype" },
+		{ id: "helper", projectId: "catchtype" },
+		{ id: "other", projectId: "dure" },
+		{ id: "solo", projectId: "catchtype" },
+		{ id: "busy", projectId: "catchtype" },
+	];
+	const relations = buildAgentRelations(
+		agents.map((agent) => agent.id),
+		[
+			{ child: "worker", manager: "lead", source: "run_parent_session" },
+			{ child: "helper", manager: "worker", source: "run_parent_session" },
+		],
+	);
+	const ids = (list: readonly { id: string }[]) =>
+		list.map((agent) => agent.id);
+
+	it("lists agents that manage others and working agents first, the rest after, each in start order", () => {
+		const options = agentManagerCandidates("solo", agents, relations, {
+			busy: "working",
+			helper: "waiting",
+		});
+		expect(options.manager).toBeUndefined();
+		expect(ids(options.likely)).toEqual(["lead", "worker", "busy"]);
+		expect(ids(options.rest)).toEqual(["helper"]);
+	});
+
+	it("keeps the current manager among the likely ones", () => {
+		const options = agentManagerCandidates("worker", agents, relations, {});
+		expect(options.manager).toBe("lead");
+		expect(ids(options.likely)).toEqual(["lead"]);
+		expect(ids(options.rest)).toEqual(["solo", "busy"]);
+	});
+
+	it("never offers an agent below it, which would close a cycle", () => {
+		const options = agentManagerCandidates("lead", agents, relations, {});
+		expect([...ids(options.likely), ...ids(options.rest)]).toEqual([
+			"solo",
+			"busy",
+		]);
+	});
+
+	it("offers nothing for an agent alone in its project or unknown", () => {
+		for (const agentId of ["other", "gone"]) {
+			const options = agentManagerCandidates(agentId, agents, relations, {});
+			expect([...options.likely, ...options.rest]).toEqual([]);
+		}
+	});
+});
+
+describe("agentManagerCandidateDetails", () => {
+	function candidate(
+		id: string,
+		title: string,
+		extra: Partial<AgentManagerCandidateFacts> = {},
+	): AgentManagerCandidateFacts {
+		return {
+			id,
+			title,
+			name: id,
+			branch: `branch-${id}`,
+			worktreePath: `/work/${id}`,
+			...extra,
+		};
+	}
+
+	it("tells a title apart by when it was last active, and shows nothing unseen", () => {
+		const details = agentManagerCandidateDetails([
+			candidate("lead", "Lead the batch", { activityAt: 1_000 }),
+			candidate("quiet", "Quiet"),
+		]);
+		expect(details.get("lead")).toEqual({ kind: "active", at: 1_000 });
+		expect(details.has("quiet")).toBe(false);
+	});
+
+	it("tells shared titles apart by branch, then folder, then name", () => {
+		const byBranch = agentManagerCandidateDetails([
+			candidate("a", "hanyeong", { activityAt: 1 }),
+			candidate("b", "hanyeong", { activityAt: 2 }),
+			candidate("c", "corpus"),
+		]);
+		expect(byBranch.get("a")).toEqual({ kind: "where", text: "branch-a" });
+		expect(byBranch.get("b")).toEqual({ kind: "where", text: "branch-b" });
+		expect(byBranch.has("c")).toBe(false);
+
+		const byFolder = agentManagerCandidateDetails([
+			candidate("a", "hanyeong", { branch: "main" }),
+			candidate("b", "hanyeong", { branch: "main" }),
+		]);
+		expect(byFolder.get("a")).toEqual({ kind: "where", text: "a" });
+
+		const byName = agentManagerCandidateDetails([
+			candidate("a", "hanyeong", { branch: "main", worktreePath: "/repo" }),
+			candidate("b", "hanyeong", { branch: "", worktreePath: "/repo" }),
+		]);
+		expect(byName.get("a")).toEqual({ kind: "where", text: "a" });
+		expect(byName.get("b")).toEqual({ kind: "where", text: "b" });
+	});
+});

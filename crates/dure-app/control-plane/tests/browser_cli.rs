@@ -1,5 +1,10 @@
 #![cfg(unix)]
 
+// Shared with the library's tests; this binary only writes scripts.
+#[allow(dead_code)]
+#[path = "../src/fixture_executable.rs"]
+mod fixture_executable;
+use fixture_executable::write_fixture_executable;
 #[path = "browser_cli/basic_actions.rs"]
 mod basic_actions;
 #[path = "browser_cli/captures.rs"]
@@ -88,9 +93,9 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-fn owner_file(path: &Path, data: &[u8], mode: u32) {
+fn owner_file(path: &Path, data: &[u8]) {
     fs::write(path, data).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 async fn cli(home: &Path, arguments: &[&str]) -> Result<Value, String> {
@@ -201,20 +206,15 @@ async fn fixture_with_installation(
         fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
     }
     let hmux = root.join("unused-hmux");
-    owner_file(&hmux, b"#!/bin/sh\nexit 1\n", 0o700);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     // The backend records its launch executable's identity. A small stand-in
     // keeps that independent of this debug test binary, whose size can pass
     // the backend's executable limit.
-    owner_file(
-        &root.join("dure-control-plane"),
-        b"#!/bin/sh\nexit 1\n",
-        0o700,
-    );
+    write_fixture_executable(root.join("dure-control-plane"), b"#!/bin/sh\nexit 1\n");
     if let Some(installation) = installation {
         owner_file(
             &root.join("browser/installation.json"),
             installation.to_string().as_bytes(),
-            0o600,
         );
     }
     let database = root.join("backend/application-state.sqlite3");
@@ -281,7 +281,7 @@ async fn serve_fixture(
                 "protocol":{"minimum":{"major":1,"minor":0},"maximum":{"major":1,"minor":0}},"capabilities":["browser.resource.v1","browser.query.v1","browser.wait.v1","browser.network.v1","browser.find.v1","browser.capture.v1","browser.files.v1","browser.tracing.v1"]},
             "deadlineMs":45000,
         }],
-    }).to_string().as_bytes(), 0o600);
+    }).to_string().as_bytes());
 
     (endpoint, server)
 }
@@ -434,7 +434,6 @@ async fn real_cli_uses_backend_host_and_durable_operation_journal() {
     owner_file(
         &root.join("backend-profiles.json"),
         &serde_json::to_vec(&profile).unwrap(),
-        0o600,
     );
     let recovered = captures::recover(&root).await;
     let recovered_downloads = downloads::recover(&root).await;

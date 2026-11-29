@@ -32,6 +32,10 @@ mod fresh_host;
 #[path = "managed_smoke/program_dialog.rs"]
 mod program_dialog;
 
+#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/provider_limit.rs"]
+mod provider_limit;
+
 use hmux_client::recovery_journal::{
     MANAGED_STOP_RECOVERY_ACTION, ManagedRehostResolutionLookup, RecoveryJournalGcPolicy,
     garbage_collect_completed_action, managed_create_ledger, resolve_managed_rehost_current,

@@ -14,11 +14,10 @@ async fn native_close_learned_conversation_uses_real_hmux() {
 
 async fn close_after_conversation_report(bound_conversation: Option<&str>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("fresh-native-close-agent").unwrap();
     let source = launch_conversation(&state, &hmux, "fresh-native-close-source", None).await;
@@ -134,11 +133,10 @@ async fn close_after_conversation_report(bound_conversation: Option<&str>) {
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn native_close_does_not_require_an_inspection_cli() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("native-close-without-inspector").unwrap();
     let source = launch_conversation(&state, &hmux, "close-without-inspector", None).await;
@@ -181,11 +179,10 @@ async fn native_close_recovers_an_unresponsive_host() {
 #[cfg(target_os = "macos")]
 async fn close_broken_ready_generation(retain_host: bool, provider_alive: bool) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("broken-ready-close-agent").unwrap();
     let source = launch_conversation(&state, &hmux, "broken-ready-close-source", None).await;
@@ -246,11 +243,10 @@ async fn close_broken_ready_generation(retain_host: bool, provider_alive: bool) 
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn native_close_does_not_require_the_workspace_directory() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("native-close-without-workspace").unwrap();
     let source = launch_conversation(&state, &hmux, "close-without-workspace", None).await;
@@ -283,11 +279,10 @@ async fn native_close_does_not_require_the_workspace_directory() {
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn native_close_recovers_after_an_older_conversation_fenced_attempt() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("native-close-after-upgrade").unwrap();
     let source = launch_conversation(&state, &hmux, "close-after-upgrade", None).await;

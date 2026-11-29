@@ -40,7 +40,7 @@ export function isAgentRunParentAgent(
 }
 
 /** The wire and persisted shape of an Agent parent: exactly `{ agentId }`. */
-function parseAgentRunParentAgentV1(
+export function parseAgentRunParentAgentV1(
 	value: unknown,
 ): AgentRunParentAgentV1 | undefined {
 	const candidate = asRecord(value);
@@ -109,10 +109,12 @@ export function agentRunParentKey(parent: AgentRunParentRefV1): string {
 
 /** How a Run parent names a lead: `session` is the Agent bound to the parent
  * Session now, `recorded` the Agent that owned it when this client first
- * projected the Run, and `shell` a plain shell showing the Session, which
- * no Agent is bound to. */
+ * projected the Run, `shell` a plain shell showing the Session, or whose pane
+ * showed it before its Session was replaced, and `pane` the Agent a pane
+ * that showed it became (a converted shell). The last two count only when no
+ * Agent is bound to the Session. */
 export type AgentRunLead<A, S = never> =
-	| { readonly lead: A; readonly by: "session" | "recorded" }
+	| { readonly lead: A; readonly by: "session" | "recorded" | "pane" }
 	| { readonly lead: S; readonly by: "shell" };
 
 /** A plain shell that shows an Hmux Session: a lead below every Agent. */
@@ -120,24 +122,36 @@ export interface AgentRunShellHolder {
 	readonly session: AgentRunParentSessionV1;
 }
 
+/** A Session a pane showed before the one it shows now, held by what that
+ * pane is now: the shell it shows, or the Agent it became. */
+export interface AgentRunPastSession<S> {
+	readonly session: AgentRunParentSessionV1;
+	readonly holder: { readonly shell: S } | { readonly agentId: string };
+}
+
 /** Index who holds each Session once; list each worker's leads against it,
  * most direct first. A lead is the one other Agent whose runtime binding is
  * the parent Session; the Agent recorded at first projection follows, so the
  * link survives the lead being rehosted; a shell showing the Session comes
- * last, and only when no Agent is bound to it. A Session two other Agents
- * claim names no Agent lead: which of them started the worker is unknown. An
- * Agent parent names its manager directly, and the relation facts read it as
- * it is (agentRelationFacts.ts), so it lists no Session leads here. */
+ * last, or else what a pane that showed it before is now, and only when no
+ * Agent is bound to it. A Session two other Agents claim names no Agent
+ * lead: which of them started the worker is unknown. An Agent parent names
+ * its manager directly, and the relation facts read it as it is
+ * (agentRelationFacts.ts), so it lists no Session leads here. */
 export function createAgentRunLeadsResolver<
 	A extends RunParentedAgent,
 	S extends AgentRunShellHolder = never,
 >(
 	agents: readonly A[],
 	shells: readonly S[] = [],
+	pastSessions: readonly AgentRunPastSession<S>[] = [],
 ): (
 	agent: Pick<RunParentedAgent, "id" | "runParent">,
 ) => readonly AgentRunLead<A, S>[] {
-	const holders = new Map<string, { agents: A[]; shell?: S }>();
+	const holders = new Map<
+		string,
+		{ agents: A[]; shell?: S; past?: AgentRunPastSession<S>["holder"] }
+	>();
 	const holderOf = (session: AgentRunParentSessionV1) => {
 		const key = agentRunParentKey(session);
 		let holder = holders.get(key);
@@ -153,6 +167,7 @@ export function createAgentRunLeadsResolver<
 		if (agent.runtimeBinding) holderOf(agent.runtimeBinding).agents.push(agent);
 	}
 	for (const shell of shells) holderOf(shell.session).shell ??= shell;
+	for (const past of pastSessions) holderOf(past.session).past ??= past.holder;
 	return (agent) => {
 		const parent = agent.runParent;
 		if (!parent || isAgentRunParentAgent(parent)) return [];
@@ -173,8 +188,15 @@ export function createAgentRunLeadsResolver<
 			leads.push({ lead: recorded, by: "recorded" });
 		}
 		// A Session an Agent is bound to stays that Agent's.
-		if (holder?.shell && holder.agents.length === 0) {
-			leads.push({ lead: holder.shell, by: "shell" });
+		if (!holder || holder.agents.length > 0) return leads;
+		const successor = holder.shell ? { shell: holder.shell } : holder.past;
+		if (successor && "shell" in successor) {
+			leads.push({ lead: successor.shell, by: "shell" });
+		} else if (successor) {
+			const lead = byId.get(successor.agentId);
+			if (lead && lead.id !== agent.id && lead !== recorded) {
+				leads.push({ lead, by: "pane" });
+			}
 		}
 		return leads;
 	};

@@ -42,7 +42,8 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
       } } : { ok: true, input: {
         sessionId: "session-1", workspaceId: "workspace-1",
         receipt: { terminalEpoch: "epoch-1",
-          text: { recordId: "41", state: "written_to_pty" },
+          // An Enter on its own carries no text record.
+          text: payload.text ? { recordId: "41", state: "written_to_pty" } : null,
           submit: payload.enter ? { recordId: atomic ? "41" : "42", state: "written_to_pty" } : null,
           ...(atomic ? { atomic: true } : {}),
           ...(guarded ? { draftGuarded: atomic } : {}) },
@@ -56,8 +57,8 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
       runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local",
         sessionId: "session-1", workspaceId: "workspace-1" },
     }) }]);
-  const run = (args, stdin = "") => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, "send", ...args], {
+  const runCommand = (command, args, stdin = "") => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, command, ...args], {
       env: { PATH: process.env.PATH, HOME: root, DURE_HOME: root,
         DURE_APP_CHANNEL: "stable", DURE_HMUX_BIN: join(root, "no-hmux"),
         HMUX_DISCOVERY_ROOT: join(root, "discovery") },
@@ -71,7 +72,9 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
     child.on("close", (code) => resolve({ code, stdout, stderr }));
     child.stdin.end(stdin);
   });
-  return { root, run, requests };
+  const run = (args, stdin) => runCommand("send", args, stdin);
+  const enter = (args) => runCommand("enter", args);
+  return { root, run, enter, requests };
 }
 
 // The CLI under test runs outside any managed Session.
@@ -311,6 +314,7 @@ describe("scriptable dure send input", () => {
     // The override is named with its cost, never offered as the routine retry.
     expect(result.stderr).toContain("--ignore-draft writes anyway, even into an open prompt");
     expect(result.stderr).not.toContain("resend with --ignore-draft");
+    expect(result.stderr).not.toContain("--no-enter");
     expect(requests).toHaveLength(1);
     expect(requests[0].payload.draftGuardWaitMs).toBe(3_000);
   });
@@ -322,5 +326,89 @@ describe("scriptable dure send input", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("stale_generation");
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe("dure enter", () => {
+  const TARGET = { schemaVersion: 1, targetPanelId: "agent:agent-1", hostId: "local",
+    sessionId: "session-1", workspaceId: "workspace-1" };
+
+  it("writes its Enter through the Host draft guard by default", async () => {
+    const { enter, requests } = await fixture();
+    const result = await enter(["worker", "--idempotency-key", "enter-1"]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("Sent Enter to worker");
+    expect(requests).toEqual([{ path: "/hmux/input", authorization: "Bearer fixture-token", payload: {
+      target: TARGET, text: "", enter: true, idempotencyKey: "enter-1", draftGuardWaitMs: 30_000,
+    } }]);
+  });
+
+  it.each([
+    [["--draft-wait", "4"], 4_000],
+    [["--draft-wait", "0"], 0],
+    [["--ignore-draft"], undefined],
+  ])("takes the dure send draft options %j", async (options, waitMs) => {
+    const { enter, requests } = await fixture();
+    const result = await enter(["worker", ...options]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].payload.draftGuardWaitMs).toBe(waitMs);
+  });
+
+  it.each([
+    [["--draft-wait", "4", "--ignore-draft"], "Choose either --draft-wait or --ignore-draft"],
+    [["--draft-wait", "61"], "--draft-wait requires whole seconds from 0 to 60"],
+  ])("rejects %j before delivery", async (options, message) => {
+    const { enter, requests } = await fixture();
+    const result = await enter(["worker", ...options]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain(message);
+    expect(requests).toEqual([]);
+  });
+
+  it("reports a refusal as not written, without offering a tracked message", async () => {
+    const { enter, requests } = await fixture({ refused: true, refusal: {
+      code: "hmux_input_draft_pending",
+      message: "the target terminal is reserved for its user; nothing was written",
+      deliveryState: "not_written",
+    } });
+    const result = await enter(["worker", "--draft-wait", "2"]);
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("hmux_input_draft_pending");
+    expect(result.stderr).toContain("after waiting 2s");
+    expect(result.stderr).toContain("or another dialog, that only they should answer");
+    expect(result.stderr).toContain("--ignore-draft writes anyway, even into an open prompt");
+    // A caller's own --no-enter text never clears by waiting; the override is its way out.
+    expect(result.stderr).toContain("or to submit text you sent with dure send --no-enter");
+    expect(result.stderr).toContain("so no wait clears it");
+    expect(result.stderr).not.toContain("--track");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("warns when an app that predates the guard sends an ordinary Enter", async () => {
+    const { enter, requests } = await fixture({ appCapabilities: [] });
+    const result = await enter(["worker"]);
+    expect(result.code).toBe(0);
+    expect(requests[0].payload).not.toHaveProperty("draftGuardWaitMs");
+    expect(result.stderr).toContain("dure enter: warning: worker was sent without waiting");
+    expect(result.stderr).toContain("Restart the updated Dure app");
+  });
+
+  it("warns when the session's Host answers the guarded Enter with ordinary input", async () => {
+    const { enter } = await fixture({ unguardedHost: true });
+    const result = await enter(["worker"]);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain("dure enter: warning: worker was sent without waiting");
+    expect(result.stderr).toContain("Restart that session");
+  });
+
+  it.each([[["--help"]], [["-h"]]])("prints its own help for %j", async (args) => {
+    const { enter, requests } = await fixture();
+    const result = await enter(args);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("Usage: dure enter <name> [options]");
+    expect(result.stdout).toContain("Text sent with dure send --no-enter is such");
+    expect(requests).toEqual([]);
   });
 });

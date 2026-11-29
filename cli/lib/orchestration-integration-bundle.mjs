@@ -13,7 +13,7 @@ const DELIVERY_PACKAGE_PREFIX = "dure.orchestration.integration-package/v1\0";
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 
-const INTEGRATION_METADATA_NAMES = Object.freeze([
+export const INTEGRATION_METADATA_NAMES = Object.freeze([
   "SKILL.md",
   "mcp.json",
   "lifecycle.json",
@@ -63,6 +63,12 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-transport.mjs",
   "background-work-summary.mjs",
   "deferred-wake.mjs",
+]);
+
+// A remote delivery also carries the installer its runner imports.
+export const ORCHESTRATION_DELIVERY_INSTALLER_NAMES = Object.freeze([
+  "orchestration-integration.mjs",
+  "orchestration-integration-bundle.mjs",
 ]);
 
 const DELIVERY_RUNNER = `import fs from "node:fs";
@@ -260,18 +266,10 @@ export function createOrchestrationIntegrationDeliveryPackage(
       path: `${binaryPrefix}/dure.mjs`,
       content: Buffer.from("#!/usr/bin/env node\n", "utf8"),
     },
-    {
-      path: `${binaryPrefix}/lib/orchestration-integration.mjs`,
-      content: fs.readFileSync(
-        path.join(cliRoot, "lib", "orchestration-integration.mjs"),
-      ),
-    },
-    {
-      path: `${binaryPrefix}/lib/orchestration-integration-bundle.mjs`,
-      content: fs.readFileSync(
-        path.join(cliRoot, "lib", "orchestration-integration-bundle.mjs"),
-      ),
-    },
+    ...ORCHESTRATION_DELIVERY_INSTALLER_NAMES.map((name) => ({
+      path: `${binaryPrefix}/lib/${name}`,
+      content: fs.readFileSync(path.join(cliRoot, "lib", name)),
+    })),
     {
       path: "request.json",
       content: Buffer.from(

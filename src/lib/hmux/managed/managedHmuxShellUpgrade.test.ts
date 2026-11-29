@@ -42,6 +42,7 @@ vi.mock("@/lib/theme/themePreference", () => ({
 }));
 
 import { tryUpgradeManagedHmuxShell } from "@/lib/hmux/managed/managedHmuxShellUpgrade";
+import { paneBindingLineage } from "@/lib/terminal/paneBindingLineage";
 import {
 	hmuxLocalBinding,
 	hmuxManagedBinding,
@@ -174,7 +175,21 @@ describe("managed Hmux shell upgrade", () => {
 				runtime: "hmux_managed_v1",
 				stopFence: targetFence,
 			},
+			bindingLineage: {
+				sessions: [
+					{
+						sessionId: sourceBinding.sessionId,
+						workspaceId: sourceBinding.workspaceId,
+					},
+				],
+			},
 		});
+		expect(paneBindingLineage(panel.params)).toEqual([
+			{
+				sessionId: sourceBinding.sessionId,
+				workspaceId: sourceBinding.workspaceId,
+			},
+		]);
 		expect(panel.api.setActive).not.toHaveBeenCalled();
 		expect(mocks.stopManagedCreateChain).toHaveBeenCalledWith(
 			sourceBinding.createIdempotencyKey,

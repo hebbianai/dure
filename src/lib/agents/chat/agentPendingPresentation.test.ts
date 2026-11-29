@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import {
 	buildPendingQuestionAnswers,
+	PENDING_REQUEST_DISPLAY_STATE,
 	parsePendingPermissionPresentation,
 	parsePendingQuestions,
 } from "@/lib/agents/chat/agentPendingPresentation";
 
 describe("agent pending-request presentation", () => {
+	it("marks every pending request with the needs-you state its agent's row shows", () => {
+		expect(PENDING_REQUEST_DISPLAY_STATE).toEqual({
+			permission: "blocked",
+			question: "input",
+		});
+		for (const state of Object.values(PENDING_REQUEST_DISPLAY_STATE)) {
+			expect(AGENT_STATUS_MARK[state].tone).toBe("attention");
+		}
+	});
+
 	it("projects provider permission copy without treating it as approval authority", () => {
 		expect(
 			parsePendingPermissionPresentation({

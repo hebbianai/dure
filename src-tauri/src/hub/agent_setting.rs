@@ -36,10 +36,9 @@ pub type PendingAgentSetting = super::roundtrip::PendingRoundTrips<HubAgentSetti
 impl super::roundtrip::RoundTrip for HubAgentSettingResult {
     const PREFIX: &'static str = "agent-setting";
     const EVENT: &'static str = "hub://agent-setting";
-    /// Setting a field on the Agent record takes the screen a frame. Well
-    /// inside the phone's read timeout (`hub_client::REQUEST_TIMEOUT`, 20 s),
-    /// so a silent screen reaches the person as `screen_silent`, not as the
-    /// phone giving up on the hub.
+    /// Setting a field on the Agent record takes the screen a frame, so a
+    /// silent screen is told sooner than the work kinds'
+    /// [`super::roundtrip::ROUND_TRIP_DEADLINE`].
     const DEADLINE: Duration = Duration::from_secs(8);
 
     fn undeliverable() -> Self {

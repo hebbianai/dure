@@ -52,7 +52,6 @@
   "scripts/lib/git-integration.mjs",
   "scripts/lib/hmux-app-stage-admission.mjs",
   "scripts/lib/unix-process-tools.mjs",
-  "scripts/lib/hmux-version-gc.mjs",
   "scripts/lib/process-identity.mjs",
   "scripts/lib/windows-process-identity.mjs",
   "scripts/lib/windows-process-job.mjs",

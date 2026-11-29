@@ -1,11 +1,13 @@
 // The client's relation facts, read from its Agents and its plain shells,
-// and the forest they build. Every edge today is a Run parent the client
-// recorded when it presented the Run (agentRunParent.ts) — the parent Agent,
-// the parent Session's lead, or the plain shell showing that Session — so
-// nothing here reads a backend or persists anything. The forest is
-// rebuilt only when what it reads changes — Agent ids and order, Run parents,
-// runtime Sessions and the shells' Sessions — so a title, attention or
-// output change never rebuilds it.
+// and the forest they build. An edge is where a person put the Agent
+// (agentManagerChoice.ts), or a Run parent the client recorded when it
+// presented the Run (agentRunParent.ts) — the parent Agent, the parent
+// Session's lead, the plain shell showing that Session, or what a pane that
+// showed it before is now — so nothing here reads a backend or persists
+// anything. The forest is rebuilt only when what it reads changes — Agent ids
+// and order, manager choices, Run parents, runtime Sessions, the shells'
+// Sessions and the panes' past Sessions — so a title, attention or output
+// change never rebuilds it.
 import {
 	type AgentRunLead,
 	agentRunParentKey,
@@ -13,6 +15,7 @@ import {
 	isAgentRunParentAgent,
 	type RunParentedAgent,
 } from "@/lib/agents/agentRunParent";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
 	type AgentRelationEdge,
 	type AgentRelationSource,
@@ -20,16 +23,22 @@ import {
 	buildAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
 import {
+	pastSessionHolderKey,
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { shellPaneProvider } from "@/lib/spaces/shellRow";
 import type { AppState } from "@/store";
 
+/** What the forest reads of an Agent. */
+interface RelationAgent extends RunParentedAgent {
+	readonly managerChoice?: AgentManagerChoiceV1;
+}
+
 /** What the forest is built from: the Agents in start order, and the plain
- * shells that can be a lead. */
+ * shells and past Sessions that can name a lead. */
 export interface AgentRelationFacts {
-	readonly agents: readonly RunParentedAgent[];
+	readonly agents: readonly RelationAgent[];
 	readonly shells: ShellRelationNodeIndex;
 }
 
@@ -39,17 +48,33 @@ const RUN_LEAD_SOURCE: Readonly<
 	session: "run_parent_session",
 	recorded: "run_parent_recorded",
 	shell: "run_parent_shell",
+	// The Agent a shell was converted into is still the shell the Run was
+	// started in.
+	pane: "run_parent_shell",
 };
 
-/** Every relation fact these Agents record, with its source. A Run parent
- * that names an Agent is that fact as it is; an Agent outside this client's
- * list leaves the worker a root (buildAgentRelations). */
+/** Every relation fact these Agents record, with its source. A person's
+ * choice and a Run parent that name an Agent are that fact as they are; an
+ * Agent outside this client's list leaves the worker a root
+ * (buildAgentRelations). */
 export function agentRelationEdges(
 	facts: AgentRelationFacts,
 ): AgentRelationEdge[] {
-	const leadsOf = createAgentRunLeadsResolver(facts.agents, facts.shells.nodes);
+	const leadsOf = createAgentRunLeadsResolver(
+		facts.agents,
+		facts.shells.nodes,
+		facts.shells.pastSessions,
+	);
 	const edges: AgentRelationEdge[] = [];
 	for (const agent of facts.agents) {
+		const choice = agent.managerChoice;
+		if (choice && "agentId" in choice) {
+			edges.push({
+				child: agent.id,
+				manager: choice.agentId,
+				source: "person_chosen",
+			});
+		}
 		const parent = agent.runParent;
 		if (parent && isAgentRunParentAgent(parent)) {
 			edges.push({
@@ -81,17 +106,28 @@ function relationProjection({
 		const binding = agent.runtimeBinding;
 		projection.push(
 			agent.id,
+			agent.managerChoice === undefined
+				? undefined
+				: JSON.stringify(agent.managerChoice),
 			agent.runParent === undefined
 				? undefined
 				: JSON.stringify(agent.runParent),
 			binding === undefined ? undefined : agentRunParentKey(binding),
 		);
 	}
-	// The count keeps an Agent's facts from ever reading as a shell's. A shell
-	// never has a parent, and its key is its Session, so the key is all it
-	// adds.
+	// The counts keep an Agent's facts from ever reading as a shell's, and a
+	// shell's from reading as a past Session's. A shell never has a parent,
+	// and its key is its Session, so the key is all it adds; a past Session
+	// adds itself and what holds it.
 	projection.push(String(agents.length));
 	for (const shell of shells.nodes) projection.push(shell.key);
+	projection.push(String(shells.nodes.length));
+	for (const past of shells.pastSessions) {
+		projection.push(
+			agentRunParentKey(past.session),
+			pastSessionHolderKey(past.holder),
+		);
+	}
 	return projection;
 }
 
@@ -124,6 +160,11 @@ export function agentRelationsOf(facts: AgentRelationFacts): AgentRelations {
 			...facts.shells.nodes.map((shell) => shell.key),
 		],
 		agentRelationEdges(facts),
+		facts.agents
+			.filter(
+				(agent) => agent.managerChoice && "topLevel" in agent.managerChoice,
+			)
+			.map((agent) => agent.id),
 	);
 	cache = { projection, relations };
 	return relations;

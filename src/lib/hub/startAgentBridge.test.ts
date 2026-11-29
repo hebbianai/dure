@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	answerHubStartAgent,
 	type HubStartAgentReply,
@@ -27,12 +27,17 @@ function ports(overrides: Partial<StartAgentPorts> = {}) {
 
 const press = {
 	request_id: "start-agent-1",
+	answer_within_ms: 16_000,
 	target_id: "s1 p1",
 	kind_id: "claude",
 	action_id: "act-1",
 };
 
 describe("answerHubStartAgent", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
 	it("starts the agent at the seat the phone pressed", async () => {
 		const start = vi.fn(async () => ({ agentId: "a1" }));
 		const { ports: p, replies } = ports({ start });
@@ -46,10 +51,29 @@ describe("answerHubStartAgent", () => {
 			// Absent on the wire means yes — an older phone that says nothing
 			// must not have its agent put inside somebody's own checkout.
 			useWorktree: true,
+			answerBy: expect.any(Number),
 		});
 		expect(replies).toEqual([
 			{ started: true, agentId: "a1", sessionId: "sess-1" },
 		]);
+	});
+
+	/**
+	 * The saga's watch ends inside the hub's deadline, counted from when the
+	 * press arrived rather than when the saga began: bringing the space up
+	 * spends the same budget, and an answer after the hub stops listening
+	 * reaches nobody.
+	 */
+	it("stops watching the saga before the hub stops listening", async () => {
+		vi.spyOn(Date, "now").mockReturnValue(1_000);
+		const start = vi.fn(async () => ({ agentId: "a1" }));
+		const { ports: p } = ports({ start });
+
+		await answerHubStartAgent(press, p);
+
+		const [plan] = start.mock.calls[0] as unknown as [{ answerBy: number }];
+		expect(plan.answerBy).toBeGreaterThan(1_000);
+		expect(plan.answerBy).toBeLessThan(1_000 + press.answer_within_ms);
 	});
 
 	it("registers a browsed folder and keeps the chosen space", async () => {

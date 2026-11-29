@@ -30,7 +30,11 @@ import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntim
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
-import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
+import {
+	shellPaneSession,
+	shellPaneState,
+	shellPaneTitle,
+} from "@/lib/spaces/shellRow";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import {
 	createSpacesPaneProjection,
@@ -401,10 +405,15 @@ export function useSpaces() {
 				hmuxSessionName: metadataKey
 					? sessionNameByMetadataKey[metadataKey]
 					: undefined,
-				/** Whether the Host lists the pane's own session as ended. */
-				hmuxSessionEnded: metadataKey
-					? endedByMetadataKey[metadataKey] === true
-					: false,
+				/** A plain shell's mark, read as the rest watch reads it. */
+				shellState: shell
+					? shellPaneState(space, {
+							sessionAgentPin,
+							sessionAgent,
+							sessionAgentRuntimeState,
+							endedSessions: endedByMetadataKey,
+						})
+					: undefined,
 				managedPromotion,
 				/** hmux host 빌드(version+git12) — 다중 빌드 공존 가시화 (tooltip용) */
 				hostBuild: metadataKey

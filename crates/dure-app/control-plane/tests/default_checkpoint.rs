@@ -1,3 +1,6 @@
+#[path = "../src/fixture_executable.rs"]
+mod fixture_executable;
+use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
 use recovery_output::{is_recovering_output, output_with_recovery};
@@ -121,7 +124,6 @@ fn start_backend_fixture_with_shutdown_fault(
     write_owner_file(
         &backend_root.join("control-plane.json"),
         format!("{descriptor}\n").as_bytes(),
-        false,
     );
     let generation = generation.to_string();
     let capabilities = capabilities
@@ -252,7 +254,6 @@ fn start_schema_four_backend(
     write_owner_file(
         &backend_root.join("control-plane.json"),
         format!("{descriptor}\n").as_bytes(),
-        false,
     );
     let generation = generation.to_string();
     let capabilities = capabilities
@@ -313,11 +314,11 @@ fn repository_build_identity_manifest() -> Value {
     .unwrap()
 }
 
-fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
+fn write_owner_file(path: &Path, source: &[u8]) {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(if executable { 0o700 } else { 0o600 })
+        .mode(0o600)
         .open(path)
         .unwrap();
     file.write_all(source).unwrap();
@@ -327,8 +328,8 @@ fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
 fn write_provider_runtime_integration_fixture(root: &Path) {
     let codex_notify = root.join("managed-codex-notify.sh");
     let claude_settings = root.join("managed-claude-settings.json");
-    write_owner_file(&codex_notify, b"#!/bin/sh\nexit 0\n", true);
-    write_owner_file(&claude_settings, b"{}\n", false);
+    write_fixture_executable(&codex_notify, b"#!/bin/sh\nexit 0\n");
+    write_owner_file(&claude_settings, b"{}\n");
     let document = ProviderRuntimeIntegrationsV1 {
         schema_version: PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
         channel: "stable".into(),
@@ -351,7 +352,6 @@ fn write_provider_runtime_integration_fixture(root: &Path) {
     write_owner_file(
         &root.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1),
         &serde_json::to_vec(&document).unwrap(),
-        false,
     );
     // Spawn admission resolves each provider executable on the control
     // plane's PATH. Install the two providers this fixture integrates on the
@@ -359,10 +359,9 @@ fn write_provider_runtime_integration_fixture(root: &Path) {
     let providers = root.join(FIXTURE_PROVIDER_DIRECTORY);
     fs::create_dir(&providers).unwrap();
     for provider in ["codex", "claude"] {
-        write_owner_file(
-            &providers.join(provider),
+        write_fixture_executable(
+            providers.join(provider),
             b"#!/bin/sh\necho 'fixture provider must not run' >&2\nexit 97\n",
-            true,
         );
     }
 }
@@ -376,7 +375,7 @@ const FIXTURE_PROVIDER_DIRECTORY: &str = "providers";
 fn login_shell(root: &Path) -> PathBuf {
     let shell = root.join("login-shell");
     if !shell.exists() {
-        write_owner_file(
+        write_fixture_executable(
             &shell,
             format!(
                 "#!/bin/sh\n[ \"$1\" = -lc ] || exit 64\n\
@@ -384,7 +383,6 @@ fn login_shell(root: &Path) -> PathBuf {
                  export PATH\nexec /bin/sh -c \"$2\"\n"
             )
             .as_bytes(),
-            true,
         );
     }
     shell
@@ -438,7 +436,6 @@ fn write_local_backend_profile_at(
             })
         )
         .as_bytes(),
-        false,
     );
 }
 
@@ -471,8 +468,7 @@ fn installed_cli(root: &Path) -> PathBuf {
         &install_root.join("lib"),
     );
     let control_plane = install_root.join("dure-control-plane");
-    fs::copy(env!("CARGO_BIN_EXE_dure-control-plane"), &control_plane).unwrap();
-    fs::set_permissions(&control_plane, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_fixture_executable(env!("CARGO_BIN_EXE_dure-control-plane"), &control_plane);
     cli
 }
 
@@ -516,7 +512,7 @@ fn freeze_legacy_replacement_client(root: &Path, legacy_build_id: &str) -> PathB
     fs::write(local_backend_path, frozen).unwrap();
 
     let wrapper = root.join("legacy-control-plane");
-    write_owner_file(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\nif [ \"$1\" = identity ]; then printf '%s\\n' '{}'; exit 0; fi\nexec '{}' \"$@\"\n",
@@ -524,7 +520,6 @@ fn freeze_legacy_replacement_client(root: &Path, legacy_build_id: &str) -> PathB
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
-        true,
     );
     wrapper
 }
@@ -597,7 +592,7 @@ fn backend_reconcile_bootstraps_from_a_long_dure_home() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
 
     let reconciled = output_with_recovery(&mut cli_command(
         root,
@@ -1076,11 +1071,11 @@ fn prepared_descriptor_source_fixture_process() {
         )
         .await
         .unwrap();
-        write_owner_file(&ready, b"ready\n", false);
+        write_owner_file(&ready, b"ready\n");
         while !release.exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        write_owner_file(&publishing, b"publishing\n", false);
+        write_owner_file(&publishing, b"publishing\n");
         prepared.serve().await.unwrap();
     });
 }
@@ -1202,10 +1197,9 @@ fn write_runtime_fixture(root: &Path, terminal_epoch: &str, health: &str) -> Pat
         "terminal_epoch": terminal_epoch,
         "health": health,
     });
-    write_owner_file(
+    write_fixture_executable(
         &hmux,
         format!("#!/bin/sh\nprintf '%s' '{}'\n", hmux_session).as_bytes(),
-        true,
     );
     write_owner_file(
         &root.join("agents.json"),
@@ -1239,7 +1233,6 @@ fn write_runtime_fixture(root: &Path, terminal_epoch: &str, health: &str) -> Pat
             }]
         }))
         .unwrap(),
-        false,
     );
     hmux
 }
@@ -1290,7 +1283,7 @@ fn write_session_query_fixture(root: &Path) -> PathBuf {
         "providerConversationIdentity": null,
         "recoveredPresentation": null
     });
-    write_owner_file(
+    write_fixture_executable(
         &hmux,
         format!(
             "#!/bin/sh\ncase \" $* \" in\n  *\" session list \"*) printf '%s' '{}' ;;\n  *\" session show \"*) printf '%s' '{}' ;;\n  *\" read \"*) printf '%s' '{}' ;;\n  *) exit 64 ;;\nesac\n",
@@ -1310,7 +1303,6 @@ fn write_session_query_fixture(root: &Path) -> PathBuf {
             }),
         )
         .as_bytes(),
-        true,
     );
     hmux
 }
@@ -1318,14 +1310,13 @@ fn write_session_query_fixture(root: &Path) -> PathBuf {
 fn write_oversized_session_query_fixture(root: &Path) -> PathBuf {
     let bounded = write_session_query_fixture(root);
     let wrapper = root.join("hmux-oversized-sessions-fixture");
-    write_owner_file(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\nis_list=0\nhas_catalog_query=0\nfor argument in \"$@\"; do\n  [ \"$argument\" = list ] && is_list=1\n  [ \"$argument\" = --catalog-query-json ] && has_catalog_query=1\ndone\nif [ \"$is_list\" -eq 1 ] && [ \"$has_catalog_query\" -eq 0 ]; then\n  exec dd if=/dev/zero bs=1048577 count=1 2>/dev/null\nfi\nexec '{}' \"$@\"\n",
             bounded.display(),
         )
         .as_bytes(),
-        true,
     );
     wrapper
 }
@@ -2468,7 +2459,7 @@ fn duplicate_bootstrap_converges_on_one_owner_only_service() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let first = cli_command(root, &hmux, &["profiles", "list", "--json"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2586,7 +2577,7 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let boot = output_with_recovery(&mut cli_command(
         root,
         &hmux,
@@ -2597,7 +2588,7 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
 
     let attempts = root.join("activation-attempts");
     let wrapper = root.join("activation-receipt-wrapper");
-    write_owner_file(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\nif [ \"$1\" = activate-staged ]; then\n  count=0\n  [ ! -e '{}' ] || count=$(cat '{}')\n  count=$((count + 1))\n  printf '%s\\n' \"$count\" > '{}'\n  '{}' \"$@\"\n  status=$?\n  [ \"$status\" -eq 0 ] || exit \"$status\"\n  [ \"$count\" -gt 1 ] || exit 72\n  exit 0\nfi\nexec '{}' \"$@\"\n",
@@ -2608,7 +2599,6 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
-        true,
     );
     let interrupted =
         command_with_control_plane(root, &hmux, &wrapper, &["backend", "activate", "--json"]);
@@ -2785,7 +2775,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
     fs::create_dir(&intent_directory).unwrap();
     fs::set_permissions(&intent_directory, fs::Permissions::from_mode(0o700)).unwrap();
     let intent_path = intent_directory.join(format!("{}.json", source.generation));
-    write_owner_file(&intent_path, b"{}\n", false);
+    write_owner_file(&intent_path, b"{}\n");
     let target_generation = "local-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let candidate_path = root
         .join("backend")
@@ -2875,7 +2865,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
         unsafe { libc::flock(transition_lock.as_raw_fd(), libc::LOCK_EX) },
         0
     );
-    write_owner_file(&first_release, b"release\n", false);
+    write_owner_file(&first_release, b"release\n");
     wait_for_fixture_marker(
         &first_publishing,
         &mut publishing_source,
@@ -2969,7 +2959,7 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
     assert_eq!(fs::read(&source_path).unwrap(), target_bytes);
     assert!(!candidate_path.exists());
 
-    write_owner_file(&stale_release, b"release\n", false);
+    write_owner_file(&stale_release, b"release\n");
     wait_for_fixture_marker(
         &stale_publishing,
         &mut stale_source,
@@ -3099,8 +3089,7 @@ fn ambient_discovery_change_requires_explicit_activation() {
     );
 
     let user_hmux = root.join("hmux-user-fixture");
-    fs::copy(&hmux, &user_hmux).unwrap();
-    fs::set_permissions(&user_hmux, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_fixture_executable(&hmux, &user_hmux);
     let byte_identical_reuse = output_with_recovery(&mut cli_command_with_discovery(
         root,
         &user_hmux,
@@ -3146,7 +3135,7 @@ fn slow_clients_are_bounded_without_shedding_accepted_connections() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let started = output_with_recovery(&mut cli_command(
         root,
         &hmux,
@@ -3185,7 +3174,7 @@ fn persistent_observers_leave_capacity_for_framed_requests() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let started = output_with_recovery(&mut cli_command(
         root,
         &hmux,
@@ -3274,7 +3263,7 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("unused-hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let started = output_with_recovery(&mut cli_command(
         root,
         &hmux,
@@ -3444,7 +3433,7 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     )
     .unwrap();
     let descriptor_target = descriptor_root.join("descriptor-target");
-    write_owner_file(&descriptor_target, b"{}\n", false);
+    write_owner_file(&descriptor_target, b"{}\n");
     symlink(
         &descriptor_target,
         descriptor_root.join("backend/control-plane.json"),
@@ -3471,7 +3460,7 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     fs::create_dir(lock_root.join("backend")).unwrap();
     fs::set_permissions(lock_root.join("backend"), fs::Permissions::from_mode(0o700)).unwrap();
     let lock_target = lock_root.join("lock-target");
-    write_owner_file(&lock_target, b"unchanged", false);
+    write_owner_file(&lock_target, b"unchanged");
     let locked_generation = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     symlink(
         &lock_target,
@@ -3481,7 +3470,7 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     )
     .unwrap();
     let lock_hmux = lock_root.join("hmux-fixture");
-    write_owner_file(&lock_hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&lock_hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(lock_root.join("hmux-discovery")).unwrap();
     let service = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
         .args(["serve", "--home"])
@@ -3510,7 +3499,7 @@ fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let boot = output_with_recovery(&mut cli_command(
         root,
@@ -3528,7 +3517,7 @@ fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
     let pointer = root.join("backend/control-plane.json");
     let pointer_before = fs::read(&pointer).unwrap();
     let replacement_hmux = root.join("replacement-hmux");
-    write_owner_file(&replacement_hmux, b"#!/bin/sh\nexit 2\n", true);
+    write_fixture_executable(&replacement_hmux, b"#!/bin/sh\nexit 2\n");
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
         .args(["serve", "--home"])
@@ -3558,7 +3547,7 @@ fn byte_identical_cli_reuses_a_live_service_and_replaces_a_stopped_service() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
 
     let boot = output_with_recovery(&mut cli_command(
@@ -3690,7 +3679,7 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
         let generation = "local-v1-11111111111111111111111111111111";
         let old = start_backend_fixture(root, generation, build_id, capabilities.clone(), None);
         let hmux = root.join("unused-hmux");
-        write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+        write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
         write_owner_file(
             &root.join("backend-profiles.json"),
             format!(
@@ -3724,7 +3713,6 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
                 })
             )
             .as_bytes(),
-            false,
         );
 
         let upgraded = output_with_recovery(&mut cli_command(
@@ -3771,7 +3759,7 @@ fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
     let root = temporary.path();
     let generation = "local-v1-11111111111111111111111111111111";
     let hmux = root.join("unused-hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let old = start_old_backend(root, generation, &hmux);
     let remote = json!({
@@ -3837,7 +3825,6 @@ fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
             })
         )
         .as_bytes(),
-        false,
     );
     let upgraded = output_with_recovery(&mut cli_command(
         root,
@@ -3898,7 +3885,7 @@ fn mismatched_control_plane_build_fails_before_replacement_is_journaled() {
     let root = temporary.path();
     let source_generation = "local-v1-11111111111111111111111111111111";
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let capabilities = [
         "agent_checkpoint.binding.ensure",
@@ -4029,7 +4016,6 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
             }]
         }))
         .unwrap(),
-        false,
     );
     write_owner_file(
         &root.join("backend-profiles.json"),
@@ -4064,17 +4050,15 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
             })
         )
         .as_bytes(),
-        false,
     );
     let delayed_control_plane = root.join("delayed-control-plane");
-    write_owner_file(
+    write_fixture_executable(
         &delayed_control_plane,
         format!(
             "#!/bin/sh\nif [ \"$1\" = serve ]; then sleep 5; fi\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
-        true,
     );
 
     let interrupted = command_with_control_plane(
@@ -4157,7 +4141,7 @@ fn normal_upgrade_never_exposes_an_absent_backend_interval() {
         "agent_checkpoint.write",
     ];
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture(
         root,
@@ -4170,7 +4154,7 @@ fn normal_upgrade_never_exposes_an_absent_backend_interval() {
     let source_descriptor = read_descriptor(root);
     let source_pointer = fs::read(root.join("backend/control-plane.json")).unwrap();
     let delayed_control_plane = root.join("delayed-control-plane");
-    write_owner_file(
+    write_fixture_executable(
         &delayed_control_plane,
         format!(
             "#!/bin/sh\nif [ \"$1\" = identity ] || [ \"$1\" = preflight ]; then exec '{}' \"$@\"; fi\nsleep 1\nexec '{}' \"$@\"\n",
@@ -4178,7 +4162,6 @@ fn normal_upgrade_never_exposes_an_absent_backend_interval() {
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
-        true,
     );
 
     let mut upgrade = cli_command(root, &hmux, &["profiles", "list", "--json"])
@@ -4255,7 +4238,7 @@ fn incompatible_database_is_rejected_before_replacement_state_or_process_mutatio
         "agent_checkpoint.write",
     ];
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture(
         root,
@@ -4323,7 +4306,7 @@ fn uncertain_shutdown_delivery_retries_the_exact_source_after_reconnect() {
         "agent_checkpoint.write",
     ];
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let source = start_backend_fixture_with_shutdown_fault(
         root,
@@ -4420,7 +4403,7 @@ fn older_cli_cannot_journal_or_shutdown_a_newer_descriptor_generation() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
 
     let started = output_with_recovery(&mut cli_command(
         root,
@@ -4477,7 +4460,7 @@ fn shutdown_boundary_rejects_legacy_and_downgrade_targets() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let started = output_with_recovery(&mut cli_command(
         root,
         &hmux,
@@ -4531,7 +4514,6 @@ fn shutdown_boundary_rejects_legacy_and_downgrade_targets() {
                 })
             )
             .as_bytes(),
-            false,
         );
     };
     let downgrade_target = replacement_target(

@@ -671,7 +671,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           conversation_id: "conversation-1",
           entries: [
             { role: "user", text: "Run the tests" },
-            { role: "agent", text: "All tests pass." },
+            { role: "agent", text: "All tests pass:\n\n```\npnpm test --run\n```" },
           ],
           history_complete: true,
           cursor: {
@@ -4927,7 +4927,8 @@ describe("페어링한 컴퓨터", () => {
     );
   });
 
-  it("opens a session that reports a conversation on Chat, with the terminal one tap away", async () => {
+  /** A session that reports a conversation, opened from the list: on Chat. */
+  async function openConversation(): Promise<HTMLElement> {
     hubRows = [hubRow()];
     hubCatalogSessions = [{
       ...remoteSession(),
@@ -4944,10 +4945,15 @@ describe("페어링한 컴퓨터", () => {
     [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
       .find((row) => row.textContent?.includes("배선"))?.click();
     await settle();
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+    return root;
+  }
+
+  it("opens a session that reports a conversation on Chat, with the terminal one tap away", async () => {
+    const root = await openConversation();
 
     expect(pick(root, '.session__view[data-view="chat"]').getAttribute("aria-selected")).toBe("true");
     expect(root.querySelector(".tray")).toBeNull();
-    await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
     const asked = invocations.find((entry) => entry.command === "hub_conversation_transcript");
     expect(asked?.args).toMatchObject({
       id: HUB_ID,
@@ -4976,6 +4982,29 @@ describe("페어링한 컴퓨터", () => {
     await settle();
     expect(root.querySelectorAll(".chat__row")).toHaveLength(2);
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+  });
+
+  it("copies a code block from the agent's answer onto the clipboard", async () => {
+    const root = await openConversation();
+
+    pick(root, ".chat__code-copy").click();
+    await settle();
+    expect(copiedTexts).toEqual(["pnpm test --run"]);
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+  });
+
+  // The answer stays selectable; the banner says to select it rather than
+  // pretending the copy happened.
+  it("says to long-press when the clipboard refuses a code block", async () => {
+    failCopy = true;
+    const root = await openConversation();
+
+    pick(root, ".chat__code-copy").click();
+    await settle();
+    expect(pick(root, ".toast--destructive").textContent).toBe(
+      t("복사하지 못했습니다 — 길게 눌러 선택하세요"),
+    );
+    expect(root.querySelector(".chat__code-copy")).not.toBeNull();
   });
 
   /** #625: a tap on a phone alert opens the agent it names, as a tap on its row would. */

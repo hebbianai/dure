@@ -10,15 +10,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEV_DEPLOY_EXECUTOR_FILES,
+  DEV_DEPLOY_EXECUTOR_ROOTS,
   devDeployQueueEntrypoint,
   stageDevDeployExecutor,
 } from "./dev-deploy-executor.mjs";
+import { payloadClosureDrift } from "./module-import-closure.mjs";
+import { WINDOWS_JOB_SOURCE_PATHS } from "./windows-process-job.mjs";
 
 const FILES = DEV_DEPLOY_EXECUTOR_FILES;
+const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 let root;
 let sourceRoot;
@@ -248,5 +252,23 @@ describe("stageDevDeployExecutor", () => {
     expect(() =>
       stageDevDeployExecutor({ queueDirectory, sourceRoot }),
     ).toThrow(/unsafe/);
+  });
+});
+
+describe("dev deploy executor manifest", () => {
+  it("lists exactly the files its entry points load", () => {
+    expect(
+      payloadClosureDrift(repositoryRoot, {
+        roots: [
+          ...DEV_DEPLOY_EXECUTOR_ROOTS,
+          // A staged snapshot can also supervise a dev launch
+          // (scripts/qa/dev-launch-tree-smoke.mjs --staged-executor).
+          "scripts/lib/dev-launch-supervisor.mjs",
+          // windows-process-job.mjs builds its Job helper from these sources.
+          ...WINDOWS_JOB_SOURCE_PATHS,
+        ],
+        listed: FILES,
+      }),
+    ).toEqual({});
   });
 });

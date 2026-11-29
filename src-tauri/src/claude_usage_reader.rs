@@ -17,7 +17,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
-use crate::usage::{ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind};
+use crate::usage::{
+    ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
+};
 
 const USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The API accepts a Claude login's OAuth bearer under this beta.
@@ -181,17 +183,21 @@ async fn request_usage(
     serde_json::from_slice(&body).map_err(|_| "claude_usage_invalid_response")
 }
 
-/// Every limit window the response reports, typed. A top-level entry with a
-/// `utilization` and a `resets_at` is a window; `limits` lists scoped ones,
-/// where `weekly_scoped` with a model is that model's weekly window. Windows
-/// Dure does not know are kept as `Other` under the response's name.
+/// Every limit window the response reports, typed, and the account's extra
+/// usage. A top-level entry with a `utilization` and a `resets_at` is a
+/// window; `limits` lists scoped ones, where `weekly_scoped` with a model is
+/// that model's weekly window. Windows Dure does not know are kept as `Other`
+/// under the response's name.
 pub(crate) fn parse_usage(response: &Value) -> Result<ClaudeUsageReading, &'static str> {
     let entries = response
         .as_object()
         .ok_or("claude_usage_invalid_response")?;
     let mut windows = BTreeMap::new();
     for (name, entry) in entries {
-        if name == "limits" || !valid_name(name) || entry.get("resets_at").is_none() {
+        if matches!(name.as_str(), "limits" | "extra_usage")
+            || !valid_name(name)
+            || entry.get("resets_at").is_none()
+        {
             continue;
         }
         let (kind, model) = match name.as_str() {
@@ -243,7 +249,20 @@ pub(crate) fn parse_usage(response: &Value) -> Result<ClaudeUsageReading, &'stat
     if windows.is_empty() {
         return Err("claude_usage_no_windows");
     }
-    Ok(ClaudeUsageReading { windows })
+    Ok(ClaudeUsageReading {
+        windows,
+        extra_usage: entries.get("extra_usage").and_then(extra_usage),
+    })
+}
+
+/// `extra_usage` is `{is_enabled, utilization, ...}`: `is_enabled` is false
+/// while extra usage cannot cover sends, and `utilization` is the share of
+/// the billing period's spend limit used, null without a limit.
+fn extra_usage(entry: &Value) -> Option<ClaudeExtraUsage> {
+    Some(ClaudeExtraUsage {
+        is_enabled: entry.get("is_enabled")?.as_bool()?,
+        used_percent: used_percent(entry.get("utilization")),
+    })
 }
 
 fn window(
@@ -253,18 +272,21 @@ fn window(
     entry: &Value,
     used_field: &str,
 ) -> Option<ClaudeUsageWindow> {
-    let used_percent = entry
-        .get(used_field)
-        .and_then(Value::as_f64)
-        .filter(|used| used.is_finite())?
-        .clamp(0.0, 100.0);
     Some(ClaudeUsageWindow {
         id,
         kind,
         model: model.map(str::to_owned),
-        used_percent,
+        used_percent: used_percent(entry.get(used_field))?,
         resets_at: reset_seconds(entry.get("resets_at")),
     })
+}
+
+/// A share used, from 0 to 100.
+fn used_percent(value: Option<&Value>) -> Option<f64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|used| used.is_finite())
+        .map(|used| used.clamp(0.0, 100.0))
 }
 
 /// `resets_at` is an RFC 3339 time, or null when the window has not started.
@@ -382,6 +404,13 @@ mod tests {
         assert_eq!(by_id("seven_day_fable_5_1").resets_at, Some(1_795_845_600));
         assert_eq!(by_id("seven_day_opus").resets_at, None);
         assert_eq!(by_id("seven_day_sonnet").used_percent, 100.0);
+        assert_eq!(
+            reading.extra_usage,
+            Some(ClaudeExtraUsage {
+                is_enabled: true,
+                used_percent: Some(50.0)
+            })
+        );
 
         // Unknown kinds round-trip as `other`, as an older reader sees them.
         let stored = serde_json::to_value(&reading).unwrap();
@@ -391,6 +420,75 @@ mod tests {
         future["windows"][0]["kind"] = json!("someNewKind");
         let decoded: ClaudeUsageReading = serde_json::from_value(future).unwrap();
         assert_eq!(decoded.windows[0].kind, ClaudeUsageWindowKind::Other);
+    }
+
+    /// Extra usage rides beside the windows; it is never read as one, and a
+    /// reading stored before Dure kept it decodes without it.
+    #[test]
+    fn keeps_the_accounts_extra_usage_beside_its_windows() {
+        let extra = |entry: Value| {
+            parse_usage(&json!({
+                "seven_day": {"utilization": 100, "resets_at": "2026-11-30T00:00:00Z"},
+                "extra_usage": entry,
+            }))
+            .unwrap()
+        };
+        let enabled = extra(json!({"is_enabled": true, "monthly_limit": 5000,
+            "used_credits": 1000, "utilization": 20.0, "currency": "USD",
+            "resets_at": "2026-12-01T00:00:00Z"}));
+        assert_eq!(
+            kinds(&enabled),
+            [("seven_day", ClaudeUsageWindowKind::Weekly, None)]
+        );
+        assert_eq!(
+            enabled.extra_usage,
+            Some(ClaudeExtraUsage {
+                is_enabled: true,
+                used_percent: Some(20.0)
+            })
+        );
+        // Without a spend limit nothing is used up.
+        assert_eq!(
+            extra(json!({"is_enabled": true, "monthly_limit": null,
+                "used_credits": 700, "utilization": null}))
+            .extra_usage,
+            Some(ClaudeExtraUsage {
+                is_enabled: true,
+                used_percent: None
+            })
+        );
+        assert_eq!(
+            extra(json!({"is_enabled": true, "utilization": 140})).extra_usage,
+            Some(ClaudeExtraUsage {
+                is_enabled: true,
+                used_percent: Some(100.0)
+            })
+        );
+        assert_eq!(
+            extra(json!({"is_enabled": false, "monthly_limit": null,
+                "used_credits": null, "utilization": null, "disabled_reason": "out_of_credits"}))
+            .extra_usage,
+            Some(ClaudeExtraUsage {
+                is_enabled: false,
+                used_percent: None
+            })
+        );
+        assert_eq!(extra(Value::Null).extra_usage, None);
+        assert_eq!(extra(json!({"utilization": 5})).extra_usage, None);
+
+        let stored = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(
+            stored["extraUsage"],
+            json!({"isEnabled": true, "usedPercent": 20.0})
+        );
+        let without = extra(Value::Null);
+        assert!(serde_json::to_value(&without)
+            .unwrap()
+            .get("extraUsage")
+            .is_none());
+        let older: ClaudeUsageReading =
+            serde_json::from_value(json!({"windows": stored["windows"]})).unwrap();
+        assert_eq!(older.extra_usage, None);
     }
 
     #[test]

@@ -608,8 +608,11 @@ function managedInputDirectCompatible(compatibility, draftGuard) {
     (!draftGuard || compatibility.draftGuardCompatible);
 }
 
-/** Actionable guidance for the two stable draft-guard refusal codes. */
-function draftGuardGuidance(code, draftGuard) {
+/** Actionable guidance for the two stable draft-guard refusal codes. Only
+ * input that carries text has a durable message to queue instead; a bare
+ * Enter (`dure enter`) is retried or forced, and forcing is also how the
+ * caller submits its own `--no-enter` text, which no wait clears. */
+function draftGuardGuidance(code, draftGuard, text) {
   if (code === "hmux_input_draft_pending") {
     return ` The target terminal is still reserved for its user` +
       `${draftGuard ? ` after waiting ${draftGuard.waitMs / 1000}s` : ""}, so nothing was sent:` +
@@ -618,9 +621,13 @@ function draftGuardGuidance(code, draftGuard) {
       " when the user submits (presses Enter) or erases every typed character with Backspace," +
       " and when the agent moves past its prompt or dialog; input Dure cannot count stays a" +
       " draft until Enter." +
-      " Retry later (raise --draft-wait to wait longer) or use --track to queue a durable" +
-      " message. --ignore-draft writes anyway, even into an open prompt as its answer;" +
-      " use it only when the user asks for that.";
+      ` Retry later (raise --draft-wait to wait longer)${text ? " or use --track to queue a durable message" : ""}.` +
+      " --ignore-draft writes anyway, even into an open prompt as its answer;" +
+      (text
+        ? " use it only when the user asks for that."
+        : " use it only when the user asks for that, or to submit text you sent with" +
+          " dure send --no-enter. That text stays a draft until Enter, so no wait clears it;" +
+          " check with dure read that only your text stands at the prompt first.");
   }
   if (code === "hmux_input_draft_guard_unavailable") {
     return " The target's Hmux runtime predates draft-guarded input, so Dure cannot rule out" +
@@ -802,7 +809,7 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
     const detail = code
       ? `${code}: ${failure.error.message || "Managed Hmux input was rejected"}` +
         (typeof failure.error.deliveryState === "string" ? ` (deliveryState=${failure.error.deliveryState})` : "") +
-        draftGuardGuidance(code, draftGuard)
+        draftGuardGuidance(code, draftGuard, text)
       : result.error?.code === "ETIMEDOUT"
         ? `hmux_command_input_process_timeout: stage=process_watchdog deadlineMs=${MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0)} deliveryState=outcome_unknown. ` +
           "Hmux did not return a final receipt; the message may already have reached the terminal. " +
@@ -1104,7 +1111,7 @@ async function sendText(
     const { res, response } = attempt;
     if (!res.ok || !response?.ok) {
       const code = typeof response?.error?.code === "string" ? response.error.code : "";
-      const guidance = draftGuardGuidance(code, appDraftGuard);
+      const guidance = draftGuardGuidance(code, appDraftGuard, text);
       fail(
         `${guidance ? `${code}: ` : ""}${response?.error?.message || `Managed Hmux input was rejected (HTTP ${res.status})`} (idempotency key: ${idempotencyKey})${guidance}`,
       );
@@ -1828,8 +1835,10 @@ runtime.agentRuntimeState.turnFailure the same reason, when the agent's last
 turn failed and its provider said why. Claude reports its 5-hour, weekly and
 per-model limits as rate_limit. The reason stays until another turn starts: the
 provider does not retry, a reset alone does not wake the agent, and a message
-sent before the reset starts a turn that stops the same way. Hosts that predate
-the reason show error.
+sent before the reset starts a turn that stops the same way. On current Hosts
+inbox wakes wait for the reset instead when this machine's usage readings record
+it, and are delivered within minutes after it. Hosts that predate the reason show
+error.
 HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
 since when. They wait until that text is sent or cleared in the terminal; Dure
@@ -4204,8 +4213,9 @@ Usage:
                                       Uncertain app-independent delivery is not retried automatically
   dure notify <message...> [--json] Show the person a desktop notification from this agent
                                       Rate limited per sender; exit 1 when nothing was shown
-  dure enter <name>                Send Enter to submit the current prompt
-                                      Not guarded: an open question, approval or dialog takes it as an answer
+  dure enter <name> [--draft-wait SECONDS | --ignore-draft]
+                                      Send Enter to submit the current prompt; waits like dure send
+                                      while the user has a draft or the agent shows a question or dialog
   dure send-keys <name> <key...> [--json]
   dure send-keys <session-id> <key...> --workspace ID [--json]
                                       Semantic keys (C-c, Up, Enter); local managed terminals
@@ -4955,6 +4965,16 @@ async function main() {
       fail,
     });
   }
+  if (cmd === "enter" || (cmd === "help" && rest[0] === "enter")) {
+    const { runEnterCommand } = await import("./lib/send-command.mjs");
+    return await runEnterCommand(cmd === "help" ? ["--help"] : rest, {
+      parseOptions: parseOpts,
+      loadRegistry,
+      resolveAgent: resolve,
+      send: sendText,
+      fail,
+    });
+  }
   if ((cmd === "help" && rest[0] === "logs") ||
       (cmd === "logs" && rest.some((arg) => arg === "--help" || arg === "-h"))) {
     process.stdout.write(`${LOGS_HELP}\n`);
@@ -5158,24 +5178,6 @@ async function main() {
     case "logs":
       await cmdLogs(reg, resolve(reg, opts.rest[0]), opts.lines || 2000);
       break;
-    case "enter": {
-      // 이미 입력창에 떠 있는 프롬프트를 제출한다(빈 텍스트 + Enter).
-      // 관리형 에이전트에서 spawn/전달이 Enter를 빠뜨렸을 때의 구제책.
-      const agent = resolve(reg, opts.rest[0]);
-      await sendText(
-        reg,
-        agent,
-        "",
-        true,
-        opts.windowLabel,
-        opts.idempotencyKey,
-      ).catch((error) => {
-        if (error?.code !== "dure_send_session_exited") throw error;
-        fail(error.message);
-      });
-      process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${agent.name}\n`);
-      break;
-    }
     case "whoami":
     case "name":
       cmdWhoami(reg, opts);

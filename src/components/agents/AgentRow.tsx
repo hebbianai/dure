@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
@@ -150,12 +151,16 @@ export function AgentRow({
 	variant = "list",
 	selected = false,
 	onSelect,
+	actions,
 }: {
 	row: AgentRowModel;
 	variant?: AgentRowVariant;
 	/** The row a list shows in detail beside it (the Work view). */
 	selected?: boolean;
 	onSelect?: (agentId: string) => void;
+	/** A card's controls, at its trailing edge beside the title. They use the
+	 * card's top corner, not a line of their own. Cards only. */
+	actions?: ReactNode;
 }) {
 	const now = useNowTick();
 	const meta = [
@@ -205,7 +210,7 @@ export function AgentRow({
 	}
 
 	const card = variant === "card";
-	return (
+	const button = (
 		<button
 			type="button"
 			data-slot="agent-row"
@@ -215,7 +220,7 @@ export function AgentRow({
 			className={cn(
 				"flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
 				card
-					? "rounded-lg bg-glass-tint p-3 inset-ring-1 inset-ring-glass-hairline hover:bg-glass-tint-hover"
+					? "rounded-lg p-3"
 					: cn(
 							"rounded-md px-2 py-1.5",
 							selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
@@ -224,7 +229,12 @@ export function AgentRow({
 			onClick={select}
 		>
 			<span className="flex h-4 shrink-0 items-center">{dot}</span>
-			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+			<span
+				className={cn(
+					"flex min-w-0 flex-1 flex-col gap-0.5",
+					card && CARD_FIRST_LINE_CLEARANCE,
+				)}
+			>
 				{path && (
 					<span className="truncate text-meta leading-4 text-muted-foreground">
 						{path}
@@ -269,4 +279,64 @@ export function AgentRow({
 			</span>
 		</button>
 	);
+	if (!card) return button;
+	return <AgentCardFrame actions={actions}>{button}</AgentCardFrame>;
+}
+
+/** A card's frame around its row button. A button cannot hold buttons, so the
+ * card's controls sit beside it in the frame's top-trailing corner. They are
+ * level with the first line, which keeps clear of them (holdCardClearance).
+ * The lines below run the card's full width. */
+function AgentCardFrame({
+	actions,
+	children,
+}: {
+	actions?: ReactNode;
+	children: ReactNode;
+}) {
+	return (
+		<div className="relative min-w-0 rounded-lg bg-glass-tint inset-ring-1 inset-ring-glass-hairline has-[>button:hover]:bg-glass-tint-hover">
+			{children}
+			{actions !== undefined && (
+				<div
+					ref={holdCardClearance}
+					data-slot="agent-card-actions"
+					className="absolute end-2 top-2.5 flex items-center gap-0.5"
+				>
+					{actions}
+				</div>
+			)}
+		</div>
+	);
+}
+
+/** How far the card's first line ends before its padding. It is unset, so
+ * zero, on a card without controls. */
+const CARD_CLEARANCE = "--agent-card-clearance";
+
+/** The card's lines, first of all. Tailwind reads classes as written, so this
+ * names CARD_CLEARANCE literally. */
+const CARD_FIRST_LINE_CLEARANCE =
+	"[&>:first-child]:pe-[var(--agent-card-clearance,0px)]";
+
+/** Keeps the card's first line clear of the controls: their width plus 4px.
+ * The frame insets them 8px where the row insets its text 12px, and 8px
+ * separates the two. It writes straight to the frame, before the card first
+ * paints and again from every resize observation, which also lands before
+ * paint, so the line never trails a change in the controls by a frame. */
+function holdCardClearance(controls: HTMLDivElement | null) {
+	const frame = controls?.parentElement;
+	if (!controls || !frame) return;
+	const hold = () =>
+		frame.style.setProperty(
+			CARD_CLEARANCE,
+			`calc(${controls.getBoundingClientRect().width}px + 0.25rem)`,
+		);
+	hold();
+	const observer = new ResizeObserver(hold);
+	observer.observe(controls);
+	return () => {
+		observer.disconnect();
+		frame.style.removeProperty(CARD_CLEARANCE);
+	};
 }

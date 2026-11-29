@@ -78,6 +78,13 @@ pub struct HubCatalogEntry {
     /// never sends the answer to a desktop that predates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_answer: bool,
+    /// This desktop asks the session's Host to take an `AgentPromptV1`
+    /// during a turn too, as typed input: the provider's prompt takes input
+    /// while it works and the Host negotiates that. The Host still admits
+    /// or refuses each prompt. Its own flag, so a phone never sends during a
+    /// turn to a desktop whose answer would only be `not_idle`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_while_working: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -610,6 +617,21 @@ mod tests {
         assert!(!older.approval_answer);
     }
 
+    /// Like `approval_answer`: optional both ways.
+    #[test]
+    fn the_prompt_while_working_flag_is_optional_both_ways() {
+        let mut served = catalog();
+        served.sessions[0].conversation = true;
+        served.sessions[0].prompt_while_working = true;
+        let encoded = encode(&served).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), served);
+
+        let without = serde_json::to_value(entry()).unwrap();
+        assert!(without.get("prompt_while_working").is_none());
+        let older: HubCatalogEntry = serde_json::from_value(without).unwrap();
+        assert!(!older.prompt_while_working);
+    }
+
     /// Who manages whom travels as two Agent ids under the names the phone's
     /// shared presentation type reads, and an older desktop's presentation
     /// reads as "no relation known".
@@ -839,6 +861,7 @@ mod tests {
             conversation: false,
             background_work: false,
             approval_answer: false,
+            prompt_while_working: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

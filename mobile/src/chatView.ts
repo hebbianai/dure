@@ -18,7 +18,8 @@
  * cursor, so the computer answers `unchanged` cheaply when nothing moved.
  *
  * A queued prompt (see `chatQueue.ts`) is delivered whenever the runtime
- * reports the agent idle with no attention — whichever tab is showing.
+ * reports the agent idle with no attention, or working where the computer
+ * takes a prompt during a turn (`promptAdmission`) — whichever tab is showing.
  *
  * # Who settles a delivery
  *
@@ -51,6 +52,7 @@ import {
   type ChatWait,
   chatRows,
   completedTurns,
+  promptAdmission,
   refreshMark,
   type SentPrompt,
   sendsNow,
@@ -59,6 +61,7 @@ import {
   type TranscriptStep,
   transcriptFailure,
 } from "./chat";
+import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import {
@@ -88,6 +91,14 @@ export interface ChatViewOptions {
   readonly terminalEpoch: string;
   readonly fetch: (after?: ConversationCursor) => Promise<ConversationTranscriptAnswer>;
   readonly send: (text: string, target: PromptTarget) => Promise<AgentPromptAnswer>;
+  /** What a code block's copy button calls. */
+  readonly copyText: CopyText;
+  /**
+   * The computer asks the session's Host to take a prompt during a turn too
+   * (the catalog entry's `prompt_while_working`). Without it a prompt sent
+   * while the agent works waits on the phone until it is idle.
+   */
+  readonly promptWhileWorking?: boolean;
   /** The one-tap way to the Terminal tab. */
   readonly openTerminal: () => void;
   /** The chat cannot serve this session; the caller switches to Terminal and says why. */
@@ -187,18 +198,15 @@ function inline(spans: readonly ChatInline[]): Node[] {
   });
 }
 
-function block(item: ChatBlock): HTMLElement {
+function block(item: ChatBlock, copyText: CopyText): HTMLElement {
   switch (item.kind) {
     case "paragraph": {
       const paragraph = element("p", "chat__p");
       paragraph.append(...inline(item.inline));
       return paragraph;
     }
-    case "code": {
-      const pre = element("pre", "chat__code");
-      pre.append(element("code", undefined, item.text));
-      return pre;
-    }
+    case "code":
+      return codeBlock(item.text, copyText);
     case "list": {
       const list = element(item.ordered ? "ol" : "ul", "chat__list-block");
       if (item.ordered && item.start !== 1) list.setAttribute("start", String(item.start));
@@ -212,11 +220,20 @@ function block(item: ChatBlock): HTMLElement {
   }
 }
 
-/** One message as a bubble. The chat of a chat-owned agent draws the same rows. */
-export function messageRow(role: "user" | "agent", text: string, truncated: boolean): HTMLElement {
+/**
+ * One message as a bubble. The chat of a chat-owned agent draws the same rows.
+ * The agent's answer is read as markdown, and each of its code blocks copies
+ * through `copyText`; the person's own words are drawn as written.
+ */
+export function messageRow(
+  role: "user" | "agent",
+  text: string,
+  truncated: boolean,
+  copyText: CopyText,
+): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
-  if (role === "agent") bubble.append(...chatBlocks(text).map(block));
+  if (role === "agent") bubble.append(...chatBlocks(text).map((item) => block(item, copyText)));
   else bubble.append(element("p", "chat__p", text));
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);
@@ -265,6 +282,13 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let disposed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The retry floor came due after a "not now". It stays due until a delivery
+   * starts, so a floor that fires while the agent cannot take the prompt (an
+   * approval it raised meanwhile) is not lost: the next moment it can, it
+   * tries once.
+   */
+  let retryDue = false;
 
   const older = element("p", "chat__older", t("chat.older"));
   const attention = element("div", "chat__attention");
@@ -303,8 +327,14 @@ export function createChatView(options: ChatViewOptions): ChatController {
     refresh: () => void refresh(true),
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  input.placeholder = t("chat.composer.placeholder");
 
   const readiness = () => agentReadiness(runtime);
+  const admission = () =>
+    promptAdmission(runtime, {
+      whileWorking: options.promptWhileWorking === true,
+      unseen: sent !== undefined,
+    });
 
   const target = (): PromptTarget => {
     const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
@@ -328,7 +358,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     older.hidden = !transcript || transcript.historyComplete;
     list.replaceChildren(
       ...chatRows(transcript?.entries ?? []).map((row) =>
-        messageRow(row.role, row.text, row.truncated),
+        messageRow(row.role, row.text, row.truncated, options.copyText),
       ),
     );
   };
@@ -339,52 +369,63 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let outgoingDrawn: string | undefined;
   let statusDrawn: string | undefined;
 
+  /** The prompt the computer wrote, until a read shows it. */
+  const sentRow = (prompt: SentPrompt): HTMLElement => {
+    const row = messageRow("user", prompt.text, false, options.copyText);
+    row.classList.add("chat__row--sent");
+    row.append(element("div", "chat__meta", t(prompt.whileWorking ? "chat.sentWhileWorking" : "chat.sent")));
+    return row;
+  };
+
+  /** The prompt held on the phone, with its state and a way to change it. */
+  const queuedRow = (prompt: QueuedPrompt): HTMLElement => {
+    const row = messageRow("user", prompt.text, false, options.copyText);
+    row.classList.add("chat__row--queued");
+    const meta = element("div", "chat__meta");
+    if (delivering) {
+      meta.append(loader(12), element("span", undefined, t("chat.queue.sending")));
+    } else {
+      // One line says where it is and when it goes; a second only while the
+      // computer cannot be reached.
+      const lines = element("div", "chat__meta-text");
+      lines.append(element("span", undefined, t("chat.queue.queued")));
+      if (prompt.wait === "unreachable" || prompt.wait === "probe_timeout") {
+        lines.append(element("span", "chat__meta-hint", t("chat.queue.retrying")));
+      }
+      const edit = element("button", "chat__meta-link", t("chat.queue.edit"));
+      edit.type = "button";
+      edit.addEventListener("click", () => {
+        if (!queued || delivering) return;
+        input.value = editQueuedPrompt(queued, input.value);
+        queued = undefined;
+        persist();
+        paint();
+        input.focus();
+      });
+      const cancel = element("button", "chat__meta-link", t("chat.queue.cancel"));
+      cancel.type = "button";
+      cancel.addEventListener("click", () => {
+        if (!queued || delivering) return;
+        queued = undefined;
+        persist();
+        paint();
+      });
+      meta.append(lines, edit, cancel);
+    }
+    row.append(meta);
+    return row;
+  };
+
+  // A prompt sent during a turn shows in the transcript only when the turn
+  // ends, so it stays above one held behind it.
   const paintOutgoing = () => {
-    const drawn = JSON.stringify([queued?.text, queued?.wait, delivering, sent?.text]);
+    const drawn = JSON.stringify([queued?.text, queued?.wait, delivering, sent?.text, sent?.whileWorking]);
     if (drawn === outgoingDrawn) return;
     outgoingDrawn = drawn;
-    outgoing.replaceChildren();
-    if (queued) {
-      const row = messageRow("user", queued.text, false);
-      row.classList.add("chat__row--queued");
-      const meta = element("div", "chat__meta");
-      if (delivering) {
-        meta.append(loader(12), element("span", undefined, t("chat.queue.sending")));
-      } else {
-        const lines = element("div", "chat__meta-text");
-        lines.append(element("span", undefined, t("chat.queue.queued")));
-        lines.append(element("span", "chat__meta-hint", t("chat.queue.keepOpen")));
-        if (queued.wait === "unreachable" || queued.wait === "probe_timeout") {
-          lines.append(element("span", "chat__meta-hint", t("chat.queue.retrying")));
-        }
-        const edit = element("button", "chat__meta-action", t("chat.queue.edit"));
-        edit.type = "button";
-        edit.addEventListener("click", () => {
-          if (!queued || delivering) return;
-          input.value = editQueuedPrompt(queued, input.value);
-          queued = undefined;
-          persist();
-          paint();
-          input.focus();
-        });
-        const cancel = element("button", "chat__meta-action", t("chat.queue.cancel"));
-        cancel.type = "button";
-        cancel.addEventListener("click", () => {
-          if (!queued || delivering) return;
-          queued = undefined;
-          persist();
-          paint();
-        });
-        meta.append(lines, edit, cancel);
-      }
-      row.append(meta);
-      outgoing.append(row);
-    } else if (sent) {
-      const row = messageRow("user", sent.text, false);
-      row.classList.add("chat__row--sent");
-      row.append(element("div", "chat__meta", t("chat.sent")));
-      outgoing.append(row);
-    }
+    outgoing.replaceChildren(
+      ...(sent ? [sentRow(sent)] : []),
+      ...(queued ? [queuedRow(queued)] : []),
+    );
   };
 
   const paintStatus = () => {
@@ -484,8 +525,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintComposer = () => {
     fitInput();
-    const now = sendsNow(readiness(), queued !== undefined);
-    input.placeholder = now ? t("chat.composer.placeholder") : t("chat.composer.placeholderQueued");
+    // The placeholder is true whatever happens to a message; its caption
+    // says whether it went or waits. The button names it for a screen reader.
+    const now = sendsNow(admission(), queued !== undefined);
     send.setAttribute("aria-label", now ? t("chat.composer.send") : t("chat.composer.queue"));
     send.disabled = input.value.trim() === "";
     if (!note) {
@@ -589,8 +631,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
     }
     wait = undefined;
     transcript = step.transcript;
-    if (sent && sentPromptSettled(sent, step.transcript)) sent = undefined;
+    const settled = sent !== undefined && sentPromptSettled(sent, step.transcript);
+    if (settled) sent = undefined;
     paint(step.changed);
+    // A prompt held behind the one just seen may go during the turn now.
+    if (settled) deliver();
   };
 
   /** One transcript ask at a time; asks that arrive meanwhile run once after it. */
@@ -640,7 +685,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
       // for a refusal that raced a report already seen.
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
-        void deliver();
+        retryDue = true;
+        deliver();
       }, pollMs);
     }
     if (after.sent !== undefined) {
@@ -649,8 +695,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
     }
     paint();
     if (after.sent !== undefined || after.returned) void refresh();
-    // What was added during the delivery goes next, if the agent is still idle.
-    if (after.sent !== undefined && queued) void deliver();
+    // What was added during the delivery goes next, if the agent takes it now.
+    if (after.sent !== undefined && queued) deliver();
   }
 
   /** Wait for a flight, and settle it if it is still this controller's. */
@@ -660,18 +706,20 @@ export function createChatView(options: ChatViewOptions): ChatController {
     if (flight.owner === self) settle(flight, result);
   }
 
-  /** Deliver the queued prompt if the agent is idle. */
+  /** Deliver the queued prompt if the agent takes it now. */
   function deliver(): void {
-    if (disposed || !deliveryDue(queued, readiness(), delivering) || !queued) return;
+    const admitted = admission();
+    if (disposed || !deliveryDue(queued, admitted, delivering, retryDue) || !queued) return;
     const prompt = queued;
     delivering = true;
+    retryDue = false;
     // Marked before it leaves: an app that dies now finds it interrupted, not due.
     persist();
     paint();
     const flight: Flight = {
       prompt,
       // From the session's own turn count at this moment, not the last read.
-      sent: sentPrompt(prompt.text, transcript, completedTurns(runtime)),
+      sent: sentPrompt(prompt.text, transcript, completedTurns(runtime), admitted),
       owner: self,
       result: options.send(prompt.text, prompt.target).then(
         (answer): DeliveryResult => ({ kind: "answer", answer }),

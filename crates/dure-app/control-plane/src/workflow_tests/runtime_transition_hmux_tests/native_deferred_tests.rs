@@ -40,15 +40,14 @@ async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
     use agent_runtime_transition_apply::deferred::idle::{IdleRuntime, run};
     use std::time::Duration;
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         if passive_output {
             "#!/bin/sh\nwhile :; do printf 'idle status\\n'; sleep 7; done\n"
         } else {
             "#!/bin/sh\nexec sleep 300\n"
         },
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("automatic-idle-agent").unwrap();
@@ -237,11 +236,10 @@ async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
 
 async fn deferred_uses_real_hmux(observed_idle: bool) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 300\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("deferred-native-agent").unwrap();
@@ -465,11 +463,10 @@ async fn deferred_uses_real_hmux(observed_idle: bool) {
 #[ignore = "requires isolated legacy Hmux binaries without the semantic quiescence capability"]
 async fn runtime_observed_idle_rejects_legacy_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 300\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("observed-idle-native-agent").unwrap();
