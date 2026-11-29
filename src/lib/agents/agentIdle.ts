@@ -25,6 +25,7 @@ const RESTS: Readonly<Record<AgentDisplayState, boolean>> = {
 	input: false,
 	blocked: false,
 	error: false,
+	signedOut: false,
 };
 
 /** Lifecycles in which the client is starting or running the agent's work.

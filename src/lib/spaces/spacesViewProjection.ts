@@ -10,6 +10,7 @@ import {
 	hasActiveSpacesFilters,
 	SPACES_ENVIRONMENTS,
 	SPACES_STATUS_FILTER_VALUES,
+	SPACES_STATUS_RANK,
 	spacesFieldsStatedBy,
 	type SpacesEnvironment,
 	type SpacesFacetGrouping,
@@ -80,17 +81,6 @@ export interface SpacesFacetGroup<Row> {
 	readonly attentionCount: number;
 	readonly programStatusCount: number;
 }
-
-const STATUS_RANK: Record<SpacesStatusBucket, number> = {
-	error: 0,
-	blocked: 1,
-	input: 2,
-	working: 3,
-	connecting: 4,
-	waiting: 5,
-	exited: 6,
-	unknown: 7,
-};
 
 const UPDATED_RANK: Record<SpacesUpdatedBucket, number> = {
 	today: 0,
@@ -192,7 +182,7 @@ function compareSpacesRowFacets(
 			{ activityAt: b.updatedAt },
 		);
 	}
-	return STATUS_RANK[a.status] - STATUS_RANK[b.status];
+	return SPACES_STATUS_RANK[a.status] - SPACES_STATUS_RANK[b.status];
 }
 
 export function spacesLocalDayStart(at: number): number {
@@ -244,7 +234,7 @@ function facetRank(bucket: SpacesFacetBucket): number {
 	}
 	return bucket.axis === "updated"
 		? UPDATED_RANK[bucket.value]
-		: STATUS_RANK[bucket.value];
+		: SPACES_STATUS_RANK[bucket.value];
 }
 
 /** Group rows through the same facet projection used by ordering. `nowMs` is

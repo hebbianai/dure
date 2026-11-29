@@ -37,9 +37,15 @@
 .agent-status-dot[data-agent-tone="rest"] {
     --agent-mark: color-mix(in oklab, var(--muted-foreground) var(--agent-status-rest), transparent);
 }
-.agent-status-dot[data-agent-tone="neutral"] { --agent-mark: var(--muted-foreground); }
+.agent-status-dot[data-agent-tone="neutral"] {
+    --agent-mark: var(--muted-foreground);
+    /* A state the mark can only report stays quiet when hollow (Ended). */
+    --agent-mark-rim: 50%;
+}
+/* Hollow only says the agent runs nothing; its tone keeps its strength, so a
+   needs-you ring weighs the same as the other needs-you marks. */
 .agent-status-dot[data-agent-fill="hollow"] {
-    border-color: color-mix(in oklab, var(--agent-mark) 50%, transparent);
+    border-color: color-mix(in oklab, var(--agent-mark) var(--agent-mark-rim, 100%), transparent);
     background: transparent;
 }
 .agent-status-dot[data-agent-fill="half"] {

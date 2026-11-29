@@ -15,17 +15,7 @@ fn awaiting_approval() -> (SessionHost, String) {
                     summary: "cargo test".into(),
                     choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
                 }),
-                progress: None,
-                activity: AgentRuntimeActivity::Waiting,
-                attention: AgentRuntimeAttention::ApprovalRequired,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                expected_observation: None,
-                background_work: false,
-                startup_gate: None,
-                turn_failure: None,
+                ..waiting_report(AgentRuntimeAttention::ApprovalRequired, false)
             },
         )
         .unwrap();

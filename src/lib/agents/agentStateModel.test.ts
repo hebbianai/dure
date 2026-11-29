@@ -74,6 +74,19 @@ describe("resolveAgentState — 결정표", () => {
       "input",
     ],
     [
+      "hmux input attention at the sign-in gate → signedOut",
+      {
+        heuristic: "waiting",
+        hmux: {
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "input_required",
+          startupGate: "login",
+        },
+      },
+      "signedOut",
+    ],
+    [
       // 표시 상태는 error로 분리한다(blocked=승인 필요, error=고장 — 대응이
       // 정반대). 알림/에피소드 계층은 attentionEquivalentState로 blocked 취급.
       "hmux error attention → error",

@@ -191,10 +191,13 @@ impl AgentStartupGate {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentInputReason {
-    /// The running program reports a dialog open in its terminal (OSC 7501
-    /// `blocked`) and its provider reported nothing for it. The person
-    /// answers it in the terminal; it ends when the program stops reporting
-    /// `blocked`.
+    /// A dialog holds the running program's terminal and its provider
+    /// reported nothing for it: one the program reports open (OSC 7501
+    /// `blocked`), until it stops reporting `blocked`, or the confirmation a
+    /// provider shows once it signed in (Claude Code's "Login successful.
+    /// Press Enter to continue"), whose program status reads idle under it,
+    /// until the person's Enter or Escape closing it settles. The person
+    /// answers it in the terminal.
     TerminalDialog,
     /// A reason this build does not know yet: read it as a plain input wait.
     #[serde(other)]
@@ -1072,6 +1075,18 @@ pub struct AgentStateReport {
     /// without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The startup gate the provider moved past without starting a turn,
+    /// such as a sign-in that succeeded. It ends that gate's attention
+    /// episode, which a waiting report without attention otherwise keeps;
+    /// the Host applies it only while that gate is current, so it cannot end
+    /// an approval, a question or an error. The provider may still show its
+    /// confirmation of the sign-in (Claude Code's "Press Enter to
+    /// continue"), so the Host then holds the terminal for the person, as a
+    /// terminal dialog, until their next submit. Only beside `waiting` with
+    /// no attention. Capability-gated: older Hosts receive the plain waiting
+    /// report, which changes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_startup_gate: Option<AgentStartupGate>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

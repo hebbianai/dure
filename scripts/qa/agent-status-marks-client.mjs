@@ -12,7 +12,8 @@ const home = process.env.HOME;
 assert.ok(proof && evidence && stateRoot && home, "Run through agent-status-marks-smoke.sh");
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 
-const PHASES = ["work-light", "work-dark", "team-light", "team-dark", "motion-dark", "motion-light"];
+const PHASES = ["work-light", "work-dark", "team-light", "team-dark", "motion-dark", "motion-light",
+  "signed-out-light", "signed-out-dark"];
 /** Frames a motion phase keeps, a third of the 2.8s breath apart. */
 const MOTION_FRAMES = 9;
 
@@ -47,13 +48,17 @@ function verifyMarks(phase, facts) {
       assert.match(mark.breathDelay, /^-?\d+ms$/u, `${where}: the breath is not locked to the document clock`);
       assert.equal(mark.ringState, "running", `${where}: the breath is paused on screen`);
     }
-    if (mark.tone === "live")
+    // A solid mark is its tone's token; a hollow one draws only its rim.
+    if (mark.tone === "live" && mark.fill === "solid")
       assert.equal(mark.background.replaceAll(" ", ""), rgb(facts.tokens["--status-run"]), `${where}: working is not the green token`);
-    if (mark.tone === "attention")
+    if (mark.tone === "attention" && mark.fill === "solid")
       assert.equal(mark.background.replaceAll(" ", ""), rgb(facts.tokens["--status-blocked"]), `${where}: needs-you is not the accent`);
     if (mark.tone === "danger")
       assert.equal(mark.background.replaceAll(" ", ""), rgb(facts.tokens["--status-error"]), `${where}: error is not red`);
-    if (mark.fill === "hollow") assert.equal(mark.background, "rgba(0, 0, 0, 0)", `${where}: exited is filled`);
+    if (mark.fill === "hollow") assert.equal(mark.background, "rgba(0, 0, 0, 0)", `${where}: a hollow mark is filled`);
+    // Signed out is the accent's hollow ring: it needs the person and runs nothing.
+    if (mark.label === facts.signedOutLabel)
+      assert.deepEqual([mark.tone, mark.fill, mark.motion], ["attention", "hollow", "still"], `${where}: signed out is not a hollow accent ring`);
     assert.equal(mark.pulse !== "none", mark.motion === "pulse", `${where}: pulse does not follow the state`);
     if (mark.motion === "pulse") assert.equal(mark.fill, "half", `${where}: connecting is not half-filled`);
   }
@@ -99,6 +104,17 @@ for (const phase of PHASES) {
   try {
     assert.equal(reports[phase].dark, phase.endsWith("dark"), `${phase}: wrong theme`);
     verifyMarks(phase, reports[phase]);
+    const facts = reports[phase];
+    if (!phase.startsWith("team"))
+      assert.ok(facts.marks.some((mark) => mark.label === facts.signedOutLabel), `${phase}: no signed-out mark`);
+    // The way out: the selected signed-out agent's detail names the state
+    // and offers what opens its session, where the person signs in.
+    if (phase.startsWith("signed-out")) {
+      assert.ok(facts.detail.text?.includes(facts.signedOutLabel), `${phase}: the detail does not say signed out`);
+      assert.ok(facts.detail.actions.length > 0, `${phase}: the detail offers no action`);
+      assert.equal(facts.detail.held, facts.detail.heldExpected, `${phase}: no guidance where the composer would be`);
+      assert.ok(facts.detail.actions.includes(facts.detail.accountLabel), `${phase}: no account switch beside Show in Space`);
+    }
   } catch (error) {
     failures.push(error.message);
   }

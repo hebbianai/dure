@@ -420,6 +420,8 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeWithAgents": "将删除此 Worktree 及下列 {n} 个代理。",
 	"agents.settings.title": "代理设置",
 	"agents.status.approvalRequired": "需要批准",
+	"agents.status.signedOut": "已退出登录",
+	"agents.status.signedOutGuidance": "已退出登录。请重新登录或切换账户",
 	"agents.status.awaitingInput": "等待输入",
 	"agents.status.unknown": "无法确认状态",
 	"agents.status.awaitingResponse": "等待响应",

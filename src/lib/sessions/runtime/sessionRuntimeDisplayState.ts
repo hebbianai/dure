@@ -1,11 +1,13 @@
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	hostActivityDisplayState,
+} from "@/lib/agents/agentStateModel";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 
 /** What a session surface shows for a Host-observed session. */
-export type SessionRuntimeDisplayState = Extract<
-	AgentDisplayState,
-	"exited" | "blocked" | "working" | "waiting"
->;
+export type SessionRuntimeDisplayState =
+	| Extract<AgentDisplayState, "exited">
+	| ReturnType<typeof hostActivityDisplayState>;
 
 /** The one derivation from a Host semantic snapshot to a session surface
  * state. Pane chrome, terminal panes, Spaces rows and native search all read
@@ -13,16 +15,18 @@ export type SessionRuntimeDisplayState = Extract<
  *
  * Order matters: a process the Host reports gone is exited whatever attention
  * it last raised — stale approval on a dead session is not something a person
- * can answer. Attention then outranks activity because it is the state that
- * asks for a person. A `starting` session shows its activity, as it always
- * did on these surfaces. */
+ * can answer. Its activity and attention then read as the agent state model
+ * reads them (`hostActivityDisplayState`). A `starting` session shows its
+ * activity, as it always did on these surfaces. */
 export function sessionRuntimeDisplayState(
 	runtime:
-		| Pick<HmuxAgentRuntimeState, "lifecycle" | "activity" | "attention">
+		| Pick<
+				HmuxAgentRuntimeState,
+				"lifecycle" | "activity" | "attention" | "startupGate"
+		  >
 		| undefined,
 ): SessionRuntimeDisplayState | undefined {
 	if (!runtime) return undefined;
 	if (runtime.lifecycle === "exited") return "exited";
-	if (runtime.attention !== "none") return "blocked";
-	return runtime.activity;
+	return hostActivityDisplayState(runtime);
 }

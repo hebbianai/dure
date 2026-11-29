@@ -385,7 +385,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.sessionExited.desc": "O processo da sessão do agente é encerrado.",
 	"settings.notifications.description": "Notificações nativas do desktop para atividade de agentes e eventos de terminal.",
 	"settings.stats.activity.workTime": "Tempo de trabalho dos agents",
-	"settings.notifications.event.approvalRequired.desc": "O agente está aguardando aprovação de comando ou permissão.",
+	"settings.notifications.event.approvalRequired.desc": "O agente está aguardando aprovação de comando ou permissão, ou que sua conta entre novamente.",
 	"settings.storage.cliInstall.desc": "Raiz de instalação de versões e canais do comando dure",
 	"settings.agentTooling.skills": "Skills do Dure",
 	"settings.agentTooling.skillState.modified": "Alterado nesta máquina",

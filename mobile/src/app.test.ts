@@ -3462,7 +3462,9 @@ describe("session header activity", () => {
     [{ lifecycle: "exited" }, "neutral"],
     [{ attention: "approval_required" }, "attention"],
     [{ attention: "input_required" }, "attention"],
-    [{ attention: "error" }, "attention"],
+    [{ attention: "input_required", startup_gate: "login" }, "attention"],
+    // A failed turn reads as the home and the desktop read it: an error.
+    [{ attention: "error" }, "danger"],
   ] as const)("stops motion for %j even if activity still says working", async (payload, tone) => {
     const root = await openTerminal();
     await observe({ activity: "working" });

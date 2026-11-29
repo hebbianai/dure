@@ -13,7 +13,8 @@
  * only seen when the app is opened again.
  */
 
-import { type AgentRuntimeState, approvalIdentity } from "./agentRuntimeState";
+import { type AgentRuntimeState, approvalIdentity, signInIdentity } from "./agentRuntimeState";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { t } from "./i18n";
 import type { NotificationPreference } from "./settingsPreferences";
 
@@ -36,6 +37,35 @@ export interface NotificationContext {
 }
 
 /**
+ * The waits a person has to act on, in the order the notifier checks them:
+ * what names one episode, which preferences hear it, and what it says. A
+ * sign-out is heard under "all" like the input push the computer sends for
+ * it; an approval under "approvals" too.
+ */
+const PERSON_WAITS: readonly {
+  readonly identity: (state: AgentRuntimeState) => string | undefined;
+  readonly preferences: readonly NotificationPreference[];
+  readonly notice: (session: string) => LocalNotification;
+}[] = [
+  {
+    identity: approvalIdentity,
+    preferences: ["approvals", "all"],
+    notice: (session) => ({
+      title: t("승인 필요"),
+      body: t("{session} 세션이 승인을 기다립니다", { session }),
+    }),
+  },
+  {
+    identity: signInIdentity,
+    preferences: ["all"],
+    notice: (session) => ({
+      title: t(AGENT_STATUS_MARK.signedOut.labelKey),
+      body: t("notification.signedOut.body", { session }),
+    }),
+  },
+];
+
+/**
  * Null when nothing should be sent. At most one notice per record: an
  * approval outranks the finished turn it usually arrives with.
  *
@@ -46,18 +76,13 @@ export interface NotificationContext {
 export function decideNotification(context: NotificationContext): LocalNotification | null {
   const { preference, previous, next, hidden, muted, session } = context;
   if (preference === "off" || muted || !hidden || previous === undefined) return null;
-
-  if (
-    next.attention === "approval_required" &&
-    approvalIdentity(next) !== approvalIdentity(previous)
-  ) {
-    return {
-      title: t("승인 필요"),
-      body: t("{session} 세션이 승인을 기다립니다", { session }),
-    };
+  for (const wait of PERSON_WAITS) {
+    const identity = wait.identity(next);
+    if (identity !== undefined && identity !== wait.identity(previous)) {
+      return wait.preferences.includes(preference) ? wait.notice(session) : null;
+    }
   }
   if (preference !== "all") return null;
-
   if (next.attention !== "approval_required" && turnEnded(previous, next)) {
     return {
       title: t("작업 완료"),
