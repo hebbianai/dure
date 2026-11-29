@@ -33,14 +33,12 @@ async fn credential_changed_request_stays_prepared_until_create_receipt_is_valid
             .tempdir_in("/tmp")
             .unwrap();
         let runtime = root.path().join("fake-hmux-runtime");
-        fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\ncat >> \"$0.requests\"\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\ncase \"$2\" in\n  {MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}) exec cat \"$0.advance\" ;;\n  *) exit 64 ;;\nesac\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let configuration = ManagedStructuredRuntimeConfiguration {
             backend_generation: "backend-test".into(),
             provider: ManagedProviderExecutable::new(

@@ -1,8 +1,14 @@
 //! The served hub leaves a durable run record that explains how it ended.
 
+// Shared with the library's tests; this binary only writes scripts.
+#[allow(dead_code)]
+#[path = "../src/fixture_executable.rs"]
+mod fixture_executable;
+use fixture_executable::write_fixture_executable;
+
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -11,16 +17,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-
-fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(if executable { 0o700 } else { 0o600 })
-        .open(path)
-        .unwrap();
-    file.write_all(source).unwrap();
-}
 
 fn descriptor(root: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(root.join("backend/control-plane.json")).ok()?).ok()
@@ -147,7 +143,7 @@ fn hub_runs_record_signal_unrecorded_and_shutdown_endings() {
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
-    write_owner_file(&root.join("hmux"), b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(root.join("hmux"), b"#!/bin/sh\nexit 1\n");
     // The managed runtime accepts only an owner-only discovery root.
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     fs::set_permissions(

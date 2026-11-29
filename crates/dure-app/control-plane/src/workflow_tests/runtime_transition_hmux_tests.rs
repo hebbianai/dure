@@ -67,11 +67,10 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
 ) {
     use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("busy-native-agent").unwrap();
     let source = launch(&state, &hmux, "busy-native-source").await;
@@ -188,11 +187,10 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
 
 async fn no_op_replay_does_not_restart_a_closed_runtime() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("native-noop-agent").unwrap();
     let source = launch(&state, &hmux, "native-noop-source").await;
@@ -250,11 +248,10 @@ async fn no_op_replay_does_not_restart_a_closed_runtime() {
 
 async fn stopped_close_successor(corrected_target: bool) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("native-agent").unwrap();
     let source = launch(&state, &hmux, "native-source").await;

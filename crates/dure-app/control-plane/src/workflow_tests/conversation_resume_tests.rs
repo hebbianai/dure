@@ -190,12 +190,10 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
 async fn conversation_resume_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let executable = root.path().join("resumable-provider");
-    fs::write(
+    write_fixture_executable(
         &executable,
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.arguments\"\nexec sleep 120\n",
-    )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let arguments = executable.with_extension("arguments");
     state.agent_providers = Arc::new(provider_extension::test_agent_provider_registry(
         executable.to_str().unwrap(),

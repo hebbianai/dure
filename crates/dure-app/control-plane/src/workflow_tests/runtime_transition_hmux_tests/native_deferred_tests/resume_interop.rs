@@ -9,7 +9,7 @@ use hmux_client::{
 async fn runtime_deferred_native_resume_publishes_without_a_second_wake() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let provider = root.path().join("codex-fixture");
-    fs::write(&provider, "#!/bin/sh\nexec sleep 300\n").unwrap();
+    write_fixture_executable(&provider, "#!/bin/sh\nexec sleep 300\n");
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("native-idle-resume-agent").unwrap();

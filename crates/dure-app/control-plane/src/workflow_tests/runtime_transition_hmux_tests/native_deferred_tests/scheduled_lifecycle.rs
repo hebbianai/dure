@@ -26,14 +26,13 @@ async fn idle_schedule_run_uses_real_hmux() {
     git(&project_root, &["branch", "main"]);
     let hmux = RealHmux::install(root, &mut state);
     let starts = hmux.root.join("provider-starts.txt");
-    fs::write(
+    write_fixture_executable(
         hmux.root.join("codex-fixture"),
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> '{}'\nexec sleep 300\n",
             starts.display()
         ),
-    )
-    .unwrap();
+    );
     make_fixture_mutation_authority(&mut state);
     state.runtime_idle = IdleRuntime::default();
     state
