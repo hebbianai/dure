@@ -725,6 +725,7 @@ export const en: Record<string, string> = {
   "chat.loading": "Loading the conversation…",
   "chat.empty": "No messages yet. Send the agent a prompt below.",
   "chat.truncated": "This message was shortened. The full text is in the terminal.",
+  "chat.copyCode": "Copy code",
   "chat.sent": "Sent",
   "chat.sentWhileWorking": "Sent. The agent reads it after its current step.",
   "chat.retry": "Try again",

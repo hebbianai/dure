@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleActivity } from "@/lib/agents/hookActivity";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -26,7 +26,24 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("hook activity wiring", () => {
+  it("dates each prompt when the hook delivers it, so a plain shell's row has an activity time", () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    handleActivity({ sessionId: "shell-1", provider: "claude", text: "Fix the build" });
+    expect(useStore.getState().sessionActivity["shell-1"]).toEqual({
+      text: "Fix the build",
+      at: 1_000_000,
+    });
+    // The same prompt submitted again is new activity.
+    vi.setSystemTime(1_060_000);
+    handleActivity({ sessionId: "shell-1", provider: "claude", text: "Fix the build" });
+    expect(useStore.getState().sessionActivity["shell-1"]?.at).toBe(1_060_000);
+  });
+
   it("records prompt presentation without owning conversation identity", () => {
     handleActivity({
       sessionId: "managed-1",

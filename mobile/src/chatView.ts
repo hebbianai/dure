@@ -61,6 +61,7 @@ import {
   type TranscriptStep,
   transcriptFailure,
 } from "./chat";
+import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import {
@@ -90,6 +91,8 @@ export interface ChatViewOptions {
   readonly terminalEpoch: string;
   readonly fetch: (after?: ConversationCursor) => Promise<ConversationTranscriptAnswer>;
   readonly send: (text: string, target: PromptTarget) => Promise<AgentPromptAnswer>;
+  /** What a code block's copy button calls. */
+  readonly copyText: CopyText;
   /**
    * The computer asks the session's Host to take a prompt during a turn too
    * (the catalog entry's `prompt_while_working`). Without it a prompt sent
@@ -195,18 +198,15 @@ function inline(spans: readonly ChatInline[]): Node[] {
   });
 }
 
-function block(item: ChatBlock): HTMLElement {
+function block(item: ChatBlock, copyText: CopyText): HTMLElement {
   switch (item.kind) {
     case "paragraph": {
       const paragraph = element("p", "chat__p");
       paragraph.append(...inline(item.inline));
       return paragraph;
     }
-    case "code": {
-      const pre = element("pre", "chat__code");
-      pre.append(element("code", undefined, item.text));
-      return pre;
-    }
+    case "code":
+      return codeBlock(item.text, copyText);
     case "list": {
       const list = element(item.ordered ? "ol" : "ul", "chat__list-block");
       if (item.ordered && item.start !== 1) list.setAttribute("start", String(item.start));
@@ -220,11 +220,20 @@ function block(item: ChatBlock): HTMLElement {
   }
 }
 
-/** One message as a bubble. The chat of a chat-owned agent draws the same rows. */
-export function messageRow(role: "user" | "agent", text: string, truncated: boolean): HTMLElement {
+/**
+ * One message as a bubble. The chat of a chat-owned agent draws the same rows.
+ * The agent's answer is read as markdown, and each of its code blocks copies
+ * through `copyText`; the person's own words are drawn as written.
+ */
+export function messageRow(
+  role: "user" | "agent",
+  text: string,
+  truncated: boolean,
+  copyText: CopyText,
+): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
-  if (role === "agent") bubble.append(...chatBlocks(text).map(block));
+  if (role === "agent") bubble.append(...chatBlocks(text).map((item) => block(item, copyText)));
   else bubble.append(element("p", "chat__p", text));
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);
@@ -349,7 +358,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     older.hidden = !transcript || transcript.historyComplete;
     list.replaceChildren(
       ...chatRows(transcript?.entries ?? []).map((row) =>
-        messageRow(row.role, row.text, row.truncated),
+        messageRow(row.role, row.text, row.truncated, options.copyText),
       ),
     );
   };
@@ -362,7 +371,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   /** The prompt the computer wrote, until a read shows it. */
   const sentRow = (prompt: SentPrompt): HTMLElement => {
-    const row = messageRow("user", prompt.text, false);
+    const row = messageRow("user", prompt.text, false, options.copyText);
     row.classList.add("chat__row--sent");
     row.append(element("div", "chat__meta", t(prompt.whileWorking ? "chat.sentWhileWorking" : "chat.sent")));
     return row;
@@ -370,7 +379,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   /** The prompt held on the phone, with its state and a way to change it. */
   const queuedRow = (prompt: QueuedPrompt): HTMLElement => {
-    const row = messageRow("user", prompt.text, false);
+    const row = messageRow("user", prompt.text, false, options.copyText);
     row.classList.add("chat__row--queued");
     const meta = element("div", "chat__meta");
     if (delivering) {
