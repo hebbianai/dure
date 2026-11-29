@@ -39,6 +39,14 @@ export const NEEDS_PERSON_DISPLAY_STATES: ReadonlySet<string> = new Set([
 	"signedOut",
 ]);
 
+/** Whether an agent in this display state waits for a person: an approval,
+ * a question or a dialog, a sign-in, or an error. Anything that acts on the
+ * agent without asking (a conversion that stops its provider) must not run
+ * through that wait. */
+export function waitsForPerson(displayState: string | undefined): boolean {
+	return displayState !== undefined && NEEDS_PERSON_DISPLAY_STATES.has(displayState);
+}
+
 /** Every display state that needs a person, named for the person. Covering
  * NEEDS_PERSON_DISPLAY_STATES exactly is a tested contract. */
 export const NEEDS_PERSON_REASON_BY_STATE: Readonly<
@@ -112,11 +120,9 @@ export function needsPersonOf(input: NeedsPersonInput): NeedsPerson | undefined 
 				: {}),
 		};
 	}
-	const reason =
-		input.displayState !== undefined &&
-		NEEDS_PERSON_DISPLAY_STATES.has(input.displayState)
-			? NEEDS_PERSON_REASON_BY_STATE[input.displayState as AgentDisplayState]
-			: undefined;
+	const reason = waitsForPerson(input.displayState)
+		? NEEDS_PERSON_REASON_BY_STATE[input.displayState as AgentDisplayState]
+		: undefined;
 	// The failed turn continues by itself; a question or an approval still
 	// waits for a person.
 	if (!reason || (reason === "error" && input.continuesAtMs !== undefined)) {

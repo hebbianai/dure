@@ -3,6 +3,7 @@ import {
   hmuxManagedPromotionAvailability,
   type HmuxManagedPromotionCandidate,
 } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
+import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 import type { Project } from "@/types";
 
 const project = {
@@ -73,6 +74,34 @@ describe("hmuxManagedPromotionAvailability", () => {
         [project],
       ),
     ).toBe("not_ready");
+  });
+
+  it("keeps a provider that waits for a person, as the Host reports it, from converting", () => {
+    const running = { lifecycle: "running", activity: "waiting" } as const;
+    const waits = {
+      question: { ...running, attention: "input_required" },
+      "sign-in": { ...running, attention: "input_required", startupGate: "login" },
+      approval: { ...running, attention: "approval_required" },
+      error: { ...running, attention: "error" },
+    } as const;
+    for (const [wait, runtime] of Object.entries(waits)) {
+      expect(
+        hmuxManagedPromotionAvailability(
+          { ...candidate, displayState: sessionRuntimeDisplayState(runtime) },
+          [project],
+        ),
+        wait,
+      ).toBe("attention_required");
+    }
+    expect(
+      hmuxManagedPromotionAvailability(
+        {
+          ...candidate,
+          displayState: sessionRuntimeDisplayState({ ...running, attention: "none" }),
+        },
+        [project],
+      ),
+    ).toBe("eligible");
   });
 
   it("shares reviewed provider support and explains unsupported providers", () => {

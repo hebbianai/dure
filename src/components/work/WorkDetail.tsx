@@ -140,10 +140,26 @@ function signsInOnItsHost(agent: Agent): boolean {
 
 /** While the agent is signed out, the account control its pane offers: a
  * switch moves its conversation to a signed-in account, the other way out
- * besides signing in again in its terminal. */
-function WorkAccountSwitch({ agent }: { agent: Agent }) {
+ * besides signing in again in its terminal. It stays mounted, and a pending
+ * switch, a failure or an open menu keeps it shown (`mustShow`, as in the
+ * pane's toolbar), so a sign-in in the terminal does not cut a switch off
+ * mid-flow. */
+function WorkAccountSwitch({
+	agent,
+	signedOut,
+}: {
+	agent: Agent;
+	signedOut: boolean;
+}) {
 	const [transitioning, setTransitioning] = useState(false);
-	const port = useMemo(() => agentCredentialPort(agent.id), [agent.id]);
+	const [menuOpen, setMenuOpen] = useState(false);
+	const port = useMemo(
+		() => ({
+			...agentCredentialPort(agent.id),
+			menu: { open: menuOpen, onOpenChange: setMenuOpen },
+		}),
+		[agent.id, menuOpen],
+	);
 	const account = useAgentAccountSwitch({
 		agent,
 		binding: isHmuxPaneBinding(agent.runtimeBinding)
@@ -156,7 +172,9 @@ function WorkAccountSwitch({ agent }: { agent: Agent }) {
 	if (!account.switcher) return null;
 	return (
 		<>
-			<AgentCredentialSwitcher {...account.switcher} />
+			{(signedOut || account.mustShow) && (
+				<AgentCredentialSwitcher {...account.switcher} />
+			)}
 			{account.dialog}
 		</>
 	);
@@ -218,8 +236,11 @@ function WorkAgentDetail({
 						<LayoutGrid />
 						{t("work.detail.showInSpace")}
 					</Button>
-					{state === "signedOut" && !signsInOnItsHost(agent) && (
-						<WorkAccountSwitch agent={agent} />
+					{!signsInOnItsHost(agent) && (
+						<WorkAccountSwitch
+							agent={agent}
+							signedOut={state === "signedOut"}
+						/>
 					)}
 					<WorkColumnActions column={column} />
 				</div>

@@ -905,6 +905,53 @@ describe("Work detail", () => {
 		);
 	});
 
+	it("keeps an open account menu when the agent signs in from its terminal meanwhile", async () => {
+		act(() =>
+			useStore.setState({
+				accounts: [
+					{
+						id: "account-work",
+						provider: "codex" as const,
+						name: "Work",
+						dir: "/credentials/codex-work",
+					},
+				],
+			}),
+		);
+		mocks.switchCredential.mockResolvedValue({
+			kind: "completed",
+			conversationId: "conversation-d",
+		});
+		runtimeOfD(
+			{
+				activity: "waiting",
+				attention: "input_required",
+				attentionId: "attention-sign-in",
+				startupGate: "login",
+			},
+			"signedOut",
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		fireEvent.pointerDown(
+			await screen.findByRole("button", { name: t("common.paneAccount") }),
+			{ button: 0, ctrlKey: false, pointerType: "mouse" },
+		);
+		const work = await screen.findByRole("menuitem", { name: /Work/ });
+		// The sign-in in the terminal succeeds while the menu is open.
+		runtimeOfD({ activity: "waiting", attention: "none" });
+		expect(screen.getByRole("menuitem", { name: /Work/ })).toBe(work);
+		fireEvent.click(work);
+		await waitFor(() =>
+			expect(mocks.switchCredential).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agentId: "d",
+					targetCredentialId: "account-work",
+				}),
+			),
+		);
+	});
+
 	it("offers no account switch beside Show in Space unless the agent is signed out", () => {
 		useWorkViewStore.getState().select("d");
 		render(<WorkMain />);
