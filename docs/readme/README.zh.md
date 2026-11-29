@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://www.dureai.dev/">
-  <img src="../../public/readme/dure-logo.png" alt="Dure" width="88" height="88" />
+  <img src="media/dure-logo.png" alt="Dure" width="88" height="88" />
 </a>
 
 # Dure
@@ -20,10 +20,10 @@
 <br>
 
 <a href="https://www.dureai.dev/#hero-film">
-  <img src="../../public/readme/workspace-tour.webp" alt="Dure 将 Claude Code、Codex、Pi 和 shell 排列在六个窗格中，并在 Spaces 中展示项目与会话" width="960" />
+  <img src="media/workspace-tour.webp" alt="Dure 将 Claude Code、Codex、Pi 和 shell 排列在六个窗格中，并在 Spaces 中展示项目与会话" width="960" />
 </a>
 
-**[▶ 29 秒了解 Dure](https://www.dureai.dev/#hero-film)** · [下载 MP4](https://raw.githubusercontent.com/hebbianai/dure/main/public/readme/workspace-tour.mp4)
+**[▶ 29 秒了解 Dure](https://www.dureai.dev/#hero-film)** · [下载 MP4](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)
 
 <sub>原生应用实录：编程智能体 CLI 在示例项目中真实运行。<br>GitHub 议题列表使用演示数据。视频录制于开发构建，下载版本的界面可能有所不同。</sub>
 
@@ -38,7 +38,7 @@
 [开始并行任务 →](https://docs.dureai.dev/cn/first-parallel-workflow)
 
 <a href="https://docs.dureai.dev/cn/first-parallel-workflow">
-  <img src="../../public/readme/start-agent.png" alt="选择任务、提供商和专用 worktree 选项。" width="880" />
+  <img src="media/start-agent.png" alt="选择任务、提供商和专用 worktree 选项。" width="880" />
 </a>
 
 <sub>选择任务、提供商和专用 worktree 选项。</sub>
@@ -50,7 +50,7 @@
 [Spaces 与窗格 →](https://docs.dureai.dev/cn/spaces-and-panes) · [SSH 设置](https://docs.dureai.dev/cn/remote-and-ssh)
 
 <a href="https://docs.dureai.dev/cn/spaces-and-panes">
-  <img src="../../public/readme/pane-arrangement.png" alt="在示例项目中排列正在运行的智能体窗格。" width="880" />
+  <img src="media/pane-arrangement.png" alt="在示例项目中排列正在运行的智能体窗格。" width="880" />
 </a>
 
 <sub>在示例项目中排列正在运行的智能体窗格。</sub>
@@ -62,7 +62,7 @@
 [审阅与反馈 →](https://docs.dureai.dev/cn/review-and-feedback)
 
 <a href="https://docs.dureai.dev/cn/review-and-feedback">
-  <img src="../../docs/public/images/diff-review.png" alt="在添加审阅评论前检查示例项目的 diff。" width="880" />
+  <img src="media/diff-review.png" alt="在添加审阅评论前检查示例项目的 diff。" width="880" />
 </a>
 
 <sub>在添加审阅评论前检查示例项目的 diff。</sub>

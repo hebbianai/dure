@@ -437,6 +437,12 @@ describe("headless runtime command", () => {
       "Stage: repair_required",
     );
     expect(formatAgentRuntimeCommand(report)).toContain("Operation: parked");
+    expect(formatAgentRuntimeCommand(report)).toContain(
+      "Target failed: launch_failed (provider_exited)",
+    );
+    expect(formatAgentRuntimeCommand(report)).toContain(
+      "Recover: dure runs resume agent-1 --backend selected",
+    );
   });
 
   it("does not turn response loss into another mutation", async () => {

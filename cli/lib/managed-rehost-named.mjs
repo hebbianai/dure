@@ -83,12 +83,12 @@ export async function collectManagedRehostNamed({
     },
   });
   if (!prepared.ok) return { ...prepared, publication: "not_requested" };
-  if (prepared.continuation.kind === "runtime_restart") {
+  if (BACKEND_RECOVERY[prepared.continuation.kind]?.transition) {
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
-    const { targetInteractionProfile, expectedSourceRevision, requestId } = prepared.continuation;
+    const { targetInteractionProfile, expectedSourceRevision, expectedOperationId, requestId } = prepared.continuation;
     const report = await collectAgentRuntimeCommand({
       args: ["switch", prepared.agentId, targetInteractionProfile === "native_cli" ? "terminal" : "chat"],
-      expectedRevision: expectedSourceRevision, requestId,
+      expectedRevision: expectedSourceRevision, expectedOperationId, requestId,
       resolveBackend: async () => backend, requestBackend,
     });
     const receipt = report.ok ? report.result.receipt : undefined;

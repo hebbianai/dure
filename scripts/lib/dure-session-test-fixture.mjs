@@ -127,12 +127,14 @@ if (args.includes("probe-batch")) {
   const runtimeState = args.includes("--include-runtime-state");
   const workingDirectory = args.includes("--include-working-directory");
   const semanticIdle = args.includes("--include-semantic-idle");
+  const processLoad = args.includes("--include-process-load");
   // Like real Hmux: a predating binary refuses the flag, and each projection
   // follows only its own requested flag.
   if (
     (runtimeState && !capabilities.includes("exact_session_probe_runtime_state_v1")) ||
     (workingDirectory && !capabilities.includes("exact_session_probe_working_directory_v1")) ||
-    (semanticIdle && !capabilities.includes("exact_session_probe_semantic_idle_v1"))
+    (semanticIdle && !capabilities.includes("exact_session_probe_semantic_idle_v1")) ||
+    (processLoad && !capabilities.includes("exact_session_probe_process_load_v1"))
   ) process.exit(2);
   const results = targets.map((target) => {
     const session = Array.isArray(payload)
@@ -172,6 +174,9 @@ if (args.includes("probe-batch")) {
         }
         if (semanticIdle && session.semanticIdleMs) {
           result.semanticIdleMs = session.semanticIdleMs;
+        }
+        if (processLoad && session.processLoad) {
+          result.processLoad = session.processLoad;
         }
         if ((runtimeState || workingDirectory) && session.output_seq) {
           result.outputSequence = session.output_seq;

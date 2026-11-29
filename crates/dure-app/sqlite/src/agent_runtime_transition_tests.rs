@@ -987,12 +987,15 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
         .unwrap();
     let plan = intent("transition-before-migration", "switch-before-migration");
     let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    // On another pooled connection, recreating the index could still find it
+    // in that connection's cached schema.
+    let mut connection = store.pool.acquire().await.unwrap();
     sqlx::query("DROP INDEX agent_runtime_transitions_active_idx")
-        .execute(&store.pool)
+        .execute(&mut *connection)
         .await
         .unwrap();
     sqlx::query("DROP TABLE agent_runtime_transitions")
-        .execute(&store.pool)
+        .execute(&mut *connection)
         .await
         .unwrap();
     sqlx::query(
@@ -1017,7 +1020,7 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
         )
         "#,
     )
-    .execute(&store.pool)
+    .execute(&mut *connection)
     .await
     .unwrap();
     sqlx::query(
@@ -1042,13 +1045,13 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
     .bind(serde_json::to_string(&admitted).unwrap())
     .bind(admitted.created_at_ms)
     .bind(admitted.updated_at_ms)
-    .execute(&store.pool)
+    .execute(&mut *connection)
     .await
     .unwrap();
     sqlx::query(
         "CREATE UNIQUE INDEX agent_runtime_transitions_active_idx ON agent_runtime_transitions (agent_id) WHERE state != 'committed'",
     )
-    .execute(&store.pool)
+    .execute(&mut *connection)
     .await
     .unwrap();
     assert!(
@@ -1056,21 +1059,22 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
             "UPDATE agent_runtime_transitions SET state = 'source_retained' WHERE operation_id = ?1",
         )
         .bind(plan.operation_id.as_str())
-        .execute(&store.pool)
+        .execute(&mut *connection)
         .await
         .is_err(),
         "the fixture must carry the v28 state CHECK, not the current schema"
     );
-    downgrade_workflow_launch_fixture_to_v31(&store.pool)
+    downgrade_workflow_launch_fixture_to_v31(&mut *connection)
         .await
         .unwrap();
-    crate::migration_test_support::remove_post_v32_dispatch_stop_storage(&store.pool).await;
+    crate::migration_test_support::remove_post_v32_dispatch_stop_storage(&mut *connection).await;
     sqlx::query(
         "UPDATE store_metadata SET schema_version = 28, min_reader_version = 28, min_writer_version = 28 WHERE singleton = 1",
     )
-    .execute(&store.pool)
+    .execute(&mut *connection)
     .await
     .unwrap();
+    drop(connection);
     store.close().await;
 
     let migrated = SqliteDomainStore::open(&path).await.unwrap();

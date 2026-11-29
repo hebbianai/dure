@@ -24,6 +24,7 @@ mod managed_stop_fence;
 mod managed_stop_intent;
 mod managed_stop_reconcile;
 mod presentation_checkpoint_writer;
+mod process_load;
 mod process_session;
 mod pty_input;
 mod pty_io;
@@ -5813,6 +5814,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
     // 시도하면 그 사실이 어디에도 남지 않아, 한참 뒤 엉뚱한 곳의 타임아웃으로만
     // 드러난다 — 이번에 main을 빨갛게 만든 것이 정확히 그 침묵이었다. 한 번은 남긴다.
     let mut announced_sampler_failure = false;
+    let mut load_meter = process_load::ProcessLoadMeter::default();
     loop {
         thread::sleep(runtime_identity::INSPECTION_INTERVAL);
         if state.stopped.lock().is_ok_and(|stopped| *stopped) {
@@ -5836,10 +5838,17 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
         let identity = sampler
             .as_ref()
             .and_then(|sampler| runtime_identity::inspect(provider_pid, sampler));
+        let process_load = sampler
+            .as_ref()
+            .and_then(|sampler| load_meter.measure(provider_pid, sampler, Instant::now()));
         {
             let Ok(mut host) = state.host.lock() else {
                 return;
             };
+            if let Some(observation) = process_load {
+                // Snapshot-only: nothing is broadcast for a new reading.
+                let _ = host.observe_process_load(&state.fence, observation);
+            }
             let mut runtime_state = host
                 .expire_agent_runtime_state(&state.fence, Instant::now())
                 .ok()
@@ -6510,6 +6519,7 @@ mod tests {
                         hmux_host::local_protocol::ProviderConversationIdentitySource::ProviderEvent,
                 },
             )),
+            process_load: None,
             recovered_presentation: None,
             actual_profile: None,
             in_reply_to_request_id: None,

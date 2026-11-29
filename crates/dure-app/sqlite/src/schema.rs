@@ -2205,18 +2205,18 @@ pub(crate) async fn open_database(
     validate_database_path(&path)?;
     inspect_existing_database(&path).await?;
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(MAX_CONNECTIONS)
-        .after_release(|connection, _| Box::pin(release_outside_transaction(connection)))
-        .connect_with(writable_connect_options(&path))
-        .await
-        .map_err(|error| map_sqlx("open", error))?;
+    // Each SQLite connection caches the schema and rechecks it only when a
+    // statement names a table or column the cache lacks. A connection that
+    // read the schema before a migration step can therefore fail a statement
+    // written for the new one ("table has 7 columns but 6 values were
+    // supplied", "index already exists"). Migrating on its own pool, closed
+    // before the store's pool opens, leaves no such connection behind.
+    let migration_pool = connect_pool(&path).await?;
+    let migrated = initialize_or_migrate(&migration_pool, &path).await;
+    migration_pool.close().await;
+    migrated?;
 
-    if let Err(error) = initialize_or_migrate(&pool, &path).await {
-        pool.close().await;
-        return Err(error);
-    }
-
+    let pool = connect_pool(&path).await?;
     let metadata = match read_pool_metadata(&pool).await {
         Ok(metadata) => metadata,
         Err(error) => {
@@ -2233,6 +2233,15 @@ pub(crate) async fn open_database(
         return Err(interrupted_migration_error(&marker));
     }
     Ok((pool, path, metadata.schema_info))
+}
+
+async fn connect_pool(path: &Path) -> Result<SqlitePool, DomainStoreErrorV1> {
+    SqlitePoolOptions::new()
+        .max_connections(MAX_CONNECTIONS)
+        .after_release(|connection, _| Box::pin(release_outside_transaction(connection)))
+        .connect_with(writable_connect_options(path))
+        .await
+        .map_err(|error| map_sqlx("open", error))
 }
 
 pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErrorV1> {

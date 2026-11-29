@@ -39,6 +39,13 @@ dure ls --backend devbox --json
 client may add presentation labels for an exact generation, but `agents.json`
 is never the Session inventory or liveness source.
 
+`ls` lists the Sessions of every project on that backend. `CPU` and `PROCS`
+(`processLoad` in `--json`) show what each Session's process tree used over
+the Host's last few seconds: percent of one CPU (two busy cores read `200%`)
+and its live processes, sub-agents and test runs included. When the machine is
+slow, `dure ls --all-backends --alive` shows which Sessions, in which
+workspaces, carry the load.
+
 `dure inspect` accepts a Session ID. Given a `pane-...` ID, use
 `dure client pane state <pane-id> --json` for the mounted pane, or
 `dure client observe --json` to find its session/workspace binding. Inspect that
@@ -406,7 +413,10 @@ the conversation: a confirmed stopped source with a waiting deferred target uses
 backend wake; an existing native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
-repeat. All work without an open app and publish the new binding. A retained
+repeat. An Agent whose runtime change, such as an account switch, did not start
+its provider (`repair_required` in `dure runtime get`) restarts as it was before
+that change, with the same account and conversation, through the app's repair.
+All work without an open app and publish the new binding. A retained
 Run record alone does not prove reboot recovery is possible. A `retry_required` or `failed` launch whose
 Agent never got a runtime does not make its name ambiguous.
 
