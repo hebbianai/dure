@@ -63,17 +63,23 @@ function harness(overrides: Partial<SessionAccountPorts> = {}) {
 	return { answer: createHubSessionAccountAnswerer(ports), replies };
 }
 
+/** A hub deadline the switches in these tests never come near. */
+const HUB_DEADLINE_MS = 16_000;
+
 const read: HubSessionAccountDispatch = {
 	request_id: "session-account-1",
+	answer_within_ms: HUB_DEADLINE_MS,
 	session_id: "hmux-1",
 };
 
 function press(
 	account_id: string | null,
 	action_id = "press-1",
+	answer_within_ms = HUB_DEADLINE_MS,
 ): HubSessionAccountDispatch {
 	return {
 		request_id: "session-account-2",
+		answer_within_ms,
 		session_id: "hmux-1",
 		switch: { action_id, account_id },
 	};
@@ -146,7 +152,9 @@ describe("createHubSessionAccountAnswerer", () => {
 		]);
 	});
 
-	it("says in_progress rather than failing when the restart outlasts the watch", async () => {
+	/** The hub listens for less than the restart takes, so the answer comes
+	 * from this side, inside the deadline the question carried. */
+	it("says in_progress rather than failing when the restart outlasts the hub's deadline", async () => {
 		let finish: (value: AgentCredentialTransitionResult) => void = () => {};
 		const switchAccount = vi.fn(
 			() =>
@@ -154,8 +162,8 @@ describe("createHubSessionAccountAnswerer", () => {
 					finish = resolve;
 				}),
 		);
-		const { answer, replies } = harness({ switchAccount, watchDeadlineMs: 5 });
-		await answer(press("acct-spare"));
+		const { answer, replies } = harness({ switchAccount });
+		await answer(press("acct-spare", "press-1", 0));
 		expect(replies[0]).toMatchObject({
 			outcome: "in_progress",
 			code: "still_switching",

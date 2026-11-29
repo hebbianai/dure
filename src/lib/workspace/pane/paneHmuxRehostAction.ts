@@ -10,6 +10,7 @@ import {
 	inspectStandaloneHmuxRecovery,
 } from "@/lib/hmux/standalone/standaloneHmuxRecovery";
 import { executeManagedBindingRecovery } from "@/lib/sessions/managed/managedAgentRecoveryReceipt";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	hmuxManagedBinding,
 	type TerminalPaneBindingV1,
@@ -134,11 +135,7 @@ export async function executeLocalHmuxPaneRehost({
 		sameHmuxManagedGeneration(currentBinding.stopFence, target.stopFence);
 	if (!sourceStillApplied && !targetAlreadyApplied) return;
 	if (sourceStillApplied) {
-		const committed = persistParameters({
-			...current,
-			sessionId: target.sessionId,
-			binding: target,
-		});
+		const committed = persistParameters(replacePaneBinding(current, target));
 		if (committed) {
 			useStore.setState((state) => {
 				const sessionCwd = { ...state.sessionCwd };

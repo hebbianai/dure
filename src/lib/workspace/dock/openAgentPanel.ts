@@ -1,6 +1,7 @@
 import type { DockviewApi } from "dockview-react";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import type { AgentRelationFacts } from "@/lib/agents/relations/agentRelationFacts";
+import { NO_SHELL_RELATION_NODES } from "@/lib/agents/relations/shellRelationNodes";
 import { track } from "@/lib/ipc/telemetry";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
@@ -26,7 +27,7 @@ const AGENT_PANE_MINIMUM_SIZE = { width: 480, height: 300 } as const;
 
 const NO_RELATION_FACTS: AgentRelationFacts = {
 	agents: [],
-	shells: { nodes: [], byKey: new Map() },
+	shells: NO_SHELL_RELATION_NODES,
 };
 
 export function openAgentPanelOnDockview(

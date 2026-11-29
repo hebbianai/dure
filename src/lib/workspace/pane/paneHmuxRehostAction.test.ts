@@ -28,6 +28,7 @@ vi.mock("@/lib/hmux/conversion/hmuxSessionConversionWorkflow", () => ({
 }));
 
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { paneBindingLineage } from "@/lib/terminal/paneBindingLineage";
 import {
 	hmuxManagedBinding,
 	hmuxStandaloneBinding,
@@ -135,6 +136,9 @@ it("atomically moves a managed pane to its recovered generation", async () => {
 		createIdempotencyKey: "create-target",
 		stopFence: targetFence,
 	});
+	expect(paneBindingLineage(current)).toEqual([
+		{ sessionId: "managed-source", workspaceId: "workspace-1" },
+	]);
 	expect(useStore.getState().sessionCwd).toEqual({
 		"managed-target": "/repo",
 	});

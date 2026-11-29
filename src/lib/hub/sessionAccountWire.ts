@@ -5,9 +5,10 @@
  * reaches the store, so keeping the shapes here keeps that edge acyclic.
  */
 
+import type { HubRoundTripDispatch } from "@/lib/hub/roundTripDispatch";
+
 /** What the hub emits. Matches `SessionAccountRequest` in `hub/session_account.rs`. */
-export interface HubSessionAccountDispatch {
-	request_id: string;
+export interface HubSessionAccountDispatch extends HubRoundTripDispatch {
 	session_id: string;
 	/** Absent for a read. The hub only forwards a switch the person confirmed. */
 	switch?: {

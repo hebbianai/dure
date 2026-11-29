@@ -5,6 +5,20 @@ export {
 	presentPendingAnswer,
 } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
+
+/** The display state a pending request holds its agent in: a permission is
+ * an approval, a question asks for input. The request card draws its mark
+ * from the shared status table (agentStatusMark.ts) with it, so the card and
+ * the agent's row show the same needs-you mark. */
+export const PENDING_REQUEST_DISPLAY_STATE: Readonly<
+	Record<AgentPendingRequestV1["request"]["kind"], AgentDisplayState>
+> = {
+	permission: "blocked",
+	question: "input",
+};
+
 /** The provider tool whose permission request is a plan-mode exit (Claude). */
 const PLAN_APPROVAL_TOOLS = new Set(["ExitPlanMode"]);
 
