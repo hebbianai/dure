@@ -1,6 +1,7 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
+import { claudeProject, endedAgent, fixtureAgent } from "./lib/work-fixture-agents.mjs";
 
 // The Work detail QA's agents and their provider records, written into the
 // disposable HOME before the app starts. The app reads each worker's last
@@ -42,25 +43,8 @@ const WORKERS = [
   ["Rate limiter", "Limit each account to 100 requests a minute"],
 ];
 
-/** Claude keeps a project's transcripts under its working directory, with
- * every slash and dot spelled as a dash. */
-const claudeProject = (cwd) => cwd.replace(/[/.]/gu, "-");
-
-function agent(id, title, provider, patch = {}) {
-  return {
-    id,
-    name: id,
-    displayName: title,
-    provider,
-    projectId: "qa-project",
-    worktreePath: path.join(home, "work", id),
-    branch: id,
-    sessionId: `qa-session-${id}`,
-    sessionKind: "pty",
-    conversationId: `qa-conversation-${id}`,
-    ...patch,
-  };
-}
+const agent = (...fields) => fixtureAgent(home, ...fields);
+const ended = (...fields) => endedAgent(home, ...fields);
 
 const agents = [];
 for (const lead of LEADS) {
@@ -84,51 +68,6 @@ for (const lead of LEADS) {
     );
   }
 }
-/** A Host binding, with its published generation, to a session this
- * discovery root never had: the main window's observer meets a real
- * not-found, the census agrees, and the agent reads Exited the way an agent
- * whose session the hygiene GC removed does. `identity` records the
- * conversation its Host projected; without it, the agent's own recorded id
- * is all that names it. */
-function ended(id, title, provider, { identity = true, ...patch } = {}) {
-  const seeded = agent(id, title, provider, patch);
-  const generation = {
-    runnerPrincipal: "qa-principal",
-    runnerInstance: "qa-runner",
-    channelEpoch: "7",
-    hostInstanceId: "qa-host",
-    terminalEpoch: `qa-terminal-${id}`,
-  };
-  const session = { sessionId: seeded.sessionId, workspaceId: "qa-work-workspace" };
-  return {
-    ...seeded,
-    started: true,
-    runtimeBinding: {
-      schemaVersion: 1,
-      runtime: "hmux_managed_v1",
-      source: "local",
-      hostId: "local",
-      ...session,
-      createIdempotencyKey: `qa-create-${id}`,
-      stopFence: generation,
-      ...(identity
-        ? {
-            conversationIdentity: {
-              schemaVersion: 1,
-              ...session,
-              revision: "1",
-              observedThroughOutputSeq: "1",
-              source: "provider_event",
-              providerId: provider,
-              conversationId: seeded.conversationId,
-              ...generation,
-            },
-          }
-        : {}),
-    },
-  };
-}
-
 // The solo agent ended, and the conversation it recorded is gone: nothing is
 // left to read.
 agents.push(ended(SOLO.id, SOLO.title, "codex"));
