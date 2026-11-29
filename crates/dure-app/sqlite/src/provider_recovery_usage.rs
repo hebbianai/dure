@@ -219,6 +219,9 @@ mod tests {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
+        // On another pooled connection, the positional INSERT could prepare
+        // against that connection's cached copy of the current table.
+        let mut connection = store.pool.acquire().await.unwrap();
         for statement in [
             "DROP TABLE provider_recovery_usage",
             "CREATE TABLE provider_recovery_usage (provider_id TEXT NOT NULL, \
@@ -229,8 +232,12 @@ mod tests {
              ('claude', 'credential.account-a', 'generation-a', 40.0, 100, NULL)",
             "UPDATE store_metadata SET schema_version = 55",
         ] {
-            sqlx::query(statement).execute(&store.pool).await.unwrap();
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
         }
+        drop(connection);
         store.close().await;
 
         let migrated = SqliteDomainStore::open(&path).await.unwrap();
