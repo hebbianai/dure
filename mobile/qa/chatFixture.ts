@@ -3,6 +3,8 @@
  * streams one working turn the way a paired computer serves a terminal
  * agent's transcript. Each message the agent writes is told on the watch, and
  * the chat's next ask with its cursor is answered with only what was appended.
+ * A message sent during the turn is taken at the agent's next step, as a
+ * provider reads typed input between steps.
  */
 
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
@@ -27,7 +29,7 @@ export interface ChatFixtureOptions {
 }
 
 export interface ChatFixture {
-	readonly options: Pick<ChatViewOptions, "fetch" | "send" | "watch">;
+	readonly options: Pick<ChatViewOptions, "fetch" | "send" | "watch" | "promptWhileWorking">;
 	/** Start the turn; `observe` hears the runtime as it works and ends. */
 	start(observe: (runtime: AgentRuntimeState) => void): void;
 }
@@ -40,6 +42,8 @@ export function createChatFixture({ stepMs = 2_500, history = 0 }: ChatFixtureOp
 	entries.push({ role: "user", text: PROMPT });
 	let turnOpen = true;
 	let completed = 0;
+	// Typed during the turn, waiting for the agent's next step.
+	const typed: string[] = [];
 	let listener: ((notice: WatchNotice) => void) | undefined;
 	const cursor = (): ConversationCursor => ({
 		terminal_epoch: "terminal-qa",
@@ -73,7 +77,12 @@ export function createChatFixture({ stepMs = 2_500, history = 0 }: ChatFixtureOp
 					cursor: cursor(),
 				};
 			},
-			send: async () => ({ state: "refused", code: "not_idle" }),
+			send: async (text) => {
+				if (!turnOpen) return { state: "refused", code: "not_idle" };
+				typed.push(text);
+				return { state: "written_to_pty" };
+			},
+			promptWhileWorking: true,
 			watch: async (onNotice) => {
 				listener = onNotice;
 				queueMicrotask(() => onNotice("changed"));
@@ -89,10 +98,13 @@ export function createChatFixture({ stepMs = 2_500, history = 0 }: ChatFixtureOp
 				attention: "none",
 				revision: String(entries.length),
 				turnCompletedCount: String(completed),
+				// The Host's word that the provider takes typed input now.
+				programStatus: activity === "working" ? "working" : "idle",
 			});
 			observe(runtime("working"));
 			STEPS.forEach((text, index) => {
 				setTimeout(() => {
+					for (const typedText of typed.splice(0)) entries.push({ role: "user", text: typedText });
 					entries.push({ role: "agent", text });
 					listener?.("changed");
 					if (index === STEPS.length - 1) {
