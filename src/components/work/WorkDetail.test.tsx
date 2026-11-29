@@ -14,6 +14,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
@@ -1112,6 +1113,8 @@ describe("closing a column", () => {
 		});
 		fireEvent.keyDown(control, { key: "Escape" });
 		fireEvent.keyDown(control, { key: "Escape", shiftKey: true });
+		// Esc that ends an IME composition is the composition's.
+		fireEvent.keyDown(control, { key: "Escape", isComposing: true });
 		expect(columnKeys()).toEqual(["a", "d"]);
 
 		// Esc on a control in the pinned column closes that column only.
@@ -1129,6 +1132,30 @@ describe("closing a column", () => {
 		expect(columnKeys()).toEqual([]);
 		// d is folded under a at the top level.
 		expect(document.activeElement).toBe(listRow("a"));
+	});
+
+	it("takes the Esc it closes on, so a maximized pane behind the Work view stays maximized", () => {
+		// The pane shortcuts restore a maximized pane on an Esc still unclaimed
+		// when it reaches the window.
+		const atWindow = vi.fn((event: Event) =>
+			isUnclaimedEscape(event as globalThis.KeyboardEvent),
+		);
+		window.addEventListener("keydown", atWindow);
+		try {
+			useWorkViewStore.getState().select("solo");
+			renderWork();
+			fireEvent.keyDown(
+				within(column("solo")).getByRole("button", {
+					name: t("work.detail.showInSpace"),
+				}),
+				{ key: "Escape" },
+			);
+		} finally {
+			window.removeEventListener("keydown", atWindow);
+		}
+		expect(columnKeys()).toEqual([]);
+		expect(atWindow).toHaveBeenCalledOnce();
+		expect(atWindow).toHaveReturnedWith(false);
 	});
 
 	it("returns focus to the closed fold that holds an ended agent's row", () => {

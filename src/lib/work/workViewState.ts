@@ -102,7 +102,7 @@ export function withKey(
 }
 
 /** `keys` without `key`; unchanged when it is not there. */
-export function withoutKey(
+function withoutKey(
 	keys: readonly string[],
 	key: string,
 ): readonly string[] {

@@ -99,10 +99,10 @@ describe("workViewState", () => {
 		});
 	});
 
-	it("pins, moves and unpins columns and saves each change", () => {
+	it("pins, moves and closes pinned columns and saves each change", () => {
 		const save = vi.fn();
 		const store = createWorkViewStore(WORK_VIEW_DEFAULT, save);
-		const { pin, unpin, movePin } = store.getState();
+		const { pin, closeColumn, movePin } = store.getState();
 		pin("lead-app");
 		pin("lead-api");
 		pin("lead-app");
@@ -113,9 +113,9 @@ describe("workViewState", () => {
 		movePin("lead-api", -1);
 		movePin("lead-app", 1);
 		movePin("other", 1);
-		unpin("other");
+		closeColumn("other");
 		expect(store.getState().pinned).toEqual(["lead-api", "lead-app"]);
-		unpin("lead-api");
+		closeColumn("lead-api");
 		expect(store.getState().pinned).toEqual(["lead-app"]);
 		expect(save).toHaveBeenCalledTimes(4);
 		expect(save).toHaveBeenLastCalledWith({
@@ -124,7 +124,7 @@ describe("workViewState", () => {
 		});
 	});
 
-	it("keeps a pinned agent that was removed until it is unpinned", () => {
+	it("keeps a pinned agent that was removed until its column is closed", () => {
 		const store = createWorkViewStore(
 			parseWorkViewState(
 				serializeWorkViewState({ ...WORK_VIEW_DEFAULT, pinned: ["gone"] }),

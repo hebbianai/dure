@@ -69,8 +69,9 @@ export function WorkDetailColumn({
 	const marked = column.selected && !alone;
 	const close = useCloseWorkColumn();
 	// A composer, a menu or a terminal keeps its own Esc (isUnclaimedEscape).
+	// The native event carries isComposing, which React's does not.
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-		if (!isUnclaimedEscape(event)) return;
+		if (!isUnclaimedEscape(event.nativeEvent)) return;
 		event.preventDefault();
 		close(column.key, event.currentTarget);
 	};
@@ -201,28 +202,32 @@ const COLUMN_ACTIONS: Readonly<
 		WorkColumnActionKind,
 		{
 			readonly icon: LucideIcon;
-			readonly label: string;
+			readonly labelKey: string;
 			readonly run: (key: string, close: () => void) => void;
 		}
 	>
 > = {
 	moveLeft: {
 		icon: ChevronLeft,
-		label: "work.detail.moveLeft",
+		labelKey: "work.detail.moveLeft",
 		run: (key) => useWorkViewStore.getState().movePin(key, -1),
 	},
 	moveRight: {
 		icon: ChevronRight,
-		label: "work.detail.moveRight",
+		labelKey: "work.detail.moveRight",
 		run: (key) => useWorkViewStore.getState().movePin(key, 1),
 	},
 	pin: {
 		icon: Pin,
-		label: "work.detail.pin",
+		labelKey: "work.detail.pin",
 		run: (key) => useWorkViewStore.getState().pin(key),
 	},
-	unpin: { icon: X, label: "work.detail.unpin", run: (_, close) => close() },
-	close: { icon: X, label: "common.close", run: (_, close) => close() },
+	unpin: {
+		icon: X,
+		labelKey: "work.detail.unpin",
+		run: (_, close) => close(),
+	},
+	close: { icon: X, labelKey: "common.close", run: (_, close) => close() },
 };
 
 /** A column's controls at the trailing edge of its action row, ending with
@@ -236,11 +241,11 @@ function WorkColumnActions({ column }: { column: WorkDetailColumnPlace }) {
 			className="ml-auto flex items-center gap-0.5"
 		>
 			{workColumnActions(column, pinned).map(({ kind, disabled }) => {
-				const { icon: Icon, label, run } = COLUMN_ACTIONS[kind];
+				const { icon: Icon, labelKey, run } = COLUMN_ACTIONS[kind];
 				return (
 					<IconButton
 						key={kind}
-						title={t(label)}
+						title={t(labelKey)}
 						disabled={disabled}
 						onClick={(event) => {
 							const from = event.currentTarget;

@@ -16,7 +16,6 @@ import {
 	withFoldOpen,
 	withKey,
 	withoutColumn,
-	withoutKey,
 	withPinMoved,
 } from "@/lib/work/workViewState";
 
@@ -37,7 +36,6 @@ export interface WorkViewStore extends WorkViewState {
 	) => void;
 	setManagedOpen: (open: boolean) => void;
 	pin: (agentId: string) => void;
-	unpin: (agentId: string) => void;
 	movePin: (agentId: string, offset: -1 | 1) => void;
 	/** Close `key`'s column (withoutColumn): unpin it, clear the selection,
 	 * or both. */
@@ -60,8 +58,6 @@ export function createWorkViewStore(
 		setManagedOpen: (managedOpen) => set({ managedOpen }),
 		pin: (agentId) =>
 			set((current) => ({ pinned: withKey(current.pinned, agentId) })),
-		unpin: (agentId) =>
-			set((current) => ({ pinned: withoutKey(current.pinned, agentId) })),
 		movePin: (agentId, offset) =>
 			set((current) => ({
 				pinned: withPinMoved(current.pinned, agentId, offset),

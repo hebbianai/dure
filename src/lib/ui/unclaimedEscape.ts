@@ -8,7 +8,7 @@ export interface EscapeKey {
 	readonly key: string;
 	readonly target: EventTarget | null;
 	readonly defaultPrevented: boolean;
-	readonly isComposing?: boolean;
+	readonly isComposing: boolean;
 	readonly metaKey: boolean;
 	readonly ctrlKey: boolean;
 	readonly altKey: boolean;
