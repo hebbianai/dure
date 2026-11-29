@@ -126,6 +126,7 @@ import {
   type SessionView,
 } from "./chat";
 import { queueKey, serverQueueKey } from "./chatQueue";
+import { askByRecord } from "./chatImages";
 import { type ChatController, type ChatViewOptions, createChatView, FALLBACK_TEXT } from "./chatView";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { type AgentChatController, createAgentChatView, renderAgentChatScreen } from "./agentChatView";
@@ -4349,6 +4350,9 @@ export function startApp(root: HTMLElement): () => void {
       state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session;
     return {
       fetch: after => ipc.sshConversationTranscript(source.id, sessionNow(), after, CHAT_TRANSCRIPT_LIMIT),
+      readImage: askByRecord((conversationId, record) =>
+        ipc.sshConversationImages(source.id, sessionNow(), conversationId, record),
+      ),
       send: (text, prompt) =>
         ipc.sshAgentPrompt(source.id, sessionNow(), text, prompt.terminalEpoch, prompt.conversationId),
     };

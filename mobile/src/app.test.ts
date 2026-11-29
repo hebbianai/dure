@@ -7,7 +7,7 @@ import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
 import { t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
-import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
+import type { ConversationEntry, HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL } from "./openExternal";
 import { HOLD_DELAY_MS } from "./pressHold";
@@ -40,6 +40,8 @@ let hubStartedSessionId: string | null = null;
 let hubCatalogSessions: HubProbeSession[] | undefined;
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
 let sshTranscriptError: unknown;
+/** The person's message the server's transcript starts with. */
+let sshFirstEntry: ConversationEntry = { role: "user", text: "Deploy the fix" };
 let discoveredSessions: RemoteSession[] | undefined;
 let discoveryError: unknown;
 let successorResolution: SessionResolution = { state: "unknown" };
@@ -633,7 +635,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           provider: "claude",
           conversation_id: "server-conversation",
           entries: [
-            { role: "user", text: "Deploy the fix" },
+            sshFirstEntry,
             { role: "agent", text: "Deployed." },
           ],
           history_complete: true,
@@ -645,6 +647,11 @@ vi.mock("@tauri-apps/api/core", () => ({
             runtime_revision: 1,
           },
         });
+      case "ssh_conversation_images":
+        return Promise.resolve([
+          { hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
+          { hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
+        ]);
       case "hub_agent_chat_timeline":
         return Promise.resolve({
           outcome: "timeline",
@@ -1022,6 +1029,7 @@ beforeEach(() => {
   hubStartedSessionId = null;
   hubCatalogSessions = undefined;
   sshTranscriptError = undefined;
+  sshFirstEntry = { role: "user", text: "Deploy the fix" };
   discoveredSessions = undefined;
   discoveryError = undefined;
   successorResolution = { state: "unknown" };
@@ -1198,6 +1206,37 @@ describe("세션 출력 배선", () => {
     await settle();
     expect(root.querySelector(".chat")).toBeNull();
     expect(root.querySelector(".tray")).not.toBeNull();
+  });
+
+  it("shows an image a server's transcript names, read from the server over SSH", async () => {
+    censusReports = [{
+      server_id: "lab",
+      server_label: "Loopback lab",
+      outcome: { state: "listed", sessions: [serverAgentSession()] },
+    }];
+    sshFirstEntry = {
+      role: "user",
+      text: "[Image #1] [Image #2] Deploy the fix",
+      images: [
+        { record: 4096, index: 0, media_type: "image/png", byte_size: 8, paste_id: 1 },
+        { record: 4096, index: 1, media_type: "image/png", byte_size: 8, paste_id: 2 },
+      ],
+    };
+    const root = await openTerminal();
+
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__image-picture")).toHaveLength(2));
+    // One read of the message's record for both of its thumbnails.
+    const asked = invocations.filter((entry) => entry.command === "ssh_conversation_images");
+    expect(asked).toHaveLength(1);
+    expect(asked[0].args).toEqual({
+      serverId: "lab",
+      session: expect.objectContaining({ session_id: SESSION_ID }),
+      conversationId: "server-conversation",
+      record: 4096,
+    });
+    expect(invocations.map((entry) => entry.command)).not.toContain("hub_conversation_image");
+    expect(root.textContent).toContain("Deploy the fix");
+    expect(root.textContent).not.toContain("[Image #");
   });
 
   it("gives way to the terminal when the server's Dure CLI predates Chat", async () => {
