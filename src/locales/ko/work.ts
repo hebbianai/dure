@@ -14,6 +14,7 @@ export const work: Record<string, string> = {
 	"work.detail.openLargeWindow": "큰 창에서 열기",
 	"work.detail.managers": "관리하는 에이전트",
 	"work.detail.alsoManagedBy": "다른 관리 에이전트",
+	"work.detail.relationSource.personChosen": "직접 옮김",
 	"work.detail.relationSource.runParentAgent": "이 Run을 시작함",
 	"work.detail.relationSource.runParentSession": "이 Run의 부모 세션을 가짐",
 	"work.detail.relationSource.runParentRecorded": "Run이 열릴 때 그 세션을 가졌음",

@@ -8,6 +8,10 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import {
+	type AgentManagerOptions,
+	agentManagerOptions,
+} from "@/lib/agents/relations/agentManagerChoice";
+import {
 	type AgentRelationFacts,
 	agentRelationFactsOf,
 	agentRelationsOf,
@@ -27,6 +31,17 @@ export function useAgentRelations(): AgentRelations {
 	const agents = useStore((state) => state.agents);
 	const shells = useStore(shellRelationNodeIndexOf);
 	return useMemo(() => agentRelationsOf({ agents, shells }), [agents, shells]);
+}
+
+/** Where a person can put one agent: its manager now and the Agents it can
+ * go under. */
+export function useAgentManagerOptions(agentId: string): AgentManagerOptions {
+	const agents = useStore((state) => state.agents);
+	const relations = useAgentRelations();
+	return useMemo(
+		() => agentManagerOptions(agentId, agents, relations),
+		[agentId, agents, relations],
+	);
 }
 
 type Summaries = ReadonlyMap<string, AgentRelationSummary>;

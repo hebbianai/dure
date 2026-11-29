@@ -5,14 +5,18 @@
 // Relations are facts, not roles. A node is an agent, or a row that is no
 // agent (a plain shell pane); it manages others exactly when it has
 // children, and nodes nest to any depth. Every fact is kept with its source;
-// one of them is the agent's display manager. Missing facts never exclude
-// anyone: an agent with no usable fact is a root. The module imports no
-// store, i18n or React, so the phone's build can share it.
+// one of them is the agent's display manager, unless a person put the agent
+// at the top level. Missing facts never exclude anyone: an agent with no
+// usable fact is a root. The module imports no store, i18n or React, so the
+// phone's build can share it.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 
 /** Where an edge fact comes from, highest display priority first. */
 const AGENT_RELATION_SOURCES = [
+	/** The Agent a person put this agent under. A person names both sides,
+	 * so it wins over every recorded fact. */
+	"person_chosen",
 	/** The Agent recorded as the Run's parent: the Chat agent that started it
 	 * from its tool shell, which has no Session of its own. */
 	"run_parent_agent",
@@ -42,7 +46,7 @@ export interface AgentRelationEdge {
 
 export interface AgentRelations {
 	/** The agent's display manager: its highest-priority usable fact, unless
-	 * that fact closed a cycle. */
+	 * a person put it at the top level or that fact closed a cycle. */
 	managerOf(agentId: string): string | undefined;
 	/** Every usable fact about who manages the agent, one per manager, display
 	 * priority first. A fact dropped to break a cycle stays listed here. */
@@ -87,11 +91,13 @@ function rank(edge: AgentRelationEdge): number {
 
 /** The forest over `nodes`, given in start order. A fact naming the agent
  * itself or an agent outside `nodes` is unusable and ignored; repeated nodes
- * count once. Builds in O(n + edges), with no recursion, so depth is
- * unbounded. */
+ * count once. `topLevel` names the agents a person put at the top level:
+ * their facts stay listed, but none is their display manager. Builds in
+ * O(n + edges), with no recursion, so depth is unbounded. */
 export function buildAgentRelations(
 	nodes: readonly string[],
 	edges: readonly AgentRelationEdge[],
+	topLevel: Iterable<string> = NONE,
 ): AgentRelations {
 	const order = new Map<string, number>();
 	for (const id of nodes) if (!order.has(id)) order.set(id, order.size);
@@ -119,6 +125,7 @@ export function buildAgentRelations(
 		known.sort((left, right) => rank(left) - rank(right));
 		manager.set(child, known[0].manager);
 	}
+	for (const id of topLevel) manager.delete(id);
 	breakCycles(order, manager);
 
 	const managed = new Map<string, string[]>();

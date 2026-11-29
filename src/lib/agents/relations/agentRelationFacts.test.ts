@@ -158,6 +158,77 @@ describe("a Chat agent's Runs", () => {
 	});
 });
 
+describe("a person's manager choice", () => {
+	const lead = agent("lead", "s-lead");
+	const batchLead = agent("batch-lead", "s-batch");
+
+	it("nests an agent with no recorded parent under the Agent a person chose", () => {
+		const imported = {
+			...agent("imported", "s-imported"),
+			managerChoice: { agentId: "batch-lead" },
+		};
+		expect(agentRelationEdges(facts([batchLead, imported]))).toEqual([
+			{ child: "imported", manager: "batch-lead", source: "person_chosen" },
+		]);
+		expect(
+			agentRelationsOf(facts([batchLead, imported])).managedBy("batch-lead"),
+		).toEqual(["imported"]);
+	});
+
+	it("wins over the Run parent, which stays listed", () => {
+		const worker = {
+			...agent("worker", "s-worker", parent),
+			managerChoice: { agentId: "batch-lead" },
+		};
+		const relations = agentRelationsOf(facts([lead, batchLead, worker]));
+		expect(relations.managerOf("worker")).toBe("batch-lead");
+		expect(relations.managersOf("worker").map((edge) => edge.source)).toEqual([
+			"person_chosen",
+			"run_parent_session",
+		]);
+	});
+
+	it("keeps an agent a person put at the top level there over its Run parent", () => {
+		const worker = {
+			...agent("worker", "s-worker", parent),
+			managerChoice: { topLevel: true as const },
+		};
+		const relations = agentRelationsOf(facts([lead, worker]));
+		expect(relations.roots).toEqual(["lead", "worker"]);
+		expect(relations.managersOf("worker")).toEqual([
+			{ child: "worker", manager: "lead", source: "run_parent_session" },
+		]);
+	});
+
+	it("falls back to the recorded facts when the chosen Agent is gone", () => {
+		const worker = {
+			...agent("worker", "s-worker", parent),
+			managerChoice: { agentId: "removed" },
+		};
+		expect(agentRelationsOf(facts([lead, worker])).managerOf("worker")).toBe(
+			"lead",
+		);
+		const imported = {
+			...agent("imported", "s-imported"),
+			managerChoice: { agentId: "removed" },
+		};
+		expect(agentRelationsOf(facts([imported])).roots).toEqual(["imported"]);
+	});
+
+	it("rebuilds the forest when the choice changes", () => {
+		const worker = agent("worker", "s-worker");
+		const before = agentRelationsOf(facts([batchLead, worker]));
+		const chosen = { ...worker, managerChoice: { agentId: "batch-lead" } };
+		const after = agentRelationsOf(facts([batchLead, chosen]));
+		expect(after).not.toBe(before);
+		expect(after.managerOf("worker")).toBe("batch-lead");
+		const topLevel = { ...worker, managerChoice: { topLevel: true as const } };
+		expect(
+			agentRelationsOf(facts([batchLead, topLevel])).managerOf("worker"),
+		).toBeUndefined();
+	});
+});
+
 describe("agentRelationsOf", () => {
 	it("nests Runs started from Runs to any depth", () => {
 		const agents = [

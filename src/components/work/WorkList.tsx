@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
+import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
 	type AgentListRowVariant,
 	AgentRow,
@@ -7,6 +8,11 @@ import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
+import {
+	ContextMenu,
+	ContextMenuContent,
+	ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Segmented } from "@/components/ui/segmented";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -40,7 +46,12 @@ const LEVEL_INDENT_PX = 12;
  * pointer or focus is in the list its arrangement holds still. */
 export function WorkList({ className }: { className?: string }) {
 	const view = useWorkView();
-	const { value: list, region, presence } = useHeldWhilePresent(view.list);
+	const {
+		value: list,
+		region,
+		presence,
+		release,
+	} = useHeldWhilePresent(view.list);
 	const selected = useWorkViewStore((state) => state.selected);
 	const select = useWorkViewStore((state) => state.select);
 	const openFolds = useWorkViewStore((state) => state.openFolds);
@@ -49,7 +60,13 @@ export function WorkList({ className }: { className?: string }) {
 	const empty = list.groups.length === 0;
 	const listFolds = workListFoldKeys(list);
 	const rows = (listed: readonly WorkListRow[]) => (
-		<WorkRows rows={listed} view={view} selected={selected} onSelect={select} />
+		<WorkRows
+			rows={listed}
+			view={view}
+			selected={selected}
+			onSelect={select}
+			onMoved={release}
+		/>
 	);
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -250,11 +267,14 @@ function WorkRows({
 	view,
 	selected,
 	onSelect,
+	onMoved,
 }: {
 	rows: readonly WorkListRow[];
 	view: WorkView;
 	selected: string | null;
 	onSelect: (key: string) => void;
+	/** After the person moved an agent from its row's menu. */
+	onMoved: () => void;
 }) {
 	if (rows.length === 0) return null;
 	return (
@@ -266,6 +286,7 @@ function WorkRows({
 					view={view}
 					selected={selected === row.key}
 					onSelect={onSelect}
+					onMoved={onMoved}
 				/>
 			))}
 		</ul>
@@ -277,11 +298,13 @@ function WorkRow({
 	view,
 	selected,
 	onSelect,
+	onMoved,
 }: {
 	row: WorkListRow;
 	view: WorkView;
 	selected: boolean;
 	onSelect: (key: string) => void;
+	onMoved: () => void;
 }) {
 	const shell = view.shells.get(row.key);
 	return (
@@ -296,6 +319,7 @@ function WorkRow({
 					dayStart={view.dayStart}
 					selected={selected}
 					onSelect={onSelect}
+					onMoved={onMoved}
 				/>
 			)}
 		</li>
@@ -305,7 +329,8 @@ function WorkRow({
 /** One Agent's row, reporting it the way every row does, with the Work
  * view's result window: a result since the start of the day. Under its
  * manager (Expand all, or a detail's managed list) the indentation or the
- * list shows the path, so the row names only the managers below that one. */
+ * list shows the path, so the row names only the managers below that one.
+ * Its context menu moves it under another agent or to the top level. */
 export function WorkAgentRow({
 	agentId,
 	under,
@@ -314,6 +339,7 @@ export function WorkAgentRow({
 	selected = false,
 	variant = "list",
 	onSelect,
+	onMoved,
 }: {
 	agentId: string;
 	under?: string;
@@ -322,6 +348,8 @@ export function WorkAgentRow({
 	selected?: boolean;
 	variant?: AgentListRowVariant;
 	onSelect?: (key: string) => void;
+	/** After the person moved it from its menu. */
+	onMoved?: () => void;
 }) {
 	const placement = useAgentAttentionPlacement(agentId, dayStart);
 	const facts = useAgentRowFacts(agentId, {
@@ -331,12 +359,21 @@ export function WorkAgentRow({
 	});
 	if (!facts) return null;
 	return (
-		<AgentRow
-			row={agentRowModel(facts)}
-			variant={variant}
-			selected={selected}
-			onSelect={onSelect}
-		/>
+		<ContextMenu>
+			<ContextMenuTrigger asChild>
+				<div className="rounded-md data-[state=open]:bg-glass-tint-hover">
+					<AgentRow
+						row={agentRowModel(facts)}
+						variant={variant}
+						selected={selected}
+						onSelect={onSelect}
+					/>
+				</div>
+			</ContextMenuTrigger>
+			<ContextMenuContent className="w-56">
+				<AgentManagerMenuItems agentId={agentId} onMoved={onMoved} />
+			</ContextMenuContent>
+		</ContextMenu>
 	);
 }
 

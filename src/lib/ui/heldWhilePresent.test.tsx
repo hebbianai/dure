@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
 
@@ -23,6 +24,32 @@ function Region({
 					</button>
 				),
 			)}
+		</div>
+	);
+}
+
+/** A region whose button reverses the order: the person's own change. */
+function Arranged({ order }: { order: readonly string[] }) {
+	const [reversed, setReversed] = useState(false);
+	const { value, region, presence, release } = useHeldWhilePresent(
+		reversed ? [...order].reverse() : order,
+	);
+	return (
+		<div data-testid="region" ref={region} {...presence}>
+			<ol>
+				{value.map((key) => (
+					<li key={key}>{key}</li>
+				))}
+			</ol>
+			<button
+				type="button"
+				onClick={() => {
+					setReversed(true);
+					release();
+				}}
+			>
+				reverse
+			</button>
 		</div>
 	);
 }
@@ -81,6 +108,22 @@ describe("useHeldWhilePresent", () => {
 		});
 		rerender(<Region order={["b", "a"]} />);
 		expect(shown()).toEqual(["b", "a"]);
+	});
+
+	it("shows the person's own change at once and holds that one", () => {
+		const { rerender } = render(<Arranged order={["a", "b"]} />);
+		const region = screen.getByTestId("region");
+		const items = () =>
+			screen.getAllByRole("listitem").map((item) => item.textContent ?? "");
+		fireEvent.pointerEnter(region);
+		act(() => screen.getByRole("button", { name: "reverse" }).click());
+		expect(items()).toEqual(["b", "a"]);
+		rerender(<Arranged order={["a", "b", "c"]} />);
+		expect(items()).toEqual(["b", "a"]);
+		act(() => {
+			fireEvent.pointerLeave(region);
+		});
+		expect(items()).toEqual(["c", "b", "a"]);
 	});
 
 	it("does not hold once the focused row is removed", () => {

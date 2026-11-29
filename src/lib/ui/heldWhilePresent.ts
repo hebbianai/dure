@@ -33,7 +33,8 @@ function personAt(region: HTMLElement | null, pointer: boolean): boolean {
  * arrived to, so a change made elsewhere (an agent ending, a new wait) never
  * moves a row under the pointer or away from the focused row; it applies
  * once they leave. Hold only the arrangement: each row still reads its own
- * facts live.
+ * facts live. A change the person makes there themselves shows at once
+ * (`release`), and that arrangement is held while they stay.
  */
 export function useHeldWhilePresent<T, E extends HTMLElement = HTMLDivElement>(
 	latest: T,
@@ -41,21 +42,36 @@ export function useHeldWhilePresent<T, E extends HTMLElement = HTMLDivElement>(
 	readonly value: T;
 	readonly region: RefObject<E | null>;
 	readonly presence: PresenceHandlers;
+	/** Show the latest value now, then hold that one: call it with the
+	 * person's own change. */
+	readonly release: () => void;
 } {
 	const region = useRef<E>(null);
 	const pointer = useRef(false);
+	const recapture = useRef(false);
 	const [held, setHeld] = useState<{ readonly value: T } | null>(null);
 	const settle = () => {
 		const present = personAt(region.current, pointer.current);
 		setHeld((current) => (present ? (current ?? { value: latest }) : null));
 	};
 	// No event says a focused row was removed: check again on every change.
+	// After a release, the render with the latest value is the one to hold.
 	useEffect(() => {
-		if (held && !personAt(region.current, pointer.current)) setHeld(null);
+		const present = personAt(region.current, pointer.current);
+		if (recapture.current) {
+			recapture.current = false;
+			if (present) setHeld({ value: latest });
+		} else if (held && !present) {
+			setHeld(null);
+		}
 	});
 	return {
 		value: held ? held.value : latest,
 		region,
+		release: () => {
+			recapture.current = true;
+			setHeld(null);
+		},
 		presence: {
 			onPointerEnter: () => {
 				pointer.current = true;

@@ -14,6 +14,7 @@ export const work: Record<string, string> = {
 	"work.detail.openLargeWindow": "大きいウィンドウで開く",
 	"work.detail.managers": "管理元",
 	"work.detail.alsoManagedBy": "ほかの管理元",
+	"work.detail.relationSource.personChosen": "手動で移動",
 	"work.detail.relationSource.runParentAgent": "この Run を開始",
 	"work.detail.relationSource.runParentSession": "この Run の親セッションを持つ",
 	"work.detail.relationSource.runParentRecorded": "Run を開いたときにそのセッションを持っていた",
