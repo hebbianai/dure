@@ -308,7 +308,8 @@ dure read worker -n 80 --json     # one snapshot with lines[] and sequenceThroug
 dure send worker "run the tests"  # text plus Enter
 dure send worker --from ci-bot "build is green"  # arrives as "[dure send · from <you> · label ci-bot] build is green"
 dure send worker --stdin --no-enter
-dure send-keys worker Escape Up Enter
+dure send-keys worker Escape      # Escape on its own: never before Enter in one call
+dure send-keys worker Up Enter    # recall and resubmit, as one guarded write
 dure send-keys SESSION Down Enter --workspace WORKSPACE --json  # headless, no pane required
 ```
 
@@ -377,16 +378,19 @@ draft there too, because the Host cannot tell it from the person's: a guarded
 that only your text stands at the prompt, then submit it with
 `dure enter --ignore-draft`.
 
-`dure send-keys` waits for the same guard before a key batch with Enter (or
-Ctrl+M, Ctrl+J), takes the same `--draft-wait` and `--ignore-draft`, and writes
-the whole batch as one guarded write, so `Down Enter` never moves or confirms a
-choice in a prompt or dialog that is the person's. Only an `Escape` in it goes on
-its own, as typed, before the guarded rest: in one write, Escape and the next key
-would read as Alt plus that key. Keys without Enter, such as `C-c`, `Escape` or
-arrows, are written as typed. Anything sent with
-`--ignore-draft` is not guarded at all: an Enter it writes answers an open
-question, approval prompt or dialog with whatever it has selected. A session
-whose Host predates guarded keys gets them as typed, with a stderr warning.
+`dure send-keys` guards each Enter (or `C-m`, `C-j`) like `dure enter`, with
+the same `--draft-wait` and `--ignore-draft`, and writes it together with the
+keys before it as one guarded write, so `Down Enter` never moves or confirms a
+choice in a prompt or dialog that is the person's. Each Enter makes its own
+write (`y Enter n Enter` is two); if the guard refuses one, the earlier writes
+are done and the error names the `keyIndex` to resend from. Keys after the last
+Enter, and batches without one (`C-c`, `Escape`, arrows), are written as typed.
+`Escape` cannot go before Enter in one call, because a program reads it together
+with the next key (Escape then Enter as Alt+Enter): send it on its own first.
+Anything sent with `--ignore-draft` is not guarded at all: an Enter it writes
+answers an open question, approval prompt or dialog with whatever it has
+selected. A session whose Host predates guarded keys gets them as typed, with
+a stderr warning.
 
 ## Wait rather than poll `read`
 

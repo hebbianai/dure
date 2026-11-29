@@ -6,7 +6,8 @@ import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 
-/** `hmux command-input` guards a key batch with --draft-guard-wait-ms. */
+/** `hmux command-input` guards each submitting key of a batch, with the keys
+ * before it, as one write with --draft-guard-wait-ms. */
 const DRAFT_GUARDED_KEY_CAPABILITY = "draft_guarded_key_input_v1";
 /** The Hmux process budget beyond any draft wait it is asked for. */
 const KEY_BATCH_TIMEOUT_MS = 15_000;
@@ -36,17 +37,20 @@ Keys: Enter, Tab, Escape (Esc), Backspace, Space, Up, Down, Left, Right,
 Modifiers: Ctrl+ / C-, Alt+ / M-, Shift+ / S- (combinations allowed).
 Use dure send for literal text, files, and stdin; no Enter is added here.
 
-A batch with Enter (or Ctrl+M or Ctrl+J, which submit the same way) is guarded as
-dure send and dure enter are: while the user has typed text they have not submitted,
-or the agent reports a question or approval prompt, or shows a dialog its program
-reports open, it waits up to --draft-wait and then fails with hmux_input_draft_pending
-and nothing written. The batch is one Host write, so none of its keys reaches the
-prompt either, except each Escape: Escape is never guarded and goes on its own
-before the keys after it (in one write, Escape then Enter would read as Alt+Enter).
---ignore-draft writes the keys as typed: Enter then submits what the user typed, or
+Enter (or Ctrl+M or Ctrl+J, which submit the same way) is guarded as dure enter is,
+together with the keys before it: they are one Host write, admitted only while the
+user has no typed text they have not submitted, the agent reports no question or
+approval prompt, and no dialog its program reports is open. Otherwise it waits up to
+--draft-wait and fails with hmux_input_draft_pending, so none of those keys reaches
+the prompt. Each Enter makes its own write ('y Enter n Enter' is two), so a refusal
+leaves the earlier writes done and reports the keyIndex to resend from. Keys after
+the last Enter, and batches without one, such as C-c, Escape or arrows, are written
+as typed. Escape cannot go before Enter in one write (a program reads it with the
+next key, Escape then Enter as Alt+Enter): send it on its own first, as in
+'dure send-keys worker Escape', then 'dure send-keys worker Up Enter'.
+--ignore-draft writes every key as typed: Enter then submits what the user typed, or
 answers an open prompt or dialog with whatever it has selected, so use it only when
-the user asks. Keys without Enter, such as C-c, Escape or arrows, are always written
-as typed. A session whose Host predates guarded keys gets them as typed, with a
+the user asks. A session whose Host predates guarded keys gets them as typed, with a
 warning on stderr; restart it to guard them.
 
 Requires a local managed terminal and a current Hmux CLI. Headless Runs do not
@@ -54,9 +58,9 @@ need a pane or client registration: use their exact Session ID and --workspace.
 --workspace selects an exact Session directly, independent of registry names.
 SSH, structured chat input, and standalone terminals are not supported.
 The Host encodes keys using the terminal's current keyboard mode.
-Up to 64 ordered keys. A guarded batch is one write apart from each Escape; any
-other batch is written key by key and is not atomic. JSON reports delivery only,
-including a completed prefix on failure. Uncertain keys are never retried.
+Up to 64 ordered keys; only a batch that is one guarded write is atomic. JSON reports
+delivery only, including a completed prefix on failure. Uncertain keys are never
+retried.
 `;
 
 function failure(code, message, deliveryState = "not_written") {
@@ -80,10 +84,10 @@ function submitsInput(name) {
   return base === "Enter" || (control && /^[mj]$/i.test(base));
 }
 
-/** One record per key: consecutive records for keys written one by one.
- * Only a guarded request reports a guarded batch, whose keys share the record
- * of the write they went in: one write (`atomic`), or more where an Escape
- * went on its own. */
+/** One record per key. Keys written as typed take consecutive records. Only
+ * a guarded request reports guarded writes, whose keys share their write's
+ * record, which may follow refused attempts: the records only need to be in
+ * order, and the batch is `atomic` exactly when it is one write. */
 function validReceipt(payload, binding, count, guardRequested) {
   const receipt = payload?.receipt;
   if (payload?.schemaVersion !== 1 || payload.ok !== true ||
@@ -107,8 +111,25 @@ function validReceipt(payload, binding, count, guardRequested) {
   return ordered && receipt.atomic === (guarded && oneWrite ? true : undefined);
 }
 
-const DRAFT_PENDING_HINT = " Retry later (raise --draft-wait to wait longer). --ignore-draft writes the keys" +
-  " anyway, and an Enter then answers what is open; use it only when the user asks for that.";
+/** What to do about keys the guard refused: retry them, naming what was
+ * already written, or override with the user's consent. */
+function draftPendingHint(error, keys) {
+  const index = error.keyIndex;
+  const resume = error.deliveryState === "partial" && Number.isInteger(index)
+    ? ` Written: ${keys.slice(0, index).join(" ")}. Once it clears, send only ${keys.slice(index).join(" ")}`
+    : " Retry later";
+  return `${resume} (raise --draft-wait to wait longer). --ignore-draft writes the keys anyway, and an` +
+    " Enter then answers what is open; use it only when the user asks for that.";
+}
+
+/** A key that encodes a lone ESC before an Enter in one guarded write. */
+function escapeBeforeEnter(name, keys, index, workspaceId) {
+  const scope = workspaceId === undefined ? "" : ` --workspace ${workspaceId}`;
+  const command = (part) => `dure send-keys ${name} ${part.join(" ")}${scope}`;
+  return failure("invalid_arguments", `${keys[index]} cannot go before Enter in one guarded write: a program` +
+    " reads it together with the next key (Escape then Enter as Alt+Enter). Send it on its own first:" +
+    ` '${command(keys.slice(0, index + 1))}', then '${command(keys.slice(index + 1))}'.`);
+}
 
 async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   let guard;
@@ -167,8 +188,12 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
     return { ok: true, target, receipt: payload.receipt };
   }
   if (payload?.schemaVersion === 1 && payload.ok === false && typeof payload.error?.code === "string") {
+    if (payload.error.code === "hmux_key_input_escape_before_submit" && Number.isInteger(payload.error.keyIndex) &&
+      !payload.receipt?.keys?.length) {
+      return { ...escapeBeforeEnter(name, keys, payload.error.keyIndex, workspaceId), target };
+    }
     const error = payload.error.code === "hmux_input_draft_pending"
-      ? { ...payload.error, message: `${payload.error.message}.${DRAFT_PENDING_HINT}` }
+      ? { ...payload.error, message: `${payload.error.message}${draftPendingHint(payload.error, keys)}` }
       : payload.error;
     return { ok: false, target, error, ...(payload.receipt ? { receipt: payload.receipt } : {}) };
   }
@@ -185,7 +210,7 @@ export async function runSendKeysCommand(args, dependencies) {
   if (args.includes("--json")) process.stdout.write(`${JSON.stringify(report)}\n`);
   else if (report.ok) {
     const guarded = report.receipt.atomic === true ? " (one draft-guarded write)"
-      : report.receipt.draftGuarded === true ? " (draft-guarded, each Escape on its own)" : "";
+      : report.receipt.draftGuarded === true ? " (draft-guarded)" : "";
     process.stdout.write(`Sent ${report.receipt.keys.length} key(s) · written_to_pty${guarded}\n`);
   }
   if (!report.ok) {

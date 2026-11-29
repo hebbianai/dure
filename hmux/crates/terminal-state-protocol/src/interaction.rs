@@ -18,6 +18,22 @@ pub const MAX_ATTENTION_RESPONSE_KEYS: usize = 4;
 /// Longest Host attention identity an attention response names.
 const MAX_ATTENTION_ID_BYTES: usize = 256;
 
+/// Whether a key's legacy encoding is a lone ESC byte: Escape with any
+/// modifiers, and Ctrl+3 and Ctrl+[, which a terminal without key reporting
+/// sends as ESC too. In the same read as the next key's bytes a program takes
+/// that ESC as Alt plus that key, so such a key must end a write.
+#[must_use]
+pub fn encodes_lone_escape(key: &KeyInputIntent) -> bool {
+    const CONTROL: u32 = 1 << 2;
+    let code = if key.code.is_empty() {
+        key.key.as_str()
+    } else {
+        key.code.as_str()
+    };
+    code == "Escape"
+        || (key.modifiers & CONTROL != 0 && matches!(code, "Digit3" | "BracketLeft" | "3" | "["))
+}
+
 fn validate_key(value: &KeyInputIntent) -> Result<(), ProtocolError> {
     validate_text(&value.key, 1, 128, "key is empty or oversized")?;
     validate_text(&value.code, 0, 128, "key code is oversized")?;
@@ -161,22 +177,15 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                 ));
             }
             value.keys.iter().try_for_each(validate_key)?;
-            // A legacy-encoded Escape is a lone ESC byte, and a reader takes it
-            // with the next key's bytes in the same read as Alt plus that key:
-            // Escape then Enter would insert a newline instead of submitting.
-            // So an Escape ends a guarded write, and a sender writes one that
-            // precedes other keys on its own.
-            let escape = value.keys.iter().position(|key| {
-                let code = if key.code.is_empty() {
-                    &key.key
-                } else {
-                    &key.code
-                };
-                code == "Escape"
-            });
+            // A reader takes a lone ESC with the next key's bytes in the same
+            // read as Alt plus that key: Escape then Enter would insert a
+            // newline instead of submitting. So such a key ends a guarded
+            // write, and a sender writes one that precedes other keys on its
+            // own.
+            let escape = value.keys.iter().position(encodes_lone_escape);
             if escape.is_some_and(|index| index + 1 < value.keys.len() || value.submit) {
                 return Err(ProtocolError::InvalidRecord(
-                    "draft-guarded Escape must be the last key written",
+                    "draft-guarded key that encodes a lone ESC must be the last key written",
                 ));
             }
             Ok(())

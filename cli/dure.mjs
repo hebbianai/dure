@@ -4219,7 +4219,7 @@ Usage:
   dure send-keys <name> <key...> [--draft-wait SECONDS | --ignore-draft] [--json]
   dure send-keys <session-id> <key...> --workspace ID [--json]
                                       Semantic keys (C-c, Up, Enter); local managed terminals;
-                                      a batch with Enter waits like dure enter
+                                      keys with Enter wait like dure enter
   dure logs <name> [-n N]          Dump scrollback (default 2000 lines)
   dure attach <session-id> --workspace <workspace-id> [--backend ID]
                                       Attach to an exact managed Hmux session without the app

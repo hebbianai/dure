@@ -122,10 +122,13 @@ describe("dure send-keys", () => {
     }
   });
 
-  describe("a batch that submits", () => {
-    const guardedReceipt = (keys = 2) => ({ schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
-      receipt: { terminalEpoch: "epoch-1", keys: Array(keys).fill({ recordId: "21", state: "written_to_pty" }),
-        atomic: true, draftGuarded: true } });
+  describe("a batch with Enter", () => {
+    const keyReceipt = (ids, extra = { draftGuarded: true }) => ({ schemaVersion: 1, ok: true, sessionId: "session-1",
+      workspaceId: "workspace-1", receipt: { terminalEpoch: "epoch-1",
+        keys: ids.map((recordId) => ({ recordId, state: "written_to_pty" })), ...extra } });
+    const refused = (error, written = []) => ({ failure: true, response: { schemaVersion: 1, ok: false, error,
+      receipt: { terminalEpoch: "epoch-1", keys: written.map((recordId) => ({ recordId, state: "written_to_pty" })),
+        draftGuarded: true } } });
     const guardFlag = (f) => {
       const command = f.calls().find((args) => args.includes("command-input"));
       const index = command.indexOf("--draft-guard-wait-ms");
@@ -133,72 +136,76 @@ describe("dure send-keys", () => {
     };
 
     it.each([
-      [["Down", "Enter"], "30000"],
-      [["Down", "Enter", "--draft-wait", "5"], "5000"],
-      [["Shift+Enter"], "30000"],
-      [["C-m"], "30000"],
-      [["Ctrl+Shift+j"], "30000"],
-      [["Down", "Enter", "--ignore-draft"], null],
-      [["Down", "C-c", "--draft-wait", "5"], null],
-    ])("asks Hmux to guard %j with a %s ms wait", (keys, wait) => {
-      const keyCount = keys.filter((key) => !key.startsWith("--") && !/^[0-9]+$/.test(key)).length;
-      const f = fixture({ response: wait ? guardedReceipt(keyCount) : undefined });
-      const result = f.run(["worker", ...keys, "--json"]);
+      [["Down", "Enter"], "30000", ["21", "21"], true],
+      [["y", "Enter", "n", "Enter"], "30000", ["21", "21", "22", "22"], false],
+      [["Up", "Up", "Enter", "--draft-wait", "5"], "5000", ["21", "21", "21"], true],
+      [["Shift+Enter"], "30000", ["21"], true],
+      [["C-m"], "30000", ["21"], true],
+      [["Ctrl+Shift+j"], "30000", ["21"], true],
+      [["Down", "Enter", "--ignore-draft"], null, ["21", "22"], false],
+      [["Down", "C-c", "--draft-wait", "5"], null, ["21", "22"], false],
+    ])("asks Hmux to guard %j with a %s ms wait, keys in order", (args, wait, ids, atomic) => {
+      const flag = args.findIndex((arg) => arg.startsWith("--"));
+      const keys = flag < 0 ? args : args.slice(0, flag);
+      const f = fixture({ response: keyReceipt(ids, wait ? { draftGuarded: true, ...(atomic ? { atomic } : {}) } : {}) });
+      const result = f.run(["worker", ...args, "--json"]);
+      expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe(wait);
-      if (wait) {
-        expect(result.status, result.stderr).toBe(0);
-        expect(JSON.parse(result.stdout).receipt).toMatchObject({ atomic: true, draftGuarded: true });
-      }
+      const command = f.calls().find((call) => call.includes("command-input"));
+      expect(command.slice(-2 * keys.length)).toEqual(keys.flatMap((key) => ["--key", key]));
     });
 
-    it("reports one draft-guarded write for the whole batch", () => {
-      const f = fixture({ response: guardedReceipt() });
+    it("reports one draft-guarded write for keys and their Enter", () => {
+      const f = fixture({ response: keyReceipt(["21", "21"], { draftGuarded: true, atomic: true }) });
       const result = f.run(["worker", "Down", "Enter"]);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe("Sent 2 key(s) · written_to_pty (one draft-guarded write)\n");
       expect(result.stderr).toBe("");
     });
 
-    it("reports an Escape written on its own before the guarded rest", () => {
-      const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
-        receipt: { terminalEpoch: "epoch-1", keys: ["21", "22", "22"].map((recordId) => ({ recordId, state: "written_to_pty" })),
-          draftGuarded: true } } });
-      const result = f.run(["worker", "Escape", "Up", "Enter"]);
+    it("reports a guarded batch of several writes, including one after a refused attempt", () => {
+      const f = fixture({ response: keyReceipt(["21", "21", "23", "23", "24"]) });
+      const result = f.run(["worker", "y", "Enter", "n", "Enter", "Down"]);
       expect(result.status, result.stderr).toBe(0);
-      expect(guardFlag(f)).toBe("30000");
-      expect(result.stdout).toBe("Sent 3 key(s) · written_to_pty (draft-guarded, each Escape on its own)\n");
-      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe("Sent 5 key(s) · written_to_pty (draft-guarded)\n");
     });
 
-    it("reports the Escape it wrote when the guarded rest is refused", () => {
-      const f = fixture({ failure: true, response: { schemaVersion: 1, ok: false,
-        error: { code: "hmux_input_draft_pending", message: "the target terminal is waiting for its user; nothing was written",
-          keyIndex: 1, keyDeliveryState: "not_written", deliveryState: "partial" },
-        receipt: { terminalEpoch: "epoch-1", keys: [{ recordId: "21", state: "written_to_pty" }], draftGuarded: true } } });
-      const result = f.run(["worker", "Escape", "Enter", "--draft-wait", "1", "--json"]);
+    it("refuses Escape before Enter with the two commands that send it on its own", () => {
+      const f = fixture(refused({ code: "hmux_key_input_escape_before_submit", keyIndex: 0,
+        message: "Key 0 encodes a lone ESC", keyDeliveryState: "not_written", deliveryState: "not_written" }));
+      const result = f.run(["worker", "Escape", "Up", "Enter", "--json"]);
       expect(result.status).toBe(1);
       const report = JSON.parse(result.stdout);
-      expect(report.error).toMatchObject({ code: "hmux_input_draft_pending", keyIndex: 1, deliveryState: "partial" });
-      expect(report.receipt.keys).toHaveLength(1);
+      expect(report.error).toMatchObject({ code: "invalid_arguments", deliveryState: "not_written" });
+      expect(report.error.message).toContain("'dure send-keys worker Escape', then 'dure send-keys worker Up Enter'");
     });
 
-    it("fails with nothing written while the terminal is the person's, and says how to proceed", () => {
-      const f = fixture({ failure: true, response: { schemaVersion: 1, ok: false,
-        error: { code: "hmux_input_draft_pending", message: "the target terminal is waiting for its user; nothing was written",
-          keyIndex: 0, keyDeliveryState: "not_written", deliveryState: "not_written" },
-        receipt: { terminalEpoch: "epoch-1", keys: [], draftGuarded: true } } });
-      const result = f.run(["worker", "Down", "Enter", "--draft-wait", "1"]);
+    it("names the keys already written when a later Enter is refused, and what is left to send", () => {
+      const f = fixture(refused({ code: "hmux_input_draft_pending", keyIndex: 2, keyDeliveryState: "not_written",
+        deliveryState: "partial", message: "Nothing from keyIndex 2 on was written: the target terminal is waiting for its user. The 2 key(s) before keyIndex 2 were written; send only the keys from keyIndex 2 on again." },
+      ["21", "21"]));
+      const result = f.run(["worker", "y", "Enter", "n", "Enter", "--draft-wait", "1", "--json"]);
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("hmux_input_draft_pending");
-      expect(result.stderr).toContain("--ignore-draft writes the keys anyway");
-      expect(result.stderr).toContain("(not_written)");
+      const report = JSON.parse(result.stdout);
+      expect(report.error).toMatchObject({ code: "hmux_input_draft_pending", keyIndex: 2, deliveryState: "partial" });
+      expect(report.error.message).toContain("Written: y Enter. Once it clears, send only n Enter");
+      expect(report.receipt.keys).toHaveLength(2);
       expect(f.calls().filter((args) => args.includes("command-input"))).toHaveLength(1);
     });
 
+    it("fails with nothing written while the terminal is the person's, and says how to proceed", () => {
+      const f = fixture(refused({ code: "hmux_input_draft_pending", keyIndex: 0, keyDeliveryState: "not_written",
+        deliveryState: "not_written", message: "Nothing was written: the target terminal is waiting for its user." }));
+      const result = f.run(["worker", "Down", "Enter", "--draft-wait", "1"]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("hmux_input_draft_pending");
+      expect(result.stderr).toContain("Retry later");
+      expect(result.stderr).toContain("--ignore-draft writes the keys anyway");
+      expect(result.stderr).toContain("(not_written)");
+    });
+
     it("warns when a session's Host predates guarded keys and wrote them as typed", () => {
-      const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
-        receipt: { terminalEpoch: "epoch-1", keys: ["11", "12"].map((recordId) => ({ recordId, state: "written_to_pty" })),
-          draftGuarded: false } } });
+      const f = fixture({ response: keyReceipt(["11", "12"], { draftGuarded: false }) });
       const result = f.run(["worker", "Down", "Enter"]);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toContain("predates draft-guarded keys. Restart that session");
@@ -213,20 +220,20 @@ describe("dure send-keys", () => {
     });
 
     it.each([
-      { keys: ["21", "22"].map((recordId) => ({ recordId, state: "written_to_pty" })), atomic: true, draftGuarded: true },
-      { keys: ["21", "21"].map((recordId) => ({ recordId, state: "written_to_pty" })), draftGuarded: true },
-      { keys: ["21", "21"].map((recordId) => ({ recordId, state: "written_to_pty" })) },
-      { keys: ["22", "21"].map((recordId) => ({ recordId, state: "written_to_pty" })), draftGuarded: true },
-    ])("does not claim delivery from an inconsistent guarded receipt: %j", (receipt) => {
+      { keys: ["21", "22"], atomic: true, draftGuarded: true },
+      { keys: ["21", "21"], draftGuarded: true },
+      { keys: ["22", "21"], draftGuarded: true },
+      { keys: ["21", "21"] },
+    ])("does not claim delivery from an inconsistent guarded receipt: %j", ({ keys, ...rest }) => {
       const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
-        receipt: { terminalEpoch: "epoch-1", ...receipt } } });
+        receipt: { terminalEpoch: "epoch-1", keys: keys.map((recordId) => ({ recordId, state: "written_to_pty" })), ...rest } } });
       const result = f.run(["worker", "Down", "Enter", "--json"]);
       expect(result.status).not.toBe(0);
       expect(JSON.parse(result.stdout).error.deliveryState).toBe("outcome_unknown");
     });
 
     it("does not accept a guarded receipt for a batch it did not guard", () => {
-      const f = fixture({ response: guardedReceipt() });
+      const f = fixture({ response: keyReceipt(["21", "21"], { draftGuarded: true, atomic: true }) });
       const result = f.run(["worker", "Down", "Up", "--json"]);
       expect(result.status).not.toBe(0);
       expect(JSON.parse(result.stdout).error.deliveryState).toBe("outcome_unknown");

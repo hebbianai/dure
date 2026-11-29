@@ -409,7 +409,7 @@ fn draft_guarded_keys_are_bounded_valid_keys_and_stand_in_for_text() {
 }
 
 #[test]
-fn a_draft_guarded_escape_never_runs_into_the_next_key() {
+fn a_draft_guarded_lone_escape_never_runs_into_the_next_key() {
     let key = |name: &str, code: &str, modifiers| KeyInputIntent {
         key: name.into(),
         code: code.into(),
@@ -432,6 +432,8 @@ fn a_draft_guarded_escape_never_runs_into_the_next_key() {
     // A lone ESC that ends the write is read as Escape.
     validate_input_intent(&guarded(vec![escape.clone()], false)).unwrap();
     validate_input_intent(&guarded(vec![enter.clone(), escape.clone()], false)).unwrap();
+    // A digit or bracket without Ctrl is itself.
+    validate_input_intent(&guarded(vec![key("3", "Digit3", 0)], true)).unwrap();
     // Followed by anything in the same write it would read as Alt plus that
     // key: Escape then Enter is Alt+Enter, a newline rather than a submit.
     for (case, keys, submit) in [
@@ -444,7 +446,13 @@ fn a_draft_guarded_escape_never_runs_into_the_next_key() {
         ),
         (
             "Alt+Escape Enter",
-            vec![key("Escape", "Escape", 2), enter],
+            vec![key("Escape", "Escape", 2), enter.clone()],
+            false,
+        ),
+        ("Ctrl+3, submit", vec![key("3", "Digit3", 4)], true),
+        (
+            "Ctrl+[ Enter",
+            vec![key("[", "BracketLeft", 4), enter],
             false,
         ),
     ] {
