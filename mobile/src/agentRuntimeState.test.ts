@@ -76,6 +76,23 @@ describe("parseAgentRuntimeRecord", () => {
     ).toBeUndefined();
   });
 
+  it("reads a sign-in gate beside its input request and drops it anywhere else", () => {
+    const signedOut = {
+      ...FULL_PAYLOAD,
+      attention: "input_required",
+      attention_id: "attention-5",
+      startup_gate: "login",
+    };
+    expect(parseAgentRuntimeRecord(runtimeRecord(signedOut))?.startupGate).toBe("login");
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...signedOut, attention: "error" }))?.startupGate,
+    ).toBeUndefined();
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...signedOut, startup_gate: "trust_v9" }))
+        ?.startupGate,
+    ).toBeUndefined();
+  });
+
   /** The chat sends during a turn only on the program's own word that it works. */
   it("reads the program's reported state, and anything else as no report", () => {
     const working = { ...FULL_PAYLOAD, activity: "working", attention: "none" };

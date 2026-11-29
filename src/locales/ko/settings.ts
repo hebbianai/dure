@@ -149,7 +149,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.sessionExited.desc": "agent 세션 프로세스가 종료됩니다.",
 	"settings.notifications.description": "agent 활동과 terminal 이벤트에 대한 네이티브 데스크톱 알림입니다.",
 	"settings.stats.activity.workTime": "agents 작업 시간",
-	"settings.notifications.event.approvalRequired.desc": "agent가 명령 실행이나 권한 승인을 기다립니다.",
+	"settings.notifications.event.approvalRequired.desc": "agent가 명령 실행이나 권한 승인, 또는 계정 재로그인을 기다립니다.",
 	"settings.storage.cliInstall.desc": "dure 명령의 버전·채널 설치 루트",
 	"settings.agentTooling.skills": "Dure 스킬",
 	"settings.agentTooling.skillState.modified": "이 기기에서 변경됨",

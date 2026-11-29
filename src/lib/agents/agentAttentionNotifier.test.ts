@@ -223,6 +223,12 @@ describe("episodeNotificationBody", () => {
   it("gives approval and done distinct copy", () => {
     expect(episodeNotificationBody("approval")).not.toBe(episodeNotificationBody("done"));
   });
+
+  it("names a sign-out apart from an approval or a finished turn", () => {
+    const signIn = episodeNotificationBody("signIn");
+    expect(signIn).not.toBe(episodeNotificationBody("approval"));
+    expect(signIn).not.toBe(episodeNotificationBody("input"));
+  });
 });
 
 describe("diffEpisodeBumps", () => {

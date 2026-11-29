@@ -17,7 +17,7 @@
   {"name":"main-thread tool call is foreground work","input":{"hook_event_name":"PreToolUse","tool_name":"Bash"},"activity":"working","attention":"none","completed":false},
   {"name":"subagent tool call is background work","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","agent_id":"agent-fixture-1"},"activity":"working","background":true,"olderHostActivity":"working","attention":"none","completed":false},
   {"name":"idle notification cannot settle child work","input":{"hook_event_name":"Notification","notification_type":"idle_prompt"},"activity":null},
-  {"name":"informational notification cannot settle work","input":{"hook_event_name":"Notification","notification_type":"auth_success"},"activity":null},
+  {"name":"informational notification cannot settle work","input":{"hook_event_name":"Notification","notification_type":"elicitation_dialog"},"activity":null},
   {"name":"notification with no kind is not completion","input":{"hook_event_name":"Notification"},"activity":null},
   {"name":"permission prompt stays protected","input":{"hook_event_name":"Notification","notification_type":"permission_prompt"},"activity":"waiting","attention":"approval_required","completed":false}
 ]

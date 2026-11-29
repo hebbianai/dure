@@ -100,6 +100,7 @@ const KIND_ORDER: Record<NativeSearchKind, number> = {
 const AGENT_STATUS_BOOST: Record<AgentDisplayState, number> = {
 	blocked: 24,
 	input: 24,
+	signedOut: 24,
 	error: 24,
 	working: 20,
 	waiting: 16,

@@ -296,6 +296,28 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<crate::conversation::ConversationCursor>,
     },
+    /// Read the bytes of one image a transcript answer's entry named
+    /// (`conversation::ConversationImage`), while the chat shows it.
+    ///
+    /// Its own request, not part of the transcript: the transcript is read on
+    /// every poll, and carrying the pictures would send them all each time.
+    /// Answered with a `conversation::HubConversationImageResult`. The phone
+    /// asks only for an image an answer named, which a desktop that predates
+    /// this request never does.
+    ConversationImageV1 {
+        /// The catalog entry's box, as `Attach` names it.
+        box_id: String,
+        /// The catalog entry's workspace, as for `ConversationTranscriptV1`.
+        workspace_id: String,
+        session_id: String,
+        /// The conversation of the answer that named the image. Another
+        /// conversation is refused `identity_changed`: a record's place means
+        /// nothing in another transcript.
+        expected_conversation_id: String,
+        /// The image's `record` and `index`, as the entry named them.
+        record: u64,
+        index: u32,
+    },
     /// Type one prompt into an agent that is waiting for input.
     ///
     /// A distinct variant rather than a field on the read, for the reason
@@ -869,6 +891,48 @@ mod tests {
         .expect("to value");
         assert_eq!(value["kind"], "agent_prompt_v1");
         assert!(value.get("expected_conversation_id").is_none());
+    }
+
+    /// The image read carries only the session, the conversation it expects
+    /// and the image's place, and the longest ids still fit the greeting.
+    #[test]
+    fn the_image_request_round_trips_within_the_greeting() {
+        let request = HubRequest::ConversationImageV1 {
+            box_id: "b".to_string(),
+            workspace_id: "w".to_string(),
+            session_id: "s".to_string(),
+            expected_conversation_id: "c".to_string(),
+            record: 81_920,
+            index: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "conversation_image_v1",
+                "box_id": "b",
+                "workspace_id": "w",
+                "session_id": "s",
+                "expected_conversation_id": "c",
+                "record": 81_920,
+                "index": 2,
+            })
+        );
+        let id = "i".repeat(256);
+        let longest = HubRequest::ConversationImageV1 {
+            box_id: id.clone(),
+            workspace_id: id.clone(),
+            session_id: id.clone(),
+            expected_conversation_id: id,
+            record: u64::MAX,
+            index: u32::MAX,
+        };
+        for request in [request, longest] {
+            let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+            assert_eq!(
+                read_hello(&mut framed.as_slice()).expect("reads").request,
+                request
+            );
+        }
     }
 
     #[test]

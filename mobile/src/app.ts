@@ -4333,12 +4333,16 @@ export function startApp(root: HTMLElement): () => void {
   function chatChannel(
     screenState: Extract<Screen, { kind: "terminal" }>,
     key: string,
-  ): Pick<ChatViewOptions, "fetch" | "send" | "promptWhileWorking" | "backgroundWork" | "answerApproval" | "watch"> {
+  ): Pick<
+    ChatViewOptions,
+    "fetch" | "send" | "promptWhileWorking" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
+  > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
       const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
       return {
         fetch: after => ipc.hubConversationTranscript(source.id, target, after, CHAT_TRANSCRIPT_LIMIT),
+        readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
         // Only a computer that follows this session's transcript is watched.
         ...((session as Partial<HubProbeSession>).chat_watch === true
           ? { watch: (onNotice) => ipc.hubConversationWatch(source.id, target, onNotice) }
@@ -4386,6 +4390,7 @@ export function startApp(root: HTMLElement): () => void {
       ...chatChannel(screenState, key),
       copyText,
       openTerminal: () => switchSessionView("terminal"),
+      holdBack: nativeBack.hold,
       fallBack: fallback => {
         // Said once, in a toast, as the screen goes to the terminal; the chat
         // tab keeps the same line with a way to ask again.

@@ -244,6 +244,15 @@ pub const AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY: &str = "agent_state_report
 /// preserves the conversation loses no work. Older Hosts keep the gate to
 /// themselves and refuse that stop.
 pub const AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY: &str = "agent_runtime_sign_in_gate_v1";
+/// Lets a reporter say the provider signed in without starting a turn,
+/// naming the startup gate that sign-in passes, so the Host ends that gate's
+/// attention episode instead of keeping it until the next turn. A sign-in at
+/// no gate, which a person ran themselves, ends nothing. Either way the
+/// provider's confirmation then holds the terminal's keys, and prompts go in
+/// again once the person's Enter or Escape closing it settles. Reporters
+/// send the plain waiting report to Hosts that do not select it.
+pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
+    "agent_state_report_startup_gate_resolved_v1";
 /// Lets a reporter carry what a provider asks the person to approve: the
 /// tool, a bounded summary of its input and the answers offered. The Host
 /// projects it beside `approval_required` for observers that answer the

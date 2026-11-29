@@ -136,11 +136,11 @@ impl SessionHost {
         Ok(replay.holds_agent_prompt(target))
     }
 
-    /// Whether the program reports a dialog open; see
-    /// `TerminalReplay::program_reports_blocked`. A write the Host does not
+    /// Whether a dialog holds the terminal's keys; see
+    /// `TerminalReplay::terminal_dialog_open`. A write the Host does not
     /// admit for a sender reads it before the PTY I/O lock, to settle the
     /// provider's output first: its keys may be read as that dialog's answer.
-    pub fn program_reports_blocked(
+    pub fn terminal_dialog_open(
         &self,
         expected_fence: &SessionFence,
     ) -> Result<bool, SessionHostError> {
@@ -150,7 +150,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.program_reports_blocked())
+        Ok(replay.terminal_dialog_open())
     }
 
     /// Records a bare Escape that reached the PTY. During a provider-reported

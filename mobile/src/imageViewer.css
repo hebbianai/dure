@@ -1,0 +1,71 @@
+/* One image over everything: the scrim of a dialog, the picture fitted to
+   the screen inside its safe area, and one close button in the corner. The
+   viewer moves the picture itself (`imageViewer.ts`), so the stage takes
+   every touch and nothing behind it scrolls. */
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overscroll-behavior: contain;
+}
+
+/* The scrim thins as the fitted picture is swiped down to close. */
+.image-viewer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.88);
+  opacity: var(--image-viewer-fade, 1);
+}
+
+.image-viewer__stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  overflow: hidden;
+  touch-action: none;
+}
+
+.image-viewer__image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  object-fit: contain;
+  transform-origin: center;
+  will-change: transform;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* After the fingers lift: back inside the screen, or back from a swipe that
+   did not close. While they move, the picture follows them at once. */
+.image-viewer--settling .image-viewer__image {
+  transition: transform var(--motion-fast) var(--ease-decelerate);
+}
+
+.image-viewer__close {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--glass-hairline-soft);
+  border-radius: 999px;
+  background: var(--glass-overlay-glass);
+  color: var(--foreground);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.image-viewer__close:focus-visible {
+  outline: 2px solid var(--outline);
+  outline-offset: 2px;
+}

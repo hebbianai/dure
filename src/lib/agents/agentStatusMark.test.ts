@@ -24,13 +24,13 @@ describe("agent status mark", () => {
 	it("spends the accent only on what waits for the person, and red on failure", () => {
 		expect(
 			statesWhere((state) => AGENT_STATUS_MARK[state].tone === "attention"),
-		).toEqual(["blocked", "input"]);
+		).toEqual(["blocked", "input", "signedOut"]);
 		expect(
 			statesWhere((state) => AGENT_STATUS_MARK[state].tone === "danger"),
 		).toEqual(["error"]);
 	});
 
-	it("keeps a finished turn quiet, connecting a passing pulse and exited hollow", () => {
+	it("keeps a finished turn quiet, connecting a passing pulse, exited and signed out hollow", () => {
 		expect(AGENT_STATUS_MARK.waiting).toMatchObject({
 			tone: "rest",
 			fill: "solid",
@@ -41,9 +41,12 @@ describe("agent status mark", () => {
 		// Half-filled, so reduced motion still tells it from unknown.
 		expect(AGENT_STATUS_MARK.connecting.fill).toBe("half");
 		expect(AGENT_STATUS_MARK.unknown.fill).toBe("solid");
+		// Hollow runs nothing; its tone tells a gone session from one that
+		// waits for a sign-in.
 		expect(
 			statesWhere((state) => AGENT_STATUS_MARK[state].fill === "hollow"),
-		).toEqual(["exited"]);
+		).toEqual(["exited", "signedOut"]);
+		expect(AGENT_STATUS_MARK.signedOut.tone).not.toBe(AGENT_STATUS_MARK.exited.tone);
 		expect(AGENT_STATUS_MARK.unknown.tone).toBe("neutral");
 	});
 

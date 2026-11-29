@@ -21,6 +21,7 @@ import type {
   AgentSettingOutcome,
   AttachedSession,
   CommandError,
+  ConversationImageAnswer,
   ConversationTranscriptAnswer,
   CreatedSessionOutcome,
   FileDiffOutcome,
@@ -573,6 +574,14 @@ const handlers: Record<string, Handler> = {
       outcome: "refused",
       entries: [],
       history_complete: false,
+      code: "unsupported_runtime",
+      detail: "The demo has no agent conversations.",
+    };
+  },
+  hub_conversation_image: (args): ConversationImageAnswer => {
+    hubState(str(args, "id"));
+    return {
+      outcome: "refused",
       code: "unsupported_runtime",
       detail: "The demo has no agent conversations.",
     };

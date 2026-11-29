@@ -5929,6 +5929,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
         )
         .unwrap();
@@ -6047,6 +6048,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: None,
+            resolved_startup_gate: None,
         };
         let plain = ManagedAgentStateReportRequest::new(fence.clone(), report.clone()).unwrap();
         assert!(

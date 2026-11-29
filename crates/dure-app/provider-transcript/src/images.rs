@@ -178,7 +178,7 @@ pub fn transcript_record_images(
     provider: &str,
     record: u64,
 ) -> Result<Vec<Option<TranscriptImage>>, String> {
-    images_within(
+    transcript_record_images_within(
         path,
         provider,
         record,
@@ -187,7 +187,11 @@ pub fn transcript_record_images(
     )
 }
 
-fn images_within(
+/// [`transcript_record_images`] for a reader with smaller bounds: an image
+/// larger than `max_image`, or past `max_total` of the ones before it, is
+/// `None`. A phone, whose frames are smaller than a desktop's, reads with its
+/// own.
+pub fn transcript_record_images_within(
     path: &Path,
     provider: &str,
     record: u64,

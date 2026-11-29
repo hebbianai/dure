@@ -25,10 +25,16 @@
 //! - **An approval answer** is admitted by the Hmux Host too, as an attention
 //!   response: it writes the provider's keys only while that exact approval
 //!   is pending and no one has typed into the terminal since it was raised.
+//! - **An image** a transcript answer named is read from the conversation the
+//!   Host observes now, and only when it is the one the answer was from: the
+//!   provider transcript reader returns only the images of the person's own
+//!   message, each bounded to `MAX_CONVERSATION_IMAGE_BYTES`. A message's
+//!   images are read once for all of its thumbnails (`record_images`).
 //!
 //! Sessions on remote hosts are refused `remote_unsupported` for now: their
 //! transcript lives on the remote machine.
 
+use super::record_images::{RecordImages, RecordKey};
 use super::watch::Changes;
 use crate::conv::{ActivityPage, NewerCursor, ProviderConversationActivity};
 use dure_hub_protocol::background_work::{
@@ -36,12 +42,15 @@ use dure_hub_protocol::background_work::{
     HubBackgroundWorkKind, HubBackgroundWorkSteps,
 };
 use dure_hub_protocol::conversation::{
-    normalize_agent_prompt, ConversationCursor, ConversationEntry, ConversationRefusal,
-    ConversationRole, HubAgentPromptResult, HubConversationTranscriptResult, TranscriptParts,
-    TranscriptPosition,
+    normalize_agent_prompt, ConversationCursor, ConversationEntry, ConversationImage,
+    ConversationRefusal, ConversationRole, HubAgentPromptResult, HubConversationImageResult,
+    HubConversationTranscriptResult, TranscriptParts, TranscriptPosition,
+    MAX_CONVERSATION_IMAGE_BYTES,
 };
 use dure_provider_profile::background_work::{BackgroundWorkKind, BackgroundWorkList};
-use dure_provider_profile::transcript::ConversationTurnRole;
+use dure_provider_profile::transcript::{
+    ConversationTurnRole, ProviderTranscriptAttachment, TranscriptImage, MAX_RECORD_IMAGE_BYTES,
+};
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateDescriptor, ClientError, LocalSessionCatalog,
@@ -49,6 +58,7 @@ use hmux_client::{
     ProviderConversationIdentitySource, SessionClass, SessionDescriptor, SessionFence,
     SessionHealth, SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long the Host has to admit and confirm one prompt. The phone's
@@ -179,6 +189,17 @@ pub struct SessionRequest {
     pub session_id: String,
 }
 
+/// One image a transcript answer named, by its place in the conversation
+/// that answer was from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageRequest {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub expected_conversation_id: String,
+    pub record: u64,
+    pub index: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApprovalAnswerRequest {
     pub workspace_id: String,
@@ -194,6 +215,7 @@ pub trait ConversationSink: Send + Sync {
     fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult;
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult;
     fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult;
+    fn image(&self, request: ImageRequest) -> HubConversationImageResult;
     /// Follow the session's transcript for a watch.
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal>;
 }
@@ -300,6 +322,26 @@ pub fn answer_transcript(
         Ok(sink) => sink.transcript(request),
         Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
     }
+}
+
+/// Read one image of a session's conversation, if it is this desktop's to
+/// read.
+pub fn answer_image(
+    sink: Option<&dyn ConversationSink>,
+    route: BoxRoute,
+    request: ImageRequest,
+) -> HubConversationImageResult {
+    let sink = match admit(route, sink, &request.workspace_id, &request.session_id) {
+        Ok(sink) => sink,
+        Err((code, detail)) => return HubConversationImageResult::refused(code, detail),
+    };
+    if !bounded_identifier(&request.expected_conversation_id) {
+        return HubConversationImageResult::refused(
+            ConversationRefusal::InvalidRequest,
+            "The image does not name a valid conversation",
+        );
+    }
+    sink.image(request)
 }
 
 /// Type one prompt into a session's agent, if it is this desktop's to write.
@@ -609,6 +651,11 @@ fn transcript_parts(
                 },
                 text: entry.text,
                 truncated: false,
+                images: entry
+                    .attachments
+                    .into_iter()
+                    .map(conversation_image)
+                    .collect(),
             })
             .collect(),
         final_response: page.transcript.final_response,
@@ -617,6 +664,67 @@ fn transcript_parts(
             transcript,
             ..cursor.clone()
         },
+    }
+}
+
+/// What the phone is told of an attachment: an image, by its place in the
+/// transcript.
+fn conversation_image(attachment: ProviderTranscriptAttachment) -> ConversationImage {
+    match attachment {
+        ProviderTranscriptAttachment::Image(image) => ConversationImage {
+            record: image.record,
+            index: image.index,
+            media_type: image.media_type,
+            byte_size: image.byte_size,
+            width: image.width,
+            height: image.height,
+            paste_id: image.paste_id,
+        },
+    }
+}
+
+/// The images of the record an image request names, from what the Host
+/// observed: only from the conversation the agent is on now, and only when
+/// that is the one the phone's answer was from, since a record's place means
+/// nothing in another transcript. `read` reads a record's images; it is not
+/// called for another conversation.
+pub fn record_images(
+    observed: &ObservedAgent,
+    request: &ImageRequest,
+    read: impl FnOnce(&str, &str) -> Result<Vec<Option<TranscriptImage>>, String>,
+) -> Result<Vec<Option<TranscriptImage>>, HubConversationImageResult> {
+    let Some(conversation) = &observed.conversation else {
+        return Err(HubConversationImageResult::refused(
+            ConversationRefusal::ConversationUnknown,
+            "The agent has not reported its conversation yet",
+        ));
+    };
+    if conversation.conversation_id != request.expected_conversation_id {
+        return Err(HubConversationImageResult::refused(
+            ConversationRefusal::IdentityChanged,
+            "The agent is on another conversation now",
+        ));
+    }
+    read(&conversation.provider_id, &conversation.conversation_id).map_err(|detail| {
+        HubConversationImageResult::refused(
+            ConversationRefusal::TranscriptUnavailable,
+            format!("Could not read the image: {detail}"),
+        )
+    })
+}
+
+/// The answer for the `index`th of a record's images: its bytes, or
+/// `unavailable` when that place holds none the phone can show.
+#[must_use]
+pub fn image_answer(images: &[Option<TranscriptImage>], index: u32) -> HubConversationImageResult {
+    match usize::try_from(index)
+        .ok()
+        .and_then(|index| images.get(index))
+    {
+        Some(Some(image)) => {
+            HubConversationImageResult::image(image.mime.clone(), image.data_b64.clone())
+        }
+        _ => HubConversationImageResult::unavailable(),
     }
 }
 
@@ -866,7 +974,18 @@ fn approval_answer_refusal(code: &str) -> Option<HubAgentPromptResult> {
 }
 
 /// This desktop's own Hmux sessions.
-pub struct LocalConversations;
+pub struct LocalConversations {
+    /// The record whose images the phone read last.
+    record_images: Arc<RecordImages>,
+}
+
+impl Default for LocalConversations {
+    fn default() -> Self {
+        Self {
+            record_images: RecordImages::new(super::record_images::KEPT_FOR),
+        }
+    }
+}
 
 impl LocalConversations {
     /// The running background work of one local session, behind the same
@@ -984,6 +1103,35 @@ impl ConversationSink for LocalConversations {
                 crate::conv::transcript_activity_any_account,
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
+        }
+    }
+
+    /// One handshake and one read of the record for all of a message's
+    /// images: the rest come from `record_images` while it keeps them.
+    fn image(&self, request: ImageRequest) -> HubConversationImageResult {
+        let key = RecordKey {
+            workspace_id: request.workspace_id.clone(),
+            session_id: request.session_id.clone(),
+            conversation_id: request.expected_conversation_id.clone(),
+            record: request.record,
+        };
+        let images = self.record_images.get(&key, || {
+            let (observed, _) = Self::observe(&request.workspace_id, &request.session_id)
+                .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
+            record_images(&observed, &request, |provider, conversation_id| {
+                let path = crate::conv::transcript_file_any_account(provider, conversation_id)?;
+                dure_provider_profile::transcript::transcript_record_images_within(
+                    &path,
+                    provider,
+                    request.record,
+                    MAX_CONVERSATION_IMAGE_BYTES,
+                    MAX_RECORD_IMAGE_BYTES,
+                )
+            })
+        });
+        match images {
+            Ok(images) => image_answer(&images, request.index),
+            Err(refused) => refused,
         }
     }
 
@@ -1119,12 +1267,12 @@ mod tests {
         BackgroundWorkOutcome, HubBackgroundWorkItem, HubBackgroundWorkKind,
     };
     use dure_hub_protocol::conversation::{
-        AgentPromptState, TranscriptOutcome, MAX_AGENT_PROMPT_BYTES,
+        AgentPromptState, ImageOutcome, TranscriptOutcome, MAX_AGENT_PROMPT_BYTES,
     };
     use dure_provider_profile::background_work::{
         BackgroundWorkCounts, BackgroundWorkItem, BackgroundWorkKind,
     };
-    use dure_provider_profile::transcript::ProviderTranscriptEntry;
+    use dure_provider_profile::transcript::{ProviderTranscriptEntry, TranscriptImageReference};
     use hmux_client::{AgentRuntimeActivity, AgentRuntimeLifecycle};
     use std::sync::Mutex;
 
@@ -1135,6 +1283,7 @@ mod tests {
         background: Mutex<Vec<SessionRequest>>,
         answers: Mutex<Vec<ApprovalAnswerRequest>>,
         watches: Mutex<Vec<SessionRequest>>,
+        images: Mutex<Vec<ImageRequest>>,
     }
 
     impl ConversationSink for Recorder {
@@ -1162,6 +1311,102 @@ mod tests {
             self.watches.lock().unwrap().push(request);
             Err((ConversationRefusal::ConversationUnknown, "recorded".into()))
         }
+        fn image(&self, request: ImageRequest) -> HubConversationImageResult {
+            self.images.lock().unwrap().push(request);
+            HubConversationImageResult::unavailable()
+        }
+    }
+
+    fn image_request() -> ImageRequest {
+        ImageRequest {
+            workspace_id: "workspace-1".into(),
+            session_id: "session-1".into(),
+            expected_conversation_id: "conversation-1".into(),
+            record: 4_096,
+            index: 1,
+        }
+    }
+
+    /// An image read is routed and admitted like the transcript, and names
+    /// the conversation it expects before the desktop hears of it.
+    #[test]
+    fn an_image_read_is_routed_like_the_transcript() {
+        let sink = Recorder::default();
+        for (route, code) in [
+            (BoxRoute::Remote, ConversationRefusal::RemoteUnsupported),
+            (BoxRoute::Unknown, ConversationRefusal::SessionNotFound),
+        ] {
+            let refused = answer_image(Some(&sink), route, image_request());
+            assert_eq!(refused.code, Some(code));
+        }
+        let unnamed = answer_image(
+            Some(&sink),
+            BoxRoute::Local,
+            ImageRequest {
+                expected_conversation_id: String::new(),
+                ..image_request()
+            },
+        );
+        assert_eq!(unnamed.code, Some(ConversationRefusal::InvalidRequest));
+        assert!(sink.images.lock().unwrap().is_empty());
+
+        let read = answer_image(Some(&sink), BoxRoute::Local, image_request());
+        assert_eq!(read.outcome, ImageOutcome::Unavailable);
+        assert_eq!(sink.images.lock().unwrap().as_slice(), [image_request()]);
+    }
+
+    /// A record's images come only from the conversation the Host observes
+    /// now, the one the phone's answer named, and are read once it is.
+    #[test]
+    fn a_records_images_are_read_only_from_the_conversation_the_answer_named() {
+        let png = TranscriptImage {
+            mime: "image/png".into(),
+            data_b64: "iVBORw0KGgo=".into(),
+        };
+        let read = record_images(&idle_agent(), &image_request(), |provider, conversation| {
+            assert_eq!((provider, conversation), ("claude", "conversation-1"));
+            Ok(vec![None, Some(png.clone())])
+        })
+        .expect("the record's images");
+        assert_eq!(
+            image_answer(&read, 1),
+            HubConversationImageResult::image("image/png", "iVBORw0KGgo=")
+        );
+        // A place without an image the phone can show, or past the record's.
+        assert_eq!(
+            image_answer(&read, 0),
+            HubConversationImageResult::unavailable()
+        );
+        assert_eq!(
+            image_answer(&read, 9),
+            HubConversationImageResult::unavailable()
+        );
+
+        let elsewhere = ImageRequest {
+            expected_conversation_id: "conversation-0".into(),
+            ..image_request()
+        };
+        let moved = record_images(&idle_agent(), &elsewhere, |_, _| {
+            panic!("another conversation's transcript must not be read")
+        })
+        .expect_err("refused");
+        assert_eq!(moved.code, Some(ConversationRefusal::IdentityChanged));
+
+        let unreported = ObservedAgent::from_host("terminal-1", None, None);
+        let unknown = record_images(&unreported, &image_request(), |_, _| Ok(Vec::new()))
+            .expect_err("refused");
+        assert_eq!(unknown.code, Some(ConversationRefusal::ConversationUnknown));
+
+        let unreadable = record_images(&idle_agent(), &image_request(), |_, _| {
+            Err("no provider transcript record starts there".into())
+        })
+        .expect_err("refused");
+        assert_eq!(unreadable.outcome, ImageOutcome::Refused);
+        assert_eq!(
+            unreadable.code,
+            Some(ConversationRefusal::TranscriptUnavailable)
+        );
+        assert!(unreadable.data_b64.is_none());
     }
 
     fn answer_request(choice: &str) -> ApprovalAnswerRequest {
@@ -1366,14 +1611,28 @@ mod tests {
         }
     }
 
+    /// The newest read: the person's message with the image they pasted, and
+    /// the agent's answer.
     fn transcript() -> ProviderConversationActivity {
-        page(
+        let mut read = page(
             &[
-                (ConversationTurnRole::User, "Run the tests"),
+                (ConversationTurnRole::User, "[Image #2] Run the tests"),
                 (ConversationTurnRole::Agent, "All green."),
             ],
             Some(100),
-        )
+        );
+        read.transcript.entries[0].attachments = vec![ProviderTranscriptAttachment::Image(
+            TranscriptImageReference {
+                record: 512,
+                index: 0,
+                media_type: "image/png".into(),
+                byte_size: 40_960,
+                width: Some(1_280),
+                height: Some(720),
+                paste_id: Some(2),
+            },
+        )];
+        read
     }
 
     fn position(offset: u64) -> TranscriptPosition {
@@ -1680,10 +1939,25 @@ mod tests {
                 .map(|entry| (entry.role, entry.text.as_str()))
                 .collect::<Vec<_>>(),
             [
-                (ConversationRole::User, "Run the tests"),
+                (ConversationRole::User, "[Image #2] Run the tests"),
                 (ConversationRole::Agent, "All green."),
             ]
         );
+        // The person's image crosses as the reader referenced it, never as
+        // bytes; the text keeps its token for a phone that draws no images.
+        assert_eq!(
+            result.entries[0].images,
+            [ConversationImage {
+                record: 512,
+                index: 0,
+                media_type: "image/png".into(),
+                byte_size: 40_960,
+                width: Some(1_280),
+                height: Some(720),
+                paste_id: Some(2),
+            }]
+        );
+        assert!(result.entries[1].images.is_empty());
         assert_eq!(
             result.cursor,
             Some(ConversationCursor {
@@ -1821,6 +2095,30 @@ mod tests {
         let cursor = result.cursor.expect("a cursor");
         assert_eq!(cursor.transcript, Some(position(180)));
         assert_eq!(cursor.runtime_revision, 20);
+    }
+
+    /// A message typed during the turn names its images as a whole read does:
+    /// their records are the transcript's own offsets, whichever read found
+    /// them.
+    #[test]
+    fn an_appended_message_carries_its_images() {
+        let mut typed = transcript();
+        typed.newer_cursor = Some(NewerCursor {
+            offset: 180,
+            file: "file-1".into(),
+        });
+        typed.transcript.entries.truncate(1);
+        let result = read_on(|_, _, _| Ok(typed.clone()));
+        assert_eq!(result.outcome, TranscriptOutcome::Appended);
+        assert_eq!(result.entries[0].text, "[Image #2] Run the tests");
+        assert_eq!(
+            result.entries[0]
+                .images
+                .iter()
+                .map(|image| (image.record, image.index, image.paste_id))
+                .collect::<Vec<_>>(),
+            [(512, 0, Some(2))]
+        );
     }
 
     /// Tool calls and results are appended too, and stay on the desktop: no

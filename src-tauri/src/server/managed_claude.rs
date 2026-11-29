@@ -160,6 +160,15 @@ pub(super) fn normalize_hook_report(
         {
             "blocked"
         }
+        // Claude Code signed in (/login succeeded): the sign-in it was
+        // stopped at, if any, is past, so that wait ends without a turn. Its
+        // confirmation then waits for the person's Enter or Escape (see the
+        // Host).
+        "Notification"
+            if object.get("notification_type").and_then(Value::as_str) == Some("auth_success") =>
+        {
+            "signed_in"
+        }
         "Notification" => "informational",
         // A turn that failed on an API error ends in StopFailure, never Stop,
         // and Claude does not retry it: nothing runs until someone sends input
@@ -204,6 +213,9 @@ pub(super) fn normalize_hook_report(
     });
     let startup_gate =
         (state == "sign_in_required").then_some(hmux_client::AgentStartupGate::Login);
+    // The gate a successful sign-in passed; the Host ends only that gate.
+    let resolved_startup_gate =
+        (state == "signed_in").then_some(hmux_client::AgentStartupGate::Login);
     let turn_completion_id = if state == "done" {
         work_id.clone()
     } else {
@@ -292,6 +304,13 @@ pub(super) fn normalize_hook_report(
             true,
             None,
         ),
+        // Idle again, past the sign-in; `resolved_startup_gate` ends it.
+        "signed_in" => (
+            crate::hmux::ReportedAgentActivity::Waiting,
+            crate::hmux::ReportedAgentAttention::None,
+            false,
+            None,
+        ),
         _ => (
             crate::hmux::ReportedAgentActivity::Waiting,
             crate::hmux::ReportedAgentAttention::None,
@@ -338,6 +357,7 @@ pub(super) fn normalize_hook_report(
             approval_request,
             turn_failure,
             startup_gate,
+            resolved_startup_gate,
         },
     }))
 }
@@ -437,6 +457,32 @@ mod tests {
         let mut subagent = failure(Some("server_error"));
         subagent["agent_id"] = "fixture-subagent".into();
         assert!(normalize_hook_report(subagent, header).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_successful_sign_in_ends_the_sign_in_wait() {
+        let input = serde_json::json!({
+            "hook_event_name": "Notification", "session_id": "fixture-conversation",
+            "notification_type": "auth_success", "message": "Claude Code login successful",
+        });
+        let report = normalize_hook_report(input, |name| {
+            Some(if name == "X-Hebbian-Hmux-Source-Sequence" {
+                "7".to_string()
+            } else {
+                "fixture-id".to_string()
+            })
+        })
+        .unwrap()
+        .expect("a sign-in is reported")
+        .host_request;
+        assert_eq!(report.activity, crate::hmux::ReportedAgentActivity::Waiting);
+        assert_eq!(report.attention, crate::hmux::ReportedAgentAttention::None);
+        assert_eq!(
+            report.resolved_startup_gate,
+            Some(hmux_client::AgentStartupGate::Login)
+        );
+        assert!(!report.turn_completed);
+        assert_eq!(report.startup_gate, None);
     }
 
     #[test]

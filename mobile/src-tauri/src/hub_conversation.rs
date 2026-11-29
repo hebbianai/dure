@@ -1,7 +1,8 @@
 //! The observer chat's two questions to the paired computer (#361).
 //!
 //! `ConversationTranscriptV1` reads the newest messages of one local agent
-//! session; `AgentPromptV1` types one prompt into it while it waits for input;
+//! session; `ConversationImageV1` reads one image a message of it names;
+//! `AgentPromptV1` types one prompt into it while it waits for input;
 //! `AgentApprovalAnswerV1` answers the approval it waits on.
 //! Both ride a fresh TLS connection over the paired relay, the way the account
 //! sheet's questions do: the greeting carries the request, the ack comes back,
@@ -33,7 +34,7 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::background_work::{self, HubAgentBackgroundWorkResult};
 use dure_hub_protocol::conversation::{
     self, ConversationCursor, ConversationError, ConversationRefusal, HubAgentPromptResult,
-    HubConversationTranscriptResult,
+    HubConversationImageResult, HubConversationTranscriptResult,
 };
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HubRequest};
@@ -173,6 +174,21 @@ pub(crate) fn transcript_on_stream<S: Read + Write>(
     )
 }
 
+/// One image question on an open stream.
+fn image_on_stream<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    request: HubRequest,
+) -> Result<HubConversationImageResult, CommandError> {
+    ask_on_stream(
+        stream,
+        token,
+        request,
+        conversation::read_image,
+        answer_error,
+    )
+}
+
 /// One background-work question on an open stream.
 fn background_work_on_stream<S: Read + Write>(
     stream: &mut S,
@@ -268,6 +284,40 @@ pub async fn hub_conversation_transcript(
     };
     exchange(&app, &id, move |stream, token| {
         transcript_on_stream(stream, token, request)
+    })
+    .await
+}
+
+/// One image a transcript answer named: the session, the conversation that
+/// answer was from, and the image's place in it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageInput {
+    box_id: String,
+    workspace_id: String,
+    session_id: String,
+    conversation_id: String,
+    record: u64,
+    index: u32,
+}
+
+/// The chat shows an image a message of the transcript named.
+#[tauri::command]
+pub async fn hub_conversation_image(
+    app: tauri::AppHandle,
+    id: String,
+    input: ImageInput,
+) -> Result<HubConversationImageResult, CommandError> {
+    let request = HubRequest::ConversationImageV1 {
+        box_id: input.box_id,
+        workspace_id: input.workspace_id,
+        session_id: input.session_id,
+        expected_conversation_id: input.conversation_id,
+        record: input.record,
+        index: input.index,
+    };
+    exchange(&app, &id, move |stream, token| {
+        image_on_stream(stream, token, request)
     })
     .await
 }
@@ -743,6 +793,40 @@ mod tests {
         }
     }
 
+    fn image_request() -> HubRequest {
+        HubRequest::ConversationImageV1 {
+            box_id: "box-1".to_string(),
+            workspace_id: "workspace-1".to_string(),
+            session_id: "session-1".to_string(),
+            expected_conversation_id: "conversation-1".to_string(),
+            record: 4_096,
+            index: 1,
+        }
+    }
+
+    /// The image comes back in its own document after the ack, and a close
+    /// before it is one failed ask, as for the transcript.
+    #[test]
+    fn an_image_answer_is_read_after_the_ack() {
+        let answer = HubConversationImageResult::image("image/png", "iVBORw0KGgo=");
+        let mut incoming = ack();
+        incoming.extend(conversation::encode_image(&answer).expect("encodes"));
+        let mut stream = Duplex::new(incoming, End::Dropped);
+
+        let read = image_on_stream(&mut stream, "token-1", image_request()).expect("an answer");
+
+        assert_eq!(read, answer);
+        let sent = hello::read_hello(&mut stream.written.as_slice()).expect("a greeting");
+        assert_eq!(sent.request, image_request());
+
+        for end in [End::Closed, End::Dropped] {
+            let mut stream = Duplex::new(ack(), end);
+            let error =
+                image_on_stream(&mut stream, "token-1", image_request()).expect_err("no answer");
+            assert_eq!(error.code, NO_ANSWER);
+        }
+    }
+
     #[test]
     fn a_transcript_answer_is_read_after_the_ack() {
         let answer = HubConversationTranscriptResult::transcript(
@@ -753,6 +837,7 @@ mod tests {
                     role: ConversationRole::User,
                     text: "Run the tests".to_string(),
                     truncated: false,
+                    images: Vec::new(),
                 }],
                 final_response: None,
                 history_complete: true,

@@ -190,6 +190,135 @@ describe("Work list", () => {
 	});
 });
 
+describe("a person's manager choice", () => {
+	function rowOf(agentId: string): HTMLElement {
+		const row = document.querySelector<HTMLElement>(
+			`[data-agent-row-key="${agentId}"]`,
+		);
+		if (!row) throw new Error(`no row for ${agentId}`);
+		return row;
+	}
+
+	/** How many levels its row is indented under the group's top level. */
+	function levelOf(agentId: string): number {
+		const padding = rowOf(agentId).closest("li")?.style.paddingLeft ?? "";
+		return padding === "" ? 0 : Number.parseInt(padding, 10) / 12;
+	}
+
+	async function moveUnder(agentId: string): Promise<string[]> {
+		fireEvent.contextMenu(rowOf(agentId));
+		const trigger = await screen.findByRole("menuitem", {
+			name: t("agents.manager.moveUnder"),
+		});
+		trigger.focus();
+		fireEvent.keyDown(trigger, { key: "ArrowRight" });
+		await screen.findByRole("menu", { name: t("agents.manager.moveUnder") });
+		const menus = screen.getAllByRole("menu");
+		return within(menus[menus.length - 1])
+			.getAllByRole("menuitemradio")
+			.map((item) => item.textContent ?? "");
+	}
+
+	it("nests an agent with no recorded parent under the agent a person picks", async () => {
+		useStore.setState({ agents: [...agents, agent("imported", "p-app")] });
+		render(<WorkPane />);
+		const app = screen.getByRole("region", { name: "app" });
+		expect(within(app).getByText("Agent imported")).toBeTruthy();
+		// The pointer is in the list, where a change made elsewhere waits; the
+		// person's own move from the row's menu shows at once.
+		const list = app.parentElement as HTMLElement;
+		fireEvent.pointerEnter(list);
+
+		// Its project's agents, never one from another project: the ones that
+		// manage others or work first, then a separator, then the rest.
+		expect(await moveUnder("imported")).toEqual([
+			"Agent coordinator",
+			"Agent worker",
+			"Agent helper",
+		]);
+		const menus = screen.getAllByRole("menu");
+		const submenu = menus[menus.length - 1];
+		expect(
+			Array.from(
+				submenu.querySelectorAll('[role="menuitemradio"], [role="separator"]'),
+			).map((entry) => entry.getAttribute("role")),
+		).toEqual(["menuitemradio", "menuitemradio", "separator", "menuitemradio"]);
+		const coordinator = screen.getByRole("menuitemradio", {
+			name: "Agent coordinator",
+		});
+		expect(coordinator.getAttribute("aria-checked")).toBe("false");
+		fireEvent.pointerOver(coordinator);
+		fireEvent.click(coordinator);
+
+		expect(
+			useStore.getState().agents.find((entry) => entry.id === "imported")
+				?.managerChoice,
+		).toEqual({ agentId: "coordinator" });
+		expect(within(app).queryByText("Agent imported")).toBeNull();
+		fireEvent.pointerLeave(list);
+		act(() =>
+			screen.getByRole("radio", { name: t("work.list.expandAll") }).click(),
+		);
+		expect(levelOf("imported")).toBe(1);
+	});
+
+	it("keeps the list's selection while keys move through a row's menu", async () => {
+		render(<WorkPane />);
+		act(() => useWorkViewStore.getState().select("solo"));
+		fireEvent.contextMenu(rowOf("coordinator"));
+		const trigger = await screen.findByRole("menuitem", {
+			name: t("agents.manager.moveUnder"),
+		});
+		for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+			fireEvent.keyDown(trigger, { key });
+			expect(useWorkViewStore.getState().selected).toBe("solo");
+		}
+	});
+
+	it("never offers an agent below it, and moves a Run's worker to the top level", async () => {
+		useStore.setState({ agents: [...agents, agent("imported", "p-app")] });
+		useWorkViewStore.setState({ depth: "all" });
+		render(<WorkPane />);
+
+		expect(levelOf("worker")).toBe(1);
+		expect(await moveUnder("worker")).toEqual([
+			"Agent coordinator",
+			"Agent imported",
+		]);
+		// Its manager now carries the one-of-N mark.
+		expect(
+			screen
+				.getByRole("menuitemradio", { name: "Agent coordinator" })
+				.getAttribute("aria-checked"),
+		).toBe("true");
+		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+
+		fireEvent.contextMenu(rowOf("worker"));
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.manager.moveToTopLevel"),
+			}),
+		);
+		expect(
+			useStore.getState().agents.find((entry) => entry.id === "worker")
+				?.managerChoice,
+		).toEqual({ topLevel: true });
+		// What it manages comes along; its Run parent stays recorded.
+		expect(levelOf("worker")).toBe(0);
+		act(() =>
+			screen.getByRole("radio", { name: t("work.list.topLevel") }).click(),
+		);
+		const app = screen.getByRole("region", { name: "app" });
+		expect(within(app).getByText("Agent worker")).toBeTruthy();
+		expect(within(app).queryByText("Agent helper")).toBeNull();
+		expect(
+			useStore.getState().agents.find((entry) => entry.id === "worker")
+				?.runParent,
+		).toBeDefined();
+	});
+});
+
 describe("ended and idle agents", () => {
 	it("fold per project, closed, while live and unknown agents stay open", () => {
 		useAgentAttention.setState({

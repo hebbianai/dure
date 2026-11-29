@@ -1,6 +1,7 @@
 import { parseAgentProgress } from "@/lib/agents/agentProgress";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parseHeldPrompts } from "@/lib/agents/heldPrompts";
+import { parseStartupGate } from "@/lib/agents/startupGate";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { isRetryDirective } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
@@ -546,6 +547,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 		value.lifecycle === "running"
 			? parseHeldPrompts(value.heldPrompts)
 			: undefined;
+	const startupGate = parseStartupGate(value);
 	return {
 		terminalEpoch: value.terminalEpoch,
 		revision: value.revision,
@@ -567,6 +569,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 			: {}),
 		...(approvalRequest ? { approvalRequest } : {}),
 		...(heldPrompts ? { heldPrompts } : {}),
+		...(startupGate ? { startupGate } : {}),
 		...(value.attention === "input_required" &&
 		value.inputReason === "terminal_dialog"
 			? { inputReason: "terminal_dialog" as const }

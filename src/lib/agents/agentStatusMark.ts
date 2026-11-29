@@ -18,9 +18,9 @@ type AgentStatusMotion = "breathe" | "pulse" | "still";
 
 export interface AgentStatusMark {
 	readonly tone: AgentStatusTone;
-	/** Hollow says the session is gone; half says it is on its way, which
-	 *  keeps connecting apart from unknown when reduced motion stills its
-	 *  pulse. */
+	/** Hollow says the agent runs nothing: its session is gone, or its
+	 *  account is signed out; half says it is on its way, which keeps
+	 *  connecting apart from unknown when reduced motion stills its pulse. */
 	readonly fill: "solid" | "half" | "hollow";
 	readonly motion: AgentStatusMotion;
 	/** Whether the mark rides on an agent's glyph as a corner badge. A
@@ -60,6 +60,14 @@ export const AGENT_STATUS_MARK: Readonly<
 		motion: "still",
 		onGlyph: true,
 		labelKey: "agents.status.approvalRequired",
+	},
+	// Needs the person, and runs nothing until someone signs it in.
+	signedOut: {
+		tone: "attention",
+		fill: "hollow",
+		motion: "still",
+		onGlyph: true,
+		labelKey: "agents.status.signedOut",
 	},
 	error: {
 		tone: "danger",

@@ -4,6 +4,7 @@ import type {
 	SpacesStatusFilter,
 	SpacesSource,
 } from "@/lib/spaces/spacesViewOptions";
+import { spacesStatusLabelKey } from "@/lib/spaces/spacesViewOptions";
 import { t } from "./i18n";
 
 export function environmentLabel(value: SpacesEnvironment): string {
@@ -17,17 +18,7 @@ export function environmentLabel(value: SpacesEnvironment): string {
 }
 
 export function statusLabel(value: SpacesStatusFilter): string {
-	const keys = {
-		unknown: "common.unknown",
-		working: "common.working",
-		error: "agents.status.error",
-		input: "agents.status.awaitingInput",
-		blocked: "agents.status.approvalRequired",
-		waiting: "agents.status.awaitingResponse",
-		connecting: "common.connecting",
-		exited: "common.exited",
-	};
-	return t(keys[value]);
+	return t(spacesStatusLabelKey(value));
 }
 
 export function sourceLabel(value: SpacesSource): string {
