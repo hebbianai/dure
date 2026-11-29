@@ -147,7 +147,7 @@ fn a_guarded_key_batch_waits_out_a_dialog_the_program_reports_open() {
     };
 
     let mut surface = writer(&fixture);
-    assert!(surface.supports_draft_guarded_keys());
+    assert!(surface.supports_draft_guarded_keys(&keys()));
     let Err(refused) =
         surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(3))
     else {

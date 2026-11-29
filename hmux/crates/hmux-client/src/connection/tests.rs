@@ -4243,9 +4243,35 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
         TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     ];
 
-    // A Host with the guard but not its keys: nothing is sent.
-    let (mut older, _host) = guarded_writer_surface(&guard, &[]);
-    assert!(!older.supports_draft_guarded_keys());
+    let written = || {
+        input_receipt::Outcome::WrittenToPty(InputWrittenToPty {
+            input_baseline_output_sequence: Some(1),
+            agent_runtime_revision: None,
+        })
+    };
+    let next_guarded = |host: &mut MemoryEndpoint, record_id| {
+        let encoded = host.read_payload(&codec()).unwrap().unwrap();
+        let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
+        assert_eq!(decoded.metadata.record_id, record_id);
+        let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
+            panic!("guarded keys did not remain semantic");
+        };
+        let Some(input_intent::Intent::DraftGuarded(guarded)) = intent.intent else {
+            panic!("the whole batch must be one draft-guarded intent");
+        };
+        guarded
+    };
+
+    // A Host with the guard but not its keys still guards a lone Enter, as
+    // the guarded submit; other keys are refused with nothing sent.
+    let (mut older, mut older_host) = guarded_writer_surface(&guard, &[(1, written())]);
+    let enter = keys().split_off(1);
+    assert!(older.supports_draft_guarded_keys(&enter));
+    assert!(!older.supports_draft_guarded_keys(&keys()));
+    let submitted = older
+        .send_draft_guarded_keys_confirmed(enter, Duration::ZERO, Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(submitted.in_reply_to_record_id, 1);
     let Err(refused) = older.send_draft_guarded_keys_confirmed(
         keys(),
         Duration::from_millis(50),
@@ -4255,6 +4281,10 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
     };
     assert_eq!(refused.code(), "hmux_capability_missing");
     assert_eq!(refused.delivery_state(), "not_written");
+    let hello = older_host.read_frame(&codec()).unwrap().unwrap();
+    assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
+    let lone_enter = next_guarded(&mut older_host, 1);
+    assert!(lone_enter.keys.is_empty() && lone_enter.submit && lone_enter.utf8.is_empty());
 
     let mut selected = guard.to_vec();
     selected.push(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY);
@@ -4268,16 +4298,10 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
                     detail: None,
                 }),
             ),
-            (
-                2,
-                input_receipt::Outcome::WrittenToPty(InputWrittenToPty {
-                    input_baseline_output_sequence: Some(1),
-                    agent_runtime_revision: None,
-                }),
-            ),
+            (2, written()),
         ],
     );
-    assert!(surface.supports_draft_guarded_keys());
+    assert!(surface.supports_draft_guarded_keys(&keys()));
     let Err(refused) =
         surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(2))
     else {
@@ -4302,17 +4326,13 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
         "every writer offers guarded keys so a current Host can select them"
     );
     for expected_record_id in 1..=2 {
-        let encoded = host.read_payload(&codec()).unwrap().unwrap();
-        let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
-        assert_eq!(decoded.metadata.record_id, expected_record_id);
-        let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
-            panic!("guarded keys did not remain semantic");
-        };
-        let Some(input_intent::Intent::DraftGuarded(guarded)) = intent.intent else {
-            panic!("the whole batch must be one draft-guarded intent");
-        };
-        assert!(guarded.utf8.is_empty() && !guarded.submit);
-        assert!(guarded.keys == keys(), "the batch's keys travel in order");
+        let guarded = next_guarded(&mut host, expected_record_id);
+        // The trailing Enter travels as the guarded submit.
+        assert!(guarded.utf8.is_empty() && guarded.submit);
+        assert!(
+            guarded.keys == keys()[..1],
+            "the batch's keys travel in order"
+        );
     }
 }
 

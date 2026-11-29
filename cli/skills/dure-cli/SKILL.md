@@ -380,8 +380,10 @@ that only your text stands at the prompt, then submit it with
 `dure send-keys` waits for the same guard before a key batch with Enter (or
 Ctrl+M, Ctrl+J), takes the same `--draft-wait` and `--ignore-draft`, and writes
 the whole batch as one guarded write, so `Down Enter` never moves or confirms a
-choice in a prompt or dialog that is the person's. Keys without Enter, such as
-`C-c`, `Escape` or arrows, are written as typed. Anything sent with
+choice in a prompt or dialog that is the person's. Only an `Escape` in it goes on
+its own, as typed, before the guarded rest: in one write, Escape and the next key
+would read as Alt plus that key. Keys without Enter, such as `C-c`, `Escape` or
+arrows, are written as typed. Anything sent with
 `--ignore-draft` is not guarded at all: an Enter it writes answers an open
 question, approval prompt or dialog with whatever it has selected. A session
 whose Host predates guarded keys gets them as typed, with a stderr warning.

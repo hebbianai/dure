@@ -10,8 +10,8 @@ use hmux_host::terminal_replay::{
     AgentRuntimeObservation, AgentStateReportObservation, ProviderConversationIdentityObservation,
     TerminalReplayLimits,
 };
-#[cfg(unix)]
 use hmux_runtime_contract::DraftGuardedInput;
+#[cfg(unix)]
 use std::io;
 use terminal_state_protocol::{
     AgentPromptInputIntent, ExistingConversationPromptTarget, FreshAgentPromptTarget, InputIntent,

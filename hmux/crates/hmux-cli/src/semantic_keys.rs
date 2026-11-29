@@ -99,30 +99,91 @@ impl From<NamedKey> for KeyInputIntent {
     }
 }
 
-/// Writes one ordered key batch and reports each key's record. With
-/// `draft_guard`, a Host that negotiates guarded keys writes the whole batch
-/// as one draft-guarded transaction (`atomic`): it waits up to that long
-/// while the terminal is the person's, then refuses with nothing written.
-/// A Host that predates guarded keys gets them one by one, as typed, and
-/// the report says `draftGuarded: false`.
+/// Writes one ordered key batch and reports each key's record. Without
+/// `draft_guard` every key is its own write, as a person types them. With it,
+/// on a Host that can guard them, the keys between Escapes are each written as
+/// one draft-guarded transaction, which every key in it reports: it waits up
+/// to that long (shared by the batch) while the terminal is the person's,
+/// then refuses with nothing written. Each Escape is written on its own, as
+/// typed, see [`guarded_writes`]. A batch that is one write is `atomic`. A
+/// Host that cannot guard the batch gets every key as typed, and the report
+/// says `draftGuarded: false`.
 pub(super) fn send_batch(
     surface: &mut TerminalSurfaceAttachment,
     keys: Vec<NamedKey>,
     draft_guard: Option<Duration>,
 ) -> Value {
     let terminal_epoch = surface.current_frame().terminal_epoch().to_string();
-    let guarded = draft_guard.filter(|_| surface.supports_draft_guarded_keys());
-    let (receipts, error) = match guarded {
-        Some(wait) => send_guarded(surface, keys, wait),
-        None => send_each(surface, keys),
+    let started = Instant::now();
+    let guarded = draft_guard
+        .map(|wait| (wait, guarded_writes(&keys)))
+        .filter(|(_, writes)| {
+            writes.iter().all(|write| match write {
+                Write::Typed(_) => true,
+                Write::Guarded(keys) => surface.supports_draft_guarded_keys(keys),
+            })
+        });
+    let (wait, writes) = match guarded {
+        Some((wait, writes)) => (Some(wait), writes),
+        None => (None, keys.into_iter().map(Write::Typed).collect()),
     };
+    let wait_deadline = started + wait.unwrap_or_default();
+    let deadline = wait_deadline + BATCH_TIMEOUT;
+    let atomic = writes.len() == 1;
+    let mut receipts = Vec::new();
+    let mut error = None;
+    for write in writes {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (count, sent) = match write {
+            _ if remaining.is_zero() => (
+                0,
+                Err(KeyFailure::new(
+                    "hmux_terminal_input_deadline_exhausted",
+                    "Key batch deadline elapsed before this key was sent",
+                    "not_written",
+                )),
+            ),
+            Write::Typed(key) => (1, send_typed(surface, key, remaining)),
+            Write::Guarded(keys) => (
+                keys.len(),
+                surface
+                    .send_draft_guarded_keys_confirmed(
+                        keys,
+                        wait_deadline.saturating_duration_since(Instant::now()),
+                        remaining,
+                    )
+                    .map_err(|error| {
+                        let state = if error.delivery_state() == "not_written" {
+                            "not_written"
+                        } else {
+                            "outcome_unknown"
+                        };
+                        KeyFailure::new(error.code(), error.to_string(), state)
+                    }),
+            ),
+        };
+        match sent {
+            Ok(receipt) => receipts.extend(std::iter::repeat_n(written_record(&receipt), count)),
+            Err(failure) => {
+                let delivery_state = if failure.state == "not_written" && !receipts.is_empty() {
+                    "partial"
+                } else {
+                    failure.state
+                };
+                error = Some(json!({"code": failure.code, "message": failure.message,
+                    "keyIndex": receipts.len(), "keyDeliveryState": failure.state,
+                    "deliveryState": delivery_state}));
+                break;
+            }
+        }
+    }
     let mut report = json!({"schemaVersion": 1, "ok": error.is_none(),
         "receipt": {"terminalEpoch": terminal_epoch, "keys": receipts}});
-    if guarded.is_some() && error.is_none() {
+    if wait.is_some() && atomic && error.is_none() {
         report["receipt"]["atomic"] = true.into();
     }
     if draft_guard.is_some() {
-        report["receipt"]["draftGuarded"] = guarded.is_some().into();
+        report["receipt"]["draftGuarded"] = wait.is_some().into();
     }
     if let Some(error) = error {
         report["error"] = error;
@@ -130,94 +191,92 @@ pub(super) fn send_batch(
     report
 }
 
+/// One write of a key batch.
+enum Write {
+    /// One key, as a person types it.
+    Typed(NamedKey),
+    /// Keys written as one draft-guarded Host transaction.
+    Guarded(Vec<KeyInputIntent>),
+}
+
+/// A guarded batch's writes: each run of keys between Escapes is one guarded
+/// write, and each Escape is a write of its own, as typed. Escape is never
+/// guarded, and in a terminal's legacy key encoding it is a lone ESC byte
+/// that a program reading it with the next key's bytes takes as Alt plus that
+/// key: in one write, Escape then Enter would be Alt+Enter, a newline instead
+/// of a submit. The guarded write that follows it waits out the Host's settle
+/// first, so the program reads the Escape alone.
+fn guarded_writes(keys: &[NamedKey]) -> Vec<Write> {
+    let mut writes = Vec::new();
+    let mut run = Vec::new();
+    for key in keys {
+        if key.code == "Escape" {
+            if !run.is_empty() {
+                writes.push(Write::Guarded(std::mem::take(&mut run)));
+            }
+            writes.push(Write::Typed(key.clone()));
+        } else {
+            run.push(KeyInputIntent::from(key.clone()));
+        }
+    }
+    if !run.is_empty() {
+        writes.push(Write::Guarded(run));
+    }
+    writes
+}
+
 fn written_record(receipt: &terminal_state_protocol::InputReceipt) -> Value {
     json!({"recordId": receipt.in_reply_to_record_id.to_string(), "state": "written_to_pty"})
 }
 
-/// The whole batch as one guarded Host record, which each key reports.
-fn send_guarded(
-    surface: &mut TerminalSurfaceAttachment,
-    keys: Vec<NamedKey>,
-    wait: Duration,
-) -> (Vec<Value>, Option<Value>) {
-    let count = keys.len();
-    match surface.send_draft_guarded_keys_confirmed(
-        keys.into_iter().map(KeyInputIntent::from).collect(),
-        wait,
-        wait + BATCH_TIMEOUT,
-    ) {
-        Ok(receipt) => (vec![written_record(&receipt); count], None),
-        Err(error) => {
-            let delivery_state = if error.delivery_state() == "not_written" {
-                "not_written"
-            } else {
-                "outcome_unknown"
-            };
-            (
-                Vec::new(),
-                Some(
-                    json!({"code": error.code(), "message": error.to_string(), "keyIndex": 0,
-                    "keyDeliveryState": delivery_state, "deliveryState": delivery_state}),
-                ),
-            )
+/// Why one write of a batch did not complete, and whether it reached the PTY.
+struct KeyFailure {
+    code: String,
+    message: String,
+    state: &'static str,
+}
+
+impl KeyFailure {
+    fn new(code: impl Into<String>, message: impl Into<String>, state: &'static str) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            state,
         }
     }
 }
 
-/// One Host record per key, as a person types them.
-fn send_each(
+/// One key as one Host record, as a person types it.
+fn send_typed(
     surface: &mut TerminalSurfaceAttachment,
-    keys: Vec<NamedKey>,
-) -> (Vec<Value>, Option<Value>) {
-    let deadline = Instant::now() + BATCH_TIMEOUT;
-    let mut receipts = Vec::with_capacity(keys.len());
-    let mut error = None;
-    for (index, key) in keys.into_iter().enumerate() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let failure = if remaining.is_zero() {
-            Some((
-                "hmux_terminal_input_deadline_exhausted".to_string(),
-                "Key batch deadline elapsed before this key was sent".to_string(),
+    key: NamedKey,
+    remaining: Duration,
+) -> Result<terminal_state_protocol::InputReceipt, KeyFailure> {
+    match surface.send_key_confirmed(key.key, key.code, key.modifiers, false, remaining) {
+        Ok(receipt) => match &receipt.outcome {
+            Some(input_receipt::Outcome::WrittenToPty(_)) => Ok(receipt),
+            Some(input_receipt::Outcome::Refused(reason)) => Err(KeyFailure::new(
+                "hmux_terminal_input_refused",
+                format!("Host refused key input ({})", reason.reason),
                 "not_written",
-            ))
-        } else {
-            match surface.send_key_confirmed(key.key, key.code, key.modifiers, false, remaining) {
-                Ok(receipt) => match receipt.outcome {
-                    Some(input_receipt::Outcome::WrittenToPty(_)) => {
-                        receipts.push(written_record(&receipt));
-                        None
-                    }
-                    Some(input_receipt::Outcome::Refused(reason)) => Some((
-                        "hmux_terminal_input_refused".into(),
-                        format!("Host refused key input ({})", reason.reason),
-                        "not_written",
-                    )),
-                    Some(input_receipt::Outcome::Failed(reason)) => Some((
-                        "hmux_terminal_input_failed".into(),
-                        format!("Host failed key input ({})", reason.reason),
-                        "outcome_unknown",
-                    )),
-                    None => Some((
-                        "hmux_terminal_input_receipt_invalid".into(),
-                        "Host returned no final key outcome".into(),
-                        "outcome_unknown",
-                    )),
-                },
-                Err(error) => Some((
-                    error.code().to_string(),
-                    error.to_string(),
-                    "outcome_unknown",
-                )),
-            }
-        };
-        if let Some((code, message, key_delivery_state)) = failure {
-            error = Some(json!({"code": code, "message": message, "keyIndex": index,
-                "keyDeliveryState": key_delivery_state,
-                "deliveryState": if key_delivery_state == "not_written" && !receipts.is_empty() { "partial" } else { key_delivery_state }}));
-            break;
-        }
+            )),
+            Some(input_receipt::Outcome::Failed(reason)) => Err(KeyFailure::new(
+                "hmux_terminal_input_failed",
+                format!("Host failed key input ({})", reason.reason),
+                "outcome_unknown",
+            )),
+            None => Err(KeyFailure::new(
+                "hmux_terminal_input_receipt_invalid",
+                "Host returned no final key outcome",
+                "outcome_unknown",
+            )),
+        },
+        Err(error) => Err(KeyFailure::new(
+            error.code(),
+            error.to_string(),
+            "outcome_unknown",
+        )),
     }
-    (receipts, error)
 }
 
 #[cfg(test)]
@@ -247,6 +306,44 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_guarded_batch_writes_each_escape_alone_and_never_before_another_key() {
+        let shape = |names: &[&str]| {
+            let keys: Vec<NamedKey> = names.iter().map(|name| name.parse().unwrap()).collect();
+            guarded_writes(&keys)
+                .into_iter()
+                .map(|write| match write {
+                    Write::Typed(key) => format!("typed {}", key.code),
+                    Write::Guarded(keys) => {
+                        let codes: Vec<_> = keys.iter().map(|key| key.code.as_str()).collect();
+                        format!("guarded {}", codes.join(" "))
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&["Down", "Enter"]), ["guarded ArrowDown Enter"]);
+        // In one write Escape then Enter would be Alt+Enter: a newline, not a
+        // submit, and a draft that blocks every later guarded send.
+        assert_eq!(
+            shape(&["Escape", "Enter"]),
+            ["typed Escape", "guarded Enter"]
+        );
+        assert_eq!(
+            shape(&["Esc", "Up", "Enter"]),
+            ["typed Escape", "guarded ArrowUp Enter"]
+        );
+        assert_eq!(
+            shape(&["Up", "M-Escape", "Escape", "Down", "Enter", "Escape"]),
+            [
+                "guarded ArrowUp",
+                "typed Escape",
+                "typed Escape",
+                "guarded ArrowDown Enter",
+                "typed Escape"
+            ]
+        );
     }
 
     #[test]

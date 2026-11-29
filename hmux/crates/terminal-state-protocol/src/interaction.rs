@@ -160,7 +160,26 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                     "draft-guarded admission wait is oversized",
                 ));
             }
-            value.keys.iter().try_for_each(validate_key)
+            value.keys.iter().try_for_each(validate_key)?;
+            // A legacy-encoded Escape is a lone ESC byte, and a reader takes it
+            // with the next key's bytes in the same read as Alt plus that key:
+            // Escape then Enter would insert a newline instead of submitting.
+            // So an Escape ends a guarded write, and a sender writes one that
+            // precedes other keys on its own.
+            let escape = value.keys.iter().position(|key| {
+                let code = if key.code.is_empty() {
+                    &key.key
+                } else {
+                    &key.code
+                };
+                code == "Escape"
+            });
+            if escape.is_some_and(|index| index + 1 < value.keys.len() || value.submit) {
+                return Err(ProtocolError::InvalidRecord(
+                    "draft-guarded Escape must be the last key written",
+                ));
+            }
+            Ok(())
         }
         Some(input_intent::Intent::Key(value)) => validate_key(value),
         Some(input_intent::Intent::AttentionResponse(value)) => {

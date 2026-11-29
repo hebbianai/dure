@@ -159,6 +159,29 @@ describe("dure send-keys", () => {
       expect(result.stderr).toBe("");
     });
 
+    it("reports an Escape written on its own before the guarded rest", () => {
+      const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
+        receipt: { terminalEpoch: "epoch-1", keys: ["21", "22", "22"].map((recordId) => ({ recordId, state: "written_to_pty" })),
+          draftGuarded: true } } });
+      const result = f.run(["worker", "Escape", "Up", "Enter"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(guardFlag(f)).toBe("30000");
+      expect(result.stdout).toBe("Sent 3 key(s) · written_to_pty (draft-guarded, each Escape on its own)\n");
+      expect(result.stderr).toBe("");
+    });
+
+    it("reports the Escape it wrote when the guarded rest is refused", () => {
+      const f = fixture({ failure: true, response: { schemaVersion: 1, ok: false,
+        error: { code: "hmux_input_draft_pending", message: "the target terminal is waiting for its user; nothing was written",
+          keyIndex: 1, keyDeliveryState: "not_written", deliveryState: "partial" },
+        receipt: { terminalEpoch: "epoch-1", keys: [{ recordId: "21", state: "written_to_pty" }], draftGuarded: true } } });
+      const result = f.run(["worker", "Escape", "Enter", "--draft-wait", "1", "--json"]);
+      expect(result.status).toBe(1);
+      const report = JSON.parse(result.stdout);
+      expect(report.error).toMatchObject({ code: "hmux_input_draft_pending", keyIndex: 1, deliveryState: "partial" });
+      expect(report.receipt.keys).toHaveLength(1);
+    });
+
     it("fails with nothing written while the terminal is the person's, and says how to proceed", () => {
       const f = fixture({ failure: true, response: { schemaVersion: 1, ok: false,
         error: { code: "hmux_input_draft_pending", message: "the target terminal is waiting for its user; nothing was written",
@@ -193,6 +216,7 @@ describe("dure send-keys", () => {
       { keys: ["21", "22"].map((recordId) => ({ recordId, state: "written_to_pty" })), atomic: true, draftGuarded: true },
       { keys: ["21", "21"].map((recordId) => ({ recordId, state: "written_to_pty" })), draftGuarded: true },
       { keys: ["21", "21"].map((recordId) => ({ recordId, state: "written_to_pty" })) },
+      { keys: ["22", "21"].map((recordId) => ({ recordId, state: "written_to_pty" })), draftGuarded: true },
     ])("does not claim delivery from an inconsistent guarded receipt: %j", (receipt) => {
       const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
         receipt: { terminalEpoch: "epoch-1", ...receipt } } });

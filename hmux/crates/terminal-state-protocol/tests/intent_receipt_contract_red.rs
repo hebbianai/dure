@@ -407,3 +407,50 @@ fn draft_guarded_keys_are_bounded_valid_keys_and_stand_in_for_text() {
         assert!(validate_input_intent(&guarded(invalid)).is_err());
     }
 }
+
+#[test]
+fn a_draft_guarded_escape_never_runs_into_the_next_key() {
+    let key = |name: &str, code: &str, modifiers| KeyInputIntent {
+        key: name.into(),
+        code: code.into(),
+        modifiers,
+        repeat: false,
+    };
+    let guarded = |keys: Vec<KeyInputIntent>, submit| InputIntent {
+        intent: Some(input_intent::Intent::DraftGuarded(
+            DraftGuardedInputIntent {
+                utf8: b"draft".to_vec(),
+                submit,
+                admission_wait_ms: 0,
+                keys,
+            },
+        )),
+    };
+    let escape = key("Escape", "Escape", 0);
+    let enter = key("Enter", "Enter", 0);
+
+    // A lone ESC that ends the write is read as Escape.
+    validate_input_intent(&guarded(vec![escape.clone()], false)).unwrap();
+    validate_input_intent(&guarded(vec![enter.clone(), escape.clone()], false)).unwrap();
+    // Followed by anything in the same write it would read as Alt plus that
+    // key: Escape then Enter is Alt+Enter, a newline rather than a submit.
+    for (case, keys, submit) in [
+        ("Escape Enter", vec![escape.clone(), enter.clone()], false),
+        ("Escape, submit", vec![escape.clone()], true),
+        (
+            "Escape by key name, ArrowUp",
+            vec![key("Escape", "", 0), key("ArrowUp", "ArrowUp", 0)],
+            false,
+        ),
+        (
+            "Alt+Escape Enter",
+            vec![key("Escape", "Escape", 2), enter],
+            false,
+        ),
+    ] {
+        assert!(
+            validate_input_intent(&guarded(keys, submit)).is_err(),
+            "accepted {case}"
+        );
+    }
+}

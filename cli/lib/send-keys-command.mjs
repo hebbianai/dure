@@ -40,21 +40,23 @@ A batch with Enter (or Ctrl+M or Ctrl+J, which submit the same way) is guarded a
 dure send and dure enter are: while the user has typed text they have not submitted,
 or the agent reports a question or approval prompt, or shows a dialog its program
 reports open, it waits up to --draft-wait and then fails with hmux_input_draft_pending
-and nothing written. The whole batch is one Host write, so none of its keys reaches
-the prompt either. --ignore-draft writes the keys as typed: Enter then submits what
-the user typed, or answers an open prompt or dialog with whatever it has selected, so
-use it only when the user asks. Keys without Enter, such as C-c, Escape or arrows, are
-always written as typed. A session whose Host predates guarded keys gets them as
-typed, with a warning on stderr; restart it to guard them.
+and nothing written. The batch is one Host write, so none of its keys reaches the
+prompt either, except each Escape: Escape is never guarded and goes on its own
+before the keys after it (in one write, Escape then Enter would read as Alt+Enter).
+--ignore-draft writes the keys as typed: Enter then submits what the user typed, or
+answers an open prompt or dialog with whatever it has selected, so use it only when
+the user asks. Keys without Enter, such as C-c, Escape or arrows, are always written
+as typed. A session whose Host predates guarded keys gets them as typed, with a
+warning on stderr; restart it to guard them.
 
 Requires a local managed terminal and a current Hmux CLI. Headless Runs do not
 need a pane or client registration: use their exact Session ID and --workspace.
 --workspace selects an exact Session directly, independent of registry names.
 SSH, structured chat input, and standalone terminals are not supported.
 The Host encodes keys using the terminal's current keyboard mode.
-Up to 64 ordered keys. A guarded batch is one write; any other batch is written key
-by key and is not atomic. JSON reports delivery only, including a completed prefix
-on failure. Uncertain keys are never retried.
+Up to 64 ordered keys. A guarded batch is one write apart from each Escape; any
+other batch is written key by key and is not atomic. JSON reports delivery only,
+including a completed prefix on failure. Uncertain keys are never retried.
 `;
 
 function failure(code, message, deliveryState = "not_written") {
@@ -78,9 +80,10 @@ function submitsInput(name) {
   return base === "Enter" || (control && /^[mj]$/i.test(base));
 }
 
-/** One record per key: consecutive records for keys written one by one, or
- * the same record for each key of one draft-guarded write, which only a
- * guarded request reports. */
+/** One record per key: consecutive records for keys written one by one.
+ * Only a guarded request reports a guarded batch, whose keys share the record
+ * of the write they went in: one write (`atomic`), or more where an Escape
+ * went on its own. */
 function validReceipt(payload, binding, count, guardRequested) {
   const receipt = payload?.receipt;
   if (payload?.schemaVersion !== 1 || payload.ok !== true ||
@@ -88,18 +91,20 @@ function validReceipt(payload, binding, count, guardRequested) {
     receipt?.terminalEpoch !== binding.stopFence.terminalEpoch ||
     !Array.isArray(receipt.keys) || receipt.keys.length !== count) return false;
   const guarded = guardRequested && receipt.draftGuarded === true;
-  if ((guardRequested ? typeof receipt.draftGuarded !== "boolean" : receipt.draftGuarded !== undefined) ||
-    (guarded ? receipt.atomic !== true : receipt.atomic !== undefined)) return false;
+  if (guardRequested ? typeof receipt.draftGuarded !== "boolean" : receipt.draftGuarded !== undefined) return false;
   let previous;
-  return receipt.keys.every((record) => {
+  let oneWrite = true;
+  const ordered = receipt.keys.every((record) => {
     if (record?.state !== "written_to_pty" || typeof record.recordId !== "string" ||
       !/^[1-9][0-9]{0,19}$/.test(record.recordId)) return false;
     const id = BigInt(record.recordId);
     const valid = id <= 18_446_744_073_709_551_615n &&
-      (previous === undefined || id === (guarded ? previous : previous + 1n));
+      (previous === undefined || (guarded ? id >= previous : id === previous + 1n));
+    oneWrite &&= previous === undefined || id === previous;
     previous = id;
     return valid;
   });
+  return ordered && receipt.atomic === (guarded && oneWrite ? true : undefined);
 }
 
 const DRAFT_PENDING_HINT = " Retry later (raise --draft-wait to wait longer). --ignore-draft writes the keys" +
@@ -179,7 +184,8 @@ export async function runSendKeysCommand(args, dependencies) {
   const report = { apiVersion: "dure.send-keys/v1", ...await sendKeys(args, dependencies) };
   if (args.includes("--json")) process.stdout.write(`${JSON.stringify(report)}\n`);
   else if (report.ok) {
-    const guarded = report.receipt.atomic === true ? " (one draft-guarded write)" : "";
+    const guarded = report.receipt.atomic === true ? " (one draft-guarded write)"
+      : report.receipt.draftGuarded === true ? " (draft-guarded, each Escape on its own)" : "";
     process.stdout.write(`Sent ${report.receipt.keys.length} key(s) · written_to_pty${guarded}\n`);
   }
   if (!report.ok) {

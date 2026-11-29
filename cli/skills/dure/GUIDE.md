@@ -1060,8 +1060,9 @@ warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
 there that no wait clears: once `dure read` shows only that text at the prompt,
 submit it with `dure enter --ignore-draft`. `dure send-keys` waits for the same guard before a key batch
-with Enter and writes the batch as one guarded write; keys without Enter, such as `C-c` or `Escape`, go as
-typed, and `--ignore-draft` writes the batch anyway, where its Enter answers what is open.
+with Enter and writes the batch as one guarded write, apart from each `Escape`, which goes on its own as typed;
+keys without Enter, such as `C-c` or `Escape`, go as typed, and `--ignore-draft` writes the batch anyway,
+where its Enter answers what is open.
 
 ## Tell the person something
 

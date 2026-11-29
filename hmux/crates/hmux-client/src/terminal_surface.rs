@@ -1282,13 +1282,18 @@ impl TerminalSurfaceAttachment {
         })
     }
 
-    /// Whether this session's Host writes named keys under the draft guard
-    /// (`send_draft_guarded_keys_confirmed`). A Host or relay that predates
-    /// guarded keys does not; its keys can only be written as typed.
+    /// Whether this session's Host can write `keys` as one draft-guarded
+    /// write (`send_draft_guarded_keys_confirmed`). That takes guarded keys,
+    /// except for a lone Enter, which is the guarded submit and needs only the
+    /// text guard. A Host or relay without them writes keys only as typed.
     #[must_use]
-    pub fn supports_draft_guarded_keys(&self) -> bool {
+    pub fn supports_draft_guarded_keys(&self, keys: &[KeyInputIntent]) -> bool {
+        let carries_keys = !split_guarded_submit(keys).0.is_empty();
         self.input_writer.as_ref().is_some_and(|writer| {
-            writer.draft_guarded_input() == hmux_runtime_contract::DraftGuardedInput::TextAndKeys
+            writer
+                .draft_guarded_input()
+                .missing_capability(carries_keys)
+                .is_none()
         })
     }
 
@@ -1298,8 +1303,9 @@ impl TerminalSurfaceAttachment {
     /// unsubmitted draft, open question or approval prompt, or dialog its
     /// program reports, waiting up to `draft_wait` for those to clear. So a
     /// batch that ends in Enter never answers what only the person should.
-    /// A Host that predates guarded keys refuses before anything is sent
-    /// (`hmux_capability_missing`); callers check
+    /// An Escape may only end the batch (see the protocol's validation). A
+    /// Host that cannot write these keys guarded refuses before anything is
+    /// sent (`hmux_capability_missing`); callers check
     /// `supports_draft_guarded_keys` first.
     pub fn send_draft_guarded_keys_confirmed(
         &mut self,
@@ -1314,9 +1320,11 @@ impl TerminalSurfaceAttachment {
                 "draft-guarded keys require at least one key",
             )));
         }
+        let (keys, submit) = split_guarded_submit(&keys);
         self.send_draft_guarded_confirmed(
             DraftGuardedInputIntent {
-                keys,
+                keys: keys.to_vec(),
+                submit,
                 ..DraftGuardedInputIntent::default()
             },
             draft_wait,
@@ -2224,6 +2232,23 @@ fn require_written_attention_response(receipt: InputReceipt) -> Result<InputRece
         return Err(attention_response_changed());
     }
     require_written_input(receipt)
+}
+
+/// Guarded keys as the guarded write carries them: a plain Enter that ends
+/// them is its submit, which the Host encodes to the same bytes. So a lone
+/// Enter is a guarded submit that needs only the text guard.
+fn split_guarded_submit(keys: &[KeyInputIntent]) -> (&[KeyInputIntent], bool) {
+    match keys.split_last() {
+        Some((last, rest))
+            if last.key == "Enter"
+                && (last.code.is_empty() || last.code == "Enter")
+                && last.modifiers == 0
+                && !last.repeat =>
+        {
+            (rest, true)
+        }
+        _ => (keys, false),
+    }
 }
 
 /// A draft refusal is a definite not-written outcome with its own stable
