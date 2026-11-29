@@ -440,6 +440,46 @@ describe("relation facts read from the store", () => {
 		);
 	});
 
+	it("loses the link, never makes a false one, when a write bypasses the lineage owner", () => {
+		const shellPane = (params: Record<string, unknown>) =>
+			state({
+				layouts: {
+					d1: {
+						grid: {
+							root: {
+								type: "branch",
+								data: [{ type: "leaf", data: { views: ["p-shell"], id: "g" } }],
+							},
+						},
+						panels: {
+							"p-shell": {
+								id: "p-shell",
+								contentComponent: "terminal",
+								params,
+							},
+						},
+					},
+				},
+			});
+		// Recorded as the pane went on from s-shell (S0) in s-shell-1 (S1).
+		const recorded = replacePaneBinding(
+			{ sessionId: "s-shell", binding: hmuxStandaloneBinding("s-shell", "ws") },
+			hmuxStandaloneBinding("s-shell-1", "ws"),
+		);
+		expect(agentRelationsOfState(shellPane(recorded)).managerOf("worker")).toBe(
+			shellNodeKey({ sessionId: "s-shell-1", workspaceId: "ws" }),
+		);
+		// An older client attaches S2 by writing the binding directly.
+		const direct = {
+			...recorded,
+			sessionId: "s-other",
+			binding: hmuxStandaloneBinding("s-other", "ws"),
+		};
+		expect(
+			agentRelationsOfState(shellPane(direct)).managerOf("worker"),
+		).toBeUndefined();
+	});
+
 	it("keeps the shell's Runs under the Agent the shell was converted into", () => {
 		const source = hmuxStandaloneBinding("s-shell", "ws");
 		const target = hmuxManagedBinding("s-managed", "ws");

@@ -117,9 +117,12 @@ describe("Hmux Agent pane promotion Dockview compatibility", () => {
     });
     expect(promoted?.params).toEqual({
       agentRef: { agentId: promotion.agentId },
-      bindingLineage: [
-        { sessionId: source.sessionId, workspaceId: source.workspaceId },
-      ],
+      bindingLineage: {
+        through: { agentId: promotion.agentId },
+        sessions: [
+          { sessionId: source.sessionId, workspaceId: source.workspaceId },
+        ],
+      },
     });
     const replay = projectHmuxManagedAgentPaneLayout(api.toJSON(), sameSlotPromotion, source, target);
     expect(replay.state).toBe("target");

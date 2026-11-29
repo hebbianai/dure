@@ -64,7 +64,9 @@ export function normalizePersistedPaneDefinition(
 			: params?.agentRef === null;
 		// Beside its reference, an Agent pane keeps only the Sessions it showed
 		// as a shell, entry by entry as the lineage owner reads them.
-		const lineage = agentPaneLineageParameter(params ?? {});
+		const lineage = agentId
+			? agentPaneLineageParameter(params ?? {}, agentId)
+			: {};
 		const normalizedLineage =
 			JSON.stringify(params?.bindingLineage) ===
 			JSON.stringify(lineage.bindingLineage);

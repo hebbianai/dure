@@ -39,10 +39,13 @@ function terminal(
 				: {}),
 			...(shown.length > 0
 				? {
-						bindingLineage: shown.map((id) => ({
-							sessionId: id,
-							workspaceId: "ws",
-						})),
+						bindingLineage: {
+							through: { sessionId: hmuxSessionId, workspaceId: "ws" },
+							sessions: shown.map((id) => ({
+								sessionId: id,
+								workspaceId: "ws",
+							})),
+						},
 					}
 				: {}),
 		},
@@ -141,7 +144,10 @@ describe("shell nodes", () => {
 						contentComponent: "agent",
 						params: {
 							agentRef: { agentId: "a1" },
-							bindingLineage: [ws("s-1")],
+							bindingLineage: {
+								through: { agentId: "a1" },
+								sessions: [ws("s-1")],
+							},
 						},
 					},
 				}),
@@ -163,7 +169,10 @@ describe("shell nodes", () => {
 						contentComponent: "agent",
 						params: {
 							agentRef: { agentId: "a1" },
-							bindingLineage: [ws("s-3"), ws("s-5")],
+							bindingLineage: {
+								through: { agentId: "a1" },
+								sessions: [ws("s-3"), ws("s-5")],
+							},
 						},
 					},
 				}),

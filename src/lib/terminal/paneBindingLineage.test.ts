@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	agentPaneLineageParameter,
 	attachPaneBinding,
+	convertedPaneLineageParameter,
 	paneBindingLineage,
-	paneLineageParameter,
 	replacePaneBinding,
 } from "@/lib/terminal/paneBindingLineage";
 import {
@@ -12,6 +13,11 @@ import {
 
 const shell = (sessionId: string) => hmuxStandaloneBinding(sessionId, "ws");
 const session = (sessionId: string) => ({ sessionId, workspaceId: "ws" });
+/** A lineage recorded as the pane went on in `through`. */
+const recorded = (through: string, ...shown: string[]) => ({
+	through: session(through),
+	sessions: shown.map(session),
+});
 
 describe("replacePaneBinding", () => {
 	it("moves the pane to the new Session and records the one it showed", () => {
@@ -24,8 +30,9 @@ describe("replacePaneBinding", () => {
 			cwd: "/repo",
 			binding: hmuxManagedBinding("s-2", "ws"),
 			title: "x",
-			bindingLineage: [session("s-1")],
+			bindingLineage: recorded("s-2", "s-1"),
 		});
+		expect(paneBindingLineage(next)).toEqual([session("s-1")]);
 	});
 
 	it("keeps every Session the pane showed, oldest first", () => {
@@ -44,7 +51,7 @@ describe("replacePaneBinding", () => {
 		const params = {
 			sessionId: "s-2",
 			binding: shell("s-2"),
-			bindingLineage: [session("s-1")],
+			bindingLineage: recorded("s-2", "s-1"),
 		};
 		expect(replacePaneBinding(params, shell("s-2"))).toEqual(params);
 	});
@@ -54,11 +61,11 @@ describe("replacePaneBinding", () => {
 			{
 				sessionId: "s-2",
 				binding: shell("s-2"),
-				bindingLineage: [session("s-1")],
+				bindingLineage: recorded("s-2", "s-1"),
 			},
 			shell("s-1"),
 		);
-		expect(back.bindingLineage).toEqual([session("s-2")]);
+		expect(back.bindingLineage).toEqual(recorded("s-1", "s-2"));
 	});
 
 	it("keeps the newest sixteen Sessions", () => {
@@ -81,12 +88,69 @@ describe("replacePaneBinding", () => {
 		).not.toHaveProperty("bindingLineage");
 	});
 
-	it("clears an emptied lineage explicitly, since Dockview merges updates", () => {
+	it("does not carry a lineage recorded for another Session", () => {
 		const next = replacePaneBinding(
-			{ sessionId: "term-1", bindingLineage: [session("s-1")] },
+			{
+				sessionId: "s-2",
+				binding: shell("s-2"),
+				bindingLineage: recorded("s-other", "s-1"),
+			},
+			shell("s-3"),
+		);
+		expect(paneBindingLineage(next)).toEqual([session("s-2")]);
+	});
+});
+
+describe("paneBindingLineage", () => {
+	it("counts only while the pane shows what the lineage was recorded for", () => {
+		const rehosted = replacePaneBinding(
+			{ sessionId: "s-0", binding: shell("s-0") },
 			shell("s-1"),
 		);
-		expect(next).toHaveProperty("bindingLineage", undefined);
+		expect(paneBindingLineage(rehosted)).toEqual([session("s-0")]);
+		// A write that bypasses the owner moves the pane to another Session.
+		const direct = { ...rehosted, sessionId: "s-2", binding: shell("s-2") };
+		expect(paneBindingLineage(direct)).toEqual([]);
+	});
+
+	it("reads well-formed entries and drops the rest", () => {
+		expect(
+			paneBindingLineage({
+				binding: shell("s-9"),
+				bindingLineage: {
+					through: session("s-9"),
+					sessions: [
+						session("s-1"),
+						{ sessionId: "s-2" },
+						"s-3",
+						{ sessionId: "", workspaceId: "ws" },
+						session("s-4"),
+					],
+				},
+			}),
+		).toEqual([session("s-1"), session("s-4")]);
+		expect(
+			paneBindingLineage({
+				binding: shell("s-9"),
+				bindingLineage: [session("s-1")],
+			}),
+		).toEqual([]);
+		expect(paneBindingLineage({})).toEqual([]);
+	});
+
+	it("anchors an Agent pane's lineage to its Agent, never to a leftover binding", () => {
+		const params = {
+			agentRef: { agentId: "a1" },
+			binding: shell("s-stale"),
+			bindingLineage: {
+				through: { agentId: "a1" },
+				sessions: [session("s-1")],
+			},
+		};
+		expect(paneBindingLineage(params)).toEqual([session("s-1")]);
+		expect(
+			paneBindingLineage({ ...params, agentRef: { agentId: "a2" } }),
+		).toEqual([]);
 	});
 });
 
@@ -97,7 +161,7 @@ describe("attachPaneBinding", () => {
 				{
 					sessionId: "s-2",
 					binding: shell("s-2"),
-					bindingLineage: [session("s-1")],
+					bindingLineage: recorded("s-2", "s-1"),
 					cwd: "/repo",
 				},
 				shell("s-other"),
@@ -120,51 +184,47 @@ describe("attachPaneBinding", () => {
 		const params = {
 			sessionId: "s-2",
 			binding: shell("s-2"),
-			bindingLineage: [session("s-1")],
+			bindingLineage: recorded("s-2", "s-1"),
 		};
 		expect(attachPaneBinding(params, shell("s-2"))).toEqual(params);
 	});
 });
 
-describe("paneLineageParameter", () => {
-	it("carries the pane's past and the Session it shows into new parameters", () => {
+describe("Agent pane lineage", () => {
+	it("carries a converted shell's past and the Session it showed to its Agent", () => {
 		expect(
-			paneLineageParameter(
+			convertedPaneLineageParameter(
 				{
 					sessionId: "s-2",
 					binding: shell("s-2"),
-					bindingLineage: [session("s-1")],
+					bindingLineage: recorded("s-2", "s-1"),
 				},
+				"a1",
 				hmuxManagedBinding("s-3", "ws"),
 			),
-		).toEqual({ bindingLineage: [session("s-1"), session("s-2")] });
-		// An Agent pane has no binding of its own: its lineage stays.
-		expect(
-			paneLineageParameter(
-				{ agentRef: { agentId: "a1" }, bindingLineage: [session("s-1")] },
-				hmuxManagedBinding("s-3", "ws"),
-			),
-		).toEqual({ bindingLineage: [session("s-1")] });
-		expect(
-			paneLineageParameter({ agentRef: { agentId: "a1" } }, shell("s-1")),
-		).toEqual({});
+		).toEqual({
+			bindingLineage: {
+				through: { agentId: "a1" },
+				sessions: [session("s-1"), session("s-2")],
+			},
+		});
 	});
-});
 
-describe("paneBindingLineage", () => {
-	it("reads well-formed entries and drops the rest", () => {
+	it("keeps what was recorded for the Agent when its pane is rewritten", () => {
+		const kept = {
+			bindingLineage: {
+				through: { agentId: "a1" },
+				sessions: [session("s-1")],
+			},
+		};
 		expect(
-			paneBindingLineage({
-				bindingLineage: [
-					session("s-1"),
-					{ sessionId: "s-2" },
-					"s-3",
-					{ sessionId: "", workspaceId: "ws" },
-					session("s-4"),
-				],
-			}),
-		).toEqual([session("s-1"), session("s-4")]);
-		expect(paneBindingLineage({ bindingLineage: "s-1" })).toEqual([]);
-		expect(paneBindingLineage({})).toEqual([]);
+			agentPaneLineageParameter({ agentRef: { agentId: "a1" }, ...kept }, "a1"),
+		).toEqual(kept);
+		expect(
+			agentPaneLineageParameter({ agentRef: { agentId: "a2" }, ...kept }, "a2"),
+		).toEqual({});
+		expect(
+			agentPaneLineageParameter({ agentRef: { agentId: "a1" } }, "a1"),
+		).toEqual({});
 	});
 });

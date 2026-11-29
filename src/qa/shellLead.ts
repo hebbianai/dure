@@ -19,13 +19,13 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView: the client opens a plain shell pane and
- * types `dure run` into it, as a person would, then replaces the Session
- * behind the pane twice: Rehost to current build, and a lost Host the app
- * recovers on its own. Nothing here seeds a relation: the probe only waits
- * for the Runs the shell started to arrive through the app's own
- * presentation and to stay under the shell across both replacements, then
- * shows the Spaces list and the Work view in both themes and reports what
- * they draw. */
+ * types `dure run` into it, as a person would, then loses the shell's Host
+ * twice and recovers the dead shell in the same pane with a new Session each
+ * time.
+ * Nothing here seeds a relation: the probe only waits for the Runs the shell
+ * started to arrive through the app's own presentation and to stay under
+ * the shell across both replacements, then shows the Spaces list and the
+ * Work view in both themes and reports what they draw. */
 
 /** How many times the client replaces the shell pane's Session. */
 const REPLACEMENTS = 2;
@@ -97,9 +97,13 @@ async function waitForFile(path: string, message: string, timeoutMs = 600_000) {
 	}
 }
 
+function shellParams(spaceId: string, panelId: string) {
+	return getDockview(spaceId)?.getPanel(panelId)?.params;
+}
+
 /** The plain shell pane the client opened, once its Hmux Session is bound. */
 function shellPane(spaceId: string, panelId: string) {
-	const params = getDockview(spaceId)?.getPanel(panelId)?.params as
+	const params = shellParams(spaceId, panelId) as
 		| { binding?: { sessionId?: string; workspaceId?: string } }
 		| undefined;
 	const binding = params?.binding;
@@ -296,8 +300,14 @@ async function run(report: (phase: string, facts?: object) => void) {
 			// A lost Host is noticed on the app's next maintenance pass.
 			240_000,
 		);
+		const params = shellParams(started.spaceId, started.shellPanelId) ?? {};
 		report(`replaced-${replacement}`, {
 			session: shellPane(started.spaceId, started.shellPanelId),
+			// Which recovery ran: the pane-set transaction leaves its handoff.
+			runtime: (params.binding as { runtime?: string } | undefined)?.runtime,
+			paneSetHandoff: "hmuxStandaloneHandoff" in params,
+			// The app's automatic pass observes only a visible window.
+			visibility: document.visibilityState,
 			...relationFacts(started),
 		});
 	}

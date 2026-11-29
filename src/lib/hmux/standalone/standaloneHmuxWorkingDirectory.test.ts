@@ -54,9 +54,13 @@ describe("standalone Hmux working-directory projection", () => {
 				{
 					sessionId: source.sessionId,
 					binding: source,
-					bindingLineage: [
-						{ sessionId: "older", workspaceId: "workspace-source" },
-					],
+					bindingLineage: {
+						through: {
+							sessionId: source.sessionId,
+							workspaceId: source.workspaceId,
+						},
+						sessions: [{ sessionId: "older", workspaceId: "workspace-source" }],
+					},
 				},
 				target,
 			),

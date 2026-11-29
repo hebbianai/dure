@@ -291,7 +291,13 @@ describe("TerminalPanel", () => {
         sessionId: binding.sessionId,
         workspaceId: binding.workspaceId,
       });
-      expect(managedParams.bindingLineage).toEqual([shown(remoteShell)]);
+      const lineage = (
+        through: { sessionId: string; workspaceId: string },
+        ...sessions: { sessionId: string; workspaceId: string }[]
+      ) => ({ through: shown(through), sessions: sessions.map(shown) });
+      expect(managedParams.bindingLineage).toEqual(
+        lineage(managedMarker.target, remoteShell),
+      );
 
       // The serialized layout must retain the return address across a remount.
       view.unmount();
@@ -304,7 +310,7 @@ describe("TerminalPanel", () => {
       expect(update).toHaveBeenLastCalledWith({
         sessionId: remoteShell.sessionId,
         binding: remoteShell,
-        bindingLineage: [shown(managedMarker.target)],
+        bindingLineage: lineage(remoteShell, managedMarker.target),
         ...(transition ? { remoteHmuxTransition: transition } : {}),
       });
       expect(update.mock.lastCall?.[0].remoteHmuxManagedReturn).toBeUndefined();
@@ -314,7 +320,7 @@ describe("TerminalPanel", () => {
         expect(update).toHaveBeenLastCalledWith({
           sessionId: local.sessionId,
           binding: local,
-          bindingLineage: [shown(managedMarker.target), shown(remoteShell)],
+          bindingLineage: lineage(local, managedMarker.target, remoteShell),
         });
       } else {
         expect(update).toHaveBeenCalledTimes(2);
@@ -345,9 +351,10 @@ describe("TerminalPanel", () => {
       sessionId: "fresh-shell",
       binding: hmuxStandaloneBinding("fresh-shell", "local-workspace"),
       cwd: "/repo",
-      bindingLineage: [
-        { sessionId: dead.sessionId, workspaceId: dead.workspaceId },
-      ],
+      bindingLineage: {
+        through: { sessionId: "fresh-shell", workspaceId: "local-workspace" },
+        sessions: [{ sessionId: dead.sessionId, workspaceId: dead.workspaceId }],
+      },
     });
   });
 
@@ -410,13 +417,16 @@ describe("TerminalPanel", () => {
       expect(saved).toEqual({
         sessionId: local.sessionId,
         binding: local,
-        bindingLineage: [
-          {
-            sessionId: managedMarker.target.sessionId,
-            workspaceId: managedMarker.target.workspaceId,
-          },
-          { sessionId: remoteShell.sessionId, workspaceId: remoteShell.workspaceId },
-        ],
+        bindingLineage: {
+          through: { sessionId: local.sessionId, workspaceId: local.workspaceId },
+          sessions: [
+            {
+              sessionId: managedMarker.target.sessionId,
+              workspaceId: managedMarker.target.workspaceId,
+            },
+            { sessionId: remoteShell.sessionId, workspaceId: remoteShell.workspaceId },
+          ],
+        },
       });
       expect(useStore.getState().layouts["desktop-test"]).toEqual(api.toJSON());
     } finally {

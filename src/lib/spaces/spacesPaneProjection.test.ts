@@ -46,10 +46,16 @@ describe("Spaces pane projection", () => {
 						contentComponent: "terminal",
 						params: {
 							...params("workspace"),
-							bindingLineage: shown.map((sessionId) => ({
-								sessionId,
-								workspaceId: "workspace",
-							})),
+							bindingLineage: {
+								through: {
+									sessionId: "host-session",
+									workspaceId: "workspace",
+								},
+								sessions: shown.map((sessionId) => ({
+									sessionId,
+									workspaceId: "workspace",
+								})),
+							},
 						},
 					},
 				},

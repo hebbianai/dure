@@ -133,12 +133,18 @@ describe("Hmux session conversion CAS", () => {
 						params: {
 							sessionId: target.sessionId,
 							binding: target,
-							bindingLineage: [
-								{
-									sessionId: source.sessionId,
-									workspaceId: source.workspaceId,
+							bindingLineage: {
+								through: {
+									sessionId: target.sessionId,
+									workspaceId: target.workspaceId,
 								},
-							],
+								sessions: [
+									{
+										sessionId: source.sessionId,
+										workspaceId: source.workspaceId,
+									},
+								],
+							},
 						},
 					},
 				},

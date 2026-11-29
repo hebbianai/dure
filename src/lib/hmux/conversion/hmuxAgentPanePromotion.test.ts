@@ -287,7 +287,12 @@ describe("Hmux standalone Agent pane promotion", () => {
   it("carries the shell's past Sessions and the one it showed into the Agent pane", () => {
     const shell = layout();
     const older = { sessionId: "standalone-older", workspaceId: "workspace-1" };
-    Object.assign(shell.panels[sourcePanelId].params, { bindingLineage: [older] });
+    Object.assign(shell.panels[sourcePanelId].params, {
+      bindingLineage: {
+        through: { sessionId: source.sessionId, workspaceId: source.workspaceId },
+        sessions: [older],
+      },
+    });
     const projected = projectHmuxManagedAgentPaneLayout(
       shell,
       promotion(),
@@ -300,10 +305,13 @@ describe("Hmux standalone Agent pane promotion", () => {
     };
     expect(next.panels[promotion().targetPanelId].params).toEqual({
       agentRef: { agentId: promotion().agentId },
-      bindingLineage: [
-        older,
-        { sessionId: source.sessionId, workspaceId: source.workspaceId },
-      ],
+      bindingLineage: {
+        through: { agentId: promotion().agentId },
+        sessions: [
+          older,
+          { sessionId: source.sessionId, workspaceId: source.workspaceId },
+        ],
+      },
     });
   });
 

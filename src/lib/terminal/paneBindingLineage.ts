@@ -10,16 +10,27 @@
 //   explicit attach). It started none of that Session's Runs, and the Runs of
 //   the Sessions it showed are not that Session's either, so the lineage is
 //   dropped. Re-applying the Session the pane shows keeps it.
-// - `paneLineageParameter`: the lineage to carry into parameters built anew,
-//   such as the Agent pane a converted shell becomes; and
-//   `agentPaneLineageParameter`: the lineage an Agent pane keeps when its
-//   parameters are rewritten (it has no binding of its own).
+// - `convertedPaneLineageParameter`: the lineage of the Agent pane a shell
+//   becomes when it is converted into an Agent; `agentPaneLineageParameter`:
+//   the lineage an Agent pane keeps when its parameters are rewritten.
 //
 // A fact keyed on a Session the pane once showed can then follow the pane to
 // what it is now: a Run started in a plain shell records the shell's Session
 // as its parent (shellRelationNodes.ts). Recording happens only at these
-// writes; nothing is inferred or back-filled. Pure; it reads and writes
-// parameters only.
+// writes; nothing is inferred or back-filled.
+//
+// The lineage names what it was recorded for: the Session a shell pane went
+// on in, or the Agent a converted pane holds. It counts only while the pane
+// still shows exactly that, so a write that bypasses this module (an older
+// client's attach after a downgrade, or a future direct write) loses links
+// instead of making false ones.
+//
+// A converted Agent pane's lineage lives in that pane alone. It is lost when
+// the pane is removed and opened again: the hide fallback that removes the
+// panel, closing and reopening the Agent, or opening a shell for an exited
+// Agent. Its Runs then drop to the top level, as before the lineage existed.
+//
+// Pure; it reads and writes parameters only.
 import { asRecord, nonEmptyString } from "@/lib/payloadGuards";
 
 /** An Hmux Session a pane shows or showed. */
@@ -28,12 +39,25 @@ export interface PaneSessionRef {
 	readonly workspaceId: string;
 }
 
+/** What a lineage was recorded for: the Session a shell pane shows, or the
+ * Agent a converted pane holds. */
+type PaneLineageAnchor = PaneSessionRef | { readonly agentId: string };
+
+/** A pane's stored lineage: the Sessions it showed, oldest first, and what it
+ * was recorded for. */
+export interface PaneLineageRecord {
+	readonly through: PaneLineageAnchor;
+	readonly sessions: readonly PaneSessionRef[];
+}
+
 const LINEAGE_PARAMETER = "bindingLineage";
 
 /** Enough for a shell rehosted at every update for days. The oldest Session
  * goes first, whether or not a live Run still names it: this module sees
  * only the pane, so such a Run then drops to the top level. */
 const LINEAGE_LIMIT = 16;
+
+type LineageParameter = { bindingLineage?: PaneLineageRecord };
 
 function sessionRef(value: unknown): PaneSessionRef | undefined {
 	const candidate = asRecord(value);
@@ -44,63 +68,105 @@ function sessionRef(value: unknown): PaneSessionRef | undefined {
 		: undefined;
 }
 
+function anchorOf(value: unknown): PaneLineageAnchor | undefined {
+	const candidate = asRecord(value);
+	if (candidate && "agentId" in candidate) {
+		return nonEmptyString(candidate.agentId)
+			? { agentId: candidate.agentId }
+			: undefined;
+	}
+	return sessionRef(value);
+}
+
 function sameSession(left: PaneSessionRef, right: PaneSessionRef): boolean {
 	return (
 		left.sessionId === right.sessionId && left.workspaceId === right.workspaceId
 	);
 }
 
-function currentSession(params: object): PaneSessionRef | undefined {
-	return sessionRef((params as Readonly<Record<string, unknown>>).binding);
+function sameAnchor(
+	left: PaneLineageAnchor,
+	right: PaneLineageAnchor,
+): boolean {
+	if ("agentId" in left || "agentId" in right) {
+		return (
+			"agentId" in left && "agentId" in right && left.agentId === right.agentId
+		);
+	}
+	return sameSession(left, right);
 }
 
-/** The lineage parameter for `lineage`. Dockview merges a parameter update,
- * so an emptied lineage is cleared explicitly rather than omitted. */
+function params(value: object): Readonly<Record<string, unknown>> {
+	return value as Readonly<Record<string, unknown>>;
+}
+
+/** What a pane shows now: the Agent its reference names, else the Session its
+ * binding names. A binding beside an Agent reference is an older client's
+ * leftover, never a Session the pane shows. */
+function paneAnchor(value: object): PaneLineageAnchor | undefined {
+	const agentRef = asRecord(params(value).agentRef);
+	if (agentRef) return anchorOf(agentRef);
+	return sessionRef(params(value).binding);
+}
+
+/** The stored lineage, as recorded, if it is well formed. A malformed entry
+ * is dropped, which only loses that link. */
+function storedLineage(value: object): PaneLineageRecord | undefined {
+	const stored = asRecord(params(value)[LINEAGE_PARAMETER]);
+	const through = anchorOf(stored?.through);
+	if (!through || !Array.isArray(stored?.sessions)) return undefined;
+	return {
+		through,
+		sessions: stored.sessions.flatMap((entry) => {
+			const session = sessionRef(entry);
+			return session ? [session] : [];
+		}),
+	};
+}
+
+function lineageFor(value: object, anchor: PaneLineageAnchor | undefined) {
+	const stored = storedLineage(value);
+	return anchor && stored && sameAnchor(stored.through, anchor)
+		? stored.sessions
+		: [];
+}
+
+/** The lineage parameter for `sessions` recorded for `through`. Dockview
+ * merges a parameter update, so an emptied lineage is cleared explicitly
+ * rather than omitted. */
 function lineageParameter(
-	params: object,
-	lineage: readonly PaneSessionRef[],
-): { bindingLineage?: readonly PaneSessionRef[] } {
-	if (lineage.length > 0) return { [LINEAGE_PARAMETER]: lineage };
-	return LINEAGE_PARAMETER in params ? { [LINEAGE_PARAMETER]: undefined } : {};
+	value: object,
+	through: PaneLineageAnchor,
+	sessions: readonly PaneSessionRef[],
+): LineageParameter {
+	if (sessions.length > 0) {
+		return {
+			[LINEAGE_PARAMETER]: {
+				through,
+				sessions: sessions.slice(-LINEAGE_LIMIT),
+			},
+		};
+	}
+	return LINEAGE_PARAMETER in value ? { [LINEAGE_PARAMETER]: undefined } : {};
 }
 
-/** The Sessions a pane showed before the one its binding names, oldest
- * first. A malformed entry is dropped, which only loses that link. */
-export function paneBindingLineage(params: object): readonly PaneSessionRef[] {
-	const value = (params as Readonly<Record<string, unknown>>)[
-		LINEAGE_PARAMETER
-	];
-	if (!Array.isArray(value)) return [];
-	return value.flatMap((entry) => {
-		const session = sessionRef(entry);
-		return session ? [session] : [];
-	});
-}
-
-/** The lineage parameter of a pane that goes on to show `next`: the Session
- * it shows now joins what it showed before, and `next` leaves it. */
-export function paneLineageParameter(
-	params: object,
-	next: PaneSessionRef,
-): { bindingLineage?: readonly PaneSessionRef[] } {
-	const current = currentSession(params);
-	const lineage = paneBindingLineage(params).filter(
+/** The Sessions a shell pane will have shown once it goes on in `next`: what
+ * it showed before, with the Session its binding names now. */
+function sessionsAfter(value: object, next: PaneSessionRef): PaneSessionRef[] {
+	const current = sessionRef(params(value).binding);
+	const sessions = lineageFor(value, current).filter(
 		(session) =>
 			!sameSession(session, next) &&
 			!(current && sameSession(session, current)),
 	);
-	if (current && !sameSession(current, next)) lineage.push(current);
-	return lineageParameter(params, lineage.slice(-LINEAGE_LIMIT));
+	if (current && !sameSession(current, next)) sessions.push(current);
+	return sessions;
 }
 
-/** The lineage parameter an Agent pane keeps as it is. Its Agent owns its
- * runtime, so a binding left in its parameters by an older client is not a
- * Session it shows and never joins the lineage. */
-export function agentPaneLineageParameter(params: object): {
-	bindingLineage?: readonly PaneSessionRef[];
-} {
-	const lineage = paneBindingLineage(params);
-	return lineage.length > 0 ? { [LINEAGE_PARAMETER]: lineage } : {};
+/** The Sessions a pane showed before what it shows now, oldest first; none
+ * when the lineage was recorded for something else. */
+export function paneBindingLineage(value: object): readonly PaneSessionRef[] {
+	return lineageFor(value, paneAnchor(value));
 }
 
 /** A pane's parameters once its shell goes on in `binding`'s Session. Every
@@ -109,17 +175,21 @@ export function replacePaneBinding<
 	Params extends object,
 	Binding extends PaneSessionRef,
 >(
-	params: Params,
+	value: Params,
 	binding: Binding,
 ): Omit<Params, "sessionId" | "binding"> & {
 	sessionId: string;
 	binding: Binding;
 } {
+	const through = {
+		sessionId: binding.sessionId,
+		workspaceId: binding.workspaceId,
+	};
 	return {
-		...params,
+		...value,
 		sessionId: binding.sessionId,
 		binding,
-		...paneLineageParameter(params, binding),
+		...lineageParameter(value, through, sessionsAfter(value, binding)),
 	};
 }
 
@@ -129,19 +199,45 @@ export function attachPaneBinding<
 	Params extends object,
 	Binding extends PaneSessionRef,
 >(
-	params: Params,
+	value: Params,
 	binding: Binding,
 ): Omit<Params, "sessionId" | "binding"> & {
 	sessionId: string;
 	binding: Binding;
 } {
-	const current = currentSession(params);
+	const current = sessionRef(params(value).binding);
 	return {
-		...params,
+		...value,
 		sessionId: binding.sessionId,
 		binding,
 		...(current && sameSession(current, binding)
 			? {}
-			: lineageParameter(params, [])),
+			: lineageParameter(value, binding, [])),
 	};
+}
+
+/** The lineage of the Agent pane a shell pane becomes, holding `agentId`
+ * whose runtime goes on in `next`: what the shell showed, with the Session
+ * it showed until now. */
+export function convertedPaneLineageParameter(
+	value: object,
+	agentId: string,
+	next: PaneSessionRef,
+): LineageParameter {
+	const sessions = sessionsAfter(value, next);
+	return sessions.length > 0
+		? lineageParameter(value, { agentId }, sessions)
+		: {};
+}
+
+/** The lineage an Agent pane holding `agentId` keeps when its parameters are
+ * rewritten: what was recorded for that Agent. */
+export function agentPaneLineageParameter(
+	value: object,
+	agentId: string,
+): LineageParameter {
+	const sessions = lineageFor(value, { agentId });
+	return sessions.length > 0
+		? lineageParameter(value, { agentId }, sessions)
+		: {};
 }

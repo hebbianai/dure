@@ -51,7 +51,8 @@ describe("normalizePersistedPaneLayout", () => {
 	});
 
 	it("keeps the Sessions a converted shell showed beside the Agent reference", () => {
-		const lineage = [{ sessionId: "s-shell", workspaceId: "ws" }];
+		const shown = [{ sessionId: "s-shell", workspaceId: "ws" }];
+		const lineage = { through: { agentId: "converted" }, sessions: shown };
 		const clean = layoutWith({
 			"agent:converted": {
 				contentComponent: "agent",
@@ -64,7 +65,10 @@ describe("normalizePersistedPaneLayout", () => {
 				contentComponent: "agent",
 				params: {
 					agentRef: { agentId: "converted" },
-					bindingLineage: [...lineage, { sessionId: "" }, "s-other"],
+					bindingLineage: {
+						through: { agentId: "converted" },
+						sessions: [...shown, { sessionId: "" }, "s-other"],
+					},
 					binding: { sessionId: "stale-session", workspaceId: "ws" },
 				},
 			},

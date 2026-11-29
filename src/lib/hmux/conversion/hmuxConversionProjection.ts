@@ -96,7 +96,7 @@ export function projectHmuxConversionLayout(
 		}
 		panel.params = {
 			agentRef: { agentId },
-			...agentPaneLineageParameter(params),
+			...agentPaneLineageParameter(params, agentId),
 		};
 		return { state: "target", layout: next };
 	}
