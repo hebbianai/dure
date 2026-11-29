@@ -10,7 +10,6 @@
 // row in its project, without a project it is in the no-project group, and a
 // tree that ended or that has rested for over an hour is folded at the bottom
 // of its group, never left out. The module imports no store, i18n or React.
-import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import {
 	type EndedFoldFacts,
@@ -210,7 +209,9 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	};
 	const foldOf = (root: string): WorkGroupFoldKind | undefined => {
 		if (foldsAsEnded(facts.relations, root, endedFacts)) return "ended";
-		return foldsWholeTree(facts.relations, root, idleFacts) ? "idle" : undefined;
+		return foldsWholeTree(facts.relations, root, idleFacts)
+			? "idle"
+			: undefined;
 	};
 	const rowsFor = (keys: readonly string[]): WorkListRow[] =>
 		keys.flatMap((key) => [
@@ -224,7 +225,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		const open: string[] = [];
 		const folded: Record<
 			WorkGroupFoldKind,
-			{ key: string; activityAt?: number }[]
+			{ key: string; restingSince?: number }[]
 		> = { idle: [], ended: [] };
 		for (const key of keys) {
 			const kind = foldOf(key);
@@ -235,12 +236,16 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 					key,
 					...subtreeRows(facts.relations, key).map((row) => row.key),
 				];
-				folded.idle.push({ key, activityAt: latestOf(tree, restingSince) });
+				folded.idle.push({ key, restingSince: latestOf(tree, restingSince) });
 			}
 		}
-		// Idle trees by when they last came to rest, the most recent first;
-		// ended ones keep start order.
-		folded.idle.sort(compareRecentActivity);
+		// Idle trees by when they last came to rest, so the longest at rest
+		// is last. Every idle tree has an entry with a rest time (a shell
+		// without a provider is listed only for what it started); ended trees
+		// keep start order.
+		folded.idle.sort(
+			(left, right) => (right.restingSince ?? 0) - (left.restingSince ?? 0),
+		);
 		return {
 			...identity,
 			rows: rowsFor(open),
@@ -270,7 +275,11 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 			if (keys) {
 				groups.push(
 					group(
-						{ key: workGroupKey("project", id), projectId: id, projectName: name },
+						{
+							key: workGroupKey("project", id),
+							projectId: id,
+							projectName: name,
+						},
 						keys,
 					),
 				);
@@ -278,7 +287,9 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		}
 		const unassigned = rootsByGroup.get(undefined);
 		if (unassigned) {
-			groups.push(group({ key: workGroupKey("project", undefined) }, unassigned));
+			groups.push(
+				group({ key: workGroupKey("project", undefined) }, unassigned),
+			);
 		}
 	}
 

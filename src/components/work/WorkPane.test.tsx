@@ -11,7 +11,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { resetRestWatchForTests } from "@/lib/agents/agentRestWatch";
+import {
+	installAgentRestWatch,
+	useAgentRests,
+} from "@/lib/agents/agentRestWatch";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -88,6 +91,9 @@ function rowTitles(): string[] {
 	).map((row) => row.dataset.agentRowKey as string);
 }
 
+/** The window's rest watch, which the App installs for its whole life. */
+let stopRestWatch: () => void = () => {};
+
 beforeEach(() => {
 	useStore.setState({
 		agents,
@@ -117,10 +123,12 @@ beforeEach(() => {
 	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
 	useWindowSidebarStore.getState().setTab("work");
 	navigation.revealAgent.mockReset();
-	resetRestWatchForTests();
+	useAgentRests.setState(useAgentRests.getInitialState());
+	stopRestWatch = installAgentRestWatch();
 });
 
 afterEach(() => {
+	stopRestWatch();
 	cleanup();
 	useWindowSidebarStore.getState().setTab("spaces");
 });
@@ -568,20 +576,34 @@ describe("providers in plain shell panes", () => {
 	});
 });
 
+/** A plain shell pane on its own Hmux Session. */
+const shellPane = (sessionId: string, hmux: string) => ({
+	contentComponent: "terminal",
+	params: { sessionId, cwd: "/app", binding: hmuxBinding(hmux) },
+});
+/** What the Host reports for the provider in a shell pane's session. */
+const shellRuntime = (sessionId: string, activity: "working" | "waiting") => ({
+	[sessionId]: {
+		terminalEpoch: "terminal-1",
+		revision: activity === "working" ? "3" : "4",
+		observedThroughOutputSeq: "9",
+		lifecycle: "running" as const,
+		activity,
+		attention: "none" as const,
+		source: "provider_event" as const,
+	},
+});
+
 describe("idle providers in plain shell panes", () => {
 	it("keeps a shell asked minutes ago in view and folds one asked over an hour ago", () => {
 		const now = Date.now();
-		const pane = (sessionId: string, hmux: string) => ({
-			contentComponent: "terminal",
-			params: { sessionId, cwd: "/app", binding: hmuxBinding(hmux) },
-		});
 		useStore.setState({
 			layouts: {
 				"space-a": {
 					grid: { width: 1200, height: 800 },
 					panels: {
-						"term:recent": pane("shell-recent", "hmux-recent"),
-						"term:old": pane("shell-old", "hmux-old"),
+						"term:recent": shellPane("shell-recent", "hmux-recent"),
+						"term:old": shellPane("shell-old", "hmux-old"),
 					},
 				},
 			},
@@ -600,31 +622,11 @@ describe("idle providers in plain shell panes", () => {
 	it("keeps a shell in view for an hour after a long turn ends", () => {
 		vi.useFakeTimers();
 		try {
-			const runtime = (activity: "working" | "waiting") => ({
-				"shell-long": {
-					terminalEpoch: "terminal-1",
-					revision: activity === "working" ? "3" : "4",
-					observedThroughOutputSeq: "9",
-					lifecycle: "running" as const,
-					activity,
-					attention: "none" as const,
-					source: "provider_event" as const,
-				},
-			});
 			useStore.setState({
 				layouts: {
 					"space-a": {
 						grid: { width: 1200, height: 800 },
-						panels: {
-							"term:long": {
-								contentComponent: "terminal",
-								params: {
-									sessionId: "shell-long",
-									cwd: "/app",
-									binding: hmuxBinding("hmux-long"),
-								},
-							},
-						},
+						panels: { "term:long": shellPane("shell-long", "hmux-long") },
 					},
 				},
 				sessionAgent: { "shell-long": "claude" },
@@ -636,12 +638,16 @@ describe("idle providers in plain shell panes", () => {
 						at: Date.now() - 2 * IDLE_AFTER_MS,
 					},
 				},
-				sessionAgentRuntimeState: runtime("working"),
+				sessionAgentRuntimeState: shellRuntime("shell-long", "working"),
 			});
 			const shell = shellKeyOf("hmux-long");
 			render(<WorkPane />);
 			expect(foldOfRow(shell)).toBeUndefined();
-			act(() => useStore.setState({ sessionAgentRuntimeState: runtime("waiting") }));
+			act(() =>
+				useStore.setState({
+					sessionAgentRuntimeState: shellRuntime("shell-long", "waiting"),
+				}),
+			);
 			expect(foldOfRow(shell)).toBeUndefined();
 			act(() => {
 				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
@@ -651,6 +657,74 @@ describe("idle providers in plain shell panes", () => {
 				vi.advanceTimersByTime(2 * 60_000);
 			});
 			expect(foldOfRow(shell)).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("times a turn from its end though no Work list was open when it ended", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				layouts: {
+					"space-a": {
+						grid: { width: 1200, height: 800 },
+						panels: {
+							"term:quiet": shellPane("shell-quiet", "hmux-quiet"),
+							"term:spaces": shellPane("shell-spaces", "hmux-spaces"),
+						},
+					},
+				},
+				sessionAgent: { "shell-quiet": "claude", "shell-spaces": "codex" },
+				// Both were asked two hours ago, from Spaces.
+				sessionActivity: {
+					"s-solo": { text: "Check the API", at: Date.now() },
+					"shell-quiet": {
+						text: "Port the parser",
+						at: Date.now() - 2 * IDLE_AFTER_MS,
+					},
+					"shell-spaces": {
+						text: "Migrate the tables",
+						at: Date.now() - 2 * IDLE_AFTER_MS,
+					},
+				},
+				sessionAgentRuntimeState: {
+					...shellRuntime("shell-quiet", "working"),
+					...shellRuntime("shell-spaces", "working"),
+				},
+			});
+			// One ends three hours before Work opens, the other half an hour
+			// before.
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					...shellRuntime("shell-quiet", "waiting"),
+					...shellRuntime("shell-spaces", "working"),
+				},
+			});
+			vi.advanceTimersByTime(2.5 * IDLE_AFTER_MS);
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					...shellRuntime("shell-quiet", "waiting"),
+					...shellRuntime("shell-spaces", "waiting"),
+				},
+			});
+			vi.advanceTimersByTime(IDLE_AFTER_MS / 2);
+			render(<WorkPane />);
+			expect(foldOfRow(shellKeyOf("hmux-quiet"))).toBe(
+				`${t("work.list.idle")} · 1`,
+			);
+			expect(foldOfRow(shellKeyOf("hmux-spaces"))).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS / 2 - 60_000);
+			});
+			expect(foldOfRow(shellKeyOf("hmux-spaces"))).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow(shellKeyOf("hmux-spaces"))).toBe(
+				`${t("work.list.idle")} · 2`,
+			);
 		} finally {
 			cleanup();
 			vi.useRealTimers();

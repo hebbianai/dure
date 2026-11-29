@@ -6,7 +6,7 @@
 // shares (`foldsWholeTree`; Idle folds by it too). So a root stays open while
 // anything below it works, is unknown, needs a person or has a result, and an
 // ended agent under a live manager stays beside that manager. Unknown never
-// folds. Folding hides nothing for good: each list still shows the rows when
+// folds as Ended. Folding hides nothing for good: each list still shows the rows when
 // the person opens the fold. The module imports no store, i18n or React, so
 // the phone's build can share it.
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";

@@ -1,12 +1,12 @@
 // Whether an agent is idle — it has been resting since over an hour ago, so a
-// list can step it out of the way — and the most-recent-first order such
-// lists read. The time that counts is when it stopped working, not when it
-// was last asked something: a long turn that just ended has fresh output.
-// One rule every surface uses; each decides what to do with an idle agent
-// (the Work view folds it), and an idle agent is never hidden by this module
-// or claimed to have ended. The module imports no store, i18n or React, so
-// the phone's build can share it; the window's sightings live in
-// agentRestWatch.
+// list can step it out of the way — and the most-recently-active-first order
+// lists read activity in (Spaces' "updated"). The time that counts is when it
+// stopped working, not when it was last asked something: a long turn that
+// just ended has fresh output. One rule every surface uses; each decides
+// what to do with an idle agent (the Work view folds it), and an idle agent
+// is never hidden by this module or claimed to have ended. The module
+// imports no store, i18n or React, so the phone's build can share it; the
+// desktop window's sightings live in agentRestWatch.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentActivity } from "@/types";
 
