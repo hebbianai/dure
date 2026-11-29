@@ -101,8 +101,8 @@ export type AskImage = (conversationId: string, image: ConversationImage) => Pro
  * paint, the most recently used first, within `keptChars`. An ask that
  * failed is not kept, so the next one asks again.
  *
- * A chat whose other side answers no image reads (a server) has no `ask`:
- * its messages name no images, and one that did would read as unavailable.
+ * A chat whose other side answers no image reads has no `ask`: its messages
+ * name no images, and one that did would read as unavailable.
  */
 export function createImageReads(
   ask: AskImage | undefined,

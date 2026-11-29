@@ -656,6 +656,31 @@ async fn ssh_conversation_transcript(
     })?
 }
 
+/// The bytes of one image a server's transcript answer named, asked of the
+/// server itself over this phone's SSH connection, from the conversation
+/// that answer was from (#951). The attach key, as for the transcript.
+#[tauri::command]
+async fn ssh_conversation_image(
+    app: AppHandle,
+    server_id: String,
+    session: RemoteSession,
+    conversation_id: String,
+    record: u64,
+    index: u32,
+) -> Result<dure_hub_protocol::conversation::HubConversationImageResult, CommandError> {
+    let (entry, keys) = target_for(&app, &server_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
+        let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
+        server_conversation::image(config, &session, conversation_id, record, index)
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "ssh_conversation_join_failed".into(),
+        message: error.to_string(),
+    })?
+}
+
 /// Type one prompt into an agent on a server through its Host's idle-only
 /// admission, over this phone's SSH connection (#384). A refusal is an
 /// answer; an error means nothing was written.
@@ -3273,6 +3298,7 @@ pub fn run() {
             discover_sessions,
             resolve_session_successor,
             ssh_conversation_transcript,
+            ssh_conversation_image,
             ssh_agent_prompt,
             resolve_hub_session_successor,
             take_session_census,

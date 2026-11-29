@@ -4366,6 +4366,7 @@ export function startApp(root: HTMLElement): () => void {
       state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session;
     return {
       fetch: after => ipc.sshConversationTranscript(source.id, sessionNow(), after, CHAT_TRANSCRIPT_LIMIT),
+      readImage: (conversationId, image) => ipc.sshConversationImage(source.id, sessionNow(), conversationId, image),
       send: (text, prompt) =>
         ipc.sshAgentPrompt(source.id, sessionNow(), text, prompt.terminalEpoch, prompt.conversationId),
     };

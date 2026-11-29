@@ -1186,6 +1186,25 @@ export const ipc = {
     }),
 
   /**
+   * The bytes of one image a server's transcript answer named, asked of the
+   * server itself over this phone's SSH connection, in the same answer shape
+   * as `hubConversationImage`.
+   */
+  sshConversationImage: (
+    serverId: string,
+    session: RemoteSession,
+    conversationId: string,
+    image: Pick<ConversationImage, "record" | "index">,
+  ) =>
+    invoke<ConversationImageAnswer>("ssh_conversation_image", {
+      serverId,
+      session,
+      conversationId,
+      record: image.record,
+      index: image.index,
+    }),
+
+  /**
    * Type one prompt into an agent on a server through its Host's idle-only
    * admission, over this phone's SSH connection. As for `hubAgentPrompt`, a
    * refusal is an answer and an error means nothing was written;

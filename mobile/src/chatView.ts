@@ -125,8 +125,8 @@ export interface ChatViewOptions {
     terminalEpoch: string,
   ) => Promise<AgentPromptAnswer | undefined>;
   /**
-   * Read one image a message names. Given for a computer, which names images
-   * only where it answers this; a server names none yet.
+   * Read one image a message names. A computer or a server names images
+   * only where it answers this, so one that predates it is never asked.
    */
   readonly readImage?: AskImage;
   /** How an image's viewer takes the platform's Back while it is open. */

@@ -899,6 +899,7 @@ dependencies = [
 name = "dure-provider-transcript"
 version = "0.1.0"
 dependencies = [
+ "dure-hub-protocol",
  "ruzstd",
  "same-file",
  "serde",

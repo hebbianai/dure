@@ -1,9 +1,10 @@
 //! A paired phone reads one agent session's conversation from this box.
 //!
 //! The phone's Chat for a session on this server, with no desktop in the
-//! path: the desktop hub answers the same question for its own sessions
-//! (`src-tauri/src/hub/conversation.rs`), and this answers it here in the same
-//! `dure_hub_protocol::conversation` shape, so the phone draws both alike.
+//! path: the desktop hub answers the same questions for its own sessions
+//! (`src-tauri/src/hub/conversation.rs`), and this answers them here in the
+//! same `dure_hub_protocol::conversation` shape, so the phone draws both
+//! alike. Two questions: the transcript, and one image a message of it names.
 //!
 //! # Who decides what
 //!
@@ -15,7 +16,15 @@
 //!   names a session, never a file or a conversation.
 //! - **The transcript** is read with the reader the desktop uses
 //!   (`dure-provider-transcript`), from the provider's default state root and
-//!   Dure's account profiles under this user's home.
+//!   Dure's account profiles under this user's home. Its entries name the
+//!   images the person attached, by reference, and its answers are the
+//!   reader's own (`dure_provider_transcript::hub`), as on the desktop.
+//! - **An image** is read from the conversation the Host observes now, and
+//!   only when it is the one the phone's transcript answer was from: a
+//!   record's place means nothing in another transcript. Only the person's
+//!   own message is read, each image bounded to what one image answer
+//!   carries. Each request is its own gateway process, so a message's
+//!   thumbnails cost one read of its record each.
 //! - **`unchanged`** is decided by [`ConversationCursor::same_turns_as`], the
 //!   hub's own rule, and only while the Host reports runtime state; then the
 //!   provider file is not read at all.
@@ -33,21 +42,22 @@
 
 use super::{GatewayRefusal, local_fence, validate_gateway_identifier};
 use dure_hub_protocol::conversation::{
-    ConversationCursor, ConversationEntry, ConversationRefusal, ConversationRole,
+    ConversationCursor, ConversationRefusal, HubConversationImageResult,
     HubConversationTranscriptResult, TranscriptParts,
 };
 use dure_provider_transcript::{
-    ConversationTurnRole, ProviderConversationTranscript, ProviderStateRoots,
+    ProviderConversationTranscript, ProviderStateRoots, TranscriptImage, hub,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, LocalSessionCatalog,
     ProviderConversationIdentityDescriptor, SessionClass, SessionHealth, SessionSelector,
 };
-use hmux_host::local_protocol::{ErrorCode, FrameLimits, RetryPosture};
+use hmux_host::local_protocol::{ErrorCode, FrameLimits, RetryPosture, SessionFence};
 use std::path::PathBuf;
 
 pub(super) type ConversationTranscriptRequest =
-    hmux_ssh_transport::conversation_transcript::ConversationTranscriptRequest<ConversationCursor>;
+    hmux_ssh_transport::conversation::ConversationTranscriptRequest<ConversationCursor>;
+pub(super) use hmux_ssh_transport::conversation::ConversationImageRequest;
 
 /// The providers whose transcript this box reads.
 const CONVERSATION_PROVIDERS: [&str; 2] = ["claude", "codex"];
@@ -107,6 +117,16 @@ impl ObservedAgent {
         }
     }
 
+    /// The provider and conversation the Host reports the agent on.
+    fn conversation_ids(&self) -> Option<(&str, &str)> {
+        self.conversation.as_ref().map(|conversation| {
+            (
+                conversation.provider_id.as_str(),
+                conversation.conversation_id.as_str(),
+            )
+        })
+    }
+
     fn cursor(&self, conversation: &ObservedConversation) -> ConversationCursor {
         ConversationCursor {
             terminal_epoch: self.terminal_epoch.clone(),
@@ -153,17 +173,7 @@ fn transcript_answer(
                 entries: transcript
                     .entries
                     .into_iter()
-                    .map(|entry| ConversationEntry {
-                        role: match entry.role {
-                            ConversationTurnRole::User => ConversationRole::User,
-                            ConversationTurnRole::Agent => ConversationRole::Agent,
-                        },
-                        text: entry.text,
-                        truncated: false,
-                        // This box answers no image read yet, so its entries
-                        // name none and their `[Image #N]` tokens stay text.
-                        images: Vec::new(),
-                    })
+                    .map(hub::conversation_entry)
                     .collect(),
                 final_response: transcript.final_response,
                 history_complete: transcript.history_complete,
@@ -201,24 +211,31 @@ fn health_refusal(health: SessionHealth) -> Option<(ConversationRefusal, &'stati
     }
 }
 
-fn refused(
-    code: ConversationRefusal,
-    detail: impl Into<String>,
-) -> HubConversationTranscriptResult {
-    HubConversationTranscriptResult::refused(code, detail)
+/// A refusal about the session itself, which the answer carries.
+type SessionRefusal = (ConversationRefusal, String);
+
+/// The gateway's own typed refusal: an unusable or out-of-scope request.
+type RequestRefusal = (GatewayRefusal, RetryPosture);
+
+fn session_refusal(code: ConversationRefusal, detail: impl Into<String>) -> SessionRefusal {
+    (code, detail.into())
 }
 
-/// Serve one conversation transcript request.
+/// What the Host observes of the session a request names, in one bounded
+/// handshake, once the request is in this gateway's scope and names a
+/// managed Claude Code or Codex agent whose process is still the one the
+/// phone listed. `what` names the request in a refusal.
 ///
-/// `Err` is the gateway's own typed refusal (an unusable or out-of-scope
-/// request); everything about the session itself is an answer.
-pub(super) fn conversation_transcript(
+/// `Err` is the gateway's own refusal; `Ok(Err)` is about the session, and
+/// the answer carries it.
+fn observe(
     catalog: &LocalSessionCatalog,
-    request: &ConversationTranscriptRequest,
+    what: &str,
+    expected: &SessionFence,
+    identifiers: &[(&str, &str)],
     pinned_session: Option<&str>,
     pinned_workspace: Option<&str>,
-) -> Result<HubConversationTranscriptResult, (GatewayRefusal, RetryPosture)> {
-    let expected = &request.expected_fence;
+) -> Result<Result<ObservedAgent, SessionRefusal>, RequestRefusal> {
     for (label, value) in [
         ("session id", expected.session_id.as_str()),
         ("workspace id", expected.workspace_id.as_str()),
@@ -226,12 +243,15 @@ pub(super) fn conversation_transcript(
         ("runner instance", expected.runner_instance.as_str()),
         ("host instance id", expected.host_instance_id.as_str()),
         ("terminal epoch", expected.terminal_epoch.as_str()),
-    ] {
+    ]
+    .iter()
+    .chain(identifiers)
+    {
         if validate_gateway_identifier(label, value, 256).is_err() {
             return Err((
                 GatewayRefusal::new(
                     ErrorCode::IdentityMismatch,
-                    format!("the conversation transcript {label} is invalid"),
+                    format!("the {what} {label} is invalid"),
                 ),
                 RetryPosture::Never,
             ));
@@ -243,7 +263,7 @@ pub(super) fn conversation_transcript(
         return Err((
             GatewayRefusal::new(
                 ErrorCode::AuthorizationDenied,
-                "the conversation transcript request is outside this gateway's pinned scope",
+                format!("the {what} request is outside this gateway's pinned scope"),
             ),
             RetryPosture::Never,
         ));
@@ -254,64 +274,150 @@ pub(super) fn conversation_transcript(
     )) {
         Ok(descriptor) => descriptor,
         Err(error) if error.is_session_absent() => {
-            return Ok(refused(
+            return Ok(Err(session_refusal(
                 ConversationRefusal::SessionNotFound,
                 "This server serves no such session",
-            ));
+            )));
         }
         Err(error) => {
-            return Ok(refused(
+            return Ok(Err(session_refusal(
                 ConversationRefusal::Unavailable,
                 format!("Could not find the session ({})", error.code()),
-            ));
+            )));
         }
     };
     let Ok(local) = local_fence(&descriptor) else {
-        return Ok(refused(
+        return Ok(Err(session_refusal(
             ConversationRefusal::Unavailable,
             "The session reported an unreadable generation",
-        ));
+        )));
     };
     if expected.ensure_matches(&local).is_err() {
-        return Ok(refused(
+        return Ok(Err(session_refusal(
             ConversationRefusal::IdentityChanged,
             "The agent's process changed. Read the conversation again",
-        ));
+        )));
     }
     if descriptor.session_class != SessionClass::Managed
         || !CONVERSATION_PROVIDERS.contains(&descriptor.provider_id.as_str())
     {
-        return Ok(refused(
+        return Ok(Err(session_refusal(
             ConversationRefusal::UnsupportedRuntime,
             "This session is not a Claude Code or Codex agent",
-        ));
+        )));
     }
-    // The one bounded handshake that tells whether a turn moved. When nothing
-    // did, it is the whole cost of the answer.
     let inspection = hmux_client::inspect_local_session(catalog, descriptor);
     if let Some((code, detail)) = health_refusal(inspection.health) {
-        return Ok(refused(code, detail));
+        return Ok(Err(session_refusal(code, detail)));
     }
-    let observed = ObservedAgent::from_host(
+    Ok(Ok(ObservedAgent::from_host(
         &inspection.descriptor.terminal_epoch,
         inspection.provider_conversation_identity.as_deref(),
         inspection.agent_runtime_state.as_ref(),
-    );
-    Ok(transcript_answer(
+    )))
+}
+
+/// Serve one conversation transcript request.
+///
+/// `Err` is the gateway's own typed refusal (an unusable or out-of-scope
+/// request); everything about the session itself is an answer.
+pub(super) fn conversation_transcript(
+    catalog: &LocalSessionCatalog,
+    request: &ConversationTranscriptRequest,
+    pinned_session: Option<&str>,
+    pinned_workspace: Option<&str>,
+) -> Result<HubConversationTranscriptResult, RequestRefusal> {
+    // The one bounded handshake that tells whether a turn moved. When nothing
+    // did, it is the whole cost of the answer.
+    Ok(
+        match observe(
+            catalog,
+            "conversation transcript",
+            &request.expected_fence,
+            &[],
+            pinned_session,
+            pinned_workspace,
+        )? {
+            Ok(observed) => transcript_answer(
+                &observed,
+                request.limit,
+                request.after.as_ref(),
+                read_this_users_transcript,
+            ),
+            Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
+        },
+    )
+}
+
+/// Serve one conversation image request: the `index`th image of the
+/// person's message whose record starts at byte `record`, from the
+/// conversation the request expects.
+///
+/// `Err` is the gateway's own typed refusal, as for the transcript.
+pub(super) fn conversation_image(
+    catalog: &LocalSessionCatalog,
+    request: &ConversationImageRequest,
+    pinned_session: Option<&str>,
+    pinned_workspace: Option<&str>,
+) -> Result<HubConversationImageResult, RequestRefusal> {
+    let observed = match observe(
+        catalog,
+        "conversation image",
+        &request.expected_fence,
+        &[("conversation id", &request.expected_conversation_id)],
+        pinned_session,
+        pinned_workspace,
+    )? {
+        Ok(observed) => observed,
+        Err((code, detail)) => return Ok(HubConversationImageResult::refused(code, detail)),
+    };
+    Ok(image_answer(
         &observed,
-        request.limit,
-        request.after.as_ref(),
-        read_this_users_transcript,
+        request,
+        |provider, conversation_id| {
+            let (roots, profiles) = this_users_state(provider)?;
+            let path = dure_provider_transcript::newest_conversation_file(
+                &roots,
+                &profiles,
+                provider,
+                conversation_id,
+            )?;
+            hub::read_record_images(&path, provider, request.record)
+        },
     ))
 }
 
-/// The transcript as this user's providers keep it: the default state roots
-/// (honouring `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as the providers do) and
-/// the provider's Dure account profiles, owned by this effective user.
+/// Answer an image request from what the Host observed. `read` reads the
+/// record's images (provider, conversation id); it is not called for
+/// another conversation.
+fn image_answer(
+    observed: &ObservedAgent,
+    request: &ConversationImageRequest,
+    read: impl FnOnce(&str, &str) -> Result<Vec<Option<TranscriptImage>>, String>,
+) -> HubConversationImageResult {
+    match hub::record_images(
+        observed.conversation_ids(),
+        &request.expected_conversation_id,
+        read,
+    ) {
+        Ok(images) => hub::image_answer(&images, request.index),
+        Err(refused) => refused,
+    }
+}
+
+/// The transcript as this user's providers keep it.
 fn read_this_users_transcript(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderConversationTranscript, String> {
+    let (roots, profiles) = this_users_state(provider)?;
+    dure_provider_transcript::read_newest(&roots, &profiles, provider, conversation_id)
+}
+
+/// Where this user's providers keep their conversations: the default state
+/// roots (honouring `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as the providers do)
+/// and the provider's Dure account profiles, owned by this effective user.
+fn this_users_state(provider: &str) -> Result<(ProviderStateRoots, Vec<PathBuf>), String> {
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -323,7 +429,7 @@ fn read_this_users_transcript(
     );
     let profiles =
         dure_provider_transcript::account_profile_directories(&home, provider, owned_by_this_user);
-    dure_provider_transcript::read_newest(&roots, &profiles, provider, conversation_id)
+    Ok((roots, profiles))
 }
 
 #[cfg(unix)]
@@ -341,8 +447,14 @@ fn owned_by_this_user(_metadata: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_hub_protocol::conversation::{MAX_ENTRY_TEXT_BYTES, TranscriptOutcome};
-    use dure_provider_transcript::{ConversationTurnRole, ProviderTranscriptEntry};
+    use dure_hub_protocol::conversation::{
+        ConversationImage, ImageOutcome, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_TEXT_BYTES,
+        MAX_IMAGE_RESULT_BYTES, TranscriptOutcome,
+    };
+    use dure_provider_transcript::{
+        ConversationTurnRole, ProviderTranscriptAttachment, ProviderTranscriptEntry,
+        TranscriptImageReference,
+    };
     use hmux_client::{
         AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
         AgentRuntimeStateSource, ProviderConversationIdentitySource,
@@ -439,6 +551,128 @@ mod tests {
                 runtime_revision: 12,
             })
         );
+    }
+
+    /// The person's images cross as the reader referenced them, never as
+    /// bytes, and the words keep their tokens for the phone to place them.
+    #[test]
+    fn the_answers_entries_name_the_images_the_person_attached() {
+        let mut read = transcript(&["Done."]);
+        read.entries.insert(
+            0,
+            ProviderTranscriptEntry {
+                role: ConversationTurnRole::User,
+                text: "[Image #1] Fix this".into(),
+                attachments: vec![ProviderTranscriptAttachment::Image(
+                    TranscriptImageReference {
+                        record: 0,
+                        index: 0,
+                        media_type: "image/png".into(),
+                        byte_size: 40_960,
+                        width: Some(1_280),
+                        height: Some(720),
+                        paste_id: Some(1),
+                    },
+                )],
+            },
+        );
+        let answer = transcript_answer(&observed(3), None, None, |_, _| Ok(read));
+        assert_eq!(answer.entries[0].text, "[Image #1] Fix this");
+        assert_eq!(
+            answer.entries[0].images,
+            [ConversationImage {
+                record: 0,
+                index: 0,
+                media_type: "image/png".into(),
+                byte_size: 40_960,
+                width: Some(1_280),
+                height: Some(720),
+                paste_id: Some(1),
+            }]
+        );
+        assert!(answer.entries[1].images.is_empty());
+    }
+
+    fn image_request(conversation: &str, index: u32) -> ConversationImageRequest {
+        ConversationImageRequest {
+            expected_fence: SessionFence {
+                session_id: "session-1".into(),
+                workspace_id: "workspace-1".into(),
+                runner_principal: "server-user".into(),
+                runner_instance: "runner-1".into(),
+                channel_epoch: 1,
+                host_instance_id: "host-1".into(),
+                terminal_epoch: "terminal-1".into(),
+            },
+            expected_conversation_id: conversation.into(),
+            record: 512,
+            index,
+        }
+    }
+
+    /// An image is read only from the conversation the Host observes now,
+    /// the one the phone's answer was from, at the place the request names.
+    #[test]
+    fn an_image_is_read_only_from_the_conversation_the_answer_named() {
+        let png = TranscriptImage {
+            mime: "image/png".into(),
+            data_b64: "iVBORw0KGgo=".into(),
+        };
+        let answer = image_answer(
+            &observed(3),
+            &image_request("conversation-1", 1),
+            |provider, conversation| {
+                assert_eq!((provider, conversation), ("claude", "conversation-1"));
+                Ok(vec![None, Some(png.clone())])
+            },
+        );
+        assert_eq!(
+            answer,
+            HubConversationImageResult::image("image/png", "iVBORw0KGgo=")
+        );
+        let none_there = image_answer(&observed(3), &image_request("conversation-1", 0), |_, _| {
+            Ok(vec![None, Some(png.clone())])
+        });
+        assert_eq!(none_there.outcome, ImageOutcome::Unavailable);
+
+        let moved = image_answer(&observed(3), &image_request("conversation-0", 1), |_, _| {
+            panic!("another conversation's transcript must not be read")
+        });
+        assert_eq!(moved.code, Some(ConversationRefusal::IdentityChanged));
+
+        let unreported = ObservedAgent::from_host("terminal-1", None, None);
+        let unknown = image_answer(&unreported, &image_request("conversation-1", 1), |_, _| {
+            panic!("no conversation is known for this process")
+        });
+        assert_eq!(unknown.code, Some(ConversationRefusal::ConversationUnknown));
+    }
+
+    /// The largest image an answer carries is written in its own bound, which
+    /// one ordinary gateway frame could not hold.
+    #[test]
+    fn the_largest_image_answer_fits_its_own_frame() {
+        let largest = HubConversationImageResult::image(
+            "image/png",
+            "A".repeat(
+                usize::try_from(MAX_CONVERSATION_IMAGE_BYTES)
+                    .unwrap()
+                    .div_ceil(3)
+                    * 4,
+            ),
+        );
+        let mut written = Vec::new();
+        assert!(super::super::write_gateway_document(&mut written, &largest, "an image").is_err());
+        super::super::write_gateway_document_within(
+            &mut written,
+            &largest,
+            "an image",
+            MAX_IMAGE_RESULT_BYTES,
+        )
+        .expect("one image frame");
+        let read: HubConversationImageResult =
+            hmux_ssh_transport::conversation::read(&mut written.as_slice(), MAX_IMAGE_RESULT_BYTES)
+                .expect("the phone reads it back");
+        assert_eq!(read, largest);
     }
 
     #[test]

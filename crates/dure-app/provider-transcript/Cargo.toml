@@ -9,10 +9,10 @@ license = "Apache-2.0"
 publish = false
 description = "Provider-owned Claude Code, Codex and Pi transcript reads shared by Dure and Hmux"
 
-# Deliberately lean: serde, std and a zstd decoder. The desktop links this
-# through `dure-provider-profile`, and `hmux mobile-gateway` links it on every
-# server the phone reads a conversation from, so anything added here ships
-# there too.
+# Deliberately lean: serde, std and a zstd decoder, plus the phone's wire
+# documents behind `hub`. The desktop links this through
+# `dure-provider-profile`, and `hmux mobile-gateway` links it on every server
+# the phone reads a conversation from, so anything added here ships there too.
 [dependencies]
 # Decodes the compressed copies Codex keeps of rollouts it no longer writes.
 # Pure Rust and decode only, with no dependencies of its own without its
@@ -24,6 +24,13 @@ serde = { version = "1", features = ["derive"] }
 # Windows), so a read after a newer cursor never joins another file.
 same-file = "1"
 serde_json = "1"
+# Only `hub` uses it: the reader's answers in the phone's conversation shape,
+# for the two sides that answer a phone (the desktop hub and
+# `hmux mobile-gateway`). Without TLS, as the gateway already takes it.
+dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false, optional = true }
+
+[features]
+hub = ["dep:dure-hub-protocol"]
 
 [dev-dependencies]
 tempfile = "3"

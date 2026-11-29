@@ -20,6 +20,7 @@ use hmux_session_protocol::{
     Detach, ErrorCode, ErrorFrame, FrameBody, FrameCodec, FrameLimits, InputReceiptState,
     PROTOCOL_V1, RetryPosture, SessionFence, WireFrame,
 };
+use hmux_ssh_transport::conversation::{self, ConversationImageRequest};
 use hmux_ssh_transport::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, RemoteHostLiveness, RemoteSessionClass,
     RemoteSessionInputRequest, RemoteUnpresentedCreationAbandonRequest, SessionRetirementPolicy,
@@ -78,7 +79,13 @@ enum Behaviour {
     ManagedStopReconcileWrongRunnerFence,
     /// Apply the request but lose its receipt before SSH close.
     ManagedStopNoReceipt,
+    /// Answer a conversation image request with an answer the size of the
+    /// largest image, many ordinary frames long.
+    ConversationImage,
 }
+
+/// The largest image answer's base64, as a server sends it: 10 MiB decoded.
+const LARGEST_IMAGE_B64_BYTES: usize = (10 * 1024 * 1024usize).div_ceil(3) * 4;
 
 #[derive(Clone)]
 struct Observed {
@@ -238,7 +245,8 @@ impl Handler for FakeGateway {
             | Behaviour::ManagedStopWrongRunnerFence
             | Behaviour::ManagedStopReconcile
             | Behaviour::ManagedStopReconcileWrongRunnerFence
-            | Behaviour::ManagedStopNoReceipt => {
+            | Behaviour::ManagedStopNoReceipt
+            | Behaviour::ConversationImage => {
                 let mut request = self.observed.request_bytes.lock().expect("request lock");
                 request.extend_from_slice(data);
                 let complete = request
@@ -455,6 +463,12 @@ impl Handler for FakeGateway {
                             session.close(channel)?;
                             return Ok(());
                         }
+                        Behaviour::ConversationImage => serde_json::json!({
+                            "hub_conversation_version": 1,
+                            "outcome": "image",
+                            "media_type": "image/png",
+                            "data_b64": "A".repeat(LARGEST_IMAGE_B64_BYTES),
+                        }),
                         Behaviour::Echo
                         | Behaviour::NotInstalled
                         | Behaviour::BoundedCommand
@@ -1062,6 +1076,59 @@ fn exact_session_input_uses_a_typed_v5_no_pty_transaction() {
     assert_eq!(
         value["request"]["write_session_input"]["bytes"],
         serde_json::json!([115, 116, 97, 116, 117, 115, 13])
+    );
+}
+
+/// An image answer is many times one ordinary frame. It crosses a real SSH
+/// channel whole, read within the bound its caller names, and the request
+/// names the session, the conversation and the place.
+#[test]
+fn a_conversation_image_answer_larger_than_a_frame_crosses_real_ssh() {
+    let fixture = start(Behaviour::ConversationImage);
+    let request = ConversationImageRequest {
+        expected_fence: SessionFence {
+            workspace_id: "remote-workspace".into(),
+            session_id: "remote-session".into(),
+            runner_principal: "principal".into(),
+            runner_instance: "instance".into(),
+            channel_epoch: 7,
+            host_instance_id: "host-instance".into(),
+            terminal_epoch: "terminal-epoch".into(),
+        },
+        expected_conversation_id: "conversation-1".into(),
+        record: 4_096,
+        index: 1,
+    };
+    let answer: serde_json::Value = conversation::image_over_ssh(
+        config_for(&fixture, &fixture.host_fingerprint),
+        &request,
+        LARGEST_IMAGE_B64_BYTES + 4 * 1024,
+        Duration::from_secs(30),
+    )
+    .expect("the whole image answer crosses the channel");
+    assert_eq!(answer["outcome"], "image");
+    assert_eq!(
+        answer["data_b64"].as_str().map(str::len),
+        Some(LARGEST_IMAGE_B64_BYTES)
+    );
+    assert!(LARGEST_IMAGE_B64_BYTES > 10 * FrameLimits::default().max_frame_bytes);
+    assert!(
+        !fixture.observed.requested_pty.load(Ordering::Acquire),
+        "an image read must not request an SSH PTY"
+    );
+    let sent = fixture.observed.request_bytes.lock().expect("request lock");
+    let value: serde_json::Value = serde_json::from_slice(&sent[4..]).unwrap();
+    assert_eq!(value["gateway_request_version"], 13);
+    assert_eq!(
+        value["request"]["conversation_image"]["expected_conversation_id"],
+        "conversation-1"
+    );
+    assert_eq!(
+        (
+            &value["request"]["conversation_image"]["record"],
+            &value["request"]["conversation_image"]["index"]
+        ),
+        (&serde_json::json!(4_096), &serde_json::json!(1))
     );
 }
 

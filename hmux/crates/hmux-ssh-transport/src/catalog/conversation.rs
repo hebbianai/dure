@@ -9,7 +9,18 @@
 //! included. This crate carries the question and returns the answer in the
 //! caller's type; it knows neither shape's meaning.
 //!
-//! A gateway that predates the request refuses it with a typed
+//! Two questions, each its own request version:
+//!
+//! - **The transcript** ([`ConversationTranscriptRequest`], request
+//!   [`TRANSCRIPT_REQUEST_VERSION`]): the newest messages, answered within
+//!   one ordinary gateway frame.
+//! - **One image** a transcript answer named ([`ConversationImageRequest`],
+//!   request [`IMAGE_REQUEST_VERSION`]): its bytes, in a frame as large as the
+//!   caller says an image answer can be. Only a gateway that answers this one
+//!   names images in its transcript answers, so a client never asks one that
+//!   cannot.
+//!
+//! A gateway that predates a request refuses it with a typed
 //! `UnsupportedProtocolVersion` ([`CatalogError::is_unsupported_protocol_version`]),
 //! which is how a client tells "update that server's Hmux" from a failure.
 
@@ -21,9 +32,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-/// The request-document version that carries this question. One version
-/// admits exactly this one request on the far side.
-pub const GATEWAY_REQUEST_VERSION: u16 = 12;
+/// The request-document version that carries the transcript question. One
+/// version admits exactly one request on the far side.
+pub const TRANSCRIPT_REQUEST_VERSION: u16 = 12;
+
+/// The request-document version that carries the image question.
+pub const IMAGE_REQUEST_VERSION: u16 = 13;
 
 /// Which session, as the exact fence the client already listed, plus the
 /// hub's paging and cursor. `C` is the cursor type the answer handed out,
@@ -40,39 +54,67 @@ pub struct ConversationTranscriptRequest<C> {
     pub after: Option<C>,
 }
 
+/// One image a transcript answer named: the session by its exact fence, the
+/// conversation that answer was from, and the image's place in it (the
+/// `index`th image of the record that starts at byte `record`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationImageRequest {
+    pub expected_fence: SessionFence,
+    pub expected_conversation_id: String,
+    pub record: u64,
+    pub index: u32,
+}
+
 #[derive(Serialize)]
-struct RequestDocument<'a, C> {
+struct RequestDocument<R> {
     gateway_request_version: u16,
-    request: Request<'a, C>,
+    request: R,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Request<'a, C> {
     ConversationTranscript(&'a ConversationTranscriptRequest<C>),
+    ConversationImage(&'a ConversationImageRequest),
 }
 
-/// The framed request document.
-pub fn request<C: Serialize>(
+impl<C: Serialize> Request<'_, C> {
+    fn framed(&self) -> Result<Vec<u8>, CatalogError> {
+        framed_document(&RequestDocument {
+            gateway_request_version: match self {
+                Self::ConversationTranscript(_) => TRANSCRIPT_REQUEST_VERSION,
+                Self::ConversationImage(_) => IMAGE_REQUEST_VERSION,
+            },
+            request: self,
+        })
+    }
+}
+
+/// The framed transcript request document.
+pub fn transcript_request<C: Serialize>(
     request: &ConversationTranscriptRequest<C>,
 ) -> Result<Vec<u8>, CatalogError> {
-    framed_document(&RequestDocument {
-        gateway_request_version: GATEWAY_REQUEST_VERSION,
-        request: Request::ConversationTranscript(request),
-    })
+    Request::ConversationTranscript(request).framed()
 }
 
-/// Read one answer: the gateway's typed refusal, or the document in `T`.
-pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T, CatalogError> {
-    decode(super::response::read_document(
-        reader,
-        FrameLimits::default().max_frame_bytes,
-    )?)
+/// The framed image request document.
+pub fn image_request(request: &ConversationImageRequest) -> Result<Vec<u8>, CatalogError> {
+    Request::<()>::ConversationImage(request).framed()
+}
+
+/// Read one answer of at most `maximum` bytes: the gateway's typed refusal,
+/// or the document in `T`.
+pub fn read<T: DeserializeOwned>(
+    reader: &mut impl Read,
+    maximum: usize,
+) -> Result<T, CatalogError> {
+    decode(super::response::read_document(reader, maximum)?)
 }
 
 fn decode<T: DeserializeOwned>(payload: Option<Vec<u8>>) -> Result<T, CatalogError> {
     let payload = payload.ok_or_else(|| {
-        CatalogError::Response("the gateway returned no conversation transcript".into())
+        CatalogError::Response("the gateway returned no conversation answer".into())
     })?;
     if let Ok(WireFrame {
         body: FrameBody::Error(error),
@@ -84,22 +126,47 @@ fn decode<T: DeserializeOwned>(payload: Option<Vec<u8>>) -> Result<T, CatalogErr
             message: error.message,
         });
     }
-    serde_json::from_slice(&payload).map_err(|error| {
-        CatalogError::Response(format!("unreadable conversation transcript: {error}"))
-    })
+    serde_json::from_slice(&payload)
+        .map_err(|error| CatalogError::Response(format!("unreadable conversation answer: {error}")))
 }
 
-/// Ask one box over SSH, within `timeout` from dial to answer.
-pub fn over_ssh<C: Serialize, T: DeserializeOwned>(
-    mut config: SshExecConfig,
+/// Ask one box for a session's transcript over SSH, within `timeout` from
+/// dial to answer. The answer is one ordinary gateway frame.
+pub fn transcript_over_ssh<C: Serialize, T: DeserializeOwned>(
+    config: SshExecConfig,
     question: &ConversationTranscriptRequest<C>,
     timeout: Duration,
 ) -> Result<T, CatalogError> {
-    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-        CatalogError::Request("conversation transcript timeout overflowed".into())
-    })?;
+    ask(
+        config,
+        transcript_request(question)?,
+        FrameLimits::default().max_frame_bytes,
+        timeout,
+    )
+}
+
+/// Ask one box for one image's bytes over SSH, within `timeout` from dial to
+/// answer, in an answer of at most `maximum` bytes: the image answer's own
+/// bound, which the caller's document shape defines.
+pub fn image_over_ssh<T: DeserializeOwned>(
+    config: SshExecConfig,
+    question: &ConversationImageRequest,
+    maximum: usize,
+    timeout: Duration,
+) -> Result<T, CatalogError> {
+    ask(config, image_request(question)?, maximum, timeout)
+}
+
+fn ask<T: DeserializeOwned>(
+    mut config: SshExecConfig,
+    encoded: Vec<u8>,
+    maximum: usize,
+    timeout: Duration,
+) -> Result<T, CatalogError> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| CatalogError::Request("conversation request timeout overflowed".into()))?;
     config.connect_timeout = config.connect_timeout.min(timeout);
-    let encoded = request(question)?;
     let mut transport = SshExecDialer::open_halves(config).map_err(CatalogError::Ssh)?;
     transport
         .writer
@@ -110,10 +177,7 @@ pub fn over_ssh<C: Serialize, T: DeserializeOwned>(
         .close_write()
         .map_err(|error| CatalogError::Request(error.to_string()))?;
     transport.reader.set_absolute_deadline(Some(deadline));
-    decode(read_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?)
+    decode(read_answer(&mut transport.reader, maximum)?)
 }
 
 #[cfg(test)]
@@ -142,6 +206,9 @@ mod tests {
         bytes
     }
 
+    /// One ordinary gateway frame.
+    const FRAME: usize = 1024 * 1024;
+
     fn sent(bytes: &[u8]) -> serde_json::Value {
         let length = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
         assert_eq!(length, bytes.len() - 4);
@@ -151,14 +218,18 @@ mod tests {
     #[test]
     fn the_request_names_the_exact_session_and_echoes_the_cursor() {
         let cursor = serde_json::json!({ "terminal_epoch": "epoch", "turn_completed_count": 3 });
-        let encoded = request(&ConversationTranscriptRequest {
+        let encoded = transcript_request(&ConversationTranscriptRequest {
             expected_fence: fence(),
             limit: Some(100),
             after: Some(cursor.clone()),
         })
         .unwrap();
         let document = sent(&encoded);
-        assert_eq!(document["gateway_request_version"], 12);
+        assert_eq!(
+            document["gateway_request_version"],
+            TRANSCRIPT_REQUEST_VERSION
+        );
+        assert_eq!(TRANSCRIPT_REQUEST_VERSION, 12);
         let asked = &document["request"]["conversation_transcript"];
         assert_eq!(
             asked["expected_fence"]["channel_epoch"],
@@ -171,7 +242,7 @@ mod tests {
         // A first read carries neither, rather than nulls a strict reader
         // would have to know about.
         let first = sent(
-            &request(&ConversationTranscriptRequest::<serde_json::Value> {
+            &transcript_request(&ConversationTranscriptRequest::<serde_json::Value> {
                 expected_fence: fence(),
                 limit: None,
                 after: None,
@@ -185,9 +256,47 @@ mod tests {
     }
 
     #[test]
+    fn an_image_request_names_the_session_the_conversation_and_the_place() {
+        let document = sent(
+            &image_request(&ConversationImageRequest {
+                expected_fence: fence(),
+                expected_conversation_id: "conversation".into(),
+                record: 4_096,
+                index: 1,
+            })
+            .unwrap(),
+        );
+        assert_eq!(document["gateway_request_version"], IMAGE_REQUEST_VERSION);
+        assert_eq!(IMAGE_REQUEST_VERSION, 13);
+        assert_eq!(
+            document["request"],
+            serde_json::json!({ "conversation_image": {
+                "expected_fence": fence(),
+                "expected_conversation_id": "conversation",
+                "record": 4_096,
+                "index": 1,
+            } })
+        );
+    }
+
+    #[test]
     fn the_answer_is_read_in_the_callers_shape() {
         let answer = serde_json::json!({ "hub_conversation_version": 1, "outcome": "unchanged" });
-        let read: serde_json::Value = read(&mut framed(&answer).as_slice()).unwrap();
+        let read: serde_json::Value = read(&mut framed(&answer).as_slice(), FRAME).unwrap();
+        assert_eq!(read, answer);
+    }
+
+    /// An image answer is larger than an ordinary frame; it is read within
+    /// the bound its caller names, and only within it.
+    #[test]
+    fn an_answer_is_read_within_the_bound_its_caller_names() {
+        let answer = serde_json::json!({ "data_b64": "A".repeat(2 * FRAME) });
+        let bytes = framed(&answer);
+        assert!(matches!(
+            read::<serde_json::Value>(&mut bytes.as_slice(), FRAME),
+            Err(CatalogError::Response(_))
+        ));
+        let read: serde_json::Value = read(&mut bytes.as_slice(), 3 * FRAME).unwrap();
         assert_eq!(read, answer);
     }
 
@@ -206,7 +315,7 @@ mod tests {
                 in_reply_to_request_id: None,
             }),
         };
-        let error = read::<serde_json::Value>(&mut framed(&refused).as_slice()).unwrap_err();
+        let error = read::<serde_json::Value>(&mut framed(&refused).as_slice(), FRAME).unwrap_err();
         assert!(error.is_unsupported_protocol_version());
         assert_eq!(error.code(), "hmux_protocol_version_unsupported");
     }
@@ -221,7 +330,7 @@ mod tests {
             framed(&"not an object"),
         ] {
             assert!(matches!(
-                read::<std::collections::BTreeMap<String, String>>(&mut bytes.as_slice()),
+                read::<std::collections::BTreeMap<String, String>>(&mut bytes.as_slice(), FRAME),
                 Err(CatalogError::Response(_))
             ));
         }

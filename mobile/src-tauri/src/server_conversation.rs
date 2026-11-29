@@ -8,6 +8,10 @@
 //!   session by the exact fence this phone listed, reads the provider
 //!   transcript there and answers in the hub's conversation shape, so the
 //!   screen draws a server's answer exactly as a computer's.
+//! - **An image** a message of that transcript names is one
+//!   `conversation_image` request (gateway request 13), answered as a
+//!   computer answers `ConversationImageV1`. Only a server that serves it
+//!   names images, so a phone never asks one that predates it.
 //! - **The prompt** goes through the Host's own idle-only admission, over
 //!   [`hmux_ssh_transport::attach_agent_prompt_over_ssh`]: the Host writes it
 //!   only while it observes the agent idle, with no attention, on the
@@ -22,7 +26,9 @@
 //!
 //! It refuses request 12 as an unsupported version. That is answered as
 //! [`SERVER_UPDATE_REQUIRED`], which the screen shows as "update the server's
-//! Dure CLI" and gives way to the terminal, which still works.
+//! Dure CLI" and gives way to the terminal, which still works. A server that
+//! serves request 12 but not 13 names no images, so its `[Image #N]` tokens
+//! stay text and nothing asks it for one.
 //!
 //! # A prompt whose answer is lost
 //!
@@ -34,14 +40,17 @@ use crate::catalog::RemoteSession;
 use crate::CommandError;
 use dure_hub_protocol::conversation::{
     normalize_agent_prompt, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
-    HubConversationTranscriptResult, HUB_CONVERSATION_VERSION,
+    HubConversationImageResult, HubConversationTranscriptResult, HUB_CONVERSATION_VERSION,
+    MAX_IMAGE_RESULT_BYTES,
 };
 use hmux_client::{
     AgentRuntimeAttention, AgentRuntimeStateDescriptor, ClientError,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySeed,
     ProviderConversationIdentitySource, SessionFence,
 };
-use hmux_ssh_transport::conversation_transcript::{self, ConversationTranscriptRequest};
+use hmux_ssh_transport::conversation::{
+    self, ConversationImageRequest, ConversationTranscriptRequest,
+};
 use hmux_ssh_transport::{AttachError, CatalogError, SshExecConfig};
 use std::time::Duration;
 
@@ -55,6 +64,10 @@ pub const SERVER_UNREACHABLE: &str = "server_unreachable";
 /// One transcript, dial to answer. The server spends at most one bounded Host
 /// inspection and one bounded file read of it.
 pub const TRANSCRIPT_BUDGET: Duration = Duration::from_secs(15);
+
+/// One image, dial to answer: a transcript's work plus up to 10 MiB of bytes
+/// over the phone's network.
+pub const IMAGE_BUDGET: Duration = Duration::from_secs(30);
 
 /// How long the Host has to admit and confirm one prompt, as on the hub.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -111,6 +124,13 @@ fn command_error(code: &str, message: impl Into<String>) -> CommandError {
     }
 }
 
+/// The exact session this phone listed.
+fn listed_fence(session: &RemoteSession) -> Result<SessionFence, CommandError> {
+    session
+        .fence()
+        .map_err(|error| command_error(error.code(), error.to_string()))
+}
+
 /// The question for one listed session.
 fn transcript_request(
     session: &RemoteSession,
@@ -118,26 +138,39 @@ fn transcript_request(
     after: Option<ConversationCursor>,
 ) -> Result<ConversationTranscriptRequest<ConversationCursor>, CommandError> {
     Ok(ConversationTranscriptRequest {
-        expected_fence: session
-            .fence()
-            .map_err(|error| command_error(error.code(), error.to_string()))?,
+        expected_fence: listed_fence(session)?,
         limit,
         after,
     })
 }
 
+/// A conversation answer in the hub's shape: the transcript, or one image.
+trait ConversationAnswer {
+    fn version(&self) -> u16;
+}
+
+impl ConversationAnswer for HubConversationTranscriptResult {
+    fn version(&self) -> u16 {
+        self.hub_conversation_version
+    }
+}
+
+impl ConversationAnswer for HubConversationImageResult {
+    fn version(&self) -> u16 {
+        self.hub_conversation_version
+    }
+}
+
 /// Name what came back. A refusal about the session is an answer; only a
 /// server that could not answer, or answered in another shape, is an error.
-fn transcript_answer(
-    answer: Result<HubConversationTranscriptResult, CatalogError>,
-) -> Result<HubConversationTranscriptResult, CommandError> {
+fn answer<T: ConversationAnswer>(answer: Result<T, CatalogError>) -> Result<T, CommandError> {
     match answer {
-        Ok(answer) if answer.hub_conversation_version == HUB_CONVERSATION_VERSION => Ok(answer),
+        Ok(answer) if answer.version() == HUB_CONVERSATION_VERSION => Ok(answer),
         Ok(answer) => Err(command_error(
             crate::hub_conversation::VERSION_UNSUPPORTED,
             format!(
                 "The server answered conversation version {}; this phone reads {HUB_CONVERSATION_VERSION}",
-                answer.hub_conversation_version
+                answer.version()
             ),
         )),
         Err(error) if error.is_unsupported_protocol_version() => Err(command_error(
@@ -156,10 +189,34 @@ pub fn transcript(
     after: Option<ConversationCursor>,
 ) -> Result<HubConversationTranscriptResult, CommandError> {
     let request = transcript_request(session, limit, after)?;
-    transcript_answer(conversation_transcript::over_ssh(
+    answer(conversation::transcript_over_ssh(
         config,
         &request,
         TRANSCRIPT_BUDGET,
+    ))
+}
+
+/// Read one image a transcript answer named: the `index`th image of the
+/// record at byte `record` of `conversation_id`, the conversation that answer
+/// was from.
+pub fn image(
+    config: SshExecConfig,
+    session: &RemoteSession,
+    conversation_id: String,
+    record: u64,
+    index: u32,
+) -> Result<HubConversationImageResult, CommandError> {
+    let request = ConversationImageRequest {
+        expected_fence: listed_fence(session)?,
+        expected_conversation_id: conversation_id,
+        record,
+        index,
+    };
+    answer(conversation::image_over_ssh(
+        config,
+        &request,
+        MAX_IMAGE_RESULT_BYTES,
+        IMAGE_BUDGET,
     ))
 }
 
@@ -435,7 +492,7 @@ mod tests {
 
     #[test]
     fn a_server_whose_hmux_predates_the_request_asks_for_an_update() {
-        let error = transcript_answer(Err(CatalogError::Refused {
+        let error = answer::<HubConversationTranscriptResult>(Err(CatalogError::Refused {
             code: ErrorCode::UnsupportedProtocolVersion,
             message: "this gateway serves gateway_request_version 1..=11, not 12".into(),
         }))
@@ -451,19 +508,40 @@ mod tests {
             cursor(),
         );
         assert_eq!(
-            transcript_answer(Ok(answer.clone())).unwrap().outcome,
+            super::answer(Ok(answer.clone())).unwrap().outcome,
             TranscriptOutcome::Unchanged
         );
         answer.hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
         assert_eq!(
-            transcript_answer(Ok(answer)).unwrap_err().code,
+            super::answer(Ok(answer)).unwrap_err().code,
+            crate::hub_conversation::VERSION_UNSUPPORTED
+        );
+    }
+
+    /// An image answer is read as a transcript answer is: its own refusals
+    /// are answers, another version is not read.
+    #[test]
+    fn an_image_answer_is_read_like_the_transcript() {
+        let image = HubConversationImageResult::image("image/png", "iVBORw0KGgo=");
+        assert_eq!(answer(Ok(image.clone())).unwrap(), image);
+        let refused = HubConversationImageResult::refused(
+            ConversationRefusal::IdentityChanged,
+            "The agent is on another conversation now",
+        );
+        assert_eq!(answer(Ok(refused.clone())).unwrap(), refused);
+        let mut newer = image;
+        newer.hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
+        assert_eq!(
+            answer(Ok(newer)).unwrap_err().code,
             crate::hub_conversation::VERSION_UNSUPPORTED
         );
     }
 
     #[test]
     fn other_transcript_failures_keep_their_transport_code() {
-        let error = transcript_answer(Err(CatalogError::Response("broken".into()))).unwrap_err();
+        let error =
+            answer::<HubConversationTranscriptResult>(Err(CatalogError::Response("broken".into())))
+                .unwrap_err();
         assert_eq!(error.code, "hmux_gateway_catalog_response_invalid");
     }
 
