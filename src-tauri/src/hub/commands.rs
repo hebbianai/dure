@@ -4,19 +4,17 @@
 //! 문자열로 바꾼다. 판단은 [`super::identity`], [`super::devices`],
 //! [`super::server`] 에 있고 그쪽은 Tauri 없이 시험된다.
 
-use super::session_file::{SessionFileRequest, SessionFileSink};
 use dure_hub_protocol::session_file::SessionFileResult;
 use super::devices::{DeviceRegistry, PairedDevice};
 use super::identity::{self, DeviceToken};
-use super::file_diff::{FileDiffRequest, FileDiffSink, PendingFileDiff};
-use super::git_status::{GitStatusRequest, GitStatusSink, PendingGitStatus};
+use super::file_diff::PendingFileDiff;
+use super::git_status::PendingGitStatus;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
-use super::start_agent::{
-    LaunchOfferState, PendingStartAgent, StartAgentRequest, StartAgentSink,
-};
-use super::roundtrip::{PendingRoundTrips, RoundTrip};
-use super::session_account::{PendingSessionAccount, SessionAccountRequest, SessionAccountSink};
-use super::agent_setting::{AgentSettingRequest, AgentSettingSink, PendingAgentSetting};
+use super::start_agent::{LaunchOfferState, PendingStartAgent};
+use super::roundtrip::PendingRoundTrips;
+use super::screen;
+use super::session_account::PendingSessionAccount;
+use super::agent_setting::PendingAgentSetting;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::session_account::{
     AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
@@ -75,85 +73,6 @@ pub struct HubState {
     pub terminal_widths: Arc<super::terminal_width::TerminalWidths>,
 }
 
-/// 폰이 물어본 것을 화면에게 넘기고, 화면의 답을 기다리는 쪽.
-///
-/// 화면 하나만이 답할 수 있으므로 여기서 답할 수는 없다 — 변경 목록은 세션 id
-/// 를 워크트리로 옮기는 표를 들고 있는 웹뷰가 낸다. 그래서 하는 일은 배달과
-/// 대기뿐이다.
-///
-/// 종류마다 다른 것은 [`RoundTrip`] 이 들고 있는 사실 셋뿐이다: 이름 공간,
-/// 화면이 듣는 이름, 닿지 못했을 때 하는 말. 이 자리를 종류마다 베끼면 "닿지
-/// 못하면 자리를 걷어 낸다" 는 규칙이 두 곳에 생기고, 한쪽에서 빠뜨려도 아무
-/// 화면에도 나타나지 않는다 — 폰이 20초 동안 기다릴 뿐이다.
-struct ScreenRoundTrip<T: RoundTrip> {
-    app: tauri::AppHandle,
-    pending: Arc<PendingRoundTrips<T>>,
-}
-
-/// 화면에게 나가는 것: 물어볼 내용과, 답을 돌려줄 자리의 이름.
-///
-/// 이름을 붙이는 곳은 기다리는 표를 가진 쪽 하나다. 폰이 이름을 정하면 두 폰이
-/// 같은 이름을 보내는 날 한쪽의 답이 다른 쪽 질문에 붙는다.
-#[derive(Clone, Serialize)]
-struct Dispatch<R: Serialize + Clone> {
-    request_id: String,
-    #[serde(flatten)]
-    request: R,
-}
-
-impl<T: RoundTrip> ScreenRoundTrip<T> {
-    fn ask<R: Serialize + Clone>(&self, request: R) -> T {
-        let (request_id, slot) = self.pending.open();
-        let dispatch = Dispatch {
-            request_id: request_id.clone(),
-            request,
-        };
-        if self.app.emit(T::EVENT, dispatch).is_err() {
-            // 아무도 듣지 않는다. 자리를 도로 걷어 내고 이유를 돌려준다 —
-            // 마감까지 기다리게 하면 사용자는 20초 동안 멈춘 화면을 본다.
-            self.pending.cancel(&request_id);
-            return T::undeliverable();
-        }
-        self.pending.wait(&request_id, &slot)
-    }
-}
-
-impl GitStatusSink for ScreenRoundTrip<HubGitStatusResult> {
-    fn deliver(&self, request: GitStatusRequest) -> HubGitStatusResult {
-        self.ask(request)
-    }
-}
-
-impl StartAgentSink for ScreenRoundTrip<HubStartAgentResult> {
-    fn deliver(&self, request: StartAgentRequest) -> HubStartAgentResult {
-        self.ask(request)
-    }
-}
-
-impl FileDiffSink for ScreenRoundTrip<HubFileDiffResult> {
-    fn deliver(&self, request: FileDiffRequest) -> HubFileDiffResult {
-        self.ask(request)
-    }
-}
-
-impl SessionFileSink for ScreenRoundTrip<SessionFileResult> {
-    fn deliver(&self, request: SessionFileRequest) -> SessionFileResult {
-        self.ask(request)
-    }
-}
-
-impl SessionAccountSink for ScreenRoundTrip<HubSessionAccountResult> {
-    fn deliver(&self, request: SessionAccountRequest) -> HubSessionAccountResult {
-        self.ask(request)
-    }
-}
-
-impl AgentSettingSink for ScreenRoundTrip<HubAgentSettingResult> {
-    fn deliver(&self, request: AgentSettingRequest) -> HubAgentSettingResult {
-        self.ask(request)
-    }
-}
-
 /// Chat-owned agents the sidebar listed, served from their backend profile.
 fn agent_chats(
     app: &tauri::AppHandle,
@@ -165,17 +84,6 @@ fn agent_chats(
         // A clock before 1970 is not a time to stamp a press with; the
         // backend refuses the zero rather than ordering it.
         now_ms: || crate::dure_backend_transport::now_ms().unwrap_or(0),
-    })
-}
-
-/// The screen's side of one kind of round trip.
-fn screen<T: RoundTrip>(
-    app: &tauri::AppHandle,
-    pending: &Arc<PendingRoundTrips<T>>,
-) -> Arc<ScreenRoundTrip<T>> {
-    Arc::new(ScreenRoundTrip {
-        app: app.clone(),
-        pending: Arc::clone(pending),
     })
 }
 
@@ -192,15 +100,15 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
         gateway_process(app)?,
     )
     .observing_terminal_widths(state.terminal_widths(app))
-    .reporting_status(screen(app, &state.pending_status))
+    .reporting_status(screen::round_trip(app, &state.pending_status))
     .launching(
-        screen(app, &state.pending_launch),
+        screen::round_trip(app, &state.pending_launch),
         Arc::clone(&state.launch),
     )
-    .reporting_diffs(screen(app, &state.pending_diff))
-    .receiving_files(screen(app, &state.pending_file))
-    .switching_accounts(screen(app, &state.pending_account))
-    .changing_agent_settings(screen(app, &state.pending_agent_setting))
+    .reporting_diffs(screen::round_trip(app, &state.pending_diff))
+    .receiving_files(screen::round_trip(app, &state.pending_file))
+    .switching_accounts(screen::round_trip(app, &state.pending_account))
+    .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_conversations(Arc::new(super::conversation::LocalConversations))
     .serving_agent_chats(agent_chats(app, state)))
 }

@@ -56,13 +56,6 @@ import type { Provider } from "@/types";
 const REVEAL_DEADLINE_MS = 5_000;
 const REVEAL_POLL_MS = 50;
 
-/**
- * How long to watch either the first run or a retry of a saga.
- *
- * Stay under the hub's 20s deadline so the phone receives `still_starting`
- * while the durable run continues and can retry the same press.
- */
-const SAGA_WATCH_DEADLINE_MS = 15_000;
 const SAGA_WATCH_POLL_MS = 200;
 
 /** A saga that has stopped moving, whichever way it went. */
@@ -101,16 +94,21 @@ async function revealSpace(spaceId: string): Promise<boolean> {
  * The receipt once it has stopped moving.
  *
  * Wait for the runner before reading, since it may be resuming an old failure.
- * Both waits share the deadline so the phone hears when a run is still going.
+ * Both waits end at the plan's `answerBy`, inside the hub's deadline, so the
+ * phone hears `still_starting` while the durable run continues and can retry
+ * the same press.
  */
-async function settledReceipt(receiptId: string, isRunning: () => boolean) {
-	const deadline = Date.now() + SAGA_WATCH_DEADLINE_MS;
+async function settledReceipt(
+	receiptId: string,
+	isRunning: () => boolean,
+	answerBy: number,
+) {
 	while (true) {
 		if (!isRunning()) {
 			const receipt = await spawnJournal.receipt(receiptId);
 			if (TERMINAL_SAGA_STATES.has(receipt.state)) return receipt;
 		}
-		if (Date.now() >= deadline) throw new StartAgentStillRunningError();
+		if (Date.now() >= answerBy) throw new StartAgentStillRunningError();
 		await new Promise((resolve) => setTimeout(resolve, SAGA_WATCH_POLL_MS));
 	}
 }
@@ -214,7 +212,7 @@ async function runStartSaga(
 	// The first run must share the retry's watch deadline. Wait for its return
 	// before accepting a terminal receipt: a retry may still be resuming the
 	// previous failure. The race observes runner rejections even after timeout.
-	const watch = settledReceipt(created.receiptId, () => running);
+	const watch = settledReceipt(created.receiptId, () => running, plan.answerBy);
 	const receipt = await Promise.race([run.then(() => watch), watch]);
 	if (receipt.state !== "succeeded")
 		throw new Error(spawnFailureMessage(receipt));

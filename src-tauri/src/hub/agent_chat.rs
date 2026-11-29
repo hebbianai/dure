@@ -252,9 +252,9 @@ pub struct WatchPace {
     /// number of reads, and the last change is never left untold.
     pub coalesce: Duration,
     /// How long a watch stays silent before it says so. Well below the
-    /// phone's read timeout (20 s, `hub_client::REQUEST_TIMEOUT`), so a quiet
-    /// watch is not taken for a lost one; and a phone that left is noticed
-    /// on the next write, which lets the subscription go.
+    /// phone's read timeout (`dure_hub_protocol::hello::CLIENT_READ_TIMEOUT`),
+    /// so a quiet watch is not taken for a lost one; and a phone that left is
+    /// noticed on the next write, which lets the subscription go.
     pub quiet: Duration,
 }
 
