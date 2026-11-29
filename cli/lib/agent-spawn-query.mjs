@@ -8,6 +8,7 @@ import {
   integrationRequirementText,
 } from "./provider-runtime-integration.mjs";
 import { validProjectId, validProjectPath } from "./project-contract.mjs";
+import { projectRootRefusal } from "./project-root-refusal.mjs";
 import { validWorktree, selectedCheckoutReference, checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mjs";
 
 export const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
@@ -1323,6 +1324,7 @@ function backendErrorReport(action, error, profile, startedAt, deadlineMs, reque
       "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
       "--path selects a containing registered project; it does not register one.";
   }
+  Object.assign(detail, projectRootRefusal(detail.remoteCode));
   if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
     detail.disposition = "terminal";
     detail.message =
