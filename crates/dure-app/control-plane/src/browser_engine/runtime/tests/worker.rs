@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use crate::fixture_executable::write_fixture_executable;
 
 fn config() -> NativeBrowserEngineConfig {
     NativeBrowserEngineConfig::pinned(
@@ -191,7 +191,7 @@ async fn worker_reconnect_caller_cancellation_retains_startup_until_resource_clo
         .config
         .executable
         .clone();
-    std::fs::write(
+    write_fixture_executable(
         &executable,
         format!(
             "#!/bin/sh\ntouch {}\nwhile [ ! -f {} ]; do sleep 0.02; done\nexec {} \"$@\"\n",
@@ -199,9 +199,7 @@ async fn worker_reconnect_caller_cancellation_retains_startup_until_resource_clo
             quote(&release),
             quote(&original)
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let evidence:Result<_,BrowserRuntimeError>=async {
         let page=first_page(&runtime).await?;
         let lease=runtime.request_control(BrowserControllerId::new("agent").unwrap(),None).await?.controller.unwrap();

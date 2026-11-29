@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foldsAsEnded } from "@/lib/agents/relations/endedFold";
+import { foldsAsEnded, foldsWholeTree } from "@/lib/agents/relations/endedFold";
 import { buildAgentRelations } from "@/lib/agents/relations/agentRelations";
 
 /** lead › worker › helper, and a lone agent. */
@@ -38,5 +38,14 @@ describe("foldsAsEnded", () => {
 	it("ends on a malformed forest that loops", () => {
 		const loop = { managedBy: (node: string) => (node === "a" ? ["b"] : ["a"]) };
 		expect(foldsAsEnded(loop, "a", { ended: new Set(["a", "b"]), news: new Set() })).toBe(true);
+	});
+});
+
+describe("foldsWholeTree", () => {
+	it("is the whole-tree rule any fold reads with the nodes it takes", () => {
+		const idle = { takes: new Set(["lead", "worker", "helper"]), news: new Set<string>() };
+		expect(foldsWholeTree(relations, "lead", idle)).toBe(true);
+		expect(foldsWholeTree(relations, "lone", idle)).toBe(false);
+		expect(foldsWholeTree(relations, "lead", { ...idle, news: new Set(["worker"]) })).toBe(false);
 	});
 });

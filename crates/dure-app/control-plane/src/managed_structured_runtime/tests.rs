@@ -1,5 +1,6 @@
 use super::*;
 use crate::codex_timeline_bridge::CodexTimelineBridge;
+use crate::fixture_executable::write_fixture_executable;
 use crate::json_rpc_socket_client::JsonRpcSocketClient;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,8 +100,7 @@ fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
     let root = TempDir::new().unwrap();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let executable = root.path().join("codex");
-    fs::write(&executable, "#!/bin/sh\nexit 97\n").unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&executable, "#!/bin/sh\nexit 97\n");
 
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
@@ -129,15 +129,12 @@ async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor()
     owner_directory(&state_root);
     owner_directory(&credential_home);
     let provider_launcher = root.path().join("provider-launcher");
-    fs::write(&provider_launcher, "#!/bin/sh\nexit 97\n").unwrap();
-    fs::set_permissions(&provider_launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&provider_launcher, "#!/bin/sh\nexit 97\n");
     let hmux_runtime = root.path().join("hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\nexit 97\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite"))
@@ -292,18 +289,15 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
     owner_directory(&credential_home);
 
     let executable = root.path().join("fixture-executable");
-    fs::write(&executable, "#!/bin/sh\nexit 97\n").unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&executable, "#!/bin/sh\nexit 97\n");
     let hmux_runtime = root.path().join("hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\n[ \"$2\" = \"{}\" ] && exec cat \"$0.reconcile\"\nexit 97\n",
             MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let payload = serde_json::to_vec(&ManagedCreateReconcileBrokerResponse::NotFound).unwrap();
     let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
     frame.extend(payload);
@@ -437,14 +431,12 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
     owner_directory(&credential_home);
 
     let executable = root.path().join("fixture-executable");
-    fs::write(
+    write_fixture_executable(
         &executable,
         format!(
             "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     for (suffix, response) in [
         (
             "reconcile",
@@ -579,8 +571,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     owner_directory(&state_root);
     owner_directory(&credential_home);
     let executable = root.path().join("fixture-executable");
-    fs::write(&executable, "#!/bin/sh\nexit 64\n").unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&executable, "#!/bin/sh\nexit 64\n");
 
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite"))
@@ -703,8 +694,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
     let provider_launcher = root.path().join("provider-launcher");
     let hmux_runtime = root.path().join("hmux-runtime");
     for executable in [&provider_launcher, &hmux_runtime] {
-        fs::write(executable, "#!/bin/sh\nexit 97\n").unwrap();
-        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(executable, "#!/bin/sh\nexit 97\n");
     }
 
     let store = Arc::new(
@@ -925,8 +915,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
     let provider_launcher = root.path().join("provider-launcher");
     let hmux_runtime = root.path().join("hmux-runtime");
     for executable in [&provider_launcher, &hmux_runtime] {
-        fs::write(executable, "#!/bin/sh\nexit 97\n").unwrap();
-        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(executable, "#!/bin/sh\nexit 97\n");
     }
 
     let store = Arc::new(
@@ -1088,8 +1077,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
     let provider_launcher = root.path().join("provider-launcher");
     let hmux_runtime = root.path().join("hmux-runtime");
     for executable in [&provider_launcher, &hmux_runtime] {
-        fs::write(executable, "#!/bin/sh\nexit 97\n").unwrap();
-        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(executable, "#!/bin/sh\nexit 97\n");
     }
 
     let store = Arc::new(

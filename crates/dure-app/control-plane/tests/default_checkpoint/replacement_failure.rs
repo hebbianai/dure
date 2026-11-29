@@ -102,7 +102,7 @@ fn mislabeled_replacement_fixture(failure: ActivationFailure) {
 fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let capabilities = [
         "agent_checkpoint.binding.ensure",
@@ -129,7 +129,7 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
     mislabeled_identity["buildId"] =
         Value::String("dure-control-plane/v25-durable-workspace-lease".into());
     let mislabeled_control_plane = root.join("mislabeled-control-plane");
-    write_owner_file(
+    write_fixture_executable(
         &mislabeled_control_plane,
         format!(
             "#!/bin/sh\nif [ \"$1\" = identity ]; then printf '%s\\n' '{}'; exit 0; fi\nexec '{}' \"$@\"\n",
@@ -137,7 +137,6 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
-        true,
     );
 
     let interrupted = command_with_control_plane(
@@ -163,7 +162,7 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
         repository_identity["previousBuildId"].as_str().unwrap(),
     );
     let next_hmux = root.join("next-hmux");
-    write_owner_file(&next_hmux, b"#!/bin/sh\nexit 1\n", true);
+    write_fixture_executable(&next_hmux, b"#!/bin/sh\nexit 1\n");
     let activation_attempts = root.join("activation-attempts");
     let rejected_activation = root.join("rejected-activation");
     let node = Command::new("node")
@@ -184,7 +183,7 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
             env!("CARGO_BIN_EXE_dure-control-plane"),
         ),
     };
-    write_owner_file(
+    write_fixture_executable(
         &rejected_activation,
         format!(
             "#!/bin/sh\n{activation}if [ \"$1\" = serve ]; then exec '{}' '{}' launch '{}' '{}' \"$@\"; fi\nexec '{}' \"$@\"\n",
@@ -195,7 +194,6 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
             env!("CARGO_BIN_EXE_dure-control-plane"),
         )
         .as_bytes(),
-        true,
     );
     let executable = rejected_activation.as_path();
     let recovered = output_with_recovery(

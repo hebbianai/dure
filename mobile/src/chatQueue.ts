@@ -4,11 +4,14 @@
  * # Why a queue on the phone
  *
  * The composer is always enabled (founder decision on #361). The computer
- * only writes a prompt while the agent is idle with no attention raised, so a
- * prompt sent while it works is held here — one per session, persisted so it
- * survives the app closing — and delivered with `AgentPromptV1` when the
- * attached session reports idle. It is delivered only while the app is open on
- * that session; a queue the computer holds is milestone 2.
+ * writes a prompt while the agent is idle with no attention raised, and —
+ * where it offers that (`prompt_while_working`, #863) — during a turn the
+ * program itself reports working, as typed input the agent takes up at its
+ * next step. A prompt sent at any other time is held here — one per session,
+ * persisted so it survives the app closing — and delivered with
+ * `AgentPromptV1` when the attached session can take it ([`PromptAdmission`]).
+ * It is delivered only while the app is open on that session; a queue the
+ * computer holds is milestone 2.
  *
  * # Which refusals keep it
  *
@@ -134,13 +137,27 @@ export function returnToComposer(text: string, draft: string): string {
 /** What the attached agent is doing, as far as sending a prompt goes. */
 export type AgentReadiness = "idle" | "working" | "attention" | "starting" | "exited" | "unknown";
 
-/** Deliver now: something is queued, nothing is in flight, the agent is idle. */
+/**
+ * When the attached agent takes a prompt from the phone: at an idle prompt,
+ * during its turn (`while_working`), or not now.
+ */
+export type PromptAdmission = "idle" | "while_working" | "later";
+
+/**
+ * Deliver now: something is queued, nothing is in flight, and the agent takes
+ * it. During a turn runtime records arrive with every step, so a prompt the
+ * computer kept ("not now") goes again once the retry floor came due
+ * (`retry`) or at idle, not on each record.
+ */
 export function deliveryDue(
   queued: QueuedPrompt | undefined,
-  readiness: AgentReadiness,
+  admission: PromptAdmission,
   inFlight: boolean,
+  retry = false,
 ): boolean {
-  return queued !== undefined && !inFlight && readiness === "idle";
+  if (queued === undefined || inFlight) return false;
+  if (admission === "idle") return true;
+  return admission === "while_working" && (queued.wait === undefined || retry);
 }
 
 /** The refusals that mean "not now" (founder decision on #361). */

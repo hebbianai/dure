@@ -92,7 +92,7 @@ async fn recovery_retains_claim_while_descendant_outlives_parent() {
     let root = tempfile::tempdir().unwrap();
     let (id, _) = identity();
     let executable = root.path().join("child");
-    fs::write(
+    write_fixture_executable(
         &executable,
         br#"#!/bin/sh
 for value in "$@"; do
@@ -103,9 +103,7 @@ printf 'DevTools listening on ws://127.0.0.1:65534/devtools/browser/descendant\n
 while [ ! -f "$profile/stop" ]; do /bin/sleep 0.01; done
 exit 17
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let mut browser = OwnedChromium::launch_profile(&executable, root.path(), &id)
         .await
         .unwrap();

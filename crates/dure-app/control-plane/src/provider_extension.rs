@@ -731,18 +731,19 @@ pub(crate) fn test_bundled_provider_registry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use dure_app::AgentExecutionProfileV1;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    fn write_fixture_file(path: &Path, contents: &[u8], mode: u32) {
+    fn write_fixture_file(path: &Path, contents: &[u8]) {
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(mode)
+            .mode(0o600)
             .open(path)
             .unwrap();
         std::io::Write::write_all(&mut file, contents).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     fn write_fixture_document(
@@ -769,7 +770,7 @@ mod tests {
                 ),
             ]),
         };
-        write_fixture_file(path, &serde_json::to_vec(&document).unwrap(), 0o600);
+        write_fixture_file(path, &serde_json::to_vec(&document).unwrap());
     }
 
     #[test]
@@ -1406,8 +1407,8 @@ mod tests {
 
         let codex_notify = control_dir.join("managed-codex-notify.sh");
         let claude_settings = control_dir.join("managed-claude-settings.json");
-        write_fixture_file(&codex_notify, b"#!/bin/sh\nexit 0\n", 0o700);
-        write_fixture_file(&claude_settings, b"{}\n", 0o600);
+        write_fixture_executable(&codex_notify, b"#!/bin/sh\nexit 0\n");
+        write_fixture_file(&claude_settings, b"{}\n");
         let document_path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
         write_fixture_document(
             &document_path,
@@ -1471,7 +1472,7 @@ mod tests {
 
         fs::remove_file(&document_path).unwrap();
         let outside_notify = fixture.path().join("outside-notify.sh");
-        write_fixture_file(&outside_notify, b"#!/bin/sh\nexit 0\n", 0o700);
+        write_fixture_executable(&outside_notify, b"#!/bin/sh\nexit 0\n");
         write_fixture_document(
             &document_path,
             channel,

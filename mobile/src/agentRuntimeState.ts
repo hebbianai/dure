@@ -14,6 +14,9 @@ import { type AgentStartupGate, parseStartupGate } from "@/lib/agents/startupGat
 
 export type AgentAttention = "none" | "input_required" | "approval_required" | "error";
 
+/** What the running program reports about itself (OSC 7501), as the Host relays it. */
+export type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error";
+
 export interface AgentRuntimeState {
   readonly lifecycle: "starting" | "running" | "exited";
   readonly activity: "working" | "waiting";
@@ -40,6 +43,13 @@ export interface AgentRuntimeState {
    * `input_required`; missing from older computers.
    */
   readonly startupGate?: AgentStartupGate;
+  /**
+   * What the running program last reported about itself. The Host admits a
+   * prompt during a turn only while it says `working`. Missing from older
+   * computers, from programs that report nothing, and when the state is one
+   * this build does not know.
+   */
+  readonly programStatus?: ProgramStatusState;
 }
 
 /**
@@ -76,6 +86,13 @@ const ATTENTIONS: ReadonlySet<AgentAttention> = new Set([
   "approval_required",
   "error",
 ]);
+const PROGRAM_STATES: ReadonlySet<ProgramStatusState> = new Set([
+  "idle",
+  "working",
+  "blocked",
+  "done",
+  "error",
+]);
 
 /**
  * Recognises exactly `{kind:"control",body:{kind:"agent_runtime_state",payload}}`.
@@ -109,6 +126,7 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
   const approvalRequest =
     attention === "approval_required" ? parseApprovalRequest(payload.approval_request) : undefined;
   const startupGate = parseStartupGate({ lifecycle, attention, startupGate: payload.startup_gate });
+  const programStatus = parseProgramStatus(payload.program_status);
 
   return {
     lifecycle,
@@ -119,7 +137,16 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     turnCompletedCount: turnCompletedCount ?? "0",
     ...(approvalRequest ? { approvalRequest } : {}),
     ...(startupGate ? { startupGate } : {}),
+    ...(programStatus ? { programStatus } : {}),
   };
+}
+
+/**
+ * The program's reported state, or none. Like the approval's content it can
+ * never make the state itself unreadable: anything else reads as no report.
+ */
+function parseProgramStatus(value: unknown): ProgramStatusState | undefined {
+  return isRecord(value) && isOneOf(PROGRAM_STATES, value.state) ? value.state : undefined;
 }
 
 /**

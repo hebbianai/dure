@@ -16,13 +16,25 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
     let marker = root.path().join("target-starts");
     // The source exits by itself. Only the fixture replacement remains alive;
     // the standard QA guardian owns its exact-generation cleanup.
-    fs::write(root.path().join("codex-fixture"), format!(
-        "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; exec sleep 120; fi\nif [ ! -e '{}' ]; then touch '{}'; exit 0; fi\nexec sleep 120\n",
-        destination_root.display(), marker.display(), root.path().join("source-exited").display(), root.path().join("source-exited").display())).unwrap();
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; exec sleep 120; fi\nif [ ! -e '{}' ]; then touch '{}'; exit 0; fi\nexec sleep 120\n",
+            destination_root.display(),
+            marker.display(),
+            root.path().join("source-exited").display(),
+            root.path().join("source-exited").display()
+        ),
+    );
     if live {
-        fs::write(root.path().join("codex-fixture"), format!(
-            "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; fi\nexec sleep 120\n",
-            destination_root.display(), marker.display())).unwrap();
+        write_fixture_executable(
+            root.path().join("codex-fixture"),
+            format!(
+                "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; fi\nexec sleep 120\n",
+                destination_root.display(),
+                marker.display()
+            ),
+        );
     }
     register_project(
         &state.projects_catalog_path,

@@ -224,12 +224,10 @@ async fn missing_provider_setup(native: bool) {
 
     // Repair only the owned fixture executable; neither the plan nor the request changes.
     let started = executable.with_extension("started");
-    fs::write(
+    write_fixture_executable(
         &executable,
         "#!/bin/sh\nprintf 'started\\n' >> \"$0.started\"\nexec sleep 120\n",
-    )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let applied = dispatch(&state, &wire).await.unwrap();
     assert_eq!(applied["receipt"]["state"], "succeeded");
     assert_eq!(

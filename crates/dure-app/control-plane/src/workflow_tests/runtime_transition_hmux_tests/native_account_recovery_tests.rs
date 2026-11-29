@@ -24,11 +24,10 @@ struct NativeRecovery {
 /// Host knows its conversation.
 async fn native_recovery(key: &str) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 300\n",
-    )
-    .unwrap();
+    );
     make_fixture_mutation_authority(&mut state);
     let directory = state
         .descriptor
@@ -932,11 +931,10 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("failed-turn-native-agent").unwrap();
     let source = launch(&state, &hmux, "failed-turn-native-source").await;

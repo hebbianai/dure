@@ -12,6 +12,7 @@ import { WorkspaceDeck } from "@/components/workspace/WorkspaceDeck";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
+import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { detectInstalledProviders } from "@/lib/agents/agentInstalls";
@@ -307,6 +308,10 @@ export default function App() {
   // attention watcher — 해석 표시 상태·에피소드의 단일 생산자.
   // 모든 창에서 돈다 (dot/unread는 창별 스토어).
   useEffect(() => installAgentAttentionWatch(), []);
+  // When each agent and shell provider came to rest, in every window for its
+  // whole life, so Idle times a rest from its end whether or not a list is
+  // open. It follows the display states the attention watch publishes.
+  useEffect(() => installAgentRestWatch(), []);
   // Chat Agents have no Host: their backends' chat runtime tier feeds the
   // watcher, one subscription per backend, in every window beside it.
   useEffect(() => installStructuredAgentRuntimeWatch(), []);

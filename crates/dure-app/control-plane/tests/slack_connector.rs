@@ -1,5 +1,11 @@
 #![cfg(unix)]
 
+// Shared with the library's tests; this binary only writes scripts.
+#[allow(dead_code)]
+#[path = "../src/fixture_executable.rs"]
+mod fixture_executable;
+use fixture_executable::write_fixture_executable;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -16,11 +22,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
-
-fn write(path: &Path, source: &str, mode: u32) {
-    fs::write(path, source).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
 
 fn quote(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
@@ -199,21 +200,16 @@ async fn backend_owns_the_real_connector_across_client_close_and_server_restart(
             quote(&source.join("scripts/fixtures/slack-connector-network.mjs"))
         )
     };
-    write(
-        &root.path().join("dure.mjs"),
-        &format!(
+    write_fixture_executable(
+        root.path().join("dure.mjs"),
+        format!(
             "#!/bin/sh\nexec {} {preload}{} \"$@\"\n",
             quote(&node),
             quote(&source.join("cli/dure.mjs"))
         ),
-        0o700,
     );
     // No task route exists, so Hmux/provider execution must never occur.
-    write(
-        &root.path().join("unused-hmux"),
-        "#!/bin/sh\nexit 99\n",
-        0o700,
-    );
+    write_fixture_executable(root.path().join("unused-hmux"), "#!/bin/sh\nexit 99\n");
     let (endpoint, server) = serve(root.path(), &discovery, None).await;
     let scope = request(&endpoint, "backend.scope", json!({ "schemaVersion": 1 })).await;
     let intent = json!({ "schemaVersion": 1, "kind": "connect",
@@ -307,11 +303,7 @@ async fn equal_backend_family_ids_do_not_authorize_another_servers_mutations() {
             root.path().join("dure-control-plane"),
         )
         .unwrap();
-        write(
-            &root.path().join("unused-hmux"),
-            "#!/bin/sh\nexit 99\n",
-            0o700,
-        );
+        write_fixture_executable(root.path().join("unused-hmux"), "#!/bin/sh\nexit 99\n");
     }
     let (a, serving_a) = serve(left.path(), &discovery, None).await;
     let (b, serving_b) = serve(right.path(), &discovery, None).await;

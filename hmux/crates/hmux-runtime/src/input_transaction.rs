@@ -151,8 +151,8 @@ impl InputAdmission {
 
     /// The write an accepted Enter of this input arrived in, as far as the
     /// Host can tell. Ordinary input is unguarded: a person typing in an
-    /// attached terminal, but also `hmux send-keys`, `dure enter` and a
-    /// `dure send` that skips or falls back from its draft guard. Every
+    /// attached terminal, but also `hmux send-keys` and a `dure send` or
+    /// `dure enter` that skips or falls back from its draft guard. Every
     /// admitted kind writes for a sender. An attention answer records no
     /// submit (its keys are a write only), so it never reaches the Host as
     /// one.

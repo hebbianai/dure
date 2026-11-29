@@ -93,6 +93,20 @@ describe("parseAgentRuntimeRecord", () => {
     ).toBeUndefined();
   });
 
+  /** The chat sends during a turn only on the program's own word that it works. */
+  it("reads the program's reported state, and anything else as no report", () => {
+    const working = { ...FULL_PAYLOAD, activity: "working", attention: "none" };
+    const status = { state: "working", app: "claude-code", message: "Reading files" };
+    expect(parseAgentRuntimeRecord(runtimeRecord({ ...working, program_status: status }))?.programStatus).toBe(
+      "working",
+    );
+    for (const unread of [undefined, null, "working", { state: "thinking" }, { app: "claude-code" }]) {
+      const parsed = parseAgentRuntimeRecord(runtimeRecord({ ...working, program_status: unread }));
+      expect(parsed?.activity).toBe("working");
+      expect(parsed?.programStatus).toBeUndefined();
+    }
+  });
+
   it("returns null for viewport bytes", () => {
     const record = viewportFrameRecord({
       terminalEpoch: "epoch-1",

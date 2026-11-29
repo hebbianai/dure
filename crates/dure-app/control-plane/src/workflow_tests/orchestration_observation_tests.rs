@@ -26,14 +26,13 @@ async fn assert_context_observation(fault: ObservationFault) {
             .join("current-session.json");
         let (code, reason, disposition) = match fault {
             ObservationFault::Timeout => {
-                fs::write(
+                write_fixture_executable(
                     &executable,
                     format!(
                         "#!/bin/sh\nexec /bin/sleep {}\n",
                         HMUX_QUERY_TIMEOUT.as_secs() + 30
                     ),
-                )
-                .unwrap();
+                );
                 (
                     "orchestration_session_unavailable",
                     "hmux_descriptor_timeout",
@@ -41,7 +40,7 @@ async fn assert_context_observation(fault: ObservationFault) {
                 )
             }
             ObservationFault::Unavailable => {
-                fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+                write_fixture_executable(&executable, "#!/bin/sh\nexit 1\n");
                 (
                     "orchestration_session_unavailable",
                     "hmux_descriptor_unavailable",

@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::{copy_fixture_executable, write_fixture_executable};
 mod deletion;
 mod init_scripts;
 mod personal;
@@ -106,16 +107,14 @@ async fn initial_browser_construction_is_listed_and_closeable_before_startup_fin
     let executable = scripts.path().join("chromium");
     let chromium = PathBuf::from(std::env::var("DURE_BROWSER_TEST_CHROMIUM").unwrap());
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-    std::fs::write(
+    write_fixture_executable(
         &executable,
         format!(
             "#!/bin/sh\nprintf started > {}\nsleep 1\nexec {} \"$@\"\n",
             quote(&marker),
             quote(&chromium)
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let fixture = Fixture::new(&executable).await;
     let body = json!({"kind":"create","operation_id":"create:during-startup","init_scripts":["window.startup='owned';"]});
     let evidence: Result<_, BackendDispatchError> = async {
@@ -176,20 +175,17 @@ async fn failed_initial_browser_cleanup_remains_reachable_for_service_close_retr
     let executable = scripts.path().join("chromium");
     let chromium = PathBuf::from(std::env::var("DURE_BROWSER_TEST_CHROMIUM").unwrap());
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-    std::fs::write(
+    write_fixture_executable(
         &executable,
         format!(
             "#!/bin/sh\nprintf started > {}\nsleep 1\nexec {} \"$@\"\n",
             quote(&marker),
             quote(&chromium)
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let fixture = Fixture::new(&executable).await;
     let worker = scripts.path().join("worker");
-    std::fs::copy(std::env::var("DURE_BROWSER_TEST_BINARY").unwrap(), &worker).unwrap();
-    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    copy_fixture_executable(std::env::var("DURE_BROWSER_TEST_BINARY").unwrap(), &worker);
     std::fs::write(
         &fixture.service.installation,
         serde_json::to_vec(&json!({
@@ -213,7 +209,7 @@ async fn failed_initial_browser_cleanup_remains_reachable_for_service_close_retr
                         if marker.is_file() && !replaced {
                             // The pinned fixture copy was validated before the
                             // original Chromium started. Fail only this worker.
-                            std::fs::copy("/usr/bin/false", &worker).unwrap();
+                            copy_fixture_executable("/usr/bin/false", &worker);
                             replaced = true;
                         }
                         if replaced && std::fs::read_dir(fixture.service.root.durable()).unwrap()

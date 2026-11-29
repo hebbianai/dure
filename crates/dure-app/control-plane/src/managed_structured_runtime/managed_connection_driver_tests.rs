@@ -1,3 +1,4 @@
+use crate::fixture_executable::write_fixture_executable;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -118,8 +119,7 @@ async fn response_loss_prepared_checkpoint_authorizes_only_the_exact_advance_rep
         .tempdir_in("/tmp")
         .unwrap();
     let runtime = root.path().join("unused-hmux-runtime");
-    fs::write(&runtime, "#!/bin/sh\nprintf x >> \"$0.calls\"\nexit 97\n").unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&runtime, "#!/bin/sh\nprintf x >> \"$0.calls\"\nexit 97\n");
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
         provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
@@ -177,14 +177,12 @@ async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_w
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let runtime = root.path().join("fake-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.stop-reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 93 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
             .await
@@ -340,12 +338,10 @@ async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_w
 async fn effective_restart_reconciles_the_exact_target_without_create_or_advance() {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("fake-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         "#!/bin/sh\ncat >> \"$0.requests\"\nprintf '%s\\n' \"$2\" > \"$0.calls\"\nexec cat \"$0.reconcile\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let payload =
         serde_json::to_vec(&hmux_client::ManagedCreateReconcileBrokerResponse::NotFound).unwrap();
     let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
@@ -417,12 +413,10 @@ async fn legacy_terminal_recovery_is_attach_only_and_never_advances() {
         .tempdir_in("/tmp")
         .unwrap();
     let runtime = root.path().join("fake-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" > \"$0.calls\"\nexec cat \"$0.reconcile\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     write_frame(
         &runtime.with_extension("reconcile"),
         &hmux_client::ManagedCreateReconcileBrokerResponse::Retired,
@@ -462,8 +456,7 @@ async fn hmux_stop_refusal_remains_retryable_until_cleanup_completes() {
     let script = format!(
         "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
     );
-    fs::write(&runtime, script).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&runtime, script);
     write_broker_frame(
         &runtime.with_extension("reconcile"),
         &ManagedStopBrokerResponse::refused(
@@ -502,8 +495,7 @@ async fn hmux_stop_refusal_retains_the_selected_source_without_replay() {
     let script = format!(
         "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) printf x >> \"$0.stop-calls\"; exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
     );
-    fs::write(&runtime, script).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&runtime, script);
     write_broker_frame(
         &runtime.with_extension("reconcile"),
         &ManagedStopBrokerResponse::refused(
@@ -545,8 +537,7 @@ async fn hmux_stop_refusal_retains_the_selected_source_without_replay() {
 async fn invalid_stop_authority_is_pre_effect_and_contextually_projected() {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("unused-hmux-runtime");
-    fs::write(&runtime, "#!/bin/sh\nprintf x >> \"$0.calls\"\nexit 97\n").unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&runtime, "#!/bin/sh\nprintf x >> \"$0.calls\"\nexit 97\n");
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
         provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
