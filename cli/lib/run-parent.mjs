@@ -54,26 +54,34 @@ function backendProfileId(backend) {
   return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
 }
 
-/** Resolve an Agent name, project/name, Agent ID or Session ID through the
- * app's Agent list to the exact Session it runs in on this backend, or to
- * the Agent itself when it is a Chat agent with no terminal Session. */
-export function registryParent(selector, registry, backend) {
+/** The one Agent an Agent name, project/name, Agent ID or Session ID names in
+ * the app's Agent list. A refusal is coded `<code>_not_found` or
+ * `<code>_ambiguous`, and names `alternative`, another way to say it, when
+ * there is one. */
+export function registryAgent(selector, registry, { code = "run_parent", alternative } = {}) {
   if (registry?.state !== "available") {
     fail(
-      "run_parent_not_found",
-      `The app's Agent list is unavailable to resolve ${selector}. Use --parent SESSION_ID --parent-workspace ID.`,
+      `${code}_not_found`,
+      `The app's Agent list is unavailable to resolve ${selector}.${alternative ? ` Use ${alternative}.` : ""}`,
     );
   }
   const matches = selectAgents(registry, selector);
   if (matches.length !== 1) {
     fail(
-      matches.length === 0 ? "run_parent_not_found" : "run_parent_ambiguous",
+      matches.length === 0 ? `${code}_not_found` : `${code}_ambiguous`,
       matches.length === 0
-        ? `No Agent matches ${selector}. List Agents with dure ls, or use --parent SESSION_ID --parent-workspace ID.`
-        : `${matches.length} Agents match ${selector}. Use an Agent ID, or --parent SESSION_ID --parent-workspace ID.`,
+        ? `No Agent matches ${selector}. List Agents with dure ls${alternative ? `, or use ${alternative}` : ""}.`
+        : `${matches.length} Agents match ${selector}. Use an Agent ID${alternative ? `, or ${alternative}` : ""}.`,
     );
   }
-  const [agent] = matches;
+  return matches[0];
+}
+
+/** Resolve an Agent name, project/name, Agent ID or Session ID through the
+ * app's Agent list to the exact Session it runs in on this backend, or to
+ * the Agent itself when it is a Chat agent with no terminal Session. */
+export function registryParent(selector, registry, backend) {
+  const agent = registryAgent(selector, registry, { alternative: "--parent SESSION_ID --parent-workspace ID" });
   const mismatch = () => fail(
     "run_parent_backend_mismatch",
     `${selector} runs on another backend. A parent must run on the same backend as its child.`,

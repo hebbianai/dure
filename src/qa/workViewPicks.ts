@@ -20,7 +20,8 @@ import type { AgentActivity, Project } from "@/types";
  * working lead has a dozen agents beside it that nothing nests, resting under
  * Idle, and a second lead with its own team. The probe picks rows the way a
  * person does (Cmd-click, a plain click and a Shift-click), opens a picked
- * row's menu, and moves them all under the lead in one pick. */
+ * row's menu, and moves them all under the lead in one pick. Last, the client
+ * moves some again with `dure runs parent`, through the app's control route. */
 
 const PROJECT = "catchtype";
 const LEAD = "qa-picks-lead";
@@ -414,23 +415,30 @@ function dismissNotices() {
 	}
 }
 
-/** The client writes a marker once it has captured the window. */
-async function captured(home: string, phase: string) {
+/** The client writes a marker once it has done its part: captured the
+ * window, or run its commands. */
+async function acknowledged(home: string, marker: string) {
 	const deadline = performance.now() + 180_000;
 	for (;;) {
 		dismissNotices();
 		try {
-			await readFile(`${home}/work-view-picks-captured-${phase}`);
+			await readFile(`${home}/work-view-picks-${marker}`);
 			return;
 		} catch {
 			check(
 				performance.now() < deadline,
-				`The ${phase} capture was not acknowledged`,
+				`The client did not acknowledge ${marker}`,
 			);
 			await new Promise((done) => setTimeout(done, 100));
 		}
 	}
 }
+
+const managerChoiceOf = (agentId: string) =>
+	JSON.stringify(
+		useStore.getState().agents.find((agent) => agent.id === agentId)
+			?.managerChoice,
+	);
 
 async function run(report: (phase: string, facts?: object) => void) {
 	const home = await homeDir();
@@ -452,7 +460,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		await frame();
 		dismissNotices();
 		report(phase, { ...facts(), ...extra });
-		await captured(home, phase);
+		await acknowledged(home, `captured-${phase}`);
 	};
 
 	for (const theme of THEMES) {
@@ -556,6 +564,22 @@ async function run(report: (phase: string, facts?: object) => void) {
 		await show(`spaces-${theme}`);
 		click(focus(shellRows()[0]));
 	}
+
+	// The client moves one agent of the batch back to the top level and two
+	// under the iOS lead with `dure runs parent`, naming them by title.
+	useWindowSidebarStore.getState().setTab("work");
+	report("cli-ready");
+	await acknowledged(home, "cli-sent");
+	await waitFor(
+		"The moves dure runs parent made did not reach the Agent records",
+		() =>
+			managerChoiceOf(BATCH[10].id) === JSON.stringify({ topLevel: true }) &&
+			[BATCH[4], BATCH[5]].every(
+				(entry) =>
+					managerChoiceOf(entry.id) === JSON.stringify({ agentId: IOS_LEAD }),
+			),
+	);
+	await show("cli");
 	for (const stream of hostStreams.values()) stream.dispose();
 	report("done");
 }
