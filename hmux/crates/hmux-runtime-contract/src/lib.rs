@@ -249,6 +249,11 @@ pub const TERMINAL_PREFERRED_WIDTH_CAPABILITY: &str = "terminal_preferred_width_
 /// plus optional submit written as one PTY transaction and admitted only while
 /// no unsubmitted controller draft is pending. Records use the base minor.
 pub const TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY: &str = "terminal_draft_guarded_input_v1";
+/// Lets a draft-guarded intent carry named keys, written after its text and
+/// before its submit in the same PTY transaction. It extends the draft guard
+/// and grants nothing without it. Records use the base minor.
+pub const TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY: &str =
+    "terminal_draft_guarded_keys_input_v1";
 /// Lets a writable structured surface answer one pending agent attention
 /// with an attention-response intent: keys written as one PTY transaction and
 /// admitted only while that exact attention is current and no controller
@@ -347,6 +352,7 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || requested(TERMINAL_DEFAULT_COLORS_CAPABILITY)
         || requested(TERMINAL_PREFERRED_WIDTH_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
+        || requested(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
         || requested(TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
         || requested(TERMINAL_HISTORY_FIND_CAPABILITY);
     binary == viewport
@@ -415,9 +421,10 @@ pub fn terminal_default_colors_permitted(selected_capabilities: &[String]) -> bo
 
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 3] = [
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 4] = [
     TERMINAL_DEFAULT_COLORS_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
+    TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
     TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
 ];
 
@@ -488,6 +495,46 @@ pub fn terminal_draft_guarded_input_permitted(selected_capabilities: &[String]) 
         selected_capabilities,
         TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     )
+}
+
+/// What a draft-guarded write may carry on one writable attachment, as the
+/// capabilities it selected grant it. Keys extend the draft guard: they need
+/// it, and the complete writable surface it needs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DraftGuardedInput {
+    #[default]
+    Unavailable,
+    /// Text and a submit.
+    Text,
+    /// Named keys too, written between the text and the submit.
+    TextAndKeys,
+}
+
+impl DraftGuardedInput {
+    #[must_use]
+    pub fn selected(selected_capabilities: &[String]) -> Self {
+        if !terminal_draft_guarded_input_permitted(selected_capabilities) {
+            Self::Unavailable
+        } else if selected_capabilities
+            .iter()
+            .any(|selected| selected == TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
+        {
+            Self::TextAndKeys
+        } else {
+            Self::Text
+        }
+    }
+
+    /// The capability a draft-guarded write still needs here: the guard
+    /// itself, or keys beside it when the write carries them.
+    #[must_use]
+    pub fn missing_capability(self, carries_keys: bool) -> Option<&'static str> {
+        match self {
+            Self::Unavailable => Some(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY),
+            Self::Text if carries_keys => Some(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY),
+            Self::Text | Self::TextAndKeys => None,
+        }
+    }
 }
 
 /// An attention response is a writable-surface operation; neither
@@ -6207,6 +6254,56 @@ mod tests {
         }
         assert!(!terminal_capability_request_is_consistent(&[
             TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY.to_string(),
+        ]));
+    }
+
+    #[test]
+    fn draft_guarded_keys_extend_a_complete_draft_guard() {
+        let complete = [
+            TERMINAL_STATE_BINARY_CAPABILITY,
+            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+            TERMINAL_INPUT_INTENT_CAPABILITY,
+            TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
+            TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+        ]
+        .map(str::to_string)
+        .to_vec();
+        assert!(terminal_capability_request_is_consistent(&complete));
+        assert_eq!(
+            DraftGuardedInput::selected(&complete),
+            DraftGuardedInput::TextAndKeys
+        );
+        assert_eq!(
+            DraftGuardedInput::TextAndKeys.missing_capability(true),
+            None
+        );
+        assert!(terminal_capability_requires_input(
+            TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY
+        ));
+        for excluded in &complete {
+            let incomplete = complete
+                .iter()
+                .filter(|value| *value != excluded)
+                .cloned()
+                .collect::<Vec<_>>();
+            let expected = if excluded == TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY {
+                DraftGuardedInput::Text
+            } else {
+                DraftGuardedInput::Unavailable
+            };
+            assert_eq!(DraftGuardedInput::selected(&incomplete), expected);
+        }
+        assert_eq!(
+            DraftGuardedInput::Text.missing_capability(true),
+            Some(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
+        );
+        assert_eq!(DraftGuardedInput::Text.missing_capability(false), None);
+        assert_eq!(
+            DraftGuardedInput::Unavailable.missing_capability(false),
+            Some(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
+        );
+        assert!(!terminal_capability_request_is_consistent(&[
+            TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string(),
         ]));
     }
 

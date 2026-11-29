@@ -198,6 +198,8 @@ fn advertised_capabilities() -> Vec<String> {
             // lock before the first byte; this Host refuses without waiting
             // and the client retries within its own bounded budget.
             hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
+            // Its keys share the guarded transaction and its encoding.
+            hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
             // The same shared transaction rechecks the attention under the
             // Host lock before an answer's first byte.
             hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,

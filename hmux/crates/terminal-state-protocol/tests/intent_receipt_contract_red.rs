@@ -1,7 +1,8 @@
 use prost::Message;
 use terminal_state_protocol::{
-    AgentPromptInputIntent, ExistingConversationPromptTarget, FreshAgentPromptTarget, InputFailed,
-    InputFailureReason, InputIntent, InputReceipt, InputWrittenToPty, KeyInputIntent,
+    AgentPromptInputIntent, DraftGuardedInputIntent, ExistingConversationPromptTarget,
+    FreshAgentPromptTarget, InputFailed, InputFailureReason, InputIntent, InputReceipt,
+    InputWrittenToPty, KeyInputIntent, MAX_DRAFT_GUARDED_KEYS,
     ProcessObservedFreshAgentPromptTarget, ResizeAppliedToTerminal, ResizeReceipt,
     TerminalStateRecord, TextInputIntent, WheelAppliedToViewport, WheelReceipt, WheelWrittenToPty,
     agent_prompt_input_intent, decode_record, encode_record, encode_record_for_minor, input_intent,
@@ -374,4 +375,35 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
     assert!(validate_input_intent(&prompt(1, "codex", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "codex", "")).is_err());
+}
+
+#[test]
+fn draft_guarded_keys_are_bounded_valid_keys_and_stand_in_for_text() {
+    let key = |name: &str, modifiers| KeyInputIntent {
+        key: name.into(),
+        code: name.into(),
+        modifiers,
+        repeat: false,
+    };
+    let guarded = |keys: Vec<KeyInputIntent>| InputIntent {
+        intent: Some(input_intent::Intent::DraftGuarded(
+            DraftGuardedInputIntent {
+                utf8: Vec::new(),
+                submit: false,
+                admission_wait_ms: 1_000,
+                keys,
+            },
+        )),
+    };
+
+    validate_input_intent(&guarded(vec![key("ArrowDown", 0), key("Enter", 0)])).unwrap();
+    validate_input_intent(&guarded(vec![key("Enter", 0); MAX_DRAFT_GUARDED_KEYS])).unwrap();
+    for invalid in [
+        Vec::new(),
+        vec![key("Enter", 0); MAX_DRAFT_GUARDED_KEYS + 1],
+        vec![key("Enter", 1 << 12)],
+        vec![key("", 0)],
+    ] {
+        assert!(validate_input_intent(&guarded(invalid)).is_err());
+    }
 }

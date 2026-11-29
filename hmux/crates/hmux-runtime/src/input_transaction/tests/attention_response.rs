@@ -58,7 +58,7 @@ fn answer_admission(input: &InputIntent) -> InputAdmission {
         false,
         false,
         "claude",
-        false,
+        DraftGuardedInput::Unavailable,
         true,
     )
     .unwrap()
@@ -218,7 +218,7 @@ fn an_answer_requires_its_negotiated_capability() {
             true,
             false,
             "claude",
-            true,
+            DraftGuardedInput::TextAndKeys,
             false,
         ),
         Err(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)

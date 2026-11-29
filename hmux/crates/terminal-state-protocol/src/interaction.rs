@@ -11,6 +11,8 @@ pub const MAX_AGENT_PROMPT_ADMISSION_WAIT_MS: u32 = 10_000;
 /// Upper bound for one Host wait on an unsubmitted controller draft. A person
 /// may compose for longer; the sender then receives a not-written refusal.
 pub const MAX_DRAFT_GUARD_ADMISSION_WAIT_MS: u32 = 60_000;
+/// Most named keys one draft-guarded write carries: one key batch.
+pub const MAX_DRAFT_GUARDED_KEYS: usize = 64;
 /// Most keys one attention response writes: an answer is a choice, not text.
 pub const MAX_ATTENTION_RESPONSE_KEYS: usize = 4;
 /// Longest Host attention identity an attention response names.
@@ -143,9 +145,14 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                 "draft-guarded input is oversized",
             )?;
             validate_utf8(&value.utf8, "draft-guarded input is not UTF-8")?;
-            if value.utf8.is_empty() && !value.submit {
+            if value.utf8.is_empty() && value.keys.is_empty() && !value.submit {
                 return Err(ProtocolError::InvalidRecord(
-                    "draft-guarded input requires text, submit, or both",
+                    "draft-guarded input requires text, keys or submit",
+                ));
+            }
+            if value.keys.len() > MAX_DRAFT_GUARDED_KEYS {
+                return Err(ProtocolError::InvalidRecord(
+                    "draft-guarded input carries too many keys",
                 ));
             }
             if value.admission_wait_ms > MAX_DRAFT_GUARD_ADMISSION_WAIT_MS {
@@ -153,7 +160,7 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                     "draft-guarded admission wait is oversized",
                 ));
             }
-            Ok(())
+            value.keys.iter().try_for_each(validate_key)
         }
         Some(input_intent::Intent::Key(value)) => validate_key(value),
         Some(input_intent::Intent::AttentionResponse(value)) => {

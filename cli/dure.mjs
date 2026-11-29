@@ -4216,9 +4216,10 @@ Usage:
   dure enter <name> [--draft-wait SECONDS | --ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog
-  dure send-keys <name> <key...> [--json]
+  dure send-keys <name> <key...> [--draft-wait SECONDS | --ignore-draft] [--json]
   dure send-keys <session-id> <key...> --workspace ID [--json]
-                                      Semantic keys (C-c, Up, Enter); local managed terminals
+                                      Semantic keys (C-c, Up, Enter); local managed terminals;
+                                      a batch with Enter waits like dure enter
   dure logs <name> [-n N]          Dump scrollback (default 2000 lines)
   dure attach <session-id> --workspace <workspace-id> [--backend ID]
                                       Attach to an exact managed Hmux session without the app

@@ -94,10 +94,12 @@ Code's folder-trust prompt before it reads anything, including the prompt the
 launch command carried. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust`, its `runtime_launch` evidence
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
-`dure ls` shows `input_required`. Answer the prompt
-in the session (`dure read`, `dure send-keys`): once the folder is trusted Claude
-submits the carried prompt itself, so never send it again. Dure does not answer
-trust prompts for you.
+`dure ls` shows `input_required`. Someone has to answer the prompt in the
+session: the person, or you with `dure send-keys … Enter --ignore-draft` once
+the user asks you to (`dure read` shows the choice; a guarded Enter waits while
+the prompt is open). Once the folder is trusted Claude submits the carried
+prompt itself, so never send it again. Dure does not answer trust prompts for
+you.
 
 A Codex Run whose selected account has no usable login, missing or expired,
 stops the same way at Codex's sign-in screen. The receipt ends
@@ -373,10 +375,16 @@ although nothing is open; `--ignore-draft` writes then.
 draft there too, because the Host cannot tell it from the person's: a guarded
 `dure enter` will not submit it, and no wait clears it. Check with `dure read`
 that only your text stands at the prompt, then submit it with
-`dure enter --ignore-draft`. `dure send-keys … Enter` and anything sent with
-`--ignore-draft` are not guarded at all: an Enter they write answers an open
-question, approval prompt or dialog with whatever it has selected. A guarded
-admission for keys is tracked in #887.
+`dure enter --ignore-draft`.
+
+`dure send-keys` waits for the same guard before a key batch with Enter (or
+Ctrl+M, Ctrl+J), takes the same `--draft-wait` and `--ignore-draft`, and writes
+the whole batch as one guarded write, so `Down Enter` never moves or confirms a
+choice in a prompt or dialog that is the person's. Keys without Enter, such as
+`C-c`, `Escape` or arrows, are written as typed. Anything sent with
+`--ignore-draft` is not guarded at all: an Enter it writes answers an open
+question, approval prompt or dialog with whatever it has selected. A session
+whose Host predates guarded keys gets them as typed, with a stderr warning.
 
 ## Wait rather than poll `read`
 

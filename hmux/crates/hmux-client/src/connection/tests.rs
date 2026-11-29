@@ -4213,6 +4213,111 @@ fn draft_guarded_command_input_is_one_intent_with_a_stable_draft_refusal() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
+    use hmux_runtime_contract::{
+        TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY, TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+        TERMINAL_INPUT_INTENT_CAPABILITY, TERMINAL_STATE_BINARY_CAPABILITY,
+        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    };
+    use terminal_state_protocol::{
+        InputRefusalReason, InputRefused, InputWrittenToPty, KeyInputIntent, input_intent,
+        input_receipt, terminal_state_record,
+    };
+
+    let keys = || {
+        ["ArrowDown", "Enter"]
+            .map(|key| KeyInputIntent {
+                key: key.into(),
+                code: key.into(),
+                modifiers: 0,
+                repeat: false,
+            })
+            .to_vec()
+    };
+    let guard = [
+        "screen_snapshot",
+        "live_output",
+        TERMINAL_STATE_BINARY_CAPABILITY,
+        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+        TERMINAL_INPUT_INTENT_CAPABILITY,
+        TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
+    ];
+
+    // A Host with the guard but not its keys: nothing is sent.
+    let (mut older, _host) = guarded_writer_surface(&guard, &[]);
+    assert!(!older.supports_draft_guarded_keys());
+    let Err(refused) = older.send_draft_guarded_keys_confirmed(
+        keys(),
+        Duration::from_millis(50),
+        Duration::from_secs(1),
+    ) else {
+        panic!("a Host without guarded keys must refuse before writing")
+    };
+    assert_eq!(refused.code(), "hmux_capability_missing");
+    assert_eq!(refused.delivery_state(), "not_written");
+
+    let mut selected = guard.to_vec();
+    selected.push(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY);
+    let (mut surface, mut host) = guarded_writer_surface(
+        &selected,
+        &[
+            (
+                1,
+                input_receipt::Outcome::Refused(InputRefused {
+                    reason: InputRefusalReason::UnsubmittedDraft as i32,
+                    detail: None,
+                }),
+            ),
+            (
+                2,
+                input_receipt::Outcome::WrittenToPty(InputWrittenToPty {
+                    input_baseline_output_sequence: Some(1),
+                    agent_runtime_revision: None,
+                }),
+            ),
+        ],
+    );
+    assert!(surface.supports_draft_guarded_keys());
+    let Err(refused) =
+        surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(2))
+    else {
+        panic!("the Host's draft refusal must reach the sender")
+    };
+    assert_eq!(refused.code(), "hmux_input_draft_pending");
+    assert_eq!(refused.delivery_state(), "not_written");
+    let written = surface
+        .send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(written.in_reply_to_record_id, 2);
+
+    let frame = host.read_frame(&codec()).unwrap().unwrap();
+    let FrameBody::Hello(hello) = &frame.frame().body else {
+        panic!("writer attach did not begin with Hello");
+    };
+    assert!(
+        hello
+            .requested_capabilities
+            .iter()
+            .any(|capability| capability == TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY),
+        "every writer offers guarded keys so a current Host can select them"
+    );
+    for expected_record_id in 1..=2 {
+        let encoded = host.read_payload(&codec()).unwrap().unwrap();
+        let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
+        assert_eq!(decoded.metadata.record_id, expected_record_id);
+        let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
+            panic!("guarded keys did not remain semantic");
+        };
+        let Some(input_intent::Intent::DraftGuarded(guarded)) = intent.intent else {
+            panic!("the whole batch must be one draft-guarded intent");
+        };
+        assert!(guarded.utf8.is_empty() && !guarded.submit);
+        assert!(guarded.keys == keys(), "the batch's keys travel in order");
+    }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn command_input_uses_one_absolute_deadline_for_text_and_submit_writes() {
     use hmux_runtime_contract::{
         TERMINAL_INPUT_INTENT_CAPABILITY, TERMINAL_STATE_BINARY_CAPABILITY,

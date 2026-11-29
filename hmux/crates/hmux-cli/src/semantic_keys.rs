@@ -2,10 +2,15 @@ use hmux_client::TerminalSurfaceAttachment;
 use serde_json::{Value, json};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
-use terminal_state_protocol::input_receipt;
+use terminal_state_protocol::{KeyInputIntent, input_receipt};
 
 pub(super) const CAPABILITY: &str = "semantic_key_input_v1";
-pub(super) const MAX_KEYS: usize = 64;
+/// `command-input --key … --draft-guard-wait-ms` writes the batch as one
+/// draft-guarded Host transaction where the target Host negotiates it.
+pub(super) const DRAFT_GUARDED_CAPABILITY: &str = "draft_guarded_key_input_v1";
+pub(super) const MAX_KEYS: usize = terminal_state_protocol::MAX_DRAFT_GUARDED_KEYS;
+/// The whole batch's budget for Host receipts, after any draft wait.
+const BATCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// CLI spelling only. The Host remains the terminal-mode/byte-encoding authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,9 +88,88 @@ impl FromStr for NamedKey {
     }
 }
 
-pub(super) fn send_batch(surface: &mut TerminalSurfaceAttachment, keys: Vec<NamedKey>) -> Value {
+impl From<NamedKey> for KeyInputIntent {
+    fn from(key: NamedKey) -> Self {
+        Self {
+            key: key.key,
+            code: key.code,
+            modifiers: key.modifiers,
+            repeat: false,
+        }
+    }
+}
+
+/// Writes one ordered key batch and reports each key's record. With
+/// `draft_guard`, a Host that negotiates guarded keys writes the whole batch
+/// as one draft-guarded transaction (`atomic`): it waits up to that long
+/// while the terminal is the person's, then refuses with nothing written.
+/// A Host that predates guarded keys gets them one by one, as typed, and
+/// the report says `draftGuarded: false`.
+pub(super) fn send_batch(
+    surface: &mut TerminalSurfaceAttachment,
+    keys: Vec<NamedKey>,
+    draft_guard: Option<Duration>,
+) -> Value {
     let terminal_epoch = surface.current_frame().terminal_epoch().to_string();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let guarded = draft_guard.filter(|_| surface.supports_draft_guarded_keys());
+    let (receipts, error) = match guarded {
+        Some(wait) => send_guarded(surface, keys, wait),
+        None => send_each(surface, keys),
+    };
+    let mut report = json!({"schemaVersion": 1, "ok": error.is_none(),
+        "receipt": {"terminalEpoch": terminal_epoch, "keys": receipts}});
+    if guarded.is_some() && error.is_none() {
+        report["receipt"]["atomic"] = true.into();
+    }
+    if draft_guard.is_some() {
+        report["receipt"]["draftGuarded"] = guarded.is_some().into();
+    }
+    if let Some(error) = error {
+        report["error"] = error;
+    }
+    report
+}
+
+fn written_record(receipt: &terminal_state_protocol::InputReceipt) -> Value {
+    json!({"recordId": receipt.in_reply_to_record_id.to_string(), "state": "written_to_pty"})
+}
+
+/// The whole batch as one guarded Host record, which each key reports.
+fn send_guarded(
+    surface: &mut TerminalSurfaceAttachment,
+    keys: Vec<NamedKey>,
+    wait: Duration,
+) -> (Vec<Value>, Option<Value>) {
+    let count = keys.len();
+    match surface.send_draft_guarded_keys_confirmed(
+        keys.into_iter().map(KeyInputIntent::from).collect(),
+        wait,
+        wait + BATCH_TIMEOUT,
+    ) {
+        Ok(receipt) => (vec![written_record(&receipt); count], None),
+        Err(error) => {
+            let delivery_state = if error.delivery_state() == "not_written" {
+                "not_written"
+            } else {
+                "outcome_unknown"
+            };
+            (
+                Vec::new(),
+                Some(
+                    json!({"code": error.code(), "message": error.to_string(), "keyIndex": 0,
+                    "keyDeliveryState": delivery_state, "deliveryState": delivery_state}),
+                ),
+            )
+        }
+    }
+}
+
+/// One Host record per key, as a person types them.
+fn send_each(
+    surface: &mut TerminalSurfaceAttachment,
+    keys: Vec<NamedKey>,
+) -> (Vec<Value>, Option<Value>) {
+    let deadline = Instant::now() + BATCH_TIMEOUT;
     let mut receipts = Vec::with_capacity(keys.len());
     let mut error = None;
     for (index, key) in keys.into_iter().enumerate() {
@@ -100,7 +184,7 @@ pub(super) fn send_batch(surface: &mut TerminalSurfaceAttachment, keys: Vec<Name
             match surface.send_key_confirmed(key.key, key.code, key.modifiers, false, remaining) {
                 Ok(receipt) => match receipt.outcome {
                     Some(input_receipt::Outcome::WrittenToPty(_)) => {
-                        receipts.push(json!({"recordId": receipt.in_reply_to_record_id.to_string(), "state": "written_to_pty"}));
+                        receipts.push(written_record(&receipt));
                         None
                     }
                     Some(input_receipt::Outcome::Refused(reason)) => Some((
@@ -133,12 +217,7 @@ pub(super) fn send_batch(surface: &mut TerminalSurfaceAttachment, keys: Vec<Name
             break;
         }
     }
-    let mut report = json!({"schemaVersion": 1, "ok": error.is_none(),
-        "receipt": {"terminalEpoch": terminal_epoch, "keys": receipts}});
-    if let Some(error) = error {
-        report["error"] = error;
-    }
-    report
+    (receipts, error)
 }
 
 #[cfg(test)]

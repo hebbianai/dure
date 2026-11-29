@@ -35,14 +35,15 @@ pub(super) struct CommandInputArgs {
     #[arg(long)]
     pub(super) submit: bool,
 
-    /// Write text and submit as one Host transaction admitted only while the
-    /// terminal has no unsubmitted controller draft, waiting up to MS
-    /// (0-60000) for a person to submit theirs. Refuses with nothing written
-    /// when the draft remains or the Host does not negotiate the guard.
+    /// Write text and submit, or the `--key` batch, as one Host transaction
+    /// admitted only while the terminal is not the person's (no unsubmitted
+    /// draft, open prompt or program-reported dialog), waiting up to MS
+    /// (0-60000) for that to clear. Refuses with nothing written when it
+    /// does not. A Host without the guard gets ordinary input, and the
+    /// receipt reports `draftGuarded: false`.
     #[arg(
         long,
         value_name = "MS",
-        conflicts_with = "keys",
         value_parser = clap::value_parser!(u32).range(..=i64::from(terminal_state_protocol::MAX_DRAFT_GUARD_ADMISSION_WAIT_MS))
     )]
     pub(super) draft_guard_wait_ms: Option<u32>,
@@ -145,8 +146,11 @@ pub(super) fn execute(
             return managed_mutation_failure(json, code, error.to_string(), "not_written");
         }
     };
+    let draft_guard = args
+        .draft_guard_wait_ms
+        .map(|wait_ms| Duration::from_millis(u64::from(wait_ms)));
     if !keys.is_empty() {
-        let mut report = semantic_keys::send_batch(&mut surface, keys);
+        let mut report = semantic_keys::send_batch(&mut surface, keys, draft_guard);
         let _ = surface.detach();
         report["sessionId"] = session.descriptor().session_id.clone().into();
         report["workspaceId"] = session.descriptor().workspace_id.clone().into();
@@ -161,17 +165,13 @@ pub(super) fn execute(
         }
         return Ok(());
     }
-    let draft_guard_requested = args.draft_guard_wait_ms.is_some();
-    let sent = match args.draft_guard_wait_ms {
-        Some(wait_ms) => {
-            let draft_wait = Duration::from_millis(u64::from(wait_ms));
-            surface.send_draft_guarded_command_input_confirmed(
-                args.text,
-                args.submit,
-                draft_wait,
-                draft_wait + Duration::from_secs(10),
-            )
-        }
+    let sent = match draft_guard {
+        Some(draft_wait) => surface.send_draft_guarded_command_input_confirmed(
+            args.text,
+            args.submit,
+            draft_wait,
+            draft_wait + Duration::from_secs(10),
+        ),
         None => {
             surface.send_command_input_confirmed(args.text, args.submit, Duration::from_secs(10))
         }
@@ -197,7 +197,7 @@ pub(super) fn execute(
                 "sessionName": session.descriptor().session_name,
                 "sessionId": session.descriptor().session_id,
                 "workspaceId": session.descriptor().workspace_id,
-                "receipt": command_input_receipt_json(&receipt, draft_guard_requested),
+                "receipt": command_input_receipt_json(&receipt, draft_guard.is_some()),
             }))?
         ))?;
     }

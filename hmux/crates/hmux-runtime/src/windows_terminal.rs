@@ -35,7 +35,7 @@ pub(crate) struct WindowsTerminalSurface {
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
-    draft_guarded_input: bool,
+    draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
     attention_response_input: bool,
 }
 
@@ -65,7 +65,7 @@ impl WindowsTerminalSurface {
             .iter()
             .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
         let draft_guarded_input =
-            hmux_runtime_contract::terminal_draft_guarded_input_permitted(selected_capabilities);
+            hmux_runtime_contract::DraftGuardedInput::selected(selected_capabilities);
         let attention_response_input =
             hmux_runtime_contract::terminal_attention_response_input_permitted(
                 selected_capabilities,

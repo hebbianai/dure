@@ -553,7 +553,7 @@ impl TerminalSurfaceAttachment {
             TerminalSurfaceAccess::Writer => options
                 .with_terminal_input_intents()
                 .with_terminal_default_colors()
-                .with_terminal_draft_guarded_input()
+                .with_terminal_draft_guarded_keys_input()
                 .with_terminal_attention_response_input(),
         }
     }
@@ -1260,12 +1260,89 @@ impl TerminalSurfaceAttachment {
             // a guarded attempt.
             return self.send_command_input_confirmed(text, submit, timeout);
         }
+        let terminal_epoch = self.current.terminal_epoch.clone();
+        let has_text = !text.is_empty();
+        let input = self
+            .send_draft_guarded_confirmed(
+                DraftGuardedInputIntent {
+                    utf8: text.into_bytes(),
+                    submit,
+                    ..DraftGuardedInputIntent::default()
+                },
+                draft_wait,
+                timeout,
+            )
+            .map_err(not_written)?;
+        Ok(TerminalCommandInputReceipt {
+            terminal_epoch,
+            text: has_text.then(|| input.clone()),
+            submit: submit.then_some(input),
+            atomic: true,
+            draft_guarded: true,
+        })
+    }
+
+    /// Whether this session's Host writes named keys under the draft guard
+    /// (`send_draft_guarded_keys_confirmed`). A Host or relay that predates
+    /// guarded keys does not; its keys can only be written as typed.
+    #[must_use]
+    pub fn supports_draft_guarded_keys(&self) -> bool {
+        self.input_writer.as_ref().is_some_and(|writer| {
+            writer.draft_guarded_input() == hmux_runtime_contract::DraftGuardedInput::TextAndKeys
+        })
+    }
+
+    /// Sends named keys as one draft-guarded Host transaction, each encoded
+    /// from the terminal's current keyboard mode. The Host admits them as it
+    /// admits guarded command text: only while the terminal holds no
+    /// unsubmitted draft, open question or approval prompt, or dialog its
+    /// program reports, waiting up to `draft_wait` for those to clear. So a
+    /// batch that ends in Enter never answers what only the person should.
+    /// A Host that predates guarded keys refuses before anything is sent
+    /// (`hmux_capability_missing`); callers check
+    /// `supports_draft_guarded_keys` first.
+    pub fn send_draft_guarded_keys_confirmed(
+        &mut self,
+        keys: Vec<KeyInputIntent>,
+        draft_wait: Duration,
+        timeout: Duration,
+    ) -> Result<InputReceipt, TerminalCommandInputError> {
+        let not_written = |error| TerminalCommandInputError::new(error, false);
+        if keys.is_empty() {
+            return Err(not_written(ClientError::transport(
+                "hmux_terminal_command_input_empty",
+                "draft-guarded keys require at least one key",
+            )));
+        }
+        self.send_draft_guarded_confirmed(
+            DraftGuardedInputIntent {
+                keys,
+                ..DraftGuardedInputIntent::default()
+            },
+            draft_wait,
+            timeout,
+        )
+        .map_err(not_written)
+    }
+
+    /// Writes one draft-guarded intent within `timeout`, waiting up to
+    /// `draft_wait` for the person. A definite draft refusal is retried
+    /// within that budget, so a Host that refuses without waiting behaves the
+    /// same way. Every error is a definite non-write unless its code says the
+    /// outcome is unknown.
+    fn send_draft_guarded_confirmed(
+        &mut self,
+        intent: DraftGuardedInputIntent,
+        draft_wait: Duration,
+        timeout: Duration,
+    ) -> Result<InputReceipt, ClientError> {
+        validate_timeout(timeout)?;
         let now = Instant::now();
         let overflow = || {
-            not_written(ClientError::transport(
+            ClientError::transport(
                 "hmux_terminal_command_input_deadline_invalid",
                 "terminal command input deadline overflowed",
-            ))
+            )
         };
         let deadline = now.checked_add(timeout).ok_or_else(overflow)?;
         let wait_deadline = now
@@ -1273,9 +1350,6 @@ impl TerminalSurfaceAttachment {
                 draft_wait.min(timeout.saturating_sub(agent_prompt_receipt_margin(timeout))),
             )
             .ok_or_else(overflow)?;
-        let terminal_epoch = self.current.terminal_epoch.clone();
-        let has_text = !text.is_empty();
-        let utf8 = text.into_bytes();
         // The first attempt asks the Host for the caller's whole wait; a retry
         // asks only for what remains of it.
         let mut attempt_at = now;
@@ -1286,37 +1360,23 @@ impl TerminalSurfaceAttachment {
                     .min(Duration::from_millis(u64::from(
                         MAX_DRAFT_GUARD_ADMISSION_WAIT_MS,
                     )));
-            let admission_wait_ms =
-                u32::try_from(admission_wait.as_millis()).map_err(|_| overflow())?;
-            let attempt = utf8.clone();
-            let receipt = self
-                .send_intent_before(
-                    move |_| InputIntent {
-                        intent: Some(input_intent::Intent::DraftGuarded(
-                            DraftGuardedInputIntent {
-                                utf8: attempt,
-                                submit,
-                                admission_wait_ms,
-                            },
-                        )),
-                    },
-                    ReceiptKind::Input,
-                    deadline,
-                )
-                .map_err(not_written)?;
+            let attempt = DraftGuardedInputIntent {
+                admission_wait_ms: u32::try_from(admission_wait.as_millis())
+                    .map_err(|_| overflow())?,
+                ..intent.clone()
+            };
+            let receipt = self.send_intent_before(
+                move |_| InputIntent {
+                    intent: Some(input_intent::Intent::DraftGuarded(attempt)),
+                },
+                ReceiptKind::Input,
+                deadline,
+            )?;
             let TerminalIntentReceipt::Input(input) = receipt else {
                 unreachable!("draft-guarded input always expects an input receipt")
             };
             match require_written_draft_guarded_input(input) {
-                Ok(input) => {
-                    return Ok(TerminalCommandInputReceipt {
-                        terminal_epoch,
-                        text: has_text.then(|| input.clone()),
-                        submit: submit.then_some(input),
-                        atomic: true,
-                        draft_guarded: true,
-                    });
-                }
+                Ok(input) => return Ok(input),
                 // Each refusal is a definite non-write, so retrying cannot
                 // duplicate delivery.
                 Err(error)
@@ -1326,7 +1386,7 @@ impl TerminalSurfaceAttachment {
                     std::thread::sleep(DRAFT_GUARD_RETRY_INTERVAL);
                     attempt_at = Instant::now();
                 }
-                Err(error) => return Err(not_written(error)),
+                Err(error) => return Err(error),
             }
         }
     }
