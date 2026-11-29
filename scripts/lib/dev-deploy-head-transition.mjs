@@ -10,6 +10,7 @@ import {
 import { HEAD_TRANSITION_MODE } from "./dev-deploy-head-transition-options.mjs";
 import { assertNoHeadTransitionTargetPathCollision } from "./dev-deploy-target-collision.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
+import { trialMerge } from "./git-integration.mjs";
 import { inspectOwnedWorktreeCheckpoint } from "./worktree-wip.mjs";
 
 const RETAINED_REF_PREFIX = "refs/dure-dev-deploy/retained-v1";
@@ -70,24 +71,18 @@ function assertNotAncestor(root, currentHead, targetHead) {
 }
 
 function resolveMergeTree(root, currentHead, targetHead) {
-  const result = gitResult(root, [
-    "merge-tree",
-    "--write-tree",
-    currentHead,
-    targetHead,
-  ]);
-  if (result.status !== 0) {
-    throw commandFailure("integrated target merge-tree failed", result);
-  }
-  const mergeTree = result.stdout.trim().split("\n", 1)[0];
-  assertObjectId(mergeTree, "merge tree");
-  const targetTree = git(root, ["rev-parse", `${targetHead}^{tree}`]);
-  if (mergeTree !== targetTree) {
+  const merge = trialMerge(root, currentHead, targetHead);
+  if (merge.status === "failed") {
     throw new Error(
-      `integrated target merge tree ${mergeTree} differs from target tree ${targetTree}`,
+      `integrated target merge-tree failed${merge.detail ? `: ${merge.detail}` : ""}`,
     );
   }
-  return mergeTree;
+  if (merge.status === "diverged") {
+    throw new Error(
+      `integrated target merge tree ${merge.tree} differs from target tree ${merge.targetTree}`,
+    );
+  }
+  return merge.tree;
 }
 
 function retainedRefFor(root, currentHead) {
