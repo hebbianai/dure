@@ -54,8 +54,9 @@ program dialogs still writes into one; restart it after updating Dure. A program
 while it reports a dialog can leave that report standing in a shell without prompt marks,
 which holds every guarded send until a program reports again or the terminal resets;
 --ignore-draft writes then.
-dure enter and dure send-keys are never guarded: an Enter they write answers an open
-question, approval prompt or dialog with whatever it has selected.
+dure enter waits for the same guard before its Enter. dure send-keys is never guarded:
+an Enter it writes answers an open question, approval prompt or dialog with whatever it
+has selected.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
 inside a registered Agent's managed Session, or "[dure send · unregistered] " otherwise.
 There is no option to leave it off. --from adds " · label NAME" inside the header; NAME
@@ -84,7 +85,11 @@ it with 'dure wait --message' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
-turn that stops the same way, and the reset alone does not wake it.
+turn that stops the same way. On current Hosts a tracked message waits instead
+while this machine's usage readings show that limit has not reset: its wake is
+held until the reset, until someone types into the agent's terminal or until its
+conversation continues, and is delivered within minutes after that. Without such
+a message the reset alone does not wake the agent.
 The provider owns whether Enter submits immediately or queues terminal input.
 Nothing reports later whether the agent read terminal input: a provider stopped at a
 usage limit or signed out leaves it unread. When you need to know, send with --track;
@@ -96,6 +101,35 @@ A process watchdog timeout has deliveryState=outcome_unknown. Read and inspect t
 target before retrying; a missing receipt does not prove the message was not sent.
 For app connection failures, use dure diagnostics --json in the same channel.
 Its recovery checks distinguish app availability from backend and session health.
+`;
+
+const ENTER_HELP = `dure enter — Submit what stands at an agent's prompt
+
+Usage: dure enter <name> [options]
+
+Options:
+  --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) for unsubmitted user input
+                         or an open prompt or dialog to clear
+  --ignore-draft         Send Enter even while the terminal holds unsubmitted input or an
+                         open question, approval prompt or dialog (Enter answers it)
+  --window-label LABEL   Select the app window for input delivery
+  --idempotency-key KEY  Reuse an input key through the running app broker
+  -h, --help             Show this help
+
+Sends one Enter to a registered Agent, for a prompt that spawn or delivery left
+unsubmitted. The Enter is guarded as dure send is: while the user has typed text they
+have not submitted, or the agent reports a question or approval prompt, or shows a dialog
+its program reports open, it waits up to --draft-wait and then fails with
+hmux_input_draft_pending and nothing written. --ignore-draft sends the Enter anyway; it
+then submits whatever is typed, or answers an open prompt with whatever it has selected,
+so use it only when the user asks. Text sent with dure send --no-enter is such a draft
+too: the Host cannot tell it from the user's, so no wait clears it. To submit it, check
+with dure read that only your text stands at the prompt, then use --ignore-draft.
+
+A session started before the guard gets an unguarded Enter and a warning on stderr. A
+session whose Host predates Dure 0.2.76 guards drafts and reported prompts but not a
+dialog its program reports; restart it to guard dialogs too. dure send-keys … Enter is
+never guarded.
 `;
 
 function extractSource(args) {
@@ -218,13 +252,13 @@ const UNGUARDED_CAUSE = {
 
 /** A guarded request that came back as ordinary input never checked the
  * user's draft; say so without changing the delivery receipt. */
-function warnUnguarded(agent, input, opts) {
+function warnUnguarded(command, agent, input, draftGuard) {
   const receipt = input?.receipt;
-  if (!opts.draftGuard || !receipt || receipt.kind || receipt.atomic === true) return;
+  if (!draftGuard || !receipt || receipt.kind || receipt.atomic === true) return;
   const cause = UNGUARDED_CAUSE[input.unguardedReason] ??
     "its Hmux runtime predates draft-guarded input. Restart that session";
   process.stderr.write(
-    `dure send: warning: ${agent.name} was sent without waiting for an unsubmitted user draft; ` +
+    `${command}: warning: ${agent.name} was sent without waiting for an unsubmitted user draft; ` +
       `${cause} to enable the guard.\n`,
   );
 }
@@ -257,7 +291,7 @@ export function formatDelivery(agent, input, opts) {
 }
 
 function printDelivery(agent, input, opts) {
-  warnUnguarded(agent, input, opts);
+  warnUnguarded("dure send", agent, input, opts.draftGuard);
   process.stdout.write(formatDelivery(agent, input, opts));
 }
 
@@ -457,4 +491,33 @@ export async function runSendCommand(
     });
   }
   printDelivery(agent, input, opts);
+}
+
+/** `dure enter`: one Enter to a registered Agent's terminal, written through
+ * the same Host draft guard as `dure send` (a guarded write with no text), so
+ * it never submits a person's draft or answers a prompt or dialog meant for
+ * them unless --ignore-draft says so. */
+export async function runEnterCommand(args, { parseOptions, loadRegistry, resolveAgent, send, fail }) {
+  if (args[0] === "--help" || args[0] === "-h") {
+    process.stdout.write(ENTER_HELP);
+    return;
+  }
+  let guard;
+  try {
+    guard = extractDraftGuard(args);
+  } catch (error) {
+    return fail(error.message);
+  }
+  const opts = parseOptions(guard.remaining);
+  const registry = loadRegistry();
+  const agent = resolveAgent(registry, opts.rest[0]);
+  let input;
+  try {
+    input = await send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard);
+  } catch (error) {
+    if (error?.code === SESSION_EXITED) return fail(error.message);
+    throw error;
+  }
+  warnUnguarded("dure enter", agent, input, guard.draftGuard);
+  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${agent.name}\n`);
 }

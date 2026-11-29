@@ -21,6 +21,13 @@ import { windowsPrivateStorage } from "./windows-private-storage.mjs";
 
 const SOURCE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const EXECUTOR_MANIFEST = "scripts/dev-deploy-executor-files.json";
+// Every executor manifest carries itself and the entry points a staged
+// snapshot runs; the rest of it is their import closure.
+export const DEV_DEPLOY_EXECUTOR_ROOTS = Object.freeze([
+  EXECUTOR_MANIFEST,
+  "scripts/deploy-dev-app.mjs",
+  "scripts/queue-dev-app-deploy.mjs",
+]);
 const SAFE_MANIFEST_PATH =
   /^(?!\/)(?![A-Za-z]:)(?!.*\\)(?!.*(?:^|\/)\.\.(?:\/|$))[^\0\r\n]+$/;
 
@@ -50,9 +57,9 @@ function parseExecutorManifest(contents, label) {
     !Array.isArray(value) ||
     value.length === 0 ||
     value.length > 256 ||
-    !value.includes(EXECUTOR_MANIFEST) ||
-    !value.includes("scripts/deploy-dev-app.mjs") ||
-    !value.includes("scripts/queue-dev-app-deploy.mjs") ||
+    DEV_DEPLOY_EXECUTOR_ROOTS.some(
+      (relativePath) => !value.includes(relativePath),
+    ) ||
     new Set(value).size !== value.length ||
     value.some(
       (relativePath) =>

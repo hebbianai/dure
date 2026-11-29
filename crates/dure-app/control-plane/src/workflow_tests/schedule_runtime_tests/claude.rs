@@ -57,11 +57,10 @@ async fn claude_schedule_run_uses_real_hmux() {
     .unwrap();
     let original_trust = fs::read(root.path().join(".claude.json")).unwrap();
     let hmux = real_hmux::RealHmux::install(root, &mut state);
-    fs::write(
+    write_fixture_executable(
         hmux.root.join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
-    )
-    .unwrap();
+    );
     schedule_runtime::tick(&state, 120_000).await.unwrap();
     let occurrences = state.store.schedule_occurrences(None, 10).await.unwrap();
     assert_eq!(

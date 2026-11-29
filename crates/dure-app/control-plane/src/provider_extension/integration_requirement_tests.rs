@@ -1,20 +1,21 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use ProviderRuntimeIntegrationRequirement as Requirement;
 
 const CHANNEL: &str = "dev-integration-fixture";
 
-fn write_owner_file(path: &Path, contents: &[u8], mode: u32) {
+fn write_owner_file(path: &Path, contents: &[u8]) {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(mode)
+        .mode(0o600)
         .open(path)
         .unwrap();
     std::io::Write::write_all(&mut file, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn owner_directory(path: &Path) {
@@ -28,8 +29,8 @@ fn publish(control_dir: &Path, channel: &str, providers: &[&str]) -> PathBuf {
     owner_directory(control_dir);
     let notify = control_dir.join("managed-codex-notify.sh");
     let settings = control_dir.join("managed-claude-settings.json");
-    write_owner_file(&notify, b"#!/bin/sh\nexit 0\n", 0o700);
-    write_owner_file(&settings, b"{}\n", 0o600);
+    write_fixture_executable(&notify, b"#!/bin/sh\nexit 0\n");
+    write_owner_file(&settings, b"{}\n");
     let integrations = providers
         .iter()
         .map(|provider| {
@@ -50,7 +51,7 @@ fn publish(control_dir: &Path, channel: &str, providers: &[&str]) -> PathBuf {
         integrations,
     };
     let path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
-    write_owner_file(&path, &serde_json::to_vec(&document).unwrap(), 0o600);
+    write_owner_file(&path, &serde_json::to_vec(&document).unwrap());
     path
 }
 
@@ -101,7 +102,7 @@ fn a_refused_integration_names_the_unmet_requirement() {
     fs::set_permissions(&document, fs::Permissions::from_mode(0o644)).unwrap();
     assert_refused(&source, Requirement::DocumentUnsafe, &channel_document);
 
-    write_owner_file(&document, b"{\"schemaVersion\":", 0o600);
+    write_owner_file(&document, b"{\"schemaVersion\":");
     assert_refused(&source, Requirement::DocumentInvalid, &channel_document);
 
     publish(&control_dir, "another-channel", &["codex", "claude"]);

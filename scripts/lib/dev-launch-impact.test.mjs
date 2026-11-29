@@ -26,6 +26,7 @@ import {
   nodeDependencyInstallRequired,
 } from "./dev-launch-impact.mjs";
 import { HMUX_DEV_RUNTIME_INPUTS } from "./hmux-dev-build-inputs.mjs";
+import { payloadClosureDrift } from "./module-import-closure.mjs";
 import { WINDOWS_JOB_SOURCE_PATHS } from "./windows-process-job.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -42,35 +43,6 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   }
 });
-
-function localImportClosure(entrypoint) {
-  const closure = new Set();
-  const visit = (relativePath) => {
-    if (closure.has(relativePath)) return;
-    closure.add(relativePath);
-    const pathname = join(repositoryRoot, relativePath);
-    const source = readFileSync(pathname, "utf8");
-    const references = [
-      ...source.matchAll(/(?:from\s+|import\s*)(["'])(\.\.?\/[^"']+)\1/g),
-      ...source.matchAll(
-        /new URL\(\s*(["'])(\.\.?\/[^"']+)\1\s*,\s*import\.meta\.url\s*\)/g,
-      ),
-    ];
-    for (const match of references) {
-      const imported = relative(
-        repositoryRoot,
-        resolve(dirname(pathname), match[2]),
-      );
-      if (imported.endsWith(".mjs")) {
-        visit(imported);
-      } else if (existsSync(join(repositoryRoot, imported))) {
-        closure.add(imported);
-      }
-    }
-  };
-  visit(entrypoint);
-  return [...closure].sort();
-}
 
 function childPreparationScriptClosure() {
   const closure = new Set();
@@ -95,14 +67,17 @@ function childPreparationScriptClosure() {
 
 describe("dev launch impact authority", () => {
   it("keeps the parent generation set equal to its launcher authority closure", () => {
-    expect([...DEV_PARENT_SOURCE_PATHS].sort()).toEqual(
-      [...new Set([
-        ...WINDOWS_JOB_SOURCE_PATHS,
-        ...localImportClosure("scripts/run-dev-app.mjs"),
-        ...localImportClosure("scripts/run-dev-launch-child.mjs"),
-        ...localImportClosure("scripts/run-dev-frontend.mjs"),
-      ])].sort(),
-    );
+    expect(
+      payloadClosureDrift(repositoryRoot, {
+        roots: [
+          ...WINDOWS_JOB_SOURCE_PATHS,
+          "scripts/run-dev-app.mjs",
+          "scripts/run-dev-launch-child.mjs",
+          "scripts/run-dev-frontend.mjs",
+        ],
+        listed: DEV_PARENT_SOURCE_PATHS,
+      }),
+    ).toEqual({});
   });
 
   it("classifies parent reload before child restart and backend rebuild", () => {

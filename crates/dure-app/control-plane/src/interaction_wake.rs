@@ -4,8 +4,8 @@ use agent_orchestration::contract::{
 };
 use agent_orchestration::domain::{CapabilityRef, WakeEffectRef, WakeReasonCode};
 use dure_app::{
-    RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
-    WorkflowSessionGenerationV1,
+    AccountRecoveryCauseV1, AgentRuntimeTransitionStore, RuntimeKindIdV1,
+    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::QueuedOrchestrationWakeV1;
 use sha2::{Digest, Sha256};
@@ -192,6 +192,10 @@ async fn prepare_wake_request(
     {
         return Err(SIGNED_OUT_WAKE_REASON);
     }
+    let limit_resets_at_ms = match &observed {
+        Some(observed) => recorded_limit_reset(state, &runtime_kind_id, session, observed).await,
+        None => None,
+    };
     let provider_conversation_id = match observed
         .and_then(|observed| observed.provider_conversation_identity)
         .map(|identity| identity.conversation_id)
@@ -205,8 +209,9 @@ async fn prepare_wake_request(
         runtime_kind_id,
         delivery_idempotency_key: format!("wake:{}", delivery.receipt_id),
         session: session.clone(),
-        intent: WorkflowPromptDeliveryIntentV1::ExistingConversation {
+        intent: WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
+            limit_resets_at_ms,
         },
         handoff: format!(
             "Dure inbox message: {}\n{INBOX_WAKE_HANDOFF}",
@@ -214,6 +219,50 @@ async fn prepare_wake_request(
         ),
     };
     Ok(request)
+}
+
+/// When the limit the Session's provider stopped at resets, as this host's
+/// usage readings record it for the login of the Agent bound to the Session.
+/// The Host holds the wake until then. Only a typed limit the Host shows and
+/// a reading that found the login's window used up count; anything else is
+/// unknown, and the wake is written as any other prompt would be.
+pub(crate) async fn recorded_limit_reset(
+    state: &ServiceState,
+    runtime_kind_id: &RuntimeKindIdV1,
+    session: &WorkflowSessionGenerationV1,
+    observed: &HmuxSessionInspection,
+) -> Option<i64> {
+    if observed.settled_turn_failure()?.account_recovery_cause()
+        != Some(AccountRecoveryCauseV1::Limit)
+    {
+        return None;
+    }
+    let [owner] = <[_; 1]>::try_from(
+        state
+            .store
+            .session_binding_authorities(
+                runtime_kind_id,
+                &session.session_id,
+                Some(&session.workspace_id),
+                2,
+            )
+            .await
+            .ok()?,
+    )
+    .ok()?;
+    let selection = state
+        .store
+        .agent_runtime_selection(&owner.binding.agent_id)
+        .await
+        .ok()??;
+    state
+        .credential_profiles
+        .observe_used_up_limit_reset(
+            &selection.provider_id,
+            &selection.execution_profile,
+            now_ms().ok()?,
+        )
+        .await
 }
 
 /// The exact Session generation as its Host shows it now, for the
@@ -274,12 +323,13 @@ async fn record_queued_wake(
     reason_code: &str,
     claimed_at_ms: i64,
 ) -> Result<DeliveryReceipt, BackendDispatchError> {
+    let held_at_limit = reason_code == HELD_AT_LIMIT_WAKE_REASON;
     let reason_code = WakeReasonCode::new(reason_code)
         .map_err(|_| BackendDispatchError::from("orchestration_wake_receipt_invalid"))?;
     let recorded_at_ms = now_ms()
         .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
         .max(claimed_at_ms);
-    transition_wake(
+    let queued = transition_wake(
         state,
         context,
         delivery,
@@ -287,19 +337,40 @@ async fn record_queued_wake(
         DeliveryWakeTransition::QueuedUntilNextTurn { reason_code },
         recorded_at_ms,
     )
-    .await
-    .map(|receipt| receipt.delivery)
+    .await?;
+    // Time held at a limit does not count against the retry window: it
+    // reopens at each hold, so the wake still has its full window once the
+    // limit resets or the conversation continues. The wake is already
+    // queued; a record that fails only leaves the window where it was, and
+    // the next hold records it again.
+    if held_at_limit {
+        let _ = state
+            .store
+            .record_held_orchestration_wake(
+                &context.target.authority,
+                queued.delivery.receipt_id.as_str(),
+                recorded_at_ms,
+            )
+            .await;
+    }
+    Ok(queued.delivery)
 }
 
 /// The provider is stopped at its sign-in: the wake waits until a person
 /// signs in or recovery moves the conversation to another account.
 const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 
+/// The Host held the wake: the provider is stopped at a usage or rate limit
+/// that has not reset (`recorded_limit_reset`), and nobody has typed into
+/// its terminal since.
+const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
+
 /// Refusals that prove nothing was written because the exact Session was not
 /// ready for a prompt yet. Other reasons cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
+    HELD_AT_LIMIT_WAKE_REASON,
     "workflow_prompt_provider_busy",
     SIGNED_OUT_WAKE_REASON,
 ];
@@ -318,7 +389,9 @@ fn retry_interval_ms(age_ms: i64) -> i64 {
 
 /// A queued wake used to wait for the worker's next turn, but nothing starts
 /// that turn for an idle worker. Retry each unacknowledged delivery until its
-/// Session admits the inbox prompt or the retry window closes.
+/// Session admits the inbox prompt or the retry window closes: 24 hours from
+/// the message's opening, or from the Host's last hold of its wake at a
+/// provider limit.
 pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(WAKE_RETRY_TICK);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);

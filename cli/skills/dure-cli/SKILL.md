@@ -210,8 +210,11 @@ An agent whose last turn stopped at its provider's limit shows `error:usage_limi
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`; Claude reports its 5-hour, weekly and per-model limits as
 `rate_limit`). Do not send it work before the limit resets: that message starts
-a turn that stops the same way. The reset alone does not wake it, so it stays at
-the limit until recovery or someone sends it input after the reset.
+a turn that stops the same way. On current Hosts a `--track` message waits
+instead while this machine's usage readings show the limit has not reset; its
+wake is held until then and delivered within minutes after the reset, which
+wakes the agent. Without such a message the reset alone does not wake it, so it
+stays at the limit until recovery or someone sends it input after the reset.
 
 ## Find and recover an existing Run
 
@@ -363,10 +366,17 @@ program dialogs still writes into one; restart it after updating Dure.
 A program stopped while it reports a dialog can leave that report standing in a
 shell without prompt marks, until a program reports again or the terminal
 resets. Every guarded send then waits and fails with `hmux_input_draft_pending`
-although nothing is open; `--ignore-draft` writes then. `dure enter`, `dure send-keys … Enter` and a send with `--ignore-draft`
-are not guarded at all: an Enter they write answers an open question, approval
-prompt or dialog with whatever it has selected. A guarded admission for keys is
-tracked in #910.
+although nothing is open; `--ignore-draft` writes then.
+
+`dure enter` waits for the same guard before its Enter and takes the same
+`--draft-wait` and `--ignore-draft`. Text you sent with `--no-enter` counts as a
+draft there too, because the Host cannot tell it from the person's: a guarded
+`dure enter` will not submit it, and no wait clears it. Check with `dure read`
+that only your text stands at the prompt, then submit it with
+`dure enter --ignore-draft`. `dure send-keys … Enter` and anything sent with
+`--ignore-draft` are not guarded at all: an Enter they write answers an open
+question, approval prompt or dialog with whatever it has selected. A guarded
+admission for keys is tracked in #887.
 
 ## Wait rather than poll `read`
 

@@ -21,8 +21,8 @@ fn assert_schema_four_upgrade(source_build: &str) {
     let root = temporary.path();
     let generation = "local-v1-11111111111111111111111111111111";
     let hmux = root.join("hmux");
-    write_owner_file(&hmux, b"#!/bin/sh\nexit 1\n", true);
-    fs::copy(&hmux, root.join("hmux-runtime")).unwrap();
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+    copy_fixture_executable(&hmux, root.join("hmux-runtime"));
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     fs::set_permissions(
         root.join("hmux-discovery"),

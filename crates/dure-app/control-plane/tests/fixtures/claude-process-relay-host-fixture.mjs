@@ -105,7 +105,6 @@ const child = spawn({
 	signal: new AbortController().signal,
 });
 child.stdin.on("error", () => {});
-child.stdout.on("error", () => {});
 child.stdout.resume();
 
 writeMarker(stateDirectory, {

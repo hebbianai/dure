@@ -50,6 +50,37 @@ describe("normalizePersistedPaneLayout", () => {
 		expect(normalizePersistedPaneLayout(normalized)).toBe(normalized);
 	});
 
+	it("keeps the Sessions a converted shell showed beside the Agent reference", () => {
+		const shown = [{ sessionId: "s-shell", workspaceId: "ws" }];
+		const lineage = { through: { agentId: "converted" }, sessions: shown };
+		const clean = layoutWith({
+			"agent:converted": {
+				contentComponent: "agent",
+				params: { agentRef: { agentId: "converted" }, bindingLineage: lineage },
+			},
+		});
+		expect(normalizePersistedPaneLayout(clean)).toBe(clean);
+		const messy = layoutWith({
+			"agent:converted": {
+				contentComponent: "agent",
+				params: {
+					agentRef: { agentId: "converted" },
+					bindingLineage: {
+						through: { agentId: "converted" },
+						sessions: [...shown, { sessionId: "" }, "s-other"],
+					},
+					binding: { sessionId: "stale-session", workspaceId: "ws" },
+				},
+			},
+		});
+		expect(
+			panelsOf(normalizePersistedPaneLayout(messy))["agent:converted"].params,
+		).toEqual({
+			agentRef: { agentId: "converted" },
+			bindingLineage: lineage,
+		});
+	});
+
 	it("keeps explicit unresolved references unresolved after repeated restores", () => {
 		for (const agentRef of [null, {}, { agentId: "" }, { agentId: 123 }]) {
 			const layout = layoutWith({

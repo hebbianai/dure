@@ -657,6 +657,7 @@ mod launch_prompt_tests {
 mod permission_tests {
     use super::managed_create::managed_launch_command;
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use dure_app::ProviderPermissionModeV1;
     use hmux_client::PermissionMode;
     use std::collections::BTreeMap;
@@ -1030,18 +1031,15 @@ mod permission_tests {
     #[test]
     fn completion_adapter_and_skip_permissions_reach_the_actual_codex_argv() {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
         let fixture = tempfile::tempdir().unwrap();
         let provider = fixture.path().join("codex-capture");
         let capture = fixture.path().join("argv.txt");
-        fs::write(
+        write_fixture_executable(
             &provider,
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DURE_PROVIDER_ARGV_CAPTURE\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let mut request = launch_request(None);
         request.permission_mode = ProviderPermissionModeV1::SkipPermissions;
@@ -1276,18 +1274,20 @@ fn deliver_agent_prompt(
         },
         WorkflowPromptDeliveryIntentV1::ExistingConversation {
             provider_conversation_id,
-        } => {
-            let expected = ProviderConversationIdentitySeed::new(
-                request.session.provider_id.as_str(),
-                provider_conversation_id,
-            )
-            .map_err(|_| prompt_failure("workflow_prompt_delivery_invalid", false))?;
-            surface.send_existing_idle_agent_prompt_confirmed(
-                request.handoff.clone(),
-                &expected,
-                PROMPT_DELIVERY_TIMEOUT,
-            )
-        }
+        } => surface.send_existing_idle_agent_prompt_confirmed(
+            request.handoff.clone(),
+            &expected_conversation(request, provider_conversation_id)?,
+            PROMPT_DELIVERY_TIMEOUT,
+        ),
+        WorkflowPromptDeliveryIntentV1::AgentMessage {
+            provider_conversation_id,
+            limit_resets_at_ms,
+        } => surface.send_existing_agent_message_confirmed(
+            request.handoff.clone(),
+            &expected_conversation(request, provider_conversation_id)?,
+            limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
+            PROMPT_DELIVERY_TIMEOUT,
+        ),
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))
@@ -1303,6 +1303,17 @@ fn deliver_agent_prompt(
         });
     let _ = surface.detach();
     result
+}
+
+fn expected_conversation(
+    request: &WorkflowPromptDeliveryRequestV1,
+    provider_conversation_id: &str,
+) -> Result<ProviderConversationIdentitySeed, WorkflowPromptDeliveryFailureV1> {
+    ProviderConversationIdentitySeed::new(
+        request.session.provider_id.as_str(),
+        provider_conversation_id,
+    )
+    .map_err(|_| prompt_failure("workflow_prompt_delivery_invalid", false))
 }
 
 fn workflow_session_fence(
@@ -1522,11 +1533,11 @@ fn prompt_failure(
 #[cfg(all(test, unix))]
 mod prompt_delivery_integration_tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use dure_app::{ProviderIdV1, RuntimeKindIdV1, WorkflowPromptDeliveryOperationV1};
     use hmux_client::{
         ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest, PermissionMode,
     };
-    use std::os::unix::fs::PermissionsExt;
 
     /// The Hub's launch-prompt watch against a real Host: the reports Codex's
     /// native driver sends for a signed-out account (readiness, then its
@@ -1547,10 +1558,7 @@ mod prompt_delivery_integration_tests {
         let discovery_root = state.path().join("discovery");
         let cwd = state.path().canonicalize().unwrap();
         let provider = state.path().join("codex");
-        std::fs::write(&provider, b"#!/bin/sh\nexec sleep 60\n").unwrap();
-        let mut permissions = std::fs::metadata(&provider).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&provider, permissions).unwrap();
+        write_fixture_executable(&provider, b"#!/bin/sh\nexec sleep 60\n");
         let created = ManagedSessionCreator::new(&runtime)
             .with_discovery_root(&discovery_root)
             .create(
@@ -1721,14 +1729,10 @@ mod prompt_delivery_integration_tests {
         let received_prompt = state.path().join("received-prompt");
         let cwd = state.path().canonicalize().unwrap();
         let provider = state.path().join("codex");
-        std::fs::write(
+        write_fixture_executable(
             &provider,
             b"#!/bin/sh\nstty -echo\nIFS= read -r prompt\nprintf '%s\\n' \"$prompt\" > \"$1\"\nexec sleep 60\n",
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&provider).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&provider, permissions).unwrap();
+        );
         let created = ManagedSessionCreator::new(&runtime)
             .with_discovery_root(&discovery_root)
             .create(

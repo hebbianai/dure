@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use crate::fixture_executable::write_fixture_executable;
 use tokio::time::{Duration, timeout};
 
 #[tokio::test]
@@ -8,15 +8,13 @@ async fn unactivated_admission_closes_or_cancels_without_starting_a_native_child
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("unexpected-child");
         let executable = root.path().join("chromium-fixture");
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             format!(
                 "#!/bin/sh\nprintf spawned > '{}'\nexit 1\n",
                 marker.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let config = NativeBrowserEngineConfig {
             executable: executable.clone(),
             chromium: executable,
@@ -50,15 +48,13 @@ async fn unactivated_profile_retains_its_exact_owner_for_canceled_deletion_retry
     let root = tempfile::tempdir().unwrap();
     let marker = root.path().join("unexpected-child");
     let executable = root.path().join("chromium-fixture");
-    std::fs::write(
+    write_fixture_executable(
         &executable,
         format!(
             "#!/bin/sh\nprintf spawned > '{}'\nexit 1\n",
             marker.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let config = NativeBrowserEngineConfig {
         executable: executable.clone(),
         chromium: executable,

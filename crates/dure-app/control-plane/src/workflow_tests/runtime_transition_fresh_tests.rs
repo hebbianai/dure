@@ -251,8 +251,7 @@ async fn exercise_no_recipe_native_source(
     } else {
         format!("#!/bin/sh\nprintf '%s' '{}'\n", inspection)
     };
-    fs::write(&hmux, inspection_script).unwrap();
-    fs::set_permissions(&hmux, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&hmux, inspection_script);
 
     let attempt_id = "fresh-native-to-structured";
     let (operation_id, _) =
@@ -301,7 +300,7 @@ async fn exercise_no_recipe_native_source(
     .unwrap();
     let stop_calls = root.path().join("fresh-stop-calls");
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         format!(
             "#!/bin/sh\ncase \"${{2:-}}\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat '{}';;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) printf x >> '{}'; cat '{}';;\n  *) exit 64;;\nesac\n",
@@ -309,9 +308,7 @@ async fn exercise_no_recipe_native_source(
             stop_calls.display(),
             stopped_path.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     state.hmux_identity =
         resolve_hmux_toolchain_identity(&hmux, &hmux_runtime, &state.hmux_identity.discovery_root)
             .unwrap();

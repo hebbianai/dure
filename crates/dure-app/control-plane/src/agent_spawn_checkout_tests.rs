@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use crate::workspace_git::{CreationOwnerLedger, GitWorkspaceAcquirer};
 use dure_git_checkout::{GitCheckoutRemovalRequestV1, remove_git_checkout_instance};
 
@@ -132,18 +133,14 @@ fn fixture_git(repository: &std::path::Path, arguments: &[&str]) {
 /// spawn with the same name take over once the partial directory is gone.
 #[tokio::test]
 async fn later_spawn_takes_over_the_reservation_of_a_spawn_the_journal_shows_stopped() {
-    use std::os::unix::fs::PermissionsExt;
-
     let repository = crate::workspace_git::tests::repository().await;
     let hooks = repository.path().join("hooks");
     std::fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("post-checkout");
-    std::fs::write(
+    write_fixture_executable(
         &hook,
         b"#!/bin/sh\nrm -rf \"$(git rev-parse --absolute-git-dir)\"\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     fixture_git(
         repository.path(),
         &["config", "core.hooksPath", hooks.to_str().unwrap()],

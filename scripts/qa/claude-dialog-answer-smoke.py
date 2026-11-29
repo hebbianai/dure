@@ -11,7 +11,9 @@ Claude's own prompt must still wait for its provider report.
 
 A fresh agent's brief sent while the dialog is open waits it out (#887): the
 person's Down and Enter answer the dialog and use up nothing, so the brief is
-written once, after Claude rests, as Claude's first prompt.
+written once, after Claude rests, as Claude's first prompt. Before that, a
+lead's `dure enter` and `dure send` to the open dialog are refused with nothing
+written (#887): the dialog stays open and the account keeps its permission mode.
 
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
@@ -37,6 +39,8 @@ import threading
 import time
 
 SESSION = 'claude-dialog-answer'
+AGENT = 'release-tools-worker'
+DURE_CLI = Path(__file__).resolve().parents[2] / 'cli' / 'dure.mjs'
 WORKSPACE = 'claude-dialog-answer-workspace'
 API_KEY = 'qa-no-real-provider-access'
 OFFER = 'Make auto mode your default'
@@ -166,6 +170,17 @@ def main(through_shell):
                       'initialRows': 30, 'initialColumns': 100})
     session = command('session', 'show', SESSION, '--workspace', WORKSPACE)
     fence = {key: session[key] for key in FENCE_KEYS}
+    # The session as the app registers it, so `dure` addresses Claude by name.
+    dure_home = Path(env['DURE_HOME'])
+    dure_home.mkdir(mode=0o700)
+    (dure_home / 'agents.json').write_text(json.dumps({'version': 4, 'agents': [{
+        'id': f'{SESSION}-agent', 'name': AGENT, 'project': project.name, 'provider': 'claude',
+        'sessionId': SESSION, 'runtimeBinding': {
+            'schemaVersion': 1, 'runtime': 'hmux_managed_v1', 'source': 'local', 'hostId': 'local',
+            'sessionId': SESSION, 'workspaceId': WORKSPACE, 'stopFence': {
+                'runnerPrincipal': fence['runner_principal'], 'runnerInstance': fence['runner_instance'],
+                'channelEpoch': str(fence['channel_epoch']), 'hostInstanceId': fence['host_instance_id'],
+                'terminalEpoch': fence['terminal_epoch']}}}]}))
 
     def report(activity):
         report = {'request_id': f'claude-dialog-answer-{activity}-{time.monotonic_ns()}', 'identity_only': False,
@@ -179,6 +194,17 @@ def main(through_shell):
         """Keys in the agent's terminal, one write per call, as a person types them."""
         command('send-keys', '-t', SESSION, '--workspace', WORKSPACE,
                 '--expected-fence-json', json.dumps(fence), *keys)
+
+    def dure(*arguments):
+        """A lead's `dure` command to Claude, through this checkout's CLI and Hmux."""
+        done = subprocess.run(['node', str(DURE_CLI), *arguments],
+                              env={**env, 'DURE_APP_CHANNEL': 'stable', 'DURE_HMUX_BIN': cli},
+                              cwd=root, capture_output=True, text=True, timeout=60)
+        return {'exit': done.returncode, 'draftPending': 'hmux_input_draft_pending' in done.stderr,
+                'output': (done.stdout + done.stderr)[-400:]}
+
+    def account_mode():
+        return json.loads((home / '.claude' / 'settings.json').read_text())['permissions'].get('defaultMode')
 
     def send_brief(outcome):
         """A fresh agent's brief through the Host's agent-prompt admission, as the app's spawn sends it."""
@@ -207,6 +233,10 @@ def main(through_shell):
         except AssertionError:
             raise AssertionError({'failure': 'the Host dropped the dialog Claude reported as it started',
                                   'steps': {**steps, 'afterFirstReport': snapshot()}}) from None
+        # A lead's Enter and message wait for the person instead of answering it.
+        steps['leadWhileDialogOpen'] = {'enter': dure('enter', AGENT, '--draft-wait', '1'),
+                                        'send': dure('send', AGENT, '--draft-wait', '1', 'Status?'),
+                                        'accountMode': account_mode(), **snapshot()}
         # The brief waits out the dialog instead of being typed into it.
         brief = {}
         sender = threading.Thread(target=send_brief, args=(brief,), daemon=True)
@@ -251,9 +281,19 @@ def main(through_shell):
         report('working')  # Claude's UserPromptSubmit.
         steps['promptAfterReport'] = snapshot()
 
+        steps['accountModeAtEnd'] = account_mode()
+
         failures = []
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
+        lead = steps['leadWhileDialogOpen']
+        for name in ('enter', 'send'):
+            if lead[name]['exit'] == 0 or not lead[name]['draftPending']:
+                failures.append(f'dure {name} was not refused while the dialog was open')
+        if lead['programStatus'] != 'blocked' or not lead['offerOnScreen'] or lead['accountMode'] != 'default':
+            failures.append("a lead's dure enter or dure send answered the dialog")
+        if steps['accountModeAtEnd'] != 'default':
+            failures.append("the account's permission mode changed")
         waiting = steps['briefWhileDialogOpen']
         if not waiting['waiting'] or waiting['apiPrompts']:
             failures.append('the brief did not wait while the dialog was open')

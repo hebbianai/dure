@@ -1125,6 +1125,7 @@ pub fn run_from_arguments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
 
     fn identity() -> RelayIdentity {
         RelayIdentity::new("runtime-1".into(), "query-1".into(), "relay-1".into()).unwrap()
@@ -1288,8 +1289,7 @@ mod tests {
     fn relay_session(child_script: &str, host: impl FnOnce(&mut UnixStream)) -> RelayCompletion {
         let root = tempfile::tempdir().unwrap();
         let command = root.path().join("claude");
-        fs::write(&command, format!("#!/bin/sh\n{child_script}\n")).unwrap();
-        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+        write_fixture_executable(&command, format!("#!/bin/sh\n{child_script}\n"));
         let metadata = fs::symlink_metadata(&command).unwrap();
         let launch = serde_json::to_vec(&json!({
             "command": command,

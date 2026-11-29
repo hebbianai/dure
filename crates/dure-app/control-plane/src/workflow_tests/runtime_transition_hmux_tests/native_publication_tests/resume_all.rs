@@ -74,15 +74,13 @@ async fn resume_all_restores_each_agent_after_its_host_ends() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let starts = root.path().join("provider-starts");
     let provider = root.path().join("codex-fixture");
-    fs::write(
+    write_fixture_executable(
         &provider,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec sleep 120\n",
             starts.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
 

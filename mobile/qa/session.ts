@@ -62,6 +62,7 @@ const chat = createChatView({
 	queueKey: "session-qa",
 	terminalEpoch: "terminal-qa",
 	...chatFixture.options,
+	copyText: async () => true,
 	openTerminal: () => {},
 	fallBack: () => {},
 });

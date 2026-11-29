@@ -40,16 +40,14 @@ async fn launch_init_scripts_execute_before_first_navigation_in_owned_and_shared
     let executable = scripts.join("chromium");
     let chromium = PathBuf::from(std::env::var("DURE_BROWSER_TEST_CHROMIUM").unwrap());
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-    std::fs::write(
+    write_fixture_executable(
         &executable,
         format!(
             "#!/bin/sh\nprintf 'launch\\n' >> {}\nexec {} \"$@\"\n",
             quote(&marker),
             quote(&chromium)
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {

@@ -24,11 +24,10 @@ struct NativeRecovery {
 /// Host knows its conversation.
 async fn native_recovery(key: &str) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 300\n",
-    )
-    .unwrap();
+    );
     make_fixture_mutation_authority(&mut state);
     let directory = state
         .descriptor
@@ -592,6 +591,67 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
     .unwrap();
 }
 
+/// When the backend's inbox wake asks the Host to hold its prompt: only
+/// while the Host shows a typed limit and the app's latest usage reading
+/// found that login's window used up, until that window resets. It reads no
+/// recovery policy, so an Agent without recovery is held the same way.
+async fn wake_hold_until(
+    state: &ServiceState,
+    source: &WorkflowSessionGenerationV1,
+) -> Option<i64> {
+    crate::interaction_wake::recorded_limit_reset(
+        state,
+        &RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+        source,
+        &host(state, source).await,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn an_inbox_wake_is_held_only_until_a_recorded_reset_uses_real_hmux() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        ..
+    } = native_recovery("wake-hold").await;
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
+    assert_eq!(
+        wake_hold_until(&state, &source).await,
+        None,
+        "a limit without a usage reading holds nothing"
+    );
+    let reset_at_ms = (now_ms().unwrap() / 1000 + 60 * 60) * 1000;
+    record_full_window(&state, reset_at_ms);
+    assert_eq!(wake_hold_until(&state, &source).await, Some(reset_at_ms));
+    record_full_window(&state, (now_ms().unwrap() / 1000 - 60) * 1000);
+    assert_eq!(
+        wake_hold_until(&state, &source).await,
+        None,
+        "a reset that has passed holds nothing"
+    );
+    record_full_window(&state, reset_at_ms);
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::ProviderError));
+    assert_eq!(
+        wake_hold_until(&state, &source).await,
+        None,
+        "a turn that failed for another reason holds nothing"
+    );
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-wake-hold-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_usage_limit_continues_after_the_reset_uses_real_hmux() {
@@ -791,11 +851,10 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("failed-turn-native-agent").unwrap();
     let source = launch(&state, &hmux, "failed-turn-native-source").await;

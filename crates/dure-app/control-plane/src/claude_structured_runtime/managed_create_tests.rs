@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use dure_app::AgentIdV1;
 use hmux_client::{
     EndpointDescriptor, EndpointKind, MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND,
@@ -107,14 +108,12 @@ fn managed_create_descriptor() -> SessionDescriptor {
 async fn managed_create_pending_is_not_collapsed_into_a_terminal_rejection() {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("fake-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         format!(
             "#!/bin/sh\ncat >> \"$0.requests\"\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\ncase \"$2\" in\n  {MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}) exec cat \"$0.advance\" ;;\n  *) exit 64 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     write_frame(
         &runtime.with_extension("advance"),
         &ManagedCreateAdvanceBrokerResponse::Pending,
@@ -205,12 +204,10 @@ async fn managed_create_pending_is_not_collapsed_into_a_terminal_rejection() {
 async fn prepared_stop_lookup_never_invokes_the_runtime() {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("fake-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\nexec cat \"$0.reconcile\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let configuration = ClaudeStructuredRuntimeConfiguration {
         backend_generation: "backend-stop-test".into(),
         hmux_runtime: runtime.clone(),

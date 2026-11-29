@@ -276,7 +276,7 @@ async fn cleared_terminal() -> ClearedTerminal {
     let stop_calls = root.path().join("cleared-stop-calls");
     let hmux = state.hmux_identity.executable_path.clone();
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         format!(
             "#!/bin/sh\ncase \"${{2:-}}\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat '{}';;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) printf x >> '{}'; cat '{}';;\n  *) exit 64;;\nesac\n",
@@ -284,9 +284,7 @@ async fn cleared_terminal() -> ClearedTerminal {
             stop_calls.display(),
             stopped_path.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     state.hmux_identity =
         resolve_hmux_toolchain_identity(&hmux, &hmux_runtime, &state.hmux_identity.discovery_root)
             .unwrap();

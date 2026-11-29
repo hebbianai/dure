@@ -386,8 +386,11 @@ An agent whose last turn stopped at its provider's limit shows `error:usage_limi
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`; Claude reports its 5-hour, weekly and per-model limits as
 `rate_limit`). Do not send it work before the limit resets: that message starts
-a turn that stops the same way. The reset alone does not wake it, so it stays at
-the limit until recovery or someone sends it input after the reset.
+a turn that stops the same way. On current Hosts a `--track` message waits
+instead while this machine's usage readings show the limit has not reset; its
+wake is held until then and delivered within minutes after the reset, which
+wakes the agent. Without such a message the reset alone does not wake it, so it
+stays at the limit until recovery or someone sends it input after the reset.
 
 ## Find and recover an existing Run
 
@@ -1053,9 +1056,11 @@ Enter clears a draft; erased text does not. A prompt clears when the agent moves
 past it. Retry later or send a `--track` message; do not resend with
 `--ignore-draft` unless the user asks, since that text would answer the prompt.
 A target whose runtime predates the guard receives ordinary input with a stderr
-warning; restarting that session enables the guard. `dure enter` and `dure
-send-keys` are not guarded: an Enter they write answers an open question,
-approval prompt or dialog with whatever it has selected (#910).
+warning; restarting that session enables the guard. `dure enter` waits for the
+same guard before its Enter, and text sent with `--no-enter` counts as a draft
+there that no wait clears: once `dure read` shows only that text at the prompt,
+submit it with `dure enter --ignore-draft`. `dure send-keys` is not guarded: an Enter it writes answers an open
+question, approval prompt or dialog with whatever it has selected (#887).
 
 ## Tell the person something
 

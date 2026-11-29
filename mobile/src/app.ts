@@ -2196,16 +2196,24 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  async function copySessionInfo(sessionId: string, text: string): Promise<void> {
+  /**
+   * Put text on the clipboard. A refusal says so in the banner and points at
+   * selecting by hand: every copy control sits on text that stays selectable.
+   */
+  async function copyText(text: string): Promise<boolean> {
     try {
       const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeText(text);
-      if (state.rowInfo?.sessionId !== sessionId) return;
-      setState({ rowInfo: { sessionId, copied: true }, banner: undefined });
+      return true;
     } catch {
-      // The values on the sheet are selectable; that is the copy that always works.
       setState({ banner: t("복사하지 못했습니다 — 길게 눌러 선택하세요") });
+      return false;
     }
+  }
+
+  async function copySessionInfo(sessionId: string, text: string): Promise<void> {
+    if (!(await copyText(text)) || state.rowInfo?.sessionId !== sessionId) return;
+    setState({ rowInfo: { sessionId, copied: true }, banner: undefined });
   }
 
   /**
@@ -3899,16 +3907,9 @@ export function startApp(root: HTMLElement): () => void {
   async function copyPublicKey(id: string): Promise<void> {
     if (state.screen.kind !== "keys" || state.screen.serverId !== id) return;
     const line = state.screen.publicKey;
-    if (line === undefined) return;
-    try {
-      const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
-      await writeText(line);
-      if (state.screen.kind !== "keys" || state.screen.serverId !== id) return;
-      setState({ screen: { ...state.screen, copied: true }, banner: undefined });
-    } catch {
-      // The selectable block above the button is the copy that always works.
-      setState({ banner: t("복사하지 못했습니다 — 길게 눌러 선택하세요") });
-    }
+    if (line === undefined || !(await copyText(line))) return;
+    if (state.screen.kind !== "keys" || state.screen.serverId !== id) return;
+    setState({ screen: { ...state.screen, copied: true }, banner: undefined });
   }
 
   async function saveHostKey(id: string, role: KeyRole): Promise<void> {
@@ -4381,6 +4382,7 @@ export function startApp(root: HTMLElement): () => void {
       queueKey: key,
       terminalEpoch: screenState.session.terminal_epoch,
       ...chatChannel(screenState, key),
+      copyText,
       openTerminal: () => switchSessionView("terminal"),
       fallBack: fallback => {
         // Said once, in a toast, as the screen goes to the terminal; the chat
@@ -4417,6 +4419,7 @@ export function startApp(root: HTMLElement): () => void {
     agentChat = createAgentChatView({
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) => ipc.hubAgentChatAction(source.id, target, action),
+      copyText,
       watch: watched ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
     agentChatKey = key;

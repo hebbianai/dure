@@ -189,7 +189,19 @@ fn native_managed_dure_command_preserves_semantic_submit() {
         run_dure(&["send", "command-input", "status"], None)?;
         run_dure(&["enter", "command-input"], None)?;
         run_dure(&["send", "command-input", "draft", "--no-enter"], None)?;
-        run_dure(&["enter", "command-input"], None)?;
+        // The Host counts text left unsubmitted as the person's draft, so a
+        // guarded Enter refuses it with nothing written.
+        let guarded = invoke_dure(&["enter", "command-input", "--draft-wait", "0"], None)?;
+        if guarded.status.success()
+            || !String::from_utf8_lossy(&guarded.stderr).contains("hmux_input_draft_pending")
+        {
+            return Err(format!(
+                "a guarded Enter was not refused over an unsubmitted draft: status={} stderr={}",
+                guarded.status,
+                String::from_utf8_lossy(&guarded.stderr),
+            ));
+        }
+        run_dure(&["enter", "command-input", "--ignore-draft"], None)?;
         let prompt_file = state.path().join("prompt.txt");
         std::fs::write(&prompt_file, "from-file\n한글\n")
             .map_err(|error| format!("write file input: {error}"))?;
@@ -206,7 +218,7 @@ fn native_managed_dure_command_preserves_semantic_submit() {
             &["send", "command-input", "--stdin", "--no-enter", "--json"],
             Some(&prompt_file),
         )?;
-        run_dure(&["enter", "command-input"], None)?;
+        run_dure(&["enter", "command-input", "--ignore-draft"], None)?;
         let text_screen = wait_for_exact_markers(
             "file_and_stdin_submit",
             ["COMMAND_INPUT_SUBMITTED:5:[dure send · unregistered] from-stdin\\n한글\\n"],
@@ -271,7 +283,7 @@ fn native_managed_dure_command_preserves_semantic_submit() {
     );
     assert!(
         screen.contains("COMMAND_INPUT_SUBMITTED:3:[dure send · unregistered] draft"),
-        "a later semantic Enter did not submit the preserved draft: {screen}"
+        "a later --ignore-draft Enter did not submit the preserved draft: {screen}"
     );
     assert_eq!(
         screen

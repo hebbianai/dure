@@ -8,6 +8,7 @@ import type {
 import {
   isTerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
+import { convertedPaneLineageParameter } from "@/lib/terminal/paneBindingLineage";
 import { sameTerminalEnvironment } from "@/lib/terminal/terminalEnvironmentEquality";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { paneContentComponent } from "@/lib/workspace/layout/persistedPaneLayout";
@@ -300,7 +301,16 @@ export function projectHmuxManagedAgentPaneLayout(
   sourceDefinition.id = promotion.targetPanelId;
   sourceDefinition.contentComponent = "agent";
   sourceDefinition.title = promotion.agentName;
-  sourceDefinition.params = { agentRef: { agentId: promotion.agentId } };
+  // The shell goes on as the Agent: its pane keeps the Sessions it showed,
+  // with the one it showed until now, so the shell's Runs stay its own.
+  sourceDefinition.params = {
+    agentRef: { agentId: promotion.agentId },
+    ...convertedPaneLineageParameter(
+      recordOf(sourceDefinition.params) ?? {},
+      promotion.agentId,
+      target,
+    ),
+  };
   panels[promotion.targetPanelId] = sourceDefinition;
   // Already accepted legacy promotions retain their recorded target ID.
   if (promotion.sourcePanelId !== promotion.targetPanelId) {

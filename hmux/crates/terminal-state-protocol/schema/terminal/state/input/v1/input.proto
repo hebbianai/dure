@@ -46,6 +46,17 @@ message ExistingConversationPromptTarget {
   // open question, approval or other attention and the person's unsent input
   // still refuse it. Hosts that predate the field admit only a ready prompt.
   bool accepts_input_while_working = 3;
+  // The sender delivers a message from another agent or an automation, such
+  // as an inbox wake, and knows that the provider's usage limit lasts until
+  // this Unix millisecond. While the provider's last turn stopped at its usage
+  // or rate limit, nobody has typed into the terminal since, and that time
+  // has not passed, the Host holds the prompt, refusing it with
+  // INPUT_REFUSAL_REASON_PROVIDER_LIMIT, so it is not spent on a turn that
+  // would stop the same way. Zero declares nothing and is admitted as before:
+  // the person's own input, the conversation owner's continuation, and a
+  // message whose sender does not know when the limit resets. Hosts that
+  // predate the field admit the prompt as before.
+  uint64 limit_hold_until_unix_ms = 4;
 }
 message KeyInputIntent {
   string key = 1;
@@ -147,6 +158,11 @@ enum InputRefusalReason {
   // one, or controller input reached the PTY after it was raised. Nothing
   // was written; the attention may already have been answered.
   INPUT_REFUSAL_REASON_ATTENTION_CHANGED = 8;
+  // An agent prompt that declared limit_hold_until_unix_ms found the
+  // provider's last turn stopped at its usage or rate limit before that time.
+  // Nothing was written; the sender may retry once the limit resets or the
+  // conversation continues. Only a prompt that declared the hold receives it.
+  INPUT_REFUSAL_REASON_PROVIDER_LIMIT = 9;
 }
 
 message InputFailed {

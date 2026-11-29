@@ -119,6 +119,11 @@ impl InputAdmission {
                         // additive prompt behaviour.
                         accepts_input_while_working: target.accepts_input_while_working
                             && agent_prompt_while_working,
+                        // Honoured without negotiation: it only ever holds
+                        // a prompt back, and only a sender that declared it
+                        // is told why.
+                        limit_hold_until_unix_ms: (target.limit_hold_until_unix_ms != 0)
+                            .then_some(target.limit_hold_until_unix_ms),
                     },
                     Duration::ZERO,
                 )
@@ -146,8 +151,8 @@ impl InputAdmission {
 
     /// The write an accepted Enter of this input arrived in, as far as the
     /// Host can tell. Ordinary input is unguarded: a person typing in an
-    /// attached terminal, but also `hmux send-keys`, `dure enter` and a
-    /// `dure send` that skips or falls back from its draft guard. Every
+    /// attached terminal, but also `hmux send-keys` and a `dure send` or
+    /// `dure enter` that skips or falls back from its draft guard. Every
     /// admitted kind writes for a sender. An attention answer records no
     /// submit (its keys are a write only), so it never reaches the Host as
     /// one.
@@ -172,13 +177,16 @@ impl InputAdmission {
         }
     }
 
-    /// Names why an agent prompt was not written. An unsubmitted draft
-    /// refuses a prompt to an existing conversation: say so, so the sender
-    /// learns the agent reads its inbox once that input is submitted rather
-    /// than that the provider runtime changed, and count the prompt among
-    /// those the draft holds back. Returns the projection to publish when
-    /// that count changed. A fresh prompt keeps its own reason: any earlier
-    /// write has used its one-shot authority.
+    /// Names why an agent prompt was not written. A message from another
+    /// agent that waits out the provider's limit says so
+    /// (`SessionHost::holds_agent_prompt`); only a sender that declared the
+    /// hold gets that reason. An unsubmitted draft refuses a prompt to an
+    /// existing conversation: say so, so the sender learns the agent reads
+    /// its inbox once that input is submitted rather than that the provider
+    /// runtime changed, and count the prompt among those the draft holds
+    /// back. Returns the projection to publish when that count changed. A
+    /// fresh prompt keeps its own reason: any earlier write has used its
+    /// one-shot authority.
     #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn agent_prompt_refusal(
         &self,
@@ -189,6 +197,11 @@ impl InputAdmission {
         let Self::AgentPrompt(prompt) = self else {
             return (reason, None);
         };
+        if reason == OperationReceiptReason::AgentRuntimeChanged
+            && matches!(host.holds_agent_prompt(fence, &prompt.target), Ok(true))
+        {
+            return (OperationReceiptReason::ProviderLimit, None);
+        }
         if reason != OperationReceiptReason::AgentRuntimeChanged
             || !matches!(
                 prompt.target,

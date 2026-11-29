@@ -42,8 +42,7 @@ async fn unbound_source_close_excludes_late_checkout_preparation_real_hmux() {
     let owner = shell_checkout_identity(&hmux.discovery, &identity);
     assert_eq!(state.store.session_checkout(&owner).await.unwrap(), None);
     let rejected_runtime = hmux.root.join("unbound-rejected-stop");
-    fs::write(&rejected_runtime, "#!/bin/sh\nexit 71\n").unwrap();
-    fs::set_permissions(&rejected_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&rejected_runtime, "#!/bin/sh\nexit 71\n");
     let closer = dure_session_runtime::CheckoutSessionRuntime::at_root(
         state.store.as_ref().clone(),
         rejected_runtime,
@@ -100,8 +99,7 @@ pub(super) async fn reject_stop_and_observe_origin(
     // Fail only this fixture's stop transport, before it can touch the provider.
     // Logical close must retain its admission even when runtime stop fails.
     let rejected_runtime = hmux.root.join("rejected-stop-runtime");
-    fs::write(&rejected_runtime, "#!/bin/sh\nexit 71\n").unwrap();
-    fs::set_permissions(&rejected_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&rejected_runtime, "#!/bin/sh\nexit 71\n");
     let closer = dure_session_runtime::CheckoutSessionRuntime::at_root(
         state.store.as_ref().clone(),
         rejected_runtime,
