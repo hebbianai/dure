@@ -1,7 +1,8 @@
 use prost::Message;
 use terminal_state_protocol::{
-    AgentPromptInputIntent, ExistingConversationPromptTarget, FreshAgentPromptTarget, InputFailed,
-    InputFailureReason, InputIntent, InputReceipt, InputWrittenToPty, KeyInputIntent,
+    AgentPromptInputIntent, DraftGuardedInputIntent, ExistingConversationPromptTarget,
+    FreshAgentPromptTarget, InputFailed, InputFailureReason, InputIntent, InputReceipt,
+    InputWrittenToPty, KeyInputIntent, MAX_DRAFT_GUARDED_KEYS,
     ProcessObservedFreshAgentPromptTarget, ResizeAppliedToTerminal, ResizeReceipt,
     TerminalStateRecord, TextInputIntent, WheelAppliedToViewport, WheelReceipt, WheelWrittenToPty,
     agent_prompt_input_intent, decode_record, encode_record, encode_record_for_minor, input_intent,
@@ -374,4 +375,90 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
     assert!(validate_input_intent(&prompt(1, "codex", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "codex", "")).is_err());
+}
+
+#[test]
+fn draft_guarded_keys_are_bounded_valid_keys_and_stand_in_for_text() {
+    let key = |name: &str, modifiers| KeyInputIntent {
+        key: name.into(),
+        code: name.into(),
+        modifiers,
+        repeat: false,
+    };
+    let guarded = |keys: Vec<KeyInputIntent>| InputIntent {
+        intent: Some(input_intent::Intent::DraftGuarded(
+            DraftGuardedInputIntent {
+                utf8: Vec::new(),
+                submit: false,
+                admission_wait_ms: 1_000,
+                keys,
+            },
+        )),
+    };
+
+    validate_input_intent(&guarded(vec![key("ArrowDown", 0), key("Enter", 0)])).unwrap();
+    validate_input_intent(&guarded(vec![key("Enter", 0); MAX_DRAFT_GUARDED_KEYS])).unwrap();
+    for invalid in [
+        Vec::new(),
+        vec![key("Enter", 0); MAX_DRAFT_GUARDED_KEYS + 1],
+        vec![key("Enter", 1 << 12)],
+        vec![key("", 0)],
+    ] {
+        assert!(validate_input_intent(&guarded(invalid)).is_err());
+    }
+}
+
+#[test]
+fn a_draft_guarded_lone_escape_never_runs_into_the_next_key() {
+    let key = |name: &str, code: &str, modifiers| KeyInputIntent {
+        key: name.into(),
+        code: code.into(),
+        modifiers,
+        repeat: false,
+    };
+    let guarded = |keys: Vec<KeyInputIntent>, submit| InputIntent {
+        intent: Some(input_intent::Intent::DraftGuarded(
+            DraftGuardedInputIntent {
+                utf8: b"draft".to_vec(),
+                submit,
+                admission_wait_ms: 0,
+                keys,
+            },
+        )),
+    };
+    let escape = key("Escape", "Escape", 0);
+    let enter = key("Enter", "Enter", 0);
+
+    // A lone ESC that ends the write is read as Escape.
+    validate_input_intent(&guarded(vec![escape.clone()], false)).unwrap();
+    validate_input_intent(&guarded(vec![enter.clone(), escape.clone()], false)).unwrap();
+    // A digit or bracket without Ctrl is itself.
+    validate_input_intent(&guarded(vec![key("3", "Digit3", 0)], true)).unwrap();
+    // Followed by anything in the same write it would read as Alt plus that
+    // key: Escape then Enter is Alt+Enter, a newline rather than a submit.
+    for (case, keys, submit) in [
+        ("Escape Enter", vec![escape.clone(), enter.clone()], false),
+        ("Escape, submit", vec![escape.clone()], true),
+        (
+            "Escape by key name, ArrowUp",
+            vec![key("Escape", "", 0), key("ArrowUp", "ArrowUp", 0)],
+            false,
+        ),
+        (
+            "Alt+Escape Enter",
+            vec![key("Escape", "Escape", 2), enter.clone()],
+            false,
+        ),
+        ("Ctrl+3, submit", vec![key("3", "Digit3", 4)], true),
+        (
+            "Ctrl+[ Enter",
+            vec![key("[", "BracketLeft", 4), enter],
+            false,
+        ),
+    ] {
+        assert!(
+            validate_input_intent(&guarded(keys, submit)).is_err(),
+            "accepted {case}"
+        );
+    }
 }

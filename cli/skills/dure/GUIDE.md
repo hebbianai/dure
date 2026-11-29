@@ -1059,8 +1059,11 @@ A target whose runtime predates the guard receives ordinary input with a stderr
 warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
 there that no wait clears: once `dure read` shows only that text at the prompt,
-submit it with `dure enter --ignore-draft`. `dure send-keys` is not guarded: an Enter it writes answers an open
-question, approval prompt or dialog with whatever it has selected (#887).
+submit it with `dure enter --ignore-draft`. `dure send-keys` waits for the same guard before each Enter
+and writes it with the keys before it as one guarded write; keys after the last Enter, such as `C-c`,
+`Escape` or arrows, go as typed. Send `Escape` on its own (`dure send-keys worker Escape`, then
+`dure send-keys worker Up Enter`), and `--ignore-draft` writes everything as typed, where Enter answers
+what is open.
 
 ## Tell the person something
 

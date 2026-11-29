@@ -55,7 +55,7 @@ impl InputAdmission {
         process_observed_agent_prompt: bool,
         agent_prompt_while_working: bool,
         host_provider_id: &str,
-        draft_guarded_input: bool,
+        draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
         attention_response_input: bool,
     ) -> Result<Self, &'static str> {
         use terminal_state_protocol::{agent_prompt_input_intent, input_intent};
@@ -72,14 +72,14 @@ impl InputAdmission {
             };
         }
         if let input_intent::Intent::DraftGuarded(guarded) = intent {
-            // Never degrade to an ordinary write: an unnegotiated guard is an
-            // authorization refusal, not an unguarded paste.
-            return if draft_guarded_input {
-                Ok(Self::DraftGuarded {
+            // Never degrade to an ordinary write: an unnegotiated guard, or
+            // keys the attachment did not negotiate, is an authorization
+            // refusal, not an unguarded paste.
+            return match draft_guarded_input.missing_capability(!guarded.keys.is_empty()) {
+                Some(capability) => Err(capability),
+                None => Ok(Self::DraftGuarded {
                     wait: Duration::from_millis(u64::from(guarded.admission_wait_ms)),
-                })
-            } else {
-                Err(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
+                }),
             };
         }
         let input_intent::Intent::AgentPrompt(prompt) = intent else {

@@ -1,4 +1,5 @@
 use hmux_host::local_protocol::AgentPromptCapabilitySelection;
+use hmux_runtime_contract::DraftGuardedInput;
 use terminal_state_protocol::{
     TerminalStateRecord, decode_record, terminal_state_record, viewport_intent,
 };
@@ -12,7 +13,7 @@ pub(crate) struct IngressPermissions<'a> {
     pub(crate) agent_prompt: Option<AgentPromptCapabilitySelection>,
     pub(crate) process_observed_agent_prompt: bool,
     pub(crate) agent_prompt_while_working: bool,
-    pub(crate) draft_guarded_input: bool,
+    pub(crate) draft_guarded_input: DraftGuardedInput,
     pub(crate) attention_response_input: bool,
     pub(crate) wheel: bool,
     pub(crate) default_colors: bool,
@@ -67,7 +68,11 @@ pub(crate) fn decode_upstream(
                 permissions.process_observed_agent_prompt,
                 permissions.agent_prompt_while_working,
                 permissions.host_provider_id,
-                permissions.input && permissions.draft_guarded_input,
+                if permissions.input {
+                    permissions.draft_guarded_input
+                } else {
+                    DraftGuardedInput::Unavailable
+                },
                 permissions.input && permissions.attention_response_input,
             ))
         }
