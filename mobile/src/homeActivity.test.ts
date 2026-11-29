@@ -59,7 +59,7 @@ function draw(
 		emptyMessage: "",
 		opening,
 		// An ended row folds under Ended; these read its mark, so it is open.
-		endedOpen: ["Dure"],
+		foldsOpen: ["ended:Dure"],
 	};
 	return renderHomeScreen(model, actions).querySelector(".session-row__lead")!;
 }

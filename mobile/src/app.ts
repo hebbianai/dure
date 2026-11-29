@@ -1,6 +1,7 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { activatedApproval, activatedRow, type PushActivation } from "./pushActivation";
+import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import type { HomeMenuSection } from "./homeViewMenu";
@@ -141,7 +142,7 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
-import { type NeedsYouCard, projectHome } from "./homeProjection";
+import { type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
@@ -582,9 +583,9 @@ interface State {
   desktop?: string;
   homeOptions?: SpacesViewOptions;
   homeMenu?: HomeMenuSection;
-  /** The home groups, by key, whose Ended fold the person opened while the
+  /** The home folds, by key (`HomeFold.key`), the person opened while the
    * app runs. Presentation state, like the selected tab. */
-  homeEndedOpen?: readonly string[];
+  homeFoldsOpen?: readonly string[];
   /**
    * The session this phone is attaching to right now.
    *
@@ -723,6 +724,8 @@ const KEYBOARD_MIN_HEIGHT = 120;
 const REPORT_MS = 2500;
 /** The least time between two reconnects a lost connection starts on its own (`reconnectLostTerminal`). */
 const AUTOMATIC_RECONNECT_SPACING_MS = 10_000;
+/** The state home's list is read from (`homeListing`). */
+const HOME_LISTING_KEYS = ["reports", "serverListings", "hubSessions", "hubLayouts"] as const satisfies readonly (keyof State)[];
 
 /**
  * How much of the window the OS keyboard is covering, or 0 when it is down.
@@ -904,6 +907,24 @@ export function startApp(root: HTMLElement): () => void {
     sessionCensus.sync();
   }
 
+  /** What home lists, from every computer and server this phone asked. */
+  function homeListing() {
+    return {
+      census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
+      hubs: Object.values(state.hubSessions),
+      layout: mergeLayouts(state.hubLayouts),
+    };
+  }
+
+  /**
+   * When this phone saw each listed agent come to rest, for the app's whole
+   * life (`nextHomeRests`). In memory only: a rest is timed from what this
+   * phone read, and a sighting kept across launches would date a rest nobody
+   * watched. Updated each time what home lists lands, whichever screen
+   * shows, so home's Idle fold only reads it.
+   */
+  let homeRests: ReadonlyMap<string, RestSighting> = new Map();
+
   /**
    * State without the redraw — for the one caller that must not redraw.
    *
@@ -913,6 +934,11 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     state = { ...state, ...next };
+    // Every write of what home lists passes here, on any screen and with or
+    // without a redraw, so this is where the phone notes who came to rest.
+    if (HOME_LISTING_KEYS.some((key) => key in next)) {
+      homeRests = nextHomeRests(homeRests, homeListing(), Date.now());
+    }
   }
 
   const folderBrowserFlow = createFolderBrowserFlow({
@@ -1590,11 +1616,7 @@ export function startApp(root: HTMLElement): () => void {
    * control screen must never disagree about which branch is open.
    */
   function currentBranch(sessionId: string): string | undefined {
-    return allSessionRows({
-      census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
-      hubs: Object.values(state.hubSessions),
-      layout: mergeLayouts(state.hubLayouts),
-    }).find((row) => row.sessionId === sessionId)?.branch;
+    return allSessionRows(homeListing()).find((row) => row.sessionId === sessionId)?.branch;
   }
 
   /** The live git read wins over the catalog's creation-time branch snapshot. */
@@ -2632,9 +2654,8 @@ export function startApp(root: HTMLElement): () => void {
     const reports = state.reports;
     return renderHomeScreen(
       {
-        census: reports ? mergeSessions(reports, state.serverListings) : [],
-        hubs: Object.values(state.hubSessions),
-        layout: mergeLayouts(state.hubLayouts),
+        ...homeListing(),
+        rests: homeRests,
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         desktop: state.desktop,
@@ -2642,7 +2663,7 @@ export function startApp(root: HTMLElement): () => void {
         viewMenu: state.homeMenu,
         approvalAnswers: state.homeApprovals,
         finishedAnswers: finalResponses.lines(),
-        endedOpen: state.homeEndedOpen,
+        foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
         selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
         // Not having asked and having asked and found nothing are different
@@ -2671,8 +2692,8 @@ export function startApp(root: HTMLElement): () => void {
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeApproval(card, choice),
         readFinished: (cards) => finalResponses.observe(cards),
-        setEndedOpen: (group, open) =>
-          setState({ homeEndedOpen: (open ? withKey : withoutKey)(state.homeEndedOpen ?? [], group) }),
+        setFoldOpen: (fold, open) =>
+          setState({ homeFoldsOpen: (open ? withKey : withoutKey)(state.homeFoldsOpen ?? [], fold) }),
       },
     );
   }
@@ -4659,7 +4680,7 @@ export function startApp(root: HTMLElement): () => void {
     return projectedHome().groups.map(group => ({
       key: group.key,
       label: group.label,
-      rows: [...group.rows, ...group.ended].filter(
+      rows: [...group.rows, ...group.folds.flatMap(fold => fold.rows)].filter(
         ({row}) => row.sessionId === currentId || sourceOpenable(row.source),
       ),
     })).filter(group => group.rows.length > 0);
@@ -4667,11 +4688,8 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
   function projectedHome() {
-    return projectHome({
-      census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
-      hubs: Object.values(state.hubSessions),
-      layout: mergeLayouts(state.hubLayouts),
-    }, state.homeOptions ?? loadHomeViewOptions(), Date.now());
+    return projectHome({ ...homeListing(), rests: homeRests },
+      state.homeOptions ?? loadHomeViewOptions(), Date.now());
   }
 
   /** The approval sheet, as every surface that answers an approval asks it. */

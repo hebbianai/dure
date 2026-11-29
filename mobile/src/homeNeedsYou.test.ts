@@ -96,7 +96,7 @@ function model(sessions: HubProbeSession[], reachable = true): CensusModel {
 }
 
 const cardsOf = (sessions: HubProbeSession[], reachable = true) =>
-	needsYou(homeRows(model(sessions, reachable)).rows);
+	needsYou(homeRows(model(sessions, reachable), now).rows);
 
 describe("needsYou", () => {
 	it("lists every agent only a person can move forward, across Spaces, newest wait first, and nothing else", () => {
@@ -130,7 +130,7 @@ describe("needsYou", () => {
 			["errored", "error"],
 			["question", "input"],
 		]);
-		const rows = homeRows(model(sessions)).rows;
+		const rows = homeRows(model(sessions), now).rows;
 		const row = (id: string) => rows.find((view) => view.row.sessionId === id);
 		expect(row("limited")?.need).toBeUndefined();
 		// The row says when it continues; a row listed for a person says why.

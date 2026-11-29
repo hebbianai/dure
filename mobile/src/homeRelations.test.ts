@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderHomeScreen, type CensusModel } from "./censusView";
-import { homeRows, needsYou, recentlyFinished } from "./homeProjection";
+import type { RestSighting } from "@/lib/agents/agentIdle";
+import { homeRows, needsYou, nextHomeRests, recentlyFinished } from "./homeProjection";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 
@@ -60,7 +61,7 @@ function model(sessions: HubProbeSession[]): CensusModel {
 	};
 }
 
-const rowsOf = (sessions: HubProbeSession[]) => homeRows(model(sessions)).rows;
+const rowsOf = (sessions: HubProbeSession[]) => homeRows(model(sessions), now).rows;
 const agentOf = (sessions: HubProbeSession[], id: string) =>
 	rowsOf(sessions).find((view) => view.row.sessionId === `session-${id}`)?.agent;
 
@@ -164,7 +165,7 @@ describe("home relations", () => {
 		const exited = (id: string, manager?: string, patch: Partial<HubProbeSession> = {}) =>
 			session(id, "exited", manager, { ready: false, lifecycle: "exited", ...patch });
 		const folded = (sessions: HubProbeSession[]) =>
-			rowsOf(sessions).flatMap((view) => (view.foldsAsEnded ? [view.row.sessionId] : []));
+			rowsOf(sessions).flatMap((view) => (view.fold?.kind === "ended" ? [view.row.sessionId] : []));
 
 		expect(folded([session("lead", "working"), exited("worker", "lead"), exited("lone")]))
 			.toEqual(["session-lone"]);
@@ -180,6 +181,69 @@ describe("home relations", () => {
 		// The Host's word that a session ended outranks an older word about it.
 		expect(folded([session("stale", "waiting", undefined, { ready: false, lifecycle: "exited" })]))
 			.toEqual(["session-stale"]);
+	});
+
+	/**
+	 * Idle is the same whole-tree rule over the rows this phone saw resting
+	 * for over an hour: a lead folds only with everything it manages, and
+	 * the tree is dated by its latest rest.
+	 */
+	it("folds a row under Idle only when its whole tree rested for over an hour", () => {
+		const HOUR = 60 * 60 * 1000;
+		/** A row last active `hours` ago, which home has no result for. */
+		const resting = (id: string, hours: number, manager?: string, patch: Partial<HubProbeSession> = {}) =>
+			session(id, "unknown", manager, { ...patch, presentation: { activityAt: now - hours * HOUR, ...patch.presentation } });
+		const folds = (sessions: HubProbeSession[]) => {
+			const listing = model(sessions);
+			const rests = nextHomeRests(new Map(), listing, now);
+			return homeRows({ ...listing, rests }, now).rows.flatMap((view) =>
+				view.fold ? [[view.row.sessionId, view.fold.kind, view.fold.restingSince]] : [],
+			);
+		};
+
+		expect(folds([resting("lead", 5), resting("worker", 3, "lead"), resting("lone", 0.5)])).toEqual([
+			["session-lead", "idle", now - 3 * HOUR],
+			["session-worker", "idle", now - 3 * HOUR],
+		]);
+		// Anything in the tree still at work, or a person needed, keeps it open.
+		expect(folds([resting("lead", 5), session("worker", "working", "lead")])).toEqual([]);
+		expect(folds([resting("lead", 5), session("worker", "input", "lead")])).toEqual([]);
+		// An agent the Host is still starting is not at rest, whatever its mark.
+		expect(folds([resting("lead", 5, undefined, { lifecycle: "starting", ready: false })])).toEqual([]);
+		// A worker that ended under a lead at rest rests with it, and Ended
+		// still takes a tree only when all of it ended.
+		const ended = resting("worker", 2, "lead", { lifecycle: "exited", ready: false });
+		expect(folds([resting("lead", 5), ended]).map(([, kind]) => kind)).toEqual(["idle", "idle"]);
+		expect(folds([ended]).map(([, kind]) => kind)).toEqual(["ended"]);
+	});
+
+	/** What this phone remembers between catalog reads (`nextHomeRests`). */
+	it("times a rest from the read that saw it begin, and dates one it found by the last activity", () => {
+		const MINUTE = 60_000;
+		const read = (previous: ReadonlyMap<string, RestSighting>, sessions: HubProbeSession[], at: number) =>
+			nextHomeRests(previous, model(sessions), at);
+
+		const working = read(new Map(), [session("worker", "working")], now);
+		expect(working.get("agent:agent-worker")).toEqual({ kind: "busy" });
+		const settled = read(working, [session("worker", "waiting")], now + 5 * MINUTE);
+		expect(settled.get("agent:agent-worker")).toEqual({ kind: "settled", at: now + 5 * MINUTE });
+		// Still resting: the first sighting stands.
+		expect(read(settled, [session("worker", "waiting")], now + 50 * MINUTE).get("agent:agent-worker"))
+			.toEqual({ kind: "settled", at: now + 5 * MINUTE });
+		// A computer that went quiet no longer names its agents, so what this
+		// phone saw of them goes; one found resting when it answers again is
+		// dated by its last activity.
+		const quiet = model([session("worker", "waiting")]);
+		const unanswered = nextHomeRests(
+			settled,
+			{ ...quiet, hubs: quiet.hubs.map((hub) => ({ ...hub, reachable: false })) },
+			now + 10 * MINUTE,
+		);
+		expect(unanswered.has("agent:agent-worker")).toBe(false);
+		expect(read(unanswered, [session("worker", "waiting")], now + 20 * MINUTE).get("agent:agent-worker"))
+			.toEqual({ kind: "found", at: now + 20 * MINUTE });
+		// No longer listed: forgotten.
+		expect(read(settled, [], now + 10 * MINUTE).size).toBe(0);
 	});
 
 	it("draws the path over the card and the list row, and what a manager manages under them", () => {

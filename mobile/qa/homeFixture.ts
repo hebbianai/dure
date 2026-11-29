@@ -109,6 +109,49 @@ const finishedAnswers = {
  */
 export type EndedScenario = "none" | "few" | "many";
 
+/**
+ * How many agents rest for over an hour, for the design captures: none, or a
+ * few in the first Space (`withIdle`). Many is the founder's case on its own
+ * listing (`createCatchtypeFixture`).
+ */
+export type IdleScenario = "none" | "few" | "many";
+
+const HOUR = 60 * 60 * 1000;
+
+/** A row the desktop reports in `displayState`, last active `hours` ago. */
+function resting(
+	row: HubProbeSession,
+	displayState: "waiting" | "unknown",
+	hours: number,
+	presentation: HubProbeSession["presentation"] = {},
+): HubProbeSession {
+	return {
+		...row,
+		presentation: {
+			...row.presentation,
+			displayState,
+			activityAt: Date.now() - hours * HOUR,
+			...presentation,
+		},
+	};
+}
+
+/** A few agents in the first Space at rest for over an hour: an import that
+ * reads Status unavailable, a wait with a result older than a day, and a
+ * lead resting with the worker it manages. */
+function withIdle(sessions: HubProbeSession[], scenario: IdleScenario): HubProbeSession[] {
+	if (scenario === "none") return sessions;
+	const rows = [...sessions];
+	rows[3] = resting(rows[3], "unknown", 20);
+	rows[4] = resting(rows[4], "waiting", 30);
+	rows[13] = resting(rows[13], "waiting", 26, { agentId: "qa-idle-lead" });
+	rows[14] = resting(rows[14], "unknown", 3, {
+		agentId: "qa-idle-worker",
+		managerAgentId: "qa-idle-lead",
+	});
+	return rows;
+}
+
 function withEnded(scenario: EndedScenario): HubProbeSession[] {
 	if (scenario === "few") return sessions;
 	if (scenario === "none")
@@ -124,8 +167,11 @@ function withEnded(scenario: EndedScenario): HubProbeSession[] {
 	);
 }
 
-export function createHomeFixture(scenario: EndedScenario = "few"): CensusModel {
-	const sessions = withEnded(scenario);
+export function createHomeFixture(
+	scenario: EndedScenario = "few",
+	idle: IdleScenario = "none",
+): CensusModel {
+	const sessions = withIdle(withEnded(scenario), idle);
 	return {
 		census: [],
 		hubs: [{ hubId: "qa", hubLabel: "QA Mac", reachable: true, sessions }],
@@ -148,5 +194,91 @@ export function createHomeFixture(scenario: EndedScenario = "few"): CensusModel 
 		},
 		viewOptions: loadHomeViewOptions(),
 		finishedAnswers,
+	};
+}
+
+/** The titles of the founder's imported catchtype agents (#924): their
+ * briefs, and the worktree folders of the rest. */
+const CATCHTYPE_IMPORTS = [
+	"Read signing brief",
+	"Read Catchtype task brief",
+	"Read engine grammar brief",
+	"video",
+	"biz",
+	"android",
+	"linux-3",
+	"engine-2",
+	"screen-check",
+	"corpus",
+	"hanyeong",
+	"hanyeong",
+];
+
+/**
+ * The founder's catchtype project as #924 reported it: one agent working,
+ * one waiting since 16 h ago, twelve imports that read Status unavailable,
+ * dated by transcripts from 16 h to 40 days old, and four that ended.
+ */
+export function createCatchtypeFixture(): CensusModel {
+	const row = (
+		id: string,
+		title: string,
+		displayState: "working" | "waiting" | "unknown" | "exited",
+		hours: number,
+		provider: string,
+	): HubProbeSession => ({
+		session_id: id,
+		session_name: title,
+		workspace_id: "catchtype",
+		session_class: "managed",
+		lifecycle: displayState === "exited" ? "exited" : "ready",
+		provider_id: provider,
+		runner_principal: "qa",
+		runner_instance: "i",
+		channel_epoch: "e",
+		host_instance_id: "h",
+		terminal_epoch: "t",
+		capabilities: [],
+		ready: displayState !== "exited",
+		box_id: "this-laptop",
+		box_label: "QA Mac",
+		conversation: displayState === "waiting",
+		presentation: {
+			projectId: "catchtype",
+			projectName: "catchtype",
+			kind: "agent",
+			provider,
+			cwd: "/qa/catchtype",
+			agentId: `agent-${id}`,
+			activityAt: Date.now() - hours * HOUR,
+			displayState,
+		},
+	});
+	const sessions = [
+		row("ct-lead", "Ship the signing build", "working", 0.05, "claude"),
+		row("ct-wait", "Check release notes", "waiting", 16, "codex"),
+		...CATCHTYPE_IMPORTS.map((title, index) =>
+			row(`ct-import-${index}`, title, "unknown", 16 + index * 80, "claude"),
+		),
+		...["Fix pasteboard", "Port keyboard layout", "Audit fonts", "Draft store copy"].map(
+			(title, index) => row(`ct-ended-${index}`, title, "exited", 30 + index * 12, "codex"),
+		),
+	];
+	return {
+		census: [],
+		hubs: [{ hubId: "qa", hubLabel: "QA Mac", reachable: true, sessions }],
+		failures: [],
+		busy: false,
+		emptyMessage: "",
+		layout: {
+			desktop_order: ["catchtype"],
+			placements: Object.fromEntries(
+				sessions.map((row, order) => [
+					row.session_id,
+					{ desktop: "catchtype", project: "catchtype", order, branch: "main" },
+				]),
+			),
+		},
+		viewOptions: loadHomeViewOptions(),
 	};
 }

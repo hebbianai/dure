@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foldsAsEnded, foldsWholeTree } from "@/lib/agents/relations/endedFold";
+import { TREE_FOLDS, treeFoldOf } from "@/lib/agents/relations/endedFold";
 import { buildAgentRelations } from "@/lib/agents/relations/agentRelations";
 
 /** lead › worker › helper, and a lone agent. */
@@ -11,41 +11,59 @@ const relations = buildAgentRelations(
 	],
 );
 const ALL = ["lead", "worker", "helper", "lone"];
+const none = new Set<string>();
+const sets = (patch: { ended?: string[]; idle?: string[]; news?: string[] }) => ({
+	ended: new Set(patch.ended),
+	idle: new Set(patch.idle),
+	news: new Set(patch.news),
+});
 
-describe("foldsAsEnded", () => {
-	it("folds a tree only when every agent in it ended", () => {
-		const facts = { ended: new Set(ALL), news: new Set<string>() };
-		expect(foldsAsEnded(relations, "lead", facts)).toBe(true);
-		expect(foldsAsEnded(relations, "lone", facts)).toBe(true);
+describe("treeFoldOf", () => {
+	it("folds a tree under Ended only when every agent in it ended", () => {
+		const ended = sets({ ended: ALL });
+		expect(treeFoldOf(relations, "lead", ended)).toBe("ended");
+		expect(treeFoldOf(relations, "lone", ended)).toBe("ended");
 
-		const helperLive = { ended: new Set(["lead", "worker", "lone"]), news: new Set<string>() };
-		expect(foldsAsEnded(relations, "lead", helperLive)).toBe(false);
+		const helperLive = sets({ ended: ["lead", "worker", "lone"] });
+		expect(treeFoldOf(relations, "lead", helperLive)).toBeUndefined();
 		// Below its manager, an ended worker's own subtree still decides alone.
-		expect(foldsAsEnded(relations, "worker", helperLive)).toBe(false);
-		expect(foldsAsEnded(relations, "lone", helperLive)).toBe(true);
+		expect(treeFoldOf(relations, "worker", helperLive)).toBeUndefined();
+		expect(treeFoldOf(relations, "lone", helperLive)).toBe("ended");
+	});
+
+	it("folds a tree under Idle when every agent in it is idle", () => {
+		const idle = sets({ idle: ["lead", "worker", "helper"] });
+		expect(treeFoldOf(relations, "lead", idle)).toBe("idle");
+		expect(treeFoldOf(relations, "lone", idle)).toBeUndefined();
+		// A worker that ended under an idle lead rests too: the tree is idle.
+		expect(
+			treeFoldOf(relations, "lead", sets({ idle: ["lead", "worker", "helper"], ended: ["helper"] })),
+		).toBe("idle");
+	});
+
+	it("asks Ended first, since a tree that ended is idle too", () => {
+		expect(treeFoldOf(relations, "lead", sets({ ended: ALL, idle: ALL }))).toBe("ended");
 	});
 
 	it("keeps a tree open while anything in it is news", () => {
-		const ended = new Set(ALL);
-		expect(foldsAsEnded(relations, "lead", { ended, news: new Set(["helper"]) })).toBe(false);
-		expect(foldsAsEnded(relations, "lead", { ended, news: new Set(["lead"]) })).toBe(false);
+		for (const news of ["helper", "lead"]) {
+			expect(treeFoldOf(relations, "lead", sets({ ended: ALL, idle: ALL, news: [news] })))
+				.toBeUndefined();
+		}
 	});
 
-	it("never folds an agent whose state is unknown", () => {
-		expect(foldsAsEnded(relations, "lone", { ended: new Set(), news: new Set() })).toBe(false);
+	it("never folds an agent that is neither ended nor idle", () => {
+		expect(treeFoldOf(relations, "lone", { ended: none, idle: none, news: none }))
+			.toBeUndefined();
 	});
 
 	it("ends on a malformed forest that loops", () => {
 		const loop = { managedBy: (node: string) => (node === "a" ? ["b"] : ["a"]) };
-		expect(foldsAsEnded(loop, "a", { ended: new Set(["a", "b"]), news: new Set() })).toBe(true);
+		expect(treeFoldOf(loop, "a", sets({ ended: ["a", "b"] }))).toBe("ended");
+		expect(treeFoldOf(loop, "a", sets({ idle: ["a"] }))).toBeUndefined();
 	});
-});
 
-describe("foldsWholeTree", () => {
-	it("is the whole-tree rule any fold reads with the nodes it takes", () => {
-		const idle = { takes: new Set(["lead", "worker", "helper"]), news: new Set<string>() };
-		expect(foldsWholeTree(relations, "lead", idle)).toBe(true);
-		expect(foldsWholeTree(relations, "lone", idle)).toBe(false);
-		expect(foldsWholeTree(relations, "lead", { ...idle, news: new Set(["worker"]) })).toBe(false);
+	it("lists Idle before Ended, the order a group's folds follow its rows", () => {
+		expect(TREE_FOLDS).toEqual(["idle", "ended"]);
 	});
 });

@@ -4927,6 +4927,50 @@ describe("페어링한 컴퓨터", () => {
     );
   });
 
+  /**
+   * The app keeps what each catalog read showed of an agent's rest, so home's
+   * Idle fold times a rest from the read that saw the turn end, not from
+   * whichever render came last.
+   */
+  it("folds an agent under Idle an hour after a catalog read saw it stop working", async () => {
+    hubRows = [hubRow()];
+    const agent = (displayState: "working" | "waiting") => ({
+      ...remoteSession(),
+      session_id: "hub-worker",
+      session_name: "작업자",
+      workspace_id: "agent-ide",
+      provider_id: "claude-code",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { displayState, agentId: "agent-worker", kind: "agent" as const },
+    });
+    let now = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      hubCatalogSessions = [agent("working")];
+      const root = await launch();
+      const listed = () =>
+        [...root.querySelectorAll(".list__open")].some((row) => row.textContent?.includes("작업자"));
+      const readAt = async (minutes: number) => {
+        now += minutes * 60_000;
+        pick(root, ".home__refresh").click();
+        await settle();
+      };
+      expect(listed()).toBe(true);
+
+      hubCatalogSessions = [agent("waiting")];
+      await readAt(5);
+      await readAt(59);
+      expect(listed()).toBe(true);
+      await readAt(2);
+      expect(listed()).toBe(false);
+      expect(pick(root, ".home__fold-toggle").textContent).toBe(`${t("work.list.idle")}1`);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   /** A session that reports a conversation, opened from the list: on Chat. */
   async function openConversation(): Promise<HTMLElement> {
     hubRows = [hubRow()];

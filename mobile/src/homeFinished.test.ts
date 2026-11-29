@@ -85,7 +85,7 @@ function model(sessions: HubProbeSession[], reachable = true): CensusModel {
 }
 
 const finishedOf = (sessions: HubProbeSession[], reachable = true) =>
-	recentlyFinished(homeRows(model(sessions, reachable)).rows, now);
+	recentlyFinished(homeRows(model(sessions, reachable), now).rows, now);
 const ids = (cards: readonly FinishedCard[]) => cards.map((card) => card.view.row.sessionId);
 
 const cursor = (turns: number): ConversationCursor => ({

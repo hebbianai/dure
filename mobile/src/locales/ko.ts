@@ -11,6 +11,7 @@ export const ko: Record<string, string> = {
   "workspace.selectSession": "세션을 선택하세요",
   "workspace.selectSessionHint": "목록에서 세션을 선택하면 터미널이 열립니다.",
   "spaces.pane.pinned": "고정됨",
+  "work.list.idle": "유휴",
   "work.list.ended": "종료됨",
   "pairing.scanner.failed": "카메라 스캐너를 시작할 수 없습니다. 다시 시도하거나 페어링 코드를 붙여넣으세요.",
   "notifications.push.approvalBody": "에이전트가 승인을 기다립니다.",

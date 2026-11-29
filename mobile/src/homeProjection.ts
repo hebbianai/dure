@@ -1,3 +1,10 @@
+import {
+	type AgentRestFacts,
+	isIdle,
+	nextRestSightings,
+	type RestSighting,
+	restingSince,
+} from "@/lib/agents/agentIdle";
 import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -11,6 +18,7 @@ import {
 	type NeedsPersonFailure,
 	needsPersonOf,
 } from "@/lib/agents/needsPerson";
+import { TREE_FOLDS, type TreeFold } from "@/lib/agents/relations/endedFold";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type {
@@ -36,7 +44,7 @@ import {
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { queueKey } from "./chatQueue";
-import { homeRelations } from "./homeRelations";
+import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
@@ -71,11 +79,19 @@ export interface HomeRow extends SpacesFacetSource {
 	 */
 	readonly agent?: AgentRowModel;
 	/**
-	 * Its whole tree ended and none of it needs a person: the shared fold
-	 * rule (`@/lib/agents/relations/endedFold`), decided over every row
-	 * before any filter, as who manages whom is.
+	 * The fold its whole tree goes in, Idle or Ended: the shared fold rule
+	 * (`@/lib/agents/relations/endedFold`), decided over every row before any
+	 * filter, as who manages whom is. Absent while the tree stays open.
 	 */
-	readonly foldsAsEnded?: boolean;
+	readonly fold?: HomeRowFold;
+}
+
+/** One of a group's folds: rows home keeps closed until the person opens it. */
+export interface HomeFold {
+	/** What its open state is kept under, such as `idle:<group>`. */
+	readonly key: string;
+	readonly kind: TreeFold;
+	readonly rows: readonly HomeRow[];
 }
 
 export interface HomeGroup {
@@ -83,9 +99,9 @@ export interface HomeGroup {
 	readonly label: string;
 	/** The person's pins first, then every row still open. */
 	readonly rows: readonly HomeRow[];
-	/** The rows home folds under Ended at the bottom of the group. A pinned
-	 * row stays with the pins. */
-	readonly ended: readonly HomeRow[];
+	/** Below them, Idle then Ended (`TREE_FOLDS`), each possibly empty. A
+	 * pinned row stays with the pins. */
+	readonly folds: readonly HomeFold[];
 }
 
 /** One agent only a person can move forward, in home's Needs you section. */
@@ -180,15 +196,38 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 }
 
 /**
+ * Whether the row's agent has a result in the phone's window. "Has a result"
+ * is the shared predicate (`agentResult.ts`) over the desktop's display
+ * state: an idle agent with nothing raised (`waiting`) finished the turn it
+ * ran. The phone sees that only while the agent still waits: a session its
+ * computer lists as ended has no result here, whatever the desktop last
+ * said. An agent a person is needed for has none: it is in Needs you.
+ */
+function hasRecentResult(
+	view: Pick<HomeRow, "row" | "need" | "displayState" | "activityAt">,
+	now: number,
+): boolean {
+	return (
+		!view.need &&
+		hasResult(
+			{
+				state: view.displayState,
+				turnFinished:
+					view.displayState === "waiting" && homeRowDisplayState(view) === "waiting",
+				...(view.activityAt === undefined ? {} : { resultAtMs: view.activityAt }),
+			},
+			{ sinceMs: now - RECENTLY_FINISHED_WINDOW_MS },
+		)
+	);
+}
+
+/**
  * The agents with a result from the last day, newest first.
  *
  * Read across every group and filter, as Needs you is: a result in another
- * Space is still the result the person came for. "Has a result" is the shared
- * predicate (`agentResult.ts`) over the desktop's display state: an idle agent
- * with nothing raised (`waiting`) finished the turn it ran, and an agent a
- * person is needed for is in Needs you instead. An agent with no answer yet
- * shows no card. Only agents whose conversation the computer serves
- * (`conversation`) are listed: the answer is read from there.
+ * Space is still the result the person came for (`hasRecentResult`). An
+ * agent with no answer yet shows no card. Only agents whose conversation the
+ * computer serves (`conversation`) are listed: the answer is read from there.
  */
 export function recentlyFinished(
 	rows: readonly HomeRow[],
@@ -198,19 +237,11 @@ export function recentlyFinished(
 	for (const view of rows) {
 		const source = view.row.source;
 		if (
-			view.need ||
 			source.kind !== "hub" ||
 			!source.reachable ||
 			!source.session.ready ||
 			source.session.conversation !== true ||
-			!hasResult(
-				{
-					state: view.displayState,
-					turnFinished: view.displayState === "waiting",
-					...(view.activityAt === undefined ? {} : { resultAtMs: view.activityAt }),
-				},
-				{ sinceMs: now - RECENTLY_FINISHED_WINDOW_MS },
-			)
+			!hasRecentResult(view, now)
 		)
 			continue;
 		const session = source.session;
@@ -271,9 +302,47 @@ type PresentedSession = Omit<SessionPresentation, "displayState"> & {
 	readonly displayState?: AgentDisplayState;
 };
 
-export function homeRows(
+/** What the rest rule reads of a row (`@/lib/agents/agentIdle`): the state
+ * its mark shows, while its computer answers; a computer that went quiet
+ * says nothing, so it can say nothing ended or rests. The Host's starting or
+ * restoring stands for the client's lifecycle, which decides only while the
+ * mark is unknown. */
+function restFacts(view: HomeRow): AgentRestFacts {
+	const source = view.row.source;
+	return {
+		key: homeNodeOf(view),
+		state: source.reachable ? homeRowDisplayState(view) : undefined,
+		...(lifecycleDisplayState(source.session.lifecycle) === "connecting"
+			? { lifecycle: "connecting" as const }
+			: {}),
+		...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
+	};
+}
+
+/**
+ * This phone's rest sightings after it reads `model` at `nowMs`
+ * (`nextRestSightings`), keyed as the relation forest keys its rows. The app
+ * calls it each time what home lists changes, on any screen, and keeps the
+ * result for its whole life. An agent listed twice is read from its first
+ * row, as the forest reads it.
+ */
+export function nextHomeRests(
+	previous: ReadonlyMap<string, RestSighting>,
 	model: Pick<CensusModel, "census" | "hubs" | "layout">,
-): { rows: HomeRow[]; hidden: number } {
+	nowMs: number,
+): ReadonlyMap<string, RestSighting> {
+	const facts = new Map<string, AgentRestFacts>();
+	for (const view of homeViews(model).views) {
+		const entry = restFacts(view);
+		if (!facts.has(entry.key)) facts.set(entry.key, entry);
+	}
+	return nextRestSightings(previous, [...facts.values()], nowMs);
+}
+
+/** Every row home lists, with what the answering computers say about it. */
+function homeViews(
+	model: Pick<CensusModel, "census" | "hubs" | "layout">,
+): { views: HomeRow[]; hidden: number } {
 	const listing = buildUnifiedListing(model);
 	const placed = model.layout.desktop_order.length > 0;
 	const rows = placed
@@ -341,55 +410,86 @@ export function homeRows(
 			row,
 		};
 	});
+	return { views, hidden: placed ? listing.hidden : 0 };
+}
+
+/**
+ * Every row home lists, as it draws them at `now`. `rests` are this phone's
+ * rest sightings (`nextHomeRests`); without them nothing is idle.
+ */
+export function homeRows(
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "rests">,
+	now: number,
+): { rows: HomeRow[]; hidden: number } {
+	const { views, hidden } = homeViews(model);
 	// Over every row, before any filter: a filter changes what is shown, not
-	// who manages whom, nor which trees ended. Only a computer that answers
-	// can say a row ended.
+	// who manages whom, nor which trees ended or rest. Only a computer that
+	// answers can say a row ended or rests.
 	const relations = homeRelations(
-		views.map((view) => ({
-			...view,
-			ended: view.row.source.reachable && homeRowDisplayState(view) === "exited",
-		})),
+		views.map((view) => {
+			const facts = restFacts(view);
+			const since = restingSince(facts, model.rests?.get(facts.key));
+			return {
+				...view,
+				ended: facts.state === "exited",
+				...(isIdle(since, now) ? { idleSince: since } : {}),
+				hasResult: hasRecentResult(view, now),
+			};
+		}),
 	);
 	return {
-		hidden: placed ? listing.hidden : 0,
-		rows: views.map((view) => ({
-			...view,
-			agent: agentRowModel({
-				agentId: view.agentId ?? view.row.sessionId,
-				title: view.row.title,
-				state: view.displayState,
-				needsPerson: view.need,
-				projectName: view.projectName,
-				spaceName: view.desktopName,
-				path: relations.path(view),
-				managed: relations.managed(view),
-				continuesAtMs: view.continuesAtMs,
-			}),
-			...(relations.foldsAsEnded(view) ? { foldsAsEnded: true } : {}),
-		})),
+		hidden,
+		rows: views.map((view) => {
+			const fold = relations.fold(view);
+			return {
+				...view,
+				agent: agentRowModel({
+					agentId: view.agentId ?? view.row.sessionId,
+					title: view.row.title,
+					state: view.displayState,
+					needsPerson: view.need,
+					projectName: view.projectName,
+					spaceName: view.desktopName,
+					path: relations.path(view),
+					managed: relations.managed(view),
+					continuesAtMs: view.continuesAtMs,
+				}),
+				...(fold ? { fold } : {}),
+			};
+		}),
 	};
 }
 
-/** A group as home draws it: the pins, then the open rows, and the ended
- * trees folded apart. */
-function foldEnded(group: Omit<HomeGroup, "ended">): HomeGroup {
+/** A group as home draws it: the pins, then the open rows, then each fold.
+ * Idle trees come most recently rested first, so the one longest at rest is
+ * last; ended trees keep the listing's order. */
+function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 	const pins = group.rows.filter((row) => row.pinned === true);
 	const rest = group.rows.filter((row) => row.pinned !== true);
 	return {
 		...group,
-		rows: [...pins, ...rest.filter((row) => row.foldsAsEnded !== true)],
-		ended: rest.filter((row) => row.foldsAsEnded === true),
+		rows: [...pins, ...rest.filter((row) => row.fold === undefined)],
+		folds: TREE_FOLDS.map((kind) => ({
+			key: `${kind}:${group.key}`,
+			kind,
+			rows: rest
+				.filter((row) => row.fold?.kind === kind)
+				.sort(
+					(left, right) =>
+						(right.fold?.restingSince ?? 0) - (left.fold?.restingSince ?? 0),
+				),
+		})),
 	};
 }
 
 export function projectHome(
-	model: Pick<CensusModel, "census" | "hubs" | "layout">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "rests">,
 	options: SpacesViewOptions,
 	now: number,
 ) {
-	const universe = homeRows(model);
+	const universe = homeRows(model, now);
 	const rows = projectSpacesRows(universe.rows, options);
-	const groups: Omit<HomeGroup, "ended">[] = [];
+	const groups: Omit<HomeGroup, "folds">[] = [];
 	if (options.groupBy === "space" || options.groupBy === "repository") {
 		const axis = options.groupBy;
 		const grouped = new Map<
@@ -423,7 +523,7 @@ export function projectHome(
 	return {
 		groups: (hasActiveSpacesFilters(options.filters)
 			? groups.filter((group) => group.rows.length > 0)
-			: groups).map(foldEnded),
+			: groups).map(foldGroup),
 		choices: spacesFilterChoices(universe.rows, options.filters),
 		hidden: universe.hidden,
 		needsYou: needsYou(universe.rows),
