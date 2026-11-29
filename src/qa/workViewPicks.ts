@@ -1,0 +1,409 @@
+import { t } from "@/lib/i18n";
+import { homeDir, readFile } from "@/lib/ipc";
+import { qaLog } from "@/lib/qa/qaLog";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { durableAppStorage, useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
+import type { AgentActivity, Project } from "@/types";
+
+/** Inside the real App in WKWebView, the founder's case: a project whose
+ * working lead has a dozen agents beside it that nothing nests, resting under
+ * Idle, and a second lead with its own team. The probe picks rows the way a
+ * person does (Cmd-click, a plain click and a Shift-click), opens a picked
+ * row's menu, and moves them all under the lead in one pick. */
+
+const PROJECT = "catchtype";
+const LEAD = "qa-picks-lead";
+const IOS_LEAD = "qa-picks-ios-lead";
+
+interface SeededAgent {
+	readonly id: string;
+	readonly title: string;
+	readonly activity: AgentActivity;
+	readonly askedMinutesAgo: number;
+	readonly manager?: string;
+}
+
+const HOUR = 60;
+
+const AGENTS: readonly SeededAgent[] = [
+	{
+		id: LEAD,
+		title: "Lead the Catchtype batch",
+		activity: "working",
+		askedMinutesAgo: 2,
+	},
+	{
+		id: IOS_LEAD,
+		title: "Lead the iOS pass",
+		activity: "waiting",
+		askedMinutesAgo: 9,
+	},
+	...["Read iOS UI task brief", "Read iOS UX brief"].map((title, index) => ({
+		id: `qa-picks-ios-${index}`,
+		title,
+		activity: "waiting" as const,
+		askedMinutesAgo: 12 + index,
+		manager: IOS_LEAD,
+	})),
+	...[
+		"Read signing brief",
+		"Read Catchtype task brief",
+		"Read engine grammar brief",
+		"Follow grammar brief",
+		"video",
+		"biz",
+		"android",
+		"linux-3",
+		"engine-2",
+		"screen-check",
+		"corpus",
+		"hanyeong",
+	].map((title, index) => ({
+		id: `qa-picks-batch-${index}`,
+		title,
+		activity: "waiting" as const,
+		askedMinutesAgo: (18 + 3 * index) * HOUR,
+	})),
+];
+const BATCH = AGENTS.filter((entry) => entry.id.startsWith("qa-picks-batch-"));
+
+const THEMES = ["light", "dark"] as const;
+
+function check(condition: unknown, message: string): asserts condition {
+	if (!condition) throw new Error(message);
+}
+
+const frame = () =>
+	new Promise((done) =>
+		requestAnimationFrame(() => requestAnimationFrame(done)),
+	);
+
+async function waitFor(
+	message: string,
+	ready: () => boolean,
+	timeoutMs = 60_000,
+) {
+	const deadline = performance.now() + timeoutMs;
+	while (!ready()) {
+		check(performance.now() < deadline, message);
+		await new Promise((done) => setTimeout(done, 50));
+	}
+}
+
+/** A condition that keeps holding: a durable rehydration or a late effect
+ * can still undo what the probe just set. */
+async function settle(
+	message: string,
+	ready: () => boolean,
+	timeoutMs = 120_000,
+) {
+	const deadline = performance.now() + timeoutMs;
+	let since: number | undefined;
+	for (;;) {
+		const now = performance.now();
+		check(now < deadline, message);
+		if (!ready()) since = undefined;
+		else if (since === undefined) since = now;
+		else if (now - since >= 800) return;
+		await new Promise((done) => setTimeout(done, 50));
+	}
+}
+
+const sessionIdOf = (id: string) => `qa-picks-session-${id}`;
+
+/** Each agent's last prompt, dated when the scene was first seeded. */
+const askedAt = new Map<string, number>();
+function sessionActivity(): Record<string, { text: string; at: number }> {
+	return Object.fromEntries(
+		AGENTS.map((entry) => {
+			const at =
+				askedAt.get(entry.id) ?? Date.now() - entry.askedMinutesAgo * 60_000;
+			askedAt.set(entry.id, at);
+			return [sessionIdOf(entry.id), { text: entry.title, at }];
+		}),
+	);
+}
+
+function seed(home: string) {
+	const projects: Project[] = [
+		{
+			id: `qa-picks-${PROJECT}`,
+			name: PROJECT,
+			path: `${home}/projects/${PROJECT}`,
+			kind: "local",
+			isRepo: false,
+		},
+	];
+	useStore.setState({
+		projects,
+		agents: AGENTS.map((entry) =>
+			agentFixture({
+				id: entry.id,
+				name: entry.id,
+				displayName: entry.title,
+				provider: "claude",
+				projectId: projects[0].id,
+				worktreePath: projects[0].path,
+				branch: entry.id,
+				sessionId: sessionIdOf(entry.id),
+				...(entry.manager ? { runParent: { agentId: entry.manager } } : {}),
+			}),
+		),
+		agentActivity: Object.fromEntries(
+			AGENTS.map((entry) => [entry.id, entry.activity]),
+		),
+		sessionActivity: sessionActivity(),
+	});
+	useWorkViewStore.setState({ ...WORK_VIEW_DEFAULT, picks: NO_ROW_PICKS });
+}
+
+const seeded = () => {
+	const state = useStore.getState();
+	return (
+		AGENTS.every((entry) =>
+			state.agents.some((agent) => agent.id === entry.id),
+		) &&
+		AGENTS.every(
+			(entry) => state.sessionActivity[sessionIdOf(entry.id)] !== undefined,
+		)
+	);
+};
+
+function listRow(key: string): HTMLElement {
+	const row = document
+		.querySelector('[data-slot="work-list"]')
+		?.querySelector<HTMLElement>(`[data-agent-row-key="${CSS.escape(key)}"]`);
+	check(row, `No row for ${key} in the Work list`);
+	return row;
+}
+
+/** A click as a person makes it, with the modifiers held. */
+function click(element: HTMLElement, modifiers: MouseEventInit = {}) {
+	element.dispatchEvent(
+		new MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers }),
+	);
+}
+
+function rightClick(element: HTMLElement) {
+	const box = element.getBoundingClientRect();
+	element.dispatchEvent(
+		new MouseEvent("contextmenu", {
+			bubbles: true,
+			cancelable: true,
+			button: 2,
+			clientX: box.left + box.width * 0.6,
+			clientY: box.top + box.height / 2,
+		}),
+	);
+}
+
+function idleSummary(): HTMLElement | undefined {
+	return Array.from(
+		document.querySelectorAll<HTMLElement>(
+			'[data-slot="work-list"] details > summary',
+		),
+	).find((summary) =>
+		summary.textContent?.trim().startsWith(`${t("work.list.idle")} ·`),
+	);
+}
+
+function menuItem(name: string): HTMLElement | undefined {
+	return Array.from(
+		document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+	).find((item) => item.textContent?.trim() === name);
+}
+
+/** What the list and an open menu show: the rows in order with how each
+ * reads, and the menus' entries. */
+function facts() {
+	const list = document.querySelector('[data-slot="work-list"]');
+	const rows = Array.from(
+		list?.querySelectorAll<HTMLElement>("[data-agent-row-key]") ?? [],
+	).map((row) => ({
+		key: row.dataset.agentRowKey,
+		folded: Boolean(row.closest("details:not([open])")),
+		picked: row.hasAttribute("data-picked"),
+		selected: row.getAttribute("aria-current") === "true",
+		background: getComputedStyle(row).backgroundColor,
+		managed: row.textContent?.includes(
+			t("agents.row.manages", { n: BATCH.length }),
+		),
+	}));
+	const menus = Array.from(
+		document.querySelectorAll<HTMLElement>('[role="menu"]'),
+	).map((menu) => ({
+		label: menu.getAttribute("aria-labelledby")
+			? document
+					.getElementById(menu.getAttribute("aria-labelledby") ?? "")
+					?.textContent?.trim()
+			: undefined,
+		entries: Array.from(
+			menu.querySelectorAll<HTMLElement>(
+				'[role="menuitem"], [role="menuitemradio"], [role="separator"]',
+			),
+		).map((entry) => ({
+			role: entry.getAttribute("role"),
+			text: entry.textContent?.trim(),
+			disabled: entry.getAttribute("aria-disabled") === "true",
+			checked: entry.getAttribute("aria-checked"),
+		})),
+	}));
+	const state = useWorkViewStore.getState();
+	return {
+		dark: document.documentElement.classList.contains("dark"),
+		selected: state.selected,
+		picks: [...state.picks.keys],
+		rows,
+		menus,
+		managerChoices: Object.fromEntries(
+			useStore
+				.getState()
+				.agents.filter((agent) => agent.managerChoice)
+				.map((agent) => [agent.id, agent.managerChoice]),
+		),
+	};
+}
+
+/** A fresh home raises the first-run tooling notice a minute in; the probe
+ * closes it the way a person would, so it covers no capture. */
+function dismissNotices() {
+	const close = JSON.stringify(t("common.close"));
+	for (const button of document.querySelectorAll<HTMLButtonElement>(
+		`section > div > button[aria-label=${close}]`,
+	)) {
+		button.click();
+	}
+}
+
+/** The client writes a marker once it has captured the window. */
+async function captured(home: string, phase: string) {
+	const deadline = performance.now() + 180_000;
+	for (;;) {
+		dismissNotices();
+		try {
+			await readFile(`${home}/work-view-picks-captured-${phase}`);
+			return;
+		} catch {
+			check(
+				performance.now() < deadline,
+				`The ${phase} capture was not acknowledged`,
+			);
+			await new Promise((done) => setTimeout(done, 100));
+		}
+	}
+}
+
+async function run(report: (phase: string, facts?: object) => void) {
+	const home = await homeDir();
+	check(
+		home.includes("/dure-work-view-picks.") && home.endsWith("/home"),
+		"Work view picks QA escaped its disposable HOME",
+	);
+	await waitFor("The store did not hydrate", () =>
+		useStore.persist.hasHydrated(),
+	);
+	await waitFor("The workspace did not mount", () =>
+		Boolean(getDockview(useStore.getState().activeSpaceId)),
+	);
+	useWindowSidebarStore.setState({ open: true });
+	useWindowSidebarStore.getState().setTab("work");
+	report("ready");
+
+	const show = async (phase: string) => {
+		await frame();
+		dismissNotices();
+		report(phase, facts());
+		await captured(home, phase);
+	};
+
+	for (const theme of THEMES) {
+		seed(home);
+		useStore.getState().setUiPrefs({ theme });
+		await durableAppStorage.flush();
+		await settle(`The ${theme} scene did not settle`, () => {
+			// The app's own projections may drop what the probe seeded.
+			if (!seeded()) useStore.setState({ sessionActivity: sessionActivity() });
+			return (
+				seeded() &&
+				Boolean(idleSummary()) &&
+				document.documentElement.classList.contains("dark") ===
+					(theme === "dark")
+			);
+		});
+		useWorkViewStore.getState().select(LEAD);
+		const summary = idleSummary();
+		check(summary, "The batch did not rest under Idle");
+		if (!(summary.parentElement as HTMLDetailsElement).open) summary.click();
+		await waitFor("The Idle fold did not open", () =>
+			Boolean(
+				(idleSummary()?.parentElement as HTMLDetailsElement | null)?.open,
+			),
+		);
+		await show(`none-${theme}`);
+
+		// Two rows picked with Cmd-click; the lead stays selected.
+		click(listRow(BATCH[2].id), { metaKey: true });
+		click(listRow(BATCH[5].id), { metaKey: true });
+		await show(`few-${theme}`);
+
+		// The first row of the fold clicked, the last Shift-clicked: all of them.
+		const fold = idleSummary()?.parentElement;
+		check(fold, "The Idle fold closed");
+		const order = Array.from(
+			fold.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
+		);
+		click(order[0]);
+		click(order[order.length - 1], { shiftKey: true });
+		await show(`many-${theme}`);
+
+		// A picked row's menu names how many it moves; its submenu offers the leads.
+		rightClick(order[Math.floor(order.length / 2)]);
+		const under = t("agents.manager.moveManyUnder", { n: BATCH.length });
+		await waitFor("The picked row's menu did not open", () =>
+			Boolean(menuItem(under)),
+		);
+		click(menuItem(under) as HTMLElement);
+		await waitFor(
+			"The Move under submenu did not open",
+			() => document.querySelectorAll('[role="menuitemradio"]').length > 0,
+		);
+		await show(`menu-${theme}`);
+
+		const lead = Array.from(
+			document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+		).find((item) => item.textContent?.includes("Lead the Catchtype batch"));
+		check(lead, "The lead is not offered");
+		click(lead);
+		await waitFor(
+			"The menu did not close",
+			() => !document.querySelector('[role="menu"]'),
+		);
+		await waitFor(
+			"The batch did not move under the lead",
+			() => !idleSummary() && !useWorkViewStore.getState().picks.keys.size,
+		);
+		await show(`moved-${theme}`);
+	}
+	report("done");
+}
+
+export async function runWorkViewPicksProbe() {
+	const proof = new URLSearchParams(location.search).get("qaWorkViewPicks");
+	if (!import.meta.env.DEV || !proof) return;
+	const report = (phase: string, facts: object = {}) =>
+		qaLog(`work-view-picks-${phase}`, { proof, ...facts });
+	try {
+		report("started");
+		await run(report);
+	} catch (error) {
+		report("failed", {
+			error: error instanceof Error ? error.message : String(error),
+			facts: facts(),
+		});
+	}
+}

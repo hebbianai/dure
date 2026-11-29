@@ -141,6 +141,11 @@ if (import.meta.env.DEV) {
 			probe.runWorkViewFoldsProbe(),
 		);
 	}
+	if (qaParams.has("qaWorkViewPicks")) {
+		void import("./qa/workViewPicks").then((probe) =>
+			probe.runWorkViewPicksProbe(),
+		);
+	}
 	if (qaParams.has("qaProgramStatusSpaces")) {
 		void import("./qa/programStatusSpaces").then((probe) =>
 			probe.runProgramStatusSpacesProbe(),
