@@ -6,6 +6,7 @@
  */
 
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
+import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
 import type { ChatViewOptions } from "../src/chatView";
 import type { ConversationCursor, ConversationEntry, WatchNotice } from "../src/ipc";
 
@@ -48,18 +49,29 @@ export function createChatFixture({ stepMs = 2_500, history = 0 }: ChatFixtureOp
 		runtime_revision: entries.length,
 		transcript: { offset: entries.length, file: "transcript-qa" },
 	});
-	const answer = { provider: "claude", conversation_id: "conversation-qa", history_complete: true };
+	const answer = { provider: "claude", conversation_id: "conversation-qa" };
 	return {
 		options: {
 			fetch: async (after) => {
 				const from = after?.transcript?.offset;
+				// A whole read holds the newest messages, as the computer serves the chat's limit.
 				if (from === undefined || after?.turn_open !== turnOpen) {
-					return { ...answer, outcome: "transcript", entries: [...entries], cursor: cursor() };
+					return {
+						...answer,
+						outcome: "transcript",
+						entries: entries.slice(-CHAT_TRANSCRIPT_LIMIT),
+						history_complete: entries.length <= CHAT_TRANSCRIPT_LIMIT,
+						cursor: cursor(),
+					};
 				}
 				const appended = entries.slice(from);
-				return appended.length === 0
-					? { ...answer, outcome: "unchanged", entries: [], cursor: cursor() }
-					: { ...answer, outcome: "appended", entries: appended, cursor: cursor() };
+				return {
+					...answer,
+					outcome: appended.length === 0 ? "unchanged" : "appended",
+					entries: appended,
+					history_complete: false,
+					cursor: cursor(),
+				};
 			},
 			send: async () => ({ state: "refused", code: "not_idle" }),
 			watch: async (onNotice) => {

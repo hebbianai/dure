@@ -49,8 +49,9 @@ const surface = mountStructuredTerminal(
 let prompt = "";
 const query = new URLSearchParams(location.search);
 // `?view=chat` opens the session on its Chat, where a scripted computer
-// streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it and
-// `&history=<n>` puts n earlier exchanges above it.
+// streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it,
+// `&history=<n>` puts n earlier exchanges above it and `&read=<i>` scrolls the
+// log back to message i once it is drawn, as a person reading back.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
@@ -188,6 +189,20 @@ function draw() {
 }
 draw();
 if (view === "chat") chatFixture.start((runtime) => chat.observe(runtime));
+const read = query.get("read");
+if (view === "chat" && read !== null) {
+	const scrollBack = () => {
+		const row = document.querySelectorAll<HTMLElement>(".chat__messages .chat__row")[Number(read)];
+		const scroll = row?.closest<HTMLElement>(".chat__scroll");
+		if (!row || !scroll) {
+			setTimeout(scrollBack, 50);
+			return;
+		}
+		scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+		scroll.dispatchEvent(new Event("scroll"));
+	};
+	scrollBack();
+}
 
 // Match the app's keyboard layout in native WebView QA, including the input pad.
 document.documentElement.dataset.screen = "session";
