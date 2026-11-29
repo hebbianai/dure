@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { MessageImageV1 } from "./agentConversationTypes";
-import { presentUserMessage, transcriptMessageImages } from "./messageImages";
+import { t } from "@/lib/i18n";
+import {
+	presentUserMessage,
+	promptSummary,
+	transcriptMessageImages,
+} from "./messageImages";
 
 const conversation = { provider: "claude", conversationId: "c1" };
 
@@ -70,12 +75,13 @@ describe("presentUserMessage", () => {
 	});
 
 	it("leaves a token with no image as written", () => {
-		expect(text("[Image #2] and [Image #3]", pasted(3))).toBe(
-			"[Image #2] and",
-		);
+		expect(text("[Image #2] and [Image #3]", pasted(3))).toBe("[Image #2] and");
 		expect(text("[Image #9] gone", [])).toBe("[Image #9] gone");
 		// An image whose token is unknown still shows; the text is untouched.
-		const unnumbered = presentUserMessage("  spaced  [Image #1]", pasted(undefined));
+		const unnumbered = presentUserMessage(
+			"  spaced  [Image #1]",
+			pasted(undefined),
+		);
 		expect(unnumbered.text).toBe("  spaced  [Image #1]");
 		expect(unnumbered.images).toHaveLength(1);
 	});
@@ -127,5 +133,33 @@ describe("presentUserMessage", () => {
 			text: "  just text\n",
 			images: [],
 		});
+	});
+});
+
+describe("promptSummary", () => {
+	it("keeps the person's words without the images they attached", () => {
+		expect(promptSummary("[Image #1] the fourth bar is off")).toBe(
+			"the fourth bar is off",
+		);
+		expect(promptSummary("not that, [Image #2] [Image #3] this phone")).toBe(
+			"not that, this phone",
+		);
+		expect(
+			promptSummary(
+				buildPromptWithAttachments("compare it with the diagram", ["/a/1.png"]),
+			),
+		).toBe("compare it with the diagram");
+	});
+
+	it("says how many images a prompt of only images held", () => {
+		expect(promptSummary("[Image #5]")).toBe(t("agents.chat.image.label"));
+		expect(
+			promptSummary(buildPromptWithAttachments("[Image #6]", ["/a/1.png"])),
+		).toBe(t("agents.chat.image.count", { count: 2 }));
+	});
+
+	it("leaves a prompt without images as written", () => {
+		expect(promptSummary("  run the tests\n")).toBe("run the tests");
+		expect(promptSummary("")).toBe("");
 	});
 });

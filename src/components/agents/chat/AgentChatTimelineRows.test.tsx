@@ -32,8 +32,9 @@ vi.mock("@/lib/ipc", () => ({
 		mocks.readProviderTranscriptImage(...read),
 }));
 
-const unavailable = (name: string) =>
-	t("agents.chat.image.unavailable", { name });
+const unavailableLine = () =>
+	document.querySelector('[data-slot="message-images-unavailable"]')
+		?.textContent;
 
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
 	ChatMarkdown: ({ markdown }: { markdown: string }) => {
@@ -387,7 +388,7 @@ describe("TranscriptContents", () => {
 			notify!(true);
 		});
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(1);
-		expect(view.getByRole("img", { name: unavailable("missing.png") })).toBeTruthy();
+		expect(unavailableLine()).toBe(t("agents.chat.image.unavailable"));
 		expect(view.queryByAltText("missing.png")).toBeNull();
 		expect(attachmentObservers.size).toBe(0);
 	});
@@ -749,7 +750,7 @@ describe("TranscriptContents", () => {
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(2);
 	});
 
-	it("leaves one quiet tile when the attachment cannot be read", async () => {
+	it("says in one line that an attachment cannot be shown, with no tile", async () => {
 		mocks.readChatAttachment.mockRejectedValue(new Error("gone"));
 		const source = page();
 		source.rows = [
@@ -778,10 +779,10 @@ describe("TranscriptContents", () => {
 			/>,
 		);
 		revealAttachments();
-		expect(
-			await view.findByRole("img", { name: unavailable("2-gone.png") }),
-		).toBeTruthy();
-		expect(view.container.querySelector("img")).toBeNull();
+		await waitFor(() =>
+			expect(unavailableLine()).toBe(t("agents.chat.image.unavailable")),
+		);
+		expect(view.container.querySelector("img, [aria-busy]")).toBeNull();
 	});
 
 	function pastedImagePage(markdown: string, pasteIds: number[]) {
@@ -848,7 +849,7 @@ describe("TranscriptContents", () => {
 		expect(mocks.readProviderTranscriptImage).toHaveBeenCalledTimes(1);
 	});
 
-	it("wraps several pasted images as one row and leaves a tile for one that cannot show", async () => {
+	it("wraps several pasted images as one row and counts those that cannot show in one line", async () => {
 		mocks.readProviderTranscriptImage
 			.mockReset()
 			.mockResolvedValueOnce({ mime: "image/png", dataB64: "aGk=" })
@@ -861,18 +862,39 @@ describe("TranscriptContents", () => {
 				onLoadOlder={async () => {}}
 			/>,
 		);
-		const row = view.container.querySelector('[data-slot="message-images"]');
-		expect(row?.children).toHaveLength(3);
+		const images = view.container.querySelector('[data-slot="message-images"]');
+		expect(images?.querySelectorAll("[aria-busy]")).toHaveLength(3);
 		revealAttachments();
 		const pasted = (number: number) =>
 			t("agents.chat.image.pasted", { number });
-		await view.findByRole("img", { name: unavailable(pasted(2)) });
+		await waitFor(() =>
+			expect(unavailableLine()).toBe(t("agents.chat.image.unavailable")),
+		);
 		// Bytes the view cannot decode are no better than none.
 		fireEvent.error(await view.findByAltText(pasted(3)));
-		await view.findByRole("img", { name: unavailable(pasted(3)) });
-		expect(view.getByAltText(pasted(1))).toBeTruthy();
-		// Only the person's words are left, and there were none.
-		expect(row?.parentElement?.textContent).toBe("");
+		await waitFor(() =>
+			expect(unavailableLine()).toBe(
+				t("agents.chat.image.unavailableCount", { count: 2 }),
+			),
+		);
+		expect(
+			[...view.container.querySelectorAll("img")].map(({ alt }) => alt),
+		).toEqual([pasted(1)]);
+		// A message of only pictures has no bubble around them.
+		expect(images?.closest("article")?.dataset.frame).toBe("pictures");
+	});
+
+	it("keeps the bubble around pictures that come with words", () => {
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage("[Image #1] what is this?", [1])}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		expect(view.getByText("what is this?").closest("article")?.dataset.frame).toBe(
+			"sent",
+		);
 	});
 
 	it("shows elapsed time since the live turn's user message while active", () => {

@@ -83,6 +83,16 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 	);
 }
 
+/** How a person's message sits: in a filled bubble, an outlined one while it
+ * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
+ * around a picture adds nothing. */
+const USER_BUBBLE_FRAME = {
+	sent: "rounded-lg px-3 py-1.5 bg-glass-tint-selected text-foreground",
+	queued:
+		"rounded-lg px-3 py-1.5 border border-glass-hairline text-muted-foreground",
+	pictures: "text-foreground",
+} as const;
+
 /** A person's message. A queued one is the same shape, quieter, and says it
  * waits for the agent to take it up. The images it holds show as thumbnails
  * above its text (`presentUserMessage`); the typed text keeps its exact
@@ -105,14 +115,16 @@ function UserBubble({
 			message: presentUserMessage(sent ? sent.body : markdown, images),
 		};
 	}, [markdown, images]);
+	const frame = queued
+		? "queued"
+		: !sent && !message.text && message.images.length > 0
+			? "pictures"
+			: "sent";
 	return (
 		<article
 			data-selectable
-			className={`ml-auto w-fit max-w-[85%] rounded-lg px-3 py-1.5 break-words whitespace-pre-wrap ${
-				queued
-					? "border border-glass-hairline text-muted-foreground"
-					: "bg-glass-tint-selected text-foreground"
-			} ${
+			data-frame={frame}
+			className={`ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap ${USER_BUBBLE_FRAME[frame]} ${
 				dimmed
 					? "opacity-60 transition-opacity duration-150 hover:opacity-100"
 					: ""
@@ -126,7 +138,10 @@ function UserBubble({
 			{sent && <DureSendCaption header={sent} />}
 			{message.images.length > 0 ? (
 				<span className="flex flex-col gap-1.5">
-					<ChatMessageImages images={message.images} />
+					<ChatMessageImages
+						images={message.images}
+						align={frame === "pictures" ? "end" : "start"}
+					/>
 					{message.text && <span>{message.text}</span>}
 				</span>
 			) : (

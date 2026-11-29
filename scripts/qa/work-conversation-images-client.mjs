@@ -19,9 +19,13 @@ const CONVERSATION_PHASES = [
 ];
 const VIEWER_PHASES = stage === "before" ? [] : ["viewer-light", "viewer-dark"];
 const PHASES = [...CONVERSATION_PHASES, ...VIEWER_PHASES];
-/** The tallest a thumbnail grows, 8rem, and the widest, twice that. */
+/** A thumbnail's caps: 8rem tall, 4rem to 16rem wide. Several images of
+ * one message share the height; a message's only image keeps its aspect. */
 const THUMBNAIL_HEIGHT = 128;
-const THUMBNAIL_WIDTH = 256;
+const THUMBNAIL_MIN_WIDTH = 64;
+const THUMBNAIL_MAX_WIDTH = 256;
+/** A line of text, which is all a note about images that cannot show takes. */
+const LINE_HEIGHT = 24;
 
 function receipt(phase, timeoutMs = 240_000) {
   return waitForQaLogReceipt(`work-conversation-images-${phase}`, proof, {
@@ -29,28 +33,48 @@ function receipt(phase, timeoutMs = 240_000) {
   });
 }
 
-/** Each image in view keeps its aspect ratio within a hairline-bordered,
- * rounded frame no taller than a thumbnail, inside its bubble, and opens
- * the viewer; a tile stands in for one that cannot show. */
+const near = (value, target, slack = 0.5) => Math.abs(value - target) <= slack;
+
+/** Each image in view sits in a hairline-bordered, rounded frame inside its
+ * bubble and opens the viewer. Several in one message share one height and
+ * keep their aspect unless the width clamp crops them (cover); a message's
+ * only image keeps its aspect within the caps. Pictures with no words have
+ * no fill around them; images that cannot show take one line. */
 function verifyImages(phase, facts) {
   for (const image of facts.thumbnails) {
-    assert.ok(image.loaded, `${phase}: ${image.alt} did not load`);
-    assert.ok(image.height <= THUMBNAIL_HEIGHT + 0.5, `${phase}: ${image.alt} is ${image.height}px tall`);
-    // The frame's hairline sits outside the image.
-    assert.ok(image.width <= THUMBNAIL_WIDTH - 2 + 0.5, `${phase}: ${image.alt} is ${image.width}px wide`);
-    assert.ok(Math.abs(image.ratio - image.naturalRatio) / image.naturalRatio < 0.03,
-      `${phase}: ${image.alt} lost its aspect ratio (${image.ratio} for ${image.naturalRatio})`);
-    assert.equal(image.border, "1px", `${phase}: ${image.alt} has no hairline`);
-    assert.notEqual(image.radius, "0px", `${phase}: ${image.alt} has square corners`);
-    assert.ok(image.withinBubble, `${phase}: ${image.alt} spills out of its bubble`);
-    assert.ok(image.opens, `${phase}: ${image.alt} does not open`);
+    const name = `${phase}: ${image.alt}`;
+    assert.ok(image.loaded, `${name} did not load`);
+    assert.equal(image.border, "1px", `${name} has no hairline`);
+    assert.notEqual(image.radius, "0px", `${name} has square corners`);
+    assert.ok(image.withinBubble, `${name} spills out of its bubble`);
+    assert.ok(image.opens, `${name} does not open`);
+    if (image.siblings > 1) {
+      assert.ok(near(image.height, THUMBNAIL_HEIGHT), `${name} is ${image.height}px tall in a row`);
+      assert.ok(image.width >= THUMBNAIL_MIN_WIDTH - 0.5 && image.width <= THUMBNAIL_MAX_WIDTH + 0.5,
+        `${name} is ${image.width}px wide`);
+      const natural = THUMBNAIL_HEIGHT * image.naturalRatio;
+      if (natural >= THUMBNAIL_MIN_WIDTH && natural <= THUMBNAIL_MAX_WIDTH) {
+        assert.ok(Math.abs(image.ratio - image.naturalRatio) / image.naturalRatio < 0.03, `${name} lost its aspect`);
+      } else {
+        assert.equal(image.fit, "cover", `${name} is clamped without cropping`);
+      }
+    } else {
+      assert.ok(image.height <= THUMBNAIL_HEIGHT + 0.5, `${name} is ${image.height}px tall`);
+      assert.ok(image.width <= THUMBNAIL_MAX_WIDTH + 0.5, `${name} is ${image.width}px wide`);
+      assert.ok(Math.abs(image.ratio - image.naturalRatio) / image.naturalRatio < 0.03,
+        `${name} lost its aspect (${image.ratio} for ${image.naturalRatio})`);
+    }
+    if (image.frame === "pictures") {
+      assert.equal(image.fill, "rgba(0, 0, 0, 0)", `${name}: a message of only pictures has a fill`);
+    }
   }
-  for (const tile of facts.tiles) {
-    assert.equal(tile.busy, false, `${phase}: a tile is still loading`);
-    assert.ok(Math.abs(tile.height - THUMBNAIL_HEIGHT) <= 0.5, `${phase}: a tile is ${tile.height}px tall`);
+  for (const line of facts.unavailable) {
+    assert.ok(line.height <= LINE_HEIGHT, `${phase}: the unavailable note is ${line.height}px tall`);
   }
   assert.ok(facts.bubbles.every((text) => !/\[Image #[1-7]\]/u.test(text)),
     `${phase}: a shown image's token is still in the text (${facts.bubbles})`);
+  assert.ok(facts.card && !/\[Image #|Read the attached image/u.test(facts.card),
+    `${phase}: the card's summary shows image tokens or a file reference (${facts.card})`);
 }
 
 function verify(phase, facts) {
@@ -62,21 +86,27 @@ function verify(phase, facts) {
     return;
   }
   if (phase.startsWith("none")) {
-    assert.deepEqual([facts.thumbnails.length, facts.tiles.length], [0, 0], `${phase}: a token with no image shows one`);
+    assert.deepEqual([facts.thumbnails.length, facts.unavailable.length], [0, 0], `${phase}: a token with no image shows one`);
     assert.ok(facts.bubbles.some((text) => text.includes("[Image #9]")), `${phase}: the unmatched token left the text`);
     return;
   }
   verifyImages(phase, facts);
   if (phase.startsWith("few")) {
     assert.equal(facts.thumbnails.length, 1, `${phase}: the pasted image does not show`);
+    assert.ok(facts.card.includes("Asked: the fourth bar"), `${phase}: the card asks ${facts.card}`);
   } else if (phase.startsWith("many-top")) {
-    assert.ok(facts.thumbnails.length >= 3, `${phase}: the three pasted images do not show`);
-    const [phone, strip, icon] = facts.thumbnails;
-    assert.equal(phone.top, strip.top, `${phase}: the pasted images do not share a row`);
-    assert.ok(Math.abs(icon.height - 64) <= 0.5, `${phase}: a small image is not shown at its own size`);
+    const [phone, strip, icon, chart] = facts.thumbnails;
+    assert.ok(phone && strip && icon, `${phase}: the three pasted images do not show`);
+    assert.ok([strip, icon].every(({ top, height }) => top === phone.top && near(height, phone.height)),
+      `${phase}: the pasted images do not form one even row`);
+    assert.ok(near(strip.width, THUMBNAIL_MAX_WIDTH) && near(phone.width, THUMBNAIL_MIN_WIDTH),
+      `${phase}: the strip and the phone are not clamped (${strip.width}, ${phone.width})`);
+    if (chart) assert.equal(chart.frame, "pictures", `${phase}: the image-only message keeps its bubble`);
   } else {
-    assert.equal(facts.tiles.length, 2, `${phase}: the two images that cannot show leave ${facts.tiles.length} tiles`);
+    assert.equal(facts.unavailable.length, 1, `${phase}: the images that cannot show are not one line`);
+    assert.equal(facts.unavailable[0].text, "2 images unavailable");
     assert.ok(facts.thumbnails.some(({ alt }) => alt === "1-diagram.png"), `${phase}: the composer's file reference does not show`);
+    assert.ok(facts.card.includes("Asked: compare it with the diagram"), `${phase}: the card asks ${facts.card}`);
   }
 }
 

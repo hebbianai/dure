@@ -1,4 +1,5 @@
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import { t } from "@/lib/i18n";
 import type { ProviderTranscriptAttachmentV1 } from "../../../../cli/lib/agent-transcript.mjs";
 import type { MessageImageV1 } from "./agentConversationTypes";
 
@@ -55,6 +56,28 @@ export function presentUserMessage(
 	};
 }
 
+/** A prompt in one summary line, as an agent row's "Asked:" shows it: the
+ * person's words without the images they attached (the composer's file
+ * references and Claude Code's `[Image #N]` tokens). A summary has no image
+ * record to check a token against, and Claude Code writes one only for an
+ * image it attached, so every token leaves. A prompt that was only images
+ * says how many. Read where a prompt arrives, before its lines are joined. */
+export function promptSummary(prompt: string): string {
+	const { body, attachments } = splitPromptAttachments(prompt);
+	const pasted = new Set(
+		body
+			.split(IMAGE_TOKEN)
+			.filter((_, place) => place % 2 === 1)
+			.map(Number),
+	);
+	const text = withoutImageTokens(body, pasted).trim();
+	const images = pasted.size + attachments.length;
+	if (text || images === 0) return text;
+	return images === 1
+		? t("agents.chat.image.label")
+		: t("agents.chat.image.count", { count: images });
+}
+
 /** Splits a line at its `[Image #N]` tokens, keeping each token's number. */
 const IMAGE_TOKEN = /\[Image #(\d+)\]/;
 
@@ -97,6 +120,7 @@ function withoutImageTokens(text: string, shown: ReadonlySet<number>) {
 	});
 	if (!removed) return text;
 	while (lines.length > 0 && lines[0]?.trim() === "") lines.shift();
-	while (lines.length > 0 && lines[lines.length - 1]?.trim() === "") lines.pop();
+	while (lines.length > 0 && lines[lines.length - 1]?.trim() === "")
+		lines.pop();
 	return lines.join("\n");
 }

@@ -19,11 +19,11 @@ interface Fixture {
 }
 
 /** What a phase shows in view once settled: at least `loaded` images its
- * rows have read and `unavailable` tiles left for those that cannot show,
- * nothing still loading, and `text`. */
+ * rows have read, the line that says how many could not be shown (none when
+ * absent), nothing still loading, and `text`. */
 interface Expected {
 	loaded: number;
-	unavailable: number;
+	unavailable?: string;
 	text: string;
 }
 
@@ -70,11 +70,19 @@ function imageFacts(key: string) {
 			'[data-slot="message-images"] img',
 		) ?? [],
 	).filter(inView);
-	const tiles = Array.from(
+	const loading = Array.from(
 		root?.querySelectorAll<HTMLElement>(
-			'[data-slot="message-images"] [role="img"]',
+			'[data-slot="message-images"] [aria-busy="true"]',
 		) ?? [],
 	).filter(inView);
+	const unavailable = Array.from(
+		root?.querySelectorAll<HTMLElement>(
+			'[data-slot="message-images-unavailable"]',
+		) ?? [],
+	).filter(inView);
+	const card = root
+		?.closest("[data-work-column]")
+		?.querySelector("header")?.textContent;
 	return {
 		thumbnails: thumbnails.map((image) => {
 			const frame = image.parentElement as HTMLElement;
@@ -96,18 +104,29 @@ function imageFacts(key: string) {
 				ratio: box.width / Math.max(1, box.height),
 				border: style.borderTopWidth,
 				radius: style.borderTopLeftRadius,
+				fit: getComputedStyle(image).objectFit,
 				opens: frame.tagName === "BUTTON",
+				/** The message's images, and how its bubble frames them. */
+				siblings:
+					image
+						.closest('[data-slot="message-images"]')
+						?.querySelectorAll("img, [aria-busy]").length ?? 0,
+				frame: image.closest("article")?.dataset.frame ?? null,
+				fill: getComputedStyle(image.closest("article") as Element)
+					.backgroundColor,
 			};
 		}),
-		tiles: tiles.map((tile) => ({
-			label: tile.getAttribute("aria-label"),
-			busy: tile.getAttribute("aria-busy") === "true",
-			height: tile.getBoundingClientRect().height,
+		loading: loading.length,
+		unavailable: unavailable.map((line) => ({
+			text: line.textContent,
+			height: line.getBoundingClientRect().height,
 		})),
 		bubbles: Array.from(
 			root?.querySelectorAll<HTMLElement>("article") ?? [],
 			(bubble) => bubble.textContent ?? "",
 		),
+		/** The detail card, whose "Asked:" line summarises the last prompt. */
+		card: card ?? null,
 	};
 }
 
@@ -128,15 +147,12 @@ function visible(key: string, text: string) {
 
 function settled(key: string, expected: Expected) {
 	const facts = imageFacts(key);
-	const unavailableLabel = t("agents.chat.image.unavailable", { name: "" });
-	const unavailable = facts.tiles.filter(({ label }) =>
-		label?.includes(unavailableLabel.trim()),
-	);
 	return (
 		visible(key, expected.text) &&
 		facts.thumbnails.filter(({ loaded }) => loaded).length >= expected.loaded &&
-		unavailable.length >= expected.unavailable &&
-		facts.tiles.every(({ busy }) => !busy)
+		(expected.unavailable === undefined ||
+			facts.unavailable.some(({ text }) => text === expected.unavailable)) &&
+		facts.loading === 0
 	);
 }
 
@@ -215,11 +231,8 @@ async function run(
 			return steady >= 10;
 		});
 	};
-	const none = (text: string): Expected => ({
-		loaded: 0,
-		unavailable: 0,
-		text,
-	});
+	const none = (text: string): Expected => ({ loaded: 0, text });
+	const twoUnavailable = t("agents.chat.image.unavailableCount", { count: 2 });
 	const scrollTo = (key: string, end: "top" | "bottom") => () => {
 		const scroller =
 			conversation(key)?.querySelector<HTMLElement>('[role="log"] > div');
@@ -230,37 +243,41 @@ async function run(
 		[
 			"few-light",
 			fixture.few,
-			before
-				? none("What is wrong?")
-				: { loaded: 1, unavailable: 0, text: "What is wrong?" },
+			before ? none("What is wrong?") : { loaded: 1, text: "What is wrong?" },
 		],
 		[
 			"few-dark",
 			fixture.few,
-			before
-				? none("What is wrong?")
-				: { loaded: 1, unavailable: 0, text: "What is wrong?" },
+			before ? none("What is wrong?") : { loaded: 1, text: "What is wrong?" },
 		],
 		[
 			"many-light",
 			fixture.many,
 			before
 				? none("compare it with the diagram")
-				: { loaded: 1, unavailable: 2, text: "compare it with the diagram" },
+				: {
+						loaded: 1,
+						unavailable: twoUnavailable,
+						text: "compare it with the diagram",
+					},
 		],
 		[
 			"many-dark",
 			fixture.many,
 			before
 				? none("compare it with the diagram")
-				: { loaded: 1, unavailable: 2, text: "compare it with the diagram" },
+				: {
+						loaded: 1,
+						unavailable: twoUnavailable,
+						text: "compare it with the diagram",
+					},
 		],
 		[
 			"many-top-light",
 			fixture.many,
 			before
 				? none("Which one is off?")
-				: { loaded: 3, unavailable: 0, text: "Which one is off?" },
+				: { loaded: 3, text: "Which one is off?" },
 			scrollTo(fixture.many, "top"),
 		],
 		[
@@ -268,7 +285,7 @@ async function run(
 			fixture.many,
 			before
 				? none("Which one is off?")
-				: { loaded: 3, unavailable: 0, text: "Which one is off?" },
+				: { loaded: 3, text: "Which one is off?" },
 			scrollTo(fixture.many, "top"),
 		],
 		["none-light", fixture.none, none("[Image #9] the release notes")],
