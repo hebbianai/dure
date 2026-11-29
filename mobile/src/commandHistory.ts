@@ -1,11 +1,11 @@
 /**
  * What this phone has sent into sessions, so it can offer it again.
  *
- * The "최근" panel of Figma 2829:75893. Phone-local, for the same reason
- * `recents.ts` is: what *I* typed on *this* phone is presentation state of this
- * device, not a fact about the session. Putting it on the wire would make the
- * laptop, the web client and the phone push each other's command history
- * around (AGENTS.md — IDE presentation state stays in the client).
+ * The "최근" panel of Figma 2829:75893. Phone-local: what *I* typed on *this*
+ * phone is presentation state of this device, not a fact about the session.
+ * Putting it on the wire would make the laptop, the web client and the phone
+ * push each other's command history around (AGENTS.md — IDE presentation state
+ * stays in the client).
  *
  * # Only what the person typed
  *

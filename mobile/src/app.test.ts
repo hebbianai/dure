@@ -735,11 +735,7 @@ let censusReports: unknown[] = [];
 const HUB_ID = "SHA256:krpKSjgWfSmiaJCRvXm2jSibE95Y4/hDhN2FJDsr3Wk";
 
 /**
- * 저장된 컴퓨터. 기본은 **비어 있다**.
- *
- * 비워 두는 것이 기본인 이유: 홈의 첫 `.card__row`를 서버 줄로 알고 누르는
- * 시험들이 이미 있고, 컴퓨터가 있으면 그 줄이 위로 온다. 컴퓨터를 보는 시험만
- * 자기 것을 채운다.
+ * 저장된 컴퓨터. 기본은 **비어 있다** — 컴퓨터를 보는 시험만 자기 것을 채운다.
  */
 let hubRows: {
   id: string;
@@ -4131,7 +4127,6 @@ describe("홈 화면", () => {
     const text = root.textContent ?? "";
     expect(root.querySelector(".session-row__title")?.textContent).toBe("lab");
     expect(text).toContain("lab");
-    expect(root.querySelector(".card__row")).toBeNull();
   });
 
   it("설정 버튼이 Figma의 그룹형 설정 화면을 연다", async () => {
@@ -4875,7 +4870,7 @@ describe("페어링한 컴퓨터", () => {
 
     const root = await launch();
 
-    expect(root.querySelector(".card__row")).toBeNull();
+    expect(root.textContent ?? "").not.toContain(hubRow().endpoint);
     expect(root.textContent ?? "").toContain("배선");
   });
 
@@ -5165,7 +5160,11 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".first-run")).not.toBeNull();
   });
 
-  /** The four localStorage stores this app owns, seeded as the app itself writes them. */
+  /**
+   * The localStorage stores this app owns, seeded as the app itself writes them,
+   * and one an older build wrote: the old home's recent visits. A phone updated
+   * from that build still holds it, and a reset forgets it too.
+   */
   function seedLocalStores(): void {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, fontSize: 15, language: "ko" });
     localStorage.setItem(
@@ -5204,7 +5203,7 @@ describe("페어링한 컴퓨터", () => {
    * least want kept. The Rust side forgets hosts and keys; this phone forgets
    * everything else in the same step.
    */
-  it("기기 초기화는 명령 기록·재개·키 스트립·설정도 지운다", async () => {
+  it("기기 초기화는 명령 기록·키 스트립·설정과 예전 빌드가 남긴 기록도 지운다", async () => {
     seedLocalStores();
     hubRows = [hubRow()];
     const root = await launch();
@@ -5940,14 +5939,14 @@ describe("느린 컴퓨터 연결", () => {
     hubRows = [hubRow()];
     holdHubOpen = true;
     const root = await launch();
-    expect(root.querySelector(".card__row")).toBeNull();
+    expect(root.textContent ?? "").not.toContain(hubRow().endpoint);
     expect(root.textContent ?? "").not.toContain("배선");
 
     releaseHubOpen?.();
     await settle();
 
     expect(root.textContent ?? "").toContain("배선");
-    expect(root.querySelector(".card__row")).toBeNull();
+    expect(root.textContent ?? "").not.toContain(hubRow().endpoint);
   });
 });
 

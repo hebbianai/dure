@@ -60,7 +60,6 @@ export const ko: Record<string, string> = {
   "common.back": "뒤로",
   "common.close": "닫기",
   "common.connecting": "연결 중",
-  "common.disconnected": "연결 끊김",
   "common.exited": "종료됨",
   "common.space": "스페이스",
   "common.unknown": "알 수 없음",

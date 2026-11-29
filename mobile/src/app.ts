@@ -145,7 +145,6 @@ import { type NeedsYouCard, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
-import * as recents from "./recents";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { renderAddSheet } from "./addSheetView";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -519,8 +518,6 @@ interface State {
   startingServer?: string;
   /** 조사가 도는 중. 화면이 아니라 앱의 상태다 — 홈과 목록이 같은 조사를 본다. */
   censusBusy: boolean;
-  /** 이 폰의 표현 상태. 서버가 대답하지 않아도 보여줄 수 있다. */
-  recents: recents.RecentVisit[];
   /** 이 폰에서 보낸 명령. 세션 화면의 "최근" 서랍이 읽는다. */
   commands: commandHistory.SentCommand[];
   /** 세션 화면에서 열려 있는 서랍. */
@@ -765,7 +762,6 @@ export function startApp(root: HTMLElement): () => void {
     serverListings: {},
     hostChecks: {},
     censusBusy: false,
-    recents: recents.load(),
     commands: commandHistory.load(),
     panel: "none",
     tray: keyTray.load(),
@@ -2783,19 +2779,6 @@ export function startApp(root: HTMLElement): () => void {
         }
         return undefined;
       }
-      // 붙은 *뒤에* 기록한다. 붙기 전에 남기면 거부된 시도가 재개 목록에
-      // 쌓이고, 홈이 갈 수 없는 곳을 권하게 된다.
-      const visited =
-        source.kind === "ssh"
-          ? recents.withVisit(state.recents, {
-              serverId: source.id,
-              serverLabel: source.label,
-              sessionId: session.session_id,
-              title: sessionTitle(session),
-              visitedAtUnixMs: Date.now(),
-            })
-          : state.recents;
-      if (source.kind === "ssh") recents.save(visited);
       const previous = selectedTerminal(state.screen);
       // A computer says which of its sessions it serves; a server is asked
       // directly when its Host can serve the agent (#384).
@@ -2808,7 +2791,6 @@ export function startApp(root: HTMLElement): () => void {
           ? previous.view : defaultSessionView(true);
       setState({
         banner: undefined,
-        recents: visited,
         terminalUnavailable: undefined,
         // A watch-only attach leaves the refusal that made it one in place.
         ...(writable ? { attachFailures: withoutAttachFailure(state.attachFailures, session.session_id) } : {}),
@@ -3562,9 +3544,10 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     // This phone forgets everything, not just its hosts. The origin holds only
-    // the four app-owned stores (settings, commands, recents, key strip) and no
-    // dependency writes there, so a whole-origin clear is the one authority for
-    // "this phone forgets" and covers a fifth store without another edit.
+    // the app-owned stores (settings, commands, key strip) and no dependency
+    // writes there, so a whole-origin clear is the one authority for "this
+    // phone forgets": it covers the next store without another edit, and a
+    // store an older build left behind too.
     // `Webview::clear_all_browsing_data()` would do the same from Rust, but it
     // is fire-and-forget on both platforms and unobservable in jsdom.
     try {
@@ -3584,7 +3567,6 @@ export function startApp(root: HTMLElement): () => void {
       checkingHost: undefined,
       banner: undefined,
       settings: DEFAULT_SETTINGS_PREFERENCES,
-      recents: [],
       commands: [],
       tray: keyTray.DEFAULT_GROUP,
       panel: "none",
@@ -3965,15 +3947,9 @@ export function startApp(root: HTMLElement): () => void {
     try {
       const listing = await ipc.deleteServer(draft.id);
       if (epoch !== connectionEpoch) return;
-      const visits = recents.forServers(
-        state.recents,
-        listing.servers.map((server) => server.id),
-      );
-      recents.save(visits);
       setState({
         screen: { kind: "servers" },
         servers: sortServers(listing.servers),
-        recents: visits,
         checkingHost: undefined,
         reports: state.reports?.filter((report) => report.server_id !== draft.id),
         serverListings: Object.fromEntries(
