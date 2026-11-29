@@ -320,6 +320,22 @@ pub struct AgentRecoveryWaitV1 {
     pub resume_at_ms: i64,
 }
 
+/// A native terminal Agent whose recovery moves it to another account if
+/// its sign-in expires in `terminal_epoch`, the Host generation its checkpoint
+/// names and the native scanner probes. It is listed while its provider
+/// switches accounts and the pool holds a login it can use, or while its own
+/// attempt is moving it. `stopped_attention_id` is the sign-in episode in that
+/// terminal its latest attempt stopped on without moving it: that episode
+/// waits for a person, and a later one is moved again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentSignedOutSwitchV1 {
+    pub agent_id: AgentIdV1,
+    pub terminal_epoch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_attention_id: Option<String>,
+}
+
 pub trait AgentRecoveryStore: Send + Sync {
     fn latest_agent_recovery<'a>(
         &'a self,
@@ -330,6 +346,16 @@ pub trait AgentRecoveryStore: Send + Sync {
     /// terminal alike, in Agent order. A wait that a person's input or a
     /// stop superseded leaves the list when its attempt is stopped.
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryWaitV1>>;
+
+    /// Every native terminal Agent whose expired sign-in recovery moves to
+    /// another account, in Agent order: by the same preconditions the owner
+    /// checks before an attempt exists, and a login selection from the store
+    /// alone. A login the owner then finds unusable stops its attempt, which
+    /// the entry reports.
+    fn agent_signed_out_switches(
+        &self,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'_, Vec<AgentSignedOutSwitchV1>>;
 
     /// Resumes the Agent's unfinished attempt, or reads its current failure
     /// and selects from its owning backend's explicitly configured pool in

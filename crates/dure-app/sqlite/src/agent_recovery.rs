@@ -1,10 +1,10 @@
 use dure_app::{
-    AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1, AgentInteractionProfileV1,
-    AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-    AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderCredentialProfileV1, ProviderRecoveryPolicyV1,
-    WorkflowPromptDeliveryEvidenceV1,
+    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1,
+    AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
+    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoveryStopV1,
+    AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1, AgentStartTurnIntentV1,
+    AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1, DomainStoreFuture,
+    ProviderCredentialProfileV1, ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, SqliteConnection};
@@ -308,6 +308,52 @@ async fn prepare_on(
     }
 }
 
+/// What native recovery acts on for an Agent at `at_ms`: its native terminal
+/// selection, its provider's active policy and the Host generation its
+/// checkpoint names, while it is open and no runtime change owns it. The owner
+/// prepares an attempt only within it, and the sign-out list promises a move
+/// only within it.
+struct NativeRecoveryScope {
+    selection: AgentRuntimeSelectionV1,
+    policy: ProviderRecoveryPolicyV1,
+    terminal_epoch: String,
+}
+
+async fn native_scope_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    at_ms: i64,
+) -> Result<Option<NativeRecoveryScope>, DomainStoreErrorV1> {
+    let Some(selection) = crate::agent_runtime_transition::selection_on(connection, agent_id)
+        .await?
+        .filter(|selection| selection.interaction_profile == AgentInteractionProfileV1::NativeCli)
+    else {
+        return Ok(None);
+    };
+    let Some(policy) = crate::provider_recovery::read_on(connection, &selection.provider_id)
+        .await?
+        .filter(|policy| policy.active_at(at_ms))
+    else {
+        return Ok(None);
+    };
+    if !crate::agent_runtime_close::is_open_on(connection, agent_id).await?
+        || crate::agent_runtime_transition::active_transition_on(connection, agent_id)
+            .await?
+            .is_some()
+    {
+        return Ok(None);
+    }
+    Ok(
+        crate::checkpoint_bindings::authority_on(connection, agent_id)
+            .await?
+            .map(|authority| NativeRecoveryScope {
+                selection,
+                policy,
+                terminal_epoch: authority.terminal_epoch,
+            }),
+    )
+}
+
 async fn prepare_native_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
@@ -330,28 +376,15 @@ async fn prepare_native_on(
     if let Some(record) = read_on(connection, &attempt_id).await? {
         return Ok(Some(record));
     }
-    let Some(selection) =
-        crate::agent_runtime_transition::selection_on(connection, agent_id).await?
+    let Some(NativeRecoveryScope {
+        selection,
+        policy,
+        terminal_epoch,
+    }) = native_scope_on(connection, agent_id, native.observed_at_ms).await?
     else {
         return Ok(None);
     };
-    if selection.interaction_profile != AgentInteractionProfileV1::NativeCli {
-        return Ok(None);
-    }
-    let Some(policy) =
-        crate::provider_recovery::read_on(connection, &selection.provider_id).await?
-    else {
-        return Ok(None);
-    };
-    if !policy.active_at(native.observed_at_ms)
-        || !crate::agent_runtime_close::is_open_on(connection, agent_id).await?
-        || crate::agent_runtime_transition::active_transition_on(connection, agent_id)
-            .await?
-            .is_some()
-        || crate::checkpoint_bindings::authority_on(connection, agent_id)
-            .await?
-            .is_none_or(|authority| authority.terminal_epoch != native.terminal_epoch)
-    {
+    if terminal_epoch != native.terminal_epoch {
         return Ok(None);
     }
     crate::provider_recovery_usage::report_on(
@@ -775,6 +808,93 @@ pub(crate) async fn latest_on(
     }))
 }
 
+/// The Agent's latest native attempt, when it moved an expired sign-in. A
+/// later attempt of another cause means the Agent got past that sign-in.
+async fn latest_native_sign_out_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentNativeRecoveryRecordV1>, DomainStoreErrorV1> {
+    let source = sqlx::query_scalar::<_, String>(
+        "SELECT record_json FROM agent_recoveries WHERE agent_id = ?1 \
+        AND json_extract(record_json, '$.nativeFailure') IS NOT NULL \
+        ORDER BY json_extract(record_json, '$.createdAtMs') DESC, rowid DESC LIMIT 1",
+    )
+    .bind(agent_id.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_native_sign_out_recovery", error))?;
+    Ok(match source.map(|source| decode(&source)).transpose()? {
+        Some(AgentRecoveryAttemptV1::Native(record))
+            if record.native_failure.reason.account_recovery_cause()
+                == Some(AccountRecoveryCauseV1::SignedOut) =>
+        {
+            Some(*record)
+        }
+        _ => None,
+    })
+}
+
+/// The Host generation in which the owner would move this Agent's expired
+/// sign-in now: within its native scope, with switching accounts on and a
+/// login in the pool the store does not know to be unusable.
+async fn switch_ready_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    at_ms: i64,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    let Some(scope) = native_scope_on(connection, agent_id, at_ms).await? else {
+        return Ok(None);
+    };
+    if !scope.policy.enabled {
+        return Ok(None);
+    }
+    Ok(crate::provider_recovery_usage::select_on(
+        connection,
+        &scope.policy.accounts,
+        &scope.selection.execution_profile,
+        &[],
+        at_ms,
+    )
+    .await?
+    .map(|_| scope.terminal_epoch))
+}
+
+async fn signed_out_switch_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    at_ms: i64,
+) -> Result<Option<AgentSignedOutSwitchV1>, DomainStoreErrorV1> {
+    let latest = latest_native_sign_out_on(connection, agent_id).await?;
+    let moving = latest.as_ref().is_some_and(|record| {
+        record.stopped.is_none()
+            && !matches!(
+                record.continuation,
+                AgentNativeRecoveryContinuationV1::Delivered { .. }
+            )
+    });
+    let terminal_epoch = if moving {
+        // Its own runtime change owns the Agent while it moves.
+        crate::checkpoint_bindings::authority_on(connection, agent_id)
+            .await?
+            .map(|authority| authority.terminal_epoch)
+    } else {
+        switch_ready_on(connection, agent_id, at_ms).await?
+    };
+    let Some(terminal_epoch) = terminal_epoch else {
+        return Ok(None);
+    };
+    let stopped_attention_id = latest
+        .filter(|record| {
+            record.stopped.is_some() && record.native_failure.terminal_epoch == terminal_epoch
+        })
+        .map(|record| record.native_failure.attention_id);
+    Ok(Some(AgentSignedOutSwitchV1 {
+        agent_id: agent_id.clone(),
+        terminal_epoch,
+        stopped_attention_id,
+    }))
+}
+
 impl AgentRecoveryStore for SqliteDomainStore {
     fn latest_agent_recovery<'a>(
         &'a self,
@@ -854,6 +974,47 @@ impl AgentRecoveryStore for SqliteDomainStore {
                     })
                 })
                 .collect()
+        })
+    }
+
+    fn agent_signed_out_switches(
+        &self,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'_, Vec<AgentSignedOutSwitchV1>> {
+        Box::pin(async move {
+            let mut transaction = self
+                .pool
+                .begin()
+                .await
+                .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+            let candidates = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+                "SELECT selections.agent_id FROM agent_runtime_selections AS selections \
+                JOIN provider_recovery_policies AS policies \
+                ON selections.provider_id = policies.provider_id \
+                WHERE selections.interaction_profile = 'native_cli' \
+                AND json_extract(policies.record_json, '$.enabled') = 1 \
+                UNION SELECT agent_id FROM agent_recoveries \
+                WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED} \
+                ORDER BY 1"
+            )))
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+            let mut switches = Vec::new();
+            for agent_id in candidates {
+                let agent_id = AgentIdV1::new(agent_id)
+                    .map_err(|error| corrupt_identifier("recovery agent", error))?;
+                if let Some(switch) =
+                    signed_out_switch_on(&mut transaction, &agent_id, observed_at_ms).await?
+                {
+                    switches.push(switch);
+                }
+            }
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+            Ok(switches)
         })
     }
 

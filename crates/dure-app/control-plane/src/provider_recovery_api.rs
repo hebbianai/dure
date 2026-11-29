@@ -152,7 +152,24 @@ pub(crate) async fn invoke(
                 .agent_recovery_waits()
                 .await
                 .map_err(store_error)?;
-            Ok(json!({ "schemaVersion": 1, "waits": waits }))
+            // Only the process whose native scanner runs promises a move. An
+            // older backend omits the list, which clients read as no move.
+            let signed_out_switches = if state.is_mutation_authority() {
+                state
+                    .store
+                    .agent_signed_out_switches(
+                        now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                    )
+                    .await
+                    .map_err(store_error)?
+            } else {
+                Vec::new()
+            };
+            Ok(json!({
+                "schemaVersion": 1,
+                "waits": waits,
+                "signedOutSwitches": signed_out_switches,
+            }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),
     }

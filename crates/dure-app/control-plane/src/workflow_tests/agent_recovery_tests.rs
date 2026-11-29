@@ -1173,9 +1173,10 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         json!({ "schemaVersion": 1 }),
     )
     .await;
+    // A Chat Agent's sign-out is its failed turn, not a terminal to move.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait] })
+        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
