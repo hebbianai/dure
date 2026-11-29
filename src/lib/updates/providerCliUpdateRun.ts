@@ -3,10 +3,7 @@
  * the render-to-click TOCTOU gap. */
 
 import { providerCliInstallPath } from "@/lib/agents/providerCliChannels";
-import {
-	compareCliVersions,
-	extractCliVersion,
-} from "@/lib/agents/providerCliVersion";
+import { compareVersions, extractVersion } from "@/lib/updates/version";
 import type { ProviderPreflight } from "@/lib/ipc";
 import type { ExecResult } from "@/lib/ipc/hmuxContracts";
 import type { ProviderCliUpdate } from "@/lib/updates/providerCliUpdateSource";
@@ -105,13 +102,13 @@ export async function runProviderCliUpdate(
 	} catch (error) {
 		return failure ?? providerCliUpdateException(error);
 	}
-	const afterVersion = extractCliVersion(after.version);
-	const before = extractCliVersion(fresh.installedVersion);
+	const afterVersion = extractVersion(after.version);
+	const before = extractVersion(fresh.installedVersion);
 	if (
 		after.ready &&
 		afterVersion &&
 		before &&
-		compareCliVersions(afterVersion, before) > 0
+		compareVersions(afterVersion, before) > 0
 	) {
 		if (failure) {
 			return {

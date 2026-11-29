@@ -52,7 +52,7 @@ fn native_managed_dure_command_preserves_semantic_submit() {
         shell_quote_test_path(&test_binary),
     );
     let created = manager
-        .create_managed(
+        .create_current_managed(
             app.handle(),
             ManagedCreateLaunch {
                 replace_current: false,

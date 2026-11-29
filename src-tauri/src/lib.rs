@@ -149,10 +149,8 @@ const APP_FEATURES: &[&str] = &[
     "hmux.terminal-state-binary-v1",
     "hmux.standalone-terminal-surface-v1",
     "hmux.standalone-command-v1",
-    "hmux.managed-create-v1",
     "hmux.managed-create-advance-v1",
     "hmux.managed-launch-prompt-v1",
-    "hmux.managed-create-chain-stop-v1",
     "hmux.managed-create-chain-stop-v2",
     "hmux.managed-shell-v1",
     "hmux.managed-stop-v1",
@@ -167,9 +165,7 @@ const APP_FEATURES: &[&str] = &[
     "hmux.remote-known-host-trust-v1",
     "hmux.remote-provision-v1",
     "hmux.remote-create-v1",
-    "hmux.remote-managed-create-v1",
     "hmux.remote-managed-create-advance-v1",
-    "hmux.remote-managed-create-chain-stop-v1",
     "hmux.remote-managed-create-chain-stop-v2",
     "hmux.remote-managed-rehost-v1",
     "hmux.remote-managed-stop-v1",
@@ -666,61 +662,6 @@ fn prepare_local_managed_create_launch(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-async fn hmux_managed_create(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    idempotency_key: String,
-    session_id: String,
-    workspace_id: String,
-    provider_id: String,
-    conversation_id: Option<String>,
-    permission_mode: hmux_client::PermissionMode,
-    credential_id: Option<String>,
-    credential_directory: Option<String>,
-    credential_generation: Option<u64>,
-    cwd: String,
-    command: String,
-    initial_prompt: Option<String>,
-    rows: u16,
-    columns: u16,
-    terminal_env: Option<BTreeMap<String, Option<String>>>,
-    terminal_default_colors: hmux_client::TerminalDefaultColors,
-) -> Result<
-    managed_create_resolution::LegacyManagedCreateReceipt<hmux::ManagedCreateSummary>,
-    String,
-> {
-    let hmux = Arc::clone(&state.hmux);
-    let launch = prepare_local_managed_create_launch(
-        managed_create_resolution::ManagedCreateCommandPayload {
-            replace_current: false,
-            idempotency_key,
-            session_id,
-            workspace_id,
-            provider_id,
-            conversation_id,
-            permission_mode,
-            credential_id,
-            credential_directory,
-            credential_generation,
-            cwd,
-            command,
-            initial_prompt,
-            rows,
-            columns,
-            terminal_env,
-            terminal_default_colors,
-        },
-    )?;
-    let receipt = tauri::async_runtime::spawn_blocking(move || hmux.create_managed(&app, launch))
-        .await
-        .map_err(|error| format!("create managed Hmux session task failed: {error}"))??;
-    Ok(managed_create_resolution::LegacyManagedCreateReceipt::new(
-        receipt,
-    ))
-}
-
 #[tauri::command]
 async fn hmux_managed_create_advance_v1(
     app: tauri::AppHandle,
@@ -889,27 +830,6 @@ async fn hmux_managed_stop(
     })
     .await
     .map_err(|error| format!("stop managed Hmux session task failed: {error}"))?
-}
-
-#[tauri::command]
-async fn hmux_managed_create_chain_stop_v1(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    idempotency_key: String,
-    session_id: String,
-    workspace_id: String,
-) -> Result<hmux_client::ManagedCreateChainStopReceipt, String> {
-    let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || {
-        hmux.stop_managed_create_chain(
-            &app,
-            &idempotency_key,
-            &session_id,
-            &workspace_id,
-        )
-    })
-    .await
-    .map_err(|error| format!("stop managed Hmux create chain task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1912,12 +1832,7 @@ mod tests {
             .contains(&"hmux.remote-initial-agent-prompt-v1"));
         assert!(caps.features.contains(&"hmux.remote-known-host-trust-v1"));
         assert!(caps.features.contains(&"hmux.remote-create-v1"));
-        assert!(caps.features.contains(&"hmux.remote-managed-create-v1"));
         assert!(caps.features.contains(&"hmux.remote-managed-create-advance-v1"));
-        assert!(
-            caps.features
-                .contains(&"hmux.remote-managed-create-chain-stop-v1")
-        );
         assert!(
             caps.features
                 .contains(&"hmux.remote-managed-create-chain-stop-v2")
@@ -1927,10 +1842,8 @@ mod tests {
         assert!(caps.features.contains(&"provider-history.remote-v1"));
         assert!(caps.features.contains(&"hmux.managed-stop-v1"));
         assert!(caps.features.contains(&"hmux.initial-agent-prompt-v1"));
-        assert!(caps.features.contains(&"hmux.managed-create-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-advance-v1"));
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
-        assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
     }
 
@@ -2358,7 +2271,6 @@ pub fn run() {
             hmux_managed_stop,
             hmux_exact_termination::hmux_managed_stop_completed,
             hmux_exact_termination::hmux_managed_session_retirement,
-            hmux_managed_create_chain_stop_v1,
             hmux_managed_create_chain_stop_v2,
             hmux_convert_session,
             hmux_report_agent_state,
@@ -2406,19 +2318,14 @@ pub fn run() {
             hmux_standalone_abandon_unpresented,
             hmux_pane_depart_gracefully,
             hmux_pane_attachment_status,
-            hmux_managed_create,
             hmux_managed_create_advance_v1,
             hmux_managed_shell_create,
             hmux_promote_app_standalone_shell,
             hmux_sweep_app_standalone_shell,
             remote_hmux::remote_hmux_catalog,
             remote_hmux::remote_hmux_provision,
-            remote_hmux::remote_hmux_managed_create,
             remote_hmux::remote_hmux_managed_create_advance_v1,
-            session_checkout::session_checkout_register_agent_v1,
-            session_checkout::session_checkout_close_agent_registration_v1,
             session_checkout::session_checkout_reconcile_managed_close_v1,
-            remote_hmux::remote_hmux_managed_create_chain_stop_v1,
             remote_hmux::remote_hmux_managed_create_chain_stop_v2,
             remote_hmux::remote_hmux_managed_rehost,
             remote_hmux::remote_hmux_managed_rehost_reconcile,

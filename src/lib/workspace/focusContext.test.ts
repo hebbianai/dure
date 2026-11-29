@@ -62,7 +62,6 @@ describe.each(["slot", "agent:previous", "launcher:previous"])(
 				focusContextForPane(
 					dockPanelReference(api.getPanel(id)!),
 					state,
-					() => ({ kind: "local" }),
 					"Terminal",
 				);
 			try {
@@ -118,7 +117,6 @@ describe.each(["slot", "agent:previous", "launcher:previous"])(
 					focusContextForPane(
 						pane,
 						state,
-						() => ({ kind: "local" }),
 						"Terminal",
 					),
 				).toEqual({
@@ -130,7 +128,7 @@ describe.each(["slot", "agent:previous", "launcher:previous"])(
 				});
 			},
 		);
-		it("keeps nested SSH observation and missing-folder labels independent of ID shape", () => {
+		it("keeps the missing-folder label independent of ID shape", () => {
 			const pane = {
 				id,
 				component: "terminal",
@@ -138,15 +136,7 @@ describe.each(["slot", "agent:previous", "launcher:previous"])(
 			};
 			const state = { agents: [], projects: [], sessionCwd: {} };
 			expect(
-				focusContextForPane(
-					pane,
-					state,
-					() => ({ kind: "ssh", target: "remote" }),
-					"Terminal",
-				),
-			).toEqual({ key: id, cwd: "", source: "ssh", label: "remote" });
-			expect(
-				focusContextForPane(pane, state, () => ({ kind: "local" }), "Terminal"),
+				focusContextForPane(pane, state, "Terminal"),
 			).toEqual({ key: id, cwd: "", source: "local", label: "Terminal" });
 		});
 	},

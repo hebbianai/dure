@@ -1,4 +1,3 @@
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
@@ -6,26 +5,15 @@ import { agentPathText, continuesText, managedText } from "./agentRowText";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import { agentDot, element, glyph, loader } from "./dom";
 import type { CensusActions } from "./censusView";
-import type { HomeRow } from "./homeProjection";
+import { type HomeRow, homeRowDisplayState } from "./homeProjection";
 import { environmentLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { relativeTime } from "./relativeTime";
 import { bindPressHold } from "./pressHold";
 import { providerGlyph } from "./providerGlyph";
-import { lifecycleDisplayState } from "./sessionRows";
 
-/** The state a row's mark shows: exited for a session its computer answers
- * for but cannot attach, the desktop's own word for the agent while the
- * computer answers, otherwise what its lifecycle alone can say. A computer
- * that went quiet no longer vouches for cached work. */
-function rowDisplayState(view: HomeRow): AgentDisplayState {
-	if (isUnattachable(view)) return "exited";
-	const reported = view.row.source.reachable ? view.displayState : undefined;
-	return reported ?? lifecycleDisplayState(view.row.source.session.lifecycle);
-}
-
-/** Reachable computer, session that cannot be attached: the rows the list gathers under "연결할 수 없음". */
-export function isUnattachable(view: HomeRow): boolean {
+/** Reachable computer, session that cannot be attached. */
+function isUnattachable(view: HomeRow): boolean {
 	const row = view.row;
 	return row.source.reachable && !row.source.session.ready;
 }
@@ -56,7 +44,7 @@ export function renderHomeSessionRow(
 	const open = element("button", "list__open session-row__open");
 	open.type = "button";
 	open.dataset.sessionId = row.sessionId;
-	const state = rowDisplayState(view);
+	const state = homeRowDisplayState(view);
 	const working = state === "working";
 	const lead = element("span", "session-row__lead");
 	// While this phone attaches, the loader answers the tap in the mark's
@@ -87,6 +75,14 @@ export function renderHomeSessionRow(
 	const metadata = element("span", "session-row__meta");
 	// The mute sign stands before every word, as on the desktop's info line.
 	if (view.notificationsMuted) metadata.append(mutedMarker());
+	// A session that cannot be attached yet — starting, restoring, degraded —
+	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
+	// it is why the row does not open, so a long line never cuts it off. An
+	// ended one needs no word: its hollow mark and the Ended fold say it.
+	if (!current && isUnattachable(view) && state !== "exited")
+		metadata.append(
+			element("span", "session-row__field session-row__mono", row.source.session.lifecycle),
+		);
 	// What the agent does next on its own leads the words whatever the
 	// visible fields, as on the desktop's row.
 	const continuesAtMs = view.agent?.continuesAtMs;
@@ -117,14 +113,6 @@ export function renderHomeSessionRow(
 	if (options.visibleFields.includes("details") && view.detail)
 		metadata.append(
 			element("span", "session-row__field session-row__mono", view.detail),
-		);
-	// A session that cannot be attached carries its lifecycle word on the
-	// metadata line, as the desktop's row carries its state on the glyph — not
-	// a sentence. The list gathers such rows under one heading that says why
-	// (2026-09-15 승연, 안 3).
-	if (!current && isUnattachable(view))
-		metadata.append(
-			element("span", "session-row__field session-row__mono", row.source.session.lifecycle),
 		);
 	if (metadata.childElementCount) body.append(metadata);
 	const managed = view.agent?.managed;

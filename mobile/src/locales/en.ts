@@ -11,6 +11,7 @@ export const en: Record<string, string> = {
   "workspace.selectSession": "Select a session",
   "workspace.selectSessionHint": "Choose a session from the list to open its terminal.",
   "spaces.pane.pinned": "Pinned",
+  "work.list.ended": "Ended",
   "pairing.scanner.failed": "The camera scanner could not start. Try again or paste a pairing code.",
   "notifications.push.approvalBody": "An agent is waiting for your approval.",
   "notifications.push.doneBody": "An agent finished its turn.",

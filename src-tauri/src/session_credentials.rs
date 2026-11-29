@@ -993,28 +993,8 @@ fn bindings_at(
     Ok(bindings)
 }
 
-pub(crate) fn prepare_managed_launch(
-    input: ManagedCredentialLaunch<'_>,
-) -> Result<Option<PreparedCredentialLaunch>, String> {
-    if !provider_tracks_credential_conversations(input.provider_id) {
-        return Ok(None);
-    }
-    prepare_at(&default_root()?, input).map(Some)
-}
-
 pub(crate) fn provider_tracks_credential_conversations(provider_id: &str) -> bool {
     matches!(provider_id, "claude" | "codex")
-}
-
-pub(crate) fn finish_direct_managed_launch(
-    prepared: Option<&PreparedCredentialLaunch>,
-    created: bool,
-    descriptor: &SessionDescriptor,
-) -> Result<(), String> {
-    let Some(prepared) = prepared else {
-        return Ok(());
-    };
-    finish_direct_at(&default_root()?, prepared, created, descriptor.into())
 }
 
 pub(crate) fn record_managed_rehost(receipt: &ManagedRehostReceipt) -> Result<(), String> {

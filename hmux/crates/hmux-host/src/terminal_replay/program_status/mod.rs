@@ -18,6 +18,10 @@
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`).
+//!
+//! When the Host sees an agent start, it keeps only the records that agent
+//! can call its own (see `attribution`).
+mod attribution;
 mod records;
 mod report;
 
@@ -105,6 +109,7 @@ impl ProgramStatus {
                     // cannot amplify into more PTY input than they occupy.
                     Some(ProgramStatusCommand::Query) if ingest.probe_reply.is_empty() => {
                         ingest.probe_reply = probe_reply(terminator);
+                        records.mark_probe_answered();
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
@@ -141,6 +146,25 @@ impl ProgramStatus {
         self.records.root_state()
     }
 
+    /// The terminal's provider is the agent itself, its first and only
+    /// program.
+    pub(super) fn direct_launch(&mut self) {
+        self.records.mark_direct_launch();
+    }
+
+    /// Process inspection found no agent in the terminal. The finding stays
+    /// current until `current_until`.
+    pub(super) fn seen_without_agent(&mut self, current_until: Instant) {
+        self.records.mark_seen_without_agent(current_until);
+    }
+
+    /// An agent started, possibly after it reported (#901). Removes what an
+    /// earlier command may have reported and returns whether any record was
+    /// removed.
+    pub(super) fn agent_started(&mut self, now: Instant) -> bool {
+        self.records.keep_for_starting_agent(now)
+    }
+
     /// Since when the program has reported its current dialog open
     /// (`blocked`), while it still does. A blocked report of the same kind
     /// keeps the time; one of another kind is another dialog, such as the
@@ -159,8 +183,8 @@ impl ProgramStatus {
         }
     }
 
-    /// An agent started or exited, so nothing reported before belongs to the
-    /// agent that runs now. Returns whether any record was removed.
+    /// The agent exited and took its status along. Returns whether any
+    /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
         self.open_dialog = None;
         self.records.clear_all()

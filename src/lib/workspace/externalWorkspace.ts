@@ -7,7 +7,6 @@ import {
 } from "@/lib/ipc/externalWorkspace";
 import { normalizeSlashPath } from "@/lib/files/paths";
 import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
-import { getTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
@@ -65,9 +64,6 @@ interface WorkspaceState {
 export interface ExternalWorkspaceDependencies {
 	dockview(spaceId: string): DockviewLike | undefined;
 	state(): WorkspaceState;
-	executionLocation(
-		sessionId: string,
-	): { kind: "local" } | { kind: "unknown" } | { kind: "ssh"; target: string };
 	open(
 		path: string,
 		targetId: string,
@@ -82,7 +78,6 @@ export interface ExternalWorkspaceDependencies {
 const productionDependencies: ExternalWorkspaceDependencies = {
 	dockview: getDockview,
 	state: () => useStore.getState(),
-	executionLocation: getTerminalExecutionLocation,
 	open: openExternalWorkspaceNative,
 	openFile: openExternalFileNative,
 };
@@ -314,21 +309,11 @@ function resolveWorkspace(
 	}
 	const sessionId =
 		binding?.sessionId ?? stringMember(params, "sessionId");
-	const executionLocation = sessionId
-		? dependencies.executionLocation(sessionId)
-		: { kind: "local" as const };
-	if (executionLocation.kind === "unknown") {
-		throw new ExternalWorkspaceActionError(
-			"workspace_unavailable",
-			"The terminal execution location has not been resolved yet.",
-		);
-	}
 	const remote =
 		component === "ssh" ||
 		binding?.source === "ssh" ||
 		(stringMember(params, "hostId") !== undefined &&
-			stringMember(params, "hostId") !== "local") ||
-		executionLocation.kind === "ssh";
+			stringMember(params, "hostId") !== "local");
 	if (remote) {
 		throw new ExternalWorkspaceActionError(
 			"workspace_remote",

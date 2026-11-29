@@ -5,7 +5,10 @@ import { normalizeAgentInteractionProfileV1 } from "@/lib/agents/chat/agentInter
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import type { HmuxSessionSummary } from "@/lib/ipc";
 import { readPublishedAgentRegistry } from "@/lib/ipc/persistence";
-import { buildDureClientPresentation } from "@/lib/persistence/dureClientPresentation";
+import {
+  buildDureClientPresentation,
+  dureClientPaneBinding,
+} from "@/lib/persistence/dureClientPresentation";
 import {
 	reconcileExitedManagedAgentCleanupCompensations,
 	recoverRemoteManagedAgentCleanupCompensations,
@@ -101,6 +104,16 @@ function clientPresentation(
     value,
   };
   return value;
+}
+
+/** The binding agents.json publishes for one pane definition, read from the
+ * live store the same way `buildRegistry` reads it. */
+export function publishedClientPaneBinding(panelId: string, definition: unknown) {
+  const state = useStore.getState();
+  return dureClientPaneBinding(panelId, definition, (agentId) => {
+    const agent = state.agents.find((candidate) => candidate.id === agentId);
+    return agent ? bindingForAgent(agent, state.projects) : undefined;
+  });
 }
 
 export function buildRegistry() {

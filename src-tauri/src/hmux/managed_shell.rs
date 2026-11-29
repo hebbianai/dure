@@ -1,5 +1,5 @@
 use super::managed_create::{
-    project_direct_created, ManagedCreateProjectionContext, ManagedCreateSummary,
+    project_created, ManagedCreateProjectionContext, ManagedCreateSummary,
 };
 use super::{product_catalog, validate_identifier, HmuxManager};
 use hmux_client::{
@@ -139,9 +139,8 @@ fn create_managed_shell_request<R: Runtime>(
         None,
         request,
     )?;
-    project_direct_created(
+    project_created(
         created,
-        None,
         ManagedCreateProjectionContext {
             expected_cwd,
             credential_id: None,

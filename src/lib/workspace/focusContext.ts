@@ -1,5 +1,4 @@
 import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
-import type { TerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocation";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import type { SerializedPanelRef } from "@/lib/workspace/layout/layoutLifecycle";
 import type { Agent, Project } from "@/types";
@@ -38,7 +37,6 @@ export function focusContextForPane(
 		projects: readonly Project[];
 		sessionCwd: Readonly<Record<string, string>>;
 	},
-	executionLocation: (sessionId: string) => TerminalExecutionLocation,
 	terminalLabel: string,
 ): FocusContext | null {
 	if (!pane) return null;
@@ -67,10 +65,6 @@ export function focusContextForPane(
 	};
 	// Keep a terminal's focus identity even when its working directory is unobserved.
 	if (pane.component === "terminal") {
-		const location = executionLocation(params.sessionId ?? "");
-		if (location.kind === "ssh") {
-			return { key: pane.id, cwd: "", source: "ssh", label: location.target };
-		}
 		const cwd = state.sessionCwd[params.sessionId ?? ""] || params.cwd || "";
 		return {
 			key: pane.id,

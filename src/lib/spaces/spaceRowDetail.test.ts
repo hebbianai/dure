@@ -7,7 +7,6 @@ describe("spaceRowDetail", () => {
       spaceRowDetail({
         kind: "agent",
         cwd: "/repo/.worktrees/komojini-1",
-        nestedSsh: false,
         relativePath: "worktree/komojini-1",
       }),
     ).toEqual({ source: "location", text: "worktree/komojini-1" });
@@ -18,7 +17,6 @@ describe("spaceRowDetail", () => {
       spaceRowDetail({
         kind: "agent",
         cwd: "/repo/.worktrees/komojini-1",
-        nestedSsh: false,
         relativePath: "worktree/komojini-1",
         activityText: "fix the retry loop",
       }),
@@ -30,7 +28,6 @@ describe("spaceRowDetail", () => {
       spaceRowDetail({
         kind: "agent",
         cwd: "/repo",
-        nestedSsh: false,
         activityText: "마지막 프롬프트",
         conversationTitle: "Ship steering support",
       }),
@@ -42,7 +39,6 @@ describe("spaceRowDetail", () => {
       spaceRowDetail({
         kind: "term",
         cwd: "/repo",
-        nestedSsh: false,
       }),
     ).toEqual({ source: "location", text: "/repo" });
   });
@@ -52,7 +48,6 @@ describe("spaceRowDetail", () => {
       spaceRowDetail({
         kind: "agent",
         cwd: "/repo",
-        nestedSsh: false,
         relativePath: "",
       }),
     ).toEqual({ source: "location", text: "/repo" });
@@ -63,7 +58,6 @@ describe("spaceRowDetail", () => {
       spaceRowDetail({
         kind: "term",
         cwd: "/repo",
-        nestedSsh: false,
         relativePath: "",
       }),
     ).toEqual({ source: "location", text: "/repo" });
@@ -71,19 +65,15 @@ describe("spaceRowDetail", () => {
       spaceRowDetail({
         kind: "term",
         cwd: "/repo/src/lib",
-        nestedSsh: false,
         relativePath: "src/lib",
       }),
     ).toEqual({ source: "location", text: "src/lib" });
   });
 
-  it("does not invent a cwd for a nested SSH terminal", () => {
-    expect(
-      spaceRowDetail({
-        kind: "term",
-        cwd: "",
-        nestedSsh: true,
-      }),
-    ).toEqual({ source: "none", text: "" });
+  it("names the home folder for a terminal whose folder is not known yet", () => {
+    expect(spaceRowDetail({ kind: "term", cwd: "" })).toEqual({
+      source: "location",
+      text: "~",
+    });
   });
 });

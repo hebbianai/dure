@@ -57,7 +57,6 @@ function currentManagedPromotion(space: SpaceRow) {
       runtime: space.hmuxRuntime,
       workspaceId: space.hmuxWorkspaceId,
       provider: space.provider,
-      executionLocationKnown: space.executionLocationKnown,
       displayState: sessionRuntimeDisplayState(runtime),
       cwd: state.sessionCwd[space.sessionId] || space.cwd,
     },

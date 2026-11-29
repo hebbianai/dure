@@ -59,9 +59,6 @@ export interface TerminalLinkContext {
 	readonly backend:
 		| { readonly source: "local" }
 		| { readonly source: "ssh"; readonly hostId: string };
-	/** The session is inside an `ssh` hop it started itself: the paths it
-	 * prints name files on that other machine, not on the pane's backend. */
-	readonly nestedRemote: boolean;
 	/** The session's working folder, against which relative paths resolve. */
 	readonly workingDirectory?: string;
 	/** The local home folder, for `~/` in a local pane. An SSH Host's shell
@@ -218,7 +215,6 @@ export function terminalLinkDestination(
 		if (!isHttpUrl(link.url)) return null;
 		// `localhost` printed on an SSH Host names that Host, not this computer.
 		return context.backend.source === "ssh" &&
-			!context.nestedRemote &&
 			!options.external &&
 			isMachineLocalUrl(link.url)
 			? {
@@ -228,7 +224,6 @@ export function terminalLinkDestination(
 				}
 			: { kind: "external_url", url: link.url };
 	}
-	if (context.nestedRemote) return null;
 	const path = resolveTerminalLinkPath(link.path, context);
 	if (!path) return null;
 	if (options.external && context.backend.source === "local") {

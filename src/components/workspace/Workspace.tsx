@@ -111,11 +111,6 @@ import {
   terminalPresentationSetReady,
   TerminalPresentationRoleStore,
 } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
-import {
-  getTerminalExecutionLocation,
-  getTerminalExecutionLocationRevision,
-  subscribeTerminalExecutionLocations,
-} from "@/lib/terminal/terminalExecutionLocationStore";
 import { activateOnPointerDown } from "./WorkspacePaneContent";
 export { activateOnPointerDown } from "./WorkspacePaneContent";
 
@@ -156,7 +151,6 @@ function deriveFocusCtx(panel: IDockviewPanel | undefined): FocusContext | null 
   return focusContextForPane(
     panel ? dockPanelReference(panel) : undefined,
     useStore.getState(),
-    getTerminalExecutionLocation,
     t("common.terminal"),
   );
 }
@@ -192,11 +186,6 @@ export const Workspace = memo(function Workspace({
         ? DEFAULT_PANE_THEME
         : { ...themeAbyss, gap: splitterSize },
     [splitterSize],
-  );
-  const executionLocationRevision = useSyncExternalStore(
-    subscribeTerminalExecutionLocations,
-    getTerminalExecutionLocationRevision,
-    getTerminalExecutionLocationRevision,
   );
   // frozen 강등(content-visibility) 게이트 — 조건·근거는
   // frozenDesktopPresentation 헤더 참고. mountSettled는 초기 dockview
@@ -751,7 +740,6 @@ export const Workspace = memo(function Workspace({
   }, [
     active,
     desktopId,
-    executionLocationRevision,
     publishActiveFocusContext,
     updateForegroundPanel,
   ]);

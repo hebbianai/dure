@@ -41,6 +41,7 @@ import {
   storageReclaimNeed,
 } from "./disk-space.mjs";
 import { selectRegisteredWorktrees } from "./disk-gc-scope.mjs";
+import { isIntegrated } from "./git-integration.mjs";
 import {
   observeWorktreeProcesses,
   readGitWorktreeInventory,
@@ -52,6 +53,9 @@ import {
  *  들지 않게 깊이를 5로 묶는다(`crates/<name>/target`, `mobile/src-tauri/target`
  *  까지 닿는 깊이). */
 const MAX_TARGET_DEPTH = 5;
+/** A worktree has landed once its changes are in this ref — by ancestry or,
+ *  after a squash merge, by content. */
+const LANDING_TARGET = "origin/main";
 const MAX_SESSION_REGISTRY_BYTES = 512 * 1024;
 const MAX_SESSION_REGISTRIES = 256;
 const MAX_SESSION_REFERENCES = 512;
@@ -73,15 +77,6 @@ function git(arguments_, cwd) {
     env: withoutLocalGitOverrides(process.env),
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
-}
-
-function gitOk(arguments_, cwd) {
-  try {
-    git(arguments_, cwd);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** 이 프로세스가 속한 워크트리와, 워크트리들이 매달린 저장소 루트. */
@@ -423,7 +418,7 @@ export function reclaim({
   });
   const sourceFacts = (worktree) => ({
     ...policyFacts(worktree),
-    landed: isLanded(worktree),
+    landed: isIntegrated(worktree, "HEAD", LANDING_TARGET),
     dirty: isDirty(worktree),
   });
   const dynamicEligibilityFacts = (
@@ -805,12 +800,6 @@ export function reclaim({
     applied: apply,
     applyObservations,
   };
-}
-
-function isLanded(worktree) {
-  if (!gitOk(["rev-parse", "--verify", "HEAD"], worktree)) return false;
-  const head = git(["rev-parse", "HEAD"], worktree);
-  return gitOk(["merge-base", "--is-ancestor", head, "origin/main"], worktree);
 }
 
 function isDirty(worktree) {

@@ -59,9 +59,9 @@ use hmux_host::local_protocol::{
 };
 #[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
-    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentProvider,
-    AgentRuntimeStateSource, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
-    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, select_managed_agent_prompt_capability,
+    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentRuntimeStateSource,
+    LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+    select_managed_agent_prompt_capability,
 };
 use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeListener;
 use hmux_host::local_transport::{TransportError, TransportInterrupt};
@@ -461,7 +461,7 @@ fn launch_managed_with_lineage(
     #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = {
         let (provider_program, _) = resolve_command(request.command());
-        direct_launch_agent(request.provider_id(), &provider_program).is_some()
+        direct_launch::direct_launch_agent(request.provider_id(), &provider_program).is_some()
     };
     #[cfg(not(feature = "terminal-state-stream"))]
     let process_observed_agent_prompt = false;
@@ -1372,8 +1372,8 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         host_instance_id: host_instance_id.clone(),
         terminal_epoch: terminal_epoch.clone(),
     };
-    #[cfg(feature = "terminal-state-stream")]
-    let launched_agent = direct_launch_agent(&packet.provider_id, &packet.provider_program);
+    let launched_agent =
+        direct_launch::direct_launch_agent(&packet.provider_id, &packet.provider_program);
     #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = launched_agent.is_some();
     #[cfg(not(feature = "terminal-state-stream"))]
@@ -1506,6 +1506,9 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         1,
         packet.terminal_default_colors,
     )?;
+    if launched_agent.is_some() {
+        session_host.observe_direct_agent_launch(&fence)?;
+    }
     #[cfg(feature = "terminal-state-stream")]
     if let Some(agent) = launched_agent {
         session_host.observe_agent_identity(
@@ -3320,16 +3323,6 @@ fn resolve_command(command: &[String]) -> (PathBuf, Vec<String>) {
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe")),
         vec!["/D".into(), "/Q".into(), "/K".into()],
     )
-}
-
-#[cfg(feature = "terminal-state-stream")]
-fn direct_launch_agent(provider_id: &str, provider_program: &Path) -> Option<AgentProvider> {
-    let provider = AgentProvider::from_id(provider_id)?;
-    provider_program
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| stem.eq_ignore_ascii_case(provider.as_str()))
-        .map(|_| provider)
 }
 
 fn terminal_replay_limits() -> TerminalReplayLimits {

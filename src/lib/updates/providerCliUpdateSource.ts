@@ -8,10 +8,7 @@ import {
 	type ProviderCliUpdatePlan,
 	providerCliInstallPath,
 } from "@/lib/agents/providerCliChannels";
-import {
-	compareCliVersions,
-	extractCliVersion,
-} from "@/lib/agents/providerCliVersion";
+import { compareVersions, extractVersion } from "@/lib/updates/version";
 import { runShell } from "@/lib/ipc/process";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
 import { t } from "@/lib/i18n";
@@ -122,13 +119,13 @@ export async function evaluateProviderCliUpdate(
 ): Promise<ProviderCliUpdate | null> {
 	const target = PROVIDER_CLI_UPDATE_TARGETS[provider];
 	if (!target) return null;
-	const installed = extractCliVersion(preflight.version);
+	const installed = extractVersion(preflight.version);
 	if (!installed) return null;
-	const latest = extractCliVersion(
+	const latest = extractVersion(
 		await fetchLatestCliVersion(target.npmPackage, deps),
 	);
 	if (!latest) return null;
-	if (compareCliVersions(installed, latest) >= 0) return null;
+	if (compareVersions(installed, latest) >= 0) return null;
 	const plan = buildProviderCliUpdatePlan({
 		provider,
 		preflight,

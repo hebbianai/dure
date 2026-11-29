@@ -21,7 +21,6 @@ import {
 	terminalViewportLinkAt,
 } from "@/lib/terminal/interaction/terminalLinks";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
-import { getTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openBrowserPanelOn } from "@/lib/workspace/dock/openBrowserPanel";
@@ -131,7 +130,6 @@ export function useStructuredTerminalLinkActivation(
 						binding.source === "local"
 							? { source: "local" }
 							: { source: "ssh", hostId: binding.hostId },
-					nestedRemote: getTerminalExecutionLocation(sessionId).kind === "ssh",
 					workingDirectory:
 						useStore.getState().sessionCwd[sessionId] ||
 						runtimeWorkingDirectory,

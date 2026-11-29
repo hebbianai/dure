@@ -41,18 +41,36 @@ afterEach(() => {
 	setLang("ko");
 });
 
-function resource() {
-	const update = {
+function release(version: string) {
+	return {
 		currentVersion: "0.2.4",
-		version: "0.2.5",
+		version,
 		download: vi
 			.fn<(event?: (event: DownloadEvent) => void) => Promise<void>>()
 			.mockResolvedValue(undefined),
 		install: vi.fn().mockResolvedValue(undefined),
 		close: vi.fn().mockResolvedValue(undefined),
 	};
-	mocks.check.mockResolvedValue(update);
-	return update;
+}
+
+/** Serve `version` from the feed. Like the plugin, every check returns a new
+ * resource; the first one is the resource the notice keeps. */
+function publish(version: string) {
+	const offered = release(version);
+	mocks.check
+		.mockResolvedValueOnce(offered)
+		.mockImplementation(async () => release(version));
+	return offered;
+}
+
+const resource = () => publish("0.2.5");
+
+function deferred() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
 }
 
 describe("user-owned update stages", () => {
@@ -78,15 +96,9 @@ describe("user-owned update stages", () => {
 		}
 	});
 	it("downloads only on request and waits for a separate install/restart choice", async () => {
-		const update = {
-			currentVersion: "0.2.4",
-			version: "0.2.5",
-			download: vi.fn().mockResolvedValue(undefined),
-			install: vi.fn().mockResolvedValue(undefined),
+		const update = Object.assign(resource(), {
 			downloadAndInstall: vi.fn().mockResolvedValue(undefined),
-			close: vi.fn().mockResolvedValue(undefined),
-		};
-		mocks.check.mockResolvedValue(update);
+		});
 		await checkForAppUpdates();
 		expect(update.download).not.toHaveBeenCalled();
 		expect(update.install).not.toHaveBeenCalled();
@@ -110,6 +122,7 @@ describe("user-owned update stages", () => {
 		});
 		await checkForAppUpdates();
 		const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		await vi.waitFor(() => expect(update.download).toHaveBeenCalledOnce());
 		try {
 			event({ event: "Started", data: {} });
 			event({ event: "Progress", data: { chunkLength: 512 } });
@@ -156,17 +169,25 @@ describe("user-owned update stages", () => {
 		expect(mocks.prepare).not.toHaveBeenCalled();
 	});
 
-	it("retains the verified download when the feed changes or the notice is dismissed", async () => {
-		const update = resource();
-		await checkForAppUpdates();
-		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
-		dismissUpdateNotice(APP_UPDATE_SOURCE_REF);
-		mocks.check.mockResolvedValueOnce(null);
-		expect(await checkForAppUpdates()).toBe("available");
-		expect(mocks.check).toHaveBeenCalledOnce();
-		expect(update.close).not.toHaveBeenCalled();
-		expect(mocks.relaunch).not.toHaveBeenCalled();
-	});
+	it.each([null, "0.2.5"])(
+		"retains the verified download when the feed answers %s or the notice is dismissed",
+		async (version) => {
+			const update = resource();
+			await checkForAppUpdates();
+			await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+			dismissUpdateNotice(APP_UPDATE_SOURCE_REF);
+			const answer = version ? release(version) : null;
+			mocks.check.mockResolvedValueOnce(answer);
+			expect(await checkForAppUpdates()).toBe("available");
+			if (answer) expect(answer.close).toHaveBeenCalledOnce();
+			expect(update.close).not.toHaveBeenCalled();
+			expect(mocks.relaunch).not.toHaveBeenCalled();
+			expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+				details: "0.2.4 → 0.2.5",
+				primaryAction: { label: "Install and restart" },
+			});
+		},
+	);
 
 	it("retries a refused install using the verified bytes without downloading again", async () => {
 		const update = resource();
@@ -237,6 +258,141 @@ describe("user-owned update stages", () => {
 		expect(mocks.relaunch).not.toHaveBeenCalled();
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(update.install).toHaveBeenCalledOnce();
+		expect(mocks.relaunch).toHaveBeenCalledOnce();
+	});
+});
+
+describe("the newest published release", () => {
+	it("downloads a release published after the notice instead of the one it offered", async () => {
+		const offered = resource();
+		await checkForAppUpdates();
+		const newest = publish("0.2.7");
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		expect(offered.download).not.toHaveBeenCalled();
+		expect(offered.close).toHaveBeenCalledOnce();
+		expect(newest.download).toHaveBeenCalledOnce();
+		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+			revision: JSON.stringify(["0.2.4", "0.2.7"]),
+			description: "Dure 0.2.7 is ready.",
+			details: "0.2.4 → 0.2.7",
+			phase: "ready",
+			primaryAction: { label: "Install and restart" },
+		});
+	});
+
+	it("downloads the newest release instead of installing superseded bytes", async () => {
+		const offered = resource();
+		await checkForAppUpdates();
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		const newest = publish("0.2.7");
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		expect(offered.install).not.toHaveBeenCalled();
+		expect(offered.close).toHaveBeenCalledOnce();
+		expect(newest.download).toHaveBeenCalledOnce();
+		expect(mocks.prepare).not.toHaveBeenCalled();
+		expect(mocks.relaunch).not.toHaveBeenCalled();
+		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+			details: "0.2.4 → 0.2.7",
+			phase: "ready",
+			primaryAction: { label: "Install and restart" },
+		});
+	});
+
+	it("replaces a downloaded update that a scheduled check finds superseded and releases it", async () => {
+		const offered = resource();
+		await checkForAppUpdates();
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		const newest = publish("0.2.7");
+		expect(await checkForAppUpdates()).toBe("available");
+		expect(offered.close).toHaveBeenCalledOnce();
+		expect(newest.download).not.toHaveBeenCalled();
+		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+			details: "0.2.4 → 0.2.7",
+			phase: "ready",
+			primaryAction: { label: "Download update" },
+		});
+	});
+
+	it("never moves an offer back to an older release from a stale feed", async () => {
+		const newest = publish("0.2.7");
+		await checkForAppUpdates();
+		const stale = publish("0.2.5");
+		expect(await checkForAppUpdates()).toBe("available");
+		expect(stale.close).toHaveBeenCalledOnce();
+		expect(newest.close).not.toHaveBeenCalled();
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		expect(stale.download).not.toHaveBeenCalled();
+		expect(newest.download).toHaveBeenCalledOnce();
+	});
+
+	it("proceeds with the chosen release when the re-check fails", async () => {
+		const offered = resource();
+		await checkForAppUpdates();
+		mocks.check.mockRejectedValueOnce(new Error("offline"));
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		expect(offered.download).toHaveBeenCalledOnce();
+		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+			phase: "ready",
+			primaryAction: { label: "Install and restart" },
+		});
+	});
+
+	it("acts on the chosen release when the re-check stalls, and the late answer never interrupts it", async () => {
+		vi.useFakeTimers();
+		try {
+			const offered = resource();
+			await checkForAppUpdates();
+			let answer!: (update: unknown) => void;
+			mocks.check.mockReturnValueOnce(
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			);
+			const downloading = deferred();
+			offered.download.mockReturnValueOnce(downloading.promise);
+			const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+			await vi.advanceTimersByTimeAsync(14_999);
+			expect(offered.download).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(offered.download).toHaveBeenCalledOnce();
+			const late = release("0.2.7");
+			answer(late);
+			await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+			downloading.resolve();
+			await action;
+			expect(offered.close).not.toHaveBeenCalled();
+			expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+				details: "0.2.4 → 0.2.5",
+				primaryAction: { label: "Install and restart" },
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("never interrupts an install in progress", async () => {
+		const offered = resource();
+		await checkForAppUpdates();
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		const installing = deferred();
+		offered.install.mockReturnValueOnce(installing.promise);
+		const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		await vi.waitFor(() => expect(offered.install).toHaveBeenCalledOnce());
+		const newest = publish("0.2.7");
+		const checksBefore = mocks.check.mock.calls.length;
+		try {
+			expect(await checkForAppUpdates()).toBe("available");
+			expect(mocks.check).toHaveBeenCalledTimes(checksBefore);
+			expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+				details: "0.2.4 → 0.2.5",
+				phase: "running",
+			});
+		} finally {
+			installing.resolve();
+			await action;
+		}
+		expect(offered.close).not.toHaveBeenCalled();
+		expect(newest.download).not.toHaveBeenCalled();
 		expect(mocks.relaunch).toHaveBeenCalledOnce();
 	});
 });

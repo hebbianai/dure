@@ -4,7 +4,6 @@ const SIDEBAR_TABS = [
   "tag",
   "recovery",
   "files",
-  "search",
   "extension",
   "plugin",
   "ssh",

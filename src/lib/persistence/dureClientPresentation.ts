@@ -18,7 +18,7 @@ const HMUX_RUNTIMES = new Set([
 
 type RecordValue = Record<string, unknown>;
 
-interface DureClientRuntimeBindingV1 {
+export interface DureClientRuntimeBindingV1 {
 	readonly schemaVersion: 1;
 	readonly runtime: string;
 	readonly source: "local" | "ssh";
@@ -85,7 +85,10 @@ function boundedString(value: unknown, maximum = MAX_ID_LENGTH): string | null {
 	return value;
 }
 
-function runtimeBinding(value: unknown): DureClientRuntimeBindingV1 | null {
+/** The session identity a client projection names, read from any Hmux binding. */
+export function parseDureClientRuntimeBinding(
+	value: unknown,
+): DureClientRuntimeBindingV1 | null {
 	const candidate = record(value);
 	if (!candidate || !HMUX_RUNTIMES.has(String(candidate.runtime))) return null;
 	const source = candidate.source;
@@ -142,10 +145,13 @@ function paneType(component: string | null) {
 	return "other" as const;
 }
 
+/** Resolves an Agent's current registry binding; Agent panes never carry their own. */
+type AgentBindingLookup = (agentId: string) => unknown;
+
 function paneProjection(
 	id: string,
 	value: unknown,
-	agents: ReadonlyMap<string, PresentationInput["agents"][number]>,
+	agentBinding: AgentBindingLookup,
 ): DureClientPaneProjectionV2 {
 	const panel = record(normalizePersistedPaneDefinition(id, value)) ?? {};
 	const params = record(panel.params) ?? panel;
@@ -154,9 +160,6 @@ function paneProjection(
 		component === "agent"
 			? (agentIdFromPaneParameters(params) ?? null)
 			: null;
-	const agentBinding = agentId
-		? runtimeBinding(agents.get(agentId)?.runtimeBinding)
-		: null;
 	return {
 		id,
 		type: paneType(component),
@@ -165,15 +168,43 @@ function paneProjection(
 		agentId,
 		binding:
 			component === "agent"
-				? agentBinding
+				? agentId
+					? parseDureClientRuntimeBinding(agentBinding(agentId))
+					: null
 				: component === "terminal" || component === "ssh"
-					? runtimeBinding(params.binding)
+					? parseDureClientRuntimeBinding(params.binding)
 					: null,
 	};
 }
 
+/** The binding the client projection publishes for one saved pane definition. */
+export function dureClientPaneBinding(
+	id: string,
+	value: unknown,
+	agentBinding: AgentBindingLookup,
+): DureClientRuntimeBindingV1 | null {
+	return paneProjection(id, value, agentBinding).binding;
+}
+
+/** Whether two projected bindings name the same session on the same Host. */
+export function sameDureClientRuntimeBinding(
+	left: DureClientRuntimeBindingV1 | null,
+	right: DureClientRuntimeBindingV1 | null,
+): boolean {
+	return (
+		left !== null &&
+		right !== null &&
+		left.runtime === right.runtime &&
+		left.source === right.source &&
+		left.hostId === right.hostId &&
+		left.workspaceId === right.workspaceId &&
+		left.sessionId === right.sessionId
+	);
+}
+
 export function buildDureClientPresentation(input: PresentationInput) {
 	const agents = new Map(input.agents.map((agent) => [agent.id, agent]));
+	const agentBinding = (agentId: string) => agents.get(agentId)?.runtimeBinding;
 	const spaces: DureClientSpaceProjectionV3[] = [];
 	let omittedSpaceCount = 0;
 	let omittedPaneCount = 0;
@@ -213,7 +244,7 @@ export function buildDureClientPresentation(input: PresentationInput) {
 				omittedPaneCount += 1;
 				continue;
 			}
-			panes.push(paneProjection(validPanelId, panel, agents));
+			panes.push(paneProjection(validPanelId, panel, agentBinding));
 			totalPanes += 1;
 		}
 		spaces.push({

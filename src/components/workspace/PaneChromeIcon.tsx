@@ -5,29 +5,11 @@ import type { Provider } from "@/types";
 
 export function PaneChromeIcon({
 	component,
-	nestedSsh,
-	agentProvider,
 	terminalProvider,
 }: {
 	component: string;
-	nestedSsh: boolean;
-	/** Agent panes normally go through AgentActivityGlyph (logo and state
-	 * badge); this is the plain logo for callers without a display state. */
-	agentProvider?: Provider;
 	terminalProvider?: Provider | null;
 }) {
-	if (nestedSsh) {
-		return (
-			<PaneIconSlot>
-				<Server />
-			</PaneIconSlot>
-		);
-	}
-	if (agentProvider) {
-		return (
-			<ProviderGlyph provider={agentProvider} className="size-3 text-inherit" />
-		);
-	}
 	if (terminalProvider) {
 		return (
 			<ProviderGlyph

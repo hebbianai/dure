@@ -7,7 +7,7 @@ use hmux_client::{
     AgentRuntimeStateDescriptor, AgentRuntimeStateSource, ClientError, ConnectionInterrupt,
     ConnectionRecord, CreatedManagedSession, CreatedStandaloneSession, ExactDiscoveryWorker,
     ExactSessionProbeResult,
-    FrameBody, LocalSessionCatalog, ManagedCreateChainStopReceipt, ManagedCreateChainStopReceiptV2,
+    FrameBody, LocalSessionCatalog, ManagedCreateChainStopReceiptV2,
     ManagedCreateOutcome, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedSessionStopper, ManagedStopRequest, PermissionMode,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySeed,
@@ -37,8 +37,7 @@ use crate::hmux_input_contract::{
     HmuxInitialAgentPromptReceipt, HmuxInputFailure,
 };
 use crate::managed_create_resolution::{
-    project_checkout_advance, LegacyManagedCreateReceipt,
-    ManagedCreateAdvanceCommandResolution,
+    project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 use crate::windows_managed_provider_launch::{
@@ -470,14 +469,6 @@ fn prepare_windows_managed_create(
         credential_generation,
         initial_prompt_accepted,
     })
-}
-
-pub(crate) struct WindowsManagedCreateCommand(WindowsManagedCreatePayload);
-
-impl<'de, R: Runtime> CommandArg<'de, R> for WindowsManagedCreateCommand {
-    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
-        deserialize_flat_command(command).map(Self)
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1090,23 +1081,6 @@ impl WindowsHmuxState {
         Ok(project_descriptor(descriptor, ProjectedHealth::Healthy))
     }
 
-    fn create_managed(
-        &self,
-        request: WindowsManagedCreatePayload,
-    ) -> Result<WindowsManagedCreateSummary, String> {
-        let prepared = prepare_windows_managed_create(request)?;
-        if prepared.replace_current {
-            return Err("replace-current intent requires managed create advance".to_string());
-        }
-        self.create_managed_request(
-            prepared.request,
-            prepared.cwd,
-            prepared.credential_id,
-            prepared.credential_generation,
-            prepared.initial_prompt_accepted,
-        )
-    }
-
     fn advance_managed_create(
         &self,
         request: WindowsManagedCreatePayload,
@@ -1170,33 +1144,6 @@ impl WindowsHmuxState {
             create,
         )?;
         project_windows_managed_create(created, Some(cwd), None, None, false)
-    }
-
-    fn create_managed_request(
-        &self,
-        request: ManagedCreateRequest,
-        cwd: PathBuf,
-        credential_id: Option<String>,
-        credential_generation: Option<u64>,
-        initial_prompt_accepted: bool,
-    ) -> Result<WindowsManagedCreateSummary, String> {
-        let _operation = self
-            .operations
-            .lock()
-            .map_err(|_| "Windows Hmux operation lock poisoned".to_string())?;
-        let catalog = self.catalog()?;
-        let created = crate::session_checkout::create(
-            self.runtime()?,
-            Some(catalog.discovery_root().to_path_buf()),
-            request,
-        )?;
-        project_windows_managed_create(
-            created,
-            Some(cwd),
-            credential_id,
-            credential_generation,
-            initial_prompt_accepted,
-        )
     }
 
     fn advance_managed_create_request(
@@ -1860,31 +1807,6 @@ impl WindowsHmuxState {
             .map_err(client_message)
     }
 
-    fn stop_managed_create_chain(
-        &self,
-        idempotency_key: String,
-        session_id: String,
-        workspace_id: String,
-    ) -> Result<ManagedCreateChainStopReceipt, String> {
-        let root = ManagedCreateReconcileRequest::new(
-            idempotency_key,
-            session_id,
-            workspace_id,
-        )
-        .map_err(|error| error.to_string())?;
-        let runtime = self.runtime()?;
-        let catalog = self.catalog()?;
-        let _operation = self
-            .operations
-            .lock()
-            .map_err(|_| "Windows Hmux operation lock poisoned".to_string())?;
-        crate::session_checkout::close_legacy(
-            runtime,
-            Some(catalog.discovery_root().to_path_buf()),
-            root,
-        )
-    }
-
     fn stop_managed_create_chain_v2(
         &self,
         idempotency_key: String,
@@ -2246,18 +2168,6 @@ pub(crate) async fn hmux_pane_attachment_status(
 }
 
 #[tauri::command]
-pub(crate) async fn hmux_managed_create(
-    state: State<'_, Arc<WindowsHmuxState>>,
-    payload: WindowsManagedCreateCommand,
-) -> Result<LegacyManagedCreateReceipt<WindowsManagedCreateSummary>, String> {
-    let state = Arc::clone(state.inner());
-    let receipt = tauri::async_runtime::spawn_blocking(move || state.create_managed(payload.0))
-        .await
-        .map_err(|error| format!("create managed Windows Hmux session task failed: {error}"))??;
-    Ok(LegacyManagedCreateReceipt::new(receipt))
-}
-
-#[tauri::command]
 pub(crate) async fn hmux_managed_create_advance_v1(
     state: State<'_, Arc<WindowsHmuxState>>,
     request: WindowsManagedCreatePayload,
@@ -2424,21 +2334,6 @@ pub(crate) async fn hmux_managed_stop(
     })
     .await
     .map_err(|error| format!("stop managed Windows Hmux task failed: {error}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn hmux_managed_create_chain_stop_v1(
-    state: State<'_, Arc<WindowsHmuxState>>,
-    idempotency_key: String,
-    session_id: String,
-    workspace_id: String,
-) -> Result<ManagedCreateChainStopReceipt, String> {
-    let state = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        state.stop_managed_create_chain(idempotency_key, session_id, workspace_id)
-    })
-    .await
-    .map_err(|error| format!("stop managed Windows Hmux create chain task failed: {error}"))?
 }
 
 #[tauri::command]

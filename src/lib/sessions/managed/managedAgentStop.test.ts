@@ -866,11 +866,11 @@ describe("managed Agent provider stop", () => {
 		new Error(
 			"hmux_managed_create_chain_stop_not_found: managed create root is absent from the durable ledger",
 		),
-		"hmux_remote_managed_create_chain_stop_not_found: managed create root is absent from the durable ledger",
+		"hmux_managed_create_chain_stop_not_found: managed create root is absent from the durable ledger",
 		new Error(
 			"session_checkout_failed: hmux_managed_create_chain_stop_not_found: managed create root is absent from the durable ledger",
 		),
-		"session_checkout_failed: hmux_remote_managed_create_chain_stop_not_found: managed create root is absent from the durable ledger",
+		"session_checkout_failed: hmux_managed_create_chain_stop_not_found: managed create root is absent from the durable ledger",
 	])(
 		"normalizes an already-absent create chain into a no-op stop",
 		async (error) => {

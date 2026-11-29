@@ -390,7 +390,7 @@ describe("native Resume presentation completion", () => {
 					packageVersion: "0.1.4",
 					protocolVersion: 1,
 					buildId: "legacy-native-fixture",
-					features: ["hmux.managed-create-v1"],
+					features: ["hmux.managed-stop-v1"],
 				};
 			throw new Error(`Command ${command} not found`);
 		});

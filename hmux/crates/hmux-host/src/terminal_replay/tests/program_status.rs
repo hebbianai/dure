@@ -143,6 +143,182 @@ fn a_status_reported_before_the_agent_starts_is_not_the_agents() {
     assert_eq!(status_state(&reported), Some(ProgramStatusState::Idle));
 }
 
+const STARTUP_DIALOG: &[u8] = b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07";
+
+/// Process inspection found no agent in the terminal, a finding that stays
+/// current for two seconds.
+fn seen_without_an_agent(replay: &mut TerminalReplay, now: Instant) {
+    replay
+        .observe_agent_identity(
+            AgentIdentityObservation::process_inspection(None)
+                .current_until(now + Duration::from_secs(2)),
+        )
+        .unwrap();
+}
+
+fn agent_starts(
+    replay: &mut TerminalReplay,
+    source: AgentRuntimeStateSource,
+    now: Instant,
+) -> AgentRuntimeStateProjection {
+    replay
+        .observe_agent_runtime_state_at(AgentRuntimeObservation::waiting(source), now)
+        .unwrap()
+        .unwrap()
+}
+
+/// Claude Code, launched as the session's provider, draws its auto-mode
+/// offer and reports it about 0.25 s after launch. Its SessionStart hook, the
+/// Host's first sight of the agent, comes later and reports only what changed
+/// (#901). The launch is exact, so an inspection made meanwhile changes
+/// nothing.
+#[test]
+fn a_directly_launched_agent_keeps_what_it_reported_before_the_host_saw_it_start() {
+    for source in [
+        AgentRuntimeStateSource::ProviderEvent,
+        AgentRuntimeStateSource::ProcessLifecycle,
+    ] {
+        let now = Instant::now();
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.observe_direct_agent_launch();
+        replay.ingest_output(PROBE).unwrap();
+        replay.ingest_output(STARTUP_DIALOG).unwrap();
+        seen_without_an_agent(&mut replay, now);
+
+        let started = agent_starts(&mut replay, source, now + Duration::from_secs(60));
+        assert_eq!(
+            status_state(&started),
+            Some(ProgramStatusState::Blocked),
+            "{source:?}"
+        );
+        assert!(replay.program_reports_blocked());
+    }
+}
+
+/// A shell or a script runs the agent, so the terminal may have run other
+/// programs first. A program that probed after no agent was seen, and
+/// reported after its probe, is taken as the agent.
+#[test]
+fn an_agent_started_from_a_shell_keeps_what_it_reported_after_its_probe() {
+    for source in [
+        AgentRuntimeStateSource::ProviderEvent,
+        AgentRuntimeStateSource::ProcessLifecycle,
+    ] {
+        let now = Instant::now();
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        seen_without_an_agent(&mut replay, now);
+        replay.ingest_output(PROBE).unwrap();
+        replay.ingest_output(STARTUP_DIALOG).unwrap();
+
+        let started = agent_starts(&mut replay, source, now);
+        assert_eq!(
+            status_state(&started),
+            Some(ProgramStatusState::Blocked),
+            "{source:?}"
+        );
+    }
+}
+
+/// `tool; claude`: the earlier tool probed and reported too, but before the
+/// agent's own probe.
+#[test]
+fn a_chained_commands_status_before_the_agents_probe_is_not_the_agents() {
+    let now = Instant::now();
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    seen_without_an_agent(&mut replay, now);
+    replay.ingest_output(PROBE).unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=working:app=tool\x07")
+        .unwrap();
+    replay.ingest_output(PROBE).unwrap();
+
+    let started = agent_starts(&mut replay, AgentRuntimeStateSource::ProviderEvent, now);
+    assert_eq!(started.program_status, None);
+    assert!(
+        !replay.program_reports_blocked() && replay.program_state().is_none(),
+        "the tool's working status admits nothing for the agent"
+    );
+    let reported = replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap()
+        .agent_runtime_state
+        .unwrap();
+    assert_eq!(status_state(&reported), Some(ProgramStatusState::Idle));
+}
+
+/// `make && codex`: the agent never probes, and inspection saw the terminal
+/// without an agent while make ran, so make's probe came before the finding.
+#[test]
+fn a_status_from_a_command_that_probed_before_no_agent_was_seen_is_not_the_agents() {
+    let now = Instant::now();
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    seen_without_an_agent(&mut replay, now);
+    replay.ingest_output(PROBE).unwrap();
+    seen_without_an_agent(&mut replay, now);
+    replay
+        .ingest_output(b"\x1b]7501;state=error:app=make\x07")
+        .unwrap();
+
+    let started = agent_starts(&mut replay, AgentRuntimeStateSource::ProcessLifecycle, now);
+    assert_eq!(started.program_status, None);
+}
+
+/// With no current finding, such as when the process sampler stopped,
+/// nothing grounds the agent's claim to what was reported before it started.
+#[test]
+fn a_finding_that_is_no_longer_current_keeps_nothing() {
+    let now = Instant::now();
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    seen_without_an_agent(&mut replay, now);
+    replay.ingest_output(PROBE).unwrap();
+    replay.ingest_output(STARTUP_DIALOG).unwrap();
+
+    let started = agent_starts(
+        &mut replay,
+        AgentRuntimeStateSource::ProviderEvent,
+        now + Duration::from_secs(3),
+    );
+    assert_eq!(started.program_status, None);
+}
+
+/// A fresh agent's brief waits out the startup dialog it kept, whichever
+/// observation saw the agent start, and goes once the program rests.
+#[test]
+fn a_fresh_brief_waits_out_a_startup_dialog_the_agent_kept() {
+    let fresh = fresh_agent_prompt_target();
+    let process_observed = process_observed_fresh_agent_prompt_target("claude");
+    for (source, target) in [
+        (AgentRuntimeStateSource::ProviderEvent, &fresh),
+        (AgentRuntimeStateSource::ProcessLifecycle, &process_observed),
+    ] {
+        let now = Instant::now();
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.observe_direct_agent_launch();
+        replay.ingest_output(PROBE).unwrap();
+        replay.ingest_output(STARTUP_DIALOG).unwrap();
+        replay
+            .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                AgentProvider::Claude,
+            )))
+            .unwrap();
+        agent_starts(&mut replay, source, now);
+        assert_eq!(
+            replay.agent_prompt_admission(target),
+            AgentPromptAdmission::Pending,
+            "{source:?}"
+        );
+
+        replay
+            .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(target),
+            AgentPromptAdmission::Eligible,
+            "{source:?}"
+        );
+    }
+}
+
 #[test]
 fn a_report_while_a_turn_completion_settles_does_not_cancel_it() {
     let (mut replay, _) = running_agent();
