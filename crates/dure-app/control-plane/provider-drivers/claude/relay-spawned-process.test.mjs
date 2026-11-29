@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import test from "node:test";
 import { once } from "node:events";
 import { spawn as spawnProcess } from "node:child_process";
@@ -121,7 +122,6 @@ function nativeSpawn(endpoint, launchCapability, stateDirectory, options = {}) {
 		signal: abortController.signal,
 	});
 	child.stdin.on("error", () => {});
-	child.stdout.on("error", () => {});
 	return { abortController, child, diagnostics };
 }
 
@@ -574,6 +574,84 @@ test(
 			assert.ok(result instanceof Error, String(result));
 		} finally {
 			peer?.destroy();
+			server.close();
+			await once(server, "close");
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"a relay that vanishes mid-stream fails only its own process, never the host",
+	{ timeout: 2_000 },
+	async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-vanish-"));
+		fs.chmodSync(root, 0o700);
+		const endpoint = path.join(root, "relay.sock");
+		let relaySequence = 1;
+		const server = net.createServer((socket) => {
+			const decoder = new RelayFrameDecoder();
+			socket.on("data", (chunk) => {
+				for (const frame of decoder.push(chunk)) {
+					if (frame.kind !== RelayFrameKind.hello) continue;
+					socket.write(
+						encodeRelayFrame({
+							kind: RelayFrameKind.ready,
+							sequence: relaySequence++,
+							identity,
+							metadata: { helloSequence: frame.sequence, pid: process.pid },
+						}),
+					);
+					// A relay signalled from outside its host ends without an
+					// exit frame: its transport closes mid-stream.
+					socket.end(
+						encodeRelayFrame({
+							kind: RelayFrameKind.stdout,
+							sequence: relaySequence++,
+							identity,
+							payload: Buffer.from('{"type":"keep_alive"}\n'),
+						}),
+					);
+				}
+			});
+		});
+		server.listen(endpoint);
+		await once(server, "listening");
+		fs.chmodSync(endpoint, 0o600);
+		try {
+			const spawn = createClaudeRelaySpawner({
+				endpoint,
+				identity,
+				launchCapability: "vanish-capability-0123456789",
+			});
+			const child = spawn({
+				command: process.execPath,
+				commandIdentity: nodeExecutableIdentity,
+				args: ["fake-claude"],
+				cwd: process.cwd(),
+				env: { DURE_RELAY_TEST: "1" },
+				signal: new AbortController().signal,
+			});
+			// The pinned Agent SDK listens on the process and its stdin, reads
+			// stdout through readline, and closes that reader on the first
+			// process error, leaving stdout with no listener of its own.
+			child.stdin.on("error", () => {});
+			const lines = readline.createInterface({ input: child.stdout });
+			const received = [];
+			lines.on("line", (line) => received.push(line));
+			const failed = new Promise((resolve) => {
+				child.on("error", (error) => {
+					lines.close();
+					resolve(error);
+				});
+			});
+			const error = await failed;
+			assert.match(error.message, /transport_closed/u);
+			// An error event nobody handles would surface here as an uncaught
+			// exception, which fails this test as it ended the shared host.
+			await delay(50);
+			assert.deepEqual(received, ['{"type":"keep_alive"}']);
+		} finally {
 			server.close();
 			await once(server, "close");
 			fs.rmSync(root, { recursive: true, force: true });
