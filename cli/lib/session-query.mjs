@@ -37,9 +37,28 @@ const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
   "sessions.list.bounded_catalog_v1";
 const BOUNDED_HMUX_SESSION_CATALOG_CAPABILITY =
   "bounded_session_catalog_query_v1";
-const HMUX_PROBE_RUNTIME_STATE_CAPABILITY = "exact_session_probe_runtime_state_v1";
-const HMUX_PROBE_WORKING_DIRECTORY_CAPABILITY = "exact_session_probe_working_directory_v1";
-const HMUX_PROBE_SEMANTIC_IDLE_CAPABILITY = "exact_session_probe_semantic_idle_v1";
+// Optional Host observations a probe-batch receipt carries, each behind its
+// own Hmux capability and flag: receipt readers refuse keys they did not
+// request, so a Hmux without the capability is never asked for them.
+const PROBE_RECEIPT_PROJECTIONS = Object.freeze([
+  { capability: "exact_session_probe_runtime_state_v1", flag: "--include-runtime-state",
+    keys: ["outputSequence", "agentRuntimeState"] },
+  { capability: "exact_session_probe_working_directory_v1", flag: "--include-working-directory",
+    keys: ["outputSequence", "workingDirectory"] },
+  { capability: "exact_session_probe_semantic_idle_v1", flag: "--include-semantic-idle",
+    keys: ["semanticIdleMs"] },
+  { capability: "exact_session_probe_process_load_v1", flag: "--include-process-load",
+    keys: ["processLoad"] },
+]);
+// What each optional receipt key must hold. All of them describe a healthy
+// exact generation; runtime facts are fenced by its output sequence.
+const PROBE_RECEIPT_KEY_VALID = Object.freeze({
+  outputSequence: (receipt) => decimal(receipt.outputSequence),
+  agentRuntimeState: (receipt) => decimal(receipt.outputSequence),
+  workingDirectory: (receipt) => decimal(receipt.outputSequence),
+  semanticIdleMs: (receipt) => decimal(receipt.semanticIdleMs),
+  processLoad: (receipt) => record(receipt.processLoad),
+});
 const HMUX_CAPABILITY_OUTPUT_BYTES = 64 * 1024;
 const LOCAL_HMUX_PROBE_PROCESS_GRACE_MS = 100;
 const MAX_SESSION_QUERY_TRANSPORT_BYTES =
@@ -355,6 +374,7 @@ const PROBE_STATUSES_WITH_GENERATION = new Set([
 
 /** Optional receipt keys exist only when their flag was requested; any other key is refused. */
 function parseProbeBatchPayload(result, targets, projections) {
+  const optional = new Set(projections.flatMap((projection) => projection.keys));
   let payload;
   try {
     payload = JSON.parse(result.stdout || "");
@@ -376,10 +396,7 @@ function parseProbeBatchPayload(result, targets, projections) {
     "liveness",
     "status",
     "errorCode",
-    ...(projections.runtimeState || projections.workingDirectory ? ["outputSequence"] : []),
-    ...(projections.runtimeState ? ["agentRuntimeState"] : []),
-    ...(projections.workingDirectory ? ["workingDirectory"] : []),
-    ...(projections.semanticIdle ? ["semanticIdleMs"] : []),
+    ...optional,
     ...GENERATION_FIELDS.map(([field]) => field),
   ]);
   for (let index = 0; index < payload.results.length; index += 1) {
@@ -396,16 +413,8 @@ function parseProbeBatchPayload(result, targets, projections) {
       return null;
     }
     const withGeneration = PROBE_STATUSES_WITH_GENERATION.has(receipt.status);
-    if (
-      (receipt.outputSequence !== undefined &&
-        (receipt.status !== "healthy" || !decimal(receipt.outputSequence))) ||
-      (receipt.agentRuntimeState !== undefined &&
-        (receipt.status !== "healthy" || !decimal(receipt.outputSequence))) ||
-      (receipt.workingDirectory !== undefined &&
-        (receipt.status !== "healthy" || !decimal(receipt.outputSequence))) ||
-      (receipt.semanticIdleMs !== undefined &&
-        (receipt.status !== "healthy" || !decimal(receipt.semanticIdleMs)))
-    ) {
+    if ([...optional].some((key) => receipt[key] !== undefined &&
+      (receipt.status !== "healthy" || !PROBE_RECEIPT_KEY_VALID[key](receipt)))) {
       return null;
     }
     if (
@@ -462,6 +471,7 @@ function applyProbeReceipt(session, receipt) {
     // observation, never from the earlier no-probe catalog snapshot.
     agentRuntimeState: health === "healthy" ? receipt.agentRuntimeState ?? null : null,
     semanticIdleMs: health === "healthy" ? receipt.semanticIdleMs ?? null : null,
+    processLoad: health === "healthy" ? receipt.processLoad ?? null : null,
     ...(health === "healthy" && receipt.workingDirectory !== undefined
       ? { workingDirectory: receipt.workingDirectory }
       : {}),
@@ -596,9 +606,7 @@ export async function collectSessionQuery({
   let source;
   let bindingSource = "local";
   let bindingHostId = "local";
-  let includeRuntimeState = false;
-  let includeWorkingDirectory = false;
-  let includeSemanticIdle = false;
+  let probeProjections = [];
   if (backend) {
     const profile = backend.profile;
     if (backend.error || !profile) {
@@ -718,9 +726,8 @@ export async function collectSessionQuery({
         return errorReport(action, "dure_session_hmux_incompatible", capabilityObservedAtMs,
           capabilityDurationMs, limits, { capability: HMUX_SESSION_PAGINATION_CAPABILITY });
       }
-      includeRuntimeState = supportsHmuxCapability(manifest, HMUX_PROBE_RUNTIME_STATE_CAPABILITY);
-      includeWorkingDirectory = supportsHmuxCapability(manifest, HMUX_PROBE_WORKING_DIRECTORY_CAPABILITY);
-      includeSemanticIdle = supportsHmuxCapability(manifest, HMUX_PROBE_SEMANTIC_IDLE_CAPABILITY);
+      probeProjections = PROBE_RECEIPT_PROJECTIONS.filter((projection) =>
+        supportsHmuxCapability(manifest, projection.capability));
     }
     const argv =
       action === "list"
@@ -812,9 +819,7 @@ export async function collectSessionQuery({
               JSON.stringify(targets),
               "--probe-budget-ms",
               String(probeWindowMs),
-              ...(includeRuntimeState ? ["--include-runtime-state"] : []),
-              ...(includeWorkingDirectory ? ["--include-working-directory"] : []),
-              ...(includeSemanticIdle ? ["--include-semantic-idle"] : []),
+              ...probeProjections.map((projection) => projection.flag),
             ],
             {
               timeoutMs: Math.max(1, remainingMs),
@@ -825,11 +830,7 @@ export async function collectSessionQuery({
           if (batchResult.kind !== "success") {
             parsed = { ...parsed, sessions: prioritized };
           } else {
-            const receipts = parseProbeBatchPayload(batchResult, targets, {
-              runtimeState: includeRuntimeState,
-              workingDirectory: includeWorkingDirectory,
-              semanticIdle: includeSemanticIdle,
-            });
+            const receipts = parseProbeBatchPayload(batchResult, targets, probeProjections);
             if (!receipts) {
               parsed = { ...parsed, sessions: prioritized };
             } else {
@@ -1101,7 +1102,7 @@ function continuesColumn(session) {
 }
 
 export const SESSION_TABLE_HEADER =
-  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tCONTINUES";
+  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tCONTINUES";
 
 export function sessionTableRow(session) {
   return [
@@ -1110,6 +1111,9 @@ export function sessionTableRow(session) {
     session.provider.id,
     session.provider.pid,
     session.liveness.state,
+    // Percent of one CPU, like top: a Session keeping two cores busy reads 200%.
+    session.processLoad ? `${session.processLoad.cpuPercent}%` : "-",
+    session.processLoad?.processCount ?? "-",
     session.cwd ?? "-",
     activityColumn(session.runtime?.agentRuntimeState),
     // The age the Host measured, so the column does not grow while it is read.

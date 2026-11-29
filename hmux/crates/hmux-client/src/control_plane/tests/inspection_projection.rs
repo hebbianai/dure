@@ -64,6 +64,11 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                     source: crate::ProviderConversationIdentitySource::ProviderEvent,
                 },
             )),
+            process_load: Some(crate::ProcessLoadDescriptor {
+                cpu_percent: 180,
+                process_count: 6,
+                window_ms: 3_000,
+            }),
             recovered_presentation: None,
         }),
     );
@@ -106,6 +111,10 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
         projected["providerConversationIdentity"]["conversation_id"],
         serde_json::json!("conversation-1")
     );
+    assert_eq!(
+        projected["processLoad"],
+        serde_json::json!({ "cpu_percent": 180, "process_count": 6, "window_ms": 3000 })
+    );
 }
 
 #[test]
@@ -123,6 +132,7 @@ fn unavailable_observations_remain_absent() {
         assert!(json["agentIdentity"].is_null());
         assert!(json["controllerInputPending"].is_null());
         assert!(json["semanticIdleMs"].is_null());
+        assert!(json["processLoad"].is_null());
     }
 }
 

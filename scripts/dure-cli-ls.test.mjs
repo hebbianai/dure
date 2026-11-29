@@ -493,6 +493,57 @@ describe("dure ls canonical session projection", () => {
     }
   });
 
+  const LOAD_CAPABILITIES = [
+    "bounded_session_catalog_query_v1",
+    "exact_session_probe_process_load_v1",
+  ];
+  const processLoad = { cpu_percent: 230, process_count: 12, window_ms: 3250 };
+
+  it("shows how much each Session's process tree is using", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [
+      hmuxSession(1, { processLoad }),
+      hmuxSession(2, { processLoad: { ...processLoad, cpu_percent: 0, process_count: 1 } }),
+    ], { capabilities: LOAD_CAPABILITIES });
+
+    const json = runSessionCli(root, hmux, ["ls", "--json"]);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    const [busy, quiet] = JSON.parse(json.stdout).sessions;
+    expect(busy.processLoad).toEqual({ cpuPercent: 230, processCount: 12, windowMs: 3250 });
+    expect(busy.fieldSources.processLoad).toBe("hmux_host");
+    expect(quiet.processLoad).toMatchObject({ cpuPercent: 0, processCount: 1 });
+
+    const table = runSessionCli(root, hmux, ["ls"]);
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const [header, ...rows] = table.stdout.trim().split("\n");
+    const columns = header.split("\t");
+    expect(columns.slice(columns.indexOf("LIVE"), columns.indexOf("LIVE") + 3))
+      .toEqual(["LIVE", "CPU", "PROCS"]);
+    const cells = (row, name) => row.split("\t")[columns.indexOf(name)];
+    expect(rows.map((row) => [cells(row, "CPU"), cells(row, "PROCS")]))
+      .toEqual([["230%", "12"], ["0%", "1"]]);
+  });
+
+  it("leaves the load unknown when Hmux predates the process load probe", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1, { processLoad })]);
+
+    const json = runSessionCli(root, hmux, ["ls", "--json"]);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    // The older binary refuses a flag it does not know; the probe must still
+    // establish liveness without it.
+    const [session] = JSON.parse(json.stdout).sessions;
+    expect(session.liveness.state).toBe("alive");
+    expect(session.processLoad).toBeNull();
+    expect(session.fieldSources.processLoad).toBe("unavailable");
+
+    const table = runSessionCli(root, hmux, ["ls"]);
+    const [header, row] = table.stdout.trim().split("\n");
+    const columns = header.split("\t");
+    expect(row.split("\t")[columns.indexOf("CPU")]).toBe("-");
+    expect(row.split("\t")[columns.indexOf("PROCS")]).toBe("-");
+  });
+
   it("filters sessions with --alive to show only live sessions", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [

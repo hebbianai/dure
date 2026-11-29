@@ -10,7 +10,7 @@ use hmux_session_protocol::{
     AgentRuntimeStateSource as HostAgentRuntimeStateSource,
     EXECUTION_LOCATION_PROJECTION_CAPABILITY, ExecutionLocation as HostExecutionLocation,
     ExecutionLocationProjection, ExecutionLocationSource as HostExecutionLocationSource, FrameBody,
-    LifecycleState, OutputDelta, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    LifecycleState, OutputDelta, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, ProcessLoadProjection,
     ProviderConversationIdentityProjection,
     ProviderConversationIdentitySource as HostProviderConversationIdentitySource, ReplayGap,
     ScreenSnapshot, ScreenSnapshotProfile, ScreenSnapshotRequest, SessionFence,
@@ -129,6 +129,26 @@ pub enum ExecutionLocation {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionLocationSource {
     ProcessInspection,
+}
+
+/// The Host's latest reading of the provider's process tree: percent of one
+/// logical CPU over `window_ms` (two busy cores read 200) and how many live
+/// processes the tree holds, the provider included.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProcessLoadDescriptor {
+    pub cpu_percent: u32,
+    pub process_count: u32,
+    pub window_ms: u32,
+}
+
+impl From<ProcessLoadProjection> for ProcessLoadDescriptor {
+    fn from(load: ProcessLoadProjection) -> Self {
+        Self {
+            cpu_percent: load.cpu_percent,
+            process_count: load.process_count,
+            window_ms: load.window_ms,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -352,6 +372,7 @@ pub struct ScreenSnapshotDescriptor {
     pub controller_input_pending: Option<bool>,
     pub semantic_idle_ms: Option<String>,
     pub provider_conversation_identity: Option<Box<ProviderConversationIdentityDescriptor>>,
+    pub process_load: Option<ProcessLoadDescriptor>,
     pub recovered_presentation: Option<Box<RecoveredPresentationDescriptor>>,
     /// "viewport_only" when retained scrollback was intentionally omitted by
     /// the requested profile; the client may pull a full snapshot to hydrate.
@@ -759,6 +780,7 @@ pub(crate) fn project_snapshot(
             .then_some(snapshot.provider_conversation_identity)
             .flatten()
             .map(|projection| Box::new(project_provider_conversation_identity(*projection))),
+        process_load: snapshot.process_load.map(ProcessLoadDescriptor::from),
         recovered_presentation: snapshot.recovered_presentation.map(|recovered| {
             Box::new(RecoveredPresentationDescriptor {
                 source_session_id: recovered.source_fence.session_id,
@@ -1155,6 +1177,7 @@ mod tests {
             agent_identity: None,
             agent_runtime_state: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             actual_profile: None,
             in_reply_to_request_id: None,

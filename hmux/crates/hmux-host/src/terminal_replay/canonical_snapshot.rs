@@ -2,8 +2,9 @@ use super::terminal_core::TerminalCore;
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentIdentityProjection, AgentRuntimeStateProjection, ExecutionLocationProjection,
-    ProviderConversationIdentityProjection, RecoveredPresentation, ScreenSnapshot,
-    ScreenSnapshotEncoding, ScreenSnapshotProfile, SessionFence, WorkingDirectoryProjection,
+    ProcessLoadProjection, ProviderConversationIdentityProjection, RecoveredPresentation,
+    ScreenSnapshot, ScreenSnapshotEncoding, ScreenSnapshotProfile, SessionFence,
+    WorkingDirectoryProjection,
 };
 
 /// Borrowed semantic facts from one Host-owned terminal epoch. Inspecting them
@@ -17,6 +18,7 @@ pub struct TerminalProjections<'a> {
     pub controller_input_pending: Option<bool>,
     pub semantic_idle_ms: Option<u64>,
     pub provider_conversation_identity: Option<&'a ProviderConversationIdentityProjection>,
+    pub process_load: Option<ProcessLoadProjection>,
 }
 
 impl<'a> TerminalProjections<'a> {
@@ -29,20 +31,25 @@ impl<'a> TerminalProjections<'a> {
             controller_input_pending: snapshot.controller_input_pending,
             semantic_idle_ms: snapshot.semantic_idle_ms,
             provider_conversation_identity: snapshot.provider_conversation_identity.as_deref(),
+            process_load: snapshot.process_load,
         }
     }
 }
 
 impl TerminalReplay {
     pub(crate) fn projections(&self) -> TerminalProjections<'_> {
+        let now = std::time::Instant::now();
         TerminalProjections {
             working_directory: self.working_directory.as_ref(),
             execution_location: self.execution_location.as_ref(),
             agent_identity: self.agent_identity.as_ref(),
             agent_runtime_state: self.agent_runtime_state.as_ref(),
             controller_input_pending: Some(self.has_pending_controller_input()),
-            semantic_idle_ms: self.semantic_idle_ms_at(std::time::Instant::now()),
+            semantic_idle_ms: self.semantic_idle_ms_at(now),
             provider_conversation_identity: self.provider_conversation_identity.as_ref(),
+            process_load: self
+                .process_load
+                .and_then(|observation| observation.current_at(now)),
         }
     }
 
@@ -93,6 +100,7 @@ fn capture(
             .provider_conversation_identity
             .cloned()
             .map(Box::new),
+        process_load: projections.process_load,
         recovered_presentation: recovered_presentation.cloned().map(Box::new),
         actual_profile: repaint.actual_profile,
         in_reply_to_request_id: None,

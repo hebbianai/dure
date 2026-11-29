@@ -69,6 +69,8 @@ pub enum ExactDiscoveryLookupResponse {
         working_directory: Option<Box<crate::WorkingDirectoryDescriptor>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         semantic_idle_ms: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process_load: Option<crate::ProcessLoadDescriptor>,
     },
     NotFound {
         schema_version: u8,
@@ -182,6 +184,7 @@ fn probe_result_to_response(result: ExactSessionProbeResult) -> ExactDiscoveryLo
                 agent_runtime_state: inspection.agent_runtime_state.map(Box::new),
                 working_directory: inspection.working_directory.map(Box::new),
                 semantic_idle_ms: inspection.semantic_idle_ms,
+                process_load: inspection.process_load,
                 descriptor: Box::new(inspection.descriptor),
             }
         }
@@ -506,6 +509,7 @@ fn finalize_lookup(
             mut agent_runtime_state,
             mut working_directory,
             mut semantic_idle_ms,
+            mut process_load,
         } if descriptor.session_id == selector.session_id
             && selector.workspace_id.as_deref() == Some(descriptor.workspace_id.as_str()) =>
         {
@@ -520,12 +524,14 @@ fn finalize_lookup(
                 agent_runtime_state = None;
                 working_directory = None;
                 semantic_idle_ms = None;
+                process_load = None;
             }
             let mut inspection = inspection_from_probe(*descriptor, probe_status);
             if probe_status == Some(SessionProbeStatus::Healthy) {
                 inspection.agent_runtime_state = agent_runtime_state.map(|state| *state);
                 inspection.working_directory = working_directory.map(|directory| *directory);
                 inspection.semantic_idle_ms = semantic_idle_ms;
+                inspection.process_load = process_load;
             }
             ExactSessionProbeResult::Inspection(Box::new(inspection))
         }
@@ -875,6 +881,11 @@ mod tests {
                 agent_runtime_state: None,
                 working_directory: None,
                 semantic_idle_ms: Some("5000".into()),
+                process_load: Some(crate::ProcessLoadDescriptor {
+                    cpu_percent: 40,
+                    process_count: 3,
+                    window_ms: 3_000,
+                }),
             },
             Some(Instant::now()),
         );
@@ -884,6 +895,7 @@ mod tests {
         };
         assert_eq!(inspection.health, crate::SessionHealth::Unprobed);
         assert_eq!(inspection.semantic_idle_ms, None);
+        assert_eq!(inspection.process_load, None);
     }
 
     #[test]
@@ -916,6 +928,12 @@ mod tests {
             source: crate::WorkingDirectorySource::ProcessInspection,
         });
         observed.semantic_idle_ms = Some("125000".into());
+        let load = crate::ProcessLoadDescriptor {
+            cpu_percent: 230,
+            process_count: 12,
+            window_ms: 3_250,
+        };
+        observed.process_load = Some(load);
 
         let result = finalize_lookup(
             selector,
@@ -942,6 +960,8 @@ mod tests {
         );
         // `dure ls` reads how long the agent has been idle from this batch.
         assert_eq!(inspection.semantic_idle_ms.as_deref(), Some("125000"));
+        // ...and how much its process tree is using.
+        assert_eq!(inspection.process_load, Some(load));
     }
 
     #[test]

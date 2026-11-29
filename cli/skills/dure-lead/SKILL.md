@@ -207,6 +207,7 @@ The fields that matter, under `session.` in `inspect` and `sessions[].` in `ls`:
 | `runtime.agentRuntimeState.turnCompletedCount` | rises once per finished turn; an autonomous worker usually needs one or two |
 | `runtime.agentRuntimeState.progress` | may say `progress_unconfirmed` after five quiet minutes of thinking: attention, not failure |
 | `idleSinceMs` | when a waiting worker went quiet (Unix ms); null while it works, needs input, or the Host cannot say |
+| `processLoad` | `{cpuPercent, processCount, windowMs}`: what the worker's process tree used over the Host's last few seconds (`CPU`, `PROCS` in the table); 100 is one busy core. Null until measured |
 | `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table) |
 | `failure` | a Host-reported failure code, when there is one |
 | `cwd` | must be the worker's worktree |

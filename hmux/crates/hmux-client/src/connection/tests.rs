@@ -797,6 +797,7 @@ fn screen_snapshot(sequence_through: u64) -> ScreenSnapshot {
         provider_conversation_identity: None,
         actual_profile: None,
         in_reply_to_request_id: None,
+        process_load: None,
         recovered_presentation: None,
     }
 }
@@ -5259,6 +5260,7 @@ fn terminal_stream_reducer_rejects_gaps_and_stale_snapshots() {
             agent_identity: None,
             agent_runtime_state: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             actual_profile: None,
             in_reply_to_request_id: None,
@@ -5301,6 +5303,7 @@ fn terminal_stream_reducer_discards_old_host_deltas_overtaken_by_a_snapshot() {
             agent_identity: None,
             agent_runtime_state: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             actual_profile: None,
             in_reply_to_request_id: None,

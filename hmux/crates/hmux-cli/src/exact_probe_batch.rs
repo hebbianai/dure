@@ -7,12 +7,13 @@ use crate::CliError;
 use clap::Args;
 use hmux_client::{
     AgentRuntimeStateDescriptor, ExactSessionProbeResult, MAX_EXACT_SESSION_PROBE_TARGETS,
-    SessionHealth, SessionSelector, WorkingDirectoryDescriptor,
+    ProcessLoadDescriptor, SessionHealth, SessionSelector, WorkingDirectoryDescriptor,
 };
 
 pub(crate) const RUNTIME_STATE_CAPABILITY: &str = "exact_session_probe_runtime_state_v1";
 pub(crate) const WORKING_DIRECTORY_CAPABILITY: &str = "exact_session_probe_working_directory_v1";
 pub(crate) const SEMANTIC_IDLE_CAPABILITY: &str = "exact_session_probe_semantic_idle_v1";
+pub(crate) const PROCESS_LOAD_CAPABILITY: &str = "exact_session_probe_process_load_v1";
 
 #[derive(Args, Debug)]
 pub(crate) struct SessionProbeBatchArgs {
@@ -46,6 +47,13 @@ pub(crate) struct SessionProbeBatchArgs {
     /// the same reason as --include-working-directory.
     #[arg(long)]
     pub(crate) include_semantic_idle: bool,
+
+    /// Include the CPU share and process count the Host last measured for
+    /// a healthy exact generation's provider process tree. Requires
+    /// exact_session_probe_process_load_v1. A separate flag for the same
+    /// reason as --include-working-directory.
+    #[arg(long)]
+    pub(crate) include_process_load: bool,
 }
 
 /// Optional Host observations a probe batch receipt carries.
@@ -54,6 +62,7 @@ pub(crate) struct ReceiptProjections {
     pub(crate) runtime_state: bool,
     pub(crate) working_directory: bool,
     pub(crate) semantic_idle: bool,
+    pub(crate) process_load: bool,
 }
 
 impl From<&SessionProbeBatchArgs> for ReceiptProjections {
@@ -62,6 +71,7 @@ impl From<&SessionProbeBatchArgs> for ReceiptProjections {
             runtime_state: args.include_runtime_state,
             working_directory: args.include_working_directory,
             semantic_idle: args.include_semantic_idle,
+            process_load: args.include_process_load,
         }
     }
 }
@@ -156,6 +166,10 @@ struct ExactSessionProbeReceipt {
     /// revision. Absent while the agent works or needs input, or is unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     semantic_idle_ms: Option<String>,
+    /// The Host's latest reading of the provider's process tree. Absent
+    /// before its first measuring window ends, or when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_load: Option<ProcessLoadDescriptor>,
 }
 
 fn batch_receipt(
@@ -187,6 +201,7 @@ fn batch_receipt(
                 let include_runtime_state = projections.runtime_state && healthy;
                 let include_working_directory = projections.working_directory && healthy;
                 let include_semantic_idle = projections.semantic_idle && healthy;
+                let include_process_load = projections.process_load && healthy;
                 ExactSessionProbeReceipt {
                     session_id: inspection.session_id.clone(),
                     workspace_id: inspection.workspace_id.clone(),
@@ -208,6 +223,9 @@ fn batch_receipt(
                         .flatten(),
                     semantic_idle_ms: include_semantic_idle
                         .then(|| inspection.semantic_idle_ms.clone())
+                        .flatten(),
+                    process_load: include_process_load
+                        .then_some(inspection.process_load)
                         .flatten(),
                 }
             }
@@ -251,6 +269,7 @@ fn receipt_without_generation(
         agent_runtime_state: None,
         working_directory: None,
         semantic_idle_ms: None,
+        process_load: None,
     }
 }
 

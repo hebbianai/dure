@@ -316,3 +316,141 @@ fn list_and_inspect_report_how_long_a_quiet_agent_has_been_idle() {
         .stop(exact_managed_stop_request("stop-idle-list", &descriptor))
         .unwrap();
 }
+
+#[test]
+#[ignore = "run pnpm test:hmux-rehost-cli load with the isolated guardian and prepared CLI"]
+fn list_and_inspect_report_the_load_of_the_provider_process_tree() {
+    let root = std::path::PathBuf::from(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").unwrap());
+    let state = tempfile::tempdir_in(root).unwrap();
+    let discovery = state.path().join("discovery");
+    let hmux = std::env::var_os("DURE_QA_HMUX_BIN").unwrap();
+    // Two busy children that end with their parent, so the tree is bounded
+    // even if the stop below never runs.
+    let busy = "while kill -0 $$ 2>/dev/null; do :; done";
+    let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery)
+        .create(rehostable_create_request_with_command(
+            state.path(),
+            &state.path().join("conversation"),
+            "load-list",
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("{busy} & {busy} & sleep 30"),
+            ],
+        ))
+        .unwrap();
+    let descriptor = created.session().descriptor().clone();
+
+    let native = |args: &[&str]| {
+        let output = Command::new(&hmux)
+            .arg("--discovery-root")
+            .arg(&discovery)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let show_args = [
+        "session",
+        "show",
+        &descriptor.session_id,
+        "--workspace",
+        &descriptor.workspace_id,
+    ];
+    // The Host reports a reading once its first window has ended.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let show = loop {
+        let show = native(&show_args);
+        if show["processLoad"].is_object() || std::time::Instant::now() >= deadline {
+            break show;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    let load = &show["processLoad"];
+    // The shell may exec its last command, so the tree is the two busy
+    // children plus either the shell and `sleep` or `sleep` alone.
+    assert!(load["process_count"].as_u64().unwrap() >= 3, "{show}");
+    assert!(load["cpu_percent"].as_u64().unwrap() >= 20, "{show}");
+    assert!(load["window_ms"].as_u64().unwrap() >= 3_000, "{show}");
+
+    // sessions.list on local and SSH backends reads the same probed catalog.
+    let query = serde_json::json!({ "schemaVersion": 1, "maxItems": 128,
+        "maxOutputBytes": 983040, "prioritized": [] })
+    .to_string();
+    let list = native(&[
+        "session",
+        "list",
+        "--catalog-query-json",
+        &query,
+        "--probe-budget-ms",
+        "1000",
+    ]);
+    assert!(list["sessions"][0]["processLoad"].is_object(), "{list}");
+    let targets = serde_json::json!([{
+        "sessionId": descriptor.session_id, "workspaceId": descriptor.workspace_id,
+    }])
+    .to_string();
+    let batch = native(&[
+        "session",
+        "probe-batch",
+        "--targets-json",
+        &targets,
+        "--include-process-load",
+    ]);
+    assert!(batch["results"][0]["processLoad"].is_object(), "{batch}");
+    // Readers that did not ask for it refuse the key.
+    let without = native(&["session", "probe-batch", "--targets-json", &targets]);
+    assert!(
+        without["results"][0].get("processLoad").is_none(),
+        "{without}"
+    );
+
+    let dure = |args: &[&str]| {
+        let output = Command::new("node")
+            .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../cli/dure.mjs"))
+            .args(args)
+            .env("DURE_HOME", state.path().join("dure"))
+            .env("DURE_APP_CHANNEL", "stable")
+            .env("DURE_HMUX_BIN", &hmux)
+            .env(hmux_client::DISCOVERY_ROOT_ENV, &discovery)
+            .env_remove("DURE_BACKEND_PROFILE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let list: serde_json::Value = serde_json::from_str(&dure(&["ls", "--json"])).unwrap();
+    let show: serde_json::Value = serde_json::from_str(&dure(&[
+        "inspect",
+        &descriptor.session_id,
+        "--workspace",
+        &descriptor.workspace_id,
+        "--json",
+    ]))
+    .unwrap();
+    for session in [&list["sessions"][0], &show["session"]] {
+        assert_eq!(
+            session["fieldSources"]["processLoad"], "hmux_host",
+            "{session}"
+        );
+        assert!(
+            session["processLoad"]["processCount"].as_u64().unwrap() >= 3,
+            "{session}"
+        );
+    }
+    let table = dure(&["ls"]);
+    let mut lines = table.lines();
+    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let row: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let cell = |name: &str| row[header.iter().position(|column| *column == name).unwrap()];
+    assert!(cell("CPU").ends_with('%'), "{table}");
+    assert!(cell("PROCS").parse::<u32>().unwrap() >= 3, "{table}");
+
+    ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), state.path())
+        .with_discovery_root(&discovery)
+        .stop(exact_managed_stop_request("stop-load-list", &descriptor))
+        .unwrap();
+}

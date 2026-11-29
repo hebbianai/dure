@@ -699,6 +699,7 @@ mod tests {
                 startup_gate: None,
             }),
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             actual_profile: Some(ScreenSnapshotProfile::Full),
             in_reply_to_request_id: None,
