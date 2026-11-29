@@ -377,6 +377,48 @@ describe("Dure runtime diagnostics", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  it("reports a listener that gave up from its descriptor when the app cannot be reached", async () => {
+    const root = temporaryDirectory("dure-listener-failed-diagnostics-");
+    const descriptorPath = path.join(root, "server.json");
+    const localApi = { state: "failed", restarts: 3, consecutiveFailures: 12, lastFailure: {
+      atUnixMs: 1_790_000_000_000, reason: "accept thread stopped; its own probe did not arrive within 10s",
+      openDescriptors: 256, threads: 41 } };
+    fs.writeFileSync(descriptorPath, JSON.stringify(serverDescriptor({ localApi })));
+    const fetchImpl = vi.fn(async () => { throw new TypeError("fetch failed"); });
+
+    const app = await inspectAppRuntime({ descriptorPath, fetchImpl });
+    expect(app).toMatchObject({ state: "listener_failed", localApi,
+      compatibility: { state: "unavailable" } });
+    const report = createDiagnosticReport({
+      cli: { pathMatchesCurrent: true }, app, hmux: { compatible: true },
+    });
+    expect(report.issues).toEqual(["app_listener_failed"]);
+    expect(report.recovery.steps.join(" ")).toContain("quit and reopen the app");
+    const text = formatDiagnosticReport(report);
+    expect(text).toContain("local_api: failed (restarts 3)");
+    expect(text).toContain("local_api_last_failure: accept thread stopped; its own probe did not arrive within 10s (open descriptors 256, threads 41, at 2026-09-21T");
+  });
+
+  it("shows the listener's restarts that a running app reports in /ping", async () => {
+    const root = temporaryDirectory("dure-listener-restarts-diagnostics-");
+    const descriptorPath = path.join(root, "server.json");
+    fs.writeFileSync(descriptorPath, JSON.stringify(serverDescriptor()));
+    const localApi = { state: "serving", restarts: 1, consecutiveFailures: 0, lastFailure: {
+      atUnixMs: 1_790_000_000_000, reason: "Too many open files (os error 24)",
+      openDescriptors: null, threads: null } };
+    const fetchImpl = async (url) => response(String(url).endsWith("/ping")
+      ? { ok: true, channel: "stable", generation: "generation-1", processId: 42, localApi }
+      : { ok: true, schemaVersion: 1, compatibility: currentCompatibility() });
+
+    const app = await inspectAppRuntime({ descriptorPath, fetchImpl });
+    expect(app).toMatchObject({ state: "running", localApi });
+    const text = formatDiagnosticReport(createDiagnosticReport({
+      cli: { pathMatchesCurrent: true }, app, hmux: { compatible: true },
+    }));
+    expect(text).toContain("local_api: serving (restarts 1)");
+    expect(text).toContain("(open descriptors unknown, threads unknown, at ");
+  });
+
   it("refuses a stale generation before requesting compatibility", async () => {
     const root = temporaryDirectory("dure-stale-diagnostics-");
     const descriptorPath = path.join(root, "server.json");
