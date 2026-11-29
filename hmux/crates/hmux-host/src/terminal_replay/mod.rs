@@ -45,7 +45,7 @@ use crate::local_protocol::{
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
     AgentPromptKey, AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
-    ControllerDraftEdit, SubmitWrite,
+    ControllerDraftEdit, ProgramStatusRead, SubmitWrite,
 };
 use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;

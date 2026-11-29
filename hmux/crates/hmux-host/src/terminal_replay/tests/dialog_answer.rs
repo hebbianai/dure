@@ -57,7 +57,7 @@ fn admission(replay: &TerminalReplay) -> AgentPromptAdmission {
 fn answer_in_terminal(replay: &mut TerminalReplay) {
     replay.record_controller_input();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
 }
 
@@ -120,7 +120,7 @@ fn an_enter_at_the_prompt_still_waits_for_its_provider_report() {
         }
         replay.record_controller_input();
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         for later in [DIALOG_OPEN, DONE, b"\x1b]7501;state=idle\x07"] {
             replay.ingest_output(later).unwrap();
@@ -147,7 +147,7 @@ fn an_automated_submit_into_an_open_dialog_waits_for_its_provider_report() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     replay.record_controller_input();
     replay
-        .record_controller_submit(SubmitWrite::Admitted)
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
         .unwrap();
     for later in [DONE, b"\x1b]7501;state=idle\x07".as_slice()] {
         replay.ingest_output(later).unwrap();
@@ -159,7 +159,7 @@ fn an_automated_submit_into_an_open_dialog_waits_for_its_provider_report() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     replay.record_controller_input();
     replay
-        .record_controller_submit(SubmitWrite::Admitted)
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
         .unwrap();
     answer_in_terminal(&mut replay);
     replay.ingest_output(DONE).unwrap();
@@ -177,7 +177,7 @@ fn a_dialog_answer_keeps_an_earlier_unread_prompt_waiting() {
     let (mut replay, now) = turn_ended();
     replay.record_controller_input();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay.ingest_output(DIALOG_OPEN).unwrap();
     answer_in_terminal(&mut replay);
@@ -245,12 +245,12 @@ fn a_draft_typed_after_a_dialog_answer_keeps_its_own_hold() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     answer_in_terminal(&mut replay);
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
         .unwrap();
     replay.ingest_output(DONE).unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(3), ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 
@@ -258,10 +258,10 @@ fn a_draft_typed_after_a_dialog_answer_keeps_its_own_hold() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     answer_in_terminal(&mut replay);
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(3), ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
     replay.ingest_output(DONE).unwrap();
@@ -279,7 +279,7 @@ fn an_enter_that_submits_text_is_never_a_dialog_answer() {
     let (mut replay, now) = turn_ended();
     replay.ingest_output(DIALOG_OPEN).unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryText)
+        .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
         .unwrap();
     replay.ingest_output(DONE).unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
@@ -292,10 +292,10 @@ fn an_enter_that_submits_text_is_never_a_dialog_answer() {
     let (mut replay, _) = turn_ended();
     replay.ingest_output(DIALOG_OPEN).unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay.ingest_output(DONE).unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
@@ -309,7 +309,7 @@ fn text_submitted_before_the_rest_arrives_keeps_both_waiting() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     answer_in_terminal(&mut replay);
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryText)
+        .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
         .unwrap();
     replay.ingest_output(DONE).unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
@@ -483,10 +483,12 @@ fn counted_text_behind_uncounted_keys_is_never_an_answer() {
         let (mut replay, _) = turn_ended();
         replay.ingest_output(DIALOG_OPEN).unwrap();
         for edit in edits {
-            replay.record_controller_draft_edit(edit).unwrap();
+            replay
+                .record_controller_draft_edit(edit, ProgramStatusRead::Settled)
+                .unwrap();
         }
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         replay.ingest_output(DONE).unwrap();
         assert_eq!(
@@ -505,7 +507,7 @@ fn bare_enters_on_an_empty_line_each_answer() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     for _ in 0..2 {
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
     }
     replay.ingest_output(DONE).unwrap();

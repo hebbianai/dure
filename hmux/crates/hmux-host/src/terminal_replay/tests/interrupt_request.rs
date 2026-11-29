@@ -116,7 +116,7 @@ fn an_accepted_submit_ends_the_interrupt_request() {
 
     assert_eq!(
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap(),
         None
     );

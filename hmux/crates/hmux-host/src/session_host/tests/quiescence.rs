@@ -20,8 +20,12 @@ fn acknowledged_input_never_revalidates_a_pre_input_quiescence_fence() {
             .unwrap()
     );
     host.record_controller_input(&current).unwrap();
-    host.record_controller_submit(&current, SubmitWrite::OrdinaryEnter)
-        .unwrap();
+    host.record_controller_submit(
+        &current,
+        SubmitWrite::OrdinaryEnter,
+        ProgramStatusRead::Settled,
+    )
+    .unwrap();
     host.observe_agent_runtime_state(&current, waiting).unwrap();
     assert!(
         !host
@@ -89,13 +93,21 @@ fn inspection_and_stop_share_pending_input_until_submission_is_acknowledged() {
     assert_protection(&host, true);
     host.observe_agent_runtime_state(&current, waiting).unwrap();
     assert_protection(&host, true);
-    host.record_controller_submit(&current, SubmitWrite::OrdinaryEnter)
-        .unwrap();
+    host.record_controller_submit(
+        &current,
+        SubmitWrite::OrdinaryEnter,
+        ProgramStatusRead::Settled,
+    )
+    .unwrap();
     assert_protection(&host, true);
     host.observe_agent_runtime_state(&current, waiting).unwrap();
     assert_protection(&host, false);
-    host.record_controller_submit(&current, SubmitWrite::OrdinaryEnter)
-        .unwrap();
+    host.record_controller_submit(
+        &current,
+        SubmitWrite::OrdinaryEnter,
+        ProgramStatusRead::Settled,
+    )
+    .unwrap();
     host.record_controller_input(&current).unwrap();
     host.observe_agent_runtime_state(&current, waiting).unwrap();
     assert_protection(&host, true);

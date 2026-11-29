@@ -226,7 +226,11 @@ def main():
                       for message in first if message.get('role') == 'user'
                       for block in (message['content'] if isinstance(message['content'], list)
                                     else [message['content']])]
+        # Claude adds its own context to the first message as <system-reminder>
+        # blocks; anything else the user turn carries came through the terminal.
+        typed = [text for text in user_texts if not text.lstrip().startswith('<system-reminder>')]
         steps['firstPrompt'] = {'briefTimes': sum(text.count(BRIEF) for text in user_texts),
+                                'typedUserText': [text[:200] for text in typed],
                                 'promptsSoFar': len(Messages.prompts)}
         steps['dialogAnswered'] = snapshot()
         report('working')  # Claude's UserPromptSubmit for the brief.
@@ -245,15 +249,18 @@ def main():
         failures = []
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
-        if not steps['briefWhileDialogOpen']['waiting'] or steps['briefWhileDialogOpen']['apiPrompts']:
+        waiting = steps['briefWhileDialogOpen']
+        if not waiting['waiting'] or waiting['apiPrompts']:
             failures.append('the brief did not wait while the dialog was open')
+        if waiting['programStatus'] != 'blocked' or not waiting['offerOnScreen']:
+            failures.append('the dialog was not still open and reported while the brief waited')
         if steps['dialogAnswered']['offerOnScreen']:
             failures.append('the dialog stayed on screen after the answer')
         if not (steps['brief'] or {}).get('ok'):
             failures.append('the brief was not written after the dialog closed: the answer used it up '
                             'or the Host still held the Enter that answered the dialog')
-        if steps['firstPrompt']['briefTimes'] != 1:
-            failures.append("Claude's first prompt is not the brief, exactly once")
+        if steps['firstPrompt']['briefTimes'] != 1 or steps['firstPrompt']['typedUserText'] != [BRIEF]:
+            failures.append("Claude's first prompt is not the brief alone, exactly once")
         if steps['promptBeforeReport']['controllerInputPending'] is not True:
             failures.append("the person's prompt stopped waiting before its provider report")
         if steps['promptAfterReport']['controllerInputPending'] is not False:

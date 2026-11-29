@@ -126,14 +126,14 @@ fn input_while_working_waits_for_the_persons_draft_and_unread_submit() {
     program_reports(&mut replay, "working");
 
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(
         replay.agent_prompt_admission(&target),
         AgentPromptAdmission::Refused
     );
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(3), ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(
         replay.agent_prompt_admission(&target),
@@ -142,7 +142,7 @@ fn input_while_working_waits_for_the_persons_draft_and_unread_submit() {
 
     // The admitted prompt's own Enter is input submitted over this turn.
     replay
-        .record_controller_submit(SubmitWrite::Admitted)
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
         .unwrap();
     assert!(replay.has_pending_controller_input());
     assert_eq!(
@@ -302,7 +302,10 @@ fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_r
     ] {
         let (mut answered, target) = start();
         answered
-            .record_controller_draft_edit(ControllerDraftEdit::InsertedUncounted)
+            .record_controller_draft_edit(
+                ControllerDraftEdit::InsertedUncounted,
+                ProgramStatusRead::Settled,
+            )
             .unwrap();
         assert_eq!(
             answered.agent_prompt_admission(&target),
@@ -310,7 +313,7 @@ fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_r
             "{target:?}: an arrow choosing an option"
         );
         answered
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         assert_eq!(
             answered.agent_prompt_admission(&target),
@@ -331,7 +334,10 @@ fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_r
 
         let (mut typed, target) = start();
         typed
-            .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
+            .record_controller_draft_edit(
+                ControllerDraftEdit::Inserted(1),
+                ProgramStatusRead::Settled,
+            )
             .unwrap();
         program_reports(&mut typed, "idle");
         assert_eq!(
@@ -339,5 +345,69 @@ fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_r
             AgentPromptAdmission::Refused,
             "{target:?}"
         );
+    }
+}
+
+/// Claude's hooks reach the Host as state reports. After the person's arrow
+/// and Enter answer a reported dialog, a report of a turn says that the Enter
+/// started one after all: UserPromptSubmit (working) or a Stop for a
+/// completed turn consumes the brief's attempt. SessionStart, a report of
+/// rest, does not.
+#[test]
+fn a_turn_reported_after_a_dialog_answer_consumes_the_fresh_brief() {
+    let target = fresh_agent_prompt_target();
+    let waiting = || {
+        state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        )
+    };
+    let stop = || {
+        state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        )
+    };
+    for (case, reports, expected) in [
+        (
+            "UserPromptSubmit, then rest",
+            vec![working_report(), waiting()],
+            AgentPromptAdmission::Refused,
+        ),
+        (
+            "a Stop for a completed turn",
+            vec![stop()],
+            AgentPromptAdmission::Refused,
+        ),
+        (
+            "SessionStart",
+            vec![waiting()],
+            AgentPromptAdmission::Eligible,
+        ),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        program_reports(&mut replay, "blocked");
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::InsertedUncounted,
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        let now = Instant::now();
+        for report in reports {
+            replay.apply_agent_state_report_at(report, now).unwrap();
+        }
+        program_reports(&mut replay, "idle");
+        assert_eq!(replay.agent_prompt_admission(&target), expected, "{case}");
     }
 }

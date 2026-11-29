@@ -3908,6 +3908,73 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_bounded_fresh_agent_prompt_only_with_its_fence() {
+        let fence = r#"{"workspace_id":"w"}"#;
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "command-input",
+            "--target",
+            "session-1",
+            "--expected-fence-json",
+            fence,
+            "--text",
+            "the brief",
+            "--fresh-agent-prompt-ms",
+            "20000",
+        ])
+        .unwrap();
+        let Command::AutomationInput(args) = cli.command else {
+            panic!("expected command-input")
+        };
+        assert_eq!(args.fresh_agent_prompt_ms, Some(20_000));
+        for rejected in [
+            vec!["--fresh-agent-prompt-ms", "20000"],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "0",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "60001",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "20000",
+                "--submit",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "20000",
+                "--draft-guard-wait-ms",
+                "100",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "20000",
+                "--key",
+                "Enter",
+            ],
+        ] {
+            let mut arguments = vec!["hmux", "command-input", "--target", "session-1"];
+            arguments.extend(rejected);
+            assert!(
+                Cli::try_parse_from(&arguments).is_err(),
+                "accepted {arguments:?}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_generation_fenced_semantic_command_input() {
         let descriptor = descriptor();
         let expected = SessionFence {

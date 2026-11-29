@@ -658,17 +658,27 @@ fn a_key_sequence_split_across_pty_writes_is_not_typed_text() {
     )
     .unwrap();
     let first = prepared
-        .advance(&mut host, &fence(), &mut scanner, |_| PtyWriteOutcome {
-            bytes_written: 1,
-            outcome: Ok(()),
-            pending: true,
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |_| PtyWriteOutcome {
+                bytes_written: 1,
+                outcome: Ok(()),
+                pending: true,
+            },
+        )
         .unwrap();
     assert!(matches!(first, InputStep::Pending(None)));
     let second = prepared
-        .advance(&mut host, &fence(), &mut scanner, |rest| {
-            PtyWriteOutcome::from_progress(rest.len(), rest.len(), Ok(()))
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |rest| PtyWriteOutcome::from_progress(rest.len(), rest.len(), Ok(())),
+        )
         .unwrap();
     assert!(matches!(
         second,

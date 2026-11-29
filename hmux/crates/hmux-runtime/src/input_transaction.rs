@@ -11,7 +11,7 @@ use hmux_host::local_protocol::{
     AgentRuntimeStateProjection, OperationReceiptReason, SessionFence,
 };
 use hmux_host::session_host::{SessionHost, SessionHostError};
-use hmux_host::terminal_replay::SubmitWrite;
+use hmux_host::terminal_replay::{ProgramStatusRead, SubmitWrite};
 
 #[cfg(any(windows, all(test, feature = "terminal-state-stream")))]
 use crate::controller_input::SubmitScanner;
@@ -506,6 +506,9 @@ pub(crate) use prepared::{InputStep, PreparedInput};
 /// Windows supplies one complete blocking write; Unix advances the same
 /// transaction in nonblocking steps without retaining Host state while waiting.
 #[cfg(any(windows, all(test, feature = "terminal-state-stream")))]
+/// Applies one input with a writer that completes synchronously, as the
+/// Windows Host does. It applies no provider output before deciding, so its
+/// read of the program's status is `Unsettled`.
 pub(crate) fn apply_input_transaction(
     host: &mut SessionHost,
     fence: &SessionFence,
@@ -516,7 +519,7 @@ pub(crate) fn apply_input_transaction(
     write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
 ) -> Result<InputTransaction, InputTransactionFailure> {
     let mut prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
-    match prepared.advance(host, fence, scanner, write)? {
+    match prepared.advance(host, fence, scanner, ProgramStatusRead::Unsettled, write)? {
         InputStep::Complete(transaction) => Ok(transaction),
         InputStep::Pending(_runtime_state) => {
             unreachable!("a synchronous writer must report completion")

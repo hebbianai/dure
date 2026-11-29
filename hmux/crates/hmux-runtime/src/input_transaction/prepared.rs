@@ -2,7 +2,7 @@
 use std::io;
 
 use super::*;
-use crate::controller_input::{SubmitScanner, fold_written_input_prefix};
+use crate::controller_input::{SubmitScanner, WrittenPrefix, fold_written_input_prefix};
 use crate::controller_input_effect::DraftFold;
 
 /// Encodes once and retains exact delivery progress across PTY readiness waits.
@@ -69,6 +69,7 @@ impl<'a> PreparedInput<'a> {
         host: &mut SessionHost,
         fence: &SessionFence,
         scanner: &mut SubmitScanner,
+        read: ProgramStatusRead,
         write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
     ) -> Result<InputStep, InputTransactionFailure> {
         // The caller holds the serialized PTY input frame here, so no other
@@ -138,16 +139,19 @@ impl<'a> PreparedInput<'a> {
                     host,
                     fence,
                     scanner,
-                    prefix,
-                    start > 0,
-                    self.written == self.encoded.len(),
+                    WrittenPrefix {
+                        bytes: prefix,
+                        continues_frame: start > 0,
+                        completes_frame: self.written == self.encoded.len(),
+                    },
                     &self.admission,
+                    read,
                 )
                 .map_err(InputTransactionFailure::after_write)?,
                 // One keypress has one effect, however many PTY writes
                 // deliver its bytes.
                 DraftFold::Edit(edit) if start == 0 => host
-                    .record_controller_draft_edit(fence, edit)
+                    .record_controller_draft_edit(fence, edit, read)
                     .map_err(InputTransactionFailure::after_write)?,
                 DraftFold::InterruptRequest if start == 0 => {
                     host.record_controller_interrupt_request(fence)

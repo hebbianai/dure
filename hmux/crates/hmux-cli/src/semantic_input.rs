@@ -59,7 +59,8 @@ pub(super) struct CommandInputArgs {
         value_name = "MS",
         hide = true,
         requires = "expected_fence_json",
-        conflicts_with_all = ["keys", "submit", "draft_guard_wait_ms"]
+        conflicts_with_all = ["keys", "submit", "draft_guard_wait_ms"],
+        value_parser = clap::value_parser!(u32).range(1..=60_000)
     )]
     pub(super) fresh_agent_prompt_ms: Option<u32>,
 }

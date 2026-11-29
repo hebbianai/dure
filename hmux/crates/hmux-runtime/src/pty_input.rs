@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use hmux_host::local_protocol::{FrameBody, OperationReceiptReason};
+use hmux_host::terminal_replay::ProgramStatusRead;
 
 use crate::controller_input_effect::ControllerInputEffect;
 pub(crate) use crate::input_transaction::{InputAdmission, PtyInput};
@@ -180,7 +181,10 @@ fn apply_serialized_input(
         let before_first_byte = prepared
             .as_ref()
             .is_none_or(|input| input.bytes_written() == 0);
-        // A short read of the Host, before the PTY I/O lock.
+        let mut writer = lock_pty_writer_preserving_liveness(&state.pty_io, "input");
+        // Read under the PTY I/O lock, which keeps output from being applied
+        // between this read and the decision. The Host lock follows it here
+        // as everywhere on the input path.
         #[cfg(feature = "terminal-state-stream")]
         let settled = admission.settles_before_write(before_first_byte, || {
             state
@@ -190,11 +194,20 @@ fn apply_serialized_input(
                 .and_then(|host| host.program_reports_blocked(&state.fence).ok())
                 .unwrap_or(false)
         });
-        let mut writer = lock_pty_writer_preserving_liveness(&state.pty_io, "input");
         #[cfg(feature = "terminal-state-stream")]
         if settled {
             writer = super::pty_output::settle_pty_output(state, writer, output_reports);
         }
+        // Only a settled read lets keys keep a fresh brief's authority as a
+        // dialog's answer.
+        #[cfg(feature = "terminal-state-stream")]
+        let read = if settled {
+            ProgramStatusRead::Settled
+        } else {
+            ProgramStatusRead::Unsettled
+        };
+        #[cfg(not(feature = "terminal-state-stream"))]
+        let read = ProgramStatusRead::Unsettled;
         let mut host = lock(&state.host)?;
         let controller_generation = host.controller_generation();
         let generation = *mutation_generation.get_or_insert(controller_generation);
@@ -276,7 +289,7 @@ fn apply_serialized_input(
             .expect("input was prepared under the I/O lock");
         let step = {
             let mut scanner = lock(&state.controller_submit)?;
-            prepared.advance(&mut host, &state.fence, &mut scanner, |bytes| {
+            prepared.advance(&mut host, &state.fence, &mut scanner, read, |bytes| {
                 PtyWriteOutcome::nonblocking(bytes.len(), writer.write_input(bytes))
             })
         };

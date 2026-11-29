@@ -181,6 +181,18 @@ pub enum SubmitWrite {
     Admitted,
 }
 
+/// Whether the Host applied the program's readable output before deciding on
+/// a write, so the dialog it sees reported open (or closed) is the one the
+/// write's keys reached. Keys that answer a dialog keep a fresh brief's
+/// authority only when `Settled`: the dialog may have closed with its rest
+/// still unread otherwise. The Unix Host settles a write while it sees a
+/// dialog; the Windows Host never settles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProgramStatusRead {
+    Settled,
+    Unsettled,
+}
+
 /// What an accepted Enter answered, which decides what proves it was taken
 /// up. Ordered by how much that takes: a later submit never shortens the
 /// wait of an earlier one nothing has acknowledged.
@@ -479,7 +491,10 @@ impl TerminalReplay {
     /// the Host cannot count what that input put into the line. Such input
     /// never empties the line, so no held prompt is released.
     pub fn record_controller_input(&mut self) {
-        self.apply_controller_draft_edit(ControllerDraftEdit::InsertedUncounted);
+        self.apply_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        );
     }
 
     /// Records one accepted edit of the unsubmitted line. This is
@@ -494,19 +509,23 @@ impl TerminalReplay {
     pub fn record_controller_draft_edit(
         &mut self,
         edit: ControllerDraftEdit,
+        read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        self.apply_controller_draft_edit(edit);
+        self.apply_controller_draft_edit(edit, read);
         if !self.unsubmitted_controller_draft.is_empty() || !self.held_agent_prompts.release() {
             return Ok(None);
         }
         self.republish_presentation()
     }
 
-    fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit) {
-        // An uncounted key while the program reports a dialog chooses in that
-        // dialog (an arrow picking an option), which begins no conversation,
-        // so a fresh agent's brief keeps its one attempt.
-        if !(edit.is_uncounted() && self.program_reports_blocked()) {
+    fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit, read: ProgramStatusRead) {
+        // An uncounted key while the program reports a dialog, read settled,
+        // chooses in that dialog (an arrow picking an option), which begins
+        // no conversation, so a fresh agent's brief keeps its one attempt.
+        if !(edit.is_uncounted()
+            && read == ProgramStatusRead::Settled
+            && self.program_reports_blocked())
+        {
             self.record_controller_write();
         }
         let before = self.unsubmitted_controller_draft;
@@ -756,6 +775,7 @@ impl TerminalReplay {
     pub fn record_controller_submit(
         &mut self,
         write: SubmitWrite,
+        read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
@@ -772,7 +792,10 @@ impl TerminalReplay {
         // provider reports any turn it does start (see
         // `acknowledge_provider_report`). Elsewhere the submit becomes the
         // runtime's working state, which no fresh brief waits through.
-        if !(submitted == SubmittedInput::DialogAnswer && provider_reports_turns) {
+        if !(submitted == SubmittedInput::DialogAnswer
+            && read == ProgramStatusRead::Settled
+            && provider_reports_turns)
+        {
             self.record_controller_write();
         }
         // The submit bytes already crossed the PTY boundary, so the draft is
