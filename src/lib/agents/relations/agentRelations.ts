@@ -121,12 +121,14 @@ export function buildAgentRelations(
 		else if (rank(edge) < rank(known[same])) known[same] = edge;
 	}
 	const manager = new Map<string, string>();
+	const chosen = new Set<string>();
 	for (const [child, known] of facts) {
 		known.sort((left, right) => rank(left) - rank(right));
 		manager.set(child, known[0].manager);
+		if (known[0].source === "person_chosen") chosen.add(child);
 	}
 	for (const id of topLevel) manager.delete(id);
-	breakCycles(order, manager);
+	breakCycles(order, manager, chosen);
 
 	const managed = new Map<string, string[]>();
 	const roots: string[] = [];
@@ -164,11 +166,14 @@ export function buildAgentRelations(
 /** Each walk climbs from one agent until it reaches a root or an agent an
  * earlier walk settled. Reaching an agent already on its own path is a
  * cycle: the member that started first loses its display manager and
- * becomes a root, whichever member the walk began at. Every agent is climbed
- * once, so a cycle is found, broken and counted once. */
+ * becomes a root, whichever member the walk began at. A manager a person
+ * chose (`chosen`) is kept: the earliest member whose manager no person
+ * chose loses instead, unless a person chose every one. Every agent is
+ * climbed once, so a cycle is found, broken and counted once. */
 function breakCycles(
 	order: ReadonlyMap<string, number>,
 	manager: Map<string, string>,
+	chosen: ReadonlySet<string>,
 ): void {
 	const settled = new Set<string>();
 	const onPath = new Map<string, number>();
@@ -183,13 +188,18 @@ function breakCycles(
 		}
 		const cycleStart = at === undefined ? undefined : onPath.get(at);
 		if (cycleStart !== undefined) {
-			let earliest = path[cycleStart];
-			for (const member of path.slice(cycleStart + 1)) {
-				if ((order.get(member) ?? 0) < (order.get(earliest) ?? 0)) {
+			const members = path.slice(cycleStart);
+			const recorded = members.filter((member) => !chosen.has(member));
+			let earliest: string | undefined;
+			for (const member of recorded.length > 0 ? recorded : members) {
+				if (
+					earliest === undefined ||
+					(order.get(member) ?? 0) < (order.get(earliest) ?? 0)
+				) {
 					earliest = member;
 				}
 			}
-			manager.delete(earliest);
+			if (earliest !== undefined) manager.delete(earliest);
 		}
 		for (const id of path) settled.add(id);
 	}

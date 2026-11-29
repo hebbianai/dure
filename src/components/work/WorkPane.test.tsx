@@ -262,6 +262,19 @@ describe("a person's manager choice", () => {
 		expect(levelOf("imported")).toBe(1);
 	});
 
+	it("keeps the list's selection while keys move through a row's menu", async () => {
+		render(<WorkPane />);
+		act(() => useWorkViewStore.getState().select("solo"));
+		fireEvent.contextMenu(rowOf("coordinator"));
+		const trigger = await screen.findByRole("menuitem", {
+			name: t("agents.manager.moveUnder"),
+		});
+		for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+			fireEvent.keyDown(trigger, { key });
+			expect(useWorkViewStore.getState().selected).toBe("solo");
+		}
+	});
+
 	it("never offers an agent below it, and moves a Run's worker to the top level", async () => {
 		useStore.setState({ agents: [...agents, agent("imported", "p-app")] });
 		useWorkViewStore.setState({ depth: "all" });

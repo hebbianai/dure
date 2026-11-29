@@ -166,16 +166,25 @@ describe("buildAgentRelations", () => {
 		expect(relations.chain("helper")).toEqual(["worker"]);
 	});
 
-	it("breaks a cycle a person's choice closes the same way as any other", () => {
+	it("keeps a person's choice when it breaks a cycle", () => {
+		// a started first, but a person chose its manager: b loses instead.
+		const relations = buildAgentRelations(
+			["a", "b", "c"],
+			[edge("b", "a"), edge("a", "b", "person_chosen"), edge("c", "a")],
+		);
+		expect(relations.roots).toEqual(["b"]);
+		expect(relations.managerOf("a")).toBe("b");
+		expect(relations.chain("c")).toEqual(["b", "a"]);
+		expect(relations.managersOf("b")).toEqual([edge("b", "a")]);
+	});
+
+	it("breaks a cycle of a person's choices at the member that started first", () => {
 		const relations = buildAgentRelations(
 			["a", "b"],
-			[edge("b", "a"), edge("a", "b", "person_chosen")],
+			[edge("b", "a", "person_chosen"), edge("a", "b", "person_chosen")],
 		);
 		expect(relations.roots).toEqual(["a"]);
 		expect(relations.managerOf("b")).toBe("a");
-		expect(relations.managersOf("a")).toEqual([
-			edge("a", "b", "person_chosen"),
-		]);
 	});
 
 	it("builds a very deep chain without recursion", () => {

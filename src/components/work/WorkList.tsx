@@ -70,6 +70,14 @@ export function WorkList({ className }: { className?: string }) {
 	);
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		// A row's menu is portaled outside the list, but React bubbles its keys
+		// here; they are the menu's.
+		if (
+			event.defaultPrevented ||
+			!event.currentTarget.contains(event.target as Node)
+		) {
+			return;
+		}
 		const keys = workListOrder(list, openFolds);
 		if (keys.length === 0) return;
 		// From the focused row, which a closed column hands focus back to with

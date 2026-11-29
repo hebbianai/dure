@@ -215,6 +215,20 @@ describe("a person's manager choice", () => {
 		expect(agentRelationsOf(facts([imported])).roots).toEqual(["imported"]);
 	});
 
+	it("keeps the choice when a removal leaves a recorded fact closing a cycle", () => {
+		// The person put a under b and b under c. Once c is gone, b falls back
+		// to its Run parent a, which closes a cycle; a started first, but the
+		// person's choice for a stays and b becomes the root.
+		const a = { ...agent("a", "s-a"), managerChoice: { agentId: "b" } };
+		const b = {
+			...agent("b", "s-b", { agentId: "a" }),
+			managerChoice: { agentId: "c" },
+		};
+		const relations = agentRelationsOf(facts([a, b]));
+		expect(relations.roots).toEqual(["b"]);
+		expect(relations.managerOf("a")).toBe("b");
+	});
+
 	it("rebuilds the forest when the choice changes", () => {
 		const worker = agent("worker", "s-worker");
 		const before = agentRelationsOf(facts([batchLead, worker]));
