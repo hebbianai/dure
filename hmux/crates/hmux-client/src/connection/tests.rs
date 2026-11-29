@@ -3639,7 +3639,10 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
             assert_eq!(target.expected_provider_id, "codex");
             assert_eq!(target.expected_conversation_id, "conversation-1");
             assert_eq!(target.accepts_input_while_working, asked && negotiated);
-            assert!(!target.agent_message, "the person's prompt is never held");
+            assert_eq!(
+                target.limit_hold_until_unix_ms, 0,
+                "the person's prompt is never held"
+            );
             write_opaque_payload(
                 &mut host,
                 &encode_record(
@@ -3680,9 +3683,10 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
     }
 }
 
-/// An inbox wake declares itself a message from another agent; a Host that
-/// holds it at a provider limit names that hold with its own stable code and
-/// nothing written, so the sender retries once the conversation continues.
+/// An inbox wake declares the reset its sender knows; a Host that holds it at
+/// that provider limit names the hold with its own stable code and nothing
+/// written, so the sender retries once the limit resets or the conversation
+/// continues.
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
@@ -3709,7 +3713,7 @@ fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
         else {
             panic!("an agent message did not carry its exact target");
         };
-        assert!(target.agent_message);
+        assert_eq!(target.limit_hold_until_unix_ms, 1_900_000_000_000);
         assert!(!target.accepts_input_while_working);
         write_opaque_payload(
             &mut host,
@@ -3738,6 +3742,7 @@ fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
         .send_existing_agent_message_confirmed(
             "read your inbox".into(),
             &expected,
+            Some(1_900_000_000_000),
             Duration::from_secs(1),
         )
         .unwrap_err();
@@ -4203,54 +4208,6 @@ fn draft_guarded_command_input_is_one_intent_with_a_stable_draft_refusal() {
         assert!(guarded.submit);
         assert_eq!(guarded.admission_wait_ms, 250);
     }
-}
-
-/// A guarded send held at a provider limit fails at once with its own code:
-/// waiting out the draft budget would not end the limit.
-#[cfg(feature = "terminal-state-stream")]
-#[test]
-fn draft_guarded_command_input_names_a_hold_at_a_provider_limit_without_retrying() {
-    use hmux_runtime_contract::{
-        TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY, TERMINAL_INPUT_INTENT_CAPABILITY,
-        TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-    };
-    use terminal_state_protocol::{InputRefusalReason, InputRefused, input_receipt};
-
-    let (mut surface, mut host) = guarded_writer_surface(
-        &[
-            "screen_snapshot",
-            "live_output",
-            TERMINAL_STATE_BINARY_CAPABILITY,
-            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-            TERMINAL_INPUT_INTENT_CAPABILITY,
-            TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
-        ],
-        &[(
-            1,
-            input_receipt::Outcome::Refused(InputRefused {
-                reason: InputRefusalReason::ProviderLimit as i32,
-                detail: None,
-            }),
-        )],
-    );
-
-    let refused = surface
-        .send_draft_guarded_command_input_confirmed(
-            "report".into(),
-            true,
-            Duration::from_secs(5),
-            Duration::from_secs(10),
-        )
-        .unwrap_err();
-    assert_eq!(refused.code(), "hmux_input_held_at_limit");
-    assert_eq!(refused.delivery_state(), "not_written");
-    let hello = host.read_frame(&codec()).unwrap().unwrap();
-    assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
-    assert!(host.read_payload(&codec()).unwrap().is_some());
-    assert!(
-        host.try_read_complete_payload(&codec()).unwrap().is_none(),
-        "a hold at a provider limit is never retried within the draft budget"
-    );
 }
 
 #[cfg(feature = "terminal-state-stream")]

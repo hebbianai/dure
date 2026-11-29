@@ -1013,10 +1013,12 @@ pub enum WorkflowPromptDeliveryIntentV1 {
     ExistingConversation {
         provider_conversation_id: String,
     },
-    /// A message from another agent, such as an inbox wake. The Host holds
-    /// it while the provider's last turn stopped at its usage or rate limit.
+    /// A message from another agent, such as an inbox wake. With the
+    /// provider stopped at a limit its sender knows resets at
+    /// `limit_resets_at_ms`, the Host holds it until then.
     AgentMessage {
         provider_conversation_id: String,
+        limit_resets_at_ms: Option<i64>,
     },
 }
 
@@ -1032,6 +1034,7 @@ impl WorkflowPromptDeliveryIntentV1 {
             }
             | Self::AgentMessage {
                 provider_conversation_id,
+                ..
             } => Some(provider_conversation_id),
         }
     }

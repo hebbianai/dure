@@ -51,7 +51,7 @@ pub use agent_runtime::{
 use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
 pub use execution_location::ExecutionLocationObservation;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub use tab_stop_repaint::home_column_after_tab_stops;
 
 const DEFAULT_WORKING_TTL_MS: u64 = 30_000;
@@ -89,10 +89,12 @@ pub enum AgentPromptTarget {
         /// steering the turn with it, as typing in its terminal does.
         accepts_input_while_working: bool,
         /// The prompt delivers a message from another agent or an
-        /// automation, such as an inbox wake, rather than the person's own
-        /// input or the conversation owner's continuation. It waits while
-        /// the provider's last turn stopped at its limit.
-        agent_message: bool,
+        /// automation, such as an inbox wake, whose sender knows the
+        /// provider's limit lasts until this Unix millisecond; see
+        /// `held_at_provider_limit`. `None` for the person's own input, the
+        /// conversation owner's continuation, and a sender that does not
+        /// know when the limit resets.
+        limit_hold_until_unix_ms: Option<u64>,
     },
 }
 
@@ -114,17 +116,14 @@ impl AgentPromptTarget {
         )
     }
 
-    /// Whether the prompt is a message from another agent, which waits
-    /// while the provider's last turn stopped at its limit.
-    #[must_use]
-    pub fn is_agent_message(&self) -> bool {
-        matches!(
-            self,
+    fn limit_hold_until_unix_ms(&self) -> Option<u64> {
+        match self {
             Self::ExistingConversation {
-                agent_message: true,
+                limit_hold_until_unix_ms,
                 ..
-            }
-        )
+            } => *limit_hold_until_unix_ms,
+            Self::FreshAgent | Self::ProcessObservedFreshAgent { .. } => None,
+        }
     }
 
     fn expected_provider_id(&self) -> Option<&str> {
@@ -171,6 +170,29 @@ struct TerminalPromptFacts {
     /// The program reports a dialog open; see
     /// `TerminalReplay::program_reports_blocked`.
     program_blocked: bool,
+    /// Key input reached the terminal since the current attention was
+    /// raised: a person may have answered it there.
+    attention_input_since_raised: bool,
+    /// The Host's wall clock, for a hold its sender bounded in Unix time.
+    now_unix_ms: u64,
+}
+
+/// Whether a message from another agent waits: the provider's last turn
+/// stopped at its usage or rate limit, so the message would start a turn
+/// that stops the same way, and the limit has not lifted. The sender's known
+/// reset bounds the hold, and a person who typed into the terminal since the
+/// limit (`/login`, `/model`, `/clear`, or a prompt of their own) may have
+/// lifted it. A prompt whose sender declared no reset is never held.
+fn held_at_provider_limit(
+    target: &AgentPromptTarget,
+    runtime: &AgentRuntimeStateProjection,
+    terminal: TerminalPromptFacts,
+) -> bool {
+    target
+        .limit_hold_until_unix_ms()
+        .is_some_and(|until| terminal.now_unix_ms < until)
+        && !terminal.attention_input_since_raised
+        && runtime.is_settled_at_provider_limit()
 }
 
 fn runtime_agent_prompt_admission(
@@ -197,16 +219,15 @@ fn runtime_agent_prompt_admission(
         || (target.accepts_input_while_working() && terminal.program_working);
     // A question or an approval would take the prompt as its answer. A failed
     // turn is over instead: the provider is back at its own prompt and does
-    // not retry, so another message is how its conversation continues. A
-    // fresh agent's one-shot brief still waits for a start that did not
-    // fail. At a usage or rate limit another agent's message waits too: it
-    // would start a turn that stops the same way, while the person's own
-    // input and the owner's continuation still go through.
+    // not retry, so another message is how its conversation continues, just
+    // as a provider error does not hold guarded input. A fresh agent's
+    // one-shot brief still waits for a start that did not fail, and another
+    // agent's message waits out a limit its sender knows has not reset
+    // (`held_at_provider_limit`).
     let attention_admits_prompt = match runtime.attention {
         AgentRuntimeAttention::None => runtime.attention_id.is_none(),
         AgentRuntimeAttention::Error => {
-            !target.is_fresh()
-                && !(target.is_agent_message() && runtime.is_settled_at_provider_limit())
+            !target.is_fresh() && !held_at_provider_limit(target, runtime, terminal)
         }
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
     };
@@ -1341,7 +1362,23 @@ impl TerminalReplay {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
             program_blocked: self.program_reports_blocked(),
+            attention_input_since_raised: self.attention_input_since_raised,
+            now_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                }),
         }
+    }
+
+    /// Whether this prompt is a message from another agent that waits out
+    /// the provider's limit now; see `held_at_provider_limit`. Its sender is
+    /// told so instead of that the runtime changed.
+    #[must_use]
+    pub fn holds_agent_prompt(&self, target: &AgentPromptTarget) -> bool {
+        self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+            held_at_provider_limit(target, runtime, self.terminal_prompt_facts())
+        })
     }
 
     /// Reads the observed projection, not the published one: a dialog the

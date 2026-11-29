@@ -1458,20 +1458,23 @@ impl TerminalSurfaceAttachment {
 
     /// A message from another agent or an automation, such as an inbox wake,
     /// to the conversation the provider reported, admitted only at its ready
-    /// prompt. The Host holds it (`hmux_input_held_at_limit`) while the
-    /// provider's last turn stopped at its usage or rate limit, so it is not
-    /// spent on a turn that would stop the same way; a Host that predates the
-    /// hold admits it as an idle prompt.
+    /// prompt. When the sender knows that the provider's limit lasts until
+    /// `limit_resets_at_unix_ms`, the Host holds the message until then
+    /// (`hmux_input_held_at_limit`) while the provider's last turn stopped at
+    /// that limit, so it is not spent on a turn that would stop the same
+    /// way. Without a known reset, or on a Host that predates the hold, it is
+    /// an idle prompt.
     pub fn send_existing_agent_message_confirmed(
         &mut self,
         prompt: String,
         expected: &crate::ProviderConversationIdentitySeed,
+        limit_resets_at_unix_ms: Option<u64>,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
         self.send_existing_conversation_prompt_confirmed(
             prompt,
             ExistingConversationPromptTarget {
-                agent_message: true,
+                limit_hold_until_unix_ms: limit_resets_at_unix_ms.unwrap_or(0),
                 ..existing_conversation_target(expected)
             },
             timeout,
@@ -2170,7 +2173,6 @@ fn require_written_attention_response(receipt: InputReceipt) -> Result<InputRece
 /// names them all, since the wire reason cannot tell them apart and an older
 /// Host only knows the draft.
 fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputReceipt, ClientError> {
-    refuse_held_at_provider_limit(&receipt)?;
     let draft_pending = matches!(
         receipt.outcome.as_ref(),
         Some(input_receipt::Outcome::Refused(refused))
@@ -2198,9 +2200,10 @@ fn existing_conversation_target(
 }
 
 /// An agent message the Host held because the provider's last turn stopped
-/// at its usage or rate limit: a definite not-written outcome with its own
-/// stable code, so the sender can say why and send again once the
-/// conversation continues. Hosts that predate the hold write the message.
+/// at its usage or rate limit before the reset its sender declared: a
+/// definite not-written outcome with its own stable code, so the sender can
+/// say why and send again once the limit resets or the conversation
+/// continues. Only a sender that declared the hold receives it.
 fn refuse_held_at_provider_limit(receipt: &InputReceipt) -> Result<(), ClientError> {
     match receipt.outcome.as_ref() {
         Some(input_receipt::Outcome::Refused(refused))
@@ -2209,8 +2212,8 @@ fn refuse_held_at_provider_limit(receipt: &InputReceipt) -> Result<(), ClientErr
             Err(ClientError::transport(
                 "hmux_input_held_at_limit",
                 "the target agent's last turn stopped at its provider's usage or rate limit, so \
-                 messages from other agents wait until its conversation continues; nothing was \
-                 written",
+                 messages from other agents wait until the limit resets or its conversation \
+                 continues; nothing was written",
             ))
         }
         _ => Ok(()),

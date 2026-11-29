@@ -127,8 +127,9 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("retries the wake");
   expect(deferredWake(queued("provider_wake_signed_out"))).toMatchObject({ wakeReasonCode: "provider_wake_signed_out", message: expect.stringContaining("signed out") });
   expect(deferredWake(queued("provider_wake_signed_out")).message).toContain("signs in again or account recovery moves it");
-  expect(deferredWake(queued("hmux_input_held_at_limit"))).toMatchObject({ wakeReasonCode: "hmux_input_held_at_limit", message: expect.stringContaining("usage or rate limit") });
-  expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("once the conversation continues");
+  expect(deferredWake(queued("hmux_input_held_at_limit"))).toMatchObject({ wakeReasonCode: "hmux_input_held_at_limit", message: expect.stringContaining("has not reset") });
+  expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("once the limit resets");
+  expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("for up to 24 hours after that");
   expect(deferredWake(queued("constructor")).message).toContain("not idle at its prompt");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();

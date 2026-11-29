@@ -120,8 +120,10 @@ impl InputAdmission {
                         accepts_input_while_working: target.accepts_input_while_working
                             && agent_prompt_while_working,
                         // Honoured without negotiation: it only ever holds
-                        // a prompt back, never admits one.
-                        agent_message: target.agent_message,
+                        // a prompt back, and only a sender that declared it
+                        // is told why.
+                        limit_hold_until_unix_ms: (target.limit_hold_until_unix_ms != 0)
+                            .then_some(target.limit_hold_until_unix_ms),
                     },
                     Duration::ZERO,
                 )
@@ -175,35 +177,16 @@ impl InputAdmission {
         }
     }
 
-    /// Why this write waits for the conversation to continue: it is a
-    /// message from another agent (every draft-guarded write, and an agent
-    /// prompt that declares itself one) and the provider's last turn stopped
-    /// at its usage or rate limit (`SessionHost::holds_agent_messages`). The
-    /// limit is named before a person's draft: submitting that draft would
-    /// stop at the same limit, so the message waits for the limit either way.
-    #[cfg(feature = "terminal-state-stream")]
-    fn held_reason(
-        &self,
-        host: &SessionHost,
-        fence: &SessionFence,
-    ) -> Option<OperationReceiptReason> {
-        let agent_message = match self {
-            Self::DraftGuarded { .. } => true,
-            Self::AgentPrompt(prompt) => prompt.target.is_agent_message(),
-            Self::Ordinary | Self::AttentionResponse { .. } => false,
-        };
-        (agent_message && matches!(host.holds_agent_messages(fence), Ok(true)))
-            .then_some(OperationReceiptReason::ProviderLimit)
-    }
-
-    /// Names why an agent prompt was not written. An agent message at a
-    /// provider limit says so (`held_reason`). An unsubmitted draft refuses
-    /// a prompt to an existing conversation: say so, so the sender learns
-    /// the agent reads its inbox once that input is submitted rather than
-    /// that the provider runtime changed, and count the prompt among those
-    /// the draft holds back. Returns the projection to publish when that
-    /// count changed. A fresh prompt keeps its own reason: any earlier write
-    /// has used its one-shot authority.
+    /// Names why an agent prompt was not written. A message from another
+    /// agent that waits out the provider's limit says so
+    /// (`SessionHost::holds_agent_prompt`); only a sender that declared the
+    /// hold gets that reason. An unsubmitted draft refuses a prompt to an
+    /// existing conversation: say so, so the sender learns the agent reads
+    /// its inbox once that input is submitted rather than that the provider
+    /// runtime changed, and count the prompt among those the draft holds
+    /// back. Returns the projection to publish when that count changed. A
+    /// fresh prompt keeps its own reason: any earlier write has used its
+    /// one-shot authority.
     #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn agent_prompt_refusal(
         &self,
@@ -214,16 +197,17 @@ impl InputAdmission {
         let Self::AgentPrompt(prompt) = self else {
             return (reason, None);
         };
-        if reason != OperationReceiptReason::AgentRuntimeChanged {
-            return (reason, None);
+        if reason == OperationReceiptReason::AgentRuntimeChanged
+            && matches!(host.holds_agent_prompt(fence, &prompt.target), Ok(true))
+        {
+            return (OperationReceiptReason::ProviderLimit, None);
         }
-        if let Some(held) = self.held_reason(host, fence) {
-            return (held, None);
-        }
-        if !matches!(
-            prompt.target,
-            hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation { .. }
-        ) || !matches!(host.has_unsubmitted_controller_draft(fence), Ok(true))
+        if reason != OperationReceiptReason::AgentRuntimeChanged
+            || !matches!(
+                prompt.target,
+                hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation { .. }
+            )
+            || !matches!(host.has_unsubmitted_controller_draft(fence), Ok(true))
         {
             return (reason, None);
         }
@@ -233,14 +217,13 @@ impl InputAdmission {
     }
 
     /// Why this admission refuses before its first byte, read under the
-    /// serialized PTY writer: a draft-guarded write finds the provider
-    /// stopped at its limit (`held_reason`), or a person's unsubmitted
-    /// draft, or an open question, approval prompt or dialog that its text
-    /// would answer, or an attention response finds its attention answered
-    /// or replaced. Agent prompts recheck their own authority. An open
-    /// prompt refuses with the draft's reason: either way the terminal's
-    /// input is the person's now, and the wire keeps one stable refusal
-    /// that older clients already retry.
+    /// serialized PTY writer: a draft-guarded write finds a person's
+    /// unsubmitted draft, or an open question, approval prompt or dialog that
+    /// its text would answer, or an attention response finds its attention
+    /// answered or replaced. Agent prompts recheck their own authority.
+    /// An open prompt refuses with the draft's reason: either way the
+    /// terminal's input is the person's now, and the wire keeps one stable
+    /// refusal that older clients already retry.
     #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn refusal_before_first_byte(
         &self,
@@ -248,9 +231,9 @@ impl InputAdmission {
         fence: &SessionFence,
     ) -> Result<Option<OperationReceiptReason>, SessionHostError> {
         Ok(match self {
-            Self::DraftGuarded { .. } => self.held_reason(host, fence).or(host
+            Self::DraftGuarded { .. } => host
                 .input_reserved_for_person(fence)?
-                .then_some(OperationReceiptReason::UnsubmittedDraft)),
+                .then_some(OperationReceiptReason::UnsubmittedDraft),
             Self::AttentionResponse {
                 expected_attention_id,
             } => (!host.attention_response_admitted(fence, expected_attention_id)?)
@@ -310,8 +293,7 @@ impl InputAdmission {
 
     /// Whether the Host admits this write now, would after a wait, or
     /// refuses it: an agent prompt reads its own admission, and a
-    /// draft-guarded write refuses at a provider limit, which waiting does
-    /// not end, and waits while the terminal's input is the person's.
+    /// draft-guarded write waits while the terminal's input is the person's.
     /// The bounded wait outside the PTY writer and the check under it, once
     /// the provider's output is settled, read this one answer.
     #[cfg(all(unix, feature = "terminal-state-stream"))]
@@ -324,9 +306,6 @@ impl InputAdmission {
 
         Ok(match self {
             Self::AgentPrompt(prompt) => host.agent_prompt_admission(fence, &prompt.target)?,
-            Self::DraftGuarded { .. } if self.held_reason(host, fence).is_some() => {
-                AgentPromptAdmission::Refused
-            }
             Self::DraftGuarded { .. } if host.input_reserved_for_person(fence)? => {
                 AgentPromptAdmission::Pending
             }
@@ -338,9 +317,8 @@ impl InputAdmission {
 
     /// Why a write whose Host wait did not end ready was not written, and the
     /// projection to publish when an unsubmitted draft now holds the prompt.
-    /// A draft-guarded write held at a provider limit says so; one that ran
-    /// out of time names the person's input (`UnsubmittedDraft`), the stable
-    /// reason older clients retry.
+    /// A draft-guarded write that ran out of time names the person's input
+    /// (`UnsubmittedDraft`), the stable reason older clients retry.
     #[cfg(all(unix, feature = "terminal-state-stream"))]
     pub(crate) fn wait_refusal(
         &self,
@@ -363,15 +341,10 @@ impl InputAdmission {
                     .expect("a wait that did not end ready has a refusal reason");
                 self.agent_prompt_refusal(host, fence, reason)
             }
-            Self::DraftGuarded { .. } if !host_exiting => {
-                let reason = self.held_reason(host, fence).unwrap_or(
-                    if waited == AgentPromptWaitOutcome::TimedOut {
-                        OperationReceiptReason::UnsubmittedDraft
-                    } else {
-                        OperationReceiptReason::HostExiting
-                    },
-                );
-                (reason, None)
+            Self::DraftGuarded { .. }
+                if waited == AgentPromptWaitOutcome::TimedOut && !host_exiting =>
+            {
+                (OperationReceiptReason::UnsubmittedDraft, None)
             }
             Self::Ordinary | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
                 (OperationReceiptReason::HostExiting, None)

@@ -182,44 +182,91 @@ fn key_input_since_the_failure_keeps_the_session() {
     assert!(!replay.is_stop_boundary());
 }
 
-fn agent_message_target() -> AgentPromptTarget {
+fn unix_ms_now() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// A message from another agent whose sender knows the limit lasts until
+/// `limit_hold_until_unix_ms`, as an inbox wake declares it.
+fn agent_message_until(limit_hold_until_unix_ms: Option<u64>) -> AgentPromptTarget {
     AgentPromptTarget::ExistingConversation {
         expected_provider_id: "codex".into(),
         expected_conversation_id: "conversation-1".into(),
         accepts_input_while_working: false,
-        agent_message: true,
+        limit_hold_until_unix_ms,
     }
 }
 
-/// At a usage or rate limit another agent's message would start a turn that
-/// stops the same way, so the Host holds it. The person's own prompt and the
-/// conversation owner's continuation, which do not declare themselves agent
-/// messages, still continue the conversation.
+fn at_limit(failure: AgentTurnFailure) -> (TerminalReplay, AgentRuntimeStateProjection) {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let failed = applied(
+        replay
+            .apply_agent_state_report_at(failed_turn_report(failure), Instant::now())
+            .unwrap(),
+    );
+    (replay, failed)
+}
+
+/// Before the reset its sender knows, another agent's message would start a
+/// turn that stops at the same limit, so the Host holds it. The person's own
+/// prompt and the conversation owner's continuation declare no hold and
+/// still continue the conversation.
 #[test]
-fn an_agent_message_waits_at_a_provider_limit_while_the_persons_prompt_goes_through() {
+fn an_agent_message_waits_out_a_known_limit_while_the_persons_prompt_goes_through() {
     for failure in [AgentTurnFailure::UsageLimit, AgentTurnFailure::RateLimit] {
-        let (mut replay, _) = provider_ready_for_agent_prompt();
-        let failed = applied(
-            replay
-                .apply_agent_state_report_at(failed_turn_report(failure), Instant::now())
-                .unwrap(),
-        );
+        let (replay, failed) = at_limit(failure);
         assert!(failed.is_settled_at_provider_limit(), "{failure:?}");
-        assert!(replay.holds_agent_messages(), "{failure:?}");
+        let held = agent_message_until(Some(unix_ms_now() + 3_600_000));
+        assert!(replay.holds_agent_prompt(&held), "{failure:?}");
         assert_eq!(
-            replay.agent_prompt_admission(&agent_message_target()),
+            replay.agent_prompt_admission(&held),
             AgentPromptAdmission::Refused,
             "{failure:?}"
         );
-        assert_eq!(replay.prepare_agent_prompt(&agent_message_target()), None);
+        assert_eq!(replay.prepare_agent_prompt(&held), None);
         let person = existing_conversation_prompt_target();
+        assert!(!replay.holds_agent_prompt(&person));
         assert_eq!(
-            replay.agent_prompt_admission(&person),
-            AgentPromptAdmission::Eligible,
+            replay.prepare_agent_prompt(&person),
+            Some(failed.revision),
             "{failure:?}"
         );
-        assert_eq!(replay.prepare_agent_prompt(&person), Some(failed.revision));
     }
+}
+
+/// The hold is tied to the limit, not to the error episode: once the reset
+/// its sender knew has passed, or when the sender does not know a reset, the
+/// message continues the conversation as any other prompt would.
+#[test]
+fn an_agent_message_is_admitted_after_the_reset_or_without_one() {
+    for until in [Some(unix_ms_now() - 1), None] {
+        let (replay, failed) = at_limit(AgentTurnFailure::RateLimit);
+        let message = agent_message_until(until);
+        assert!(!replay.holds_agent_prompt(&message), "{until:?}");
+        assert_eq!(
+            replay.prepare_agent_prompt(&message),
+            Some(failed.revision),
+            "{until:?}"
+        );
+    }
+}
+
+/// A person who typed into the terminal since the limit may have lifted it
+/// without a turn, by signing in to another account, switching the model or
+/// clearing the conversation, so the hold ends.
+#[test]
+fn key_input_since_the_limit_ends_the_hold() {
+    let (mut replay, failed) = at_limit(AgentTurnFailure::UsageLimit);
+    replay.record_controller_key_input();
+    let message = agent_message_until(Some(unix_ms_now() + 3_600_000));
+    assert!(!replay.holds_agent_prompt(&message));
+    assert_eq!(replay.prepare_agent_prompt(&message), Some(failed.revision));
 }
 
 /// Any other failed turn keeps today's admission: another message is how its
@@ -236,59 +283,32 @@ fn an_agent_message_continues_a_turn_that_failed_for_another_reason() {
         replay
             .apply_agent_state_report_at(report, Instant::now())
             .unwrap();
-        assert!(!replay.holds_agent_messages());
+        let message = agent_message_until(Some(unix_ms_now() + 3_600_000));
+        assert!(!replay.holds_agent_prompt(&message));
         assert_eq!(
-            replay.agent_prompt_admission(&agent_message_target()),
+            replay.agent_prompt_admission(&message),
             AgentPromptAdmission::Eligible
         );
     }
 }
 
-/// The hold lasts exactly as long as the limit's error episode. An idle
-/// report keeps it; the person's input starting a turn ends it, and once
-/// that turn settles the next agent message is admitted again.
+/// The next turn ends the limit's episode, and with it the hold.
 #[test]
-fn the_hold_ends_when_the_conversation_continues() {
-    let (mut replay, _) = provider_ready_for_agent_prompt();
+fn the_next_turn_ends_the_hold() {
+    let (mut replay, _) = at_limit(AgentTurnFailure::RateLimit);
     let now = Instant::now();
-    replay
-        .apply_agent_state_report_at(failed_turn_report(AgentTurnFailure::RateLimit), now)
-        .unwrap();
-    replay
-        .apply_agent_state_report_at(
-            state_report(
-                AgentRuntimeActivity::Waiting,
-                AgentRuntimeAttention::None,
-                false,
-            ),
-            now,
-        )
-        .unwrap();
-    assert!(replay.holds_agent_messages());
-
-    replay
-        .apply_agent_state_report_at(
-            state_report(
-                AgentRuntimeActivity::Working,
-                AgentRuntimeAttention::None,
-                false,
-            ),
-            now,
-        )
-        .unwrap();
-    assert!(!replay.holds_agent_messages());
-    replay
-        .apply_agent_state_report_at(
-            state_report(
-                AgentRuntimeActivity::Waiting,
-                AgentRuntimeAttention::None,
-                false,
-            ),
-            now,
-        )
-        .unwrap();
+    let message = agent_message_until(Some(unix_ms_now() + 3_600_000));
+    for activity in [AgentRuntimeActivity::Working, AgentRuntimeActivity::Waiting] {
+        replay
+            .apply_agent_state_report_at(
+                state_report(activity, AgentRuntimeAttention::None, false),
+                now,
+            )
+            .unwrap();
+    }
+    assert!(!replay.holds_agent_prompt(&message));
     assert_eq!(
-        replay.agent_prompt_admission(&agent_message_target()),
+        replay.agent_prompt_admission(&message),
         AgentPromptAdmission::Eligible
     );
 }

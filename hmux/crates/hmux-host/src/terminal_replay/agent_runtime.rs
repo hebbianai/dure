@@ -677,19 +677,6 @@ impl TerminalReplay {
             || self.program_reports_blocked()
     }
 
-    /// Whether messages from other agents wait now: the provider's last turn
-    /// stopped at its usage or rate limit and nothing has run since, so one
-    /// written now would start a turn that stops the same way. They go
-    /// through again once the conversation continues: the person's own
-    /// input starts a turn, account recovery moves the conversation, or
-    /// recovery continues it after the limit resets.
-    #[must_use]
-    pub fn holds_agent_messages(&self) -> bool {
-        self.agent_runtime_state
-            .as_ref()
-            .is_some_and(AgentRuntimeStateProjection::is_settled_at_provider_limit)
-    }
-
     /// Records that a bare Escape reached the PTY. While the provider reports
     /// an unfinished turn, that keypress is the only sign the Host can see of
     /// a person interrupting it: Claude Code runs no hook for an interrupt,

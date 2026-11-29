@@ -388,7 +388,7 @@ mod tests {
                 expected_provider_id: "codex".into(),
                 expected_conversation_id: "conversation-1".into(),
                 accepts_input_while_working: true,
-                agent_message: false,
+                limit_hold_until_unix_ms: 0,
             },
         ));
         let mut legacy = permissions(false);
@@ -406,7 +406,7 @@ mod tests {
                     expected_provider_id,
                     expected_conversation_id,
                     accepts_input_while_working: true,
-                    agent_message: false,
+                    limit_hold_until_unix_ms: None,
                 },
                 _,
             )) if expected_provider_id == "codex"

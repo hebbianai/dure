@@ -83,17 +83,15 @@ tracking file, and can be sent again. Only an unreadable outcome stays unknown; 
 it with 'dure wait --message' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
-stopped at its provider's limit: a message written before the limit resets would
-start a turn that stops the same way, and the reset alone does not wake it. Its Host
-holds messages from other agents until the conversation continues (the user sends it
-input, or account recovery moves the conversation or continues it after the reset):
-a send fails with hmux_input_held_at_limit and nothing written, and a tracked
-message waits in the inbox with its wake held and is delivered then. Hosts started
-before the hold existed write the message.
+stopped at its provider's limit: a message sent before the limit resets starts a
+turn that stops the same way, and the reset alone does not wake it. A tracked
+message waits instead while this machine's usage readings show that limit has not
+reset: its wake is held until the reset, or until someone types into the agent's
+terminal or its conversation continues.
 The provider owns whether Enter submits immediately or queues terminal input.
-Nothing reports later whether the agent read terminal input: a provider signed out
-leaves it unread. When you need to know, send with --track; 'dure wait --message'
-then reports the message queued, its wake held, or read.
+Nothing reports later whether the agent read terminal input: a provider stopped at a
+usage limit or signed out leaves it unread. When you need to know, send with --track;
+'dure wait --message' then reports the message queued, its wake held, or read.
 Structured chat uses the running app and reports sent, steered, queued or drafted.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried.

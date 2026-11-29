@@ -5,7 +5,7 @@ fn while_working_prompt_target() -> AgentPromptTarget {
         expected_provider_id: "codex".into(),
         expected_conversation_id: "conversation-1".into(),
         accepts_input_while_working: true,
-        agent_message: false,
+        limit_hold_until_unix_ms: None,
     }
 }
 

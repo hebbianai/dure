@@ -1283,9 +1283,11 @@ fn deliver_agent_prompt(
         ),
         WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
+            limit_resets_at_ms,
         } => surface.send_existing_agent_message_confirmed(
             request.handoff.clone(),
             &expected_conversation(request, provider_conversation_id)?,
+            limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
             PROMPT_DELIVERY_TIMEOUT,
         ),
     };

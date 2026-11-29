@@ -378,12 +378,11 @@ over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`; Claude reports its 5-hour, weekly and per-model limits as
-`rate_limit`). Its Host holds messages from other agents meanwhile, so none is
-spent on a turn that stops the same way: `dure send` fails with
-`hmux_input_held_at_limit` and nothing written, and a `--track` message waits in
-the inbox with its wake held. The reset alone does not wake it, so it stays at
-the limit until recovery moves or continues it or someone sends it input; held
-inbox messages are delivered then.
+`rate_limit`). Do not send it work before the limit resets: that message starts
+a turn that stops the same way. A `--track` message waits instead while this
+machine's usage readings show the limit has not reset; its wake is held until
+then. The reset alone does not wake it, so it stays at the limit until recovery
+or someone sends it input after the reset.
 
 ## Find and recover an existing Run
 

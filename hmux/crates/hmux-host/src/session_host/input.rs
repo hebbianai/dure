@@ -120,11 +120,12 @@ impl SessionHost {
         Ok(replay.input_reserved_for_person())
     }
 
-    /// Reports whether messages from other agents wait; see
-    /// `TerminalReplay::holds_agent_messages`.
-    pub fn holds_agent_messages(
+    /// Reports whether this agent prompt waits out the provider's limit;
+    /// see `TerminalReplay::holds_agent_prompt`.
+    pub fn holds_agent_prompt(
         &self,
         expected_fence: &SessionFence,
+        target: &crate::terminal_replay::AgentPromptTarget,
     ) -> Result<bool, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &self.current else {
             return Err(SessionHostError::SessionExited);
@@ -132,7 +133,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.holds_agent_messages())
+        Ok(replay.holds_agent_prompt(target))
     }
 
     /// Whether the program reports a dialog open; see

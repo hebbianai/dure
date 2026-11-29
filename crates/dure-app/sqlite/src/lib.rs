@@ -262,17 +262,27 @@ impl SqliteDomainStore {
         &self,
         reason_codes: &[&str],
         queued_before_ms: i64,
-        opened_after_ms: i64,
+        window_opened_after_ms: i64,
         limit: u32,
     ) -> Result<Vec<QueuedOrchestrationWakeV1>, DomainStoreErrorV1> {
         orchestration::wake_retries::queued(
             &self.pool,
             reason_codes,
             queued_before_ms,
-            opened_after_ms,
+            window_opened_after_ms,
             limit,
         )
         .await
+    }
+
+    /// Records that the Host held a delivery's wake at a provider limit,
+    /// which reopens its retry window.
+    pub async fn record_held_orchestration_wake(
+        &self,
+        receipt_id: &str,
+        held_at_ms: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        orchestration::wake_retries::record_held(&self.pool, receipt_id, held_at_ms).await
     }
 
     pub fn interaction_service(&self) -> agent_orchestration::service::InteractionService {

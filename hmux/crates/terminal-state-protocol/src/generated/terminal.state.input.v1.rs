@@ -92,13 +92,17 @@ pub struct ExistingConversationPromptTarget {
     #[prost(bool, tag = "3")]
     pub accepts_input_while_working: bool,
     /// The sender delivers a message from another agent or an automation, such
-    /// as an inbox wake, rather than the person's own input or the conversation
-    /// owner's continuation. The Host holds such a prompt while the provider's
-    /// last turn stopped at its usage or rate limit, refusing it with
+    /// as an inbox wake, and knows that the provider's usage limit lasts until
+    /// this Unix millisecond. While the provider's last turn stopped at its usage
+    /// or rate limit, nobody has typed into the terminal since, and that time
+    /// has not passed, the Host holds the prompt, refusing it with
     /// INPUT_REFUSAL_REASON_PROVIDER_LIMIT, so it is not spent on a turn that
-    /// would stop the same way. Hosts that predate the field admit it as before.
-    #[prost(bool, tag = "4")]
-    pub agent_message: bool,
+    /// would stop the same way. Zero declares nothing and is admitted as before:
+    /// the person's own input, the conversation owner's continuation, and a
+    /// message whose sender does not know when the limit resets. Hosts that
+    /// predate the field admit the prompt as before.
+    #[prost(uint64, tag = "4")]
+    pub limit_hold_until_unix_ms: u64,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
@@ -293,9 +297,7 @@ pub struct ResizeFailed {
 /// transaction. The Host admits it only while no unsubmitted controller draft
 /// is pending, so automation can neither merge into nor submit text a person
 /// is still composing. Admission waits up to admission_wait_ms for that draft
-/// to be submitted, then refuses with nothing written. It is an agent message:
-/// while the provider's last turn stopped at its usage or rate limit the Host
-/// refuses it at once with INPUT_REFUSAL_REASON_PROVIDER_LIMIT.
+/// to be submitted, then refuses with nothing written.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct DraftGuardedInputIntent {
@@ -373,11 +375,10 @@ pub enum InputRefusalReason {
     /// one, or controller input reached the PTY after it was raised. Nothing
     /// was written; the attention may already have been answered.
     AttentionChanged = 8,
-    /// An agent message (a draft-guarded intent, or an agent prompt marked
-    /// agent_message) found the provider's last turn stopped at its usage or
-    /// rate limit. Nothing was written; the sender may retry after the
-    /// conversation continues: a person's input, account recovery, or the
-    /// limit's reset.
+    /// An agent prompt that declared limit_hold_until_unix_ms found the
+    /// provider's last turn stopped at its usage or rate limit before that time.
+    /// Nothing was written; the sender may retry once the limit resets or the
+    /// conversation continues. Only a prompt that declared the hold receives it.
     ProviderLimit = 9,
 }
 impl InputRefusalReason {
