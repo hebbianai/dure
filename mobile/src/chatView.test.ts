@@ -268,6 +268,31 @@ describe("the chat view", () => {
       expect(send).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
     });
+
+    /** A permission dialog that raced the send: the floor must not lapse behind it. */
+    it("keeps the retry floor due through an approval, and sends once when the turn goes on", async () => {
+      const send = vi
+        .fn<ChatViewOptions["send"]>()
+        .mockResolvedValueOnce({ state: "refused", code: "attention_pending" })
+        .mockResolvedValueOnce({ state: "written_to_pty", record_id: "r-2" });
+      const { container } = open({ send, promptWhileWorking: true, pollIntervalMs: 20 });
+      controller?.observe(working());
+      type(container, "deploy");
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+
+      // The floor comes due while the approval is open: nothing goes.
+      controller?.observe(working({ revision: "2", attention: "approval_required" }));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(send).toHaveBeenCalledTimes(1);
+
+      // Answered, the turn goes on: it is tried once, not on every step.
+      controller?.observe(working({ revision: "3" }));
+      controller?.observe(working({ revision: "4" }));
+      await flush();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
+    });
   });
 
   it("keeps the sent bubble until a read shows the prompt's own turn", async () => {

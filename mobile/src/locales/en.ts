@@ -775,7 +775,7 @@ export const en: Record<string, string> = {
   "chat.composer.placeholder": "Message the agent",
   "chat.composer.send": "Send",
   "chat.composer.queue": "Queue",
-  "chat.queue.queued": "Queued on this phone · sends when the agent is idle",
+  "chat.queue.queued": "Queued on this phone · sends when the agent is ready",
   "chat.queue.retrying": "The computer could not be reached. Dure will try again.",
   "chat.queue.sending": "Sending…",
   "chat.queue.edit": "Edit",

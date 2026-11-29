@@ -225,7 +225,7 @@ export const ko: Record<string, string> = {
   "chat.composer.placeholder": "에이전트에게 메시지 보내기",
   "chat.composer.send": "보내기",
   "chat.composer.queue": "대기열에 넣기",
-  "chat.queue.queued": "이 폰에서 대기 중 · 에이전트가 쉬면 전송됩니다",
+  "chat.queue.queued": "이 폰에서 대기 중 · 에이전트가 준비되면 전송됩니다",
   "chat.queue.retrying": "컴퓨터에 연결하지 못했습니다. Dure가 다시 시도합니다.",
   "chat.queue.sending": "보내는 중…",
   "chat.queue.edit": "편집",

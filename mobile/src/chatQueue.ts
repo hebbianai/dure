@@ -146,8 +146,8 @@ export type PromptAdmission = "idle" | "while_working" | "later";
 /**
  * Deliver now: something is queued, nothing is in flight, and the agent takes
  * it. During a turn runtime records arrive with every step, so a prompt the
- * computer kept ("not now") goes again on the retry floor (`retry`) or at
- * idle, not on each record.
+ * computer kept ("not now") goes again once the retry floor came due
+ * (`retry`) or at idle, not on each record.
  */
 export function deliveryDue(
   queued: QueuedPrompt | undefined,

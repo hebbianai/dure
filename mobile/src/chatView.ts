@@ -273,6 +273,13 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let disposed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The retry floor came due after a "not now". It stays due until a delivery
+   * starts, so a floor that fires while the agent cannot take the prompt (an
+   * approval it raised meanwhile) is not lost: the next moment it can, it
+   * tries once.
+   */
+  let retryDue = false;
 
   const older = element("p", "chat__older", t("chat.older"));
   const attention = element("div", "chat__attention");
@@ -669,7 +676,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
       // for a refusal that raced a report already seen.
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
-        deliver(true);
+        retryDue = true;
+        deliver();
       }, pollMs);
     }
     if (after.sent !== undefined) {
@@ -689,12 +697,13 @@ export function createChatView(options: ChatViewOptions): ChatController {
     if (flight.owner === self) settle(flight, result);
   }
 
-  /** Deliver the queued prompt if the agent takes it now; `retry` is the floor after a "not now". */
-  function deliver(retry = false): void {
+  /** Deliver the queued prompt if the agent takes it now. */
+  function deliver(): void {
     const admitted = admission();
-    if (disposed || !deliveryDue(queued, admitted, delivering, retry) || !queued) return;
+    if (disposed || !deliveryDue(queued, admitted, delivering, retryDue) || !queued) return;
     const prompt = queued;
     delivering = true;
+    retryDue = false;
     // Marked before it leaves: an app that dies now finds it interrupted, not due.
     persist();
     paint();
