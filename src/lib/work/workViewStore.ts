@@ -15,6 +15,7 @@ import {
 	type WorkViewState,
 	withFoldOpen,
 	withKey,
+	withoutColumn,
 	withoutKey,
 	withPinMoved,
 } from "@/lib/work/workViewState";
@@ -38,6 +39,9 @@ export interface WorkViewStore extends WorkViewState {
 	pin: (agentId: string) => void;
 	unpin: (agentId: string) => void;
 	movePin: (agentId: string, offset: -1 | 1) => void;
+	/** Close `key`'s column (withoutColumn): unpin it, clear the selection,
+	 * or both. */
+	closeColumn: (key: string) => void;
 }
 
 export function createWorkViewStore(
@@ -62,6 +66,7 @@ export function createWorkViewStore(
 			set((current) => ({
 				pinned: withPinMoved(current.pinned, agentId, offset),
 			})),
+		closeColumn: (key) => set((current) => withoutColumn(current, key)),
 	}));
 	if (save) {
 		store.subscribe((current, previous) => {

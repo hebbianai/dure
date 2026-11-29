@@ -4,7 +4,9 @@ import {
 	serializeWorkViewState,
 	WORK_VIEW_DEFAULT,
 	withFoldOpen,
+	withoutColumn,
 	withPinMoved,
+	workColumnActions,
 	workDetailColumns,
 } from "@/lib/work/workViewState";
 import { RESULTS_TODAY_FOLD_KEY } from "@/lib/work/workViewList";
@@ -129,7 +131,7 @@ describe("workViewState", () => {
 			),
 		);
 		expect(workDetailColumns(store.getState())).toEqual([
-			{ key: "gone", pinned: true, selected: false },
+			{ key: "gone", kind: "agent", pinned: true, selected: false },
 		]);
 	});
 });
@@ -171,9 +173,9 @@ describe("workDetailColumns", () => {
 		expect(
 			workDetailColumns({ pinned: ["lead-app", "lead-api"], selected: "worker" }),
 		).toEqual([
-			{ key: "lead-app", pinned: true, selected: false },
-			{ key: "lead-api", pinned: true, selected: false },
-			{ key: "worker", pinned: false, selected: true },
+			{ key: "lead-app", kind: "agent", pinned: true, selected: false },
+			{ key: "lead-api", kind: "agent", pinned: true, selected: false },
+			{ key: "worker", kind: "agent", pinned: false, selected: true },
 		]);
 	});
 
@@ -181,8 +183,8 @@ describe("workDetailColumns", () => {
 		expect(
 			workDetailColumns({ pinned: ["lead-app", "lead-api"], selected: "lead-api" }),
 		).toEqual([
-			{ key: "lead-app", pinned: true, selected: false },
-			{ key: "lead-api", pinned: true, selected: true },
+			{ key: "lead-app", kind: "agent", pinned: true, selected: false },
+			{ key: "lead-api", kind: "agent", pinned: true, selected: true },
 		]);
 		expect(workDetailColumns({ pinned: [], selected: null })).toEqual([]);
 	});
@@ -197,5 +199,99 @@ describe("workDetailColumns", () => {
 			before.map((column) => column.key),
 		);
 		expect(withPinMoved(["a", "b", "c"], "c", -1)).toEqual(["a", "c", "b"]);
+	});
+
+	it("tells a plain shell's column from an Agent's", () => {
+		expect(
+			workDetailColumns({ pinned: [], selected: "shell:ws-1:session-1" }),
+		).toEqual([
+			{ key: "shell:ws-1:session-1", kind: "shell", pinned: false, selected: true },
+		]);
+	});
+});
+
+describe("withoutColumn", () => {
+	it("clears the selection when its column closes", () => {
+		const pinned = ["lead-app"];
+		const closed = withoutColumn({ selected: "worker", pinned }, "worker");
+		expect(closed).toEqual({ selected: null, pinned: ["lead-app"] });
+		// The pins did not change, so they keep their identity.
+		expect(closed.pinned).toBe(pinned);
+	});
+
+	it("unpins a pinned column and keeps the selection", () => {
+		expect(
+			withoutColumn(
+				{ selected: "worker", pinned: ["lead-app", "lead-api"] },
+				"lead-app",
+			),
+		).toEqual({ selected: "worker", pinned: ["lead-api"] });
+	});
+
+	it("unpins and deselects a pinned column that is also selected, so it is gone", () => {
+		const state = withoutColumn(
+			{ selected: "lead-api", pinned: ["lead-app", "lead-api"] },
+			"lead-api",
+		);
+		expect(state).toEqual({ selected: null, pinned: ["lead-app"] });
+		expect(workDetailColumns(state).map((column) => column.key)).toEqual([
+			"lead-app",
+		]);
+	});
+
+	it("closes the last column down to none", () => {
+		const state = withoutColumn({ selected: "worker", pinned: [] }, "worker");
+		expect(workDetailColumns(state)).toEqual([]);
+	});
+
+	it("closes through the store and saves the change", () => {
+		const save = vi.fn();
+		const store = createWorkViewStore(
+			{ ...WORK_VIEW_DEFAULT, selected: "lead-api", pinned: ["lead-app", "lead-api"] },
+			save,
+		);
+		store.getState().closeColumn("lead-api");
+		expect(save).toHaveBeenLastCalledWith({
+			...WORK_VIEW_DEFAULT,
+			selected: null,
+			pinned: ["lead-app"],
+		});
+		// A column that is not there changes nothing, so nothing is saved.
+		store.getState().closeColumn("other");
+		expect(save).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("workColumnActions", () => {
+	const kinds = (actions: ReturnType<typeof workColumnActions>) =>
+		actions.map(({ kind, disabled }) => (disabled ? `${kind} (off)` : kind));
+
+	it("lets the selection's column be pinned or closed", () => {
+		expect(
+			kinds(workColumnActions({ key: "worker", kind: "agent", pinned: false }, [])),
+		).toEqual(["pin", "close"]);
+	});
+
+	it("only closes a plain shell's column, which cannot be pinned", () => {
+		expect(
+			kinds(
+				workColumnActions({ key: "shell:ws:s", kind: "shell", pinned: false }, []),
+			),
+		).toEqual(["close"]);
+	});
+
+	it("moves a pinned column among the others and closes it by unpinning", () => {
+		const pinned = ["a", "b", "c"];
+		const of = (key: string) =>
+			kinds(workColumnActions({ key, kind: "agent", pinned: true }, pinned));
+		expect(of("a")).toEqual(["moveLeft (off)", "moveRight", "unpin"]);
+		expect(of("b")).toEqual(["moveLeft", "moveRight", "unpin"]);
+		expect(of("c")).toEqual(["moveLeft", "moveRight (off)", "unpin"]);
+	});
+
+	it("offers no moves to the only pinned column", () => {
+		expect(
+			kinds(workColumnActions({ key: "a", kind: "agent", pinned: true }, ["a"])),
+		).toEqual(["unpin"]);
 	});
 });
