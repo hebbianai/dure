@@ -1,10 +1,10 @@
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import {
 	compareDecimalStrings,
 	isCanonicalDecimalString,
