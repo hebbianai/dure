@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use crate::fixture_executable::write_fixture_executable;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ async fn reject_ref_transaction(root: &Path, reference: &str) -> PathBuf {
     let hooks = root.join("hooks");
     std::fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("reference-transaction");
-    std::fs::write(
+    write_fixture_executable(
         &hook,
         format!(
             r##"#!/bin/sh
@@ -22,9 +22,7 @@ while read -r old new reference; do
 done
 "##
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     assert!(
         git_output(
             root,
@@ -328,12 +326,10 @@ async fn partial_creation_yields_its_name_only_to_a_run_that_can_prove_it_ended(
     let hooks = root.path().join("hooks");
     std::fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("post-checkout");
-    std::fs::write(
+    write_fixture_executable(
         &hook,
         b"#!/bin/sh\nrm -rf \"$(git rev-parse --absolute-git-dir)\"\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     assert!(
         git_output(
             root.path(),
@@ -428,7 +424,7 @@ async fn parent_loss_waits_for_original_git_then_recovers_one_checkout() {
     let hooks = root.join("hooks");
     std::fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("post-checkout");
-    std::fs::write(
+    write_fixture_executable(
         &hook,
         br##"#!/bin/sh
 printf ready > "$DURE_CHECKOUT_CREATION_CRASH_FIXTURE_ROOT/hook-ready"
@@ -441,9 +437,7 @@ done
 printf x >> "$DURE_CHECKOUT_CREATION_CRASH_FIXTURE_ROOT/hook-count"
 printf late > "$DURE_CHECKOUT_CREATION_CRASH_FIXTURE_ROOT/.worktrees/feature-x/late-write"
 "##,
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     assert!(
         git_output(
             &root,

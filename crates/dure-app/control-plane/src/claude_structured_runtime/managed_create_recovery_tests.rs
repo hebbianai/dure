@@ -1,3 +1,4 @@
+use crate::fixture_executable::write_fixture_executable;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -46,14 +47,12 @@ fn write_frame<T: Serialize>(path: &Path, response: &T) {
 
 fn fake_runtime(root: &Path) -> PathBuf {
     let runtime = root.join("fake-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\ncase \"$2\" in\n  {MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.create-reconcile\" ;;\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.stop-reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  {MANAGED_CREATE_BROKER_SUBCOMMAND}) exit 93 ;;\n  *) exit 64 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     runtime
 }
 

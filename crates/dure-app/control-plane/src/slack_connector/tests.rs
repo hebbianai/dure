@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 
 #[tokio::test]
 async fn native_share_forwards_exact_conversation_to_the_owned_connector() {
@@ -86,7 +87,7 @@ fn fixture() -> (TempDir, SlackConnectorService) {
     std::fs::create_dir(&backend).unwrap();
     std::fs::set_permissions(&backend, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cli = root.path().join("dure.mjs");
-    std::fs::write(
+    write_fixture_executable(
         &cli,
         r#"#!/bin/sh
 mkdir running || exit 8
@@ -109,9 +110,7 @@ cat > /dev/null
 cp settings.json retired-settings.fixture
 printf '%s\n' '{"event":"slack.stopped"}'
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let hmux = HmuxToolchainIdentity {
         executable_path: root.path().join("hmux"),
         executable_device: "1".into(),

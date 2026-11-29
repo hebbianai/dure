@@ -5,7 +5,7 @@ async fn saved_slack_ingress_starts_only_after_canonical_authority_and_uses_back
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     let cli = root.path().join("dure.mjs");
-    crate::fixture_executable::write_fixture_executable(
+    write_fixture_executable(
         &cli,
         "#!/bin/sh\nprintf '%s\\n' '{\"event\":\"slack.connected\"}'\ncat > /dev/null\n",
     );
