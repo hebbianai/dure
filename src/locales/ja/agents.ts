@@ -19,6 +19,7 @@ export const agents: Record<string, string> = {
 	"agents.nextUp.results": "結果あり",
 	"agents.row.result": "結果あり",
 	"agents.row.continuesAt": "{time} に続行",
+	"agents.row.switchingAccount": "アカウントを切り替え中",
 	"agents.row.unexpectedExit": "予期せず終了しました",
 	"agents.row.signInExit": "もう一度サインイン",
 	"agents.row.asked": "依頼: {prompt}",

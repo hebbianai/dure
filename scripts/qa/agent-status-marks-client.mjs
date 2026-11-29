@@ -114,12 +114,16 @@ for (const phase of PHASES) {
         assert.ok(mark, `${phase}: ${agentId} has no mark`);
         assert.deepEqual([mark.label, mark.tone, mark.fill, mark.motion],
           [facts.connectingLabel, "neutral", "half", "pulse"], `${phase}: ${agentId} recovery is moving does not read as connecting`);
+        // Its row says why, in its muted meta line.
+        assert.ok(facts.rows[agentId]?.includes(facts.switchingLabel), `${phase}: ${agentId}'s row does not say it is switching account`);
       }
+      assert.ok(!facts.rows[facts.signedOutAgent]?.includes(facts.switchingLabel), `${phase}: a sign-out recovery is not moving says it is switching account`);
     }
     // Its detail calls nobody: no sign-in guidance in the composer's place.
     if (phase.startsWith("recovery-moving")) {
       assert.equal(facts.detail.held, null, `${phase}: the detail asks the person to sign in`);
       assert.ok(!facts.detail.text?.includes(facts.signedOutLabel), `${phase}: the detail says signed out`);
+      assert.ok(facts.detail.text?.includes(facts.switchingLabel), `${phase}: the detail does not say it is switching account`);
     }
     // The way out: the selected signed-out agent's detail names the state
     // and offers what opens its session, where the person signs in.

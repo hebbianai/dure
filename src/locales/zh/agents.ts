@@ -19,6 +19,7 @@ export const agents: Record<string, string> = {
 	"agents.nextUp.results": "有结果",
 	"agents.row.result": "有结果",
 	"agents.row.continuesAt": "将于 {time} 继续",
+	"agents.row.switchingAccount": "正在切换账户",
 	"agents.row.unexpectedExit": "意外退出",
 	"agents.row.signInExit": "请重新登录",
 	"agents.row.asked": "请求：{prompt}",

@@ -48,6 +48,9 @@ interface AgentAttentionStore {
   waitingSince: Record<string, number>;
   /** agentId → watcher가 해석한 현재 표시 상태 — dot/정렬의 단일 소스 */
   displayStates: Record<string, AgentDisplayState>;
+  /** The agents the watcher reads as connecting because their backend's
+   *  recovery is moving their expired sign-in to another account. */
+  switchingAccount: Record<string, true>;
   /** sessionId → 완료 알림 armed (사용자/위임 입력이 있었던 사이클) */
   armedCompletions: Record<string, true>;
   /** agentId → when the backend continues it on its own after its usage
@@ -65,6 +68,7 @@ interface AgentAttentionStore {
     bumps: readonly AttentionBump[];
     consumedArms: readonly string[];
     waitingSince?: Record<string, number>;
+    switchingAccount?: Record<string, true>;
   }) => void;
   ack: (agentId: string) => void;
   /** 사용자 키 입력·위임 입력이 세션에 들어감 — 완료 알림 1회를 arm */
@@ -114,6 +118,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodeAt: {},
   waitingSince: {},
   displayStates: {},
+  switchingAccount: {},
   armedCompletions: {},
   recoveryWaits: {},
   signedOutSwitches: {},
@@ -126,10 +131,17 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       }
       return Object.keys(next).length === 0 ? s : next;
     }),
-  applyAttentionResolution: ({ displayStates, bumps, consumedArms, waitingSince }) =>
+  applyAttentionResolution: ({
+    displayStates,
+    bumps,
+    consumedArms,
+    waitingSince,
+    switchingAccount,
+  }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = { displayStates };
       if (waitingSince) next.waitingSince = waitingSince;
+      if (switchingAccount) next.switchingAccount = switchingAccount;
       if (bumps.length > 0) {
         const episodes = { ...s.episodes };
         const episodeKinds = { ...s.episodeKinds };
@@ -179,6 +191,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         episodeAt: filterKeys(s.episodeAt, aliveAgentIds),
         waitingSince: filterKeys(s.waitingSince, aliveAgentIds),
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
+        switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
       };

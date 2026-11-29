@@ -75,6 +75,7 @@ describe("Spaces runtime record projections", () => {
 			episodes: { agent: 3 },
 			acks: { agent: 2 },
 			recoveryWaits: {},
+			switchingAccount: {},
 		};
 		const result = select(state);
 		expect(
@@ -84,17 +85,21 @@ describe("Spaces runtime record projections", () => {
 		expect(acknowledged.displayStates).toBe(result.displayStates);
 		expect(acknowledged.episodes).toBe(result.episodes);
 		expect(acknowledged.acks).toEqual({ agent: 3 });
-		expect(
-			select({ displayStates: {}, episodes: {}, acks: {}, recoveryWaits: {} }),
-		).toEqual({
+		const empty = {
 			displayStates: {},
 			episodes: {},
 			acks: {},
 			recoveryWaits: {},
-		});
+			switchingAccount: {},
+		};
+		expect(select(empty)).toEqual(empty);
 		// A wait the backend reports for this agent reaches its row.
 		expect(select({ ...state, recoveryWaits: { agent: 9_000 } }).recoveryWaits).toEqual({
 			agent: 9_000,
 		});
+		// So does a sign-out the watcher reads as recovery switching account.
+		expect(
+			select({ ...state, switchingAccount: { agent: true } }).switchingAccount,
+		).toEqual({ agent: true });
 	});
 });

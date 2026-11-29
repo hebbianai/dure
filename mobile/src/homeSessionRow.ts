@@ -1,7 +1,7 @@
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
-import { agentPathText, continuesText, managedText } from "./agentRowText";
+import { agentPathText, managedText, recoveryText } from "./agentRowText";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import { agentDot, element, glyph, loader } from "./dom";
 import type { CensusActions } from "./censusView";
@@ -83,13 +83,10 @@ export function renderHomeSessionRow(
 		metadata.append(
 			element("span", "session-row__field session-row__mono", row.source.session.lifecycle),
 		);
-	// What the agent does next on its own leads the words whatever the
+	// What the agent's recovery does on its own leads the words whatever the
 	// visible fields, as on the desktop's row.
-	const continuesAtMs = view.agent?.continuesAtMs;
-	if (continuesAtMs !== undefined)
-		metadata.append(
-			element("span", "session-row__field", continuesText(continuesAtMs, now)),
-		);
+	const recovery = view.agent && recoveryText(view.agent, now);
+	if (recovery) metadata.append(element("span", "session-row__field", recovery));
 	for (const field of visibleSpacesRowMetadata(
 		view,
 		options.visibleFields,

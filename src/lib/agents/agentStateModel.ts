@@ -110,14 +110,18 @@ export interface AgentTierInputs {
   signedOutSwitch?: Pick<SignedOutSwitch, "terminalEpoch" | "stoppedAttentionId">;
 }
 
-/** Whether the backend's account recovery moves this signed-out Host to
- * another account: the sign-out is in the terminal recovery watches, and is
- * not the episode its last attempt there stopped on. */
-function recoveryMovesSignOut(
-  hmux: HmuxStateInput,
-  move: AgentTierInputs["signedOutSwitch"],
-): boolean {
+/** Whether the backend's account recovery is moving this agent's expired
+ * sign-in to another account: its running Host reports a sign-out in the
+ * terminal recovery watches, and it is not the episode recovery's last
+ * attempt there stopped on. The agent then reads connecting and its rows say
+ * it is switching account; nobody is called for it. */
+export function recoveryMovesSignOut({
+  hmux,
+  signedOutSwitch: move,
+}: AgentTierInputs): boolean {
   return (
+    hmux?.lifecycle === "running" &&
+    hostActivityDisplayState(hmux) === "signedOut" &&
     move !== undefined &&
     hmux.terminalEpoch === move.terminalEpoch &&
     hmux.attentionId !== undefined &&
@@ -143,13 +147,10 @@ export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
   }
   if (hmux) {
     if (hmux.lifecycle === "starting") return "connecting";
-    const state = hostActivityDisplayState(hmux);
     // Recovery is about to start the conversation again on another account:
     // it reads as starting, and nobody is called for it. Once recovery cannot
     // move it, the sign-out is a wait for a person.
-    return state === "signedOut" && recoveryMovesSignOut(hmux, input.signedOutSwitch)
-      ? "connecting"
-      : state;
+    return recoveryMovesSignOut(input) ? "connecting" : hostActivityDisplayState(hmux);
   }
   const presented = heuristic ?? UNOBSERVED_AGENT_ACTIVITY;
   const fencedHeuristic =

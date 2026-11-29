@@ -21,6 +21,7 @@ import {
   attentionEquivalentState,
   isAttentionTransition,
   PERSON_WAIT_EPISODES,
+  recoveryMovesSignOut,
   resolveAgentState,
 } from "@/lib/agents/agentStateModel";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
@@ -37,6 +38,9 @@ export interface AgentAttentionSource {
 
 export interface AttentionResolution {
   displayStates: Record<string, AgentDisplayState>;
+  /** The agents that read connecting because their backend's recovery is
+   *  moving their expired sign-in to another account; their rows say so. */
+  switchingAccount: Record<string, true>;
   bumps: AttentionBump[];
   consumedArms: string[];
   /** agentId → 마지막으로 에피소드를 만든 승인 신호 서명 (다음 라운드 입력) */
@@ -102,6 +106,7 @@ export function deriveAttentionResolution(
   },
 ): AttentionResolution {
   const displayStates: Record<string, AgentDisplayState> = {};
+  const switchingAccount: Record<string, true> = {};
   const bumps: AttentionBump[] = [];
   const consumedArms: string[] = [];
   const remainingArms = { ...armed };
@@ -112,6 +117,11 @@ export function deriveAttentionResolution(
   for (const source of sources) {
     const next = resolveAgentState(source.tiers);
     displayStates[source.agentId] = next;
+    // The display state decides: an agent read as exited or unobserved says
+    // nothing about a move.
+    if (next === "connecting" && recoveryMovesSignOut(source.tiers)) {
+      switchingAccount[source.agentId] = true;
+    }
     // 에피소드/서명/알림 로직은 error를 blocked와 동일 취급한다 — 표시(dot)만
     // 다르고 사건 의미는 같아, 정책 분기가 두 배로 갈라지는 것을 막는다.
     const episode = attentionEquivalentState(next);
@@ -226,6 +236,7 @@ export function deriveAttentionResolution(
   }
   return {
     displayStates,
+    switchingAccount,
     bumps,
     consumedArms,
     approvalSignatures,
@@ -284,9 +295,9 @@ function optionalObservedAt(
   return observedAtMs === undefined ? {} : { observedAtMs };
 }
 
-function sameWaitStarts(
-  left: Readonly<Record<string, number>>,
-  right: Readonly<Record<string, number>>,
+function sameRecord<T>(
+  left: Readonly<Record<string, T>>,
+  right: Readonly<Record<string, T>>,
 ): boolean {
   const keys = Object.keys(left);
   return (
@@ -382,9 +393,14 @@ export function installAgentAttentionWatch(): () => void {
     // 변화 없으면 set 자체를 생략 — displayStates 정체성이 구독자 재렌더 신호다.
     const prevStates = attention.displayStates;
     const prevKeys = Object.keys(prevStates);
-    const waitsChanged = !sameWaitStarts(attention.waitingSince, knownWaits);
+    const waitsChanged = !sameRecord(attention.waitingSince, knownWaits);
+    const switchingChanged = !sameRecord(
+      attention.switchingAccount,
+      resolution.switchingAccount,
+    );
     const changed =
       waitsChanged ||
+      switchingChanged ||
       resolution.bumps.length > 0 ||
       resolution.consumedArms.length > 0 ||
       prevKeys.length !== Object.keys(resolution.displayStates).length ||
@@ -395,6 +411,9 @@ export function installAgentAttentionWatch(): () => void {
         bumps: resolution.bumps,
         consumedArms: resolution.consumedArms,
         ...(waitsChanged ? { waitingSince: knownWaits } : {}),
+        ...(switchingChanged
+          ? { switchingAccount: resolution.switchingAccount }
+          : {}),
       });
     }
   };

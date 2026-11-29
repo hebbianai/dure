@@ -170,6 +170,23 @@ function detail(agentId: string) {
 	};
 }
 
+/** A list row on screen, by its agent: the row, not the detail's card. */
+function listRow(agentId: string) {
+	return document.querySelector<HTMLElement>(
+		`[data-agent-row-key=${JSON.stringify(agentId)}]:not([data-variant="card"])`,
+	);
+}
+
+/** What each agent's list row says, by agent. */
+function rowWords(agentIds: readonly string[]) {
+	return Object.fromEntries(
+		agentIds.map((id) => [
+			id,
+			listRow(id)?.textContent?.replace(/\s+/g, " ").trim() ?? null,
+		]),
+	);
+}
+
 /** Every mark on screen: its row, the state it stands for, and how it is
  * drawn — the colour, and whether its ring breathes. */
 function marks() {
@@ -302,6 +319,11 @@ async function run(report: (phase: string, facts?: object) => void) {
 			60_000,
 		);
 		dismissNotices();
+		// The moving rows sit at the end of the lead's list: bring them into
+		// the capture beside the one selected.
+		if (phase.startsWith("recovery-moving")) {
+			listRow(selected)?.scrollIntoView({ block: "center" });
+		}
 		await new Promise((done) =>
 			requestAnimationFrame(() => requestAnimationFrame(done)),
 		);
@@ -312,7 +334,10 @@ async function run(report: (phase: string, facts?: object) => void) {
 			marks: marks(),
 			signedOutLabel: t("agents.status.signedOut"),
 			connectingLabel: t("common.connecting"),
+			switchingLabel: t("agents.row.switchingAccount"),
 			moving: MOVING,
+			signedOutAgent: SIGNED_OUT,
+			rows: rowWords([...MOVING, SIGNED_OUT]),
 			detail: detail(selected),
 		});
 		await captured(home, phase);

@@ -89,6 +89,9 @@ export function useAgentRowFacts(
 	const runtime = useStore((state) => state.sessionAgentRuntimeState[sessionId]);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
 	const continuesAtMs = useAgentAttention((state) => state.recoveryWaits[agentId]);
+	const switchingAccount = useAgentAttention(
+		(state) => state.switchingAccount[agentId],
+	);
 	const projectName = useStore(
 		(state) =>
 			state.projects.find((project) => project.id === agent?.projectId)?.name,
@@ -160,5 +163,6 @@ export function useAgentRowFacts(
 			: {}),
 		...(prompt ? { prompt } : {}),
 		...(continuesAtMs === undefined ? {} : { continuesAtMs }),
+		...(switchingAccount ? { switchingAccount } : {}),
 	};
 }

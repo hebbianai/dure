@@ -39,7 +39,7 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
 }));
 
 import { OVERFLOW_REVEAL_DELAY_MS } from "@/components/ui/overflow-reveal-text";
-import { agentContinuesText } from "@/components/agents/AgentRow";
+import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
   OpenSpaceRow,
@@ -674,7 +674,7 @@ describe("UnopenedAgentRow diff badge", () => {
       const button = () =>
         container.querySelector(`[data-agent-id="${agent.id}"] > button`);
       expect(button()?.textContent).toContain(
-        `${agentContinuesText(atMs)} · agent/diff`,
+        `${agentRecoveryText({ continuesAtMs: atMs })} · agent/diff`,
       );
       // A person answered before the reset: the agent works again.
       rerender(
@@ -692,7 +692,9 @@ describe("UnopenedAgentRow diff badge", () => {
           onKill={vi.fn()}
         />,
       );
-      expect(button()?.textContent).not.toContain(agentContinuesText(atMs));
+      expect(button()?.textContent).not.toContain(
+        agentRecoveryText({ continuesAtMs: atMs }),
+      );
     } finally {
       useAgentAttention
         .getState()

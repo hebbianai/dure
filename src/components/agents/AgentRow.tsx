@@ -3,6 +3,7 @@ import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
 import type {
+	AgentRecoveryNote,
 	AgentRowActivity,
 	AgentRowManagedSummary,
 	AgentRowModel,
@@ -27,12 +28,19 @@ function agentRowStatusLabel(status: AgentRowStatus): string {
 	return STATUS_LABEL[status]();
 }
 
-/** When an agent continues by itself after its usage limit resets, in the
- * words every list of agents uses. */
-export function agentContinuesText(atMs: number, nowMs?: number): string {
-	return t("agents.row.continuesAt", {
-		time: continuationTimeLabel(atMs, currentLang(), nowMs),
-	});
+/** What an agent's recovery does by itself, in the words every list of
+ * agents uses: when it continues after its usage limit resets, or that it is
+ * switching account; undefined when the note says neither. */
+export function agentRecoveryText(
+	note: AgentRecoveryNote,
+	nowMs?: number,
+): string | undefined {
+	if (note.switchingAccount) return t("agents.row.switchingAccount");
+	return note.continuesAtMs === undefined
+		? undefined
+		: t("agents.row.continuesAt", {
+				time: continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs),
+			});
 }
 
 /** What a program waits on in its terminal, in Dure's words, by the name
@@ -155,11 +163,10 @@ export function AgentRow({
 		// a reason it still says what its dot shows, in words.
 		row.status
 			? agentRowStatusLabel(row.status)
-			: row.continuesAtMs !== undefined
-				? agentContinuesText(row.continuesAtMs, now)
-				: variant === "card" && row.dot.state
+			: (agentRecoveryText(row, now) ??
+				(variant === "card" && row.dot.state
 					? activityLabel(row.dot.state)
-					: undefined,
+					: undefined)),
 		row.sinceMs === undefined ? undefined : formatRelativeAge(row.sinceMs, now),
 		...row.context,
 	]

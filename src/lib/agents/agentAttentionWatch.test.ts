@@ -214,6 +214,8 @@ describe("deriveAttentionResolution", () => {
     );
     expect(moving.bumps).toEqual([]);
     expect(moving.displayStates).toEqual({ a: "connecting", b: "connecting", c: "connecting" });
+    // Their rows say why they are connecting.
+    expect(moving.switchingAccount).toEqual({ a: true, b: true, c: true });
     expect(moving.waitingSince.size).toBe(0);
     // Recovery gives up on one of them: that one becomes the person's, now.
     const gaveUp = {
@@ -233,6 +235,32 @@ describe("deriveAttentionResolution", () => {
       expect.objectContaining({ agentId: "b", kind: "signIn", observedAtMs: 2_000 }),
     ]);
     expect(r.waitingSince).toEqual(new Map([["b", 2_000]]));
+    expect(r.switchingAccount).toEqual({ a: true, c: true });
+  });
+
+  it("says nothing about a move for an agent that is only starting or has exited", () => {
+    const move = { signedOutSwitch: { terminalEpoch: "epoch-1" } };
+    const host = {
+      terminalEpoch: "epoch-1",
+      activity: "waiting" as const,
+      attention: "input_required" as const,
+      attentionId: "sign-in",
+      startupGate: "login" as const,
+    };
+    const r = deriveAttentionResolution(
+      prev({}),
+      [
+        src("starting", { hmux: { ...host, lifecycle: "starting" }, ...move }),
+        src("exited", {
+          hmux: { ...host, lifecycle: "running" },
+          hmuxLiveness: "exited",
+          ...move,
+        }),
+      ],
+      {},
+    );
+    expect(r.displayStates).toEqual({ starting: "connecting", exited: "exited" });
+    expect(r.switchingAccount).toEqual({});
   });
 
   it("announces a provider approval that replaces the Host's wait for a terminal dialog", () => {
