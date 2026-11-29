@@ -27,6 +27,7 @@ export function NativeAgentResponseView({
 	agent,
 	disabled = false,
 	shown,
+	paneId,
 	setView,
 	children,
 }: {
@@ -34,6 +35,9 @@ export function NativeAgentResponseView({
 	disabled?: boolean;
 	/** The pane is its group's shown tab. */
 	shown?: boolean;
+	/** The pane this view presents the agent in, when it is one in this
+	 * window. */
+	paneId?: string;
 	setView: NativeAgentViewPort["setView"];
 	children: ReactNode;
 }) {
@@ -137,6 +141,7 @@ export function NativeAgentResponseView({
 						state={state}
 						chat={chat}
 						shown={shown}
+						paneId={paneId}
 						onContinueInTerminal={() => {
 							void setView("terminal").catch((error) =>
 								console.warn("[native-view] could not show the terminal", error),
