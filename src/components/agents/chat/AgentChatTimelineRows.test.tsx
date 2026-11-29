@@ -682,6 +682,68 @@ describe("TranscriptContents", () => {
 		}
 	});
 
+	it("keeps a running turn's rows together when its start is above the page", () => {
+		const source = page();
+		const row = (
+			sequence: number,
+			itemId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId,
+				turnId: "turn-deep",
+				clientMessageId: "client-deep",
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		// The page is the tail of a long turn: no turn_started on it.
+		source.rows = [
+			row(1, "deep-note", {
+				type: "message",
+				role: "assistant",
+				markdown: "reading the config",
+			}),
+			row(2, "deep-tool", {
+				type: "tool",
+				toolCallId: "deep-call",
+				name: "Read",
+				state: "completed",
+				input: null,
+				output: null,
+			}),
+			row(3, "deep-answer", {
+				type: "message",
+				role: "assistant",
+				markdown: "found the default",
+			}),
+		];
+		source.finalCursor = { epoch: "timeline-1", sequence: 3 };
+		const view = render(
+			<TranscriptContents
+				page={source}
+				active
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+
+		const rows = Array.from(
+			view.container.querySelectorAll<HTMLElement>(
+				"[data-agent-chat-row-anchors]",
+			),
+		);
+		expect(rows).toHaveLength(3);
+		expect(rows.map((row) => row.classList.contains("pb-2"))).toEqual([
+			true,
+			true,
+			false,
+		]);
+		expect(rows[2]?.classList).toContain("pb-chat-turn");
+	});
+
 	it("renders pasted attachments as images and hides the file references", async () => {
 		mocks.readChatAttachment.mockReset().mockResolvedValue({
 			mime: "image/png",

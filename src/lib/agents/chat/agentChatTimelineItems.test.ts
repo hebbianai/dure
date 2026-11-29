@@ -55,9 +55,11 @@ describe("agentChatTimelineItems", () => {
 	it("lets a finished turn's last segment carry its footer instead of a row of its own", () => {
 		const source = turn([row(1), row(2)]);
 		const items = agentChatTimelineItems([source]);
-		expect(items.map((item) => [item.key, item.closesTurn])).toEqual([
-			["row:1", false],
-			["row:2", true],
+		expect(
+			items.map((item) => [item.key, item.closesTurn, item.gap]),
+		).toEqual([
+			["row:1", false, "row"],
+			["row:2", true, "turn"],
 		]);
 	});
 
@@ -69,6 +71,7 @@ describe("agentChatTimelineItems", () => {
 				segment: null,
 				turn: source,
 				closesTurn: true,
+				gap: "turn",
 			},
 		]);
 	});
@@ -76,7 +79,7 @@ describe("agentChatTimelineItems", () => {
 	it("preserves message identity when prepend regroups a standalone row into a turn", () => {
 		const retained = row(2);
 		const before = agentChatTimelineItems([
-			{ kind: "row", key: retained.key, row: retained },
+			{ kind: "row", key: retained.key, row: retained, partial: true },
 		]);
 		const after = agentChatTimelineItems([turn([row(1), retained])]);
 		expect(after[1]?.key).toBe(before[0]?.key);
@@ -102,5 +105,54 @@ describe("agentChatTimelineItems", () => {
 			segment: { kind: "tools", rows: tools },
 		});
 		expect(items.some((item) => item.closesTurn)).toBe(false);
+		// The running turn's last row is followed by its live lines.
+		expect(items.map((item) => item.gap)).toEqual(["row", "row"]);
+	});
+
+	it("groups rows whose turn the page does not hold, and keeps a notice apart", () => {
+		const [message, firstTool, secondTool, answer, notice] = [
+			row(1),
+			row(2),
+			row(3),
+			row(4),
+			row(5),
+		];
+		for (const tool of [firstTool!, secondTool!]) {
+			tool.timeline.item.body = {
+				type: "tool",
+				toolCallId: tool.key,
+				name: "Read",
+				state: "completed",
+				input: null,
+				output: null,
+			};
+		}
+		notice!.timeline.item.body = {
+			type: "lifecycle",
+			state: "session_exited",
+			detail: null,
+		};
+		const block = (projected: AgentChatProjectedRow, partial: boolean) => ({
+			kind: "row" as const,
+			key: projected.key,
+			row: projected,
+			partial,
+		});
+		const items = agentChatTimelineItems([
+			block(message!, true),
+			block(firstTool!, true),
+			block(secondTool!, true),
+			block(answer!, true),
+			block(notice!, false),
+			block(row(6), true),
+		]);
+		expect(items.map((item) => [item.key, item.gap])).toEqual([
+			["row:1", "row"],
+			["tools:row:2", "row"],
+			// The group's last row ends it like a turn.
+			["row:4", "turn"],
+			["row:5", "turn"],
+			["row:6", "turn"],
+		]);
 	});
 });

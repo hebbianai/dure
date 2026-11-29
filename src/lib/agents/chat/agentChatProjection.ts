@@ -74,6 +74,10 @@ interface AgentChatStandaloneRowBlock {
 	kind: "row";
 	key: string;
 	row: AgentChatProjectedRow;
+	/** Turn content whose turn the page does not hold, such as the running
+	 * turn's rows when its start lies above the loaded page; otherwise a
+	 * notice of its own. */
+	partial: boolean;
 }
 
 export type AgentChatTranscriptBlock =
@@ -82,7 +86,12 @@ export type AgentChatTranscriptBlock =
 
 export type AgentChatBlockSegment =
 	| { kind: "block"; block: AgentChatTranscriptBlock }
-	| { kind: "tools"; key: string; rows: AgentChatProjectedRow[] };
+	| {
+			kind: "tools";
+			key: string;
+			rows: AgentChatProjectedRow[];
+			partial: boolean;
+	  };
 
 /** Merges consecutive standalone tool blocks (rows that fell outside any
  * projected turn) into one burst segment, mirroring the in-turn grouping. */
@@ -100,6 +109,7 @@ export function segmentTranscriptBlocks(
 					kind: "tools",
 					key: `tools:${block.key}`,
 					rows: [block.row],
+					partial: block.partial,
 				});
 			}
 		} else {
@@ -401,6 +411,7 @@ export function projectAgentChatTranscript(
 					kind: "row",
 					key: JSON.stringify(["partial", partialAnchor, row.key]),
 					row,
+					partial: true,
 				}),
 			),
 		);
@@ -485,6 +496,7 @@ export function projectAgentChatTranscript(
 					kind: "row",
 					key: `standalone:${projected.key}`,
 					row: projected,
+					partial: false,
 				});
 			}
 			partialAnchor = timelineRevision(row);

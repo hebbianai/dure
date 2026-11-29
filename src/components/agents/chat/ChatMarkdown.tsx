@@ -16,8 +16,9 @@ const STREAMING_UPDATE_INTERVAL_MS = 250;
  * forced to inherit, because `.prose-terminal` pins an unlayered 14px/1.7 that
  * beats any utility class by cascade-layer order — only an inline style lets
  * the content follow the pane's typography settings. Its block margins are
- * unlayered too, so the trim is important: the transcript's own gaps, not a
- * paragraph's margin, set the space around a message. */
+ * unlayered too, so the trim (`.prose-flush`) sits beside them in index.css:
+ * the transcript's own gaps, not a paragraph's margin, set the space around a
+ * message. */
 export function ChatMarkdown({
 	markdown,
 	streaming = false,
@@ -70,7 +71,7 @@ export function ChatMarkdown({
 	return (
 		<SafeMarkdown
 			markdown={text}
-			className="[&>:first-child]:mt-0! [&>:last-child]:mb-0!"
+			className="prose-flush"
 			style={chatMarkdownStyle}
 			onOpenExternal={openChatExternal}
 		/>

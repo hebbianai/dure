@@ -450,7 +450,8 @@ function TimelineRow({
 
 /** The transcript's vertical rhythm, the same on every surface that shows
  * one: the rows of a turn sit a row apart, and a turn, or a block outside
- * any turn, ends with the turn separation. */
+ * any turn, ends with the turn separation (`agentChatTimelineItems` says
+ * which). */
 const TRANSCRIPT_GAP = {
 	row: "pb-2 @2xl/chat:pb-2.5",
 	turn: "pb-chat-turn",
@@ -524,14 +525,14 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	lastUserKey: string | null;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 }) {
-	const { segment, turn, closesTurn } = item;
+	const { segment, turn, closesTurn, gap } = item;
 	return (
 		<div
 			data-agent-chat-row-anchors={
 				segment &&
 				rowAnchors(segment.kind === "tools" ? segment.rows : [segment.row])
 			}
-			className={`w-full ${TRANSCRIPT_GAP[turn && !closesTurn ? "row" : "turn"]} ${
+			className={`w-full ${TRANSCRIPT_GAP[gap]} ${
 				closesTurn ? "group/turn relative" : ""
 			}`}
 		>

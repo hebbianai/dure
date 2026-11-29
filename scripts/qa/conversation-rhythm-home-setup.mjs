@@ -20,7 +20,10 @@ if (home !== realpathSync(path.join(required("DURE_QA_STATE_ROOT"), "home"))) {
 }
 
 /** Turns of a conversation as a person and Claude wrote them: answers of one
- * line, of paragraphs, with a list and with code. */
+ * line and of paragraphs, and answers that start or end with a code block, a
+ * tight list or a loose one, whose edge margins must not add to the space
+ * between turns. The last turns hold those edges, so a view scrolled to the
+ * end measures them. */
 const CONVERSATION = [
   ["The settings page takes four seconds to open. Can you find out why?",
     "It reads every provider's account file on open, one after another. The slowest is the usage history, which parses the whole log each time."],
@@ -33,13 +36,13 @@ const CONVERSATION = [
   ["Add a test for a log that was truncated.",
     "Added `reads a truncated log from the start`. It writes totals at an offset past the end of a shorter log and checks that the loader starts over instead of skipping lines."],
   ["Run the whole settings suite.",
-    "All 48 tests pass. One test printed a deprecation warning from the date library; it does not fail."],
+    "- All 48 tests pass.\n- One test printed a deprecation warning from the date library; it does not fail."],
   ["Fix the warning too.",
-    "The warning came from passing a string to `parseISO` where it expects a Date. I parse once at the boundary now, and the warning is gone."],
+    "```ts\nconst at = parseISO(value);\n```\n\nThat call got a string where it expects a Date. I parse once at the boundary now:\n\n- the warning is gone\n- the 48 tests still pass"],
   ["Write a short summary for the pull request.",
-    "Settings opens in about 600 ms instead of four seconds. Provider files are read together, and usage totals are cached beside the log and reread only for new lines. A truncated log is read again from the start."],
-  ["Thanks. Anything left?",
-    "Only the note on the usage history: a very large log still takes a second on a cold start. That is the database option, if it ever matters."],
+    "- Settings opens in about 600 ms instead of four seconds.\n\n- Provider files are read together, and usage totals are cached beside the log.\n\n- A truncated log is read again from the start."],
+  ["Show me the loader as it is now.",
+    "```ts\nexport async function loadSettings(dir: string) {\n  const [accounts, usage] = await Promise.all([\n    readAccounts(dir),\n    readUsage(dir),\n  ]);\n  return { accounts, usage };\n}\n```"],
   ["Leave it for now.",
     "Okay. Nothing else is open."],
 ];

@@ -187,8 +187,9 @@ async function revealCopy(surface: Element) {
 }
 
 /** A Chat session's rows for `conversation`: each turn with its prompt and
- * answer, the fourth working past a minute, so its footer says so, and the
- * fifth running a tool before it answers. */
+ * answer. The fifth runs a tool before it answers; the seventh works past a
+ * minute, so its footer says so; the ninth answers with a code block, then
+ * runs a tool and says one more line. */
 function chatRows(conversation: Fixture["conversation"]): AgentTimelineRowV1[] {
 	const rows: AgentTimelineRowV1[] = [];
 	const push = (
@@ -207,6 +208,17 @@ function chatRows(conversation: Fixture["conversation"]): AgentTimelineRowV1[] {
 				body,
 			},
 		});
+	const tool = (name: string, input: unknown) =>
+		({
+			type: "tool",
+			toolCallId: `qa-rhythm-${name}`,
+			name,
+			state: "completed",
+			input,
+			output: null,
+		}) as const;
+	const say = (markdown: string) =>
+		({ type: "message", role: "assistant", markdown }) as const;
 	conversation.forEach(([prompt, answer], turn) => {
 		const start = turn * 600_000;
 		push(turn, start, {
@@ -216,21 +228,18 @@ function chatRows(conversation: Fixture["conversation"]): AgentTimelineRowV1[] {
 		});
 		push(turn, start, { type: "message", role: "user", markdown: prompt });
 		if (turn === 4) {
-			push(turn, start + 2_000, {
-				type: "tool",
-				toolCallId: "qa-rhythm-edit",
-				name: "Edit",
-				state: "completed",
-				input: { file_path: "src/settings/usageTotals.test.ts" },
-				output: null,
-			});
+			push(
+				turn,
+				start + 2_000,
+				tool("Edit", { file_path: "src/settings/usageTotals.test.ts" }),
+			);
 		}
-		push(turn, start + 4_000, {
-			type: "message",
-			role: "assistant",
-			markdown: answer,
-		});
-		push(turn, start + (turn === 3 ? 125_000 : 9_000), {
+		push(turn, start + 4_000, say(answer));
+		if (turn === 8) {
+			push(turn, start + 5_000, tool("Bash", { command: "pnpm typecheck" }));
+			push(turn, start + 8_000, say("It type-checks."));
+		}
+		push(turn, start + (turn === 6 ? 125_000 : 9_000), {
 			type: "lifecycle",
 			state: "turn_completed",
 			detail: null,
