@@ -3,6 +3,7 @@
 import type { CensusFailure, CensusRow } from "./census";
 import type { HubLayout } from "./ipc";
 import type { HubSessions, UnifiedRow, UnifiedSource } from "./allSessions";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconDureMark from "./assets/icon-dure-mark.svg";
 import iconSettings from "./assets/icon-settings.svg";
 import { element, fadeWhileScrollable, glyph, loader, groupHeading } from "./dom";
@@ -12,7 +13,7 @@ import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import iconList from "./assets/icon-list.svg";
 import { loadHomeViewOptions } from "./homeViewPreferences";
 import { projectHome, type FinishedCard, type HomeRow, type NeedsYouCard } from "./homeProjection";
-import { isUnattachable, renderHomeSessionRow } from "./homeSessionRow";
+import { renderHomeSessionRow } from "./homeSessionRow";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
 import { renderRecentlyFinished } from "./homeFinished";
@@ -61,6 +62,9 @@ export interface CensusModel {
    * card's key (`FinishedCard.key`), as far as its computer has said.
    */
   readonly finishedAnswers?: Readonly<Record<string, string>>;
+  /** The groups, by key, whose Ended fold the person opened. Every other
+   * group's stays closed. */
+  readonly endedOpen?: readonly string[];
 }
 
 export interface CensusActions {
@@ -100,6 +104,8 @@ export interface CensusActions {
    * asks again only when an agent moved.
    */
   readonly readFinished?: (cards: readonly FinishedCard[]) => void;
+  /** Open or close a group's Ended fold, by the group's key. */
+  readonly setEndedOpen?: (group: string, open: boolean) => void;
 }
 
 function header(actions: CensusActions): HTMLElement {
@@ -250,25 +256,21 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     heading.append(groupHeading(t("spaces.pane.pinned"), pins.length));
     list.append(heading);
     for (const row of pins) draw(row);
-    if (selected && rows.some(row => !isUnattachable(row))) {
+    if (selected && rows.length) {
       const group = element("li", "list__heading");
-      group.append(groupHeading(selected.label, rows.filter(row => !isUnattachable(row)).length));
+      group.append(groupHeading(selected.label, rows.length));
       list.append(group);
     }
   }
-  for (const row of rows) if (!isUnattachable(row)) draw(row);
-  // Sessions that cannot be attached gather at the end under one heading,
-  // dimmed, with their lifecycle on the line — the heading says why, once,
-  // instead of a sentence under every row (2026-09-15 승연, 안 3).
-  const unattachable = rows.filter(isUnattachable);
-  if (unattachable.length) {
-    const heading = element("li", "list__heading");
-    heading.append(groupHeading(t("연결할 수 없음"), unattachable.length));
-    list.append(heading);
-    for (const row of unattachable) draw(row);
+  for (const row of rows) draw(row);
+  const ended = selected?.ended ?? [];
+  if (selected && ended.length) {
+    const open = model.endedOpen?.includes(selected.key) === true;
+    list.append(endedFold(ended.length, open, () => actions.setEndedOpen?.(selected.key, !open)));
+    if (open) for (const row of ended) draw(row);
   }
   body.append(list);
-  if (!pins.length && !selected?.rows.length) {
+  if (!pins.length && !selected?.rows.length && !ended.length) {
     const hidden = projected.hidden > 0 ? t("세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다", { count: projected.hidden }) : undefined;
     const filtered = Object.values(options.filters).some(values => values.length);
     body.append(emptyBody(model, filtered ? t("spaces.empty.noMatches") : hidden));
@@ -282,6 +284,24 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     }));
   }
   return screen;
+}
+
+/**
+ * The group's ended agents, folded at the bottom: "Ended" and how many,
+ * closed until the person opens it, as the desktop's Work list folds them
+ * (#819). Finished work stays quiet and nothing is removed. The chevron
+ * stands on the rows' mark column and the words on their title column, so
+ * the fold reads as the head of the rows it opens.
+ */
+function endedFold(count: number, open: boolean, toggle: () => void): HTMLElement {
+  const item = element("li", "list__heading home__fold");
+  const button = element("button", "home__fold-toggle");
+  button.type = "button";
+  button.setAttribute("aria-expanded", String(open));
+  button.append(glyph(iconChevronRight, 16, "home__fold-chevron"), groupHeading(t("work.list.ended"), count));
+  button.addEventListener("click", toggle);
+  item.append(button);
+  return item;
 }
 
 /**

@@ -3,13 +3,15 @@
 // pane, and so does a plain shell pane that runs a provider or that agents
 // were started from. Who manages whom comes only from the relation owner
 // (agentRelations.ts), who needs a person only from the needs-person order
-// Next up keeps, and what has a result only from agentResult; this module
+// Next up keeps, what has a result only from agentResult, and which trees
+// fold as ended only from the shared fold rule (endedFold.ts); this module
 // arranges what they say. Missing facts never exclude an entry: without a
 // manager this list shows it is a top-level row in its project, without a
 // project it is in the no-project group, and an ended tree is folded at the
 // bottom of its group, never left out. The module imports no store, i18n or
 // React.
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
+import { type EndedFoldFacts, foldsAsEnded } from "@/lib/agents/relations/endedFold";
 
 /** Top level lists only the agents with no manager, each summing up what it
  * manages on its own row; Expand all lists every agent under its manager. */
@@ -151,18 +153,15 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	const listed = new Set(project.keys());
 	const needsYou = facts.needsYou.filter((key) => listed.has(key));
 	const waiting = new Set(needsYou);
-	// An entry is done with when it ended and is no news: nothing a person
-	// must answer and no result today. A tree folds only when all of it is.
-	const ended = new Set([
-		...facts.ended,
-		...facts.shells.flatMap((shell) => (shell.runsProvider ? [] : [shell.key])),
-	]);
-	const results = new Set(facts.resultsToday);
-	const doneWith = (key: string) =>
-		ended.has(key) && !waiting.has(key) && !results.has(key);
-	const treeDoneWith = (root: string) =>
-		doneWith(root) &&
-		subtreeRows(facts.relations, root).every((row) => doneWith(row.key));
+	// The shared fold rule decides which trees end (endedFold.ts); news here
+	// is what a person must answer and today's results.
+	const foldFacts: EndedFoldFacts = {
+		ended: new Set([
+			...facts.ended,
+			...facts.shells.flatMap((shell) => (shell.runsProvider ? [] : [shell.key])),
+		]),
+		news: new Set([...waiting, ...facts.resultsToday]),
+	};
 	const rowsFor = (keys: readonly string[]): WorkListRow[] =>
 		keys.flatMap((key) => [
 			{ key, level: 0 },
@@ -174,7 +173,9 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	): WorkListGroup => {
 		const open: string[] = [];
 		const folded: string[] = [];
-		for (const key of keys) (treeDoneWith(key) ? folded : open).push(key);
+		for (const key of keys) {
+			(foldsAsEnded(facts.relations, key, foldFacts) ? folded : open).push(key);
+		}
 		return {
 			...identity,
 			rows: rowsFor(open),
