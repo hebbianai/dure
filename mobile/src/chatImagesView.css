@@ -41,6 +41,17 @@
   border-color: transparent;
 }
 
+/* An image that did not come after a few asks: the same box, quiet, with a
+   way to ask again. */
+.chat__image--retry {
+  display: grid;
+  place-items: center;
+  border-style: dashed;
+  border-color: var(--glass-hairline-soft);
+  background: none;
+  color: var(--muted-foreground);
+}
+
 .chat__image:focus-visible {
   outline: 2px solid var(--outline);
   outline-offset: 2px;

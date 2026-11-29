@@ -3,10 +3,11 @@
  *
  * One component, so every image the phone opens larger opens the same way.
  * Two fingers zoom it, one finger pans it once zoomed, and a double tap
- * zooms in where it lands or fits it again (`imageZoom.ts`; the page itself
- * cannot zoom). It closes from its button, from a swipe down while it is
- * fitted, from a tap beside the picture, or from Escape, and gives focus
- * back to what opened it.
+ * (`pairTap`, the app's one rule for a double) zooms in where it lands or
+ * fits it again (`imageZoom.ts`; the page itself cannot zoom). It closes
+ * from its button, from a swipe down while it is fitted, from a tap beside
+ * the picture, from Escape, or from the platform's Back while it holds it,
+ * and gives focus back to what opened it.
  *
  * It is laid on `document.body` rather than inside the screen that opened it:
  * a screen's glass and its entering motion would make a fixed layer inside
@@ -16,9 +17,11 @@
 import "./imageViewer.css";
 
 import iconX from "./assets/icon-x.svg";
+import { DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, pairTap, type Tap } from "./doubleTap";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import {
+  clampView,
   doubleTap,
   FITTED,
   type Point,
@@ -34,11 +37,6 @@ export interface ImageViewer {
   readonly close: () => void;
 }
 
-/** A tap moves less than this, in CSS pixels. */
-const TAP_SLOP = 10;
-/** Two taps this close in time are a double tap, in milliseconds. */
-const DOUBLE_TAP_MS = 300;
-
 /** What the fingers on the picture are doing. */
 type Gesture =
   | { readonly kind: "none" }
@@ -46,7 +44,14 @@ type Gesture =
   | { readonly kind: "swipe"; readonly from: Point; readonly at: number }
   | { readonly kind: "pinch"; readonly start: ZoomView; readonly distance: number; readonly mid: Point };
 
-export function openImageViewer(image: { readonly src: string; readonly label: string }): ImageViewer {
+export interface ImageViewerOptions {
+  readonly src: string;
+  readonly label: string;
+  /** Take the platform's Back while open; returns the way to give it back. */
+  readonly holdBack?: (close: () => void) => () => void;
+}
+
+export function openImageViewer(image: ImageViewerOptions): ImageViewer {
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   const overlay = element("div", "image-viewer");
   overlay.setAttribute("role", "dialog");
@@ -70,20 +75,24 @@ export function openImageViewer(image: { readonly src: string; readonly label: s
   let swipe = 0;
   let gesture: Gesture = { kind: "none" };
   const fingers = new Map<number, Point>();
-  let tap: { readonly at: Point; readonly time: number; readonly onPicture: boolean } | undefined;
-  let lastTap: { readonly at: Point; readonly time: number } | undefined;
+  /** The finger down now, while it may still be a tap. */
+  let tap: (Tap & { readonly onPicture: boolean }) | undefined;
+  /** The last tap, waiting for its pair. */
+  let pending: Tap | undefined;
 
   /** The fitted picture's centre on screen, and the sizes the view is bounded by. */
   const frame = (): { centre: Point; bounds: ZoomBounds } => {
     const box = stage.getBoundingClientRect();
+    const centre = {
+      x: box.left + picture.offsetLeft + picture.offsetWidth / 2,
+      y: box.top + picture.offsetTop + picture.offsetHeight / 2,
+    };
     return {
-      centre: {
-        x: box.left + picture.offsetLeft + picture.offsetWidth / 2,
-        y: box.top + picture.offsetTop + picture.offsetHeight / 2,
-      },
+      centre,
       bounds: {
         picture: { width: picture.offsetWidth, height: picture.offsetHeight },
-        stage: { width: stage.clientWidth, height: stage.clientHeight },
+        stage: { width: box.width, height: box.height },
+        offset: { x: centre.x - (box.left + box.width / 2), y: centre.y - (box.top + box.height / 2) },
       },
     };
   };
@@ -102,12 +111,20 @@ export function openImageViewer(image: { readonly src: string; readonly label: s
   };
 
   let open = true;
+  let releaseBack: (() => void) | undefined;
   const close = () => {
     if (!open) return;
     open = false;
+    releaseBack?.();
     document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", onResize);
     overlay.remove();
     if (opener?.isConnected) opener.focus();
+  };
+  // A turned phone fits the picture anew; a zoomed view stays inside it.
+  const onResize = () => {
+    view = clampView(view, frame().bounds);
+    draw(true);
   };
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -130,7 +147,7 @@ export function openImageViewer(image: { readonly src: string; readonly label: s
       const { distance, mid } = two();
       gesture = { kind: "pinch", start: view, distance, mid: local(mid) };
     } else if (fingers.size === 1) {
-      tap = { at: point, time: event.timeStamp, onPicture: event.target === picture };
+      tap = { ...point, at: event.timeStamp, onPicture: event.target === picture };
       gesture =
         view.scale > 1
           ? { kind: "pan", last: point }
@@ -142,7 +159,9 @@ export function openImageViewer(image: { readonly src: string; readonly label: s
     if (!fingers.has(event.pointerId)) return;
     const point = { x: event.clientX, y: event.clientY };
     fingers.set(event.pointerId, point);
-    if (tap && Math.hypot(point.x - tap.at.x, point.y - tap.at.y) > TAP_SLOP) tap = undefined;
+    if (tap && (Math.abs(point.x - tap.x) > DOUBLE_TAP_SLOP || Math.abs(point.y - tap.y) > DOUBLE_TAP_SLOP)) {
+      tap = undefined;
+    }
     const { bounds } = frame();
     if (gesture.kind === "pinch" && fingers.size === 2) {
       const { distance, mid } = two();
@@ -160,17 +179,12 @@ export function openImageViewer(image: { readonly src: string; readonly label: s
     if (!fingers.delete(event.pointerId)) return;
     const ended = gesture;
     if (ended.kind === "swipe" && swipeCloses(swipe, event.timeStamp - ended.at)) return close();
-    if (tap && event.timeStamp - tap.time < DOUBLE_TAP_MS * 2) {
-      const at = tap.at;
-      if (lastTap && event.timeStamp - lastTap.time < DOUBLE_TAP_MS &&
-        Math.hypot(at.x - lastTap.at.x, at.y - lastTap.at.y) < TAP_SLOP * 3) {
-        lastTap = undefined;
-        view = doubleTap(view, local(at), frame().bounds);
-      } else if (!tap.onPicture && view.scale === 1) {
-        return close();
-      } else {
-        lastTap = { at, time: event.timeStamp };
-      }
+    // A tap is a finger that lifts where it landed, before it was held.
+    if (tap && event.timeStamp - tap.at <= DOUBLE_TAP_MS) {
+      const paired = pairTap(pending, { x: tap.x, y: tap.y, at: event.timeStamp });
+      pending = paired.pending;
+      if (paired.double) view = doubleTap(view, local(tap), frame().bounds);
+      else if (!tap.onPicture && view.scale === 1) return close();
     }
     tap = undefined;
     swipe = 0;
@@ -186,7 +200,9 @@ export function openImageViewer(image: { readonly src: string; readonly label: s
   stage.addEventListener("pointercancel", onUp);
   closeButton.addEventListener("click", close);
   document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", onResize);
   document.body.append(overlay);
+  releaseBack = image.holdBack?.(close);
   closeButton.focus();
   return { close };
 }

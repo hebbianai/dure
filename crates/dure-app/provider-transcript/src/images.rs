@@ -178,7 +178,7 @@ pub fn transcript_record_images(
     provider: &str,
     record: u64,
 ) -> Result<Vec<Option<TranscriptImage>>, String> {
-    images_within(
+    transcript_record_images_within(
         path,
         provider,
         record,
@@ -187,78 +187,40 @@ pub fn transcript_record_images(
     )
 }
 
-fn images_within(
+/// [`transcript_record_images`] for a reader with smaller bounds: an image
+/// larger than `max_image`, or past `max_total` of the ones before it, is
+/// `None`. A phone, whose frames are smaller than a desktop's, reads with its
+/// own.
+pub fn transcript_record_images_within(
     path: &Path,
     provider: &str,
     record: u64,
     max_image: u64,
     max_total: u64,
 ) -> Result<Vec<Option<TranscriptImage>>, String> {
-    let (images, value) = person_message(path, provider, record)?;
-    let mut total = 0u64;
-    Ok(images(&value)
-        .iter()
-        .take(MAX_MESSAGE_IMAGES)
-        .map(|image| {
-            let (size, shown) = shown(image, max_image)?;
-            if total + size > max_total {
-                return None;
-            }
-            total += size;
-            Some(shown)
-        })
-        .collect())
-}
-
-/// The bytes of one image a read of `path` referenced: the `index`th of the
-/// person's message at `record`, read for a view that shows that image
-/// alone. `None` when it is not inline, not of a type a view shows, or larger
-/// than `max_bytes`; refused like [`transcript_record_images`].
-pub fn transcript_record_image(
-    path: &Path,
-    provider: &str,
-    record: u64,
-    index: u32,
-    max_bytes: u64,
-) -> Result<Option<TranscriptImage>, String> {
-    let (images, value) = person_message(path, provider, record)?;
-    Ok(images(&value)
-        .iter()
-        .take(MAX_MESSAGE_IMAGES)
-        .nth(index as usize)
-        .and_then(|image| shown(image, max_bytes))
-        .map(|(_, image)| image))
-}
-
-/// The images reader of `provider` and the record at `record`, when it is a
-/// message of the person's.
-fn person_message(
-    path: &Path,
-    provider: &str,
-    record: u64,
-) -> Result<(ImageParser, Value), String> {
     let (Some(images), Some(parse)) = (image_parser(provider), turn_parser(provider)) else {
         return Err("provider transcript images are unsupported".to_string());
     };
-    Ok((images, person_record(path, record, parse)?))
-}
-
-/// One image as a view shows it, with its decoded size: inline, of a type
-/// a view shows and at most `max_bytes`.
-fn shown(image: &ImageBlock<'_>, max_bytes: u64) -> Option<(u64, TranscriptImage)> {
-    let data = image
-        .data
-        .filter(|_| SHOWN_MEDIA_TYPES.contains(&image.media_type))?;
-    let size = decoded_len(data);
-    (size <= max_bytes).then(|| {
-        (
-            size,
-            TranscriptImage {
+    let value = person_record(path, record, parse)?;
+    let mut total = 0u64;
+    Ok(images(&value)
+        .into_iter()
+        .take(MAX_MESSAGE_IMAGES)
+        .map(|image| {
+            let data = image
+                .data
+                .filter(|_| SHOWN_MEDIA_TYPES.contains(&image.media_type))?;
+            let size = decoded_len(data);
+            if size > max_image || total + size > max_total {
+                return None;
+            }
+            total += size;
+            Some(TranscriptImage {
                 mime: image.media_type.to_string(),
                 data_b64: data.to_string(),
-            },
-        )
-    })
+            })
+        })
+        .collect())
 }
 
 /// The record that starts at byte `record` of `path`, when it is a message

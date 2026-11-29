@@ -180,6 +180,7 @@ export const ko: Record<string, string> = {
   "chat.image.pasted": "이미지 #{number}",
   "chat.image.open": "{name} 열기",
   "chat.image.close": "이미지 닫기",
+  "chat.image.retry": "{name} 다시 불러오기",
   "chat.image.unavailable": "이미지를 불러올 수 없음",
   "chat.image.unavailableCount": "이미지 {count}개를 불러올 수 없음",
   "chat.sent": "보냄",

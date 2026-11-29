@@ -23,12 +23,14 @@
 //!   is pending and no one has typed into the terminal since it was raised.
 //! - **An image** a transcript answer named is read from the conversation the
 //!   Host observes now, and only when it is the one the answer was from: the
-//!   provider transcript reader returns only an image of the person's own
-//!   message, bounded to `MAX_CONVERSATION_IMAGE_BYTES`.
+//!   provider transcript reader returns only the images of the person's own
+//!   message, each bounded to `MAX_CONVERSATION_IMAGE_BYTES`. A message's
+//!   images are read once for all of its thumbnails (`record_images`).
 //!
 //! Sessions on remote hosts are refused `remote_unsupported` for now: their
 //! transcript lives on the remote machine.
 
+use super::record_images::{RecordImages, RecordKey};
 use dure_hub_protocol::background_work::{
     HubAgentBackgroundWorkResult, HubBackgroundWorkCounts, HubBackgroundWorkItem,
     HubBackgroundWorkKind, HubBackgroundWorkSteps,
@@ -41,7 +43,7 @@ use dure_hub_protocol::conversation::{
 use dure_provider_profile::background_work::{BackgroundWorkKind, BackgroundWorkList};
 use dure_provider_profile::transcript::{
     ConversationTurnRole, ProviderConversationTranscript, ProviderTranscriptAttachment,
-    TranscriptImage,
+    TranscriptImage, MAX_RECORD_IMAGE_BYTES,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
@@ -50,6 +52,7 @@ use hmux_client::{
     ProviderConversationIdentitySource, SessionClass, SessionDescriptor, SessionFence,
     SessionHealth, SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long the Host has to admit and confirm one prompt. The phone's
@@ -548,35 +551,48 @@ fn conversation_image(attachment: ProviderTranscriptAttachment) -> ConversationI
     }
 }
 
-/// Answer an image request from what the Host observed: only from the
-/// conversation the agent is on now, and only when that is the one the
-/// phone's answer was from, since a record's place means nothing in another
-/// transcript. `read` is the provider's one-image read; it is not called for
-/// another conversation.
-pub fn image_answer(
+/// The images of the record an image request names, from what the Host
+/// observed: only from the conversation the agent is on now, and only when
+/// that is the one the phone's answer was from, since a record's place means
+/// nothing in another transcript. `read` reads a record's images; it is not
+/// called for another conversation.
+pub fn record_images(
     observed: &ObservedAgent,
     request: &ImageRequest,
-    read: impl FnOnce(&str, &str) -> Result<Option<TranscriptImage>, String>,
-) -> HubConversationImageResult {
+    read: impl FnOnce(&str, &str) -> Result<Vec<Option<TranscriptImage>>, String>,
+) -> Result<Vec<Option<TranscriptImage>>, HubConversationImageResult> {
     let Some(conversation) = &observed.conversation else {
-        return HubConversationImageResult::refused(
+        return Err(HubConversationImageResult::refused(
             ConversationRefusal::ConversationUnknown,
             "The agent has not reported its conversation yet",
-        );
+        ));
     };
     if conversation.conversation_id != request.expected_conversation_id {
-        return HubConversationImageResult::refused(
+        return Err(HubConversationImageResult::refused(
             ConversationRefusal::IdentityChanged,
             "The agent is on another conversation now",
-        );
+        ));
     }
-    match read(&conversation.provider_id, &conversation.conversation_id) {
-        Ok(Some(image)) => HubConversationImageResult::image(image.mime, image.data_b64),
-        Ok(None) => HubConversationImageResult::unavailable(),
-        Err(detail) => HubConversationImageResult::refused(
+    read(&conversation.provider_id, &conversation.conversation_id).map_err(|detail| {
+        HubConversationImageResult::refused(
             ConversationRefusal::TranscriptUnavailable,
             format!("Could not read the image: {detail}"),
-        ),
+        )
+    })
+}
+
+/// The answer for the `index`th of a record's images: its bytes, or
+/// `unavailable` when that place holds none the phone can show.
+#[must_use]
+pub fn image_answer(images: &[Option<TranscriptImage>], index: u32) -> HubConversationImageResult {
+    match usize::try_from(index)
+        .ok()
+        .and_then(|index| images.get(index))
+    {
+        Some(Some(image)) => {
+            HubConversationImageResult::image(image.mime.clone(), image.data_b64.clone())
+        }
+        _ => HubConversationImageResult::unavailable(),
     }
 }
 
@@ -826,7 +842,18 @@ fn approval_answer_refusal(code: &str) -> Option<HubAgentPromptResult> {
 }
 
 /// This desktop's own Hmux sessions.
-pub struct LocalConversations;
+pub struct LocalConversations {
+    /// The record whose images the phone read last.
+    record_images: Arc<RecordImages>,
+}
+
+impl Default for LocalConversations {
+    fn default() -> Self {
+        Self {
+            record_images: RecordImages::new(super::record_images::KEPT_FOR),
+        }
+    }
+}
 
 impl LocalConversations {
     /// The running background work of one local session, behind the same
@@ -945,19 +972,32 @@ impl ConversationSink for LocalConversations {
         }
     }
 
+    /// One handshake and one read of the record for all of a message's
+    /// images: the rest come from `record_images` while it keeps them.
     fn image(&self, request: ImageRequest) -> HubConversationImageResult {
-        match Self::observe(&request.workspace_id, &request.session_id) {
-            Ok((observed, _)) => image_answer(&observed, &request, |provider, conversation_id| {
+        let key = RecordKey {
+            workspace_id: request.workspace_id.clone(),
+            session_id: request.session_id.clone(),
+            conversation_id: request.expected_conversation_id.clone(),
+            record: request.record,
+        };
+        let images = self.record_images.get(&key, || {
+            let (observed, _) = Self::observe(&request.workspace_id, &request.session_id)
+                .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
+            record_images(&observed, &request, |provider, conversation_id| {
                 let path = crate::conv::transcript_file_any_account(provider, conversation_id)?;
-                dure_provider_profile::transcript::transcript_record_image(
+                dure_provider_profile::transcript::transcript_record_images_within(
                     &path,
                     provider,
                     request.record,
-                    request.index,
                     MAX_CONVERSATION_IMAGE_BYTES,
+                    MAX_RECORD_IMAGE_BYTES,
                 )
-            }),
-            Err((code, detail)) => HubConversationImageResult::refused(code, detail),
+            })
+        });
+        match images {
+            Ok(images) => image_answer(&images, request.index),
+            Err(refused) => refused,
         }
     }
 
@@ -1167,44 +1207,52 @@ mod tests {
         assert_eq!(sink.images.lock().unwrap().as_slice(), [image_request()]);
     }
 
-    /// The image comes only from the conversation the Host observes now, the
-    /// one the phone's answer named, and is read once it is.
+    /// A record's images come only from the conversation the Host observes
+    /// now, the one the phone's answer named, and are read once it is.
     #[test]
-    fn an_image_is_read_only_from_the_conversation_the_answer_named() {
-        let png = || {
-            Ok(Some(TranscriptImage {
-                mime: "image/png".into(),
-                data_b64: "iVBORw0KGgo=".into(),
-            }))
+    fn a_records_images_are_read_only_from_the_conversation_the_answer_named() {
+        let png = TranscriptImage {
+            mime: "image/png".into(),
+            data_b64: "iVBORw0KGgo=".into(),
         };
-        let read = image_answer(&idle_agent(), &image_request(), |provider, conversation| {
+        let read = record_images(&idle_agent(), &image_request(), |provider, conversation| {
             assert_eq!((provider, conversation), ("claude", "conversation-1"));
-            png()
-        });
+            Ok(vec![None, Some(png.clone())])
+        })
+        .expect("the record's images");
         assert_eq!(
-            read,
+            image_answer(&read, 1),
             HubConversationImageResult::image("image/png", "iVBORw0KGgo=")
+        );
+        // A place without an image the phone can show, or past the record's.
+        assert_eq!(
+            image_answer(&read, 0),
+            HubConversationImageResult::unavailable()
+        );
+        assert_eq!(
+            image_answer(&read, 9),
+            HubConversationImageResult::unavailable()
         );
 
         let elsewhere = ImageRequest {
             expected_conversation_id: "conversation-0".into(),
             ..image_request()
         };
-        let moved = image_answer(&idle_agent(), &elsewhere, |_, _| {
+        let moved = record_images(&idle_agent(), &elsewhere, |_, _| {
             panic!("another conversation's transcript must not be read")
-        });
+        })
+        .expect_err("refused");
         assert_eq!(moved.code, Some(ConversationRefusal::IdentityChanged));
 
         let unreported = ObservedAgent::from_host("terminal-1", None, None);
-        let unknown = image_answer(&unreported, &image_request(), |_, _| png());
+        let unknown = record_images(&unreported, &image_request(), |_, _| Ok(Vec::new()))
+            .expect_err("refused");
         assert_eq!(unknown.code, Some(ConversationRefusal::ConversationUnknown));
 
-        let not_shown = image_answer(&idle_agent(), &image_request(), |_, _| Ok(None));
-        assert_eq!(not_shown, HubConversationImageResult::unavailable());
-
-        let unreadable = image_answer(&idle_agent(), &image_request(), |_, _| {
+        let unreadable = record_images(&idle_agent(), &image_request(), |_, _| {
             Err("no provider transcript record starts there".into())
-        });
+        })
+        .expect_err("refused");
         assert_eq!(unreadable.outcome, ImageOutcome::Refused);
         assert_eq!(
             unreadable.code,

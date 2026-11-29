@@ -13,7 +13,7 @@ import {
 } from "./imageZoom";
 
 /** A 300 × 200 fitted picture on a 400 × 800 screen. */
-const BOUNDS = { picture: { width: 300, height: 200 }, stage: { width: 400, height: 800 } };
+const BOUNDS = { picture: { width: 300, height: 200 }, stage: { width: 400, height: 800 }, offset: { x: 0, y: 0 } };
 
 describe("clampView", () => {
   it("keeps the fitted picture centred and no smaller than fitted", () => {
@@ -26,6 +26,16 @@ describe("clampView", () => {
     // At 2×: 600 wide overhangs the 400 screen by 100 a side; 400 tall fits in 800.
     expect(clampView({ scale: 2, x: 500, y: 300 }, BOUNDS)).toEqual({ scale: 2, x: 100, y: 0 });
     expect(clampView({ scale: 2, x: -60, y: 0 }, BOUNDS)).toEqual({ scale: 2, x: -60, y: 0 });
+  });
+
+  it("measures the overhang from where the picture was fitted, off centre under unequal safe areas", () => {
+    // Fitted 30 below the screen's centre: zoomed 5x, 1000 tall over 800, its
+    // top may come down 70 and its bottom up 130 before an edge shows.
+    const lower = { ...BOUNDS, offset: { x: 0, y: 30 } };
+    expect(clampView({ scale: 5, x: 0, y: 500 }, lower).y).toBe(70);
+    expect(clampView({ scale: 5, x: 0, y: -500 }, lower).y).toBe(-130);
+    // Not yet taller than the screen: it stays where it was fitted.
+    expect(clampView({ scale: 2, x: 0, y: 50 }, lower).y).toBe(0);
   });
 });
 

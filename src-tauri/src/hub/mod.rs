@@ -15,6 +15,7 @@ mod autostart;
 pub mod push;
 pub mod catalog;
 pub mod conversation;
+mod record_images;
 pub mod file_diff;
 pub mod session_account;
 pub mod session_file;

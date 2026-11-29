@@ -200,7 +200,9 @@ fn an_image_a_view_cannot_show_is_left_out_of_its_place() {
         (held_elsewhere.media_type.as_str(), held_elsewhere.byte_size),
         ("", 0)
     );
-    let within = |image, total| images_within(file.path(), "claude", offsets[0], image, total);
+    let within = |image, total| {
+        transcript_record_images_within(file.path(), "claude", offsets[0], image, total)
+    };
     let png = shown("image/png", PNG);
     assert_eq!(
         within(8, 64),
@@ -210,37 +212,6 @@ fn an_image_a_view_cannot_show_is_left_out_of_its_place() {
     // its bytes are copied.
     assert_eq!(within(7, 64), Ok(vec![None, None, None, None]));
     assert_eq!(within(8, 15), Ok(vec![png, None, None, None]));
-}
-
-/// A view that shows one image reads only that one, under its own bound,
-/// and by the same rule: only a record start, only the person's message.
-#[test]
-fn one_image_is_read_by_its_place_in_its_message() {
-    let jpeg = "/9j/4AAQ";
-    let (file, offsets) = transcript(&[
-        pasted(
-            "[Image #1] [Image #2] [Image #3]",
-            vec![
-                image("image/png", PNG),
-                image("image/jpeg", jpeg),
-                image("image/tiff", PNG),
-            ],
-            json!([1, 2, 3]),
-        ),
-        json!({"type":"assistant","message":{"content":[image("image/png", PNG)]}}),
-    ]);
-    let read =
-        |record, index, max| transcript_record_image(file.path(), "claude", record, index, max);
-    assert_eq!(read(offsets[0], 1, 64), Ok(shown("image/jpeg", jpeg)));
-    assert_eq!(read(offsets[0], 0, 64), Ok(shown("image/png", PNG)));
-    // A type a view does not show, a place past the message's images, and an
-    // image over the bound are each "none", not an error.
-    assert_eq!(read(offsets[0], 2, 64), Ok(None));
-    assert_eq!(read(offsets[0], 3, 64), Ok(None));
-    assert_eq!(read(offsets[0], 0, 7), Ok(None));
-    assert!(read(offsets[0] + 1, 0, 64).is_err());
-    assert!(read(offsets[1], 0, 64).is_err());
-    assert!(transcript_record_image(file.path(), "codex", offsets[0], 0, 64).is_err());
 }
 
 #[test]

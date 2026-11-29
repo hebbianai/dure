@@ -100,9 +100,11 @@ describe("createImageReads", () => {
     expect(await reads.read("c", image(0))).toEqual({ kind: "unavailable" });
     expect(ask).toHaveBeenCalledTimes(1);
 
-    expect(await reads.read("c", image(1))).toEqual({ kind: "unavailable" });
+    // A refusal and a failure got no answer; neither is kept, and the third
+    // ask shows the image.
+    expect(await reads.read("c", image(1))).toEqual({ kind: "failed" });
     expect(reads.known("c", image(1))).toBeUndefined();
-    expect(await reads.read("c", image(1))).toEqual({ kind: "unavailable" });
+    expect(await reads.read("c", image(1))).toEqual({ kind: "failed" });
     expect(await reads.read("c", image(1))).toMatchObject({ kind: "image" });
     expect(ask).toHaveBeenCalledTimes(4);
   });
@@ -127,6 +129,23 @@ describe("createImageReads", () => {
     answer(PNG);
     expect(await all).toHaveLength(4);
     expect(ask).toHaveBeenCalledTimes(4);
+  });
+
+  it("sends no queued ask once the chat closes, and answers every later one failed", async () => {
+    const { ask, answer } = heldAsk();
+    const reads = createImageReads(ask, { parallel: 1 });
+    const first = reads.read("c", image(0));
+    const queued = [reads.read("c", image(1)), reads.read("c", image(2))];
+    await flush();
+    expect(ask).toHaveBeenCalledTimes(1);
+    reads.dispose();
+    expect(await Promise.all(queued)).toEqual([{ kind: "failed" }, { kind: "failed" }]);
+    // The ask already sent still settles, and nothing queued goes after it.
+    answer(PNG);
+    expect(await first).toMatchObject({ kind: "image" });
+    await flush();
+    expect(await reads.read("c", image(3))).toEqual({ kind: "failed" });
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 
   it("lets the least recently used images go past what it keeps", async () => {

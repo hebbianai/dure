@@ -109,7 +109,7 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .receiving_files(screen::round_trip(app, &state.pending_file))
     .switching_accounts(screen::round_trip(app, &state.pending_account))
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
-    .serving_conversations(Arc::new(super::conversation::LocalConversations))
+    .serving_conversations(Arc::new(super::conversation::LocalConversations::default()))
     .serving_agent_chats(agent_chats(app, state)))
 }
 

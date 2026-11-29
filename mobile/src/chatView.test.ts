@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
+import { IMAGE_RETRY_DELAYS_MS } from "./chatImages";
 import { loadChatEntry, queueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
@@ -218,6 +219,62 @@ describe("images in the person's messages", () => {
     expect(document.querySelector(".image-viewer")).not.toBeNull();
     leave(opened);
     expect(document.querySelector(".image-viewer")).toBeNull();
+  });
+
+  it("keeps the box and asks again when an ask gets no answer, then offers a tap", async () => {
+    vi.useFakeTimers();
+    try {
+      const readImage = vi.fn(async (): Promise<ConversationImageAnswer> => ({
+        outcome: "refused",
+        code: "probe_timeout",
+      }));
+      const opened = open({ fetch: vi.fn(async () => withImages("[Image #1] look", [pasted(0)])), readImage });
+      controller?.setVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      const thumb = () => opened.container.querySelector<HTMLButtonElement>(".chat__image");
+      // No answer is not "unavailable": the box stays and nothing says so.
+      expect(thumb()?.getAttribute("aria-busy")).toBe("true");
+      expect(opened.container.querySelector<HTMLElement>(".chat__images-unavailable")?.hidden).toBe(true);
+      expect(readImage).toHaveBeenCalledTimes(1);
+      for (const delay of IMAGE_RETRY_DELAYS_MS) await vi.advanceTimersByTimeAsync(delay);
+      expect(readImage).toHaveBeenCalledTimes(1 + IMAGE_RETRY_DELAYS_MS.length);
+      expect(thumb()?.classList.contains("chat__image--retry")).toBe(true);
+      expect(thumb()?.getAttribute("aria-label")).toBe(
+        t("chat.image.retry", { name: t("chat.image.pasted", { number: 1 }) }),
+      );
+
+      readImage.mockResolvedValueOnce(PNG);
+      thumb()?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(thumb()?.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the platform's Back to an open viewer, and takes it back when it closes", async () => {
+    const releases: Array<ReturnType<typeof vi.fn>> = [];
+    const backs: Array<() => void> = [];
+    const holdBack = vi.fn((close: () => void) => {
+      backs.push(close);
+      const release = vi.fn();
+      releases.push(release);
+      return release;
+    });
+    const opened = open({
+      fetch: vi.fn(async () => withImages("[Image #1] look", [pasted(0)])),
+      readImage: vi.fn(async () => PNG),
+      holdBack,
+    });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    opened.container.querySelector<HTMLButtonElement>(".chat__image")?.click();
+    expect(holdBack).toHaveBeenCalledOnce();
+    backs[0]?.();
+    expect(document.querySelector(".image-viewer")).toBeNull();
+    expect(releases[0]).toHaveBeenCalledOnce();
   });
 
   it("keeps every token of a server's message, which names no images", async () => {

@@ -730,6 +730,7 @@ export const en: Record<string, string> = {
   "chat.image.pasted": "Image #{number}",
   "chat.image.open": "Open {name}",
   "chat.image.close": "Close image",
+  "chat.image.retry": "Load {name} again",
   "chat.image.unavailable": "Image unavailable",
   "chat.image.unavailableCount": "{count} images unavailable",
   "chat.sent": "Sent",

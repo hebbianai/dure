@@ -6,8 +6,8 @@
  * picture itself: `translate(x, y) scale(scale)` about its centre, where
  * scale 1 is the picture fitted to the screen. Points are in CSS pixels from
  * the fitted picture's centre. The view keeps the picture covering the
- * screen wherever it is larger than the screen, and centred wherever it is
- * not, so it can never be lost off an edge.
+ * screen wherever it is larger than the screen, and at its fitted place
+ * wherever it is not, so it can never be lost off an edge.
  */
 
 export interface ZoomView {
@@ -21,10 +21,15 @@ export interface Point {
   readonly y: number;
 }
 
-/** The fitted picture's size and the screen's, in CSS pixels. */
+/**
+ * The fitted picture's size and the screen's, in CSS pixels, and where the
+ * fitted picture's centre sits from the screen's: unequal safe areas move it
+ * off centre.
+ */
 export interface ZoomBounds {
   readonly picture: { readonly width: number; readonly height: number };
   readonly stage: { readonly width: number; readonly height: number };
+  readonly offset: Point;
 }
 
 export const FITTED: ZoomView = { scale: 1, x: 0, y: 0 };
@@ -48,13 +53,17 @@ const clampScale = (scale: number) => Math.min(MAX_ZOOM, Math.max(1, scale));
 /** `view` moved back inside the screen: see the module comment. */
 export function clampView(view: ZoomView, bounds: ZoomBounds): ZoomView {
   const scale = clampScale(view.scale);
-  const reach = (picture: number, stage: number) => Math.max(0, (picture * scale - stage) / 2);
-  const x = reach(bounds.picture.width, bounds.stage.width);
-  const y = reach(bounds.picture.height, bounds.stage.height);
+  // Along one axis: a picture wider than the screen keeps both edges at or
+  // past the screen's; a narrower one stays where it was fitted.
+  const axis = (picture: number, stage: number, offset: number, value: number) => {
+    const overhang = (picture * scale - stage) / 2;
+    if (overhang <= 0) return 0;
+    return Math.min(overhang - offset, Math.max(-overhang - offset, value)) || 0;
+  };
   return {
     scale,
-    x: Math.min(x, Math.max(-x, view.x)) || 0,
-    y: Math.min(y, Math.max(-y, view.y)) || 0,
+    x: axis(bounds.picture.width, bounds.stage.width, bounds.offset.x, view.x),
+    y: axis(bounds.picture.height, bounds.stage.height, bounds.offset.y, view.y),
   };
 }
 

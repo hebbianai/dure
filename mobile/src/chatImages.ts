@@ -43,27 +43,46 @@ export function askable(image: ConversationImage): boolean {
   return size > 0 && size <= MAX_CHAT_IMAGE_BYTES && SHOWN_TYPES.has(image.media_type ?? "");
 }
 
-/** What the chat learned of one image. */
-export type ImageRead = { readonly kind: "image"; readonly url: string } | { readonly kind: "unavailable" };
+/**
+ * What the chat learned of one image: its bytes; that it cannot be shown,
+ * which asking again would only repeat; or that this ask got no answer (the
+ * computer was busy or unreachable, or the conversation moved), which a
+ * later ask may.
+ */
+export type ImageRead =
+  | { readonly kind: "image"; readonly url: string }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "failed" };
 
 const UNAVAILABLE: ImageRead = { kind: "unavailable" };
+const FAILED: ImageRead = { kind: "failed" };
 
-/** One answer as what the chat shows, and whether asking again could change it. */
-function fromAnswer(answer: ConversationImageAnswer): { readonly read: ImageRead; readonly keep: boolean } {
-  if (answer.outcome === "image" && answer.data_b64 && SHOWN_TYPES.has(answer.media_type ?? "")) {
-    return { read: { kind: "image", url: `data:${answer.media_type};base64,${answer.data_b64}` }, keep: true };
+/** One answer as what the chat shows. */
+function fromAnswer(answer: ConversationImageAnswer): ImageRead {
+  if (answer.outcome === "image") {
+    return answer.data_b64 && SHOWN_TYPES.has(answer.media_type ?? "")
+      ? { kind: "image", url: `data:${answer.media_type};base64,${answer.data_b64}` }
+      : UNAVAILABLE;
   }
-  // `unavailable` says the same however often it is asked. A refusal (the
-  // conversation moved, the computer was busy) may not, so the next showing
-  // asks again.
-  return { read: UNAVAILABLE, keep: answer.outcome === "unavailable" };
+  return answer.outcome === "unavailable" ? UNAVAILABLE : FAILED;
 }
+
+/**
+ * How long a thumbnail waits before asking again after each failed ask, in
+ * milliseconds. Past the last, it waits for a tap.
+ */
+export const IMAGE_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 12_000];
 
 export interface ImageReads {
   /** What a read already found, to draw without waiting. */
   known(conversationId: string, image: ConversationImage): ImageRead | undefined;
-  /** The image's bytes, or that it cannot be shown. Never rejects. */
+  /** The image's bytes, or why not. Never rejects. */
   read(conversationId: string, image: ConversationImage): Promise<ImageRead>;
+  /**
+   * The chat closed: asks still waiting for their turn are not sent and
+   * read as `failed`, and so does every later ask.
+   */
+  dispose(): void;
 }
 
 export interface ImageReadOptions {
@@ -79,8 +98,8 @@ export type AskImage = (conversationId: string, image: ConversationImage) => Pro
 /**
  * One chat's image reads. A read in flight is shared by every thumbnail of
  * that image; what was read, or found unavailable, is kept for the next
- * paint, the most recently used first, within `keptChars`. A question that
- * failed is not kept, so the next showing asks again.
+ * paint, the most recently used first, within `keptChars`. An ask that
+ * failed is not kept, so the next one asks again.
  *
  * A chat whose other side answers no image reads (a server) has no `ask`:
  * its messages name no images, and one that did would read as unavailable.
@@ -91,9 +110,11 @@ export function createImageReads(
 ): ImageReads {
   const kept = new Map<string, ImageRead>();
   const pending = new Map<string, Promise<ImageRead>>();
-  const waiting: Array<() => void> = [];
+  /** Asks waiting for their turn: start one, or give it up unsent. */
+  const waiting: Array<{ readonly start: () => void; readonly drop: () => void }> = [];
   let keptSize = 0;
   let asking = 0;
+  let disposed = false;
 
   const keyOf = (conversationId: string, image: ConversationImage) =>
     JSON.stringify([conversationId, image.record, image.index]);
@@ -109,19 +130,21 @@ export function createImageReads(
     }
   };
 
-  const turn = <T>(run: () => Promise<T>): Promise<T> =>
-    new Promise<T>((resolve, reject) => {
+  /** `run`'s answer in its turn, at most `parallel` at once; `FAILED` unsent once disposed. */
+  const turn = (run: () => Promise<ImageRead>): Promise<ImageRead> =>
+    new Promise<ImageRead>((resolve) => {
       const start = () => {
         asking += 1;
         run()
-          .then(resolve, reject)
+          .then(resolve, () => resolve(FAILED))
           .finally(() => {
             asking -= 1;
-            waiting.shift()?.();
+            if (!disposed) waiting.shift()?.start();
           });
       };
-      if (asking < parallel) start();
-      else waiting.push(start);
+      if (disposed) resolve(FAILED);
+      else if (asking < parallel) start();
+      else waiting.push({ start, drop: () => resolve(FAILED) });
     });
 
   const known = (conversationId: string, image: ConversationImage) => {
@@ -140,16 +163,21 @@ export function createImageReads(
     const key = keyOf(conversationId, image);
     const found = known(conversationId, image) ?? pending.get(key);
     if (found) return Promise.resolve(found);
-    const asked = turn(() => ask(conversationId, image))
-      .then(fromAnswer, () => ({ read: UNAVAILABLE, keep: false }))
-      .then((answer) => {
-        pending.delete(key);
-        if (answer.keep) keep(key, answer.read);
-        return answer.read;
-      });
+    const asked = turn(() => ask(conversationId, image).then(fromAnswer)).then((answer) => {
+      pending.delete(key);
+      // `unavailable` says the same however often it is asked; a failure
+      // may not, so it is asked again next time.
+      if (answer.kind !== "failed") keep(key, answer);
+      return answer;
+    });
     pending.set(key, asked);
     return asked;
   };
 
-  return { known, read };
+  const dispose = () => {
+    disposed = true;
+    for (const queued of waiting.splice(0)) queued.drop();
+  };
+
+  return { known, read, dispose };
 }

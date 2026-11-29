@@ -61,7 +61,7 @@ import {
 } from "./chat";
 import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
-import { type AskImage, createImageReads } from "./chatImages";
+import type { AskImage } from "./chatImages";
 import { createChatImages } from "./chatImagesView";
 import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import {
@@ -121,6 +121,8 @@ export interface ChatViewOptions {
    * only where it answers this; a server names none yet.
    */
   readonly readImage?: AskImage;
+  /** How an image's viewer takes the platform's Back while it is open. */
+  readonly holdBack?: (close: () => void) => () => void;
 }
 
 export interface ChatController {
@@ -345,7 +347,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     saveReturnedDraft(options.storage, key, input.value, reason);
   };
 
-  const images = createChatImages(createImageReads(options.readImage));
+  const images = createChatImages({ ask: options.readImage, root: frame.scroll, holdBack: options.holdBack });
 
   const paintRows = () => {
     older.hidden = !transcript || transcript.historyComplete;

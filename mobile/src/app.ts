@@ -4381,6 +4381,7 @@ export function startApp(root: HTMLElement): () => void {
       ...chatChannel(screenState, key),
       copyText,
       openTerminal: () => switchSessionView("terminal"),
+      holdBack: nativeBack.hold,
       fallBack: fallback => {
         // Said once, in a toast, as the screen goes to the terminal; the chat
         // tab keeps the same line with a way to ask again.
