@@ -960,18 +960,7 @@ fn retired_manifest_generation(generation: &ManagedStartingGeneration) -> Manife
 
 fn archive_checkpointed_starting_with_reason(fixture: &CheckpointedRetryFixture, reason: &str) {
     let fence = fixture.generation.generation_fence();
-    let discovery = DiscoveryRoot::open(&fixture.discovery_root)
-        .unwrap()
-        .open_session(
-            DiscoveryKey::new(
-                fixture.request.workspace_id(),
-                fixture.request.session_id(),
-                fence.runner_instance(),
-                fence.channel_epoch(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+    let discovery = fixture.discovery_session();
     let lifetime = discovery.acquire_lifetime_lock().unwrap();
     let DiscoveryManifest::Starting(starting) = discovery.read_manifest().unwrap() else {
         panic!("the checkpointed fixture must still own Starting discovery");
@@ -1071,19 +1060,7 @@ fn same_create_retry_does_not_treat_a_missing_manifest_as_retirement_proof() {
         fixture.generation.provider_process(),
         "checkpointed provider",
     );
-    let fence = fixture.generation.generation_fence();
-    let discovery = DiscoveryRoot::open(&fixture.discovery_root)
-        .unwrap()
-        .open_session(
-            DiscoveryKey::new(
-                fixture.request.workspace_id(),
-                fixture.request.session_id(),
-                fence.runner_instance(),
-                fence.channel_epoch(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+    let discovery = fixture.discovery_session();
     let lifetime = discovery.acquire_lifetime_lock().unwrap();
     let current = discovery.read_manifest().unwrap();
     discovery
@@ -1171,19 +1148,7 @@ fn same_create_retry_replays_exact_archived_starting_retirement_after_crash() {
             ..
         } if persisted.as_ref() == &fixture.generation
     ));
-    let fence = fixture.generation.generation_fence();
-    let old_discovery = DiscoveryRoot::open(&fixture.discovery_root)
-        .unwrap()
-        .open_session(
-            DiscoveryKey::new(
-                fixture.request.workspace_id(),
-                fixture.request.session_id(),
-                fence.runner_instance(),
-                fence.channel_epoch(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+    let old_discovery = fixture.discovery_session();
     assert!(old_discovery.read_manifest_if_present().unwrap().is_none());
     let archived = old_discovery
         .find_retired_exited_generation(&retired_manifest_generation(&fixture.generation))
