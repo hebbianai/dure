@@ -94,10 +94,24 @@ pub struct ClaudeUsageWindow {
     pub resets_at: Option<u64>,
 }
 
+/// The account's extra usage, which keeps it working past a full window.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeExtraUsage {
+    /// False while extra usage cannot cover sends.
+    pub is_enabled: bool,
+    /// Share of the billing period's spend limit used; `None` without one.
+    pub used_percent: Option<f64>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeUsageReading {
     pub windows: Vec<ClaudeUsageWindow>,
+    /// `None` when the response did not report it, and in readings stored
+    /// before Dure kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_usage: Option<ClaudeExtraUsage>,
 }
 
 pub type ClaudeUsageSnapshot = AccountUsageSnapshot<ClaudeUsageReading>;
