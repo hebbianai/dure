@@ -8,10 +8,14 @@
 //!   session by the exact fence this phone listed, reads the provider
 //!   transcript there and answers in the hub's conversation shape, so the
 //!   screen draws a server's answer exactly as a computer's.
-//! - **An image** a message of that transcript names is one
-//!   `conversation_image` request (gateway request 13), answered as a
-//!   computer answers `ConversationImageV1`. Only a server that serves it
-//!   names images, so a phone never asks one that predates it.
+//! - **A message's images** that transcript names are one
+//!   `conversation_images` request (gateway request 13): the server reads the
+//!   message's record once and answers each image as a computer answers
+//!   `ConversationImageV1`, one document each, in order. The answer's first
+//!   bytes come within [`IMAGES_LIMITS`]' budget; after them it may take as
+//!   long as it keeps moving, so a large picture on a slow link arrives
+//!   instead of starting over. Only a server that serves it names images, so
+//!   a phone never asks one that predates it.
 //! - **The prompt** goes through the Host's own idle-only admission, over
 //!   [`hmux_ssh_transport::attach_agent_prompt_over_ssh`]: the Host writes it
 //!   only while it observes the agent idle, with no attention, on the
@@ -41,7 +45,7 @@ use crate::CommandError;
 use dure_hub_protocol::conversation::{
     normalize_agent_prompt, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
     HubConversationImageResult, HubConversationTranscriptResult, HUB_CONVERSATION_VERSION,
-    MAX_IMAGE_RESULT_BYTES,
+    MAX_ENTRY_IMAGES, MAX_IMAGE_RESULT_BYTES,
 };
 use hmux_client::{
     AgentRuntimeAttention, AgentRuntimeStateDescriptor, ClientError,
@@ -49,7 +53,7 @@ use hmux_client::{
     ProviderConversationIdentitySource, SessionFence,
 };
 use hmux_ssh_transport::conversation::{
-    self, ConversationImageRequest, ConversationTranscriptRequest,
+    self, ConversationImagesRequest, ConversationTranscriptRequest, ImagesAnswerLimits,
 };
 use hmux_ssh_transport::{AttachError, CatalogError, SshExecConfig};
 use std::time::Duration;
@@ -65,9 +69,17 @@ pub const SERVER_UNREACHABLE: &str = "server_unreachable";
 /// inspection and one bounded file read of it.
 pub const TRANSCRIPT_BUDGET: Duration = Duration::from_secs(15);
 
-/// One image, dial to answer: a transcript's work plus up to 10 MiB of bytes
-/// over the phone's network.
-pub const IMAGE_BUDGET: Duration = Duration::from_secs(30);
+/// A message's images: up to one image answer per image the message names.
+/// The first bytes come within a transcript's work and then some; after
+/// them, the answer may take as long as it keeps moving, each read within
+/// the hub's idle limit (`CONNECTION_TIMEOUT`), so its size never decides
+/// whether it arrives.
+pub const IMAGES_LIMITS: ImagesAnswerLimits = ImagesAnswerLimits {
+    document_bytes: MAX_IMAGE_RESULT_BYTES,
+    documents: MAX_ENTRY_IMAGES,
+    first_bytes_within: Duration::from_secs(30),
+    idle: Duration::from_secs(20),
+};
 
 /// How long the Host has to admit and confirm one prompt, as on the hub.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -155,9 +167,14 @@ impl ConversationAnswer for HubConversationTranscriptResult {
     }
 }
 
-impl ConversationAnswer for HubConversationImageResult {
+/// A message's images answer is read only if every document is in this
+/// phone's version: the version of the first that isn't, if any.
+impl ConversationAnswer for Vec<HubConversationImageResult> {
     fn version(&self) -> u16 {
-        self.hub_conversation_version
+        self.iter()
+            .map(|image| image.hub_conversation_version)
+            .find(|version| *version != HUB_CONVERSATION_VERSION)
+            .unwrap_or(HUB_CONVERSATION_VERSION)
     }
 }
 
@@ -196,27 +213,24 @@ pub fn transcript(
     ))
 }
 
-/// Read one image a transcript answer named: the `index`th image of the
-/// record at byte `record` of `conversation_id`, the conversation that answer
-/// was from.
-pub fn image(
+/// Read the images of one message a transcript answer named: the record at
+/// byte `record` of `conversation_id`, the conversation that answer was
+/// from. One answer per image place, in order, or the one refusal.
+pub fn images(
     config: SshExecConfig,
     session: &RemoteSession,
     conversation_id: String,
     record: u64,
-    index: u32,
-) -> Result<HubConversationImageResult, CommandError> {
-    let request = ConversationImageRequest {
+) -> Result<Vec<HubConversationImageResult>, CommandError> {
+    let request = ConversationImagesRequest {
         expected_fence: listed_fence(session)?,
         expected_conversation_id: conversation_id,
         record,
-        index,
     };
-    answer(conversation::image_over_ssh(
+    answer(conversation::images_over_ssh(
         config,
         &request,
-        MAX_IMAGE_RESULT_BYTES,
-        IMAGE_BUDGET,
+        &IMAGES_LIMITS,
     ))
 }
 
@@ -521,16 +535,20 @@ mod tests {
     /// An image answer is read as a transcript answer is: its own refusals
     /// are answers, another version is not read.
     #[test]
-    fn an_image_answer_is_read_like_the_transcript() {
-        let image = HubConversationImageResult::image("image/png", "iVBORw0KGgo=");
-        assert_eq!(answer(Ok(image.clone())).unwrap(), image);
-        let refused = HubConversationImageResult::refused(
+    fn a_messages_images_are_read_like_the_transcript() {
+        let images = vec![
+            HubConversationImageResult::image("image/png", "iVBORw0KGgo="),
+            HubConversationImageResult::unavailable(),
+        ];
+        assert_eq!(answer(Ok(images.clone())).unwrap(), images);
+        let refused = vec![HubConversationImageResult::refused(
             ConversationRefusal::IdentityChanged,
             "The agent is on another conversation now",
-        );
+        )];
         assert_eq!(answer(Ok(refused.clone())).unwrap(), refused);
-        let mut newer = image;
-        newer.hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
+        // One document in another version and the answer is not read.
+        let mut newer = images;
+        newer[1].hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
         assert_eq!(
             answer(Ok(newer)).unwrap_err().code,
             crate::hub_conversation::VERSION_UNSUPPORTED

@@ -638,11 +638,11 @@ const handlers: Record<string, Handler> = {
     code: "unsupported_runtime",
     detail: "The demo has no agent conversations.",
   }),
-  ssh_conversation_image: (): ConversationImageAnswer => ({
+  ssh_conversation_images: (): ConversationImageAnswer[] => [{
     outcome: "refused",
     code: "unsupported_runtime",
     detail: "The demo has no agent conversations.",
-  }),
+  }],
   ssh_agent_prompt: (): AgentPromptAnswer => ({
     state: "refused",
     code: "unsupported_runtime",

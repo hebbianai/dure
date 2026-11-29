@@ -14,18 +14,23 @@
 //! - **The transcript** ([`ConversationTranscriptRequest`], request
 //!   [`TRANSCRIPT_REQUEST_VERSION`]): the newest messages, answered within
 //!   one ordinary gateway frame.
-//! - **One image** a transcript answer named ([`ConversationImageRequest`],
-//!   request [`IMAGE_REQUEST_VERSION`]): its bytes, in a frame as large as the
-//!   caller says an image answer can be. Only a gateway that answers this one
-//!   names images in its transcript answers, so a client never asks one that
-//!   cannot.
+//! - **A message's images** a transcript answer named
+//!   ([`ConversationImagesRequest`], request [`IMAGE_REQUEST_VERSION`]): one
+//!   document per image of the message's record, in order, each as large as
+//!   the caller says one image's answer can be. One request reads the record
+//!   once for all of the message's thumbnails. The answer's first bytes come
+//!   within a budget; after them it may take as long as it keeps moving
+//!   ([`ImagesAnswerLimits`]), so a slow link finishes instead of starting
+//!   over. Only a gateway that answers this names images in its transcript
+//!   answers, so a client never asks one that cannot.
 //!
 //! A gateway that predates a request refuses it with a typed
 //! `UnsupportedProtocolVersion` ([`CatalogError::is_unsupported_protocol_version`]),
 //! which is how a client tells "update that server's Hmux" from a failure.
 
+use super::response::{read_answers_moving, read_documents};
 use super::{CatalogError, framed_document, read_answer};
-use crate::{SshExecConfig, SshExecDialer};
+use crate::{SshExecConfig, SshExecDialer, SshTransportHalves};
 use hmux_session_protocol::transport::FrameWriter;
 use hmux_session_protocol::{FrameBody, FrameLimits, SessionFence, WireFrame};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -36,7 +41,7 @@ use std::time::{Duration, Instant};
 /// version admits exactly one request on the far side.
 pub const TRANSCRIPT_REQUEST_VERSION: u16 = 12;
 
-/// The request-document version that carries the image question.
+/// The request-document version that carries the images question.
 pub const IMAGE_REQUEST_VERSION: u16 = 13;
 
 /// Which session, as the exact fence the client already listed, plus the
@@ -54,16 +59,28 @@ pub struct ConversationTranscriptRequest<C> {
     pub after: Option<C>,
 }
 
-/// One image a transcript answer named: the session by its exact fence, the
-/// conversation that answer was from, and the image's place in it (the
-/// `index`th image of the record that starts at byte `record`).
+/// The images of one message a transcript answer named: the session by its
+/// exact fence, the conversation that answer was from, and the record that
+/// holds the message (it starts at byte `record`).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConversationImageRequest {
+pub struct ConversationImagesRequest {
     pub expected_fence: SessionFence,
     pub expected_conversation_id: String,
     pub record: u64,
-    pub index: u32,
+}
+
+/// How large a message's images answer may be, and how long it may take.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImagesAnswerLimits {
+    /// The most bytes of one image's document.
+    pub document_bytes: usize,
+    /// The most documents: the most images one message names.
+    pub documents: usize,
+    /// From dial to the answer's first bytes.
+    pub first_bytes_within: Duration,
+    /// After those, the longest the answer may go without moving.
+    pub idle: Duration,
 }
 
 #[derive(Serialize)]
@@ -76,7 +93,7 @@ struct RequestDocument<R> {
 #[serde(rename_all = "snake_case")]
 enum Request<'a, C> {
     ConversationTranscript(&'a ConversationTranscriptRequest<C>),
-    ConversationImage(&'a ConversationImageRequest),
+    ConversationImages(&'a ConversationImagesRequest),
 }
 
 impl<C: Serialize> Request<'_, C> {
@@ -84,7 +101,7 @@ impl<C: Serialize> Request<'_, C> {
         framed_document(&RequestDocument {
             gateway_request_version: match self {
                 Self::ConversationTranscript(_) => TRANSCRIPT_REQUEST_VERSION,
-                Self::ConversationImage(_) => IMAGE_REQUEST_VERSION,
+                Self::ConversationImages(_) => IMAGE_REQUEST_VERSION,
             },
             request: self,
         })
@@ -98,18 +115,43 @@ pub fn transcript_request<C: Serialize>(
     Request::ConversationTranscript(request).framed()
 }
 
-/// The framed image request document.
-pub fn image_request(request: &ConversationImageRequest) -> Result<Vec<u8>, CatalogError> {
-    Request::<()>::ConversationImage(request).framed()
+/// The framed images request document.
+pub fn images_request(request: &ConversationImagesRequest) -> Result<Vec<u8>, CatalogError> {
+    Request::<()>::ConversationImages(request).framed()
 }
 
-/// Read one answer of at most `maximum` bytes: the gateway's typed refusal,
-/// or the document in `T`.
-pub fn read<T: DeserializeOwned>(
+/// Read one transcript answer: the gateway's typed refusal, or the document
+/// in `T`.
+pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T, CatalogError> {
+    decode(super::response::read_document(
+        reader,
+        FrameLimits::default().max_frame_bytes,
+    )?)
+}
+
+/// Read a message's images answer: the gateway's typed refusal, or one
+/// document in `T` per image, within `limits`' sizes.
+pub fn read_images<T: DeserializeOwned>(
     reader: &mut impl Read,
-    maximum: usize,
-) -> Result<T, CatalogError> {
-    decode(super::response::read_document(reader, maximum)?)
+    limits: &ImagesAnswerLimits,
+) -> Result<Vec<T>, CatalogError> {
+    decode_all(read_documents(
+        reader,
+        limits.document_bytes,
+        limits.documents,
+    )?)
+}
+
+fn decode_all<T: DeserializeOwned>(payloads: Vec<Vec<u8>>) -> Result<Vec<T>, CatalogError> {
+    if payloads.is_empty() {
+        return Err(CatalogError::Response(
+            "the gateway returned no conversation answer".into(),
+        ));
+    }
+    payloads
+        .into_iter()
+        .map(|payload| decode(Some(payload)))
+        .collect()
 }
 
 fn decode<T: DeserializeOwned>(payload: Option<Vec<u8>>) -> Result<T, CatalogError> {
@@ -145,24 +187,39 @@ pub fn transcript_over_ssh<C: Serialize, T: DeserializeOwned>(
     )
 }
 
-/// Ask one box for one image's bytes over SSH, within `timeout` from dial to
-/// answer, in an answer of at most `maximum` bytes: the image answer's own
-/// bound, which the caller's document shape defines.
-pub fn image_over_ssh<T: DeserializeOwned>(
+/// Ask one box for a message's images over SSH, within `limits`: one
+/// document in `T` per image of the record, in order.
+pub fn images_over_ssh<T: DeserializeOwned>(
     config: SshExecConfig,
-    question: &ConversationImageRequest,
-    maximum: usize,
-    timeout: Duration,
-) -> Result<T, CatalogError> {
-    ask(config, image_request(question)?, maximum, timeout)
+    question: &ConversationImagesRequest,
+    limits: &ImagesAnswerLimits,
+) -> Result<Vec<T>, CatalogError> {
+    let mut transport = send(config, images_request(question)?, limits.first_bytes_within)?;
+    decode_all(read_answers_moving(
+        &mut transport.reader,
+        limits.document_bytes,
+        limits.documents,
+        limits.idle,
+    )?)
 }
 
 fn ask<T: DeserializeOwned>(
-    mut config: SshExecConfig,
+    config: SshExecConfig,
     encoded: Vec<u8>,
     maximum: usize,
     timeout: Duration,
 ) -> Result<T, CatalogError> {
+    let mut transport = send(config, encoded, timeout)?;
+    decode(read_answer(&mut transport.reader, maximum)?)
+}
+
+/// Dial and send one request document; the reader's deadline is `timeout`
+/// from now.
+fn send(
+    mut config: SshExecConfig,
+    encoded: Vec<u8>,
+    timeout: Duration,
+) -> Result<SshTransportHalves, CatalogError> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| CatalogError::Request("conversation request timeout overflowed".into()))?;
@@ -177,7 +234,7 @@ fn ask<T: DeserializeOwned>(
         .close_write()
         .map_err(|error| CatalogError::Request(error.to_string()))?;
     transport.reader.set_absolute_deadline(Some(deadline));
-    decode(read_answer(&mut transport.reader, maximum)?)
+    Ok(transport)
 }
 
 #[cfg(test)]
@@ -256,13 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn an_image_request_names_the_session_the_conversation_and_the_place() {
+    fn an_images_request_names_the_session_the_conversation_and_the_record() {
         let document = sent(
-            &image_request(&ConversationImageRequest {
+            &images_request(&ConversationImagesRequest {
                 expected_fence: fence(),
                 expected_conversation_id: "conversation".into(),
                 record: 4_096,
-                index: 1,
             })
             .unwrap(),
         );
@@ -270,33 +326,51 @@ mod tests {
         assert_eq!(IMAGE_REQUEST_VERSION, 13);
         assert_eq!(
             document["request"],
-            serde_json::json!({ "conversation_image": {
+            serde_json::json!({ "conversation_images": {
                 "expected_fence": fence(),
                 "expected_conversation_id": "conversation",
                 "record": 4_096,
-                "index": 1,
             } })
         );
+    }
+
+    fn limits(document_bytes: usize, documents: usize) -> ImagesAnswerLimits {
+        ImagesAnswerLimits {
+            document_bytes,
+            documents,
+            first_bytes_within: Duration::from_secs(1),
+            idle: Duration::from_secs(1),
+        }
+    }
+
+    /// One document per image, each read within the bound its caller names,
+    /// which can be many ordinary frames; a refusal is the gateway's, typed.
+    #[test]
+    fn a_messages_images_are_read_one_document_each_within_their_bound() {
+        let large = serde_json::json!({ "data_b64": "A".repeat(2 * FRAME) });
+        let small = serde_json::json!({ "outcome": "unavailable" });
+        let bytes = [framed(&large), framed(&small)].concat();
+        let read: Vec<serde_json::Value> =
+            read_images(&mut bytes.as_slice(), &limits(3 * FRAME, 20)).unwrap();
+        assert_eq!(read, [large, small]);
+        assert!(matches!(
+            read_images::<serde_json::Value>(&mut bytes.as_slice(), &limits(FRAME, 20)),
+            Err(CatalogError::Response(_))
+        ));
+        assert!(matches!(
+            read_images::<serde_json::Value>(&mut bytes.as_slice(), &limits(3 * FRAME, 1)),
+            Err(CatalogError::Response(_))
+        ));
+        assert!(matches!(
+            read_images::<serde_json::Value>(&mut [].as_slice(), &limits(FRAME, 20)),
+            Err(CatalogError::Response(_))
+        ));
     }
 
     #[test]
     fn the_answer_is_read_in_the_callers_shape() {
         let answer = serde_json::json!({ "hub_conversation_version": 1, "outcome": "unchanged" });
-        let read: serde_json::Value = read(&mut framed(&answer).as_slice(), FRAME).unwrap();
-        assert_eq!(read, answer);
-    }
-
-    /// An image answer is larger than an ordinary frame; it is read within
-    /// the bound its caller names, and only within it.
-    #[test]
-    fn an_answer_is_read_within_the_bound_its_caller_names() {
-        let answer = serde_json::json!({ "data_b64": "A".repeat(2 * FRAME) });
-        let bytes = framed(&answer);
-        assert!(matches!(
-            read::<serde_json::Value>(&mut bytes.as_slice(), FRAME),
-            Err(CatalogError::Response(_))
-        ));
-        let read: serde_json::Value = read(&mut bytes.as_slice(), 3 * FRAME).unwrap();
+        let read: serde_json::Value = read(&mut framed(&answer).as_slice()).unwrap();
         assert_eq!(read, answer);
     }
 
@@ -315,7 +389,7 @@ mod tests {
                 in_reply_to_request_id: None,
             }),
         };
-        let error = read::<serde_json::Value>(&mut framed(&refused).as_slice(), FRAME).unwrap_err();
+        let error = read::<serde_json::Value>(&mut framed(&refused).as_slice()).unwrap_err();
         assert!(error.is_unsupported_protocol_version());
         assert_eq!(error.code(), "hmux_protocol_version_unsupported");
     }
@@ -330,7 +404,7 @@ mod tests {
             framed(&"not an object"),
         ] {
             assert!(matches!(
-                read::<std::collections::BTreeMap<String, String>>(&mut bytes.as_slice(), FRAME),
+                read::<std::collections::BTreeMap<String, String>>(&mut bytes.as_slice()),
                 Err(CatalogError::Response(_))
             ));
         }

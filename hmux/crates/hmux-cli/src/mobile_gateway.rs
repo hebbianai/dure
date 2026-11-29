@@ -596,8 +596,9 @@ enum GatewayRequest {
     /// Read one agent session's provider conversation, answered in the hub's
     /// conversation shape. A read: see [`conversation`].
     ConversationTranscript(conversation::ConversationTranscriptRequest),
-    /// Read one image a transcript answer named. A read: see [`conversation`].
-    ConversationImage(conversation::ConversationImageRequest),
+    /// Read the images of one message a transcript answer named. A read: see
+    /// [`conversation`].
+    ConversationImages(conversation::ConversationImagesRequest),
 }
 
 #[derive(Debug, Eq, PartialEq, Deserialize)]
@@ -797,7 +798,7 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
             }
             GatewayRequest::ResolveSession(_)
             | GatewayRequest::ConversationTranscript(_)
-            | GatewayRequest::ConversationImage(_) => false,
+            | GatewayRequest::ConversationImages(_) => false,
         },
         GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY => match &document.request {
             GatewayRequest::ListSessions => true,
@@ -847,7 +848,7 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
             matches!(document.request, GatewayRequest::ConversationTranscript(_))
         }
         hmux_ssh_transport::conversation::IMAGE_REQUEST_VERSION => {
-            matches!(document.request, GatewayRequest::ConversationImage(_))
+            matches!(document.request, GatewayRequest::ConversationImages(_))
         }
         _ => false,
     }
@@ -2518,11 +2519,11 @@ where
             return Ok(());
         }
         FirstDocument::Request {
-            request: GatewayRequest::ConversationImage(request),
+            request: GatewayRequest::ConversationImages(request),
             ..
         } => {
             // No forced-command gate: a read, like the transcript.
-            let answer = conversation::conversation_image(
+            let answer = conversation::conversation_images(
                 catalog,
                 &request,
                 session_identifier,
@@ -2530,12 +2531,7 @@ where
             )
             .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
             let mut guard = lock_sink(&sink)?;
-            write_gateway_document_within(
-                guard.output_mut(),
-                &answer,
-                "a conversation image",
-                dure_hub_protocol::conversation::MAX_IMAGE_RESULT_BYTES,
-            )?;
+            conversation::write_images(guard.output_mut(), &answer)?;
             return Ok(());
         }
         FirstDocument::Refused(refusal) => return Err(refuse(&sink, refusal)),
@@ -6115,11 +6111,11 @@ mod tests {
         ));
     }
 
-    /// The conversation image owns the current ceiling; older and future
-    /// request versions must not admit it, so a gateway that predates it
-    /// refuses it as an unsupported version, and it names no path.
+    /// A message's images own the current ceiling; older and future request
+    /// versions must not admit them, so a gateway that predates them refuses
+    /// them as an unsupported version, and the request names no path.
     #[test]
-    fn a_conversation_image_is_admitted_only_at_the_current_ceiling() {
+    fn conversation_images_are_admitted_only_at_the_current_ceiling() {
         assert_eq!(
             GATEWAY_REQUEST_VERSION_MAXIMUM,
             hmux_ssh_transport::conversation::IMAGE_REQUEST_VERSION
@@ -6128,27 +6124,26 @@ mod tests {
             "expected_fence": fence(),
             "expected_conversation_id": "conversation",
             "record": 4_096,
-            "index": 1,
         });
         for version in GATEWAY_REQUEST_VERSION_MINIMUM..=GATEWAY_REQUEST_VERSION_MAXIMUM + 1 {
             let document = serde_json::json!({
                 "gateway_request_version": version,
-                "request": { "conversation_image": image },
+                "request": { "conversation_images": image },
             });
             let classified = classify_first_document(&serde_json::to_vec(&document).unwrap());
             if version == GATEWAY_REQUEST_VERSION_MAXIMUM {
                 let FirstDocument::Request {
-                    request: GatewayRequest::ConversationImage(request),
+                    request: GatewayRequest::ConversationImages(request),
                     ..
                 } = classified
                 else {
-                    panic!("the current ceiling must admit a conversation image");
+                    panic!("the current ceiling must admit conversation images");
                 };
                 assert_eq!(request.expected_conversation_id, "conversation");
-                assert_eq!((request.record, request.index), (4_096, 1));
+                assert_eq!(request.record, 4_096);
             } else {
                 let FirstDocument::Refused(refusal) = classified else {
-                    panic!("version {version} must not admit a conversation image");
+                    panic!("version {version} must not admit conversation images");
                 };
                 assert_eq!(refusal.code, ErrorCode::UnsupportedProtocolVersion);
             }
@@ -6157,7 +6152,7 @@ mod tests {
         with_path["path"] = "/home/someone/.claude/projects/x.jsonl".into();
         let unknown = serde_json::json!({
             "gateway_request_version": GATEWAY_REQUEST_VERSION_MAXIMUM,
-            "request": { "conversation_image": with_path },
+            "request": { "conversation_images": with_path },
         });
         assert!(matches!(
             classify_first_document(&serde_json::to_vec(&unknown).unwrap()),

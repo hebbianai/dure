@@ -20,7 +20,7 @@ use hmux_session_protocol::{
     Detach, ErrorCode, ErrorFrame, FrameBody, FrameCodec, FrameLimits, InputReceiptState,
     PROTOCOL_V1, RetryPosture, SessionFence, WireFrame,
 };
-use hmux_ssh_transport::conversation::{self, ConversationImageRequest};
+use hmux_ssh_transport::conversation::{self, ConversationImagesRequest, ImagesAnswerLimits};
 use hmux_ssh_transport::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, RemoteHostLiveness, RemoteSessionClass,
     RemoteSessionInputRequest, RemoteUnpresentedCreationAbandonRequest, SessionRetirementPolicy,
@@ -79,10 +79,15 @@ enum Behaviour {
     ManagedStopReconcileWrongRunnerFence,
     /// Apply the request but lose its receipt before SSH close.
     ManagedStopNoReceipt,
-    /// Answer a conversation image request with an answer the size of the
-    /// largest image, many ordinary frames long.
-    ConversationImage,
+    /// Answer a message's images request with two documents, the first the
+    /// size of the largest image, sent in pieces that together take longer
+    /// than the answer's first bytes had.
+    ConversationImages,
 }
+
+/// The pieces a paced answer is sent in, and the pause between them.
+const PACED_PIECE_BYTES: usize = 1024 * 1024;
+const PACED_GAP: Duration = Duration::from_millis(200);
 
 /// The largest image answer's base64, as a server sends it: 10 MiB decoded.
 const LARGEST_IMAGE_B64_BYTES: usize = (10 * 1024 * 1024usize).div_ceil(3) * 4;
@@ -246,7 +251,7 @@ impl Handler for FakeGateway {
             | Behaviour::ManagedStopReconcile
             | Behaviour::ManagedStopReconcileWrongRunnerFence
             | Behaviour::ManagedStopNoReceipt
-            | Behaviour::ConversationImage => {
+            | Behaviour::ConversationImages => {
                 let mut request = self.observed.request_bytes.lock().expect("request lock");
                 request.extend_from_slice(data);
                 let complete = request
@@ -463,12 +468,37 @@ impl Handler for FakeGateway {
                             session.close(channel)?;
                             return Ok(());
                         }
-                        Behaviour::ConversationImage => serde_json::json!({
-                            "hub_conversation_version": 1,
-                            "outcome": "image",
-                            "media_type": "image/png",
-                            "data_b64": "A".repeat(LARGEST_IMAGE_B64_BYTES),
-                        }),
+                        Behaviour::ConversationImages => {
+                            let answer = [
+                                serde_json::json!({
+                                    "hub_conversation_version": 1,
+                                    "outcome": "image",
+                                    "media_type": "image/png",
+                                    "data_b64": "A".repeat(LARGEST_IMAGE_B64_BYTES),
+                                }),
+                                serde_json::json!({
+                                    "hub_conversation_version": 1,
+                                    "outcome": "unavailable",
+                                }),
+                            ]
+                            .iter()
+                            .flat_map(|document| {
+                                let payload = serde_json::to_vec(document).unwrap();
+                                [(payload.len() as u32).to_be_bytes().to_vec(), payload].concat()
+                            })
+                            .collect::<Vec<u8>>();
+                            let handle = session.handle();
+                            tokio::spawn(async move {
+                                for piece in answer.chunks(PACED_PIECE_BYTES) {
+                                    let _ = handle.data(channel, piece.to_vec()).await;
+                                    tokio::time::sleep(PACED_GAP).await;
+                                }
+                                let _ = handle.exit_status_request(channel, 0).await;
+                                let _ = handle.eof(channel).await;
+                                let _ = handle.close(channel).await;
+                            });
+                            return Ok(());
+                        }
                         Behaviour::Echo
                         | Behaviour::NotInstalled
                         | Behaviour::BoundedCommand
@@ -1079,13 +1109,13 @@ fn exact_session_input_uses_a_typed_v5_no_pty_transaction() {
     );
 }
 
-/// An image answer is many times one ordinary frame. It crosses a real SSH
-/// channel whole, read within the bound its caller names, and the request
-/// names the session, the conversation and the place.
+/// A message's images cross a real SSH channel whole, one document each:
+/// the largest image is many ordinary frames, and the whole answer takes
+/// longer than its first bytes had, which is allowed while it keeps moving.
 #[test]
-fn a_conversation_image_answer_larger_than_a_frame_crosses_real_ssh() {
-    let fixture = start(Behaviour::ConversationImage);
-    let request = ConversationImageRequest {
+fn a_messages_images_cross_real_ssh_while_they_keep_moving() {
+    let fixture = start(Behaviour::ConversationImages);
+    let request = ConversationImagesRequest {
         expected_fence: SessionFence {
             workspace_id: "remote-workspace".into(),
             session_id: "remote-session".into(),
@@ -1097,38 +1127,43 @@ fn a_conversation_image_answer_larger_than_a_frame_crosses_real_ssh() {
         },
         expected_conversation_id: "conversation-1".into(),
         record: 4_096,
-        index: 1,
     };
-    let answer: serde_json::Value = conversation::image_over_ssh(
+    let limits = ImagesAnswerLimits {
+        document_bytes: LARGEST_IMAGE_B64_BYTES + 4 * 1024,
+        documents: 20,
+        first_bytes_within: Duration::from_secs(1),
+        idle: Duration::from_secs(5),
+    };
+    let pieces = LARGEST_IMAGE_B64_BYTES.div_ceil(PACED_PIECE_BYTES) as u32;
+    assert!(PACED_GAP * pieces > 2 * limits.first_bytes_within);
+    let answers: Vec<serde_json::Value> = conversation::images_over_ssh(
         config_for(&fixture, &fixture.host_fingerprint),
         &request,
-        LARGEST_IMAGE_B64_BYTES + 4 * 1024,
-        Duration::from_secs(30),
+        &limits,
     )
-    .expect("the whole image answer crosses the channel");
-    assert_eq!(answer["outcome"], "image");
+    .expect("the whole answer crosses the channel");
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0]["outcome"], "image");
     assert_eq!(
-        answer["data_b64"].as_str().map(str::len),
+        answers[0]["data_b64"].as_str().map(str::len),
         Some(LARGEST_IMAGE_B64_BYTES)
     );
+    assert_eq!(answers[1]["outcome"], "unavailable");
     assert!(LARGEST_IMAGE_B64_BYTES > 10 * FrameLimits::default().max_frame_bytes);
     assert!(
         !fixture.observed.requested_pty.load(Ordering::Acquire),
-        "an image read must not request an SSH PTY"
+        "an images read must not request an SSH PTY"
     );
     let sent = fixture.observed.request_bytes.lock().expect("request lock");
     let value: serde_json::Value = serde_json::from_slice(&sent[4..]).unwrap();
     assert_eq!(value["gateway_request_version"], 13);
     assert_eq!(
-        value["request"]["conversation_image"]["expected_conversation_id"],
-        "conversation-1"
-    );
-    assert_eq!(
-        (
-            &value["request"]["conversation_image"]["record"],
-            &value["request"]["conversation_image"]["index"]
-        ),
-        (&serde_json::json!(4_096), &serde_json::json!(1))
+        value["request"]["conversation_images"],
+        serde_json::json!({
+            "expected_fence": request.expected_fence,
+            "expected_conversation_id": "conversation-1",
+            "record": 4_096,
+        })
     );
 }
 

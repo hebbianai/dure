@@ -1,5 +1,5 @@
 //! The phone's Chat for an agent on this server: `conversation_transcript`
-//! and `conversation_image` served by the real gateway binary for a real
+//! and `conversation_images` served by the real gateway binary for a real
 //! managed Host, reading the provider transcript from a disposable home.
 
 use super::*;
@@ -124,20 +124,27 @@ impl AgentFixture {
         }))
     }
 
-    fn image_request(&self, conversation: &str, record: u64, index: u32) -> serde_json::Value {
-        serde_json::json!({
-            "gateway_request_version": 13,
-            "request": { "conversation_image": {
-                "expected_fence": self.fence(),
-                "expected_conversation_id": conversation,
-                "record": record,
-                "index": index,
-            } },
-        })
-    }
-
-    fn ask_image(&self, conversation: &str, record: u64, index: u32) -> serde_json::Value {
-        self.request(self.image_request(conversation, record, index))
+    /// Ask for a message's images; the gateway's documents, in order.
+    fn ask_images(&self, conversation: &str, record: u64) -> std::process::Output {
+        let home = self.home();
+        let output = gateway_request_output_with_environment(
+            &self.discovery_root,
+            serde_json::json!({
+                "gateway_request_version": 13,
+                "request": { "conversation_images": {
+                    "expected_fence": self.fence(),
+                    "expected_conversation_id": conversation,
+                    "record": record,
+                } },
+            }),
+            &self.environment(&home),
+        );
+        assert!(
+            output.status.success(),
+            "mobile-gateway request failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
     }
 
     fn request(&self, document: serde_json::Value) -> serde_json::Value {
@@ -254,8 +261,7 @@ fn a_server_session_is_read_by_its_fence_from_an_account_profile() {
         &fixture.environment(&home),
     );
     let decoded: serde_json::Value =
-        hmux_ssh_transport::conversation::read(&mut encoded.stdout.as_slice(), 1024 * 1024)
-            .unwrap();
+        hmux_ssh_transport::conversation::read(&mut encoded.stdout.as_slice()).unwrap();
     assert_eq!(texts(&decoded), ["Fix the build", "Done."]);
 }
 
@@ -267,11 +273,14 @@ fn a_pasted_image_is_named_by_the_transcript_and_read_by_its_place() {
     let offsets = fixture.write_records(&[
         serde_json::json!({
             "type": "user",
-            "imagePasteIds": [1],
+            "imagePasteIds": [1, 2],
             "message": { "role": "user", "content": [
-                { "type": "text", "text": "[Image #1] [Image #9] what is this" },
+                { "type": "text", "text": "[Image #1] [Image #2] [Image #9] what is this" },
                 { "type": "image", "source": {
                     "type": "base64", "media_type": "image/png", "data": PNG_960_540,
+                } },
+                { "type": "image", "source": {
+                    "type": "base64", "media_type": "image/svg+xml", "data": "PHN2Zz4=",
                 } },
             ] },
         }),
@@ -282,54 +291,72 @@ fn a_pasted_image_is_named_by_the_transcript_and_read_by_its_place() {
     // The words stay as written; the phone places the image for its token.
     assert_eq!(
         texts(&answer),
-        ["[Image #1] [Image #9] what is this", "A chart."]
+        ["[Image #1] [Image #2] [Image #9] what is this", "A chart."]
     );
     assert_eq!(
         answer["entries"][0]["images"],
-        serde_json::json!([{
-            "record": offsets[0],
-            "index": 0,
-            "media_type": "image/png",
-            "byte_size": 29,
-            "width": 960,
-            "height": 540,
-            "paste_id": 1,
-        }])
+        serde_json::json!([
+            {
+                "record": offsets[0],
+                "index": 0,
+                "media_type": "image/png",
+                "byte_size": 29,
+                "width": 960,
+                "height": 540,
+                "paste_id": 1,
+            },
+            {
+                "record": offsets[0],
+                "index": 1,
+                "media_type": "image/svg+xml",
+                "byte_size": 5,
+                "paste_id": 2,
+            },
+        ])
     );
     assert!(answer["entries"][1].get("images").is_none(), "{answer}");
 
-    let image = fixture.ask_image(CONVERSATION, offsets[0], 0);
-    assert_eq!(image["hub_conversation_version"], 1, "{image}");
-    assert_eq!(image["outcome"], "image", "{image}");
-    assert_eq!(image["media_type"], "image/png");
-    assert_eq!(image["data_b64"], PNG_960_540);
+    // Both images of the message, in their places, in one answer: the
+    // second's place holds a type the phone doesn't show.
+    let images = catalog_documents(&fixture.ask_images(CONVERSATION, offsets[0]).stdout);
+    assert_eq!(images.len(), 2, "{images:?}");
+    assert_eq!(images[0]["hub_conversation_version"], 1);
+    assert_eq!(images[0]["outcome"], "image");
+    assert_eq!(images[0]["media_type"], "image/png");
+    assert_eq!(images[0]["data_b64"], PNG_960_540);
+    assert_eq!(images[1]["outcome"], "unavailable");
 
-    // The shared native reader decodes the real gateway's image answer.
-    let home = fixture.home();
-    let encoded = gateway_request_output_with_environment(
-        &fixture.discovery_root,
-        fixture.image_request(CONVERSATION, offsets[0], 0),
-        &fixture.environment(&home),
-    );
-    let decoded: serde_json::Value = hmux_ssh_transport::conversation::read(
-        &mut encoded.stdout.as_slice(),
-        dure_hub_protocol::conversation::MAX_IMAGE_RESULT_BYTES,
+    // The shared native reader decodes the real gateway's answer.
+    let decoded: Vec<serde_json::Value> = hmux_ssh_transport::conversation::read_images(
+        &mut fixture
+            .ask_images(CONVERSATION, offsets[0])
+            .stdout
+            .as_slice(),
+        &hmux_ssh_transport::conversation::ImagesAnswerLimits {
+            document_bytes: dure_hub_protocol::conversation::MAX_IMAGE_RESULT_BYTES,
+            documents: dure_hub_protocol::conversation::MAX_ENTRY_IMAGES,
+            first_bytes_within: Duration::from_secs(1),
+            idle: Duration::from_secs(1),
+        },
     )
     .unwrap();
-    assert_eq!(decoded, image);
+    assert_eq!(decoded, images);
 
-    // No image there.
-    let past = fixture.ask_image(CONVERSATION, offsets[0], 1);
-    assert_eq!(past["outcome"], "unavailable", "{past}");
     // Not the person's message, or not where a record starts.
     for record in [offsets[1], offsets[0] + 1] {
-        let refused = fixture.ask_image(CONVERSATION, record, 0);
-        assert_eq!(refused["code"], "transcript_unavailable", "{refused}");
-        assert!(refused.get("data_b64").is_none());
+        let refused = catalog_documents(&fixture.ask_images(CONVERSATION, record).stdout);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0]["code"], "transcript_unavailable", "{refused:?}");
+        assert!(refused[0].get("data_b64").is_none());
     }
     // Another conversation's place is not read.
-    let moved = fixture.ask_image("4f1c2d3e-0000-4000-8000-000000000000", offsets[0], 0);
-    assert_eq!(moved["code"], "identity_changed", "{moved}");
+    let moved = catalog_documents(
+        &fixture
+            .ask_images("4f1c2d3e-0000-4000-8000-000000000000", offsets[0])
+            .stdout,
+    );
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["code"], "identity_changed", "{moved:?}");
 }
 
 #[test]

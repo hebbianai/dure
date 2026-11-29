@@ -19,12 +19,13 @@
 //!   Dure's account profiles under this user's home. Its entries name the
 //!   images the person attached, by reference, and its answers are the
 //!   reader's own (`dure_provider_transcript::hub`), as on the desktop.
-//! - **An image** is read from the conversation the Host observes now, and
-//!   only when it is the one the phone's transcript answer was from: a
-//!   record's place means nothing in another transcript. Only the person's
-//!   own message is read, each image bounded to what one image answer
-//!   carries. Each request is its own gateway process, so a message's
-//!   thumbnails cost one read of its record each.
+//! - **A message's images** are read from the conversation the Host observes
+//!   now, and only when it is the one the phone's transcript answer was
+//!   from: a record's place means nothing in another transcript. Only the
+//!   person's own message is read, once for all of its images, each bounded
+//!   to what one image answer carries, and written as one document each, in
+//!   order ([`write_images`]). So a message's thumbnails cost one gateway
+//!   process, one Host inspection and one read of its record.
 //! - **`unchanged`** is decided by [`ConversationCursor::same_turns_as`], the
 //!   hub's own rule, and only while the Host reports runtime state; then the
 //!   provider file is not read at all.
@@ -43,7 +44,7 @@
 use super::{GatewayRefusal, local_fence, validate_gateway_identifier};
 use dure_hub_protocol::conversation::{
     ConversationCursor, ConversationRefusal, HubConversationImageResult,
-    HubConversationTranscriptResult, TranscriptParts,
+    HubConversationTranscriptResult, MAX_IMAGE_RESULT_BYTES, TranscriptParts,
 };
 use dure_provider_transcript::{
     ProviderConversationTranscript, ProviderStateRoots, TranscriptImage, hub,
@@ -57,7 +58,11 @@ use std::path::PathBuf;
 
 pub(super) type ConversationTranscriptRequest =
     hmux_ssh_transport::conversation::ConversationTranscriptRequest<ConversationCursor>;
-pub(super) use hmux_ssh_transport::conversation::ConversationImageRequest;
+pub(super) use hmux_ssh_transport::conversation::ConversationImagesRequest;
+
+/// What a message's images request is answered with: the record's images,
+/// each in its place, or why there are none.
+pub(super) type ImagesAnswer = Result<Vec<Option<TranscriptImage>>, HubConversationImageResult>;
 
 /// The providers whose transcript this box reads.
 const CONVERSATION_PROVIDERS: [&str; 2] = ["claude", "codex"];
@@ -349,31 +354,31 @@ pub(super) fn conversation_transcript(
     )
 }
 
-/// Serve one conversation image request: the `index`th image of the
-/// person's message whose record starts at byte `record`, from the
-/// conversation the request expects.
+/// Serve one message's images request: the images of the person's message
+/// whose record starts at byte `record`, from the conversation the request
+/// expects.
 ///
 /// `Err` is the gateway's own typed refusal, as for the transcript.
-pub(super) fn conversation_image(
+pub(super) fn conversation_images(
     catalog: &LocalSessionCatalog,
-    request: &ConversationImageRequest,
+    request: &ConversationImagesRequest,
     pinned_session: Option<&str>,
     pinned_workspace: Option<&str>,
-) -> Result<HubConversationImageResult, RequestRefusal> {
+) -> Result<ImagesAnswer, RequestRefusal> {
     let observed = match observe(
         catalog,
-        "conversation image",
+        "conversation images",
         &request.expected_fence,
         &[("conversation id", &request.expected_conversation_id)],
         pinned_session,
         pinned_workspace,
     )? {
         Ok(observed) => observed,
-        Err((code, detail)) => return Ok(HubConversationImageResult::refused(code, detail)),
+        Err((code, detail)) => return Ok(Err(HubConversationImageResult::refused(code, detail))),
     };
-    Ok(image_answer(
-        &observed,
-        request,
+    Ok(hub::record_images(
+        observed.conversation_ids(),
+        &request.expected_conversation_id,
         |provider, conversation_id| {
             let (roots, profiles) = this_users_state(provider)?;
             let path = dure_provider_transcript::newest_conversation_file(
@@ -387,21 +392,28 @@ pub(super) fn conversation_image(
     ))
 }
 
-/// Answer an image request from what the Host observed. `read` reads the
-/// record's images (provider, conversation id); it is not called for
-/// another conversation.
-fn image_answer(
-    observed: &ObservedAgent,
-    request: &ConversationImageRequest,
-    read: impl FnOnce(&str, &str) -> Result<Vec<Option<TranscriptImage>>, String>,
-) -> HubConversationImageResult {
-    match hub::record_images(
-        observed.conversation_ids(),
-        &request.expected_conversation_id,
-        read,
-    ) {
-        Ok(images) => hub::image_answer(&images, request.index),
-        Err(refused) => refused,
+/// Write the answer: one document per place of the record's images, in
+/// order, each within one image answer's bound, or the one refusal. Each
+/// document is made as it is written, so one image is copied at a time. A
+/// record that holds no images still answers, that it holds none to show.
+pub(super) fn write_images<W: std::io::Write>(
+    output: &mut W,
+    answer: &ImagesAnswer,
+) -> Result<(), crate::CliError> {
+    let write = |output: &mut W, document: &HubConversationImageResult| {
+        super::write_gateway_document_within(
+            output,
+            document,
+            "a conversation image",
+            MAX_IMAGE_RESULT_BYTES,
+        )
+    };
+    match answer {
+        Ok(images) if !images.is_empty() => images
+            .iter()
+            .try_for_each(|place| write(output, &hub::place_answer(place.as_ref()))),
+        Ok(_) => write(output, &HubConversationImageResult::unavailable()),
+        Err(refused) => write(output, refused),
     }
 }
 
@@ -448,8 +460,8 @@ fn owned_by_this_user(_metadata: &std::fs::Metadata) -> bool {
 mod tests {
     use super::*;
     use dure_hub_protocol::conversation::{
-        ConversationImage, ImageOutcome, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_TEXT_BYTES,
-        MAX_IMAGE_RESULT_BYTES, TranscriptOutcome,
+        ConversationImage, ImageOutcome, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES,
+        MAX_ENTRY_TEXT_BYTES, TranscriptOutcome,
     };
     use dure_provider_transcript::{
         ConversationTurnRole, ProviderTranscriptAttachment, ProviderTranscriptEntry,
@@ -593,86 +605,71 @@ mod tests {
         assert!(answer.entries[1].images.is_empty());
     }
 
-    fn image_request(conversation: &str, index: u32) -> ConversationImageRequest {
-        ConversationImageRequest {
-            expected_fence: SessionFence {
-                session_id: "session-1".into(),
-                workspace_id: "workspace-1".into(),
-                runner_principal: "server-user".into(),
-                runner_instance: "runner-1".into(),
-                channel_epoch: 1,
-                host_instance_id: "host-1".into(),
-                terminal_epoch: "terminal-1".into(),
+    /// What the phone reads back from what was written.
+    fn read_back(written: &[u8]) -> Vec<HubConversationImageResult> {
+        hmux_ssh_transport::conversation::read_images(
+            &mut &written[..],
+            &hmux_ssh_transport::conversation::ImagesAnswerLimits {
+                document_bytes: MAX_IMAGE_RESULT_BYTES,
+                documents: MAX_ENTRY_IMAGES,
+                first_bytes_within: std::time::Duration::from_secs(1),
+                idle: std::time::Duration::from_secs(1),
             },
-            expected_conversation_id: conversation.into(),
-            record: 512,
-            index,
-        }
+        )
+        .expect("the phone reads the answer")
     }
 
-    /// An image is read only from the conversation the Host observes now,
-    /// the one the phone's answer was from, at the place the request names.
+    /// One document per place of the record, in order; a refusal or a record
+    /// with nothing to show still answers.
     #[test]
-    fn an_image_is_read_only_from_the_conversation_the_answer_named() {
+    fn a_messages_images_are_written_one_document_per_place() {
         let png = TranscriptImage {
             mime: "image/png".into(),
             data_b64: "iVBORw0KGgo=".into(),
         };
-        let answer = image_answer(
-            &observed(3),
-            &image_request("conversation-1", 1),
-            |provider, conversation| {
-                assert_eq!((provider, conversation), ("claude", "conversation-1"));
-                Ok(vec![None, Some(png.clone())])
-            },
-        );
+        let mut written = Vec::new();
+        write_images(&mut written, &Ok(vec![Some(png), None])).unwrap();
         assert_eq!(
-            answer,
-            HubConversationImageResult::image("image/png", "iVBORw0KGgo=")
+            read_back(&written),
+            [
+                HubConversationImageResult::image("image/png", "iVBORw0KGgo="),
+                HubConversationImageResult::unavailable(),
+            ]
         );
-        let none_there = image_answer(&observed(3), &image_request("conversation-1", 0), |_, _| {
-            Ok(vec![None, Some(png.clone())])
-        });
-        assert_eq!(none_there.outcome, ImageOutcome::Unavailable);
 
-        let moved = image_answer(&observed(3), &image_request("conversation-0", 1), |_, _| {
-            panic!("another conversation's transcript must not be read")
-        });
-        assert_eq!(moved.code, Some(ConversationRefusal::IdentityChanged));
+        let refused = HubConversationImageResult::refused(
+            ConversationRefusal::IdentityChanged,
+            "The agent is on another conversation now",
+        );
+        let mut written = Vec::new();
+        write_images(&mut written, &Err(refused.clone())).unwrap();
+        assert_eq!(read_back(&written), [refused]);
 
-        let unreported = ObservedAgent::from_host("terminal-1", None, None);
-        let unknown = image_answer(&unreported, &image_request("conversation-1", 1), |_, _| {
-            panic!("no conversation is known for this process")
-        });
-        assert_eq!(unknown.code, Some(ConversationRefusal::ConversationUnknown));
+        let mut written = Vec::new();
+        write_images(&mut written, &Ok(Vec::new())).unwrap();
+        assert_eq!(read_back(&written)[0].outcome, ImageOutcome::Unavailable);
     }
 
     /// The largest image an answer carries is written in its own bound, which
     /// one ordinary gateway frame could not hold.
     #[test]
     fn the_largest_image_answer_fits_its_own_frame() {
-        let largest = HubConversationImageResult::image(
-            "image/png",
-            "A".repeat(
+        let largest = TranscriptImage {
+            mime: "image/png".into(),
+            data_b64: "A".repeat(
                 usize::try_from(MAX_CONVERSATION_IMAGE_BYTES)
                     .unwrap()
                     .div_ceil(3)
                     * 4,
             ),
-        );
+        };
+        let document = hub::place_answer(Some(&largest));
         let mut written = Vec::new();
-        assert!(super::super::write_gateway_document(&mut written, &largest, "an image").is_err());
-        super::super::write_gateway_document_within(
-            &mut written,
-            &largest,
-            "an image",
-            MAX_IMAGE_RESULT_BYTES,
-        )
-        .expect("one image frame");
-        let read: HubConversationImageResult =
-            hmux_ssh_transport::conversation::read(&mut written.as_slice(), MAX_IMAGE_RESULT_BYTES)
-                .expect("the phone reads it back");
-        assert_eq!(read, largest);
+        assert!(super::super::write_gateway_document(&mut written, &document, "an image").is_err());
+        write_images(&mut written, &Ok(vec![Some(largest), None])).unwrap();
+        let read = read_back(&written);
+        assert_eq!(read[0], document);
+        assert_eq!(read[1].outcome, ImageOutcome::Unavailable);
     }
 
     #[test]

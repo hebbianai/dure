@@ -135,4 +135,13 @@ fn one_place_of_a_record_answers_its_bytes_or_unavailable() {
         image_answer(&images, 9),
         HubConversationImageResult::unavailable()
     );
+    // One place, as a record's images are answered one document each.
+    assert_eq!(
+        place_answer(images[1].as_ref()),
+        HubConversationImageResult::image("image/png", PNG)
+    );
+    assert_eq!(
+        place_answer(None),
+        HubConversationImageResult::unavailable()
+    );
 }

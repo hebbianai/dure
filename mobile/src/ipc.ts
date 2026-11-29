@@ -1186,23 +1186,13 @@ export const ipc = {
     }),
 
   /**
-   * The bytes of one image a server's transcript answer named, asked of the
-   * server itself over this phone's SSH connection, in the same answer shape
-   * as `hubConversationImage`.
+   * The images of one message a server's transcript answer named, asked of
+   * the server itself over this phone's SSH connection: one answer per image
+   * of the record at byte `record`, in order, each in the shape of
+   * `hubConversationImage`, or the one refusal.
    */
-  sshConversationImage: (
-    serverId: string,
-    session: RemoteSession,
-    conversationId: string,
-    image: Pick<ConversationImage, "record" | "index">,
-  ) =>
-    invoke<ConversationImageAnswer>("ssh_conversation_image", {
-      serverId,
-      session,
-      conversationId,
-      record: image.record,
-      index: image.index,
-    }),
+  sshConversationImages: (serverId: string, session: RemoteSession, conversationId: string, record: number) =>
+    invoke<ConversationImageAnswer[]>("ssh_conversation_images", { serverId, session, conversationId, record }),
 
   /**
    * Type one prompt into an agent on a server through its Host's idle-only

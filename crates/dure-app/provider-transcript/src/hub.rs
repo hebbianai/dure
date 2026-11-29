@@ -95,18 +95,26 @@ pub fn record_images(
     })
 }
 
-/// The answer for the `index`th of a record's images: its bytes, or
-/// `unavailable` when that place holds none the phone can show.
+/// The answer for the `index`th of a record's images.
 #[must_use]
 pub fn image_answer(images: &[Option<TranscriptImage>], index: u32) -> HubConversationImageResult {
-    match usize::try_from(index)
-        .ok()
-        .and_then(|index| images.get(index))
-    {
-        Some(Some(image)) => {
+    place_answer(
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| images.get(index))
+            .and_then(Option::as_ref),
+    )
+}
+
+/// The answer for one place of a record's images: its bytes, or
+/// `unavailable` when it holds none the phone can show.
+#[must_use]
+pub fn place_answer(place: Option<&TranscriptImage>) -> HubConversationImageResult {
+    match place {
+        Some(image) => {
             HubConversationImageResult::image(image.mime.clone(), image.data_b64.clone())
         }
-        _ => HubConversationImageResult::unavailable(),
+        None => HubConversationImageResult::unavailable(),
     }
 }
 

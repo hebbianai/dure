@@ -647,13 +647,11 @@ vi.mock("@tauri-apps/api/core", () => ({
             runtime_revision: 1,
           },
         });
-      case "ssh_conversation_image":
-        return Promise.resolve({
-          hub_conversation_version: 1,
-          outcome: "image",
-          media_type: "image/png",
-          data_b64: "iVBORw0KGgo=",
-        });
+      case "ssh_conversation_images":
+        return Promise.resolve([
+          { hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
+          { hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
+        ]);
       case "hub_agent_chat_timeline":
         return Promise.resolve({
           outcome: "timeline",
@@ -1222,23 +1220,27 @@ describe("세션 출력 배선", () => {
     }];
     sshFirstEntry = {
       role: "user",
-      text: "[Image #1] Deploy the fix",
-      images: [{ record: 4096, index: 0, media_type: "image/png", byte_size: 8, paste_id: 1 }],
+      text: "[Image #1] [Image #2] Deploy the fix",
+      images: [
+        { record: 4096, index: 0, media_type: "image/png", byte_size: 8, paste_id: 1 },
+        { record: 4096, index: 1, media_type: "image/png", byte_size: 8, paste_id: 2 },
+      ],
     };
     const root = await openTerminal();
 
-    await vi.waitFor(() => expect(root.querySelector(".chat__image-picture")).not.toBeNull());
-    const asked = invocations.find((entry) => entry.command === "ssh_conversation_image");
-    expect(asked?.args).toMatchObject({
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__image-picture")).toHaveLength(2));
+    // One read of the message's record for both of its thumbnails.
+    const asked = invocations.filter((entry) => entry.command === "ssh_conversation_images");
+    expect(asked).toHaveLength(1);
+    expect(asked[0].args).toEqual({
       serverId: "lab",
-      session: { session_id: SESSION_ID },
+      session: expect.objectContaining({ session_id: SESSION_ID }),
       conversationId: "server-conversation",
       record: 4096,
-      index: 0,
     });
     expect(invocations.map((entry) => entry.command)).not.toContain("hub_conversation_image");
     expect(root.textContent).toContain("Deploy the fix");
-    expect(root.textContent).not.toContain("[Image #1]");
+    expect(root.textContent).not.toContain("[Image #");
   });
 
   it("gives way to the terminal when the server's Dure CLI predates Chat", async () => {
