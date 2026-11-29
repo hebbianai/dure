@@ -23,14 +23,15 @@ function gitResult(root, args) {
   });
 }
 
+/** Both streams: merge-tree reports a conflict on stdout, and an unrelated
+ *  stderr warning must not hide it. */
 function failed(result) {
   return {
     status: "failed",
-    detail:
-      result.error?.message ||
-      result.stderr?.trim() ||
-      result.stdout?.trim() ||
-      "",
+    detail: [result.error?.message, result.stderr, result.stdout]
+      .map((text) => text?.trim())
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 

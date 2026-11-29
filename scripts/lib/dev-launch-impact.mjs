@@ -72,6 +72,7 @@ export const DEV_PARENT_SOURCE_PATHS = Object.freeze([
   "scripts/lib/durable-file.mjs",
   "scripts/lib/dure-home.mjs",
   "scripts/lib/git-environment.mjs",
+  "scripts/lib/git-integration.mjs",
   "scripts/lib/hmux-dev-build-inputs.mjs",
   "scripts/lib/dev-node-tool.mjs",
   "scripts/lib/owner-only-state.mjs",
