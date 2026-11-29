@@ -113,7 +113,7 @@ function AgentTeamRow({
 			<AgentRow
 				row={agentRowModel(facts)}
 				variant="line"
-				onSelect={revealAgent}
+				onSelect={(id) => revealAgent(id)}
 			/>
 		</li>
 	);

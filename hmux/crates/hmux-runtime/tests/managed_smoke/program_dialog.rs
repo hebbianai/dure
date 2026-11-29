@@ -110,6 +110,86 @@ fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
     fixture.stop("fresh-dialog");
 }
 
+/// A writer surface, as `hmux command-input` attaches one.
+fn writer(fixture: &UnixAgentPromptFixture) -> TerminalSurfaceAttachment {
+    TerminalSurfaceAttachment::from_connection(
+        fixture
+            .created
+            .session()
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// A key batch that ends in Enter (`dure send-keys … y Enter`) is one
+/// draft-guarded write: it never types into a dialog the program reports
+/// open, and a batch that waits is written whole once the program reports
+/// it closed.
+#[test]
+fn a_guarded_key_batch_waits_out_a_dialog_the_program_reports_open() {
+    let fixture = UnixAgentPromptFixture::with_provider_script("guarded-keys", &dialog_provider());
+    fixture.report_waiting_with_identity(None);
+    fs::write(marker(&fixture, "open"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
+    let keys = || {
+        [("y", "KeyY"), ("Enter", "Enter")]
+            .map(|(key, code)| terminal_state_protocol::KeyInputIntent {
+                key: key.into(),
+                code: code.into(),
+                modifiers: 0,
+                repeat: false,
+            })
+            .to_vec()
+    };
+
+    let mut surface = writer(&fixture);
+    assert!(surface.supports_draft_guarded_keys(&keys()));
+    let Err(refused) =
+        surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(3))
+    else {
+        panic!("keys with Enter must not answer the program's dialog")
+    };
+    assert_eq!(refused.code(), "hmux_input_draft_pending");
+    assert_eq!(refused.delivery_state(), "not_written");
+
+    let sender = thread::spawn(move || {
+        let outcome = surface
+            .send_draft_guarded_keys_confirmed(
+                keys(),
+                Duration::from_secs(10),
+                Duration::from_secs(15),
+            )
+            .map(|_| ())
+            .map_err(|error| error.code().to_string());
+        let _ = surface.detach();
+        outcome
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        !sender.is_finished(),
+        "the batch waits while the program reports its dialog open"
+    );
+    fs::write(marker(&fixture, "close"), b"").unwrap();
+    sender
+        .join()
+        .unwrap()
+        .expect("the batch is written once the program reports the dialog closed");
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["DIALOG_CLOSED", "AGENT_PROMPT_CONSUMED:y"],
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.received_prompt).unwrap(),
+        "y\n",
+        "the refused batch never reached the program, and the written one arrived whole"
+    );
+    fixture.stop("guarded-keys");
+}
+
 /// The person answers the dialog in the terminal (an arrow, then Enter)
 /// while a fresh brief waits it out. Those keys begin no conversation, so the
 /// brief keeps its one attempt and is written once the program rests.
@@ -338,17 +418,7 @@ fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
             .unwrap(),
     )
     .unwrap();
-    let mut agent = TerminalSurfaceAttachment::from_connection(
-        fixture
-            .created
-            .session()
-            .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                TerminalSurfaceAccess::Writer,
-                None,
-            ))
-            .unwrap(),
-    )
-    .unwrap();
+    let mut agent = writer(&fixture);
 
     // The provider writes while the output reader is held, then the guarded
     // send's settle reads those bytes and pauses before applying them.

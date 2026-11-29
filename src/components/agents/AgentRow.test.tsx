@@ -194,10 +194,28 @@ describe("AgentRow", () => {
 		);
 	});
 
-	it("leaves selecting to the caller", () => {
+	it("leaves selecting to the caller, with the click's modifiers", () => {
 		const onSelect = vi.fn();
 		render(<AgentRow row={row} onSelect={onSelect} />);
-		fireEvent.click(screen.getByRole("button"));
-		expect(onSelect).toHaveBeenCalledWith("worker");
+		fireEvent.click(screen.getByRole("button"), { metaKey: true });
+		expect(onSelect).toHaveBeenCalledWith(
+			"worker",
+			expect.objectContaining({ metaKey: true }),
+		);
+	});
+
+	it("shows a picked row as picked over the selection", () => {
+		const { rerender } = render(<AgentRow row={row} selected />);
+		const button = screen.getByRole("button");
+		expect(button.getAttribute("aria-current")).toBe("true");
+		expect(button.hasAttribute("data-picked")).toBe(false);
+		rerender(<AgentRow row={row} selected picked="alone" />);
+		expect(button.dataset.picked).toBe("alone");
+		expect(button.className).toContain("bg-glass-pane/75");
+		expect(button.className).not.toContain("bg-glass-tint-selected");
+		// Inside a run of picks it keeps its outer edges only.
+		rerender(<AgentRow row={row} selected picked="middle" />);
+		expect(button.classList.contains("rounded-none")).toBe(true);
+		expect(button.classList.contains("inset-ring-1")).toBe(false);
 	});
 });

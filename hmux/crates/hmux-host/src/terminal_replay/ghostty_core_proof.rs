@@ -749,6 +749,24 @@ impl TerminalHistoryTransferSource for GhosttyProofAdapter {
 }
 
 impl GhosttyProofAdapter {
+    /// One key in the terminal's current keyboard mode. A sender without a
+    /// physical code (software keyboards) still names the key; for named
+    /// keys the DOM key value is the code.
+    fn encode_named_key(
+        &mut self,
+        key: &terminal_state_protocol::KeyInputIntent,
+        context: &'static str,
+    ) -> Result<Vec<u8>, TerminalReplayError> {
+        let code = if key.code.is_empty() {
+            key.key.as_str()
+        } else {
+            key.code.as_str()
+        };
+        self.core
+            .encode_key(key_text(&key.key), code, key.modifiers, key.repeat)
+            .map_err(|error| engine_error(context, error.0))
+    }
+
     pub(super) fn new(
         rows: u16,
         columns: u16,
@@ -1427,8 +1445,8 @@ impl TerminalCore for GhosttyProofAdapter {
             input_intent::Intent::DraftGuarded(guarded) => {
                 std::str::from_utf8(&guarded.utf8)
                     .map_err(|_| TerminalReplayError::InvalidStructuredInput)?;
-                // Body and submit share one mode-aware payload so the Host
-                // writes them as a single serialized PTY transaction.
+                // Body, keys and submit share one mode-aware payload so the
+                // Host writes them as a single serialized PTY transaction.
                 let mut bytes = if guarded.utf8.is_empty() {
                     Vec::new()
                 } else {
@@ -1436,6 +1454,9 @@ impl TerminalCore for GhosttyProofAdapter {
                         .encode_paste(&guarded.utf8)
                         .map_err(|error| engine_error("encode draft-guarded input", error.0))?
                 };
+                for key in &guarded.keys {
+                    bytes.extend(self.encode_named_key(key, "encode draft-guarded key")?);
+                }
                 if guarded.submit {
                     let submit = self
                         .core
@@ -1452,32 +1473,11 @@ impl TerminalCore for GhosttyProofAdapter {
                 // answer as a single serialized PTY transaction.
                 let mut bytes = Vec::new();
                 for key in &response.keys {
-                    let code = if key.code.is_empty() {
-                        key.key.as_str()
-                    } else {
-                        key.code.as_str()
-                    };
-                    bytes.extend(
-                        self.core
-                            .encode_key(key_text(&key.key), code, key.modifiers, key.repeat)
-                            .map_err(|error| engine_error("encode attention response", error.0))?,
-                    );
+                    bytes.extend(self.encode_named_key(key, "encode attention response")?);
                 }
                 Ok(bytes)
             }
-            input_intent::Intent::Key(key) => {
-                let utf8 = key_text(&key.key);
-                // A sender without a physical code (software keyboards) still
-                // names the key; for named keys the DOM key value is the code.
-                let code = if key.code.is_empty() {
-                    key.key.as_str()
-                } else {
-                    key.code.as_str()
-                };
-                self.core
-                    .encode_key(utf8, code, key.modifiers, key.repeat)
-                    .map_err(|error| engine_error("encode key", error.0))
-            }
+            input_intent::Intent::Key(key) => self.encode_named_key(key, "encode key"),
             input_intent::Intent::Paste(paste) => {
                 std::str::from_utf8(&paste.utf8)
                     .map_err(|_| TerminalReplayError::InvalidStructuredInput)?;
@@ -1709,29 +1709,54 @@ fn agent_prompt_encoding_is_one_mode_aware_body_plus_submit_payload() {
 }
 
 #[test]
-fn draft_guarded_input_encodes_body_and_optional_submit_as_one_payload() {
-    use terminal_state_protocol::{DraftGuardedInputIntent, InputIntent, input_intent};
+fn draft_guarded_input_encodes_body_keys_and_optional_submit_as_one_payload() {
+    use terminal_state_protocol::{
+        DraftGuardedInputIntent, InputIntent, KeyInputIntent, input_intent,
+    };
 
-    for (bracketed_paste, utf8, submit, expected) in [
-        (false, &b"report"[..], true, &b"report\r"[..]),
+    let named = |key: &str| KeyInputIntent {
+        key: key.into(),
+        code: key.into(),
+        modifiers: 0,
+        repeat: false,
+    };
+    for (modes, utf8, keys, submit, expected) in [
+        (&b""[..], &b"report"[..], &[][..], true, &b"report\r"[..]),
         (
-            true,
+            &b"\x1b[?2004h"[..],
             &b"report"[..],
+            &[][..],
             true,
             &b"\x1b[200~report\x1b[201~\r"[..],
         ),
         (
-            true,
+            &b"\x1b[?2004h"[..],
             &b"report"[..],
+            &[][..],
             false,
             &b"\x1b[200~report\x1b[201~"[..],
         ),
-        (true, &b""[..], true, &b"\r"[..]),
+        (&b"\x1b[?2004h"[..], &b""[..], &[][..], true, &b"\r"[..]),
+        // Keys follow the text and precede the submit.
+        (
+            &b""[..],
+            &b""[..],
+            &["ArrowDown", "Enter"][..],
+            false,
+            &b"\x1b[B\r"[..],
+        ),
+        // Each key is encoded in the terminal's current keyboard mode,
+        // here application cursor keys.
+        (
+            &b"\x1b[?1h"[..],
+            &b"y"[..],
+            &["ArrowUp"][..],
+            true,
+            &b"y\x1bOA\r"[..],
+        ),
     ] {
         let mut actor = ProofActor::new(24, 80, 4096);
-        if bracketed_paste {
-            actor.ingest(b"\x1b[?2004h");
-        }
+        actor.ingest(modes);
         let encoded = actor
             .terminal
             .encode_input(&InputIntent {
@@ -1740,6 +1765,7 @@ fn draft_guarded_input_encodes_body_and_optional_submit_as_one_payload() {
                         utf8: utf8.to_vec(),
                         submit,
                         admission_wait_ms: 0,
+                        keys: keys.iter().map(|key| named(key)).collect(),
                     },
                 )),
             })

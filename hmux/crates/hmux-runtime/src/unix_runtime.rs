@@ -361,6 +361,9 @@ fn advertised_base_capabilities() -> Vec<String> {
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY.to_string());
     #[cfg(feature = "terminal-state-stream")]
     capabilities
+        .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string());
+    #[cfg(feature = "terminal-state-stream")]
+    capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
     capabilities
 }
@@ -4836,7 +4839,7 @@ fn serve_client(
         hmux_runtime_contract::terminal_history_find_permitted(&selected_capabilities);
     #[cfg(feature = "terminal-state-stream")]
     let draft_guarded_input =
-        hmux_runtime_contract::terminal_draft_guarded_input_permitted(&selected_capabilities);
+        hmux_runtime_contract::DraftGuardedInput::selected(&selected_capabilities);
     #[cfg(feature = "terminal-state-stream")]
     let attention_response_input =
         hmux_runtime_contract::terminal_attention_response_input_permitted(&selected_capabilities);
@@ -5302,7 +5305,7 @@ struct ClientPermissions {
     #[cfg(feature = "terminal-state-stream")]
     agent_prompt_while_working: bool,
     #[cfg(feature = "terminal-state-stream")]
-    draft_guarded_input: bool,
+    draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
     #[cfg(feature = "terminal-state-stream")]
     attention_response_input: bool,
     #[cfg(feature = "terminal-state-stream")]

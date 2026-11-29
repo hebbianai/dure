@@ -280,6 +280,18 @@ impl ConnectionOptions {
         )
     }
 
+    /// Requests draft-guarded input that may also carry named keys. Older
+    /// Hosts select the guard alone, or neither; guarded keys then refuse
+    /// before writing.
+    #[cfg(feature = "terminal-state-stream")]
+    #[must_use]
+    pub fn with_terminal_draft_guarded_keys_input(self) -> Self {
+        self.with_terminal_draft_guarded_input()
+            .with_writable_surface_capability(
+                hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+            )
+    }
+
     /// Requests attention responses on this writable surface. Older Hosts
     /// omit the optional selection; an answer then refuses before writing
     /// instead of degrading to unfenced keys.
@@ -1355,7 +1367,7 @@ pub struct TerminalInputWriterCapability {
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
-    draft_guarded_input: bool,
+    draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
     attention_response_input: bool,
 }
 
@@ -1575,6 +1587,10 @@ impl TerminalInputWriterCapability {
     }
 
     pub(crate) fn supports_draft_guarded_input(&self) -> bool {
+        self.draft_guarded_input != hmux_runtime_contract::DraftGuardedInput::Unavailable
+    }
+
+    pub(crate) fn draft_guarded_input(&self) -> hmux_runtime_contract::DraftGuardedInput {
         self.draft_guarded_input
     }
 
@@ -1646,7 +1662,9 @@ impl TerminalInputWriterCapability {
             InputCapabilityRequirement::LegacyFreshAgentPrompt => {
                 self.agent_prompt == Some(AgentPromptCapabilitySelection::LegacyFresh)
             }
-            InputCapabilityRequirement::DraftGuarded => self.draft_guarded_input,
+            InputCapabilityRequirement::DraftGuarded { keys } => {
+                self.draft_guarded_input.missing_capability(keys).is_none()
+            }
             InputCapabilityRequirement::AttentionResponse => self.attention_response_input,
         };
         if !available {
@@ -1697,7 +1715,7 @@ enum InputCapabilityRequirement {
     TargetedAgentPrompt,
     ProcessObservedAgentPrompt,
     LegacyFreshAgentPrompt,
-    DraftGuarded,
+    DraftGuarded { keys: bool },
     AttentionResponse,
 }
 
@@ -1709,7 +1727,12 @@ impl InputCapabilityRequirement {
             Self::FreshAgentPrompt | Self::TargetedAgentPrompt => AGENT_PROMPT_CAPABILITY,
             Self::ProcessObservedAgentPrompt => PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
             Self::LegacyFreshAgentPrompt => LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
-            Self::DraftGuarded => hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
+            Self::DraftGuarded { keys: false } => {
+                hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY
+            }
+            Self::DraftGuarded { keys: true } => {
+                hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY
+            }
             Self::AttentionResponse => {
                 hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY
             }
@@ -1742,8 +1765,10 @@ fn required_input_capability(
                 None => InputCapabilityRequirement::LegacyFreshAgentPrompt,
             }
         }
-        Some(terminal_state_protocol::input_intent::Intent::DraftGuarded(_)) => {
-            InputCapabilityRequirement::DraftGuarded
+        Some(terminal_state_protocol::input_intent::Intent::DraftGuarded(guarded)) => {
+            InputCapabilityRequirement::DraftGuarded {
+                keys: !guarded.keys.is_empty(),
+            }
         }
         Some(terminal_state_protocol::input_intent::Intent::AttentionResponse(_)) => {
             InputCapabilityRequirement::AttentionResponse
@@ -2646,10 +2671,11 @@ fn complete_attach(
         .iter()
         .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
     #[cfg(feature = "terminal-state-stream")]
-    let draft_guarded_input = options.terminal_input == TerminalInputRequest::Full
-        && hmux_runtime_contract::terminal_draft_guarded_input_permitted(
-            &hello_ack.selected_capabilities,
-        );
+    let draft_guarded_input = if options.terminal_input == TerminalInputRequest::Full {
+        hmux_runtime_contract::DraftGuardedInput::selected(&hello_ack.selected_capabilities)
+    } else {
+        hmux_runtime_contract::DraftGuardedInput::Unavailable
+    };
     #[cfg(feature = "terminal-state-stream")]
     let attention_response_input = options.terminal_input == TerminalInputRequest::Full
         && hmux_runtime_contract::terminal_attention_response_input_permitted(

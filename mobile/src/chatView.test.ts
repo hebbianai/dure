@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
+import { IMAGE_RETRY_DELAYS_MS } from "./chatImages";
 import { loadChatEntry, queueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
-import type { AgentPromptAnswer, ConversationTranscriptAnswer } from "./ipc";
+import type {
+  AgentPromptAnswer,
+  ConversationImage,
+  ConversationImageAnswer,
+  ConversationTranscriptAnswer,
+  WatchNotice,
+} from "./ipc";
 
 /**
  * A session per test: deliveries in flight are held per session for as long
@@ -112,6 +119,195 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = undefined;
+});
+
+describe("images in the person's messages", () => {
+  const pasted = (index: number, overrides: Partial<ConversationImage> = {}): ConversationImage => ({
+    record: 4_096,
+    index,
+    media_type: "image/png",
+    byte_size: 2_048,
+    width: 960,
+    height: 540,
+    paste_id: index + 1,
+    ...overrides,
+  });
+  const withImages = (text: string, images: ConversationImage[]): ConversationTranscriptAnswer => ({
+    ...TRANSCRIPT,
+    entries: [{ role: "user", text, images }, TRANSCRIPT.entries[1]],
+  });
+  const PNG: ConversationImageAnswer = { outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" };
+
+  async function shown(answer: ConversationTranscriptAnswer, readImage: ChatViewOptions["readImage"]) {
+    const opened = open({ fetch: vi.fn(async () => answer), readImage });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    const bubble = opened.container.querySelector<HTMLElement>(".chat__row--user .chat__bubble");
+    if (!bubble) throw new Error("no person's bubble");
+    return { ...opened, bubble };
+  }
+
+  it("draws thumbnails above the words in place of their tokens, each in its final box", async () => {
+    const readImage = vi.fn(async () => PNG);
+    const { bubble } = await shown(withImages("[Image #1] [Image #2] which is right?", [pasted(0), pasted(1)]), readImage);
+    expect(bubble.querySelector(".chat__p")?.textContent).toBe("which is right?");
+    const thumbs = bubble.querySelectorAll<HTMLButtonElement>(".chat__image");
+    expect(thumbs).toHaveLength(2);
+    // The phone's row: one 6rem height, the width the aspect makes it.
+    expect([thumbs[0].style.width, thumbs[0].style.height]).toEqual(["10.6875rem", "6rem"]);
+    expect(thumbs[0].querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(readImage).toHaveBeenCalledWith("conversation-1", pasted(0));
+    expect(readImage).toHaveBeenCalledWith("conversation-1", pasted(1));
+    expect(bubble.firstElementChild?.classList.contains("chat__images")).toBe(true);
+  });
+
+  it("says once how many images could not be shown, never a broken picture", async () => {
+    const readImage = vi.fn(async (_: string, image: ConversationImage) =>
+      image.index === 0 ? PNG : ({ outcome: "unavailable" } as const),
+    );
+    const { bubble } = await shown(
+      withImages("[Image #1] [Image #2] [Image #3] compare", [
+        pasted(0),
+        pasted(1),
+        pasted(2, { byte_size: 0 }),
+      ]),
+      readImage,
+    );
+    expect(bubble.querySelectorAll(".chat__image")).toHaveLength(1);
+    const note = bubble.querySelector<HTMLElement>(".chat__images-unavailable");
+    expect(note?.hidden).toBe(false);
+    expect(note?.textContent).toBe(t("chat.image.unavailableCount", { count: 2 }));
+    // An image held elsewhere is not asked for.
+    expect(readImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a message of only images without the bubble's fill", async () => {
+    const { bubble } = await shown(withImages("[Image #1]", [pasted(0)]), vi.fn(async () => PNG));
+    expect(bubble.classList.contains("chat__bubble--pictures")).toBe(true);
+    expect(bubble.querySelector(".chat__p")).toBeNull();
+  });
+
+  it("opens a thumbnail in the viewer and gives focus back when it closes", async () => {
+    const { bubble } = await shown(withImages("[Image #1] look", [pasted(0)]), vi.fn(async () => PNG));
+    const thumb = bubble.querySelector<HTMLButtonElement>(".chat__image");
+    thumb?.focus();
+    thumb?.click();
+    const viewer = document.querySelector<HTMLElement>(".image-viewer");
+    expect(viewer?.getAttribute("role")).toBe("dialog");
+    expect(viewer?.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(viewer?.getAttribute("aria-label")).toBe(t("chat.image.pasted", { number: 1 }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(document.querySelector(".image-viewer")).toBeNull();
+    expect(document.activeElement).toBe(thumb);
+  });
+
+  it("reads an image once across repaints, and closes its viewer with the chat", async () => {
+    const readImage = vi.fn(async () => PNG);
+    const first = withImages("[Image #1] look", [pasted(0)]);
+    const answers = [first, { ...first, entries: [...first.entries, { role: "user" as const, text: "and?" }] }];
+    const opened = open({ fetch: vi.fn(async () => answers.shift() ?? first), readImage });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    controller?.observe(runtime({ turnCompletedCount: "3" }));
+    await flush();
+    await flush();
+    expect(opened.container.querySelectorAll(".chat__row--user")).toHaveLength(2);
+    expect(readImage).toHaveBeenCalledTimes(1);
+    opened.container.querySelector<HTMLButtonElement>(".chat__image")?.click();
+    expect(document.querySelector(".image-viewer")).not.toBeNull();
+    leave(opened);
+    expect(document.querySelector(".image-viewer")).toBeNull();
+  });
+
+  it("keeps loading a kept message's image while the agent's next message arrives", async () => {
+    let answer: (value: ConversationImageAnswer) => void = () => {};
+    const readImage = vi.fn(() => new Promise<ConversationImageAnswer>((resolve) => (answer = resolve)));
+    const first = withImages("[Image #1] look", [pasted(0)]);
+    const answers = [first, { ...first, entries: [...first.entries, { role: "agent" as const, text: "Looking" }] }];
+    const opened = open({ fetch: vi.fn(async () => answers.shift() ?? first), readImage });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    const row = opened.container.querySelector(".chat__row--user");
+    expect(readImage).toHaveBeenCalledTimes(1);
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    await flush();
+    await flush();
+    expect(opened.container.querySelectorAll(".chat__row")).toHaveLength(2);
+    expect(opened.container.querySelector(".chat__row--user")).toBe(row);
+    answer(PNG);
+    await flush();
+    expect(row?.querySelector(".chat__image img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(readImage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the box and asks again when an ask gets no answer, then offers a tap", async () => {
+    vi.useFakeTimers();
+    try {
+      const readImage = vi.fn(async (): Promise<ConversationImageAnswer> => ({
+        outcome: "refused",
+        code: "probe_timeout",
+      }));
+      const opened = open({ fetch: vi.fn(async () => withImages("[Image #1] look", [pasted(0)])), readImage });
+      controller?.setVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      const thumb = () => opened.container.querySelector<HTMLButtonElement>(".chat__image");
+      // No answer is not "unavailable": the box stays and nothing says so.
+      expect(thumb()?.getAttribute("aria-busy")).toBe("true");
+      expect(opened.container.querySelector<HTMLElement>(".chat__images-unavailable")?.hidden).toBe(true);
+      expect(readImage).toHaveBeenCalledTimes(1);
+      for (const delay of IMAGE_RETRY_DELAYS_MS) await vi.advanceTimersByTimeAsync(delay);
+      expect(readImage).toHaveBeenCalledTimes(1 + IMAGE_RETRY_DELAYS_MS.length);
+      expect(thumb()?.classList.contains("chat__image--retry")).toBe(true);
+      expect(thumb()?.getAttribute("aria-label")).toBe(
+        t("chat.image.retry", { name: t("chat.image.pasted", { number: 1 }) }),
+      );
+
+      readImage.mockResolvedValueOnce(PNG);
+      thumb()?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(thumb()?.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the platform's Back to an open viewer, and takes it back when it closes", async () => {
+    const releases: Array<ReturnType<typeof vi.fn>> = [];
+    const backs: Array<() => void> = [];
+    const holdBack = vi.fn((close: () => void) => {
+      backs.push(close);
+      const release = vi.fn();
+      releases.push(release);
+      return release;
+    });
+    const opened = open({
+      fetch: vi.fn(async () => withImages("[Image #1] look", [pasted(0)])),
+      readImage: vi.fn(async () => PNG),
+      holdBack,
+    });
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    opened.container.querySelector<HTMLButtonElement>(".chat__image")?.click();
+    expect(holdBack).toHaveBeenCalledOnce();
+    backs[0]?.();
+    expect(document.querySelector(".image-viewer")).toBeNull();
+    expect(releases[0]).toHaveBeenCalledOnce();
+  });
+
+  it("keeps every token of a server's message, which names no images", async () => {
+    const { bubble } = await shown(
+      { ...TRANSCRIPT, entries: [{ role: "user", text: "[Image #1] look" }, TRANSCRIPT.entries[1]] },
+      undefined,
+    );
+    expect(bubble.textContent).toBe("[Image #1] look");
+    expect(bubble.querySelector(".chat__images")).toBeNull();
+  });
 });
 
 describe("the chat view", () => {
@@ -765,5 +961,178 @@ describe("background work line", () => {
     await flush();
     await flush();
     expect(container.querySelector<HTMLElement>(".chat__background")?.hidden).toBe(true);
+  });
+});
+
+describe("following a working agent's transcript", () => {
+  const working = () => runtime({ activity: "working", revision: "2" });
+  const POSITIONED = { ...CURSOR, transcript: { offset: 100, file: "file-1" } };
+  const appended = (text: string, offset: number): ConversationTranscriptAnswer => ({
+    outcome: "appended",
+    provider: "claude",
+    conversation_id: "conversation-1",
+    entries: [{ role: "agent", text }],
+    history_complete: false,
+    cursor: { ...CURSOR, transcript: { offset, file: "file-1" } },
+  });
+
+  /** A computer that takes every watch; `notify` speaks on the newest one. */
+  function watchable() {
+    const notices: ((notice: WatchNotice) => void)[] = [];
+    const stops: ReturnType<typeof vi.fn>[] = [];
+    const watch = vi.fn(async (onNotice: (notice: WatchNotice) => void) => {
+      notices.push(onNotice);
+      const stop = vi.fn();
+      stops.push(stop);
+      return stop;
+    });
+    return { watch, stops, notify: (notice: WatchNotice) => notices[notices.length - 1](notice) };
+  }
+
+  it("watches while the agent works and shows each appended message as it is told", async () => {
+    const { watch, notify } = watchable();
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce({ ...TRANSCRIPT, cursor: POSITIONED })
+      .mockResolvedValueOnce(appended("Reading the build log", 180));
+    const { container } = open({ fetch, watch });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    expect(watch).toHaveBeenCalledTimes(1);
+
+    notify("changed");
+    await flush();
+    expect(fetch).toHaveBeenLastCalledWith(POSITIONED);
+    const rows = container.querySelectorAll(".chat__row");
+    expect(rows).toHaveLength(3);
+    expect(rows[2].textContent).toContain("Reading the build log");
+  });
+
+  /**
+   * jsdom lays nothing out, so this does: rows 50 px tall under the "older"
+   * line (20 px while shown), in a 400 px log the test scrolls.
+   */
+  function laidOut(container: HTMLElement) {
+    const scroll = container.querySelector<HTMLElement>(".chat__scroll");
+    const older = container.querySelector<HTMLElement>(".chat__older");
+    const list = container.querySelector<HTMLElement>(".chat__messages");
+    if (!scroll || !older || !list) throw new Error("no log");
+    const ROW = 50;
+    const VIEW = 400;
+    let top = 0;
+    const above = () => (older.hidden ? 0 : 20);
+    Object.defineProperties(scroll, {
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => (top = Math.max(0, value)) },
+      clientHeight: { configurable: true, get: () => VIEW },
+      scrollHeight: { configurable: true, get: () => above() + list.childElementCount * ROW },
+    });
+    const box = (y: number, height: number) =>
+      ({ x: 0, y, top: y, bottom: y + height, left: 0, right: 300, width: 300, height }) as DOMRect;
+    const layout = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === scroll) return box(0, VIEW);
+      const index = this.parentElement === list ? [...list.children].indexOf(this) : -1;
+      return index < 0 ? box(0, 0) : box(above() + index * ROW - top, ROW);
+    });
+    return {
+      scrollTo(y: number) {
+        scroll.scrollTop = y;
+        scroll.dispatchEvent(new Event("scroll"));
+      },
+      /** The first row in view and how far from the log's top it shows. */
+      firstShown() {
+        const row = [...list.children].find((child) => child.getBoundingClientRect().bottom > 0);
+        return { row, offset: row?.getBoundingClientRect().top };
+      },
+      restore: () => layout.mockRestore(),
+    };
+  }
+
+  it("adds an appended message without redrawing the others or moving a person reading back", async () => {
+    const { watch, notify } = watchable();
+    const full: ConversationTranscriptAnswer = {
+      ...TRANSCRIPT,
+      entries: Array.from({ length: CHAT_TRANSCRIPT_LIMIT }, (_, index) => ({
+        role: index % 2 === 0 ? ("user" as const) : ("agent" as const),
+        text: `Message ${index}`,
+      })),
+      cursor: POSITIONED,
+    };
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(full)
+      .mockResolvedValueOnce(appended("Reading the build log", 180));
+    const { container } = open({ fetch, watch });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    const log = laidOut(container);
+    try {
+      log.scrollTo(1_000);
+      const before = [...container.querySelectorAll(".chat__row")];
+      const reading = log.firstShown();
+      expect(before).toHaveLength(CHAT_TRANSCRIPT_LIMIT);
+      expect(reading.row).toBe(before[20]);
+
+      notify("changed");
+      await flush();
+      const after = [...container.querySelectorAll(".chat__row")];
+      expect(after).toHaveLength(CHAT_TRANSCRIPT_LIMIT);
+      // The oldest left the front; every other bubble is the node it was.
+      expect(before[0].isConnected).toBe(false);
+      for (const [index, row] of after.slice(0, -1).entries()) expect(row).toBe(before[index + 1]);
+      expect(after[after.length - 1]?.textContent).toContain("Reading the build log");
+      // The "older" line appeared above too; the row being read did not move.
+      expect(container.querySelector<HTMLElement>(".chat__older")?.hidden).toBe(false);
+      expect(log.firstShown()).toEqual(reading);
+    } finally {
+      log.restore();
+    }
+  });
+
+  it("holds no watch for an idle agent or a hidden chat", async () => {
+    const { watch, stops } = watchable();
+    open({ watch });
+    controller?.observe(runtime({ activity: "waiting" }));
+    controller?.setVisible(true);
+    await flush();
+    expect(watch).not.toHaveBeenCalled();
+
+    controller?.observe(working());
+    await flush();
+    expect(watch).toHaveBeenCalledTimes(1);
+    controller?.observe(runtime({ activity: "waiting", turnCompletedCount: "2" }));
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+
+    controller?.observe(working());
+    await flush();
+    controller?.setVisible(false);
+    expect(stops[1]).toHaveBeenCalledTimes(1);
+  });
+
+  it("watches the new conversation once the transcript shows it", async () => {
+    const { watch, stops } = watchable();
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(TRANSCRIPT)
+      .mockResolvedValueOnce({ ...TRANSCRIPT, conversation_id: "conversation-2" });
+    open({ fetch, watch });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "working", turnCompletedCount: "2" }));
+    await flush();
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(watch).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks only on turns and its interval where the computer cannot watch", async () => {
+    const { options } = open();
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "working", revision: "9" }));
+    await flush();
+    expect(options.fetch).toHaveBeenCalledTimes(1);
   });
 });

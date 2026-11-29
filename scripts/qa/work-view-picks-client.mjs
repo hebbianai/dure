@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
+import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
+
+const proof = process.env.DURE_QA_WORK_VIEW_PICKS_PROOF;
+const evidence = process.env.DURE_QA_EVIDENCE_DIR;
+const stateRoot = process.env.DURE_QA_STATE_ROOT;
+const home = process.env.HOME;
+assert.ok(proof && evidence && stateRoot && home, "Run through work-view-picks-smoke.sh");
+assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
+
+const LEAD = "qa-picks-lead";
+const BATCH = Array.from({ length: 12 }, (_, index) => `qa-picks-batch-${index}`);
+const SCENES = ["none", "few", "many", "menu", "moved", "spaces"];
+
+function receipt(phase, timeoutMs = 300_000) {
+  return waitForQaLogReceipt(`work-view-picks-${phase}`, proof, {
+    timeoutMs, failedName: "work-view-picks-failed",
+  });
+}
+
+const artifacts = process.env.DURE_QA_ARTIFACT_ROOT ?? "artifacts/qa";
+const imageDir = join(artifacts, `work-view-picks-${proof}`);
+mkdirSync(imageDir, { recursive: true });
+let windowId;
+const images = [];
+function capture(name) {
+  windowId ??= appWindowId();
+  captureAppWindow(windowId, join(evidence, name));
+  copyFileSync(join(evidence, name), join(imageDir, name));
+  images.push(name);
+}
+
+// A cold worktree spends minutes in Vite dependency reloads before the probe runs.
+await receipt("ready", 600_000);
+const results = {};
+for (const theme of ["light", "dark"]) {
+  for (const scene of SCENES) {
+    const phase = `${scene}-${theme}`;
+    results[phase] = await receipt(phase);
+    // An off-screen WKWebView window composites after the DOM settles.
+    await delay(1_000);
+    capture(`${phase}.png`);
+    writeFileSync(join(home, `work-view-picks-captured-${phase}`), "");
+  }
+}
+await receipt("done");
+
+const picked = (facts) => facts.rows.filter((row) => row.picked).map((row) => row.key);
+const row = (facts, key) => facts.rows.find((entry) => entry.key === key);
+const failures = [];
+for (const theme of ["light", "dark"]) {
+  const at = (scene) => results[`${scene}-${theme}`];
+  const check = (label, test) => {
+    try {
+      test();
+    } catch (error) {
+      failures.push(`${label}-${theme}: ${error.message}`);
+    }
+  };
+  check("theme", () => {
+    for (const scene of SCENES) assert.equal(at(scene).dark, theme === "dark", scene);
+  });
+  check("none", () => {
+    const facts = at("none");
+    assert.deepEqual(picked(facts), []);
+    assert.equal(facts.selected, LEAD);
+    for (const key of BATCH) assert.equal(row(facts, key)?.folded, false, `${key} is in the open Idle fold`);
+  });
+  check("few", () => {
+    const facts = at("few");
+    assert.deepEqual(facts.picks.sort(), [BATCH[2], BATCH[5]].sort());
+    assert.deepEqual(picked(facts).sort(), [BATCH[2], BATCH[5]].sort());
+    // Two picks apart are two chips.
+    for (const key of [BATCH[2], BATCH[5]]) assert.equal(row(facts, key).run, "alone", key);
+    // The selection stays where it was, and reads apart from a picked row and a plain one.
+    assert.equal(facts.selected, LEAD);
+    const lead = row(facts, LEAD);
+    const pick = row(facts, BATCH[2]);
+    const plain = row(facts, BATCH[3]);
+    assert.equal(lead.selected && !lead.picked, true);
+    assert.notEqual(pick.background, lead.background, "a picked row reads apart from the selection");
+    assert.notEqual(pick.background, plain.background, "a picked row reads apart from a plain one");
+  });
+  check("esc", () => {
+    // Esc after Cmd-clicks reaches the list, which takes focus because WebKit gives none to a button.
+    assert.equal(at("many").escapeCleared, true);
+  });
+  check("many", () => {
+    const facts = at("many");
+    assert.deepEqual(facts.picks.sort(), [...BATCH].sort());
+    assert.deepEqual(picked(facts).sort(), [...BATCH].sort());
+    assert.ok(BATCH.includes(facts.selected), "the plain click selected a row of the batch");
+    // Twelve adjacent picks are one surface.
+    const runs = facts.rows.filter((entry) => entry.picked).map((entry) => entry.run);
+    assert.deepEqual(runs, ["first", ...Array(10).fill("middle"), "last"]);
+  });
+  check("menu", () => {
+    const [menu, submenu] = at("menu").menus;
+    assert.deepEqual(
+      menu.entries.map(({ text, disabled }) => [text, disabled]),
+      [["Move 12 agents under", false]],
+      "a top-level batch has no Move to top level",
+    );
+    assert.equal(submenu.label, "Move 12 agents under");
+    const entries = submenu.entries.map(({ role, text }) =>
+      role === "separator" ? "—" : text.split(/\d/u)[0].trim());
+    assert.deepEqual(entries.slice(0, 3), ["Lead the Catchtype batch", "Lead the iOS pass", "—"]);
+    assert.ok(entries.includes("Read iOS UI task brief"), "a worker of another lead is offered");
+    assert.ok(submenu.entries.every((entry) => entry.checked !== "true"), "no manager they all share");
+  });
+  check("moved", () => {
+    const facts = at("moved");
+    assert.deepEqual(facts.picks, []);
+    for (const key of BATCH) {
+      assert.deepEqual(facts.managerChoices[key], { agentId: LEAD }, key);
+      assert.equal(row(facts, key), undefined, `${key} left the top level`);
+    }
+    assert.equal(row(facts, LEAD)?.managed, true, "the lead manages the batch");
+  });
+  check("spaces", () => {
+    // Shift-click takes three adjacent rows as one surface; a Cmd-click past a gap is its own.
+    assert.deepEqual(at("spaces").spaces.map((entry) => entry.run), ["first", "middle", "last", undefined, "alone"]);
+  });
+}
+const report = { result: failures.length === 0 ? "passed" : "failed", failures, images, results };
+writeFileSync(join(evidence, "work-view-picks.json"), JSON.stringify(report, null, 2));
+writeFileSync(join(imageDir, "work-view-picks.json"), JSON.stringify(report, null, 2));
+assert.deepEqual(failures, [], JSON.stringify(failures, null, 2));
+console.log("PASS: Cmd- and Shift-click pick Work and Spaces rows, adjacent picks draw as one surface, and a picked row's menu moves all of them under the lead in one pick, in light and dark", { imageDir });

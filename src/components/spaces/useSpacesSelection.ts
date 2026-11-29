@@ -37,6 +37,14 @@ import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxMana
 import { runHmuxSessionConversionBatch } from "@/lib/hmux/conversion/hmuxSessionConversionBatch";
 import { resolveSpacesDragItems } from "@/lib/spaces/spacesDrag";
 import {
+  type RowAt,
+  rowAnchorAfterClick,
+  rowClickOf,
+  rowKeysAfterClick,
+  rowPicksTargets,
+  rowPicksWithin,
+} from "@/lib/ui/rowPicks";
+import {
   planSpacesRemoval,
   spacesRemovalConfirmMessage,
 } from "@/lib/spaces/spacesRemovalAction";
@@ -116,7 +124,7 @@ export function useSpacesSelection({
   } | null>(null);
   const conversionInFlight = useRef(new Set<string>());
   const forkInFlight = useRef(new Set<string>());
-  const lastClicked = useRef<string | null>(null);
+  const lastClicked = useRef<RowAt | null>(null);
   // Shift ranges walk the rows in the order they are drawn.
   const flatKeys = selectionOrder;
   const selectedPromotionSummary = useMemo(() => {
@@ -140,41 +148,23 @@ export function useSpacesSelection({
   // Rows that leave the screen (folded away, filtered out, closed) leave the
   // selection with them: a bulk action acts on what the person can see.
   useLayoutEffect(() => {
-    setSelected((prev) => {
-      if (prev.size === 0) return prev;
-      const visible = new Set(flatKeys);
-      const next = new Set([...prev].filter((key) => visible.has(key)));
-      return next.size === prev.size ? prev : next;
-    });
+    setSelected((prev) => rowPicksWithin(prev, flatKeys));
   }, [flatKeys]);
 
   const onSpaceClick = useCallback((event: MouseEvent, key: string, desktopId: string) => {
-    const { flatKeys: keys } = stateRef.current;
-    if (event.metaKey || event.ctrlKey) {
-      event.preventDefault();
-      setSelected((prev) => {
-        const next = new Set(prev);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
-        return next;
-      });
-      lastClicked.current = key;
-      return;
-    }
-    if (event.shiftKey && lastClicked.current) {
-      event.preventDefault();
-      const a = keys.indexOf(lastClicked.current);
-      const b = keys.indexOf(key);
-      if (a >= 0 && b >= 0) {
-        const [lo, hi] = a < b ? [a, b] : [b, a];
-        setSelected(new Set(keys.slice(lo, hi + 1)));
-      }
-      return;
-    }
-    // 일반 클릭: 네비게이트 + 선택 초기화
-    setSelected(new Set());
-    lastClicked.current = key;
-    navigateToPanel(desktopId, key);
+    const order = stateRef.current.flatKeys;
+    const anchor = lastClicked.current;
+    // Spaces draws each row once, so its key finds its place.
+    const clicked = { key };
+    const click = rowClickOf(event, anchor, order);
+    // From the latest picks: two clicks can land before a render.
+    setSelected((keys) =>
+      rowKeysAfterClick(keys, anchor, clicked, click, order),
+    );
+    lastClicked.current = rowAnchorAfterClick(anchor, clicked, click);
+    // A plain click goes to its pane; a modified click only picks.
+    if (click === "plain") navigateToPanel(desktopId, key);
+    else event.preventDefault();
   }, []);
 
   const onContextMenuOpenChange = useCallback(
@@ -192,7 +182,7 @@ export function useSpacesSelection({
   // 우클릭 대상: 우클릭한 항목이 선택 안에 있으면 선택 전체, 아니면 그 하나
   const targetSpacesFor = (key: string) => {
     const { spaces: all, selected: sel } = stateRef.current;
-    const keys = sel.has(key) ? sel : new Set([key]);
+    const keys = rowPicksTargets(sel, key);
     return all.filter((space) => keys.has(space.key));
   };
 
@@ -260,9 +250,7 @@ export function useSpacesSelection({
       onPromoteManaged: async (key) => {
         const { spaces: currentSpaces, selected: currentSelection } =
           stateRef.current;
-        const targetKeys = currentSelection.has(key)
-          ? currentSelection
-          : new Set([key]);
+        const targetKeys = rowPicksTargets(currentSelection, key);
         const candidates = currentSpaces.filter(
           (space) =>
             targetKeys.has(space.key) &&

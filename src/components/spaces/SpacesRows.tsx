@@ -65,6 +65,7 @@ import {
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import { latestAgentActivity } from "@/lib/spaces/spacesDisplay";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { resolveUnopenedAgentPresentation } from "@/lib/spaces/unopenedAgentPresentation";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import type {
@@ -117,7 +118,8 @@ interface OpenSpaceRowProps {
   /** Show › Space; off, no row says its space. */
   showSpaces: boolean;
   canViewDiff: boolean;
-  isSelected: boolean;
+  /** Where the row sits among the picked rows next to it; absent unpicked. */
+  pickedRun: PickedRun | undefined;
   isContextTarget: boolean;
   /** 이 행에서 액션 실행 시 적용될 세션 수 (선택에 포함되면 선택 크기) */
   selectionCount: number;
@@ -136,7 +138,7 @@ interface OpenSpaceRowProps {
  *  절대 적중하지 않는다 — 행 필드(전부 원시값) 단위로 비교한다. */
 function openSpaceRowPropsEqual(prev: OpenSpaceRowProps, next: OpenSpaceRowProps): boolean {
   return (
-    prev.isSelected === next.isSelected &&
+    prev.pickedRun === next.pickedRun &&
     prev.visibleFields === next.visibleFields &&
     prev.groupBy === next.groupBy &&
     prev.spaceHeading === next.spaceHeading &&
@@ -211,7 +213,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
   spaceHeading,
   showSpaces,
   canViewDiff,
-  isSelected,
+  pickedRun,
   isContextTarget,
   selectionCount,
   promotionEligibleCount,
@@ -225,6 +227,8 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
 }: OpenSpaceRowProps) {
   const [dragging, setDragging] = useState(false);
   const { isFocused } = useOpenSpaceRowState(space);
+  // The row a menu opened on reads as picked, alone when nothing picked it.
+  const surfaceRun = pickedRun ?? (isContextTarget ? "alone" : undefined);
   const rowRef = useRef<HTMLDivElement>(null);
   // Reveal on focus: the focused pane's row scrolls into view (nearest — a
   // row already on screen stays put). A folded repository keeps drawing this
@@ -333,14 +337,13 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
             // 레일 활성 칩과 같은 언어를 쓴다 (railTone.ts 주석): 라이트는 흰 면 +
             // 헤어라인(그림자 없음), 다크는 밝은 틴트. 유리 밝기가 어느 쪽이
             // 읽히는지를 정하기 때문이다.
-            (isSelected || isContextTarget) &&
-              "bg-glass-pane/75 inset-ring-1 inset-ring-glass-pane-border hover:bg-glass-pane/75 hover:inset-ring-glass-pane-border dark:bg-foreground/[0.13] dark:inset-ring-0 dark:hover:bg-foreground/[0.13] dark:hover:inset-ring-0",
+            surfaceRun && pickedRowSurface(surfaceRun),
             dragging &&
               "bg-glass-tint-hover opacity-55 hover:bg-glass-tint-hover hover:ring-0",
           )}
           data-pane-dragging={dragging ? "" : undefined}
           data-pane-focused={isFocused ? "" : undefined}
-          data-space-selected={isSelected ? "" : undefined}
+          data-space-selected={pickedRun}
           data-space-key={space.key}
           data-space-kind={space.kind}
           draggable

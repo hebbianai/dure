@@ -314,29 +314,32 @@ export function workListFoldKeys(list: WorkViewList): readonly string[] {
 	];
 }
 
-/** Every row the list shows, in reading order, for keyboard movement. A
- * fold contributes its rows only while its key is in `openFolds`. */
+/** Every row the list draws, in reading order, a row shown twice (under
+ * Needs you and again in its group) at each of its places: what a
+ * Shift-click ranges over. A fold contributes its rows only while its key is
+ * in `openFolds`. */
+export function workListDrawnRows(
+	list: WorkViewList,
+	openFolds: readonly string[],
+): readonly WorkListRow[] {
+	const foldRows = (fold: WorkListFold) =>
+		openFolds.includes(fold.key) ? fold.rows : [];
+	return [
+		...list.needsYou,
+		...list.groups.flatMap((group) => [
+			...group.rows,
+			...group.folds.flatMap(foldRows),
+		]),
+		...foldRows(list.resultsToday),
+	];
+}
+
+/** Every row the list shows, in reading order and each once, for keyboard
+ * movement. A fold contributes its rows only while its key is in
+ * `openFolds`. */
 export function workListOrder(
 	list: WorkViewList,
 	openFolds: readonly string[],
 ): readonly string[] {
-	const keys: string[] = [];
-	const seen = new Set<string>();
-	const add = (rows: readonly WorkListRow[]) => {
-		for (const row of rows) {
-			if (seen.has(row.key)) continue;
-			seen.add(row.key);
-			keys.push(row.key);
-		}
-	};
-	const addFold = (fold: WorkListFold) => {
-		if (openFolds.includes(fold.key)) add(fold.rows);
-	};
-	add(list.needsYou);
-	for (const group of list.groups) {
-		add(group.rows);
-		for (const fold of group.folds) addFold(fold);
-	}
-	addFold(list.resultsToday);
-	return keys;
+	return [...new Set(workListDrawnRows(list, openFolds).map((row) => row.key))];
 }

@@ -13,12 +13,14 @@
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
+import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { isCommandError } from "./commandError";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
   ConversationEntry,
+  ConversationImage,
   ConversationRefusal,
   ConversationTranscriptAnswer,
 } from "./ipc";
@@ -139,7 +141,8 @@ export function promptAdmission(
  * A completed turn is the issue's trigger; a turn starting is added because it
  * is when the prompt that started it shows. Both are cheap: the computer
  * answers `unchanged` from its cursor when nothing it reads moved. Progress
- * inside a turn does not count.
+ * inside a turn does not count: where the computer can tell the chat that the
+ * transcript grew, its watch asks then (`chatView.ts`).
  */
 export function refreshMark(runtime: AgentRuntimeState | undefined): string | undefined {
   return runtime ? `${runtime.turnCompletedCount}|${runtime.activity}` : undefined;
@@ -190,7 +193,8 @@ function sameEntries(
     (entry, index) =>
       entry.role === right[index].role &&
       entry.text === right[index].text &&
-      Boolean(entry.truncated) === Boolean(right[index].truncated),
+      Boolean(entry.truncated) === Boolean(right[index].truncated) &&
+      JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []),
   );
 }
 
@@ -203,7 +207,8 @@ const WAIT_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
 ]);
 
 /**
- * Fold one transcript answer into what the chat shows.
+ * Fold one transcript answer into what the chat shows. What was appended
+ * joins the messages shown, keeping the newest `CHAT_TRANSCRIPT_LIMIT`.
  *
  * `changed` is false when the messages are the ones already drawn — an
  * `unchanged` answer always, and a re-read that found nothing new — so the
@@ -228,6 +233,23 @@ export function applyTranscriptAnswer(
         previous.historyComplete !== transcript.historyComplete ||
         !sameEntries(previous.entries, transcript.entries);
       return { kind: "show", transcript, changed };
+    }
+    case "appended": {
+      // Only an answer to the cursor of what is shown: without it there is
+      // nothing to join, and the next ask reads whole.
+      if (!previous) return { kind: "wait", wait: "unknown" };
+      const joined = [...previous.entries, ...answer.entries];
+      const entries = joined.slice(-CHAT_TRANSCRIPT_LIMIT);
+      return {
+        kind: "show",
+        transcript: {
+          ...previous,
+          entries,
+          historyComplete: previous.historyComplete && entries.length === joined.length,
+          ...(answer.cursor ? { cursor: answer.cursor } : {}),
+        },
+        changed: answer.entries.length > 0,
+      };
     }
     case "unchanged":
       return {
@@ -367,17 +389,23 @@ export interface ChatRow {
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
+  /** The images the person attached, which stand where their tokens were. */
+  readonly images: readonly ConversationImage[];
 }
 
-/** Entries become rows one for one; empty messages are left out. */
+/**
+ * Entries become rows one for one; empty messages are left out. A person's
+ * message shows the images it names in place of their `[Image #N]` tokens
+ * (`presentImages`).
+ */
 export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
   return entries
-    .filter((entry) => entry.text.trim() !== "")
-    .map((entry) => ({
-      role: entry.role === "user" ? "user" : "agent",
-      text: entry.text,
-      truncated: entry.truncated === true,
-    }));
+    .map((entry): ChatRow => {
+      const role = entry.role === "user" ? "user" : "agent";
+      const { text, images } = role === "user" ? presentImages(entry.text, entry.images) : { text: entry.text, images: [] };
+      return { role, text, truncated: entry.truncated === true, images };
+    })
+    .filter((row) => row.text.trim() !== "" || row.images.length > 0);
 }
 
 /** A send now goes straight to the agent rather than into the queue. */

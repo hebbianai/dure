@@ -1145,6 +1145,36 @@ fn serve_one(
         return;
     }
 
+    if let HubRequest::ConversationImageV1 {
+        box_id,
+        workspace_id,
+        session_id,
+        expected_conversation_id,
+        record,
+        index,
+    } = hello.request
+    {
+        let result = conversation::answer_image(
+            hub.conversations,
+            box_route(&hub, &box_id),
+            conversation::ImageRequest {
+                workspace_id,
+                session_id,
+                expected_conversation_id,
+                record,
+                index,
+            },
+        );
+        match dure_hub_protocol::conversation::encode_image(&result) {
+            Ok(framed) => {
+                let _ = tls.write_all(&framed);
+                let _ = tls.flush();
+            }
+            Err(error) => eprintln!("[hub] Could not encode the image in a frame: {error}"),
+        }
+        return;
+    }
+
     if let HubRequest::AgentBackgroundWorkV1 {
         box_id,
         workspace_id,
@@ -1154,7 +1184,7 @@ fn serve_one(
         let result = conversation::answer_background_work(
             hub.conversations,
             box_route(&hub, &box_id),
-            conversation::BackgroundWorkRequest {
+            conversation::SessionRequest {
                 workspace_id,
                 session_id,
             },
@@ -1204,7 +1234,26 @@ fn serve_one(
     }
 
     // A watch keeps the connection while the phone shows the chat, and ends
-    // when the subscription does or a write finds the phone gone.
+    // when what it watches does or a write finds the phone gone.
+    if let HubRequest::ConversationWatchV1 {
+        box_id,
+        workspace_id,
+        session_id,
+    } = hello.request
+    {
+        super::conversation_watch::serve_watch(
+            &mut tls,
+            hub.conversations,
+            box_route(&hub, &box_id),
+            conversation::SessionRequest {
+                workspace_id,
+                session_id,
+            },
+            super::conversation_watch::WATCH_PACE,
+        );
+        return;
+    }
+
     if let HubRequest::AgentChatWatchV1 { box_id, agent_id } = &hello.request {
         super::agent_chat::serve_watch(
             &mut tls,

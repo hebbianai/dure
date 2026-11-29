@@ -200,7 +200,9 @@ fn an_image_a_view_cannot_show_is_left_out_of_its_place() {
         (held_elsewhere.media_type.as_str(), held_elsewhere.byte_size),
         ("", 0)
     );
-    let within = |image, total| images_within(file.path(), "claude", offsets[0], image, total);
+    let within = |image, total| {
+        transcript_record_images_within(file.path(), "claude", offsets[0], image, total)
+    };
     let png = shown("image/png", PNG);
     assert_eq!(
         within(8, 64),

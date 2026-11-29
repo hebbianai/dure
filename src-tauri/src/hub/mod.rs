@@ -15,6 +15,8 @@ mod autostart;
 pub mod push;
 pub mod catalog;
 pub mod conversation;
+pub mod conversation_watch;
+mod record_images;
 pub mod file_diff;
 pub mod session_account;
 pub mod session_file;
@@ -31,5 +33,8 @@ pub mod listener;
 pub mod pairing;
 pub mod relay_dial;
 pub mod server;
+#[cfg(test)]
+mod test_hub;
+pub mod watch;
 
 pub mod terminal_width;

@@ -45,6 +45,34 @@ it("uses the newest rendered action without registering another native listener"
 	expect(bridge.register).toHaveBeenCalledOnce();
 });
 
+it("lets a held layer take Back over every render until it lets go", async () => {
+	const screen = vi.fn();
+	const viewer = vi.fn();
+	back.bind(screen);
+	back.commit();
+	const letGo = back.hold(viewer);
+	await vi.waitFor(() => expect(handler).toBeTypeOf("function"));
+	// A render while the viewer is open does not take Back from it.
+	back.begin();
+	back.bind(screen);
+	back.commit();
+	handler?.();
+	expect(viewer).toHaveBeenCalledOnce();
+	expect(screen).not.toHaveBeenCalled();
+	letGo();
+	letGo();
+	handler?.();
+	expect(screen).toHaveBeenCalledOnce();
+	expect(viewer).toHaveBeenCalledOnce();
+});
+
+it("registers for a hold alone, and unregisters when it is let go", async () => {
+	const letGo = back.hold(vi.fn());
+	await vi.waitFor(() => expect(handler).toBeTypeOf("function"));
+	letGo();
+	await vi.waitFor(() => expect(handler).toBeUndefined());
+});
+
 it("gives the top layer priority and consumes Back while that layer is busy", async () => {
 	const screen = vi.fn();
 	const cancel = vi.fn();

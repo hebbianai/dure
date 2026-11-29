@@ -1,6 +1,6 @@
-// The Agents a person can put one agent under, as its row menu lists them:
-// likely managers first, each with its state and what tells it apart. The
-// choosing is pure (agentManagerOptions.ts); this hook reads the stores.
+// The Agents a person can put agents under, as a row menu lists them: likely
+// managers first, each with its state and what tells it apart. The choosing is
+// pure (agentManagerOptions.ts); this hook reads the stores.
 import { useMemo } from "react";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
@@ -23,14 +23,14 @@ export interface AgentManagerOption {
 }
 
 export function useAgentManagerOptions(
-	agentId: string,
+	agentIds: readonly string[],
 ): AgentManagerCandidates<AgentManagerOption> {
 	const agents = useStore((state) => state.agents);
 	const relations = useAgentRelations();
 	const displayStates = useAgentAttention((state) => state.displayStates);
-	const { manager, likely, rest } = useMemo(
-		() => agentManagerCandidates(agentId, agents, relations, displayStates),
-		[agentId, agents, relations, displayStates],
+	const { moving, manager, topLevel, likely, rest } = useMemo(
+		() => agentManagerCandidates(agentIds, agents, relations, displayStates),
+		[agentIds, agents, relations, displayStates],
 	);
 	const candidates = useMemo(() => [...likely, ...rest], [likely, rest]);
 	const ids = useMemo(() => candidates.map((agent) => agent.id), [candidates]);
@@ -54,9 +54,17 @@ export function useAgentManagerOptions(
 			state: displayStates[id],
 			detail: details.get(id),
 		});
-		return { manager, likely: likely.map(option), rest: rest.map(option) };
+		return {
+			moving,
+			manager,
+			topLevel,
+			likely: likely.map(option),
+			rest: rest.map(option),
+		};
 	}, [
+		moving,
 		manager,
+		topLevel,
 		likely,
 		rest,
 		candidates,

@@ -2735,7 +2735,7 @@ describe("media capture scenarios", () => {
   });
 
   it("uses canonical Dure QA globals while retaining the legacy harness alias", async () => {
-    const [capture, liveStill, qa, qaGlobals, spacesRows] = await Promise.all([
+    const [capture, liveStill, qa, qaGlobals, spacesRows, rowPicks] = await Promise.all([
       readFile(
         resolve(repoRoot, "tools/media-capture/runtime/browser-capture.mjs"),
         "utf8",
@@ -2747,6 +2747,7 @@ describe("media capture scenarios", () => {
       readFile(resolve(repoRoot, "src/qa.ts"), "utf8"),
       readFile(resolve(repoRoot, "src/lib/qa/qaHarnessGlobals.ts"), "utf8"),
       readFile(resolve(repoRoot, "src/components/spaces/SpacesRows.tsx"), "utf8"),
+      readFile(resolve(repoRoot, "src/lib/ui/rowPicks.ts"), "utf8"),
     ]);
     expect(capture).toContain("__DURE_DOCK__");
     expect(capture).toContain("__DURE_STORE__");
@@ -2761,8 +2762,12 @@ describe("media capture scenarios", () => {
     expect(capture).toContain('code: element.getAttribute("title")');
     expect(capture).toContain("dureMediaSessionId");
     expect(capture).toContain('classList.contains("bg-glass-pane/75")');
+    // A picked Spaces row draws through the shared picked surface, and every
+    // place in a run starts with the face the capture waits for.
+    expect(spacesRows).toContain("pickedRowSurface(");
+    expect(rowPicks).toContain("return `bg-glass-pane/75 ");
     // v4 전환(2026-08-17): ring-inset은 v3 문법이라 inset-ring 계열로 바뀌었다.
-    expect(spacesRows).toContain('"bg-glass-pane/75 inset-ring-1');
+    expect(rowPicks).toContain('alone: "inset-ring-1 inset-ring-glass-pane-border"');
     expect(liveStill).not.toContain(".xterm");
     expect(capture).not.toContain("__HEBBIAN_DOCK__");
     expect(capture).not.toContain("__HEBBIAN_STORE__");

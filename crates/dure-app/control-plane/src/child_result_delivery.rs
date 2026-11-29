@@ -863,9 +863,10 @@ pub(crate) fn result_message(
         ChildOutcome::Exited | ChildOutcome::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
-        // `dure send` is refused while the dialog is open; keys answer it.
+        // Guarded input waits while the dialog is open; only an explicit
+        // `--ignore-draft` answers it from outside the terminal.
         ChildOutcome::DialogOpen => format!(
-            "Read its {record} with `{command} {target}`, and answer the dialog in that terminal or with `dure send-keys {name} <key...>`; `dure send {name}` is refused until it closes."
+            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
         ),
         _ => format!(
             "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."

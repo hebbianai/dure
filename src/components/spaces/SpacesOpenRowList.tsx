@@ -27,6 +27,7 @@ import type {
 	SpacesGrouping,
 	SpacesVisibleField,
 } from "@/lib/spaces/spacesViewOptions";
+import { type PickRunLine, pickedRuns } from "@/lib/ui/rowPicks";
 
 /** In-place kill confirmation owned by useSpacesSelection — when its anchor
  *  is one of the listed rows, that row swaps to the confirm. */
@@ -160,6 +161,27 @@ export function SpacesOpenRowList({
 	spaces: readonly SpaceRow[];
 	spaceHeading: boolean;
 }) {
+	const entries = nestLeadWorkers(spaces);
+	/** The lead key of the workers fold under an entry's row, if it has one. */
+	const workersFoldOf = ({ row, workers }: (typeof entries)[number]) =>
+		workers.length > 0 ? row.relationKey : undefined;
+	// What the list draws, in order, so adjacent picks read as one surface. A
+	// row's kill question and a lead's workers fold each sit between rows.
+	const confirmKey = killConfirm?.anchorKey;
+	const rowLines = (space: SpaceRow, level: number): PickRunLine[] =>
+		space.key === confirmKey
+			? [{ key: space.key, level }, null]
+			: [{ key: space.key, level }];
+	const runs = pickedRuns(
+		entries.flatMap((entry) => [
+			...rowLines(entry.row, 0),
+			...(workersFoldOf(entry)
+				? [null, ...entry.workers.flatMap((worker) => rowLines(worker, 1))]
+				: []),
+		]),
+		// The row a kill question hangs under wears the picked surface.
+		confirmKey === undefined ? selected : new Set([...selected, confirmKey]),
+	);
 	const renderRow = (space: SpaceRow) => {
 		const confirm = killConfirm?.anchorKey === space.key ? killConfirm : null;
 		return (
@@ -183,7 +205,7 @@ export function SpacesOpenRowList({
 							);
 						})()
 					}
-					isSelected={selected.has(space.key) || confirm !== null}
+					pickedRun={runs.get(space.key)}
 					isContextTarget={contextMenuKey === space.key}
 					selectionCount={selected.has(space.key) ? selected.size : 1}
 					promotionEligibleCount={
@@ -228,20 +250,21 @@ export function SpacesOpenRowList({
 		// repositories (owner call 2026-09-14, on the Notion sidebar's rhythm).
 		// 2386:41128 "VerticalBorder" kept them 2px apart.
 		<div className="flex flex-col">
-			{nestLeadWorkers(spaces).map(({ row, workers }) =>
-				workers.length === 0 || !row.relationKey ? (
-					renderRow(row)
-				) : (
-					<Fragment key={row.key}>
-						{renderRow(row)}
+			{entries.map((entry) => {
+				const leadKey = workersFoldOf(entry);
+				return leadKey ? (
+					<Fragment key={entry.row.key}>
+						{renderRow(entry.row)}
 						<LeadWorkersFold
-							leadKey={row.relationKey}
-							workers={workers}
+							leadKey={leadKey}
+							workers={entry.workers}
 							renderRow={renderRow}
 						/>
 					</Fragment>
-				),
-			)}
+				) : (
+					renderRow(entry.row)
+				);
+			})}
 		</div>
 	);
 }

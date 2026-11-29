@@ -281,6 +281,7 @@ impl CatalogSource for OneSession {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                conversation_watch: false,
                 prompt_while_working: false,
                 failure: None,
                 box_id: "this-laptop".into(),
@@ -465,6 +466,29 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         dure_hub_protocol::background_work::BackgroundWorkOutcome::Refused
     );
     assert_eq!(background.code, Some(ConversationRefusal::SessionNotFound));
+
+    let image = HubRequest::ConversationImageV1 {
+        box_id: "this-laptop".into(),
+        workspace_id: "workspace_1".into(),
+        session_id: "standalone_abc".into(),
+        expected_conversation_id: "conversation_1".into(),
+        record: 0,
+        index: 0,
+    };
+    let mut tls = connect_for(
+        hub.port,
+        &hub.fingerprint,
+        encode_hello_for(&phone.token, image).expect("인사"),
+    )
+    .expect("붙는다");
+    read_frame(&mut tls).expect("ack");
+    let image = dure_hub_protocol::conversation::read_image(&mut tls).expect("an image answer");
+    assert_eq!(
+        image.outcome,
+        dure_hub_protocol::conversation::ImageOutcome::Refused
+    );
+    assert_eq!(image.code, Some(ConversationRefusal::SessionNotFound));
+    assert_eq!(image.data_b64, None);
     hub.server.stop();
 }
 

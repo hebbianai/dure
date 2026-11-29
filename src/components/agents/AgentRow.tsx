@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
@@ -13,6 +13,7 @@ import type {
 } from "@/lib/agents/agentRowModel";
 import { currentLang, t } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { cn } from "@/lib/utils";
 
 const STATUS_LABEL: Record<AgentRowStatus, () => string> = {
@@ -150,6 +151,7 @@ export function AgentRow({
 	row,
 	variant = "list",
 	selected = false,
+	picked,
 	onSelect,
 	actions,
 }: {
@@ -157,7 +159,10 @@ export function AgentRow({
 	variant?: AgentRowVariant;
 	/** The row a list shows in detail beside it (the Work view). */
 	selected?: boolean;
-	onSelect?: (agentId: string) => void;
+	/** Where it sits among the rows a list picked to act on together
+	 * (rowPicks.ts); absent when it is not picked. */
+	picked?: PickedRun;
+	onSelect?: (agentId: string, event: MouseEvent<HTMLButtonElement>) => void;
 	/** A card's controls, at its trailing edge beside the title. They use the
 	 * card's top corner, not a line of their own. Cards only. */
 	actions?: ReactNode;
@@ -180,7 +185,9 @@ export function AgentRow({
 	const path = row.path?.join(" › ");
 	const managed = row.managed ? agentRowManagedText(row.managed) : undefined;
 	const activity = row.activity ? activityText(row.activity) : undefined;
-	const select = onSelect ? () => onSelect(row.agentId) : undefined;
+	const select = onSelect
+		? (event: MouseEvent<HTMLButtonElement>) => onSelect(row.agentId, event)
+		: undefined;
 	const dot = <ActivityDot activity={row.dot.state} unread={row.dot.unread} />;
 
 	if (variant === "line") {
@@ -217,13 +224,18 @@ export function AgentRow({
 			data-variant={variant}
 			data-agent-row-key={row.agentId}
 			aria-current={selected ? "true" : undefined}
+			data-picked={picked}
 			className={cn(
 				"flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
 				card
 					? "rounded-lg p-3"
 					: cn(
 							"rounded-md px-2 py-1.5",
-							selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
+							picked
+								? pickedRowSurface(picked)
+								: selected
+									? "bg-glass-tint-selected"
+									: "hover:bg-glass-tint-hover",
 						),
 			)}
 			onClick={select}

@@ -298,7 +298,7 @@ pub struct ResizeFailed {
 /// is pending, so automation can neither merge into nor submit text a person
 /// is still composing. Admission waits up to admission_wait_ms for that draft
 /// to be submitted, then refuses with nothing written.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct DraftGuardedInputIntent {
     #[prost(bytes = "vec", tag = "1")]
@@ -307,6 +307,13 @@ pub struct DraftGuardedInputIntent {
     pub submit: bool,
     #[prost(uint32, tag = "3")]
     pub admission_wait_ms: u32,
+    /// Named keys written in order after the text and before the submit, in the
+    /// same PTY transaction, each encoded from the terminal's current keyboard
+    /// mode. Only a Host that selected terminal_draft_guarded_keys_input_v1
+    /// accepts them; a Host that predates the field would drop them, so a sender
+    /// sets them only on an attachment that selected it.
+    #[prost(message, repeated, tag = "4")]
+    pub keys: ::prost::alloc::vec::Vec<KeyInputIntent>,
 }
 /// Keys that answer one pending agent attention, such as an approval prompt,
 /// written as one serialized PTY transaction. The Host admits them only while

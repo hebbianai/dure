@@ -309,6 +309,8 @@ export const agents: Record<string, string> = {
 	"agents.notifications.muted": "Notifications en sourdine",
 	"agents.manager.moveUnder": "Déplacer sous",
 	"agents.manager.moveToTopLevel": "Déplacer au niveau supérieur",
+	"agents.manager.moveManyUnder": "Déplacer {n} agents sous",
+	"agents.manager.moveManyToTopLevel": "Déplacer {n} agents au niveau supérieur",
 	"agents.branch.githubSearchPlaceholder": "Nom · #1234 · branche · URL GitHub",
 	"agents.branch.namePlaceholder": "Nom de la branche",
 	"agents.branch.newNamePlaceholder": "Nom de la nouvelle branche",

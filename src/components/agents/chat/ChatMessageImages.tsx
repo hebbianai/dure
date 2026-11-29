@@ -9,10 +9,10 @@ import {
 } from "@/components/ui/dialog";
 import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
-	type PresentedMessageImage,
-	type ThumbnailLayout,
+	THUMBNAIL_LAYOUT,
 	thumbnailBox,
-} from "@/lib/agents/chat/messageImages";
+} from "@/lib/agents/chat/imagePresentation";
+import type { PresentedMessageImage } from "@/lib/agents/chat/messageImages";
 import { t } from "@/lib/i18n";
 
 function imageLabel({ fileName, pasteId }: PresentedMessageImage) {
@@ -32,11 +32,12 @@ const rem = (pixels: number) => `${pixels / 16}rem`;
  * which says so once for all of them. */
 function MessageImageThumbnail({
 	image,
-	layout,
+	count,
 	onUnavailable,
 }: {
 	image: PresentedMessageImage;
-	layout: ThumbnailLayout;
+	/** How many images its message holds. */
+	count: number;
 	onUnavailable: (key: string) => void;
 }) {
 	const targetRef = useRef<HTMLSpanElement>(null);
@@ -82,7 +83,11 @@ function MessageImageThumbnail({
 		// The key names the source exactly, and a re-projected row hands the
 		// same source over as a new object.
 	}, [key]);
-	const box = thumbnailBox(layout, image.size ?? natural);
+	const box = thumbnailBox(
+		THUMBNAIL_LAYOUT.desktop,
+		count,
+		image.size ?? natural,
+	);
 	const style = { width: rem(box.width), height: rem(box.height) };
 	if (source === undefined) {
 		return (
@@ -150,7 +155,6 @@ export function ChatMessageImages({
 			setUnavailable((keys) => (keys.has(key) ? keys : new Set(keys).add(key))),
 		[],
 	);
-	const layout: ThumbnailLayout = images.length > 1 ? "row" : "single";
 	const shown = images.filter(({ key }) => !unavailable.has(key));
 	const missing = images.length - shown.length;
 	return (
@@ -166,7 +170,7 @@ export function ChatMessageImages({
 						<MessageImageThumbnail
 							key={image.key}
 							image={image}
-							layout={layout}
+							count={images.length}
 							onUnavailable={markUnavailable}
 						/>
 					))}

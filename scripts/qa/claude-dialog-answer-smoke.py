@@ -12,8 +12,9 @@ Claude's own prompt must still wait for its provider report.
 A fresh agent's brief sent while the dialog is open waits it out (#887): the
 person's Down and Enter answer the dialog and use up nothing, so the brief is
 written once, after Claude rests, as Claude's first prompt. Before that, a
-lead's `dure enter` and `dure send` to the open dialog are refused with nothing
-written (#887): the dialog stays open and the account keeps its permission mode.
+lead's `dure enter`, `dure send` and `dure send-keys … Enter` to the open dialog
+are refused with nothing written (#887): the dialog stays open and the account
+keeps its permission mode.
 
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
@@ -236,6 +237,7 @@ def main(through_shell):
         # A lead's Enter and message wait for the person instead of answering it.
         steps['leadWhileDialogOpen'] = {'enter': dure('enter', AGENT, '--draft-wait', '1'),
                                         'send': dure('send', AGENT, '--draft-wait', '1', 'Status?'),
+                                        'send-keys': dure('send-keys', AGENT, '--draft-wait', '1', 'Enter'),
                                         'accountMode': account_mode(), **snapshot()}
         # The brief waits out the dialog instead of being typed into it.
         brief = {}
@@ -287,11 +289,11 @@ def main(through_shell):
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
         lead = steps['leadWhileDialogOpen']
-        for name in ('enter', 'send'):
+        for name in ('enter', 'send', 'send-keys'):
             if lead[name]['exit'] == 0 or not lead[name]['draftPending']:
                 failures.append(f'dure {name} was not refused while the dialog was open')
         if lead['programStatus'] != 'blocked' or not lead['offerOnScreen'] or lead['accountMode'] != 'default':
-            failures.append("a lead's dure enter or dure send answered the dialog")
+            failures.append("a lead's dure enter, dure send or dure send-keys answered the dialog")
         if steps['accountModeAtEnd'] != 'default':
             failures.append("the account's permission mode changed")
         waiting = steps['briefWhileDialogOpen']

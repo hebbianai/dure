@@ -17,6 +17,12 @@
  * on a slow interval while the chat is visible. Each ask echoes the previous
  * cursor, so the computer answers `unchanged` cheaply when nothing moved.
  *
+ * While the agent works and the chat is shown, a computer that can follow the
+ * transcript (`watch`) tells the chat each time it grows, and the chat asks
+ * with its cursor: the answer holds only what was appended, so the
+ * conversation follows the agent as it writes (`hubWatch.ts`). An idle agent
+ * or a hidden chat holds no watch.
+ *
  * A queued prompt (see `chatQueue.ts`) is delivered whenever the runtime
  * reports the agent idle with no attention, or working where the computer
  * takes a prompt during a turn (`promptAdmission`) — whichever tab is showing.
@@ -63,6 +69,8 @@ import {
 } from "./chat";
 import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
+import type { AskImage } from "./chatImages";
+import { createChatImages } from "./chatImagesView";
 import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import {
   afterDelivery,
@@ -81,8 +89,14 @@ import {
   settleDelivery,
 } from "./chatQueue";
 import { element, loader } from "./dom";
+import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
-import type { AgentPromptAnswer, ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
+import type {
+  AgentPromptAnswer,
+  ConversationCursor,
+  ConversationTranscriptAnswer,
+  WatchNotice,
+} from "./ipc";
 
 export interface ChatViewOptions {
   /** `chatQueue.queueKey` of this session. */
@@ -122,6 +136,19 @@ export interface ChatViewOptions {
     choice: AgentApprovalChoice,
     terminalEpoch: string,
   ) => Promise<AgentPromptAnswer | undefined>;
+  /**
+   * Read one image a message names. Given for a computer, which names images
+   * only where it answers this; a server names none yet.
+   */
+  readonly readImage?: AskImage;
+  /** How an image's viewer takes the platform's Back while it is open. */
+  readonly holdBack?: (close: () => void) => () => void;
+  /**
+   * Be told when the transcript grows (`ipc.hubConversationWatch`): resolves
+   * with the function that stops the watch. Given only when the catalog entry
+   * carries `chat_watch`; without it the chat asks on its interval.
+   */
+  readonly watch?: (onNotice: (notice: WatchNotice) => void) => Promise<() => void>;
 }
 
 export interface ChatController {
@@ -223,18 +250,23 @@ function block(item: ChatBlock, copyText: CopyText): HTMLElement {
 /**
  * One message as a bubble. The chat of a chat-owned agent draws the same rows.
  * The agent's answer is read as markdown, and each of its code blocks copies
- * through `copyText`; the person's own words are drawn as written.
+ * through `copyText`; the person's own words are drawn as written. `images`
+ * (`chatImagesView`) sit above the person's words; a message of only images
+ * shows them without the bubble's fill.
  */
 export function messageRow(
   role: "user" | "agent",
   text: string,
   truncated: boolean,
   copyText: CopyText,
+  images?: HTMLElement,
 ): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
+  if (images) bubble.append(images);
   if (role === "agent") bubble.append(...chatBlocks(text).map((item) => block(item, copyText)));
-  else bubble.append(element("p", "chat__p", text));
+  else if (text.trim() !== "") bubble.append(element("p", "chat__p", text));
+  else if (images) bubble.classList.add("chat__bubble--pictures");
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);
   return row;
@@ -354,14 +386,36 @@ export function createChatView(options: ChatViewOptions): ChatController {
     saveReturnedDraft(options.storage, key, input.value, reason);
   };
 
-  const paintRows = () => {
-    older.hidden = !transcript || transcript.historyComplete;
-    list.replaceChildren(
-      ...chatRows(transcript?.entries ?? []).map((row) =>
-        messageRow(row.role, row.text, row.truncated, options.copyText),
-      ),
-    );
-  };
+  const images = createChatImages({ ask: options.readImage, root: frame.scroll, holdBack: options.holdBack });
+
+  // An appended message adds its row and, with the window full, takes the
+  // oldest off the front; every other row stays as drawn, images and all.
+  const paintRows = () =>
+    frame.keepPlace(() => {
+      older.hidden = !transcript || transcript.historyComplete;
+      const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
+      frame.showRows(
+        chatRows(transcript?.entries ?? []).map((row) => ({
+          // Images are named by their place in one conversation's transcript.
+          key: JSON.stringify([
+            row.role,
+            row.text,
+            row.truncated,
+            row.images,
+            row.images.length > 0 ? conversationId : undefined,
+          ]),
+          draw: () =>
+            messageRow(
+              row.role,
+              row.text,
+              row.truncated,
+              options.copyText,
+              row.images.length > 0 ? images.render(conversationId, row.images) : undefined,
+            ),
+        })),
+      );
+      images.prune();
+    });
 
   // Runtime records arrive often while an agent works; repainting a bubble
   // nobody changed would take the Edit or Cancel being pressed out from under
@@ -546,6 +600,13 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let lastWorking: boolean | undefined;
   const agentWorking = () => runtime?.lifecycle === "running" && runtime.activity === "working";
 
+  const watcher = options.watch
+    ? createHubWatch({ open: options.watch, changed: () => void refresh() })
+    : undefined;
+  /** Watch the conversation shown while the agent works and the chat is shown. */
+  const holdWatch = () =>
+    watcher?.hold(visible && !disposed && !fallback && agentWorking() ? transcript?.conversationId : undefined);
+
   const paintBackground = () => {
     const summary =
       backgroundAnswer && agentWorking() ? backgroundWorkSummary(backgroundAnswer) : null;
@@ -619,6 +680,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       if (fallback !== step.fallback) {
         fallback = step.fallback;
         stopPolling();
+        holdWatch();
         options.fallBack(step.fallback);
       }
       paint();
@@ -633,6 +695,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     transcript = step.transcript;
     const settled = sent !== undefined && sentPromptSettled(sent, step.transcript);
     if (settled) sent = undefined;
+    holdWatch();
     paint(step.changed);
     // A prompt held behind the one just seen may go during the turn now.
     if (settled) deliver();
@@ -817,6 +880,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
         lastWorking = working;
         if (visible) void refreshBackground();
       }
+      holdWatch();
       paint();
       deliver();
     },
@@ -832,10 +896,13 @@ export function createChatView(options: ChatViewOptions): ChatController {
         frame.release();
         stopPolling();
       }
+      holdWatch();
     },
     dispose() {
       disposed = true;
       stopPolling();
+      holdWatch();
+      images.dispose();
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       retryTimer = undefined;
     },
