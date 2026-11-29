@@ -2,36 +2,36 @@
 //!
 //! One record per id; a report replaces its record whole. Records belong to
 //! the terminal, not to a screen. `working` and `blocked` end at the next
-//! prompt; `idle`, `done` and `error` last until replaced or cleared. An agent
-//! starting keeps only what was reported since the terminal was last seen
-//! running no agent.
+//! prompt; `idle`, `done` and `error` last until replaced or cleared. A
+//! starting agent keeps only the records `attribution` lets it call its own.
+use super::attribution::{StartAttribution, StartingAgentKeeps, Tick};
 use super::report::{RecordId, ReportedRecord};
 use crate::local_protocol::{ProgramStatusProjection, ProgramStatusState};
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 /// The protocol requires at least 64 and allows at most 256.
 pub(super) const MAX_RECORDS: usize = 256;
 
 struct StoredRecord {
     record: ReportedRecord,
-    updated: u64,
+    updated: Tick,
 }
 
 #[derive(Default)]
 pub(super) struct ProgramStatusRecords {
     records: BTreeMap<RecordId, StoredRecord>,
-    clock: u64,
-    /// The clock when the terminal was last seen running no agent, if ever.
-    seen_without_agent: Option<u64>,
+    clock: Tick,
+    attribution: StartAttribution,
 }
 
 impl ProgramStatusRecords {
     /// Returns whether any record changed. A full table evicts its least
     /// recently updated record.
     pub(super) fn report(&mut self, id: RecordId, record: ReportedRecord) -> bool {
-        self.clock += 1;
+        let updated = self.tick();
         if let Some(stored) = self.records.get_mut(&id) {
-            stored.updated = self.clock;
+            stored.updated = updated;
             let changed = stored.record != record;
             stored.record = record;
             return changed;
@@ -46,13 +46,7 @@ impl ProgramStatusRecords {
                 self.records.remove(&oldest);
             }
         }
-        self.records.insert(
-            id,
-            StoredRecord {
-                record,
-                updated: self.clock,
-            },
-        );
+        self.records.insert(id, StoredRecord { record, updated });
         true
     }
 
@@ -71,19 +65,29 @@ impl ProgramStatusRecords {
         })
     }
 
-    /// The terminal runs no agent now, so nothing reported so far is from
-    /// the agent that starts next.
-    pub(super) fn mark_seen_without_agent(&mut self) {
-        self.seen_without_agent = Some(self.clock);
+    pub(super) fn mark_probe_answered(&mut self) {
+        let at = self.tick();
+        self.attribution.probe_answered(at);
     }
 
-    /// An agent started: records reported since the terminal was last seen
-    /// running no agent may be its own, and earlier ones are not. A terminal
-    /// never seen without an agent cannot tell them apart, so none stays.
-    pub(super) fn keep_since_seen_without_agent(&mut self) -> bool {
-        match self.seen_without_agent {
-            Some(seen) => self.retain(|_, stored| stored.updated > seen),
-            None => self.clear_all(),
+    pub(super) fn mark_direct_launch(&mut self) {
+        self.attribution.direct_launch();
+    }
+
+    pub(super) fn mark_seen_without_agent(&mut self, current_until: Instant) {
+        let at = self.tick();
+        self.attribution.no_agent_seen(at, current_until);
+    }
+
+    /// Removes what a starting agent cannot call its own. Returns whether
+    /// any record was removed.
+    pub(super) fn keep_for_starting_agent(&mut self, now: Instant) -> bool {
+        match self.attribution.starting_agent_keeps(now) {
+            StartingAgentKeeps::All => false,
+            StartingAgentKeeps::ReportedAfter(probe) => {
+                self.retain(|_, stored| stored.updated > probe)
+            }
+            StartingAgentKeeps::Nothing => self.clear_all(),
         }
     }
 
@@ -108,6 +112,11 @@ impl ProgramStatusRecords {
                 app: stored.record.app.clone(),
                 message: stored.record.message.clone(),
             })
+    }
+
+    fn tick(&mut self) -> Tick {
+        self.clock += 1;
+        self.clock
     }
 
     fn retain(&mut self, mut keep: impl FnMut(&RecordId, &StoredRecord) -> bool) -> bool {
@@ -188,31 +197,34 @@ mod tests {
     }
 
     #[test]
-    fn a_starting_agent_keeps_what_was_reported_since_no_agent_was_seen() {
+    fn a_starting_agent_keeps_only_what_follows_the_probe_after_no_agent_was_seen() {
+        let now = Instant::now();
+        let current = now + std::time::Duration::from_secs(2);
         let mut records = ProgramStatusRecords::default();
         apply(&mut records, "state=error:app=make");
-        assert!(
-            records.keep_since_seen_without_agent(),
-            "never seen without an agent, nothing can be told apart"
-        );
+        assert!(records.keep_for_starting_agent(now), "nothing grounds it");
         assert_eq!(records.len(), 0);
 
+        records.mark_seen_without_agent(current);
+        records.mark_probe_answered();
         apply(&mut records, "state=error:app=make");
         apply(&mut records, "state=done:id=build");
-        records.mark_seen_without_agent();
+        records.mark_probe_answered();
         apply(&mut records, "state=blocked:id=build");
         apply(&mut records, "state=idle:id=lint");
-        assert!(records.keep_since_seen_without_agent());
+        assert!(records.keep_for_starting_agent(now));
         assert_eq!(root_state(&records), None, "make's failure is make's");
-        assert_eq!(records.len(), 2, "build was reported again since");
+        assert_eq!(records.len(), 2, "build was reported again after the probe");
 
-        records.mark_seen_without_agent();
-        assert!(!apply(&mut records, "state=idle:id=lint"));
-        assert!(
-            records.keep_since_seen_without_agent(),
-            "build was not reported since"
+        records.mark_direct_launch();
+        apply(&mut records, "state=working");
+        records.mark_seen_without_agent(current);
+        assert!(!records.keep_for_starting_agent(now));
+        assert_eq!(
+            records.len(),
+            3,
+            "a direct launch's records are all its own"
         );
-        assert_eq!(records.len(), 1, "a repeated report still counts");
     }
 
     #[test]

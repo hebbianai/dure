@@ -115,9 +115,7 @@ fn an_enter_that_answers_a_program_dialog_stops_holding_prompts_once_the_program
 #[test]
 fn an_enter_answers_a_dialog_drawn_before_the_agent_was_seen_to_start() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
-    replay
-        .observe_agent_identity(AgentIdentityObservation::process_inspection(None))
-        .unwrap();
+    replay.observe_direct_agent_launch();
     replay.ingest_output(b"\x1b]7501;?\x07").unwrap();
     replay.ingest_output(DIALOG_OPEN).unwrap();
     replay

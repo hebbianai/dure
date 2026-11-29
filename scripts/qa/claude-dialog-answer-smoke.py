@@ -19,8 +19,11 @@ credential is used. Provider reports come from this script in place of the
 app's managed Claude endpoint, through the same Host broker. The first one,
 Claude's SessionStart, is sent once Claude has drawn its dialog, the order the
 app sees: the Host keeps the status Claude reported before it saw the agent
-start (#901).
+start (#901). Claude is launched as the session's provider, as the app does;
+`--through-shell` runs it from a shell instead, where the Host keeps only what
+Claude reported after its own probe.
 """
+import argparse
 import base64
 import json
 import os
@@ -96,7 +99,7 @@ class Messages(BaseHTTPRequestHandler):
         self.send(200, 'text/event-stream', stream.encode())
 
 
-def main():
+def main(through_shell):
     state_root = Path(os.environ['DURE_HMUX_TEST_STATE_ROOT']).resolve(strict=True)
     assert state_root.name.startswith('dure-hmux-test.')
     cli = str(Path(os.environ['DURE_QA_HMUX_BIN']).resolve(strict=True))
@@ -158,7 +161,8 @@ def main():
 
     broker('create', {'schema': 'hmux-managed-create-v1', 'schemaVersion': 1, 'idempotencyKey': SESSION,
                       'sessionId': SESSION, 'workspaceId': WORKSPACE, 'providerId': 'claude',
-                      'permissionMode': 'default', 'providerCwd': str(project), 'command': [claude],
+                      'permissionMode': 'default', 'providerCwd': str(project),
+                      'command': ['/bin/sh', '-c', 'exec "$0"', claude] if through_shell else [claude],
                       'initialRows': 30, 'initialColumns': 100})
     session = command('session', 'show', SESSION, '--workspace', WORKSPACE)
     fence = {key: session[key] for key in FENCE_KEYS}
@@ -267,6 +271,7 @@ def main():
         if steps['promptAfterReport']['controllerInputPending'] is not False:
             failures.append("the provider report did not acknowledge the person's prompt")
         result = {'ok': not failures, 'failures': failures, 'realCredentialsUsed': False,
+                  'launch': 'through_shell' if through_shell else 'direct',
                   'claudeVersion': subprocess.run([claude, '--version'], capture_output=True, text=True,
                                                   env=env, timeout=20).stdout.strip(),
                   'steps': steps, 'apiPrompts': len(Messages.prompts)}
@@ -280,4 +285,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--through-shell', action='store_true',
+                        help='run Claude from a shell instead of as the provider itself')
+    main(parser.parse_args().through_shell)

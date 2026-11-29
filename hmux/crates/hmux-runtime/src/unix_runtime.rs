@@ -113,9 +113,8 @@ use hmux_host::provider_epoch::{
 use hmux_host::session_host::DurableTerminalHistory;
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{
-    AgentIdentityObservation, AgentRuntimeObservation, ExecutionLocationObservation,
-    ProviderConversationIdentityObservation, TerminalCheckpoint, TerminalReplayError,
-    TerminalReplayLimits, WorkingDirectoryObservation,
+    AgentRuntimeObservation, ExecutionLocationObservation, ProviderConversationIdentityObservation,
+    TerminalCheckpoint, TerminalReplayError, TerminalReplayLimits, WorkingDirectoryObservation,
 };
 #[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::{TerminalPresentationDegradation, WheelPtySink};
@@ -2485,8 +2484,14 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         ),
     )?;
     session_host.observe_execution_location(&fence, ExecutionLocationObservation::local())?;
-    session_host
-        .observe_agent_identity(&fence, AgentIdentityObservation::process_inspection(None))?;
+    session_host.observe_agent_identity(
+        &fence,
+        runtime_identity::identity_observation(None, Instant::now()),
+    )?;
+    if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
+    {
+        session_host.observe_direct_agent_launch(&fence)?;
+    }
 
     let (termination_tx, termination_rx) = mpsc::sync_channel(1);
     let resources = HostResourceBudget::new(HostResourceLimits {
@@ -5803,14 +5808,13 @@ fn viewport_projection_loop(state: Arc<ServerState>) {
 }
 
 fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
-    const POLL_INTERVAL: Duration = Duration::from_millis(750);
     let mut sampler = SharedProcessSampler::host_default().ok();
     // 샘플러를 못 만들면 에이전트 감지가 영영 멈춘다. 750ms마다 말없이 다시
     // 시도하면 그 사실이 어디에도 남지 않아, 한참 뒤 엉뚱한 곳의 타임아웃으로만
     // 드러난다 — 이번에 main을 빨갛게 만든 것이 정확히 그 침묵이었다. 한 번은 남긴다.
     let mut announced_sampler_failure = false;
     loop {
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(runtime_identity::INSPECTION_INTERVAL);
         if state.stopped.lock().is_ok_and(|stopped| *stopped) {
             return;
         }
@@ -5848,7 +5852,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 agent_changed = host
                     .observe_agent_identity(
                         &state.fence,
-                        AgentIdentityObservation::process_inspection(identity.agent),
+                        runtime_identity::identity_observation(identity.agent, Instant::now()),
                     )
                     .unwrap_or(false);
                 metadata_changed = agent_changed;

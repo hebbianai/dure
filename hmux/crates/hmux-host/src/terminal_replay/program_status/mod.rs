@@ -15,6 +15,10 @@
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, and the program reporting itself at rest afterwards ends that
 //!   Enter's wait (`TerminalReplay::program_status_changed`).
+//!
+//! When the Host sees an agent start, it keeps only the records that agent
+//! can call its own (see `attribution`).
+mod attribution;
 mod records;
 mod report;
 
@@ -26,6 +30,7 @@ use crate::local_protocol::{
 };
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
+use std::time::Instant;
 
 const PROGRAM_STATUS: usize = 0;
 const PROMPT_MARK: usize = 1;
@@ -88,6 +93,7 @@ impl ProgramStatus {
                     // cannot amplify into more PTY input than they occupy.
                     Some(ProgramStatusCommand::Query) if ingest.probe_reply.is_empty() => {
                         ingest.probe_reply = probe_reply(terminator);
+                        records.mark_probe_answered();
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
@@ -121,20 +127,23 @@ impl ProgramStatus {
         self.records.root_state()
     }
 
-    /// Process inspection found no agent in the terminal: whatever reported
-    /// until now is an earlier command, not the agent that starts next.
-    pub(super) fn seen_without_agent(&mut self) {
-        self.records.mark_seen_without_agent();
+    /// The terminal's provider is the agent itself, its first and only
+    /// program.
+    pub(super) fn direct_launch(&mut self) {
+        self.records.mark_direct_launch();
     }
 
-    /// An agent started. The Host may first see it after it reported: a
-    /// program probes and reports as it draws its first screen, while its
-    /// provider's first hook and process inspection can come later. So what
-    /// was reported since the terminal was last seen without an agent stays,
-    /// and what an earlier command reported does not (#901). Returns whether
-    /// any record was removed.
-    pub(super) fn agent_started(&mut self) -> bool {
-        self.records.keep_since_seen_without_agent()
+    /// Process inspection found no agent in the terminal. The finding stays
+    /// current until `current_until`.
+    pub(super) fn seen_without_agent(&mut self, current_until: Instant) {
+        self.records.mark_seen_without_agent(current_until);
+    }
+
+    /// An agent started, possibly after it reported (#901). Removes what an
+    /// earlier command may have reported and returns whether any record was
+    /// removed.
+    pub(super) fn agent_started(&mut self, now: Instant) -> bool {
+        self.records.keep_for_starting_agent(now)
     }
 
     /// The agent exited and took its status along. Returns whether any
