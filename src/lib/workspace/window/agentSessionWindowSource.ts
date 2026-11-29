@@ -1,6 +1,8 @@
 import { emitTo } from "@tauri-apps/api/event";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
-import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import { emitWhenReady, listenWhenReady } from "@/lib/platform/tauriBridge";
+import type { MirroredAgentRuntime } from "@/lib/sessions/runtime/mirroredAgentRuntime";
+import type { SessionAgentRuntimeSample } from "@/lib/sessions/runtime/sampledSessionAgentRuntimeObservations";
 
 const AGENT_SESSION_SOURCE_WINDOW_PARAM = "sourceWindow";
 const AGENT_SESSION_SOURCE_PANE_PARAM = "sourcePane";
@@ -10,6 +12,9 @@ const AGENT_SESSION_SOURCE_PRESENCE_EVENT =
 	"dure:agent-session-source-presence-changed";
 const AGENT_SESSION_RUNTIME_STATE_EVENT =
 	"dure://agent-session/runtime-state-changed";
+const MIRRORED_AGENT_RUNTIME_EVENT = "dure://agent-session/mirrored-runtime";
+const MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT =
+	"dure://agent-session/mirrored-runtime-requested";
 const DEFAULT_AGENT_SESSION_SOURCE_WINDOW_LABEL = "main";
 
 export interface AgentSessionSource {
@@ -35,17 +40,21 @@ export interface AgentSessionSourceBackend {
 	listenChanged(listener: (payload: unknown) => void): Promise<() => void>;
 }
 
-interface AgentSessionRuntimeStatePayload {
-	sessionId: string;
-	state: HmuxAgentRuntimeState;
-}
-
 export interface AgentSessionRuntimeStateBackend {
 	emitState(
 		targetWindowLabel: string,
-		payload: AgentSessionRuntimeStatePayload,
+		payload: SessionAgentRuntimeSample,
 	): Promise<void>;
 	listenState(listener: (payload: unknown) => void): Promise<() => void>;
+}
+
+/** What the main window vouches for, sent to every window, and a window's
+ * request for it. */
+export interface MirroredAgentRuntimeBackend {
+	emitRuntime(payload: MirroredAgentRuntime): Promise<void>;
+	listenRuntime(listener: (payload: unknown) => void): Promise<() => void>;
+	emitRequest(): Promise<void>;
+	listenRequests(listener: () => void): Promise<() => void>;
 }
 
 const backend: AgentSessionSourceBackend = {
@@ -74,6 +83,27 @@ const runtimeStateBackend: AgentSessionRuntimeStateBackend = {
 		),
 };
 
+const mirroredRuntimeBackend: MirroredAgentRuntimeBackend = {
+	emitRuntime: (payload) =>
+		emitWhenReady(MIRRORED_AGENT_RUNTIME_EVENT, payload),
+	listenRuntime: (listener) =>
+		listenWhenReady<unknown>(MIRRORED_AGENT_RUNTIME_EVENT, (event) =>
+			listener(event.payload),
+		),
+	emitRequest: () =>
+		emitTo(
+			{
+				kind: "WebviewWindow",
+				label: DEFAULT_AGENT_SESSION_SOURCE_WINDOW_LABEL,
+			},
+			MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT,
+		),
+	listenRequests: (listener) =>
+		listenWhenReady<unknown>(MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT, () =>
+			listener(),
+		),
+};
+
 function validIdentifier(value: unknown, maximumLength = 512): value is string {
 	if (
 		typeof value !== "string" ||
@@ -87,6 +117,40 @@ function validIdentifier(value: unknown, maximumLength = 512): value is string {
 		if (codePoint <= 0x1f || codePoint === 0x7f) return false;
 	}
 	return true;
+}
+
+/** A Host runtime state another window sent: its generation and revision
+ * fence every later write. */
+function isRuntimeState(value: unknown): value is HmuxAgentRuntimeState {
+	if (!value || typeof value !== "object") return false;
+	const { terminalEpoch, revision } = value as Record<string, unknown>;
+	return (
+		validIdentifier(terminalEpoch) &&
+		typeof revision === "string" &&
+		/^\d{1,20}$/.test(revision)
+	);
+}
+
+function isRuntimeSample(value: unknown): value is SessionAgentRuntimeSample {
+	if (!value || typeof value !== "object") return false;
+	const { sessionId, state } = value as Record<string, unknown>;
+	return validIdentifier(sessionId) && isRuntimeState(state);
+}
+
+/** Ends a listener that may still be registering. */
+function disposableListener(registration: Promise<() => void>): () => void {
+	let disposed = false;
+	let stop: (() => void) | undefined;
+	void registration
+		.then((unlisten) => {
+			if (disposed) unlisten();
+			else stop = unlisten;
+		})
+		.catch(() => {});
+	return () => {
+		disposed = true;
+		stop?.();
+	};
 }
 
 function sourceStorageKey(agentId: string): string {
@@ -270,10 +334,8 @@ export function subscribeAgentSessionSource(
 	onChanged: (source: AgentSessionSource) => void,
 	transport: AgentSessionSourceBackend = backend,
 ): () => void {
-	let disposed = false;
-	let stop: (() => void) | undefined;
-	void transport
-		.listenChanged((candidate) => {
+	return disposableListener(
+		transport.listenChanged((candidate) => {
 			if (!candidate || typeof candidate !== "object") return;
 			const payload = candidate as Record<string, unknown>;
 			const paneOwnerId = normalizeAgentSessionSourcePaneOwnerId(
@@ -292,16 +354,8 @@ export function subscribeAgentSessionSource(
 			});
 			rememberAgentSessionSource(agentId, source);
 			onChanged(source);
-		})
-		.then((unlisten) => {
-			if (disposed) unlisten();
-			else stop = unlisten;
-		})
-		.catch(() => {});
-	return () => {
-		disposed = true;
-		stop?.();
-	};
+		}),
+	);
 }
 
 export function publishAgentSessionRuntimeState(
@@ -317,22 +371,57 @@ export function subscribeAgentSessionRuntimeState(
 	onState: (sessionId: string, state: HmuxAgentRuntimeState) => void,
 	transport: AgentSessionRuntimeStateBackend = runtimeStateBackend,
 ): () => void {
-	let disposed = false;
-	let stop: (() => void) | undefined;
-	void transport
-		.listenState((candidate) => {
-			if (!candidate || typeof candidate !== "object") return;
-			const payload = candidate as Partial<AgentSessionRuntimeStatePayload>;
-			if (!validIdentifier(payload.sessionId) || !payload.state) return;
-			onState(payload.sessionId, payload.state);
-		})
-		.then((unlisten) => {
-			if (disposed) unlisten();
-			else stop = unlisten;
-		})
-		.catch(() => {});
-	return () => {
-		disposed = true;
-		stop?.();
-	};
+	return disposableListener(
+		transport.listenState((candidate) => {
+			if (!isRuntimeSample(candidate)) return;
+			onState(candidate.sessionId, candidate.state);
+		}),
+	);
+}
+
+/** Sends every window what the main window vouches for now. */
+export async function publishMirroredAgentRuntime(
+	runtime: MirroredAgentRuntime,
+	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
+): Promise<void> {
+	await transport.emitRuntime(runtime);
+}
+
+/** Follows what the main window vouches for, and asks it for that once
+ * listening, so a window opened later does not wait for the next change. */
+export function subscribeMirroredAgentRuntime(
+	onRuntime: (runtime: MirroredAgentRuntime) => void,
+	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
+): () => void {
+	return disposableListener(
+		transport
+			.listenRuntime((candidate) => {
+				if (!candidate || typeof candidate !== "object") return;
+				const { observed, exitedAgentIds } = candidate as Record<
+					string,
+					unknown
+				>;
+				if (
+					!Array.isArray(observed) ||
+					!observed.every(isRuntimeSample) ||
+					!Array.isArray(exitedAgentIds) ||
+					!exitedAgentIds.every((agentId) => validIdentifier(agentId))
+				) {
+					return;
+				}
+				onRuntime({ observed, exitedAgentIds });
+			})
+			.then((unlisten) => {
+				void transport.emitRequest().catch(() => {});
+				return unlisten;
+			}),
+	);
+}
+
+/** Answers each window that asks for what the main window vouches for. */
+export function subscribeMirroredAgentRuntimeRequests(
+	onRequest: () => void,
+	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
+): () => void {
+	return disposableListener(transport.listenRequests(onRequest));
 }
