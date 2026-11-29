@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
-import { rehostCommandLine } from "./managed-rehost-preview.mjs";
+import { rehostCommandLine, runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** The backend previews and journals the move. This adapter carries the exact
@@ -31,9 +31,10 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
     const encoded = Buffer.from(JSON.stringify({ backendId: backend.profile.id, plan })).toString("base64url");
     const apply = ["runs", "move", agentId, "--project", projectId, "--move-plan", encoded, "--confirm-restart", "--backend", backend.profile.id, "--json"];
     prepared = { ...base, ok: true, state: "preview", plan, continuation: {
-      apply, retry: [...apply], rollback: ["runtime", "switch", agentId, plan.targetInteractionProfile === "structured_protocol" ? "chat" : "terminal", "--expected-revision", String(plan.source.revision),
-        "--expected-operation-id", plan.operationId,
-        "--idempotency-key", `rollback-${plan.idempotencyKey}`, "--backend", backend.profile.id, "--json"], status: ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"],
+      apply, retry: [...apply], rollback: runtimeRepairCommand({ agentId, interactionProfile: plan.targetInteractionProfile,
+        sourceRevision: plan.source.revision, operationId: plan.operationId,
+        idempotencyKey: `rollback-${plan.idempotencyKey}`, backendId: backend.profile.id }),
+      status: ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"],
     } };
     if (!confirmRestart) return prepared;
     const { result } = await requestBackend(backend.profile, {

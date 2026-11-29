@@ -406,7 +406,10 @@ the conversation: a confirmed stopped source with a waiting deferred target uses
 backend wake; an existing native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
-repeat. All work without an open app and publish the new binding. A retained
+repeat. An Agent whose runtime change, such as an account switch, did not start
+its provider (`repair_required` in `dure runtime get`) restarts as it was before
+that change, with the same account and conversation, through the app's repair.
+All work without an open app and publish the new binding. A retained
 Run record alone does not prove reboot recovery is possible. A `retry_required` or `failed` launch whose
 Agent never got a runtime does not make its name ambiguous.
 

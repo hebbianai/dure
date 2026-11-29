@@ -69,6 +69,14 @@ export async function collectRunAccountSwitch({
     return { ...prepared, ok: false, state: "refused", execution: "refused",
       error: withSourceBusyGuidance(report.error, run.providerId, mode) };
   }
+  // A target that did not start parks the switch for repair: its source is
+  // stopped and nothing runs until resume restarts the Agent as it was.
+  if (report.error?.remoteCode === "agent_runtime_repair_required") {
+    return { ...prepared, ok: false, state: "exited", execution: "failed",
+      error: { ...report.error, message: "The provider did not start on the new account, so nothing is running now. " +
+        "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
+      continuation: { ...prepared.continuation, resume: resumeCommand(run.agentId, backend) } };
+  }
   if (!report.ok) return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
   const receipt = report.result.receipt;
   // The backend binds a stopped source's successor to that source's
@@ -101,9 +109,11 @@ export async function collectRunAccountSwitch({
     : restart.error;
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
-      continuation: { ...completed.continuation,
-        resume: ["runs", "resume", run.agentId, "--confirm-restart", "--backend", backend.profile.id, "--json"] } }) };
+      continuation: { ...completed.continuation, resume: resumeCommand(run.agentId, backend) } }) };
 }
+
+const resumeCommand = (agentId, backend) =>
+  ["runs", "resume", agentId, "--confirm-restart", "--backend", backend.profile.id, "--json"];
 
 /** The switch committed; only a restart that did not finish needs its own commands. */
 function restartLines(report) {
@@ -130,7 +140,11 @@ export function formatRunAccountSwitch(report) {
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ${report.error.message ?? "Account switch failed"}`] : []),
     ...(report.restart ? restartLines(report) : []),
-    ...(report.continuation && !report.restart ? [
+    ...(report.continuation?.resume && !report.restart ? [
+      `Resume: ${rehostCommandLine(report.continuation.resume)}`,
+      `Status: ${rehostCommandLine(report.continuation.status)}`,
+    ] : []),
+    ...(report.continuation && !report.continuation.resume && !report.restart ? [
       `${report.state === "preview" ? "Apply" : "Retry"}: ${rehostCommandLine(report.continuation.start)}`,
       `Status: ${rehostCommandLine(report.continuation.status)}`,
       report.state === "refused"
