@@ -121,8 +121,24 @@ impl ProgramStatus {
         self.records.root_state()
     }
 
-    /// An agent started or exited, so nothing reported before belongs to the
-    /// agent that runs now. Returns whether any record was removed.
+    /// Process inspection found no agent in the terminal: whatever reported
+    /// until now is an earlier command, not the agent that starts next.
+    pub(super) fn seen_without_agent(&mut self) {
+        self.records.mark_seen_without_agent();
+    }
+
+    /// An agent started. The Host may first see it after it reported: a
+    /// program probes and reports as it draws its first screen, while its
+    /// provider's first hook and process inspection can come later. So what
+    /// was reported since the terminal was last seen without an agent stays,
+    /// and what an earlier command reported does not (#901). Returns whether
+    /// any record was removed.
+    pub(super) fn agent_started(&mut self) -> bool {
+        self.records.keep_since_seen_without_agent()
+    }
+
+    /// The agent exited and took its status along. Returns whether any
+    /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
         self.records.clear_all()
     }

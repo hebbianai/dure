@@ -143,6 +143,64 @@ fn a_status_reported_before_the_agent_starts_is_not_the_agents() {
     assert_eq!(status_state(&reported), Some(ProgramStatusState::Idle));
 }
 
+/// Process inspection found no agent in the terminal.
+fn seen_without_an_agent(replay: &mut TerminalReplay) {
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(None))
+        .unwrap();
+}
+
+/// Claude Code draws its auto-mode offer and reports it about 0.25 s after
+/// launch; its SessionStart hook, the Host's first sight of the agent, comes
+/// later and reports only what changed (#901).
+#[test]
+fn a_status_the_agent_reported_before_the_host_saw_it_start_is_its_own() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    seen_without_an_agent(&mut replay);
+    replay.ingest_output(PROBE).unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07")
+        .unwrap();
+
+    let started = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(status_state(&started), Some(ProgramStatusState::Blocked));
+    assert!(replay.program_reports_blocked());
+}
+
+#[test]
+fn a_status_reported_before_the_terminal_was_last_seen_without_an_agent_is_not_the_agents() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    seen_without_an_agent(&mut replay);
+    replay.ingest_output(PROBE).unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=error:app=make\x07")
+        .unwrap();
+    seen_without_an_agent(&mut replay);
+    replay.ingest_output(PROBE).unwrap();
+
+    let started = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        started.program_status, None,
+        "the agent probed after make reported, but make's failure is still make's"
+    );
+    let reported = replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap()
+        .agent_runtime_state
+        .unwrap();
+    assert_eq!(status_state(&reported), Some(ProgramStatusState::Idle));
+}
+
 #[test]
 fn a_report_while_a_turn_completion_settles_does_not_cancel_it() {
     let (mut replay, _) = running_agent();

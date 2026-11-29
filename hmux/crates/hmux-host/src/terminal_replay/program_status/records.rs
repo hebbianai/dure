@@ -2,7 +2,9 @@
 //!
 //! One record per id; a report replaces its record whole. Records belong to
 //! the terminal, not to a screen. `working` and `blocked` end at the next
-//! prompt; `idle`, `done` and `error` last until replaced or cleared.
+//! prompt; `idle`, `done` and `error` last until replaced or cleared. An agent
+//! starting keeps only what was reported since the terminal was last seen
+//! running no agent.
 use super::report::{RecordId, ReportedRecord};
 use crate::local_protocol::{ProgramStatusProjection, ProgramStatusState};
 use std::collections::BTreeMap;
@@ -19,6 +21,8 @@ struct StoredRecord {
 pub(super) struct ProgramStatusRecords {
     records: BTreeMap<RecordId, StoredRecord>,
     clock: u64,
+    /// The clock when the terminal was last seen running no agent, if ever.
+    seen_without_agent: Option<u64>,
 }
 
 impl ProgramStatusRecords {
@@ -59,12 +63,28 @@ impl ProgramStatusRecords {
 
     /// A new prompt ends whatever was running or waiting on the user.
     pub(super) fn end_activity(&mut self) -> bool {
-        self.retain(|_, record| {
+        self.retain(|_, stored| {
             !matches!(
-                record.state,
+                stored.record.state,
                 ProgramStatusState::Working | ProgramStatusState::Blocked
             )
         })
+    }
+
+    /// The terminal runs no agent now, so nothing reported so far is from
+    /// the agent that starts next.
+    pub(super) fn mark_seen_without_agent(&mut self) {
+        self.seen_without_agent = Some(self.clock);
+    }
+
+    /// An agent started: records reported since the terminal was last seen
+    /// running no agent may be its own, and earlier ones are not. A terminal
+    /// never seen without an agent cannot tell them apart, so none stays.
+    pub(super) fn keep_since_seen_without_agent(&mut self) -> bool {
+        match self.seen_without_agent {
+            Some(seen) => self.retain(|_, stored| stored.updated > seen),
+            None => self.clear_all(),
+        }
     }
 
     pub(super) fn clear_all(&mut self) -> bool {
@@ -90,9 +110,9 @@ impl ProgramStatusRecords {
             })
     }
 
-    fn retain(&mut self, mut keep: impl FnMut(&RecordId, &ReportedRecord) -> bool) -> bool {
+    fn retain(&mut self, mut keep: impl FnMut(&RecordId, &StoredRecord) -> bool) -> bool {
         let before = self.records.len();
-        self.records.retain(|id, stored| keep(id, &stored.record));
+        self.records.retain(|id, stored| keep(id, stored));
         self.records.len() != before
     }
 
@@ -165,6 +185,34 @@ mod tests {
         assert!(records.end_activity());
         assert_eq!(records.len(), 3);
         assert!(!records.end_activity());
+    }
+
+    #[test]
+    fn a_starting_agent_keeps_what_was_reported_since_no_agent_was_seen() {
+        let mut records = ProgramStatusRecords::default();
+        apply(&mut records, "state=error:app=make");
+        assert!(
+            records.keep_since_seen_without_agent(),
+            "never seen without an agent, nothing can be told apart"
+        );
+        assert_eq!(records.len(), 0);
+
+        apply(&mut records, "state=error:app=make");
+        apply(&mut records, "state=done:id=build");
+        records.mark_seen_without_agent();
+        apply(&mut records, "state=blocked:id=build");
+        apply(&mut records, "state=idle:id=lint");
+        assert!(records.keep_since_seen_without_agent());
+        assert_eq!(root_state(&records), None, "make's failure is make's");
+        assert_eq!(records.len(), 2, "build was reported again since");
+
+        records.mark_seen_without_agent();
+        assert!(!apply(&mut records, "state=idle:id=lint"));
+        assert!(
+            records.keep_since_seen_without_agent(),
+            "build was not reported since"
+        );
+        assert_eq!(records.len(), 1, "a repeated report still counts");
     }
 
     #[test]
