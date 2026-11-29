@@ -21,7 +21,6 @@ import {
 	useAgentRevealTargets,
 } from "@/components/agents/useNextUp";
 import { Button } from "@/components/ui/button";
-import { PaneLabel } from "@/components/ui/pane-line";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcrumb";
 import { WorkConversation } from "@/components/work/WorkConversation";
@@ -189,7 +188,6 @@ function WorkAgentDetail({
 				selected={selected}
 				onSelect={select}
 			/>
-			<PaneLabel>{t("work.conversation.label")}</PaneLabel>
 			<WorkConversation agent={agent} onOpenLargeWindow={openLargeWindow} />
 		</section>
 	);
