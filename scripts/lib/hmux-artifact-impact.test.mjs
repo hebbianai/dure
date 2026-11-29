@@ -40,15 +40,12 @@ describe("Hmux Linux artifact impact", () => {
       "scripts/internal/hmux-linux-artifact-native.test.mjs",
       "scripts/internal/hmux-linux-artifacts.test.mjs",
       "scripts/internal/hmux-release-promotion.test.mjs",
-      "scripts/internal/hmux-release-trust-policy.test.mjs",
       "scripts/hmux-linux-artifact-native.test.mjs",
-      "scripts/hmux-release-trust-policy.test.mjs",
       "scripts/release-reporter.test.mjs",
       "scripts/hmux-ghostty-zig-ar.sh",
       "scripts/hmux-ghostty-zig-cc.sh",
       "scripts/lib/hmux-artifact-impact.mjs",
       "scripts/verify-hmux-product-runtime.sh",
-      "src-tauri/resources/hmux-tuf/root.json",
     ]) {
       expect(requiresHmuxArtifact([path]), path).toBe(true);
     }

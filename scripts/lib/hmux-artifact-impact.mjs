@@ -10,8 +10,6 @@ const EXACT_INPUTS = new Set([
   ".github/workflows/hmux-linux-artifact-dispatcher.yml",
   ".github/workflows/hmux-linux-artifacts.yml",
   ".github/workflows/hmux-release-promotion.yml",
-  ".github/workflows/hmux-release-renewal.yml",
-  ".github/workflows/hmux-release-trust.yml",
   "pnpm-lock.yaml",
   "scripts/build-hmux-product-runtime.sh",
   "scripts/with-hmux-build-environment.sh",
@@ -35,8 +33,6 @@ const EXACT_INPUTS = new Set([
   "scripts/hmux-release-product-proof.mjs",
   "scripts/hmux-release-product-proof.test.mjs",
   "scripts/internal/hmux-release-promotion.test.mjs",
-  "scripts/hmux-release-trust-policy.test.mjs",
-  "scripts/internal/hmux-release-trust-policy.test.mjs",
   "scripts/install-hmux.sh",
   "scripts/lib/ci-verification-receipt.mjs",
   "scripts/lib/ci-verification-receipt.test.mjs",
@@ -44,7 +40,6 @@ const EXACT_INPUTS = new Set([
   "scripts/lib/hmux-artifact-dispatcher-core.test.mjs",
   "scripts/lib/hmux-artifact-impact.mjs",
   "scripts/lib/hmux-artifact-impact.test.mjs",
-  "scripts/lib/hmux-release-activation-readiness.mjs",
   "scripts/lib/hmux-test-only-path.mjs",
   "scripts/lib/hmux-test-only-path.test.mjs",
   "scripts/lib/push-gate-scope.mjs",
@@ -60,7 +55,6 @@ const EXACT_INPUTS = new Set([
   "scripts/qa/hmux-linux-artifact-probe.py",
   "scripts/qa/select-hmux-release-artifact.sh",
   "scripts/wait-ci-green.test.mjs",
-  "scripts/fixtures/hmux-release-trust-policy.json",
   "src-tauri/Cargo.lock",
   "src-tauri/Cargo.toml",
   "src-tauri/build.rs",
@@ -71,8 +65,6 @@ const EXACT_INPUTS = new Set([
 const INPUT_PREFIXES = [
   "crates/hebbian-bounded-process/",
   "crates/hebbian-process-sampler/",
-  "scripts/qa/hmux-tuf-conformance",
-  "src-tauri/resources/hmux-tuf/",
   "src-tauri/src/hmux/",
 ];
 
