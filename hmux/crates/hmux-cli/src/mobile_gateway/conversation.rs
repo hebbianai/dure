@@ -408,6 +408,7 @@ mod tests {
                 .map(|text| ProviderTranscriptEntry {
                     role: ConversationTurnRole::Agent,
                     text: (*text).to_string(),
+                    attachments: Vec::new(),
                 })
                 .collect(),
         }

@@ -124,6 +124,15 @@ describe("sessionRuntimeStoreSlice", () => {
 		host.state.setSessionActivity("s1", notification, 200);
 		expect(host.state.sessionActivity.s1).toEqual({ text: "Analyze the image", at: 200 });
 	});
+	it("keeps a prompt's words without the images the person attached", () => {
+		const host = harness();
+		host.state.setSessionActivity(
+			"s1",
+			"[Image #1] which bar is off?\n\nRead the attached image 1 before starting: /a/1.png",
+			100,
+		);
+		expect(host.state.sessionActivity.s1?.text).toBe("which bar is off?");
+	});
 	it("같은 활동 값의 재기록은 state 자신을 반환한다 (리스너 통지 생략)", () => {
 		const host = harness();
 		host.state.setAgentActivity("a1", "working");

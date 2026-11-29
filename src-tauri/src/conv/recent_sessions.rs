@@ -3564,18 +3564,22 @@ mod tests {
                 ProviderTranscriptEntry {
                     role: ConversationTurnRole::User,
                     text: "Fix the menu".to_string(),
+                    attachments: Vec::new(),
                 },
                 ProviderTranscriptEntry {
                     role: ConversationTurnRole::User,
                     text: "Fix the menu".to_string(),
+                    attachments: Vec::new(),
                 },
                 ProviderTranscriptEntry {
                     role: ConversationTurnRole::User,
                     text: "<div>Keep literal markup prompts</div>".to_string(),
+                    attachments: Vec::new(),
                 },
                 ProviderTranscriptEntry {
                     role: ConversationTurnRole::Agent,
                     text: "Done".to_string(),
+                    attachments: Vec::new(),
                 },
             ]
         );

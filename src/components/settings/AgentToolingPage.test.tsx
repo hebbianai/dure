@@ -82,12 +82,6 @@ const DOCTOR = {
       details: [integrationDetail("claude", "current"), integrationDetail("codex", "outdated")],
     },
     {
-      id: "session-hook",
-      label: "Claude Code SessionStart hook",
-      ok: true,
-      fixCommand: "dure hooks install",
-    },
-    {
       id: "dure-skills",
       label: "Dure skills",
       ok: false,

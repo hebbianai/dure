@@ -15,6 +15,8 @@ use std::{
 mod accounts;
 mod backend_page;
 mod claude_local_command;
+mod image_size;
+mod images;
 mod pi;
 mod tools;
 mod transcript_file;
@@ -23,6 +25,11 @@ pub use accounts::{
 };
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
+pub use images::{
+    MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
+    ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
+    transcript_record_images,
+};
 pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
@@ -64,6 +71,17 @@ pub enum ConversationTurnRole {
 pub struct ProviderTranscriptEntry {
     pub role: ConversationTurnRole,
     pub text: String,
+    /// What the person attached to their message, by reference: a view
+    /// reads a message's images with [`transcript_record_images`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ProviderTranscriptAttachment>,
+}
+
+impl ProviderTranscriptEntry {
+    /// What the entry costs a read's output bound.
+    pub(crate) fn output_bytes(&self) -> usize {
+        self.text.len() + self.attachments.len() * images::ATTACHMENT_REFERENCE_BYTES
+    }
 }
 
 #[derive(Serialize, Clone, Debug, Eq, PartialEq)]
@@ -751,7 +769,16 @@ fn read_window(
                 final_response = None;
             }
             if !text.trim().is_empty() {
-                entry = Some(ProviderTranscriptEntry { role, text });
+                let attachments = if role == ConversationTurnRole::User {
+                    images::attachments(provider, &value, record_offset)
+                } else {
+                    Vec::new()
+                };
+                entry = Some(ProviderTranscriptEntry {
+                    role,
+                    text,
+                    attachments,
+                });
             }
         }
         let events = tool_events.map_or_else(Vec::new, |tool_events| tool_events(&value));
@@ -769,7 +796,7 @@ fn read_window(
             tool_events: events,
         };
         if let Some(entry) = &record.entry {
-            output_bytes += entry.text.len();
+            output_bytes += entry.output_bytes();
             entry_count += 1;
         }
         tool_bytes += record.tool_bytes;
@@ -784,7 +811,7 @@ fn read_window(
                 break;
             };
             if let Some(entry) = &oldest.entry {
-                output_bytes -= entry.text.len();
+                output_bytes -= entry.output_bytes();
                 entry_count -= 1;
             }
             tool_bytes -= oldest.tool_bytes;

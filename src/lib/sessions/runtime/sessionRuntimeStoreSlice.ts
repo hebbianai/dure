@@ -14,6 +14,7 @@ import {
 import { compareDecimalStrings } from "@/lib/decimalString";
 import { mergeHmuxSessionMetadata } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
+import { promptSummary } from "@/lib/agents/chat/messageImages";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
 import type { AgentActivity, Provider, SshState } from "@/types";
 
@@ -281,7 +282,8 @@ export function createSessionRuntimeStoreSlice(
 			}),
 		setSessionActivity: (sessionId, text, observedAt) =>
 			set((st) => {
-				const t = sanitizeSessionTitle(text).slice(0, 200);
+				// The person's words, without the images they attached.
+				const t = sanitizeSessionTitle(promptSummary(text)).slice(0, 200);
 				const previous = st.sessionActivity[sessionId];
 				if (observedAt === undefined) {
 					if (!t || previous?.text === t) return st;
