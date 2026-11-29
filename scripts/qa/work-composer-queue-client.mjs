@@ -162,14 +162,15 @@ function answerInTerminal({ sessionId, workspaceId, generation }, keys) {
 /** The queued message reached the agent at a later step, every phase was
  * captured in both themes at one terminal size, and text typed during the
  * approval never reached the provider's dialog. */
-function queueFailures(captures) {
+function queueFailures(captures, rehost) {
   const failures = [];
+  if (!rehost?.turnRanOn) failures.push("the same-build rehost stopped the turn");
   const sizes = new Set(Object.values(captures).map(({ terminal: { rows, columns } }) => `${columns}x${rows}`));
   if (sizes.size !== 1) failures.push(`the terminal size changed: ${[...sizes].join(", ")}`);
   const took = requests.find((entry) => entry.tookQueued);
   if (!took) failures.push("Claude Code never passed the queued message to its next step");
   else if (took.step < 2) failures.push(`the queued message reached the API at ${JSON.stringify(took)}`);
-  for (const phase of ["working", "queued", "taken-up", "approval"]) {
+  for (const phase of ["host-outdated", "host-outdated-pane", "working", "queued", "taken-up", "approval"]) {
     for (const theme of ["light", "dark"]) {
       if (!captures[`${phase}-${theme}`]) failures.push(`no ${phase} capture in ${theme}`);
     }
@@ -225,14 +226,17 @@ try {
   }
 
   const dialogScenario = fixture.scenario === "terminal-dialog";
-  const failures = [...errors, ...(dialogScenario ? terminalDialogFailures(captures) : queueFailures(captures))];
-  const report = { result: failures.length === 0 ? "passed" : "failed", failures, requests, captures };
+  // A Host from before the update offered its rehost; the real transaction,
+  // on a Host already at the current build, left the turn running.
+  const rehost = dialogScenario ? undefined : captures["working-light"]?.rehost;
+  const failures = [...errors, ...(dialogScenario ? terminalDialogFailures(captures) : queueFailures(captures, rehost))];
+  const report = { result: failures.length === 0 ? "passed" : "failed", failures, rehost, requests, captures };
   writeFileSync(join(evidence, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   writeFileSync(join(imageDir, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   assert.deepEqual(failures, [], JSON.stringify(failures));
   console.log(dialogScenario
     ? "PASS: a dialog only Claude Code reports reads as the agent's wait for the person, ends when answered, and the approval after it is its own episode"
-    : "PASS: the Work detail queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
+    : "PASS: the Work detail names a Host from before the update and offers its rehost, queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
 } catch (error) {
   // What the agent's terminal showed when the probe stopped.
   if (started) {

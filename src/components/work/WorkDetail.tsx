@@ -153,8 +153,8 @@ function WorkAgentDetail({
 	const { managed: _summedUpBelow, ...cardFacts } = facts;
 	// The large window takes over the pane it was opened for, so it gets the
 	// pane's owner id when the agent has one.
-	const paneOwnerId =
-		target?.kind === "pane" ? `${target.desktopId}:${target.panelId}` : undefined;
+	const pane = target?.kind === "pane" ? target : undefined;
+	const paneOwnerId = pane ? `${pane.desktopId}:${pane.panelId}` : undefined;
 	const openLargeWindow = agentSessionWindowTarget(agent)
 		? () => void openAgentSessionWindow(agent.id, facts.title, paneOwnerId)
 		: undefined;
@@ -188,7 +188,11 @@ function WorkAgentDetail({
 				selected={selected}
 				onSelect={select}
 			/>
-			<WorkConversation agent={agent} onOpenLargeWindow={openLargeWindow} />
+			<WorkConversation
+				agent={agent}
+				paneId={pane?.panelId}
+				onOpenLargeWindow={openLargeWindow}
+			/>
 		</section>
 	);
 }
