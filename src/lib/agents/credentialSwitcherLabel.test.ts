@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { credentialSwitcherLabel } from "@/lib/agents/credentialSwitcherLabel";
+import { currentLang, type Lang, setLang, t } from "@/lib/i18n";
+
+const work = { id: "account-work", name: "Work" };
+const personal = { id: "account-personal", name: "Personal" };
+const resting = {
+	switching: false,
+	accounts: [work, personal],
+	currentAccount: personal,
+	restingDescription: "Pane account",
+};
+const waitingFor = (targetCredentialId: string | null, lastError?: string) => ({
+	targetCredentialId,
+	lastError,
+});
+
+describe("credentialSwitcherLabel", () => {
+	let lang: Lang;
+	beforeEach(() => {
+		lang = currentLang();
+		setLang("en");
+	});
+	afterEach(() => setLang(lang));
+
+	it("names the current account at rest", () => {
+		expect(credentialSwitcherLabel(resting)).toEqual({
+			state: "ready",
+			description: "Pane account",
+			status: undefined,
+			account: "Personal",
+			scheduled: false,
+		});
+		expect(
+			credentialSwitcherLabel({ ...resting, currentAccount: undefined })
+				.account,
+		).toBe(t("common.default"));
+	});
+
+	it("names a waiting switch by its target and keeps the sentence for the tooltip", () => {
+		expect(
+			credentialSwitcherLabel({ ...resting, pending: waitingFor(work.id) }),
+		).toEqual({
+			state: "pending",
+			description: "Switches to Work after this turn",
+			status: undefined,
+			account: "→ Work",
+			scheduled: true,
+		});
+	});
+
+	it("names a target that is not a listed account", () => {
+		const targets: [string | null, string][] = [
+			[null, t("common.default")],
+			["account-removed", "account-removed"],
+		];
+		for (const [id, name] of targets) {
+			const label = credentialSwitcherLabel({
+				...resting,
+				pending: waitingFor(id),
+			});
+			expect(label.account).toBe(t("agents.account.switchTarget", { name }));
+			expect(label.description).toBe(
+				t("agents.account.switchAfterTurn", { name }),
+			);
+		}
+	});
+
+	it("keeps the target beside a failed scheduled switch", () => {
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				pending: waitingFor(work.id, "credential unavailable"),
+			}),
+		).toEqual({
+			state: "error",
+			description: t("agents.account.scheduleSwitchFailed", {
+				error: "credential unavailable",
+			}),
+			status: t("agents.account.switchFailed"),
+			account: "→ Work",
+			scheduled: true,
+		});
+	});
+
+	it("reports an immediate failure on the current account", () => {
+		expect(
+			credentialSwitcherLabel({ ...resting, failure: "provider unavailable" }),
+		).toMatchObject({
+			state: "error",
+			description: `${t("agents.account.switchFailed")}: provider unavailable`,
+			status: t("agents.account.switchFailed"),
+			account: "Personal",
+			scheduled: false,
+		});
+	});
+
+	it("lets a running switch speak over a waiting one", () => {
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				switching: true,
+				pending: waitingFor(work.id),
+			}),
+		).toMatchObject({
+			state: "switching",
+			description: t("agents.account.switchInProgress"),
+			status: t("agents.account.switchInProgress"),
+		});
+	});
+});

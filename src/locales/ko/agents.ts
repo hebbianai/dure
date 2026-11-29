@@ -292,7 +292,7 @@ export const agents: Record<string, string> = {
 	"agents.account.switchAfterTurn": "현재 작업이 끝나면 {name}(으)로 전환",
 	"agents.account.switchFailed": "계정 전환 실패",
 	"agents.account.switchFailedReselect": "전환 실패 · 계정을 다시 선택해 재시도하세요",
-	"agents.account.switchPending": "전환 예정",
+	"agents.account.switchTarget": "→ {name}",
 	"agents.add.skipPermissionsDefaultWarn": "이 provider는 머신 기본값으로 승인 생략(skip permissions) 상태로 시작됩니다.",
 	"agents.add.chooseWhereAndWhat": "어디에서 무엇을 실행할지 고르세요.",
 	"agents.add.creating": "생성 중…",
