@@ -526,8 +526,12 @@ mod tests {
                 ..
             })
         ));
+        // The gate ends; its confirmation then waits for the person's Enter.
         let state = runtime_state(&host);
-        assert_eq!(state.attention, AgentRuntimeAttention::None);
         assert_eq!(state.startup_gate, None);
+        assert_eq!(
+            state.input_reason,
+            Some(hmux_host::local_protocol::AgentInputReason::TerminalDialog)
+        );
     }
 }

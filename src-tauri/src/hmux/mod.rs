@@ -3028,6 +3028,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: Some(hmux_client::AgentStartupGate::Login),
+            input_reason: None,
         });
         assert_eq!(
             serde_json::to_value(projected).unwrap()["startupGate"],

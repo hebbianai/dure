@@ -737,9 +737,9 @@ def claude_report(native, fence):
         )
     elif event == "Notification" and native.get("notification_type") == "auth_success":
         # Claude Code signed in ("Claude Code login successful", Claude Code
-        # 2.1.332): the sign-in it was stopped at is past. Nothing runs yet,
-        # but the episode ends, so the prompts held while it was signed out
-        # can be written.
+        # 2.1.332): the sign-in it was stopped at is past. Nothing runs yet.
+        # Its "Press Enter to continue" still shows, so the Host keeps the
+        # held prompts until the person's Enter closes it.
         activity, attention, completed, working_ttl_ms = (
             "waiting",
             "none",

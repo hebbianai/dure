@@ -1,7 +1,7 @@
 use super::*;
 use crate::local_protocol::{
-    AgentApprovalChoice, AgentApprovalRequest, AgentStartupGate, AgentStateReportCausality,
-    AgentTurnFailure,
+    AgentApprovalChoice, AgentApprovalRequest, AgentInputReason, AgentStartupGate,
+    AgentStateReportCausality, AgentTurnFailure,
 };
 
 /// What a provider adapter reports when it read a signed-out account before
@@ -206,18 +206,22 @@ fn signed_in_report() -> AgentStateReportObservation {
     report
 }
 
-/// A sign-in that succeeded ends the gate's episode without a turn: the
-/// agent is idle again, so the prompts held while it was signed out can be
-/// written. The reports arrive as the hook sends them, the gate on its
+/// A sign-in that succeeded ends the gate's episode without a turn, but the
+/// provider still shows its confirmation of it until the person presses
+/// Enter, and its program status does not report that as a dialog. So the
+/// wait the person has left reads as that terminal dialog, under a new
+/// attention. The reports arrive as the hook sends them, the gate on its
 /// failed turn's StopFailure and the sign-in on a later event; ordered
 /// evidence already owns the epoch, yet the newer resolution applies.
 #[test]
-fn a_resolved_sign_in_ends_its_episode_and_the_agent_is_idle_again() {
+fn a_resolved_sign_in_ends_its_episode_and_leaves_its_confirmation_for_the_person() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     let now = Instant::now();
-    replay
-        .apply_agent_state_report_at(sequenced(sign_in_report(), 4, Some("prompt-0001")), now)
-        .unwrap();
+    let gate = applied(
+        replay
+            .apply_agent_state_report_at(sequenced(sign_in_report(), 4, Some("prompt-0001")), now)
+            .unwrap(),
+    );
     // A plain idle notification keeps the episode, as any provider's does.
     replay
         .apply_agent_state_report_at(
@@ -235,22 +239,132 @@ fn a_resolved_sign_in_ends_its_episode_and_the_agent_is_idle_again() {
         .unwrap();
     assert_eq!(replay.agent_startup_gate(), Some(AgentStartupGate::Login));
 
-    let projection = applied(
+    let confirmation = applied(
         replay
             .apply_agent_state_report_at(sequenced(signed_in_report(), 6, None), now)
             .unwrap(),
     );
-    assert_eq!(projection.attention, AgentRuntimeAttention::None);
-    assert_eq!(projection.attention_id, None);
-    assert_eq!(projection.startup_gate, None);
     assert_eq!(replay.agent_startup_gate(), None);
-    assert!(replay.is_semantically_quiescent());
+    assert_eq!(confirmation.startup_gate, None);
+    assert_eq!(confirmation.attention, AgentRuntimeAttention::InputRequired);
+    assert_eq!(
+        confirmation.input_reason,
+        Some(AgentInputReason::TerminalDialog)
+    );
+    assert!(confirmation.attention_id.is_some());
+    assert_ne!(confirmation.attention_id, gate.attention_id);
+    assert!(!replay.is_semantically_quiescent());
 
-    // A replayed or reordered copy is no newer than what the Host has seen.
+    // A replayed or reordered copy of the resolution is no newer than what
+    // the Host has seen.
+    assert!(matches!(
+        replay
+            .apply_agent_state_report_at(sequenced(signed_in_report(), 6, None), now)
+            .unwrap(),
+        AgentStateReportFold::NoOp
+    ));
+    assert_eq!(replay.agent_runtime_state(), Some(&confirmation));
+
+    // The person's Enter answers the confirmation: the agent is idle again.
+    let idle = replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap()
+        .expect("closing the confirmation publishes");
+    assert_eq!(idle.attention, AgentRuntimeAttention::None);
+    assert_eq!(idle.attention_id, None);
+    assert_eq!(idle.input_reason, None);
+    assert!(replay.is_semantically_quiescent());
+}
+
+/// While the confirmation shows, its keys are the person's: a sender's text
+/// and Enter would be dropped by it and the Enter would dismiss it, so the
+/// prompt waits. The person's own bare Enter answers it, starts no turn and
+/// is followed by no report, so it is settled as it lands and the prompts
+/// held through the sign-out go next.
+#[test]
+fn a_sign_in_confirmation_holds_senders_until_the_persons_enter_answers_it() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    let existing = existing_conversation_prompt_target();
     replay
-        .apply_agent_state_report_at(sequenced(sign_in_report(), 6, Some("prompt-0001")), now)
+        .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
         .unwrap();
-    assert_eq!(replay.agent_startup_gate(), None);
+    assert_eq!(
+        replay.agent_prompt_admission(&existing),
+        AgentPromptAdmission::Refused
+    );
+    replay
+        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+        .unwrap();
+    assert!(replay.terminal_dialog_open());
+    assert!(replay.input_reserved_for_person());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing),
+        AgentPromptAdmission::Refused,
+        "a prompt written now would land in the confirmation"
+    );
+
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(!replay.terminal_dialog_open());
+    assert!(
+        !replay.has_pending_controller_input(),
+        "the answer is no prompt that waits for its provider's report"
+    );
+    assert!(!replay.input_reserved_for_person());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing),
+        AgentPromptAdmission::Eligible
+    );
+}
+
+/// The confirmation lasts like the gate it follows: the episode's idle
+/// reports keep it, and a turn the provider reports means its prompt is back.
+#[test]
+fn a_sign_in_confirmation_lasts_until_the_provider_moves_on() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(
+            sequenced(
+                state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::None,
+                    false,
+                ),
+                3,
+                None,
+            ),
+            now,
+        )
+        .unwrap();
+    assert!(replay.terminal_dialog_open());
+    let working = applied(
+        replay
+            .apply_agent_state_report_at(
+                sequenced(
+                    state_report(
+                        AgentRuntimeActivity::Working,
+                        AgentRuntimeAttention::None,
+                        false,
+                    ),
+                    4,
+                    Some("prompt-0002"),
+                ),
+                now,
+            )
+            .unwrap(),
+    );
+    assert!(!replay.terminal_dialog_open());
+    assert_eq!(working.activity, AgentRuntimeActivity::Working);
+    assert_eq!(working.input_reason, None);
 }
 
 /// A sign-in resolves only the gate: an approval, a question or an error
@@ -300,6 +414,38 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
         assert_eq!(state.approval_request, before.approval_request);
         assert_eq!(state.turn_failure, before.turn_failure);
     }
+}
+
+/// The fold scopes a resolution by itself, apart from the causal order
+/// check: an unsequenced approval and an unsequenced resolution, which that
+/// check lets through, leave the approval with its request in place.
+#[test]
+fn an_unsequenced_resolution_leaves_an_approval_in_place() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    let mut approval = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::ApprovalRequired,
+        false,
+    );
+    approval.approval_request = Some(AgentApprovalRequest {
+        tool_name: "Bash".into(),
+        summary: "rm -rf build".into(),
+        choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+    });
+    let before = applied(replay.apply_agent_state_report_at(approval, now).unwrap());
+    let after = replay
+        .apply_agent_state_report_at(signed_in_report(), now)
+        .unwrap();
+    assert!(
+        matches!(after, AgentStateReportFold::NoOp),
+        "a resolution with no gate current changed {before:?}: {after:?}"
+    );
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.attention, AgentRuntimeAttention::ApprovalRequired);
+    assert_eq!(state.attention_id, before.attention_id);
+    assert_eq!(state.approval_request, before.approval_request);
+    assert!(!replay.terminal_dialog_open());
 }
 
 /// A sign-in raised on the same input request as a question answered in the
