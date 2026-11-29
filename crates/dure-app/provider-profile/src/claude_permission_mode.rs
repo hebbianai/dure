@@ -12,9 +12,8 @@
 //! would not be neutral: with no stored mode an unflagged launch starts in auto
 //! when auto is available, and `default` in the flag settings turns that off.
 
+use crate::claude_settings::{self, ProjectRoots};
 use serde_json::{Map, Value};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 /// The stored modes Claude 2.1.332 accepts (`manual` is its alias for
@@ -28,7 +27,6 @@ const OFFERED_MODES: &[&str] = &[
     "manual",
     "plan",
 ];
-const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
 
 fn default_mode(document: &Map<String, Value>) -> Option<&str> {
     document
@@ -38,37 +36,21 @@ fn default_mode(document: &Map<String, Value>) -> Option<&str> {
         .filter(|mode| !mode.is_empty())
 }
 
-/// Read a settings layer as Claude does: through links, and as absent when it
-/// is missing or not a JSON object.
-fn layer(path: &Path) -> Option<Map<String, Value>> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(MAX_SETTINGS_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_SETTINGS_BYTES {
-        return None;
-    }
-    match serde_json::from_slice(&bytes).ok()? {
-        Value::Object(document) => Some(document),
-        _ => None,
-    }
-}
-
 /// The mode a launch in `cwd` declares for the account whose Claude config
-/// directory is `config`, or `None` when Claude would make no offer. A project
-/// or local mode already closes it, and the flag layer would override that
-/// mode, so a launch that has one declares none.
+/// directory is `config`, or `None` when Claude would make no offer or Dure
+/// cannot tell. A project or local mode already closes the offer, and the flag
+/// layer would override it, so a launch that has one, or a settings layer Dure
+/// cannot read, declares none.
 pub(crate) fn offered(config: &Path, cwd: &Path) -> Option<String> {
-    if crate::claude_settings::project_layers(cwd)
-        .iter()
-        .filter_map(|path| layer(path))
-        .any(|document| default_mode(&document).is_some())
-    {
-        return None;
+    for layer in ProjectRoots::locate(cwd).ok()?.settings_layers() {
+        if claude_settings::read_layer(&layer)
+            .ok()?
+            .is_some_and(|document| declares(&document))
+        {
+            return None;
+        }
     }
-    let user = layer(&config.join("settings.json"))?;
+    let user = claude_settings::read_layer(&config.join("settings.json")).ok()??;
     default_mode(&user)
         .filter(|mode| OFFERED_MODES.contains(mode))
         .map(str::to_owned)
@@ -105,15 +87,17 @@ pub(crate) fn declare(document: &mut Map<String, Value>, mode: Option<&str>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
 
     struct Fixture {
         _root: tempfile::TempDir,
-        config: std::path::PathBuf,
-        cwd: std::path::PathBuf,
+        config: PathBuf,
+        cwd: PathBuf,
     }
 
     impl Fixture {
@@ -144,6 +128,45 @@ mod tests {
         json!({ "permissions": { "defaultMode": mode, "allow": ["Bash(ls)"] } })
     }
 
+    pub(crate) fn git(directory: &Path, arguments: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(arguments)
+            .current_dir(directory)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {arguments:?}");
+    }
+
+    /// A repository at `main` and a linked worktree of it at `linked`.
+    pub(crate) fn linked_worktree(main: &Path, linked: &Path) {
+        fs::create_dir_all(main).unwrap();
+        git(main, &["init", "--quiet"]);
+        fs::write(main.join("README.md"), "# project\n").unwrap();
+        git(main, &["add", "README.md"]);
+        git(main, &["commit", "--quiet", "-m", "start"]);
+        git(
+            main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "linked",
+                linked.to_str().unwrap(),
+            ],
+        );
+    }
+
     #[test]
     fn every_stored_mode_that_prompts_the_offer_is_declared() {
         for stored in OFFERED_MODES {
@@ -155,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn no_offer_means_no_declaration() {
+    fn no_offer_or_an_unreadable_account_means_no_declaration() {
         let f = Fixture::new();
         assert_eq!(f.offered(), None, "no user settings");
         for settings in [
@@ -187,12 +210,51 @@ mod tests {
             json!({ "permissions": { "allow": [] } }).to_string(),
         )
         .unwrap();
-        fs::write(f.cwd.join(".claude/settings.local.json"), "{ not json").unwrap();
         assert_eq!(f.offered().as_deref(), Some("acceptEdits"));
     }
 
     #[test]
-    #[cfg(unix)]
+    fn a_main_checkout_local_mode_keeps_its_precedence_in_a_linked_worktree() {
+        let f = Fixture::new();
+        f.user(mode("acceptEdits"));
+        let main = f.cwd.join("repository");
+        let linked = f.cwd.join("repository-linked");
+        linked_worktree(&main, &linked);
+        assert_eq!(offered(&f.config, &linked).as_deref(), Some("acceptEdits"));
+        fs::create_dir(main.join(".claude")).unwrap();
+        fs::write(
+            main.join(".claude/settings.local.json"),
+            mode("plan").to_string(),
+        )
+        .unwrap();
+        assert_eq!(offered(&f.config, &linked), None);
+        // The repository's top level, seen from one of its subdirectories.
+        let nested = main.join("nested");
+        fs::create_dir(&nested).unwrap();
+        assert_eq!(offered(&f.config, &nested), None);
+    }
+
+    #[test]
+    fn a_settings_layer_dure_cannot_read_means_no_declaration() {
+        let f = Fixture::new();
+        f.user(mode("acceptEdits"));
+        let local = f.cwd.join(".claude/settings.local.json");
+        fs::write(&local, "{ not json").unwrap();
+        assert_eq!(f.offered(), None, "invalid local settings");
+        fs::remove_file(&local).unwrap();
+        // A FIFO is refused at once instead of waiting for a writer.
+        let fifo = std::ffi::CString::new(local.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(f.offered(), None, "FIFO local settings");
+        fs::remove_file(&local).unwrap();
+        let oversized = fs::File::create(&local).unwrap();
+        oversized.set_len(16 * 1024 * 1024 + 1).unwrap();
+        assert_eq!(f.offered(), None, "oversized local settings");
+        fs::remove_file(&local).unwrap();
+        assert_eq!(f.offered().as_deref(), Some("acceptEdits"));
+    }
+
+    #[test]
     fn linked_user_settings_are_read_like_claude_reads_them() {
         let f = Fixture::new();
         let shared = f.config.parent().unwrap().join("dotfiles-settings.json");

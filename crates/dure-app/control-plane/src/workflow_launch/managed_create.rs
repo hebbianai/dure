@@ -41,12 +41,10 @@ pub(super) fn managed_create_request(
 ) -> Result<ManagedCreateRequest, WorkflowSessionLaunchFailureV1> {
     let mut request = request.clone();
     if request.provider_id.as_str() == "claude" {
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| rejected_failure("claude_settings_unavailable"))?;
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let prepare = |arguments: &[String]| {
             dure_provider_profile::claude_account_settings::prepare_arguments(
-                &home,
+                home.as_deref(),
                 &provider_state_environment,
                 std::path::Path::new(&request.working_directory),
                 arguments,

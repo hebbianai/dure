@@ -10,9 +10,7 @@
 //! owner-only file named by its digest, which keeps settings contents out of
 //! argv and durable command recipes.
 
-use super::{
-    create_or_require_owned_directory, lock_profile, require_owned_real_directory, typed_error,
-};
+use super::{create_or_require_owned_directory, lock_profile, typed_error};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -28,10 +26,103 @@ pub(crate) fn error(detail: &str) -> String {
     typed_error("claude_settings_unavailable", detail)
 }
 
-/// The project and local settings files Claude reads for a launch in `cwd`.
-pub(crate) fn project_layers(cwd: &Path) -> [PathBuf; 2] {
-    let directory = cwd.join(".claude");
-    ["settings.json", "settings.local.json"].map(|name| directory.join(name))
+/// Where a launch sits in its repository. Claude reads project settings in
+/// the working directory and local settings at the canonical git root: the
+/// main checkout of a linked worktree, or the repository's top level.
+pub(crate) struct ProjectRoots {
+    pub(crate) directory: PathBuf,
+    pub(crate) toplevel: PathBuf,
+    pub(crate) git_common_dir: PathBuf,
+    pub(crate) canonical_root: PathBuf,
+}
+
+impl ProjectRoots {
+    pub(crate) fn locate(cwd: &Path) -> Result<Self, String> {
+        let directory = cwd
+            .canonicalize()
+            .map_err(|_| error("project directory is unavailable"))?;
+        if !directory.is_dir() {
+            return Err(error("project must be a directory"));
+        }
+        // Avoid interpreting a missing/broken Git executable as a different identity.
+        if !directory.ancestors().any(|path| path.join(".git").exists()) {
+            return Ok(Self {
+                toplevel: directory.clone(),
+                git_common_dir: directory.clone(),
+                canonical_root: directory.clone(),
+                directory,
+            });
+        }
+        let checkout = dure_git_checkout::locate_checkout(&directory)
+            .map_err(|_| error("cannot resolve the project's repository"))?;
+        let toplevel = PathBuf::from(checkout.canonical_path);
+        let git_common_dir = PathBuf::from(checkout.git_common_dir);
+        let canonical_root = if git_common_dir
+            .file_name()
+            .is_some_and(|name| name == ".git")
+        {
+            git_common_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| error("repository has no root"))?
+        } else {
+            toplevel.clone()
+        };
+        Ok(Self {
+            directory,
+            toplevel,
+            git_common_dir,
+            canonical_root,
+        })
+    }
+
+    /// Every project and local settings file Claude may read for the launch.
+    pub(crate) fn settings_layers(&self) -> Vec<PathBuf> {
+        let mut layers = Vec::new();
+        for root in [&self.directory, &self.toplevel, &self.canonical_root] {
+            for name in ["settings.json", "settings.local.json"] {
+                let layer = root.join(".claude").join(name);
+                if !layers.contains(&layer) {
+                    layers.push(layer);
+                }
+            }
+        }
+        layers
+    }
+}
+
+/// Read a settings layer through links, as Claude does: `None` when it does
+/// not exist. A FIFO, device or oversized file is refused, never waited on or
+/// read.
+pub(crate) fn read_layer(path: &Path) -> Result<Option<Map<String, Value>>, String> {
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(error("cannot open Claude settings layer")),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| error("cannot inspect Claude settings layer"))?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return Err(error(
+            "a Claude settings layer must be a bounded regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error("cannot read Claude settings layer"))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(error(
+            "a Claude settings layer must be a bounded regular file",
+        ));
+    }
+    object(&bytes).map(Some)
 }
 
 /// Read a bounded, owned, single-link regular file that does not change while
@@ -146,8 +237,7 @@ pub(crate) fn publish(root: &Path, document: &Map<String, Value>) -> Result<Path
     Ok(path)
 }
 
-/// Whether `value` names a composition published by [`publish_beside`] or
-/// [`publish_in_dure_home`].
+/// Whether `value` names a composition published by [`publish_beside`].
 pub(crate) fn is_composition(value: &str) -> bool {
     Path::new(value)
         .parent()
@@ -155,37 +245,22 @@ pub(crate) fn is_composition(value: &str) -> bool {
         .is_some_and(|name| name == COMPOSITIONS_DIRECTORY)
 }
 
-fn publish_composition(directory: &Path, document: &Map<String, Value>) -> Result<String, String> {
-    let root = create_or_require_owned_directory(
-        &directory.join(COMPOSITIONS_DIRECTORY),
-        "Claude launch settings",
-        0o700,
-    )?;
+/// Publish `document`, a composition of the settings file at `base`, beside
+/// `base`; a composition of a composition joins it. A launch passes the
+/// returned path as its one `--settings`.
+pub fn publish_beside(base: &str, document: &Map<String, Value>) -> Result<String, String> {
+    let directory = Path::new(base)
+        .parent()
+        .filter(|directory| directory.is_absolute())
+        .ok_or_else(|| error("Claude settings must be a file"))?;
+    let root = if is_composition(base) {
+        directory.to_path_buf()
+    } else {
+        directory.join(COMPOSITIONS_DIRECTORY)
+    };
+    let root = create_or_require_owned_directory(&root, "Claude launch settings", 0o700)?;
     let _lock = lock_profile(&root, COMPOSITIONS_DIRECTORY)?;
     Ok(publish(&root, document)?.to_string_lossy().into_owned())
-}
-
-/// Publish `document`, a composition of the settings file at `base`, beside
-/// `base`. A launch passes the returned path as its one `--settings`.
-pub fn publish_beside(base: &str, document: &Map<String, Value>) -> Result<String, String> {
-    publish_composition(
-        Path::new(base)
-            .parent()
-            .ok_or_else(|| error("Claude settings file has no directory"))?,
-        document,
-    )
-}
-
-/// Publish `document` in the Dure root of `home`, for a launch whose account
-/// has no Dure profile to hold its composition.
-pub(crate) fn publish_in_dure_home(
-    home: &Path,
-    document: &Map<String, Value>,
-) -> Result<String, String> {
-    publish_composition(
-        &require_owned_real_directory(&home.join(super::app_home::DIR_NAME), "Dure root")?,
-        document,
-    )
 }
 
 #[cfg(test)]

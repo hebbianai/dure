@@ -57,29 +57,12 @@ fn legacy_project_key(path: &str) -> String {
     slug
 }
 
+/// The project's memory identity (its Git common directory) and the folder
+/// whose legacy notes it inherits (the canonical git root).
 fn project_paths(cwd: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let cwd = cwd
-        .canonicalize()
-        .map_err(|_| error("project directory is unavailable"))?;
-    if !cwd.is_dir() {
-        return Err(error("project must be a directory"));
-    }
-    // Avoid interpreting a missing/broken Git executable as a different identity.
-    if !cwd.ancestors().any(|path| path.join(".git").exists()) {
-        return Ok((cwd.clone(), cwd));
-    }
-    let checkout = dure_git_checkout::locate_checkout(&cwd)
+    let roots = claude_settings::ProjectRoots::locate(cwd)
         .map_err(|_| error("cannot resolve repository memory identity"))?;
-    let common = PathBuf::from(checkout.git_common_dir);
-    let legacy = if common.file_name().is_some_and(|name| name == ".git") {
-        common
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| error("repository memory identity has no parent"))?
-    } else {
-        PathBuf::from(checkout.canonical_path)
-    };
-    Ok((common, legacy))
+    Ok((roots.git_common_dir, roots.canonical_root))
 }
 
 fn create_note(path: &Path, contents: &[u8]) -> Result<(), String> {
@@ -260,10 +243,10 @@ pub fn prepare_directory(
     // replaces only the provider's implicit config-directory default.
     // Observe explicit project choices without copying them into a trusted
     // launch setting. Claude still owns workspace trust and scope precedence.
-    for path in ["settings.json", "settings.local.json"]
-        .map(|file| profile.join(file))
+    let project_settings = cwd.join(".claude");
+    for path in [&profile, &project_settings]
         .into_iter()
-        .chain(claude_settings::project_layers(cwd))
+        .flat_map(|root| ["settings.json", "settings.local.json"].map(|file| root.join(file)))
     {
         match fs::symlink_metadata(&path) {
             Ok(_) => {
@@ -523,7 +506,7 @@ impl MemoryUpdate {
 /// The memory directory of a launch whose account config directory is
 /// `config`, given the launch's `arguments`.
 pub(crate) fn update(
-    home: &Path,
+    home: Option<&Path>,
     config: Option<&Path>,
     cwd: &Path,
     arguments: &[String],
@@ -531,6 +514,7 @@ pub(crate) fn update(
     let Some(config) = config else {
         return Ok(MemoryUpdate::Unchanged);
     };
+    let home = home.ok_or_else(|| error("home is unavailable"))?;
     // Existing explicit flag settings have the same authority as user settings.
     for pair in arguments.windows(2).filter(|pair| pair[0] == "--settings") {
         if !generated_settings_path(&pair[1])
@@ -586,7 +570,7 @@ mod tests {
         )
         .unwrap();
         let arguments = prepare_arguments(
-            home,
+            Some(home),
             &environment,
             &cwd,
             &[
@@ -895,7 +879,7 @@ mod migration_tests {
         )]))
         .unwrap();
         let original = vec!["--settings".into(), source.to_string_lossy().into_owned()];
-        let arguments = prepare_arguments(&f.home, &environment, &f.cwd, &original).unwrap();
+        let arguments = prepare_arguments(Some(&f.home), &environment, &f.cwd, &original).unwrap();
         assert!(!arguments.join(" ").contains("private-settings-value"));
         let path = Path::new(&arguments[1]);
         assert!(path.starts_with(&f.account));
@@ -905,7 +889,7 @@ mod migration_tests {
         assert_eq!(composed["autoMemoryEnabled"], false);
         assert_eq!(fs::read(&source).unwrap(), bytes);
         assert_eq!(
-            prepare_arguments(&f.home, &environment, &f.cwd, &original).unwrap(),
+            prepare_arguments(Some(&f.home), &environment, &f.cwd, &original).unwrap(),
             arguments
         );
         // An account switch reuses the launch settings, republished in the new
@@ -918,7 +902,8 @@ mod migration_tests {
                 other.to_string_lossy().into_owned(),
             )]))
             .unwrap();
-        let switched = prepare_arguments(&f.home, &other_environment, &f.cwd, &arguments).unwrap();
+        let switched =
+            prepare_arguments(Some(&f.home), &other_environment, &f.cwd, &arguments).unwrap();
         let switched_settings: Value =
             serde_json::from_slice(&fs::read(&switched[1]).unwrap()).unwrap();
         assert_eq!(
@@ -927,8 +912,8 @@ mod migration_tests {
         );
         assert!(Path::new(&switched[1]).starts_with(&other));
         fs::write(path, "{}").unwrap();
-        assert!(prepare_arguments(&f.home, &environment, &f.cwd, &original).is_err());
-        assert!(prepare_arguments(&f.home, &environment, &f.cwd, &arguments).is_err());
+        assert!(prepare_arguments(Some(&f.home), &environment, &f.cwd, &original).is_err());
+        assert!(prepare_arguments(Some(&f.home), &environment, &f.cwd, &arguments).is_err());
     }
 
     #[test]
@@ -984,7 +969,7 @@ mod migration_tests {
             )]))
             .unwrap();
             let original = prepare_arguments(
-                &f.home,
+                Some(&f.home),
                 &environment,
                 &f.cwd,
                 &[
@@ -1006,7 +991,8 @@ mod migration_tests {
                 r#"{"autoMemoryDirectory":"~/chosen-memory"}"#,
             )
             .unwrap();
-            let prepared = prepare_arguments(&f.home, &environment, &f.cwd, &original).unwrap();
+            let prepared =
+                prepare_arguments(Some(&f.home), &environment, &f.cwd, &original).unwrap();
             let document = settings(&prepared[1]).unwrap();
             assert!(!document.contains_key("autoMemoryDirectory"));
             assert_eq!(document["hooks"]["SessionStart"], serde_json::json!([]));

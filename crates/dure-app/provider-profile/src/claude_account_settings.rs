@@ -25,7 +25,9 @@ pub(crate) fn read_argument(value: &str) -> Result<Map<String, Value>, String> {
 
 /// A document Dure composed, whose permission mode this step owns. Any other
 /// `--settings` value is an explicit choice with the authority of user
-/// settings.
+/// settings. Managed launches pass only Dure's own settings, so an explicit
+/// mode that memory has since composed into an account profile reads as
+/// Dure's on resume and follows the account.
 fn composed(value: &str) -> bool {
     claude_memory::generated_settings_path(value) || claude_settings::is_composition(value)
 }
@@ -34,7 +36,7 @@ fn composed(value: &str) -> bool {
 /// `--settings` value. One value avoids last-flag-wins loss of the managed
 /// lifecycle hooks.
 pub fn prepare_arguments(
-    home: &Path,
+    home: Option<&Path>,
     environment: &ProviderStateEnvironment,
     cwd: &Path,
     arguments: &[String],
@@ -42,9 +44,11 @@ pub fn prepare_arguments(
     let config = environment.values().get("CLAUDE_CONFIG_DIR").map(Path::new);
     let memory = claude_memory::update(home, config, cwd, arguments)?;
     // Claude's own config directory when the account names none.
-    let provider_default = home.join(".claude");
-    let mode = claude_permission_mode::offered(config.unwrap_or(&provider_default), cwd);
-    match compose(home, arguments, &memory, mode.as_deref()) {
+    let provider_default = home.map(|home| home.join(".claude"));
+    let mode = config
+        .or(provider_default.as_deref())
+        .and_then(|config| claude_permission_mode::offered(config, cwd));
+    match compose(arguments, &memory, mode.as_deref()) {
         Ok(composed) => Ok(composed.unwrap_or_else(|| arguments.to_vec())),
         // The mode only closes an offer; it never stops a launch.
         Err(_) if matches!(memory, MemoryUpdate::Unchanged) => Ok(arguments.to_vec()),
@@ -55,7 +59,6 @@ pub fn prepare_arguments(
 /// The launch's arguments with the composed document, or `None` when the
 /// document they name already holds these settings.
 fn compose(
-    home: &Path,
     arguments: &[String],
     memory: &MemoryUpdate,
     mode: Option<&str>,
@@ -86,10 +89,12 @@ fn compose(
         claude_permission_mode::declare(&mut document, mode);
     }
     // Keep settings contents out of argv and durable command recipes.
-    let published = match memory.profile() {
-        Some(profile) => claude_memory::publish_settings(profile, &document)?,
-        None if document == read => return Ok(None),
-        None => claude_settings::publish_in_dure_home(home, &document)?,
+    let published = match (memory.profile(), value) {
+        (Some(profile), _) => claude_memory::publish_settings(profile, &document)?,
+        (None, _) if document == read => return Ok(None),
+        (None, Some(value)) => claude_settings::publish_beside(value, &document)?,
+        // Without Dure's settings there is nothing to compose beside.
+        (None, None) => return Ok(None),
     };
     let mut arguments = arguments.to_vec();
     match indices.first() {
@@ -167,7 +172,7 @@ mod tests {
             environment: &ProviderStateEnvironment,
             arguments: &[String],
         ) -> Vec<String> {
-            prepare_arguments(&self.home, environment, &self.cwd, arguments).unwrap()
+            prepare_arguments(Some(&self.home), environment, &self.cwd, arguments).unwrap()
         }
 
         fn launch(&self) -> Vec<String> {
@@ -210,8 +215,9 @@ mod tests {
                 }),
                 "{flags:?}"
             );
-            assert!(
-                Path::new(&prepared[1]).starts_with(f.home.join(".dure/claude-launch-settings"))
+            assert_eq!(
+                Path::new(&prepared[1]).parent().unwrap(),
+                f.home.join("control/claude-launch-settings")
             );
             assert_eq!(
                 fs::metadata(&prepared[1]).unwrap().permissions().mode() & 0o777,
@@ -285,14 +291,47 @@ mod tests {
     }
 
     #[test]
+    fn a_main_checkout_local_mode_keeps_its_precedence_in_a_linked_worktree() {
+        let f = Fixture::new();
+        f.store(&f.home.join(".claude"), "acceptEdits");
+        let main = f.home.join("repository");
+        let linked = f.home.join("repository-linked");
+        crate::claude_permission_mode::tests::linked_worktree(&main, &linked);
+        fs::create_dir(main.join(".claude")).unwrap();
+        fs::write(
+            main.join(".claude/settings.local.json"),
+            r#"{"permissions":{"defaultMode":"plan"}}"#,
+        )
+        .unwrap();
+        for environment in [f.provider_default(), f.account_environment()] {
+            let prepared =
+                prepare_arguments(Some(&f.home), &environment, &linked, &f.launch()).unwrap();
+            assert!(!document(&prepared)["permissions"].is_object());
+        }
+        assert_eq!(
+            prepare_arguments(Some(&f.home), &f.provider_default(), &linked, &f.launch()).unwrap(),
+            f.launch()
+        );
+    }
+
+    #[test]
     fn the_mode_never_stops_a_launch() {
         let f = Fixture::new();
         f.store(&f.home.join(".claude"), "acceptEdits");
         for arguments in [
             vec!["--settings".into(), "/missing/settings.json".into()],
             vec!["--settings=/managed.json".into()],
+            vec!["--settings".into(), r#"{"hooks":{}}"#.into()],
+            // Without Dure's settings there is nothing to compose beside.
+            vec!["--resume".into(), "conversation".into()],
         ] {
             assert_eq!(f.prepare(&f.provider_default(), &arguments), arguments);
         }
+        // Without a home the provider-default account's settings are unknown.
+        assert_eq!(
+            prepare_arguments(None, &f.provider_default(), &f.cwd, &f.launch()).unwrap(),
+            f.launch()
+        );
+        assert!(prepare_arguments(None, &f.account_environment(), &f.cwd, &f.launch()).is_err());
     }
 }
