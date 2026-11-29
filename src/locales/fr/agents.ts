@@ -417,6 +417,8 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeWithAgents": "Ce worktree et les {n} agents ci-dessous seront supprimés ensemble.",
 	"agents.settings.title": "Paramètres de l'agent",
 	"agents.status.approvalRequired": "Approbation requise",
+	"agents.status.signedOut": "Déconnecté",
+	"agents.status.signedOutGuidance": "Déconnecté. Reconnectez-vous ou changez de compte",
 	"agents.status.awaitingInput": "En attente de saisie",
 	"agents.status.unknown": "État indisponible",
 	"agents.status.awaitingResponse": "En attente de réponse",

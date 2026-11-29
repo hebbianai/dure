@@ -234,18 +234,18 @@ impl InputAdmission {
     /// decides again. A sender's write always does: a program draws a
     /// dialog before it reports it, and those bytes may still sit in the
     /// PTY. Any other write does while the Host sees a dialog
-    /// (`program_reports_blocked`, read only then): its keys count as that
+    /// (`terminal_dialog_open`, read only then): its keys count as that
     /// dialog's answer, which a report of rest still in the PTY would
     /// correct.
     #[cfg(all(unix, feature = "terminal-state-stream"))]
     pub(crate) fn settles_before_write(
         &self,
         before_first_byte: bool,
-        program_reports_blocked: impl FnOnce() -> bool,
+        terminal_dialog_open: impl FnOnce() -> bool,
     ) -> bool {
         before_first_byte
             && (matches!(self, Self::AgentPrompt(_) | Self::DraftGuarded { .. })
-                || program_reports_blocked())
+                || terminal_dialog_open())
     }
 
     /// What remains of the sender's Host wait after `elapsed`, for a write

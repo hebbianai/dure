@@ -2,6 +2,7 @@ import { trimTrailingSlash } from "@/lib/files/paths";
 import { isHmuxProviderSessionSourceIdentity } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { t } from "@/lib/i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { waitsForPerson } from "@/lib/agents/needsPerson";
 import { supportsStandaloneManagedPromotion } from "@/lib/sessions/managed/managedProviderCapabilities";
 import type { Project, Provider } from "@/types";
 
@@ -58,12 +59,9 @@ export function hmuxManagedPromotionAvailability(
     return "hidden";
   }
   if (candidate.displayState === "working") return "working";
-  if (
-    candidate.displayState === "blocked" ||
-    candidate.displayState === "error"
-  ) {
-    return "attention_required";
-  }
+  // Converting stops the provider, so a question, an approval, a sign-in,
+  // a terminal dialog or an error it waits on would be lost with it.
+  if (waitsForPerson(candidate.displayState)) return "attention_required";
   if (
     candidate.displayState === undefined ||
     candidate.displayState === "connecting" ||

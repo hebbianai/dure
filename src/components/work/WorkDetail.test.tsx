@@ -38,6 +38,11 @@ const mocks = vi.hoisted(() => ({
 	revealAgent: vi.fn(),
 	send: vi.fn(),
 	answer: vi.fn(),
+	switchCredential: vi.fn(),
+}));
+vi.mock("@/lib/agents/agentCredentialTransition", () => ({
+	requestAgentCredentialTransition: (...args: unknown[]) =>
+		mocks.switchCredential(...args),
 }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
@@ -170,7 +175,7 @@ const idleRuntime: HmuxAgentRuntimeState = {
 /** The Host's runtime for d, with the display state it implies. */
 function runtimeOfD(
 	patch: Partial<HmuxAgentRuntimeState>,
-	display: "waiting" | "working" | "blocked" = "waiting",
+	display: "waiting" | "working" | "blocked" | "signedOut" = "waiting",
 ) {
 	act(() => {
 		useStore.setState({
@@ -290,6 +295,7 @@ beforeEach(() => {
 	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
 	useWindowSidebarStore.getState().setTab("work");
 	mocks.read.mockReset();
+	mocks.switchCredential.mockReset();
 	mocks.read.mockResolvedValue(transcript);
 	mocks.follow.mockReset();
 	mocks.follow.mockResolvedValue(() => {});
@@ -849,6 +855,145 @@ describe("Work detail", () => {
 			),
 		).toBeTruthy();
 		expect(within(unreadable.conversation).queryByRole("textbox")).toBeNull();
+	});
+
+	it("says what holds a signed-out agent where its composer would be, and switches its account from the detail", async () => {
+		const account = {
+			id: "account-work",
+			provider: "codex" as const,
+			name: "Work",
+			dir: "/credentials/codex-work",
+		};
+		act(() => useStore.setState({ accounts: [account] }));
+		mocks.switchCredential.mockResolvedValue({
+			kind: "completed",
+			conversationId: "conversation-d",
+		});
+		runtimeOfD(
+			{
+				activity: "waiting",
+				attention: "input_required",
+				attentionId: "attention-sign-in",
+				startupGate: "login",
+			},
+			"signedOut",
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(
+			await within(conversation).findByText(
+				t("agents.status.signedOutGuidance"),
+			),
+		).toBeTruthy();
+		// A signed-out provider takes no prompt: no composer.
+		expect(within(conversation).queryByRole("textbox")).toBeNull();
+		fireEvent.pointerDown(
+			screen.getByRole("button", { name: t("common.paneAccount") }),
+			{ button: 0, ctrlKey: false, pointerType: "mouse" },
+		);
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		await waitFor(() =>
+			expect(mocks.switchCredential).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agentId: "d",
+					targetCredentialId: "account-work",
+				}),
+			),
+		);
+	});
+
+	it("keeps an open account menu when the agent signs in from its terminal meanwhile", async () => {
+		act(() =>
+			useStore.setState({
+				accounts: [
+					{
+						id: "account-work",
+						provider: "codex" as const,
+						name: "Work",
+						dir: "/credentials/codex-work",
+					},
+				],
+			}),
+		);
+		mocks.switchCredential.mockResolvedValue({
+			kind: "completed",
+			conversationId: "conversation-d",
+		});
+		runtimeOfD(
+			{
+				activity: "waiting",
+				attention: "input_required",
+				attentionId: "attention-sign-in",
+				startupGate: "login",
+			},
+			"signedOut",
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		fireEvent.pointerDown(
+			await screen.findByRole("button", { name: t("common.paneAccount") }),
+			{ button: 0, ctrlKey: false, pointerType: "mouse" },
+		);
+		const work = await screen.findByRole("menuitem", { name: /Work/ });
+		// The sign-in in the terminal succeeds while the menu is open.
+		runtimeOfD({ activity: "waiting", attention: "none" });
+		expect(screen.getByRole("menuitem", { name: /Work/ })).toBe(work);
+		fireEvent.click(work);
+		await waitFor(() =>
+			expect(mocks.switchCredential).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agentId: "d",
+					targetCredentialId: "account-work",
+				}),
+			),
+		);
+	});
+
+	it("offers no account switch beside Show in Space unless the agent is signed out", () => {
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect(
+			screen.queryByRole("button", { name: t("common.paneAccount") }),
+		).toBeNull();
+	});
+
+	it("leaves a signed-out SSH agent's account to its pane, which signs in on the host", async () => {
+		act(() =>
+			useStore.setState((state) => ({
+				agents: state.agents.map((entry) =>
+					entry.id === "d" && entry.runtimeBinding
+						? ({
+								...entry,
+								runtimeBinding: {
+									...entry.runtimeBinding,
+									source: "ssh",
+									hostId: "host-build",
+								},
+							} as Agent)
+						: entry,
+				),
+			})),
+		);
+		runtimeOfD(
+			{
+				activity: "waiting",
+				attention: "input_required",
+				attentionId: "attention-sign-in",
+				startupGate: "login",
+			},
+			"signedOut",
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect(
+			await screen.findByText(t("agents.status.signedOutGuidance")),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("common.paneAccount") }),
+		).toBeNull();
 	});
 
 	it("says when there is no conversation record and offers the large window", () => {

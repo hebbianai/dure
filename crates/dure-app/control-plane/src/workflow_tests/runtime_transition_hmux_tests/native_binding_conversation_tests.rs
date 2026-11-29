@@ -48,6 +48,7 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
         turn_completed,
         turn_completion_id: turn_completed.then(|| "continued-turn".into()),
         turn_failure: None,
+        resolved_startup_gate: None,
         causality: Some(hmux_client::AgentStateReportCausality {
             sequence,
             work_id: turn_completed.then(|| "continued-turn".into()),
@@ -217,6 +218,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             fence.clone(),
         )
@@ -347,6 +349,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             fence,
         )

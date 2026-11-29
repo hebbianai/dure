@@ -933,24 +933,8 @@ fn every_non_ready_initial_prompt_refuses_before_the_writer() {
         AgentRuntimeAttention::Error,
     ] {
         let mut host = ready_host(false);
-        host.apply_agent_state_report(
-            &fence(),
-            AgentStateReportObservation {
-                approval_request: None,
-                progress: None,
-                activity: AgentRuntimeActivity::Waiting,
-                attention,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                expected_observation: None,
-                background_work: false,
-                startup_gate: None,
-                turn_failure: None,
-            },
-        )
-        .unwrap();
+        host.apply_agent_state_report(&fence(), waiting_report(attention, false))
+            .unwrap();
         assert_refused(host, fence());
     }
 
@@ -1318,6 +1302,9 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
     }
 }
 
+/// A provider's plain waiting report. Tests that need another fact set it
+/// with struct update syntax, so a new report field changes only this
+/// constructor.
 fn waiting_report(
     attention: AgentRuntimeAttention,
     turn_completed: bool,
@@ -1333,6 +1320,7 @@ fn waiting_report(
         expected_observation: None,
         background_work: false,
         startup_gate: None,
+        resolved_startup_gate: None,
         approval_request: None,
         turn_failure: None,
     }

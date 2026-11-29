@@ -76,6 +76,23 @@ describe("parseAgentRuntimeRecord", () => {
     ).toBeUndefined();
   });
 
+  it("reads a sign-in gate beside its input request and drops it anywhere else", () => {
+    const signedOut = {
+      ...FULL_PAYLOAD,
+      attention: "input_required",
+      attention_id: "attention-5",
+      startup_gate: "login",
+    };
+    expect(parseAgentRuntimeRecord(runtimeRecord(signedOut))?.startupGate).toBe("login");
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...signedOut, attention: "error" }))?.startupGate,
+    ).toBeUndefined();
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...signedOut, startup_gate: "trust_v9" }))
+        ?.startupGate,
+    ).toBeUndefined();
+  });
+
   it("returns null for viewport bytes", () => {
     const record = viewportFrameRecord({
       terminalEpoch: "epoch-1",

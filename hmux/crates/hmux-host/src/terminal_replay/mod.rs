@@ -150,9 +150,9 @@ struct TerminalPromptFacts {
     interrupt_requested: bool,
     /// The program says through its own status (OSC 7501) that it works.
     program_working: bool,
-    /// The program reports a dialog open; see
-    /// `TerminalReplay::program_reports_blocked`.
-    program_blocked: bool,
+    /// A dialog holds the terminal's keys; see
+    /// `TerminalReplay::terminal_dialog_open`.
+    dialog_open: bool,
 }
 
 fn runtime_agent_prompt_admission(
@@ -193,12 +193,14 @@ fn runtime_agent_prompt_admission(
     {
         return AgentPromptAdmission::Refused;
     }
-    // So would a dialog the program itself reports open, whether or not its
-    // adapter reported it. A fresh agent's one-shot brief waits for the person
-    // to close it, as for a start still converging: a program may open one
-    // before its first turn (Claude Code's auto-mode offer). A prompt to a
-    // running conversation refuses, and its sender retries.
-    if terminal.program_blocked {
+    // So would a dialog that holds the terminal's keys: one the program
+    // itself reports open, whether or not its adapter reported it, or the
+    // confirmation a provider shows after its sign-in. A fresh agent's
+    // one-shot brief waits for the person to close it, as for a start still
+    // converging: a program may open one before its first turn (Claude Code's
+    // auto-mode offer). A prompt to a running conversation refuses, and its
+    // sender retries.
+    if terminal.dialog_open {
         return target.unresolved_authority();
     }
     AgentPromptAdmission::Eligible
@@ -369,7 +371,7 @@ pub struct IngestedTerminalOutput {
     /// read. Broadcast after `delta`, which it observes.
     pub agent_runtime_state: Option<AgentRuntimeStateProjection>,
     /// The program reported or cleared a status in this read. Input
-    /// admission reads it (`TerminalReplay::program_reports_blocked`), so a
+    /// admission reads it (`TerminalReplay::terminal_dialog_open`), so a
     /// write waiting for the person's terminal looks again.
     pub program_records_changed: bool,
 }
@@ -535,6 +537,15 @@ pub struct TerminalReplay {
     // the turn could only end once its prompt was answered or dismissed. See
     // `has_open_provider_prompt`.
     provider_prompt_open: bool,
+    // The provider moved past its sign-in gate and shows its confirmation
+    // of that until the person's next Enter, which its program status does
+    // not report as a dialog (Claude Code's "Login successful. Press Enter
+    // to continue"). Host-owned and not on the wire: while it shows, the
+    // terminal's keys are its (`terminal_dialog_open`), and the published
+    // projection raises it as a terminal dialog. The person's next submit
+    // closes it; like `provider_prompt_open`, only the episode's idle
+    // reports keep it.
+    gate_confirmation_open: bool,
     limits: TerminalReplayLimits,
 }
 
@@ -855,6 +866,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             provider_prompt_open: false,
+            gate_confirmation_open: false,
             limits,
         })
     }
@@ -906,6 +918,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             provider_prompt_open: false,
+            gate_confirmation_open: false,
             limits,
         })
     }
@@ -1317,7 +1330,7 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            program_blocked: self.program_reports_blocked(),
+            dialog_open: self.terminal_dialog_open(),
         }
     }
 
@@ -1335,7 +1348,7 @@ impl TerminalReplay {
             // While the program reports a dialog, the person's keys answer it,
             // and its rest settles a bare Enter that did. A fresh brief waits
             // through that instead of giving up its one attempt.
-            return if target.is_fresh() && self.program_reports_blocked() {
+            return if target.is_fresh() && self.terminal_dialog_open() {
                 AgentPromptAdmission::Pending
             } else {
                 AgentPromptAdmission::Refused
@@ -1542,8 +1555,10 @@ impl TerminalReplay {
                     self.acknowledge_provider_report(true);
                 }
                 // A completed turn is past any question or approval it
-                // asked. Its projected gate ends when the completion settles.
+                // asked, and any confirmation. Its projected gate ends when
+                // the completion settles.
                 self.provider_prompt_open = false;
+                self.gate_confirmation_open = false;
                 return Ok(
                     input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
                         AgentStateReportFold::Applied(Box::new(projection))
@@ -1563,7 +1578,14 @@ impl TerminalReplay {
         // A working report legitimately ends the episode because non-none
         // attention always implies waiting.
         let activity = report.projected_activity();
+        // The provider moved past the gate it is stopped at: that ends the
+        // episode an idle report would keep. Naming another gate, or none
+        // being current, leaves this a plain idle report.
+        let resolves_gate = self.resolves_current_startup_gate(&report);
         let attention = match (activity, report.attention) {
+            (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None) if resolves_gate => {
+                AgentRuntimeAttention::None
+            }
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None) => self
                 .agent_runtime_state
                 .as_ref()
@@ -1584,7 +1606,8 @@ impl TerminalReplay {
         // attention above, and every other report ends both.
         let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
             && report.attention == AgentRuntimeAttention::None
-            && !report.turn_completed;
+            && !report.turn_completed
+            && !resolves_gate;
         let startup_gate = report.startup_gate.or(self
             .agent_startup_gate()
             .filter(|_| keeps_attention_episode));
@@ -1608,6 +1631,12 @@ impl TerminalReplay {
             report.activity == AgentRuntimeActivity::Working || report.turn_completed;
         let previous_progress = self.agent_progress.clone();
         self.observe_progress(report.progress.as_ref(), now)?;
+        // A resolved sign-in ends the episode but leaves its confirmation on
+        // screen. Set before the fold publishes, so the wait the person has
+        // left reads as that dialog at once and no sender writes into it.
+        let previous_gate_confirmation_open = self.gate_confirmation_open;
+        self.gate_confirmation_open =
+            resolves_gate || (keeps_attention_episode && previous_gate_confirmation_open);
         let projection = self
             .fold_agent_runtime_observation_with_request(
                 observation,
@@ -1618,6 +1647,7 @@ impl TerminalReplay {
             )
             .inspect_err(|_| {
                 self.agent_progress = previous_progress;
+                self.gate_confirmation_open = previous_gate_confirmation_open;
             })?;
         if settle_identified_completion {
             self.remember_report_causality(&report);
@@ -1831,6 +1861,7 @@ impl TerminalReplay {
         let previous_completion_ids = self.accepted_turn_completion_ids.clone();
         let previous_report_causality = self.report_causality.clone();
         let previous_submitted_over_work_id = self.submitted_over_work_id.clone();
+        let previous_gate_confirmation_open = self.gate_confirmation_open;
         // A newer report may retire a pending completion before its fallible
         // state fold. Snapshot the bounded identity index with the projections
         // so a late failure cannot leave a partial duplicate-suppression write.
@@ -1865,6 +1896,7 @@ impl TerminalReplay {
             self.accepted_turn_completion_ids = previous_completion_ids;
             self.report_causality = previous_report_causality;
             self.submitted_over_work_id = previous_submitted_over_work_id;
+            self.gate_confirmation_open = previous_gate_confirmation_open;
             self.provider_conversation_identity = previous_conversation_identity;
         }
         result
@@ -2000,7 +2032,14 @@ impl TerminalReplay {
             _ => self
                 .agent_runtime_state
                 .as_ref()
-                .filter(|current| current.attention == observation.attention && !replaces_request)
+                // A gate is its own prompt: a sign-in raised after a question
+                // on the same input request is a new attention, not the
+                // question continued.
+                .filter(|current| {
+                    current.attention == observation.attention
+                        && current.startup_gate == startup_gate
+                        && !replaces_request
+                })
                 .and_then(|current| current.attention_id.clone())
                 .or_else(|| Some(format!("attention-{revision}"))),
         };

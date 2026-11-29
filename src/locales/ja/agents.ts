@@ -418,6 +418,8 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeWithAgents": "このワークツリーと以下のエージェント {n} 件を一緒に削除します。",
 	"agents.settings.title": "エージェント設定",
 	"agents.status.approvalRequired": "承認が必要",
+	"agents.status.signedOut": "サインアウト済み",
+	"agents.status.signedOutGuidance": "サインアウト済み。再度サインインするか、アカウントを切り替えてください",
 	"agents.status.awaitingInput": "入力待ち",
 	"agents.status.unknown": "状態を確認できません",
 	"agents.status.awaitingResponse": "応答待ち",

@@ -37,6 +37,10 @@ mod events;
 mod history;
 mod projection;
 
+/// Why a Codex turn failed, by the app-server's own error enum; the native
+/// terminal driver reads it too.
+pub(crate) use projection::turn_failure_reason;
+
 use projection::*;
 
 const PENDING_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(4);

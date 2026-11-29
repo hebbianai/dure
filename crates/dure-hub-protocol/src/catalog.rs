@@ -176,6 +176,13 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// The agent's account is signed out: it waits for someone to sign it
+    /// in, or for recovery to move it to another account. It rides beside
+    /// `display_state: "input"`, the wait an older phone already lists as
+    /// needing a person, so that phone keeps showing it. Absent from older
+    /// desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<bool>,
     /// The agent waits on a dialog its program shows in its terminal, which
     /// its provider never asked about (the Host's `input_required` with the
     /// reason `terminal_dialog`). It is answered in that terminal, not with
@@ -700,6 +707,28 @@ mod tests {
                 .get("continuesAtMs")
                 .is_none()
         );
+    }
+
+    /// A sign-out travels beside the input wait older phones show, under the
+    /// name the phone's shared presentation type reads.
+    #[test]
+    fn a_sign_out_rides_beside_the_input_wait() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("input".into()),
+            signed_out: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "input", "signedOut": true })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
+        assert_eq!(older.signed_out, None);
     }
 
     /// The failure summary is optional both ways: an older desktop sends

@@ -78,6 +78,26 @@ describe("decideNotification", () => {
     expect(decide("approvals", unnamed("3"), unnamed("4"))).toEqual(APPROVAL);
   });
 
+  it("notifies a sign-out once under 모두, as the input push it rides, keyed by its episode", () => {
+    const signedOut = (id: string) =>
+      runtime({ activity: "waiting", attention: "input_required", attentionId: id, startupGate: "login" });
+    const SIGNED_OUT = {
+      title: t("agents.status.signedOut"),
+      body: t("notification.signedOut.body", { session: "planner" }),
+    };
+    expect(decide("all", runtime(), signedOut("attention-4"))).toEqual(SIGNED_OUT);
+    expect(decide("approvals", runtime(), signedOut("attention-4"))).toBeNull();
+    expect(decide("off", runtime(), signedOut("attention-4"))).toBeNull();
+    expect(decide("all", signedOut("attention-4"), signedOut("attention-4"))).toBeNull();
+    expect(decide("all", signedOut("attention-4"), signedOut("attention-6"))).toEqual(SIGNED_OUT);
+    // After an approval, a sign-out is its own wait.
+    expect(decide("all", approval(), signedOut("attention-8"))).toEqual(SIGNED_OUT);
+    // A question is no sign-out.
+    expect(
+      decide("all", runtime(), runtime({ activity: "waiting", attention: "input_required", attentionId: "q" })),
+    ).toBeNull();
+  });
+
   it("notifies a finished turn under 모두 only", () => {
     const before = runtime({ turnCompletedCount: "4" });
     const after = runtime({ activity: "waiting", turnCompletedCount: "5" });

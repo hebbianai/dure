@@ -385,7 +385,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.sessionExited.desc": "agent セッションプロセスが終了します。",
 	"settings.notifications.description": "agent の活動や terminal イベントに対するネイティブデスクトップ通知です。",
 	"settings.stats.activity.workTime": "agents の作業時間",
-	"settings.notifications.event.approvalRequired.desc": "agent がコマンド実行や権限承認を待っています。",
+	"settings.notifications.event.approvalRequired.desc": "agent がコマンド実行や権限承認、またはアカウントへの再サインインを待っています。",
 	"settings.storage.cliInstall.desc": "dure コマンドのバージョン・チャンネル インストールルート",
 	"settings.agentTooling.skills": "Dure スキル",
 	"settings.agentTooling.skillState.modified": "この端末で変更済み",

@@ -22,7 +22,10 @@ use hmux_session_protocol::{
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProviderConversationIdentityReport,
 };
 use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
-use hmux_session_protocol::{AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure};
+use hmux_session_protocol::{
+    AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
+    AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure,
+};
 use serde::Serialize;
 use std::fmt;
 #[cfg(feature = "local-runtime")]
@@ -74,6 +77,12 @@ pub struct AgentStateReport {
     /// Hosts without `agent_state_report_turn_failure_v1` receive the report
     /// without it.
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The startup gate the provider moved past without a turn, such as a
+    /// sign-in that succeeded. Only beside `waiting` with no attention. The
+    /// Host ends that gate's episode only while the gate is current. Hosts
+    /// without `agent_state_report_startup_gate_resolved_v1` receive the
+    /// plain waiting report, which keeps the episode.
+    pub resolved_startup_gate: Option<AgentStartupGate>,
 }
 
 impl AgentStateReport {
@@ -96,7 +105,9 @@ impl AgentStateReport {
     /// Host that predates it receives the report without it: the same
     /// waiting, input-required report without a startup gate, the same
     /// approval without its request, the same error without why the turn
-    /// failed, and background work as the plain working report.
+    /// failed, the same idle report without the gate it resolves (the
+    /// Host keeps the gate until the next turn, as before), and background
+    /// work as the plain working report.
     #[must_use]
     pub fn for_host(mut self, supports: impl Fn(&str) -> bool) -> Self {
         if !supports(AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY) {
@@ -110,6 +121,9 @@ impl AgentStateReport {
         }
         if !supports(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY) {
             self.turn_failure = None;
+        }
+        if !supports(AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY) {
+            self.resolved_startup_gate = None;
         }
         self
     }
@@ -321,6 +335,18 @@ impl LocalSession {
                 "a turn failure is reported only beside the error it ended with",
             ));
         }
+        if report.resolved_startup_gate.is_some()
+            && (report.identity_only
+                || report.turn_completed
+                || report.background_work
+                || report.activity != AgentRuntimeActivity::Waiting
+                || report.attention != AgentRuntimeAttention::None)
+        {
+            return Err(ClientError::transport(
+                "hmux_invalid_agent_state_report",
+                "a resolved startup gate is reported only beside an idle report",
+            ));
+        }
         // Refuse before connecting when discovery already proves the Host
         // predates the capability. The authoritative check below still runs
         // because discovery can be stale.
@@ -486,6 +512,9 @@ impl LocalSession {
         if report.turn_failure.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY);
         }
+        if report.resolved_startup_gate.is_some() {
+            optional_capabilities.push(AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY);
+        }
         let mut connection = self.connect_with_options(
             ConnectionOptions::new(LocalAttachRole::Observer, authorization_proof_reference)
                 .with_optional_capabilities(&optional_capabilities),
@@ -592,6 +621,7 @@ impl LocalSession {
                 }),
                 background_work: report.background_work,
                 startup_gate: report.startup_gate,
+                resolved_startup_gate: report.resolved_startup_gate,
                 approval_request: report.approval_request,
                 turn_failure: report.turn_failure,
             }))?;
@@ -768,6 +798,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             None,
         );
@@ -797,6 +828,7 @@ mod tests {
             background_work: true,
             startup_gate: None,
             turn_failure: None,
+            resolved_startup_gate: None,
         };
         let older = ended.clone().without_background_work();
         assert_eq!(older.activity, AgentRuntimeActivity::Working);
@@ -836,6 +868,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             None,
         );
@@ -868,6 +901,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             None,
         );
@@ -902,6 +936,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             None,
         );
@@ -943,6 +978,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             None,
         );
@@ -992,6 +1028,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
+            resolved_startup_gate: None,
         }
     }
 
@@ -1045,6 +1082,62 @@ mod tests {
         }
     }
 
+    /// Claude Code's `auth_success`: idle, naming the sign-in it passed.
+    fn signed_in_report() -> AgentStateReport {
+        AgentStateReport {
+            attention: AgentRuntimeAttention::None,
+            turn_failure: None,
+            resolved_startup_gate: Some(AgentStartupGate::Login),
+            ..failed_turn_report()
+        }
+    }
+
+    /// A Host that predates the resolution receives the plain idle report,
+    /// which keeps the gate until the next turn as it always has.
+    #[test]
+    fn hosts_without_the_resolved_gate_capability_get_the_plain_idle_report() {
+        let report = signed_in_report();
+        let current = report.clone().for_host(|capability| {
+            capability == AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY
+        });
+        assert_eq!(current, report);
+
+        let older = report.clone().for_host(|_| false);
+        assert_eq!(
+            older,
+            AgentStateReport {
+                resolved_startup_gate: None,
+                ..report
+            }
+        );
+    }
+
+    #[test]
+    fn a_resolved_gate_is_reported_only_beside_an_idle_report() {
+        let session = session_with_capabilities(vec![
+            AGENT_STATE_REPORT_CAPABILITY.to_string(),
+            AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY.to_string(),
+            AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY.to_string(),
+        ]);
+        for invalid in [
+            AgentStateReport {
+                attention: AgentRuntimeAttention::InputRequired,
+                ..signed_in_report()
+            },
+            AgentStateReport {
+                activity: AgentRuntimeActivity::Working,
+                ..signed_in_report()
+            },
+            AgentStateReport {
+                startup_gate: Some(AgentStartupGate::Login),
+                ..signed_in_report()
+            },
+        ] {
+            let error = session.report_agent_state(invalid, None).unwrap_err();
+            assert_eq!(error.code(), "hmux_invalid_agent_state_report");
+        }
+    }
+
     #[test]
     fn old_hosts_refuse_identity_reports_before_any_connection() {
         let session = session_with_capabilities(vec![AGENT_STATE_REPORT_CAPABILITY.to_string()]);
@@ -1070,6 +1163,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             None,
         );
@@ -1110,6 +1204,7 @@ mod tests {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             None,
         );

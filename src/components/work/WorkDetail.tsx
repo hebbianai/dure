@@ -7,8 +7,11 @@ import {
 	Pin,
 	X,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useMemo } from "react";
+import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
+import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentRow } from "@/components/agents/AgentRow";
+import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
+import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
 import {
 	useAgentRegistryHydrated,
 	useIndexedAgent,
@@ -30,9 +33,11 @@ import {
 	workShellRowFacts,
 	type WorkShellEntry,
 } from "@/components/work/useWorkView";
+import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import { focusWorkListRow, workListIn } from "@/lib/work/workListFocus";
@@ -124,6 +129,57 @@ function WorkAgentColumn({
 	);
 }
 
+/** An SSH agent signs in on its host from a terminal in its pane's dock,
+ * which the Work detail has none of; its pane's toolbar offers the switch. */
+function signsInOnItsHost(agent: Agent): boolean {
+	return (
+		isHmuxPaneBinding(agent.runtimeBinding) &&
+		agent.runtimeBinding.source === "ssh"
+	);
+}
+
+/** While the agent is signed out, the account control its pane offers: a
+ * switch moves its conversation to a signed-in account, the other way out
+ * besides signing in again in its terminal. It stays mounted, and a pending
+ * switch, a failure or an open menu keeps it shown (`mustShow`, as in the
+ * pane's toolbar), so a sign-in in the terminal does not cut a switch off
+ * mid-flow. */
+function WorkAccountSwitch({
+	agent,
+	signedOut,
+}: {
+	agent: Agent;
+	signedOut: boolean;
+}) {
+	const [transitioning, setTransitioning] = useState(false);
+	const [menuOpen, setMenuOpen] = useState(false);
+	const port = useMemo(
+		() => ({
+			...agentCredentialPort(agent.id),
+			menu: { open: menuOpen, onOpenChange: setMenuOpen },
+		}),
+		[agent.id, menuOpen],
+	);
+	const account = useAgentAccountSwitch({
+		agent,
+		binding: isHmuxPaneBinding(agent.runtimeBinding)
+			? agent.runtimeBinding
+			: undefined,
+		port,
+		transitioning,
+		setTransitioning,
+	});
+	if (!account.switcher) return null;
+	return (
+		<>
+			{(signedOut || account.mustShow) && (
+				<AgentCredentialSwitcher {...account.switcher} />
+			)}
+			{account.dialog}
+		</>
+	);
+}
+
 function WorkAgentDetail({
 	agent,
 	column,
@@ -140,6 +196,7 @@ function WorkAgentDetail({
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
 	const spaceName = useAgentRevealSpaceNames(agentIds, "pane").get(agent.id);
 	const placement = useAgentAttentionPlacement(agent.id, dayStart);
+	const { state } = useAgentDisplayState(agent);
 	const manager = relations.managerOf(agent.id);
 	// The breadcrumb names the agents above, so the row itself names none.
 	const facts = useAgentRowFacts(agent.id, {
@@ -179,6 +236,12 @@ function WorkAgentDetail({
 						<LayoutGrid />
 						{t("work.detail.showInSpace")}
 					</Button>
+					{!signsInOnItsHost(agent) && (
+						<WorkAccountSwitch
+							agent={agent}
+							signedOut={state === "signedOut"}
+						/>
+					)}
 					<WorkColumnActions column={column} />
 				</div>
 			</header>

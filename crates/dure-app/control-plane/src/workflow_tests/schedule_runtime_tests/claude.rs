@@ -136,6 +136,7 @@ async fn claude_schedule_run_uses_real_hmux() {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             hmux_client::SessionFence {
                 workspace_id: session.workspace_id.clone(),

@@ -692,6 +692,7 @@ def claude_report(native, fence):
     request = None
     failure = None
     gate = None
+    resolved_gate = None
     if event == "SessionStart":
         activity, attention, completed, working_ttl_ms = (
             "waiting",
@@ -734,6 +735,18 @@ def claude_report(native, fence):
             False,
             None,
         )
+    elif event == "Notification" and native.get("notification_type") == "auth_success":
+        # Claude Code signed in ("Claude Code login successful", Claude Code
+        # 2.1.332): the sign-in it was stopped at is past. Nothing runs yet.
+        # Its "Press Enter to continue" still shows, so the Host keeps the
+        # held prompts until the person's Enter closes it.
+        activity, attention, completed, working_ttl_ms = (
+            "waiting",
+            "none",
+            False,
+            None,
+        )
+        resolved_gate = "login"
     elif event == "StopFailure" and not claude_subagent(native):
         # Claude ends a turn that failed on an API error with StopFailure,
         # never Stop, and does not retry it: the prompt is idle and nothing
@@ -799,6 +812,8 @@ def claude_report(native, fence):
         report["turn_failure"] = failure
     if gate is not None:
         report["startup_gate"] = gate
+    if resolved_gate is not None:
+        report["resolved_startup_gate"] = resolved_gate
     return {
         "schema": HMUX_AGENT_STATE_REPORT_SCHEMA,
         "schemaVersion": (

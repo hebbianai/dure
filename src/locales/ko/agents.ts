@@ -417,6 +417,8 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeWithAgents": "이 워크트리와 아래 에이전트 {n}개를 함께 제거합니다.",
 	"agents.settings.title": "에이전트 설정",
 	"agents.status.approvalRequired": "승인 필요",
+	"agents.status.signedOut": "로그아웃됨",
+	"agents.status.signedOutGuidance": "로그아웃됨. 다시 로그인하거나 계정을 전환하세요",
 	"agents.status.awaitingInput": "입력 대기",
 	"agents.status.unknown": "상태 확인 불가",
 	"agents.status.awaitingResponse": "응답 대기",

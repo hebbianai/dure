@@ -15,6 +15,12 @@
 //! clears (the provider's `working` after an approval can arrive before the
 //! program's own).
 //!
+//! A provider's own confirmation after its sign-in gate is such a dialog
+//! too (Claude Code's "Login successful. Press Enter to continue"): the
+//! provider reported the sign-in and its program status shows nothing, so
+//! the Host raises it at once, with no grace, until the person's next
+//! submit closes it.
+//!
 //! The observed projection (`TerminalReplay::agent_runtime_state`) never
 //! holds this attention, so the provider report fold keeps its own rules.
 //! The published projection is the observed one with the dialog raised over
@@ -33,17 +39,17 @@ use std::time::{Duration, Instant};
 /// slower than the grace still replaces the wait once it reports.
 pub(super) const TERMINAL_DIALOG_GRACE: Duration = Duration::from_secs(3);
 
-/// Whether the Host raises, over `observed` at `now`, the dialog whose grace
-/// started at `grace_started`.
-fn raised(
-    observed: &AgentRuntimeStateProjection,
-    grace_started: Option<Instant>,
-    now: Instant,
-) -> bool {
+/// Whether the Host raises, over `observed`, a dialog that is due: the
+/// program's past its grace, or a provider's confirmation.
+fn raised(observed: &AgentRuntimeStateProjection, due: bool) -> bool {
     observed.lifecycle == AgentRuntimeLifecycle::Running
         && observed.attention == AgentRuntimeAttention::None
-        && grace_started
-            .is_some_and(|since| now.saturating_duration_since(since) >= TERMINAL_DIALOG_GRACE)
+        && due
+}
+
+/// Whether the dialog whose grace started at `grace_started` is due at `now`.
+fn grace_over(grace_started: Option<Instant>, now: Instant) -> bool {
+    grace_started.is_some_and(|since| now.saturating_duration_since(since) >= TERMINAL_DIALOG_GRACE)
 }
 
 /// `observed` as published. A raised dialog is a person-wait at the prompt,
@@ -73,6 +79,23 @@ fn present(
 }
 
 impl TerminalReplay {
+    /// Whether a dialog holds the terminal's keys: one the program reports
+    /// open (OSC 7501 `blocked`), or the confirmation a provider shows after
+    /// its sign-in. Text and Enter written now would answer it, so writes the
+    /// Host admits for a sender do not go out: a prompt to a running
+    /// conversation refuses, and a fresh agent's brief and a draft-guarded
+    /// write wait. Ordinary input still reaches it, and a bare Enter answers
+    /// it (`submitted_input`).
+    #[must_use]
+    pub fn terminal_dialog_open(&self) -> bool {
+        self.program_reports_blocked() || self.gate_confirmation_open
+    }
+
+    /// Whether a dialog is due to be raised at `now`.
+    fn terminal_dialog_due(&self, now: Instant) -> bool {
+        self.gate_confirmation_open || grace_over(self.dialog_grace_started(), now)
+    }
+
     /// When the open dialog's grace started: when the program reported it,
     /// or when a provider attention cleared after that.
     fn dialog_grace_started(&self) -> Option<Instant> {
@@ -126,7 +149,7 @@ impl TerminalReplay {
         let published = present(
             observed,
             previous,
-            raised(observed, self.dialog_grace_started(), now),
+            raised(observed, self.terminal_dialog_due(now)),
         );
         if previous.and_then(|previous| previous.attention_id.as_ref())
             != published.attention_id.as_ref()
@@ -142,7 +165,7 @@ impl TerminalReplay {
         let Some(observed) = self.agent_runtime_state.as_ref() else {
             return false;
         };
-        raised(observed, self.dialog_grace_started(), now)
+        raised(observed, self.terminal_dialog_due(now))
             != self
                 .published_agent_runtime_state
                 .as_ref()
@@ -186,15 +209,16 @@ mod tests {
     fn a_dialog_is_raised_only_after_its_grace_and_only_over_no_attention() {
         let opened = Instant::now();
         let due = opened + TERMINAL_DIALOG_GRACE;
+        assert!(!grace_over(None, due));
+        assert!(!grace_over(Some(opened), due - Duration::from_millis(1)));
+        assert!(grace_over(Some(opened), due));
         let idle = observed(AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None);
-        assert!(!raised(&idle, None, due));
-        assert!(!raised(&idle, Some(opened), due - Duration::from_millis(1)));
-        assert!(raised(&idle, Some(opened), due));
+        assert!(!raised(&idle, false));
+        assert!(raised(&idle, true));
         assert!(
             raised(
                 &observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None),
-                Some(opened),
-                due
+                true
             ),
             "a dialog during a turn waits on the person too"
         );
@@ -204,11 +228,7 @@ mod tests {
             AgentRuntimeAttention::Error,
         ] {
             assert!(
-                !raised(
-                    &observed(AgentRuntimeActivity::Waiting, attention),
-                    Some(opened),
-                    due
-                ),
+                !raised(&observed(AgentRuntimeActivity::Waiting, attention), true),
                 "{attention:?} is the provider's own"
             );
         }
@@ -216,7 +236,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Exited,
             ..idle
         };
-        assert!(!raised(&exited, Some(opened), due));
+        assert!(!raised(&exited, true));
     }
 
     #[test]

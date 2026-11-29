@@ -137,6 +137,7 @@ async fn run_then_rehost(conversation: Option<&str>) {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    resolved_startup_gate: None,
                 },
                 source_fence,
             )

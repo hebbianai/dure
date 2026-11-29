@@ -416,7 +416,9 @@ pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReason
                 .and_then(|detail| detail.get("httpStatusCode"))
                 .and_then(Value::as_u64)
             {
-                Some(401 | 403) => AgentTurnFailureReasonV1::AuthenticationFailed,
+                // Only 401 says the sign-in is gone. A 403 can be a policy,
+                // plan or region refusal that signing in again cannot fix.
+                Some(401) => AgentTurnFailureReasonV1::AuthenticationFailed,
                 Some(429) => AgentTurnFailureReasonV1::RateLimit,
                 _ => AgentTurnFailureReasonV1::ProviderError,
             },
@@ -428,7 +430,7 @@ pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReason
 /// The reason a failed turn carries as its lifecycle detail; `None` for any
 /// other terminal status, so callers cannot attach a reason to a completed
 /// or interrupted turn.
-pub(super) fn turn_failure_reason(turn: &Value) -> Option<AgentTurnFailureReasonV1> {
+pub(crate) fn turn_failure_reason(turn: &Value) -> Option<AgentTurnFailureReasonV1> {
     if turn.get("status").and_then(Value::as_str) != Some("failed") {
         return None;
     }
@@ -737,6 +739,15 @@ mod turn_failure_reason_tests {
         assert_eq!(
             turn_failure_reason(&unauthorized),
             Some(AgentTurnFailureReasonV1::AuthenticationFailed)
+        );
+        // A refusal is not a sign-out: signing in again cannot fix it.
+        let forbidden = failed(json!({
+            "message": "m",
+            "codexErrorInfo": { "responseStreamConnectionFailed": { "httpStatusCode": 403 } }
+        }));
+        assert_eq!(
+            turn_failure_reason(&forbidden),
+            Some(AgentTurnFailureReasonV1::ProviderError)
         );
         let throttled = failed(json!({
             "message": "m",

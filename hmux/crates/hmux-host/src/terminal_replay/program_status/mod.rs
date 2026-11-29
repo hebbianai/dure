@@ -10,7 +10,7 @@
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
-//!   (`TerminalReplay::program_reports_blocked`);
+//!   (`TerminalReplay::terminal_dialog_open`);
 //! - during a turn it admits a prompt only while the program says `working`;
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, and the program reporting itself at rest afterwards ends that
@@ -263,14 +263,13 @@ impl TerminalReplay {
     /// Whether the program reports itself blocked on its person (OSC 7501
     /// `state=blocked`): a dialog of its own takes the terminal's keys, so
     /// text and Enter written now would answer it, whatever it has selected.
-    /// Writes the Host admits for a sender do not go out while it holds: a
-    /// prompt to a running conversation refuses, and a fresh agent's brief
-    /// and a draft-guarded write wait. Ordinary input is not admitted, so it
-    /// still answers the dialog: what the person types, and also `dure
-    /// enter` and `hmux send-keys` (#910). It reads the record whether or not
-    /// an agent is observed, since holding writes back is its only use here.
+    /// Writes read it through `terminal_dialog_open`, with the other dialog
+    /// that holds the keys. Ordinary input is not admitted, so it still
+    /// answers the dialog: what the person types, and also `dure enter` and
+    /// `hmux send-keys` (#910). It reads the record whether or not an agent
+    /// is observed, since holding writes back is its only use here.
     #[must_use]
-    pub fn program_reports_blocked(&self) -> bool {
+    pub(super) fn program_reports_blocked(&self) -> bool {
         self.program_state() == Some(ProgramStatusState::Blocked)
     }
 

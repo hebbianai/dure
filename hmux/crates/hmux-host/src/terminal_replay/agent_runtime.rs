@@ -123,6 +123,9 @@ pub struct AgentStateReportObservation {
     /// Why the provider's turn ended on an API error; see
     /// `AgentStateReport::turn_failure`.
     pub turn_failure: Option<AgentTurnFailure>,
+    /// The startup gate the provider moved past without a turn; see
+    /// `AgentStateReport::resolved_startup_gate`.
+    pub resolved_startup_gate: Option<AgentStartupGate>,
 }
 
 impl AgentStateReportObservation {
@@ -198,11 +201,13 @@ pub enum ProgramStatusRead {
 /// wait of an earlier one nothing has acknowledged.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum SubmittedInput {
-    /// A dialog the program itself reported open (OSC 7501 `blocked`),
-    /// answered by an ordinary Enter that submits no text the Host counted,
-    /// as choosing an option does. The answer may start no turn, so no
-    /// provider report need follow it: the program reporting itself back at
-    /// rest acknowledges it as well.
+    /// A dialog that held the terminal's keys (`terminal_dialog_open`): one
+    /// the program itself reported open (OSC 7501 `blocked`) or a provider's
+    /// confirmation after its sign-in, answered by an ordinary Enter that
+    /// submits no text the Host counted, as choosing an option does. The
+    /// answer may start no turn, so no provider report need follow it: the
+    /// program reporting itself back at rest acknowledges it as well, and a
+    /// confirmation's close does.
     DialogAnswer,
     /// The provider's own prompt, typed text, or anything admitted for a
     /// sender. Only a provider report proves the provider read it.
@@ -216,13 +221,18 @@ pub(super) enum InputAcknowledgement {
     ProviderReport,
     /// The program reported itself at rest after the dialog an Enter answered.
     ProgramAtRest,
+    /// The Enter closed a dialog that reports nothing once it is closed: the
+    /// confirmation a provider shows after its sign-in.
+    DialogClosed,
 }
 
 impl SubmittedInput {
     fn acknowledged_by(self, acknowledgement: InputAcknowledgement) -> bool {
         match acknowledgement {
             InputAcknowledgement::ProviderReport => true,
-            InputAcknowledgement::ProgramAtRest => self == Self::DialogAnswer,
+            InputAcknowledgement::ProgramAtRest | InputAcknowledgement::DialogClosed => {
+                self == Self::DialogAnswer
+            }
         }
     }
 }
@@ -519,12 +529,12 @@ impl TerminalReplay {
     }
 
     fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit, read: ProgramStatusRead) {
-        // An uncounted key while the program reports a dialog, read settled,
+        // An uncounted key while a dialog holds the keys, read settled,
         // chooses in that dialog (an arrow picking an option), which begins
         // no conversation, so a fresh agent's brief keeps its one attempt.
         if !(edit.is_uncounted()
             && read == ProgramStatusRead::Settled
-            && self.program_reports_blocked())
+            && self.terminal_dialog_open())
         {
             self.record_controller_write();
         }
@@ -667,14 +677,14 @@ impl TerminalReplay {
 
     /// Whether the terminal's input is its person's right now: they typed
     /// text they have not submitted, the provider reports a question or
-    /// approval prompt it has not moved past, or the program reports a dialog
-    /// of its own open. Text and Enter written now would merge into their
-    /// draft or answer for them, so draft-guarded input waits for this.
+    /// approval prompt it has not moved past, or a dialog holds the keys
+    /// (`terminal_dialog_open`). Text and Enter written now would merge into
+    /// their draft or answer for them, so draft-guarded input waits for this.
     #[must_use]
     pub fn input_reserved_for_person(&self) -> bool {
         self.has_unsubmitted_controller_draft()
             || self.has_open_provider_prompt()
-            || self.program_reports_blocked()
+            || self.terminal_dialog_open()
     }
 
     /// Records that a bare Escape reached the PTY. While the provider reports
@@ -779,6 +789,19 @@ impl TerminalReplay {
             .and_then(|state| state.startup_gate)
     }
 
+    /// Whether a report says the provider moved past the gate it is stopped
+    /// at now. A report naming any other gate, or arriving while no gate is
+    /// current, resolves nothing: an approval, a question or an error is
+    /// not a gate, and outlives it.
+    pub(super) fn resolves_current_startup_gate(
+        &self,
+        report: &AgentStateReportObservation,
+    ) -> bool {
+        report
+            .resolved_startup_gate
+            .is_some_and(|gate| self.agent_startup_gate() == Some(gate))
+    }
+
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {
         if !self.is_semantically_quiescent() {
             return None;
@@ -797,6 +820,9 @@ impl TerminalReplay {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
+        // A provider's confirmation after its sign-in takes the first Enter
+        // that reaches it, whatever the line held.
+        let closes_confirmation = std::mem::take(&mut self.gate_confirmation_open);
         let now = Instant::now();
         self.person_answered_dialog(now);
         let provider_reports_turns = self.pending_turn_completion.is_some()
@@ -807,8 +833,8 @@ impl TerminalReplay {
                         | AgentRuntimeStateSource::OrchestrationEvent
                 )
             });
-        // Nor does an Enter that answers the program's dialog, where the
-        // provider reports any turn it does start (see
+        // Nor does an Enter that answers a dialog, where the provider
+        // reports any turn it does start (see
         // `acknowledge_provider_report`). Elsewhere the submit becomes the
         // runtime's working state, which no fresh brief waits through.
         if !(submitted == SubmittedInput::DialogAnswer
@@ -838,6 +864,16 @@ impl TerminalReplay {
                 self.submitted_over_work_id = Some(work_id);
             }
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
+            // The confirmation closes on the bare Enter that answers it, and
+            // its provider reports nothing after: no turn starts, and its
+            // program status already read idle under it. So the answer is
+            // taken up as it lands, and held prompts go once this publishes.
+            if closes_confirmation
+                && submitted == SubmittedInput::DialogAnswer
+                && !self.program_reports_blocked()
+            {
+                self.acknowledge_controller_submit(InputAcknowledgement::DialogClosed);
+            }
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
         }
@@ -852,10 +888,10 @@ impl TerminalReplay {
         }
     }
 
-    /// What an Enter accepted now answers. While the program reports a
-    /// dialog open, an ordinary Enter on its own answers it, as choosing an
-    /// option does, when the line it submits could not start a turn had the
-    /// dialog already closed:
+    /// What an Enter accepted now answers. While a dialog holds the keys
+    /// (`terminal_dialog_open`), an ordinary Enter on its own answers it, as
+    /// choosing an option does, when the line it submits could not start a
+    /// turn had the dialog already closed:
     /// - an empty line submits nothing;
     /// - a line only uncounted keys changed (an arrow choosing an option)
     ///   may hold a recalled history entry instead, so it answers only as
@@ -881,7 +917,7 @@ impl TerminalReplay {
             }
             | ControllerDraft::Counted(_) => false,
         };
-        if write == SubmitWrite::OrdinaryEnter && line_answers && self.program_reports_blocked() {
+        if write == SubmitWrite::OrdinaryEnter && line_answers && self.terminal_dialog_open() {
             SubmittedInput::DialogAnswer
         } else {
             SubmittedInput::Prompt

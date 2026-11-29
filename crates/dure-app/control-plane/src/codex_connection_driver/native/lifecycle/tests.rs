@@ -550,6 +550,60 @@ fn failed_and_interrupted_turns_settle_an_active_goal_without_completing_it() {
     }
 }
 
+/// A turn the app-server refused as unauthorized (codex app-server protocol
+/// v2 `codexErrorInfo`, the same classification the Chat bridge reads) left
+/// the account signed out mid-conversation: the Host is told the sign-in
+/// gate, and the next turn after sign-in moves it off. Any other failure stays
+/// a plain ended turn.
+#[test]
+fn a_turn_refused_as_unauthorized_stops_at_the_sign_in_gate() {
+    for (info, gate) in [
+        (json!("unauthorized"), Some(AgentStartupGate::Login)),
+        (
+            json!({"responseStreamConnectionFailed": {"httpStatusCode": 401}}),
+            Some(AgentStartupGate::Login),
+        ),
+        (json!("usageLimitExceeded"), None),
+        (json!("internalServerError"), None),
+    ] {
+        let mut projection = selected();
+        projection
+            .provider(
+                1,
+                &event("turn/started", "turn-one", "inProgress"),
+                &fence(),
+            )
+            .unwrap();
+        let mut failed = event("turn/completed", "turn-one", "failed");
+        failed["params"]["turn"]["error"] = json!({"message": "m", "codexErrorInfo": info});
+        let report = projection.provider(1, &failed, &fence()).unwrap().unwrap();
+        assert_eq!(report.activity, AgentRuntimeActivity::Waiting, "{info}");
+        assert_eq!(report.startup_gate, gate, "{info}");
+        assert_eq!(
+            report.attention,
+            if gate.is_some() {
+                AgentRuntimeAttention::InputRequired
+            } else {
+                AgentRuntimeAttention::None
+            },
+            "{info}"
+        );
+        assert!(!report.turn_completed);
+        if gate.is_some() {
+            let next = projection
+                .provider(
+                    1,
+                    &event("turn/started", "turn-two", "inProgress"),
+                    &fence(),
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(next.activity, AgentRuntimeActivity::Working);
+            assert_eq!(next.startup_gate, None);
+        }
+    }
+}
+
 #[test]
 fn only_successful_nonactive_goal_boundaries_count_as_completion() {
     for (goal_state, activity, completed) in [

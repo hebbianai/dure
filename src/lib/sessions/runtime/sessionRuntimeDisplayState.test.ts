@@ -19,19 +19,21 @@ describe("sessionRuntimeDisplayState", () => {
 		).toBe("working");
 	});
 
-	it("shows blocked for every attention kind, over activity", () => {
-		for (const attention of [
-			"input_required",
-			"approval_required",
-			"error",
+	it("reads each wait for a person as the agent state model does, over activity", () => {
+		for (const [attention, startupGate, state] of [
+			["input_required", undefined, "input"],
+			["input_required", "login", "signedOut"],
+			["approval_required", undefined, "blocked"],
+			["error", undefined, "error"],
 		] as const) {
 			expect(
 				sessionRuntimeDisplayState({
 					...running,
 					activity: "working",
 					attention,
+					...(startupGate ? { startupGate } : {}),
 				}),
-			).toBe("blocked");
+			).toBe(state);
 		}
 	});
 
