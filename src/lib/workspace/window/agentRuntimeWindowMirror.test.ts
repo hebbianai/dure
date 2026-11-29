@@ -19,6 +19,7 @@ import {
 	MIRRORED_AGENT_RUNTIME_FRESHNESS_MS,
 	MIRRORED_AGENT_RUNTIME_REPEAT_MS,
 	publishAgentRuntimeToWindows,
+	withdrawAgentRuntimeFromWindows,
 } from "./agentRuntimeWindowMirror";
 import type { MirroredAgentRuntimeBackend } from "./agentSessionWindowSource";
 
@@ -65,6 +66,7 @@ const working = (
 function bus() {
 	const runtimeListeners = new Set<(payload: unknown) => void>();
 	const requestListeners = new Set<() => void>();
+	const destroyedListeners = new Set<() => void>();
 	const published: MirroredAgentRuntime[] = [];
 	const transport: MirroredAgentRuntimeBackend = {
 		emitRuntime: async (payload) => {
@@ -83,11 +85,18 @@ function bus() {
 			requestListeners.add(listener);
 			return () => requestListeners.delete(listener);
 		},
+		listenMainWindowDestroyed: async (listener) => {
+			destroyedListeners.add(listener);
+			return () => destroyedListeners.delete(listener);
+		},
 	};
 	const deliver = (payload: MirroredAgentRuntime) => {
 		for (const listener of runtimeListeners) listener(structuredClone(payload));
 	};
-	return { transport, published, deliver, requestListeners };
+	const destroyMain = () => {
+		for (const listener of destroyedListeners) listener();
+	};
+	return { transport, published, deliver, destroyMain, requestListeners };
 }
 
 const stops: Array<() => void> = [];
@@ -159,6 +168,63 @@ describe("the main window", () => {
 		for (const listener of requestListeners) listener();
 		await vi.advanceTimersByTimeAsync(MIRRORED_AGENT_RUNTIME_COALESCE_MS);
 		expect(published).toHaveLength(3);
+	});
+
+	it("withdraws every state as it closes, keeps its exits, and publishes again if it stays", async () => {
+		const { transport, published } = bus();
+		useStore.setState({ agents: [claudeAgent("ended", "epoch-ended")] });
+		useStore.getState().setAgentActivity("ended", "exited");
+		useStore
+			.getState()
+			.beginSessionAgentRuntimeObservation("session-live")
+			.publish(working("epoch-live"));
+		stops.push(publishAgentRuntimeToWindows(transport));
+		await vi.advanceTimersByTimeAsync(MIRRORED_AGENT_RUNTIME_COALESCE_MS);
+		expect(published[published.length - 1]?.observed).toHaveLength(1);
+
+		await withdrawAgentRuntimeFromWindows();
+		expect(published[published.length - 1]).toEqual({
+			observed: [],
+			exitedAgentIds: ["ended"],
+		});
+
+		// The close failed: the next repeat vouches again.
+		await vi.advanceTimersByTimeAsync(MIRRORED_AGENT_RUNTIME_REPEAT_MS + 400);
+		expect(published[published.length - 1]?.observed).toHaveLength(1);
+	});
+
+	it("withdraws as its page goes away and as it stops", async () => {
+		const { transport, published } = bus();
+		useStore
+			.getState()
+			.beginSessionAgentRuntimeObservation("session-live")
+			.publish(working("epoch-live"));
+		const stop = publishAgentRuntimeToWindows(transport);
+		await vi.advanceTimersByTimeAsync(MIRRORED_AGENT_RUNTIME_COALESCE_MS);
+
+		window.dispatchEvent(new Event("pagehide"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(published[published.length - 1]).toEqual({
+			observed: [],
+			exitedAgentIds: [],
+		});
+
+		useStore
+			.getState()
+			.beginSessionAgentRuntimeObservation("session-other")
+			.publish(working("epoch-other"));
+		await vi.advanceTimersByTimeAsync(MIRRORED_AGENT_RUNTIME_COALESCE_MS);
+		expect(published[published.length - 1]?.observed).toHaveLength(2);
+		stop();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(published[published.length - 1]).toEqual({
+			observed: [],
+			exitedAgentIds: [],
+		});
+		// A stopped publisher withdraws nothing more.
+		const count = published.length;
+		await withdrawAgentRuntimeFromWindows();
+		expect(published).toHaveLength(count);
 	});
 
 	it("stops repeating once it vouches for nothing", async () => {
@@ -242,6 +308,25 @@ describe("another workspace window", () => {
 		deliver(runtime);
 		await vi.advanceTimersByTimeAsync(MIRRORED_AGENT_RUNTIME_FRESHNESS_MS);
 		expect(displayState(live.id)).toBe("unknown");
+	});
+
+	it("reads Status unavailable at once when the main window is destroyed", async () => {
+		const { transport, deliver, destroyMain } = bus();
+		stops.push(followMainWindowAgentRuntime(transport));
+		await vi.advanceTimersByTimeAsync(0);
+		deliver({
+			observed: [{ sessionId: live.sessionId, state: working("epoch-live") }],
+			exitedAgentIds: [ended.id],
+		});
+		expect(displayState(live.id)).toBe("working");
+
+		destroyMain();
+		expect(displayState(live.id)).toBe("unknown");
+		// Its conversation stays on screen, as in the main window while a
+		// stream reconnects, but it no longer reads working.
+		expect(record(live)).toMatchObject({ kind: "live", working: false });
+		// The exit the main window recorded stays one.
+		expect(displayState(ended.id)).toBe("exited");
 	});
 
 	it("asks the main window for what it vouches for once it listens", async () => {

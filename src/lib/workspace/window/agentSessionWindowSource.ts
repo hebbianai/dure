@@ -15,6 +15,8 @@ const AGENT_SESSION_RUNTIME_STATE_EVENT =
 const MIRRORED_AGENT_RUNTIME_EVENT = "dure://agent-session/mirrored-runtime";
 const MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT =
 	"dure://agent-session/mirrored-runtime-requested";
+/** Tauri's own event, delivered to every listener that targets the window. */
+const WINDOW_DESTROYED_EVENT = "tauri://destroyed";
 const DEFAULT_AGENT_SESSION_SOURCE_WINDOW_LABEL = "main";
 
 export interface AgentSessionSource {
@@ -55,6 +57,8 @@ export interface MirroredAgentRuntimeBackend {
 	listenRuntime(listener: (payload: unknown) => void): Promise<() => void>;
 	emitRequest(): Promise<void>;
 	listenRequests(listener: () => void): Promise<() => void>;
+	/** Each time the main window is destroyed. */
+	listenMainWindowDestroyed(listener: () => void): Promise<() => void>;
 }
 
 const backend: AgentSessionSourceBackend = {
@@ -102,6 +106,13 @@ const mirroredRuntimeBackend: MirroredAgentRuntimeBackend = {
 		listenWhenReady<unknown>(MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT, () =>
 			listener(),
 		),
+	listenMainWindowDestroyed: (listener) =>
+		listenWhenReady<unknown>(WINDOW_DESTROYED_EVENT, () => listener(), {
+			target: {
+				kind: "WebviewWindow",
+				label: DEFAULT_AGENT_SESSION_SOURCE_WINDOW_LABEL,
+			},
+		}),
 };
 
 function validIdentifier(value: unknown, maximumLength = 512): value is string {
@@ -416,6 +427,15 @@ export function subscribeMirroredAgentRuntime(
 				return unlisten;
 			}),
 	);
+}
+
+/** Calls back each time the main window is destroyed: from then on nothing
+ * vouches for what it published. */
+export function subscribeMainWindowDestroyed(
+	onDestroyed: () => void,
+	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
+): () => void {
+	return disposableListener(transport.listenMainWindowDestroyed(onDestroyed));
 }
 
 /** Answers each window that asks for what the main window vouches for. */

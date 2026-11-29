@@ -47,6 +47,7 @@ function mirroredRuntimeBus() {
 			requestListeners.add(listener);
 			return () => requestListeners.delete(listener);
 		}),
+		listenMainWindowDestroyed: vi.fn(async () => () => undefined),
 	};
 	const deliver = (payload: unknown) => {
 		for (const listener of runtimeListeners) listener(payload);
