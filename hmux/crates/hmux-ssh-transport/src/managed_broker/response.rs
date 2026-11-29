@@ -1,7 +1,4 @@
-use super::{
-    RemoteManagedCreateChainStopError, RemoteManagedCreateError, RemoteManagedCreateReconcileError,
-    RemoteManagedRehostError, RemoteManagedStopError,
-};
+use super::{RemoteManagedRehostError, RemoteManagedStopError};
 use crate::{CatalogError, ChannelCompletion};
 
 fn before_answer<E>(
@@ -31,24 +28,6 @@ impl From<CatalogError> for RemoteManagedRehostError {
     }
 }
 
-impl From<CatalogError> for RemoteManagedCreateError {
-    fn from(error: CatalogError) -> Self {
-        before_answer(error, Self::RuntimeUpdateRequired, Self::OutcomeUnknown)
-    }
-}
-
-impl From<CatalogError> for RemoteManagedCreateReconcileError {
-    fn from(error: CatalogError) -> Self {
-        before_answer(error, Self::RuntimeUpdateRequired, Self::OutcomeUnknown)
-    }
-}
-
-impl From<CatalogError> for RemoteManagedCreateChainStopError {
-    fn from(error: CatalogError) -> Self {
-        before_answer(error, Self::RuntimeUpdateRequired, Self::OutcomeUnknown)
-    }
-}
-
 impl From<CatalogError> for RemoteManagedStopError {
     fn from(error: CatalogError) -> Self {
         before_answer(error, Self::RuntimeUpdateRequired, Self::OutcomeUnknown)
@@ -59,12 +38,9 @@ impl From<CatalogError> for RemoteManagedStopError {
 mod tests {
     use super::*;
 
-    fn codes(error: impl Fn() -> CatalogError) -> [&'static str; 5] {
+    fn codes(error: impl Fn() -> CatalogError) -> [&'static str; 2] {
         [
             RemoteManagedRehostError::from(error()).code(),
-            RemoteManagedCreateError::from(error()).code(),
-            RemoteManagedCreateReconcileError::from(error()).code(),
-            RemoteManagedCreateChainStopError::from(error()).code(),
             RemoteManagedStopError::from(error()).code(),
         ]
     }
@@ -78,7 +54,7 @@ mod tests {
                     signalled: false,
                     diagnostic: "fixture command unavailable".into(),
                 })),
-                ["hmux_remote_runtime_update_required"; 5]
+                ["hmux_remote_runtime_update_required"; 2]
             );
         }
     }

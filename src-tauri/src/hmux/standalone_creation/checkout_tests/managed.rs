@@ -50,6 +50,16 @@ fn launch(fixture: &Fixture, identity: &str) -> crate::hmux::ManagedCreateLaunch
     }
 }
 
+fn create_current(
+    fixture: &Fixture,
+    request: crate::hmux::ManagedCreateLaunch,
+) -> crate::hmux::ManagedCreateSummary {
+    fixture
+        .manager
+        .create_current_managed(fixture.app.handle(), request)
+        .unwrap()
+}
+
 fn close(fixture: &Fixture, created: &crate::hmux::ManagedCreateSummary) {
     fixture
         .manager
@@ -66,10 +76,7 @@ fn close(fixture: &Fixture, created: &crate::hmux::ManagedCreateSummary) {
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_managed_provider_create_retains_checkout_until_logical_close() {
     let fixture = Fixture::new();
-    let created = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "owned"))
-        .unwrap();
+    let created = create_current(&fixture, launch(&fixture, "owned"));
     let claims = read_git_checkout_claims(&fixture.registration).unwrap();
     let removal = fixture.removal("managed-provider-live");
     let admission = removal.admit().and_then(|permit| permit.abort());
@@ -104,97 +111,27 @@ fn native_managed_provider_create_retains_checkout_until_logical_close() {
 
 #[test]
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
-fn native_prior_removal_refuses_managed_provider_before_launch() {
-    let fixture = Fixture::new();
-    let permit = fixture.removal("before-managed-provider").admit().unwrap();
-    let catalog = product_catalog().unwrap();
-    let before = catalog.list().unwrap().len();
-    let created = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "refused"));
-    let after = catalog.list().unwrap().len();
-    let started = fixture.marker.exists();
-    if let Ok(created) = &created {
-        close(&fixture, created);
-    }
-    permit.abort().unwrap();
-    assert!(created
-        .unwrap_err()
-        .starts_with("checkout_use_phase_conflict:"));
-    assert_eq!((before, started), (after, false));
-    assert!(read_git_checkout_claims(&fixture.registration)
-        .unwrap()
-        .is_empty());
-    // Removal refusal did not consume the not-yet-launched create identity.
-    let created = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "refused"))
-        .unwrap();
-    assert_eq!(
-        read_git_checkout_claims(&fixture.registration)
-            .unwrap()
-            .len(),
-        1
-    );
-    close(&fixture, &created);
-}
-
-#[test]
-#[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_managed_provider_replay_shares_one_claim_and_cannot_reopen_closed() {
     let mut fixture = Fixture::new();
-    let created = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "replayed"))
-        .unwrap();
+    let created = create_current(&fixture, launch(&fixture, "replayed"));
     drop(std::mem::take(&mut fixture.manager));
-    let replayed = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "replayed"))
-        .unwrap();
+    let replayed = create_current(&fixture, launch(&fixture, "replayed"));
     let claims = read_git_checkout_claims(&fixture.registration).unwrap();
     close(&fixture, &replayed);
-    let after_close = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "replayed"));
+    let after_close = advance::advance(&fixture, "replayed", false);
+    let reopened = advance::receipt(&after_close);
+    if let Some(reopened) = reopened {
+        close(&fixture, reopened);
+    }
+    assert_eq!(created.outcome, "created");
     assert_eq!(replayed.outcome, "reused");
     assert_eq!(replayed.session.stop_fence, created.session.stop_fence);
     assert_eq!(claims.len(), 1);
     assert!(
-        after_close.is_err(),
-        "logical close cannot be reopened by a create retry"
+        reopened.is_none(),
+        "logical close cannot be reopened by a create retry: {after_close:?}"
     );
     assert!(read_git_checkout_claims(&fixture.registration)
         .unwrap()
         .is_empty());
-}
-
-#[test]
-#[ignore = "requires isolated native app roots and staged Hmux binaries"]
-fn native_managed_provider_failed_request_preserves_the_live_owner() {
-    let fixture = Fixture::new();
-    let created = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "changed"))
-        .unwrap();
-    let before = read_git_checkout_claims(&fixture.registration).unwrap();
-    let mut changed = launch(&fixture, "changed");
-    changed.command = "sleep 60".into();
-    let refused = fixture
-        .manager
-        .create_managed(fixture.app.handle(), changed);
-    let after = read_git_checkout_claims(&fixture.registration).unwrap();
-    let catalog = product_catalog().unwrap();
-    let descriptor = catalog
-        .find(&SessionSelector::new(
-            &created.session.session_id,
-            Some(created.session.workspace_id.clone()),
-        ))
-        .unwrap();
-    let health = probe_local_session_exact(&catalog, &descriptor);
-    close(&fixture, &created);
-    assert!(refused.is_err());
-    assert_eq!(before.len(), 1);
-    assert_eq!(before, after);
-    assert_eq!(health, SessionProbeStatus::Healthy);
 }

@@ -49,10 +49,7 @@ fn interrupted_close(successor: bool) {
     } else {
         "retiring-root"
     };
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, id))
-        .unwrap();
+    let source = create_current(&fixture, launch(&fixture, id));
     let original = read_git_checkout_claims(&fixture.registration).unwrap();
     let advanced = if successor {
         fixture
@@ -74,13 +71,7 @@ fn interrupted_close(successor: bool) {
         .map(|advanced| receipt(advanced).expect("source must advance"))
         .unwrap_or(&source);
     let target_descriptor = descriptor(target);
-    let neighbor = fixture
-        .manager
-        .create_managed(
-            fixture.app.handle(),
-            launch(&fixture, &format!("neighbor-{id}")),
-        )
-        .unwrap();
+    let neighbor = create_current(&fixture, launch(&fixture, &format!("neighbor-{id}")));
     let neighbor_descriptor = descriptor(&neighbor);
     let cut = with_stop_fault(STOP_CHECKPOINT, || {
         fixture.manager.stop_managed_create_chain_v2(
@@ -147,10 +138,7 @@ fn native_passive_recovery_finishes_retiring_successor_from_root_claim() {
 fn native_passive_recovery_finalizes_generation_stop_without_closing_advance() {
     let fixture = Fixture::new();
     let id = "retiring-generation-only";
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, id))
-        .unwrap();
+    let source = create_current(&fixture, launch(&fixture, id));
     let original = read_git_checkout_claims(&fixture.registration).unwrap();
     let cut = with_stop_fault(STOP_CHECKPOINT, || {
         fixture.manager.stop_managed_session(
@@ -195,10 +183,7 @@ fn native_passive_recovery_preserves_pending_replacement_without_launching_it() 
     let id = "retiring-replacement";
     let mut request = launch(&fixture, id);
     request.conversation_id = Some("retiring-replacement-conversation".into());
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), request)
-        .unwrap();
+    let source = create_current(&fixture, request);
     let original = read_git_checkout_claims(&fixture.registration).unwrap();
     let mut request = launch(&fixture, id);
     request.conversation_id = Some("retiring-replacement-conversation".into());

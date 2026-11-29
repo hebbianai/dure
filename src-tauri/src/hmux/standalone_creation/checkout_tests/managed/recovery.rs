@@ -38,10 +38,7 @@ fn interrupted_close(checkpoint: CloseCheckpoint) {
         CloseCheckpoint::SqlClosing => "recover-sql-closing",
         CloseCheckpoint::SuccessorClosed => "recover-successor-closed",
     };
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, id))
-        .unwrap();
+    let source = create_current(&fixture, launch(&fixture, id));
     let claims = read_git_checkout_claims(&fixture.registration).unwrap();
     assert_eq!(claims.len(), 1);
     let source_identity = tauri::async_runtime::block_on(async {
@@ -81,13 +78,7 @@ fn interrupted_close(checkpoint: CloseCheckpoint) {
     let target_descriptor = descriptor(target);
 
     // An independent live root must retain its own claim throughout recovery.
-    let neighbor = fixture
-        .manager
-        .create_managed(
-            fixture.app.handle(),
-            launch(&fixture, &format!("neighbor-{id}")),
-        )
-        .unwrap();
+    let neighbor = create_current(&fixture, launch(&fixture, &format!("neighbor-{id}")));
     let neighbor_descriptor = descriptor(&neighbor);
     let catalog = product_catalog().unwrap();
     let runtime = crate::hmux::runtime::resolve_runtime(fixture.app.handle()).unwrap();
@@ -159,10 +150,7 @@ fn native_recovery_finishes_closed_successor_without_client_target_hints() {
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_recovery_keeps_a_generation_stop_available_for_advance() {
     let fixture = Fixture::new();
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "retired-not-closed"))
-        .unwrap();
+    let source = create_current(&fixture, launch(&fixture, "retired-not-closed"));
     let before = read_git_checkout_claims(&fixture.registration).unwrap();
     fixture
         .manager

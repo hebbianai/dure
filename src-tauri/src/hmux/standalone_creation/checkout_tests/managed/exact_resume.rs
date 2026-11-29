@@ -16,13 +16,10 @@ fn conversation_launch(
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_exact_resume_replays_one_target_for_a_live_conversation() {
     let mut fixture = Fixture::new();
-    let source = fixture
-        .manager
-        .create_managed(
-            fixture.app.handle(),
-            conversation_launch(&fixture, "writer-replay", false),
-        )
-        .unwrap();
+    let source = create_current(
+        &fixture,
+        conversation_launch(&fixture, "writer-replay", false),
+    );
     let source_descriptor = descriptor(&source);
     let result = fixture.manager.advance_managed_create(
         fixture.app.handle(),
@@ -70,10 +67,7 @@ fn native_initial_exact_resume_cannot_launch_during_checkout_removal() {
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_exact_resume_target_close_releases_its_checkout() {
     let fixture = Fixture::new();
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "resume-close"))
-        .unwrap();
+    let source = create_current(&fixture, launch(&fixture, "resume-close"));
     let source_descriptor = descriptor(&source);
     let result = advance(&fixture, "resume-close", true);
     let target = receipt(&result).expect("Exact Resume must create its target");
@@ -101,13 +95,10 @@ fn native_exact_resume_target_close_releases_its_checkout() {
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_exact_resume_cannot_stop_a_source_under_a_removal_permit() {
     let fixture = Fixture::new();
-    let source = fixture
-        .manager
-        .create_managed(
-            fixture.app.handle(),
-            conversation_launch(&fixture, "resume-permit", false),
-        )
-        .unwrap();
+    let source = create_current(
+        &fixture,
+        conversation_launch(&fixture, "resume-permit", false),
+    );
     let source_descriptor = descriptor(&source);
     let claims = read_git_checkout_claims(&fixture.registration).unwrap();
     assert_eq!(claims.len(), 1);
