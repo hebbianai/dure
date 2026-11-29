@@ -8,6 +8,7 @@ import {
   serializePaneTransferPayload,
 } from "@/lib/workspace/pane/paneWindowTransfer";
 import { setDragState } from "@/lib/workspace/pane/paneDragState";
+import { rowPicksTargets } from "@/lib/ui/rowPicks";
 import {
   encodeDureDragPayload,
   stripDureDragPayloadPrefix,
@@ -82,13 +83,13 @@ export function parseSpacesDragPayload(raw: string): SpacesDragItem[] | null {
 }
 
 /** 드래그 시작 행이 다중 선택에 포함돼 있으면 선택 전체가 함께 움직인다 —
- *  우클릭 메뉴의 targetsFor와 같은 규칙. 순수 함수. */
+ *  우클릭 메뉴와 같은 규칙(rowPicksTargets). 순수 함수. */
 export function resolveSpacesDragItems(
   spaces: readonly { key: string; desktopId: string }[],
   selectedKeys: ReadonlySet<string>,
   draggedKey: string,
 ): SpacesDragItem[] {
-  const keys = selectedKeys.has(draggedKey) ? selectedKeys : new Set([draggedKey]);
+  const keys = rowPicksTargets(selectedKeys, draggedKey);
   return spaces
     .filter((space) => keys.has(space.key))
     .map((space) => ({ panelId: space.key, fromDesktopId: space.desktopId }));

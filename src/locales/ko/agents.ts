@@ -308,6 +308,8 @@ export const agents: Record<string, string> = {
 	"agents.notifications.muted": "알림 꺼짐",
 	"agents.manager.moveUnder": "다른 에이전트 아래로 이동",
 	"agents.manager.moveToTopLevel": "최상위로 이동",
+	"agents.manager.moveManyUnder": "{n}개를 다른 에이전트 아래로 이동",
+	"agents.manager.moveManyToTopLevel": "{n}개를 최상위로 이동",
 	"agents.branch.githubSearchPlaceholder": "이름 · #1234 · 브랜치 · GitHub URL",
 	"agents.branch.namePlaceholder": "브랜치 이름",
 	"agents.branch.newNamePlaceholder": "새 브랜치 이름",

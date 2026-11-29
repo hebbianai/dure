@@ -17,6 +17,7 @@ import {
 } from "@/lib/agents/agentRestWatch";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { t } from "@/lib/i18n";
+import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import {
 	resetWindowBootForTest,
@@ -120,7 +121,7 @@ beforeEach(() => {
 		episodes: { helper: 1 },
 		episodeKinds: { helper: "approval" },
 	});
-	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
+	useWorkViewStore.setState({ ...WORK_VIEW_DEFAULT, picks: NO_ROW_PICKS });
 	useWindowSidebarStore.getState().setTab("work");
 	navigation.revealAgent.mockReset();
 	useAgentRests.setState(useAgentRests.getInitialState());
@@ -316,6 +317,143 @@ describe("a person's manager choice", () => {
 			useStore.getState().agents.find((entry) => entry.id === "worker")
 				?.runParent,
 		).toBeDefined();
+	});
+});
+
+describe("picking agents to move together", () => {
+	const batch = ["a1", "a2", "a3"].map((id) => agent(id, "p-app"));
+	function rowOf(agentId: string): HTMLElement {
+		const row = document.querySelector<HTMLElement>(
+			`[data-agent-row-key="${agentId}"]`,
+		);
+		if (!row) throw new Error(`no row for ${agentId}`);
+		return row;
+	}
+	const managerChoiceOf = (agentId: string) =>
+		useStore.getState().agents.find((entry) => entry.id === agentId)
+			?.managerChoice;
+	const picked = () =>
+		Array.from(
+			document.querySelectorAll<HTMLElement>(
+				"[data-agent-row-key][data-picked]",
+			),
+		).map((row) => row.dataset.agentRowKey);
+
+	async function openMoveUnder(agentId: string, label: string) {
+		fireEvent.contextMenu(rowOf(agentId));
+		const trigger = await screen.findByRole("menuitem", { name: label });
+		trigger.focus();
+		fireEvent.keyDown(trigger, { key: "ArrowRight" });
+		return screen.findByRole("menu", { name: label });
+	}
+
+	it("picks a range with Shift-click and single rows with Cmd/Ctrl-click, leaving the selection", () => {
+		useStore.setState({ agents: [...agents, ...batch] });
+		render(<WorkPane />);
+		fireEvent.click(rowOf("a1"));
+		expect(useWorkViewStore.getState().selected).toBe("a1");
+		expect(picked()).toEqual([]);
+
+		fireEvent.click(rowOf("a3"), { shiftKey: true });
+		expect(picked()).toEqual(["a1", "a2", "a3"]);
+		fireEvent.click(rowOf("a2"), { metaKey: true });
+		expect(picked()).toEqual(["a1", "a3"]);
+		fireEvent.click(rowOf("solo"), { ctrlKey: true });
+		expect(picked()).toEqual(["a1", "a3", "solo"]);
+		// Picking changes nothing the detail shows.
+		expect(useWorkViewStore.getState().selected).toBe("a1");
+
+		// Esc lets them go; a plain click goes to one row.
+		fireEvent.keyDown(rowOf("a1"), { key: "Escape" });
+		expect(picked()).toEqual([]);
+		fireEvent.click(rowOf("a2"), { metaKey: true });
+		expect(picked()).toEqual(["a2"]);
+		fireEvent.click(rowOf("a3"));
+		expect(picked()).toEqual([]);
+		expect(useWorkViewStore.getState().selected).toBe("a3");
+	});
+
+	it("moves every picked agent under the agent a person picks, in one change", async () => {
+		useStore.setState({ agents: [...agents, ...batch] });
+		render(<WorkPane />);
+		fireEvent.click(rowOf("a1"), { metaKey: true });
+		fireEvent.click(rowOf("a3"), { metaKey: true });
+
+		// From a picked row the menu names how many it moves, and offers none of them.
+		const submenu = await openMoveUnder(
+			"a3",
+			t("agents.manager.moveManyUnder", { n: 2 }),
+		);
+		expect(
+			within(submenu)
+				.getAllByRole("menuitemradio")
+				.map((item) => item.textContent),
+		).toEqual([
+			"Agent coordinator",
+			"Agent worker",
+			"Agent helper",
+			"Agent a2",
+		]);
+		const updates = vi.fn();
+		const unsubscribe = useStore.subscribe(updates);
+		const coordinator = within(submenu).getByRole("menuitemradio", {
+			name: "Agent coordinator",
+		});
+		fireEvent.pointerOver(coordinator);
+		fireEvent.click(coordinator);
+		unsubscribe();
+
+		expect(updates).toHaveBeenCalledTimes(1);
+		expect(managerChoiceOf("a1")).toEqual({ agentId: "coordinator" });
+		expect(managerChoiceOf("a3")).toEqual({ agentId: "coordinator" });
+		expect(managerChoiceOf("a2")).toBeUndefined();
+		expect(useWorkViewStore.getState().picks.keys.size).toBe(0);
+		const app = screen.getByRole("region", { name: "app" });
+		expect(within(app).queryByText("Agent a1")).toBeNull();
+		expect(within(app).getByText("Agent a2")).toBeTruthy();
+	});
+
+	it("moves only the row right-clicked when it is not picked", async () => {
+		useStore.setState({ agents: [...agents, ...batch] });
+		render(<WorkPane />);
+		fireEvent.click(rowOf("a1"), { metaKey: true });
+		fireEvent.click(rowOf("a3"), { metaKey: true });
+
+		await openMoveUnder("a2", t("agents.manager.moveUnder"));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: "Agent a1" }));
+		expect(managerChoiceOf("a2")).toEqual({ agentId: "a1" });
+		expect(managerChoiceOf("a1")).toBeUndefined();
+	});
+
+	it("offers no manager across projects, and takes them all to the top level", async () => {
+		useWorkViewStore.setState({ depth: "all" });
+		render(<WorkPane />);
+		fireEvent.click(rowOf("worker"), { metaKey: true });
+		fireEvent.click(rowOf("solo"), { metaKey: true });
+
+		fireEvent.contextMenu(rowOf("solo"));
+		const under = await screen.findByRole("menuitem", {
+			name: t("agents.manager.moveManyUnder", { n: 2 }),
+		});
+		expect(under.getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(
+			screen.getByRole("menuitem", {
+				name: t("agents.manager.moveManyToTopLevel", { n: 2 }),
+			}),
+		);
+		expect(managerChoiceOf("worker")).toEqual({ topLevel: true });
+		expect(managerChoiceOf("solo")).toEqual({ topLevel: true });
+	});
+
+	it("lets a picked row go when it leaves the screen", () => {
+		useWorkViewStore.setState({ depth: "all" });
+		render(<WorkPane />);
+		fireEvent.click(rowOf("worker"), { metaKey: true });
+		fireEvent.click(rowOf("solo"), { metaKey: true });
+		act(() =>
+			screen.getByRole("radio", { name: t("work.list.topLevel") }).click(),
+		);
+		expect([...useWorkViewStore.getState().picks.keys]).toEqual(["solo"]);
 	});
 });
 

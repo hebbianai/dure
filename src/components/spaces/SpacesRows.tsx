@@ -65,6 +65,7 @@ import {
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import { latestAgentActivity } from "@/lib/spaces/spacesDisplay";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+import { PICKED_ROW_SURFACE } from "@/lib/ui/rowPicks";
 import { resolveUnopenedAgentPresentation } from "@/lib/spaces/unopenedAgentPresentation";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import type {
@@ -334,8 +335,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
             // 레일 활성 칩과 같은 언어를 쓴다 (railTone.ts 주석): 라이트는 흰 면 +
             // 헤어라인(그림자 없음), 다크는 밝은 틴트. 유리 밝기가 어느 쪽이
             // 읽히는지를 정하기 때문이다.
-            (isSelected || isContextTarget) &&
-              "bg-glass-pane/75 inset-ring-1 inset-ring-glass-pane-border hover:bg-glass-pane/75 hover:inset-ring-glass-pane-border dark:bg-foreground/[0.13] dark:inset-ring-0 dark:hover:bg-foreground/[0.13] dark:hover:inset-ring-0",
+            (isSelected || isContextTarget) && PICKED_ROW_SURFACE,
             dragging &&
               "bg-glass-tint-hover opacity-55 hover:bg-glass-tint-hover hover:ring-0",
           )}
