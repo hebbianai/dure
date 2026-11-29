@@ -14,6 +14,7 @@ import {
   resolve,
 } from "node:path";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
+import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { resolveChannelCommand } from "./dure-cli-channel-launcher.mjs";
@@ -376,7 +377,7 @@ function pingMatchesFence(ping, fence) {
 
 export async function inspectAppRuntime({
   descriptorPath,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = loopbackFetch,
   timeoutMs = 2_500,
 }) {
   const rawDescriptor = regularJson(descriptorPath);

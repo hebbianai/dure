@@ -541,7 +541,7 @@ export function agentRuntimePresentationRequest({ agent, currentRuntime, target,
 /** Place an Agent's current native runtime in a pane through an app that
  * advertises the receipt-free contract. Callers check the capability first. */
 export async function presentAgentRuntime({ agent, currentRuntime, target, profile, descriptor,
-  fetchImpl = globalThis.fetch } = {}) {
+  fetchImpl } = {}) {
   if (target?.state === "headless") {
     return { schemaVersion: 1, apiVersion: API_VERSION, state: "headless", reason: target.reason };
   }
@@ -617,7 +617,7 @@ export function appAdoptsBackgroundRuns(descriptor, profile) {
 }
 
 /** Register local native Runs for the existing durable Agent recovery lifecycle. */
-export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl=globalThis.fetch}) {
+export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl}) {
   if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
   const projected = presentableRunPlan(report);
   if (projected.interactionProfile !== "native_cli") return undefined;
@@ -636,7 +636,7 @@ export async function presentAgentRunRuntime({
   profile,
   projectPath,
   descriptor,
-  fetchImpl = globalThis.fetch,
+  fetchImpl,
 } = {}) {
   if (target?.state === "headless") {
     return {

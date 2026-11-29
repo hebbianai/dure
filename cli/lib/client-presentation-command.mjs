@@ -574,7 +574,7 @@ function responseMember(payload, command) {
 
 export async function runClientPresentationCommand(
   args,
-  { descriptor, directory, environment = process.env, fetchImpl = globalThis.fetch } = {},
+  { descriptor, directory, environment = process.env, fetchImpl } = {},
 ) {
   const command = parseClientPresentationCommand(args);
   if (command.help) return command;

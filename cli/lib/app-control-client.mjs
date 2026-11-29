@@ -1,3 +1,5 @@
+import { loopbackFetch } from "./loopback-fetch.mjs";
+
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_CONFIGURED_RESPONSE_BYTES = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -162,7 +164,7 @@ export async function requestAppControl({
   path,
   method = "POST",
   body = {},
-  fetchImpl = globalThis.fetch,
+  fetchImpl = loopbackFetch,
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   timeoutMs = REQUEST_TIMEOUT_MS,
 }) {
