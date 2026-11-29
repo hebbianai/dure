@@ -15,6 +15,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { NATIVE_AGENT_PENDING_IDLE_GRACE_MS } from "@/lib/agents/chat/nativeAgentChat";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
+import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
 import {
 	normalizePersistedState,
@@ -35,8 +36,10 @@ const mocks = vi.hoisted(() => ({
 	answer: vi.fn(),
 	mounted: vi.fn(),
 	unmounted: vi.fn(),
-	// What the provider adapter declares about typed input during a turn.
-	acceptsInputWhileWorking: false,
+	rehost: vi.fn(),
+	// What the provider adapter and the agent's Host say about typed input
+	// during a turn.
+	inputWhileWorking: "idle_only" as AgentInputWhileWorking,
 }));
 vi.mock("@/lib/ipc/conversations", () => ({
 	readProviderConversationTranscript: (...args: unknown[]) =>
@@ -52,7 +55,10 @@ vi.mock("@/lib/ipc/conversations", () => ({
 	}),
 }));
 vi.mock("@/components/agents/useNativeAgentInputWhileWorking", () => ({
-	useNativeAgentInputWhileWorking: () => mocks.acceptsInputWhileWorking,
+	useNativeAgentInputWhileWorking: () => mocks.inputWhileWorking,
+}));
+vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () => ({
+	rehostManagedBuild: (...args: unknown[]) => mocks.rehost(...args),
 }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
@@ -93,10 +99,11 @@ function Terminal() {
 	}, []);
 	return <input aria-label="Native prompt" defaultValue="unsent draft" />;
 }
-const view = (current = agent, disabled = false) => (
+const view = (current = agent, disabled = false, paneId?: string) => (
 	<NativeAgentResponseView
 		agent={current}
 		disabled={disabled}
+		paneId={paneId}
 		setView={async (next) => setNativeAgentView(current.id, next)}
 	>
 		<Terminal />
@@ -147,7 +154,7 @@ function runtime(
 }
 beforeEach(() => {
 	vi.clearAllMocks();
-	mocks.acceptsInputWhileWorking = false;
+	mocks.inputWhileWorking = "idle_only";
 	vi.stubEnv("PROD", false);
 	vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "");
 	useStore
@@ -513,8 +520,79 @@ describe("Pro conversation view", () => {
 		expect(composer().value).toBe("Try now");
 	});
 
+	it("names a Host started before the update and offers the pane's rehost", async () => {
+		mocks.inputWhileWorking = "host_predates";
+		let finishRehost!: () => void;
+		mocks.rehost.mockImplementationOnce(
+			() => new Promise<void>((resolve) => (finishRehost = resolve)),
+		);
+		mocks.rehost.mockRejectedValueOnce(new Error("source changed"));
+		runtime("working", "1");
+		render(view(agent, false, "pane-one"));
+		showConversation();
+		await screen.findByText("First answer");
+		// Why Send is closed, what the rehost costs, and the rehost itself:
+		// never the idle-only reason, which a rehost would not change.
+		expect(
+			screen.getByText(t("agents.nativeChat.reason.hostOutdated")),
+		).toBeTruthy();
+		expect(
+			screen.getByText(t("agents.nativeChat.rehost.interrupts")),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.nativeChat.reason.working")),
+		).toBeNull();
+		expect(composer().getAttribute("aria-describedby")).toBe(
+			screen.getByText(t("agents.nativeChat.reason.hostOutdated")).id,
+		);
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		expect(send().disabled).toBe(true);
+
+		const rehost = () =>
+			screen.getByRole("button", {
+				name: new RegExp(
+					`^(${t("workspace.rehost.action")}|${t("workspace.rehost.progress")})$`,
+				),
+			}) as HTMLButtonElement;
+		fireEvent.click(rehost());
+		expect(mocks.rehost).toHaveBeenCalledExactlyOnceWith(
+			"agent-one",
+			"pane-one",
+		);
+		// The pane's one rehost is in progress, so it cannot be asked twice.
+		await waitFor(() =>
+			expect(rehost().textContent).toBe(t("workspace.rehost.progress")),
+		);
+		expect(rehost().disabled).toBe(true);
+		await act(async () => finishRehost());
+		await waitFor(() => expect(rehost().disabled).toBe(false));
+
+		// A failed rehost says why in the strip.
+		fireEvent.click(rehost());
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain(
+			t("workspace.rehost.failed", { error: "Error: source changed" }),
+		);
+		expect(composer().value).toBe("Also check the logs");
+	});
+
+	it("only explains a Host started before the update where no pane can rehost it", async () => {
+		mocks.inputWhileWorking = "host_predates";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		expect(screen.getByRole("status").textContent).toBe(
+			t("agents.nativeChat.reason.hostOutdated"),
+		);
+		expect(
+			screen.queryByRole("button", { name: t("workspace.rehost.action") }),
+		).toBeNull();
+		expect(mocks.rehost).not.toHaveBeenCalled();
+	});
+
 	it("queues a message while the agent works when its provider's prompt takes typed input", async () => {
-		mocks.acceptsInputWhileWorking = true;
+		mocks.inputWhileWorking = "accepted";
 		runtime("working", "1");
 		render(view());
 		showConversation();
@@ -560,7 +638,7 @@ describe("Pro conversation view", () => {
 	});
 
 	it("holds an unconfirmed send like a sent one so it is never queued twice", async () => {
-		mocks.acceptsInputWhileWorking = true;
+		mocks.inputWhileWorking = "accepted";
 		mocks.send.mockRejectedValueOnce({
 			code: "agent_runtime_native_input_unconfirmed",
 		});
@@ -596,7 +674,7 @@ describe("Pro conversation view", () => {
 	});
 
 	it("queues a message the Host admitted after the turn started, though the view showed it idle", async () => {
-		mocks.acceptsInputWhileWorking = true;
+		mocks.inputWhileWorking = "accepted";
 		mocks.send.mockResolvedValueOnce({
 			terminalEpoch: "epoch-one",
 			recordId: "1",
@@ -612,7 +690,7 @@ describe("Pro conversation view", () => {
 	});
 
 	it("never types into an approval while the agent works: the card answers it", async () => {
-		mocks.acceptsInputWhileWorking = true;
+		mocks.inputWhileWorking = "accepted";
 		runtime("working", "1");
 		render(view());
 		showConversation();

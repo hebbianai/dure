@@ -560,6 +560,7 @@ export function NativeAgentPanel({
             agent={agent}
             disabled={responseViewDisabled}
             shown={paneVisible}
+            paneId={paneId}
             setView={viewPort.setView}
           >
             <TerminalView

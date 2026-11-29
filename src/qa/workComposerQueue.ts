@@ -1,5 +1,7 @@
-import { runCanonicalAddAgentInBackground } from "@/lib/agents/addAgentCanonicalRun";
+import { runCanonicalAddAgentPresenting } from "@/lib/agents/addAgentCanonicalRun";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
@@ -7,7 +9,8 @@ import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
-import { useStore } from "@/store";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { durableAppStorage, useStore } from "@/store";
 
 /** What work-composer-queue-home-setup.mjs wrote. */
 interface Fixture {
@@ -105,6 +108,72 @@ function column(agentId: string) {
 		send: composer?.querySelector<HTMLButtonElement>('button[type="submit"]'),
 		status:
 			composer?.querySelector<HTMLElement>('[role="status"]')?.textContent,
+	};
+}
+
+/** The agent's pane in its Space, showing the Conversation view. */
+function paneConversation() {
+	const label = JSON.stringify(t("agents.nativeChat.conversation"));
+	for (const section of document.querySelectorAll<HTMLElement>(
+		`section[aria-label=${label}]`,
+	)) {
+		if (!section.closest('[data-slot="work-conversation"]')) {
+			return { section, ...composerParts(section) };
+		}
+	}
+	return undefined;
+}
+
+/** The composer's rehost offer while it waits on a Host from before the
+ * update: the strip's text and its one button. */
+function composerParts(root: HTMLElement) {
+	const composer = root.querySelector<HTMLFormElement>("form");
+	const actions = new Set([
+		t("workspace.rehost.action"),
+		t("workspace.rehost.progress"),
+	]);
+	return {
+		text: composer?.textContent ?? "",
+		send: composer?.querySelector<HTMLButtonElement>('button[type="submit"]'),
+		rehost: [...(composer?.querySelectorAll("button") ?? [])].find((button) =>
+			actions.has(button.textContent ?? ""),
+		),
+		alert: composer?.querySelector('[role="alert"]')?.textContent ?? null,
+	};
+}
+
+const WHILE_WORKING = "agent_prompt_while_working_v1";
+
+/** Stands in for a Host started before the update, as every agent running
+ * when the app updated has (#923): the capabilities the session advertises
+ * lack the prompt while working until the returned release puts back what
+ * the Host advertised. Only the presentation reads them from here; the
+ * Host's own admission is its own. */
+function asHostFromBeforeTheUpdate(key: string): () => void {
+	const advertised = [
+		...(useStore.getState().hmuxSessionMetadata[key]?.capabilities ?? []),
+	];
+	const trim = () => {
+		const summary = useStore.getState().hmuxSessionMetadata[key];
+		if (summary?.capabilities.includes(WHILE_WORKING)) {
+			useStore.getState().setHmuxSessionMetadata({
+				...summary,
+				capabilities: summary.capabilities.filter(
+					(capability) => capability !== WHILE_WORKING,
+				),
+			});
+		}
+	};
+	trim();
+	const unsubscribe = useStore.subscribe(trim);
+	return () => {
+		unsubscribe();
+		const summary = useStore.getState().hmuxSessionMetadata[key];
+		if (summary) {
+			useStore
+				.getState()
+				.setHmuxSessionMetadata({ ...summary, capabilities: advertised });
+		}
 	};
 }
 
@@ -230,6 +299,13 @@ async function run(report: Report) {
 	await waitFor("The agent registry did not hydrate", () =>
 		useStore.persist.hasHydrated(),
 	);
+	await waitFor("The workspace did not mount", () =>
+		Boolean(getDockview(useStore.getState().activeSpaceId)),
+	);
+	// The person already knows Dure: no getting-started guide beside the
+	// agent's pane.
+	useStore.getState().setUiPrefs({ onboardingDismissed: true });
+	await durableAppStorage.flush();
 	const project = {
 		id: "qa-composer-project",
 		name: "release-tools",
@@ -241,19 +317,23 @@ async function run(report: Report) {
 	await marker(home, "work-composer-queue-api-ready");
 	await holdTheme("light");
 	// The Add Agent dialog's own Run, so the backend owns the agent's runtime
-	// as it does for every agent a person starts.
-	const run = await runCanonicalAddAgentInBackground({
-		project,
-		agentName: "release-walkthrough",
-		actionId: crypto.randomUUID(),
-		provider: "claude",
-		accountId: null,
-		useWorktree: false,
-		setupCommand: null,
-		interactionPreference: "native_cli",
-		prompt: fixture.working.prompt,
-	});
-	const id = run.agentId;
+	// as it does for every agent a person starts, with its pane in the Space.
+	const presented = await runCanonicalAddAgentPresenting(
+		{
+			project,
+			agentName: "release-walkthrough",
+			actionId: crypto.randomUUID(),
+			provider: "claude",
+			accountId: null,
+			useWorktree: false,
+			setupCommand: null,
+			interactionPreference: "native_cli",
+			prompt: fixture.working.prompt,
+		},
+		{ spaceId: useStore.getState().activeSpaceId, windowLabel: "main" },
+	);
+	check(presented.disposition === "pane", "The agent's pane did not open");
+	const id = presented.run.agentId;
 	await waitFor("The agent did not appear", () =>
 		useStore.getState().agents.some((candidate) => candidate.id === id),
 	);
@@ -281,6 +361,95 @@ async function run(report: Report) {
 		() => describe(id),
 	);
 	const submitQueued = type(id, fixture.working.queued, "click");
+
+	// The same turn on a Host started before the update: Send waits, and the
+	// composer says why and offers the pane's rehost, in the Work detail and
+	// in the pane's Conversation view.
+	const metadataKey = hmuxSessionMetadataKey(
+		binding.workspaceId,
+		binding.sessionId,
+	);
+	await waitFor(
+		"The agent's Host did not advertise the prompt while working",
+		() =>
+			useStore
+				.getState()
+				.hmuxSessionMetadata[metadataKey]?.capabilities.includes(
+					WHILE_WORKING,
+				) === true,
+		60_000,
+		() => describe(id),
+	);
+	const hostRestored = asHostFromBeforeTheUpdate(metadataKey);
+	const hostOutdated = t("agents.nativeChat.reason.hostOutdated");
+	const offered = (parts: ReturnType<typeof composerParts> | undefined) =>
+		Boolean(
+			parts?.text.includes(hostOutdated) &&
+				parts.text.includes(t("agents.nativeChat.rehost.interrupts")) &&
+				parts.rehost &&
+				parts.send?.disabled === true,
+		);
+	const workParts = () =>
+		column(id).conversation
+			? composerParts(column(id).conversation as HTMLElement)
+			: undefined;
+	await waitFor(
+		"The Work detail did not offer the rehost",
+		() => offered(workParts()),
+		30_000,
+		() => describe(id),
+	);
+	await captureBoth(step, "host-outdated", () => ({
+		working: working(id),
+		sendEnabled: column(id).send?.disabled === false,
+		draft: column(id).input?.value,
+	}));
+	setNativeAgentView(id, "conversation");
+	useWindowSidebarStore.getState().setTab("spaces");
+	await waitFor(
+		"The pane's Conversation view did not offer the rehost",
+		() => offered(paneConversation()),
+		60_000,
+		() => ({ ...describe(id), pane: paneConversation()?.text ?? null }),
+	);
+	await captureBoth(step, "host-outdated-pane", () => ({
+		working: working(id),
+	}));
+	useWindowSidebarStore.getState().setTab("work");
+	await waitFor("The Work detail did not come back", () =>
+		offered(workParts()),
+	);
+	// The real rehost, through the pane: this Host already runs the current
+	// build, so the transaction replaces nothing and the turn runs on.
+	let rehostBusySeen = false;
+	workParts()?.rehost?.click();
+	await waitFor(
+		"The rehost did not settle",
+		() => {
+			const parts = workParts();
+			if (parts?.rehost?.disabled) rehostBusySeen = true;
+			return (
+				Boolean(parts?.alert) ||
+				(parts?.rehost?.disabled === false &&
+					parts.rehost.textContent === t("workspace.rehost.action"))
+			);
+		},
+		60_000,
+		() => describe(id),
+	);
+	check(!workParts()?.alert, `The rehost failed: ${workParts()?.alert}`);
+	const afterRehost = useStore
+		.getState()
+		.agents.find((candidate) => candidate.id === id)?.runtimeBinding;
+	check(
+		afterRehost?.runtime === "hmux_managed_v1" &&
+			afterRehost.sessionId === binding.sessionId &&
+			working(id),
+		`A same-build rehost replaced the agent: ${JSON.stringify(describe(id))}`,
+	);
+	const rehost = { busySeen: rehostBusySeen, turnRanOn: working(id) };
+	// Once the Host takes a message while the agent works, Send opens.
+	hostRestored();
 	await waitFor(
 		"Send did not open while the agent works",
 		() => column(id).send?.disabled === false,
@@ -290,6 +459,7 @@ async function run(report: Report) {
 	await captureBoth(step, "working", () => ({
 		sendEnabled: column(id).send?.disabled === false,
 		working: working(id),
+		rehost,
 	}));
 
 	// Queued at the end of the conversation; the composer is just the field.
