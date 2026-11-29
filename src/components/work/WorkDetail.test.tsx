@@ -429,6 +429,39 @@ describe("Work detail", () => {
 		).toBeTruthy();
 	});
 
+	it("puts the detail's controls at its card's trailing edge, in keyboard order, with no line of their own", () => {
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const header = column("solo").querySelector("header") as HTMLElement;
+		const card = header.querySelector('[data-slot="agent-row"]') as HTMLElement;
+		// The card's frame holds its row and its controls side by side; the
+		// header has nothing else to show for a top-level agent.
+		const frame = card.parentElement as HTMLElement;
+		expect(Array.from(header.children)).toEqual([frame]);
+		const controls = within(frame)
+			.getAllByRole("button")
+			.filter((button) => button !== card);
+		expect(controls.map((button) => button.getAttribute("aria-label"))).toEqual(
+			[
+				t("work.detail.openLargeWindow"),
+				t("work.detail.showInSpace"),
+				t("work.detail.pin"),
+				t("common.close"),
+			],
+		);
+		// Icons only: each says what it does through its name and tooltip.
+		expect(controls.every((button) => button.textContent === "")).toBe(true);
+		// Tab order is document order: the card, its own controls, then the
+		// column's, ending with the one that closes it.
+		expect(
+			within(frame)
+				.getAllByRole("button")
+				.every((button) => button.tabIndex === 0),
+		).toBe(true);
+		act(() => controls[1]?.click());
+		expect(mocks.revealAgent).toHaveBeenCalledWith("solo");
+	});
+
 	it("folds the agents it manages once for every column, open by default", async () => {
 		useWorkViewStore.setState({ pinned: ["a"], selected: "b" });
 		render(<WorkMain />);
@@ -1130,6 +1163,31 @@ describe("closing a column", () => {
 		fireEvent.keyDown(selection, { key: "Escape" });
 		expect(columnKeys()).toEqual([]);
 		// d is folded under a at the top level.
+		expect(document.activeElement).toBe(listRow("a"));
+	});
+
+	it("dismisses a keyboard-focused control's tooltip with the first Esc and closes the column with the next", async () => {
+		useWorkViewStore.setState({ pinned: ["a"], selected: "d" });
+		renderWork();
+		const control = within(column("a")).getByRole("button", {
+			name: t("work.detail.showInSpace"),
+		});
+		// Tab moves focus there, which opens the control's tooltip.
+		fireEvent.keyDown(document.body, { key: "Tab" });
+		act(() => control.focus());
+		fireEvent.keyUp(document.body, { key: "Tab" });
+		expect(
+			await screen.findByRole("tooltip", {
+				name: t("work.detail.showInSpace"),
+			}),
+		).toBeTruthy();
+
+		fireEvent.keyDown(control, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+		expect(columnKeys()).toEqual(["a", "d"]);
+
+		fireEvent.keyDown(control, { key: "Escape" });
+		expect(columnKeys()).toEqual(["d"]);
 		expect(document.activeElement).toBe(listRow("a"));
 	});
 
