@@ -466,22 +466,22 @@ async function run(report: (phase: string, facts?: object) => void) {
 		behind: 1,
 	};
 	/** Five controls and a diff badge on a pinned card at the column's least
-	 * width, 22rem: four columns, three pinned, the selection last. */
+	 * width, 22rem: four pinned columns and no selection, which would scroll
+	 * the last into view. */
 	const narrow = (theme: "light" | "dark") => () => {
 		useWorkViewStore.setState({
-			pinned: [endedFew, endedMany, solo],
-			selected: five,
+			pinned: [endedFew, endedMany, solo, five],
+			selected: null,
 		});
 		useStore.getState().setUiPrefs({ theme });
 	};
 	const narrowSettled = {
 		expected: ENDED_TEXT.few,
 		settled: () => {
-			// The app's own poll may drop a badge it cannot read for the
-			// fixture's worktree; hold it.
-			if (!useDiffBadges.getState().badges[endedFew]) {
-				useDiffBadges.getState().setBadge(endedFew, diffBadge);
-			}
+			// The app's own poll replaces the badge with what it reads from
+			// the fixture's worktree, which has no changes; hold the seeded
+			// one (setting the same badge again changes nothing).
+			useDiffBadges.getState().setBadge(endedFew, diffBadge);
 			return (
 				ended(endedFew, ENDED_TEXT.few).settled() &&
 				cardFacts(endedFew).badge &&
@@ -510,7 +510,11 @@ async function run(report: (phase: string, facts?: object) => void) {
 			async () => {
 				show(many, "dark")();
 				await waitFor("The many-agent lead did not show", () =>
-					Boolean(column(many)?.querySelector("details")?.open),
+					Boolean(
+						column(many)?.querySelector<HTMLDetailsElement>(
+							'[data-slot="work-managed"] details',
+						)?.open,
+					),
 				);
 				await painted();
 				headerBeforeFold = headerBottom(many);
@@ -578,7 +582,10 @@ async function run(report: (phase: string, facts?: object) => void) {
 				const root = column(key);
 				if (!root) return false;
 				if (transcript && !transcript.settled()) return false;
-				const fold = root.querySelector("details");
+				// The managed fold's, not a tool burst's in the conversation.
+				const fold = root.querySelector<HTMLDetailsElement>(
+					'[data-slot="work-managed"] details',
+				);
 				if (!fold) return true;
 				if (fold.open !== useWorkViewStore.getState().managedOpen) return false;
 				const shown = columnFacts(key).managed;
@@ -629,9 +636,14 @@ async function run(report: (phase: string, facts?: object) => void) {
 					`header button[aria-label=${JSON.stringify(t("work.detail.showInSpace"))}]`,
 				);
 				check(control, "The selection's column has no control to focus");
+				// Cancelable like a real key press, so a handler can claim it.
 				const key = (type: string, name: string, target: Element) =>
 					target.dispatchEvent(
-						new KeyboardEvent(type, { key: name, bubbles: true }),
+						new KeyboardEvent(type, {
+							key: name,
+							bubbles: true,
+							cancelable: true,
+						}),
 					);
 				const tooltipOpen = () =>
 					Boolean(control.getAttribute("data-state")?.endsWith("open"));
