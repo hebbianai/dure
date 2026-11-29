@@ -84,9 +84,12 @@ export function renderHomeSessionRow(
 			element("span", "session-row__field session-row__mono", row.source.session.lifecycle),
 		);
 	// What the agent's recovery does on its own leads the words whatever the
-	// visible fields, as on the desktop's row.
+	// visible fields, in the same quiet type as they, as on the desktop's row.
 	const recovery = view.agent && recoveryText(view.agent, now);
-	if (recovery) metadata.append(element("span", "session-row__field", recovery));
+	if (recovery)
+		metadata.append(
+			element("span", "session-row__field session-row__mono", recovery),
+		);
 	for (const field of visibleSpacesRowMetadata(
 		view,
 		options.visibleFields,
