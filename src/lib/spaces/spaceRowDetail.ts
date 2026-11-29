@@ -1,7 +1,6 @@
 export interface SpaceRowDetailInput {
   kind: "agent" | "term" | "ssh";
   cwd: string;
-  nestedSsh: boolean;
   /** Where the pane sits inside its repository: "" at the root — the row
    *  then shows the cwd itself, so Details is never empty (owner call
    *  2026-09-14) — the worktree or subfolder path below it, or the last two
@@ -36,9 +35,5 @@ export function spaceRowDetail(input: SpaceRowDetailInput): SpaceRowDetail {
       ? { source: "location", text: place }
       : { source: "none", text: "" };
   }
-  const location =
-    input.relativePath || input.cwd || (input.nestedSsh ? undefined : "~");
-  return location
-    ? { source: "location", text: location }
-    : { source: "none", text: "" };
+  return { source: "location", text: input.relativePath || input.cwd || "~" };
 }

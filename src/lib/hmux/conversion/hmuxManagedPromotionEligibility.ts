@@ -23,7 +23,6 @@ export interface HmuxManagedPromotionCandidate {
   readonly provider?: Provider | null;
   readonly displayState?: AgentDisplayState;
   readonly cwd?: string;
-  readonly executionLocationKnown?: boolean;
 }
 
 function ownsCwd(projectPath: string, cwd: string): boolean {
@@ -35,6 +34,9 @@ function ownsCwd(projectPath: string, cwd: string): boolean {
 /**
  * Cheap, read-only Spaces/PaneChrome hint. The conversion inspection remains
  * authoritative and repeats every identity/cwd/process fence before mutation.
+ * The provider comes from the Host's inspection of the pane's local process
+ * tree or from a local provider hook, so a pane whose shell runs `ssh` to
+ * another machine reports no provider and stays hidden.
  */
 export function hmuxManagedPromotionAvailability(
   candidate: HmuxManagedPromotionCandidate,
@@ -42,7 +44,6 @@ export function hmuxManagedPromotionAvailability(
 ): HmuxManagedPromotionAvailability {
   if (
     candidate.kind !== "term" ||
-    candidate.executionLocationKnown === false ||
     candidate.hostId ||
     !isHmuxProviderSessionSourceIdentity({
       kind: candidate.kind,

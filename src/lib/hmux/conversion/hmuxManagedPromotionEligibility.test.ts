@@ -52,12 +52,6 @@ describe("hmuxManagedPromotionAvailability", () => {
         [project],
       ),
     ).toBe("hidden");
-    expect(
-      hmuxManagedPromotionAvailability(
-        { ...candidate, executionLocationKnown: false },
-        [project],
-      ),
-    ).toBe("hidden");
   });
 
   it("defers working, attention, and not-yet-observed sessions without mutation", () => {

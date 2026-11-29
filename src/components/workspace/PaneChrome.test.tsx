@@ -129,7 +129,6 @@ import {
   setSpacesPaneHover,
   spacesPaneHoverKey,
 } from "@/lib/spaces/spacesPaneHover";
-import { publishTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import {
   clearHmuxPaneHealth,
   getHmuxPaneHealth,
@@ -1272,38 +1271,6 @@ describe("PaneChrome", () => {
     }
   });
 
-  it("shows a nested SSH target without exposing the local cwd", () => {
-    const sessionId = "workspace-6-pane-3";
-    useStore.setState({
-      sessionTitle: { [sessionId]: "local" },
-      sessionCwd: { [sessionId]: "/Users/jwan" },
-    });
-    act(() =>
-      publishTerminalExecutionLocation(sessionId, {
-        kind: "ssh",
-        target: "rts@211.181.122.124",
-      }),
-    );
-
-    const { container } = renderPane(`term:${sessionId}`, {
-      sessionId,
-      cwd: "/Users/jwan",
-    });
-
-    expect(screen.getByText("rts@211.181.122.124")).toBeTruthy();
-    // 진단 툴팁은 바 전체가 아니라 제목 텍스트에 붙는다 — 바 hover는
-    // 버튼이 우선(2026-08-01).
-    expect(
-      container.querySelector(".pane-chrome span[title]")?.getAttribute("title"),
-    ).toBe("rts@211.181.122.124");
-    expect(container.textContent).not.toContain("/Users/jwan");
-    act(() =>
-      publishTerminalExecutionLocation(sessionId, {
-        kind: "local",
-      }),
-    );
-  });
-
   it("shows hmux session name and host build in the badge (다중 빌드 가시화 회귀)", async () => {
     const workspaceId = "ws-1";
     const sessionId = "standalone_abc";
@@ -1614,12 +1581,6 @@ describe("PaneChrome", () => {
       binding: bareStandaloneBinding(sessionId, workspaceId),
     });
 
-    expect(screen.queryByLabelText("관리 세션으로 전환")).toBeNull();
-    act(() =>
-      publishTerminalExecutionLocation(sessionId, {
-        kind: "local",
-      }),
-    );
     const action = screen.getByLabelText("관리 세션으로 전환");
     expect(action).not.toHaveProperty("disabled", true);
   });
@@ -1633,7 +1594,6 @@ describe("PaneChrome", () => {
       sessionAgentRuntimeState: { [sessionId]: terminalRuntime("working") },
       sessionCwd: { [sessionId]: "/repo" },
     });
-    publishTerminalExecutionLocation(sessionId, { kind: "local" });
     renderPane(`term:${sessionId}`, {
       sessionId,
       cwd: "/repo",

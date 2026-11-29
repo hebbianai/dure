@@ -321,7 +321,6 @@ describe("terminal link destinations", () => {
 	const path = { kind: "path", path: "src/a.ts", start: 0, end: 8 } as const;
 	const context: TerminalLinkContext = {
 		backend: { source: "local" },
-		nestedRemote: false,
 		workingDirectory: "/repo",
 	};
 	const opened = { external: false };
@@ -398,19 +397,9 @@ describe("terminal link destinations", () => {
 				external: true,
 			}),
 		).toEqual({ kind: "external_url", url: "http://localhost:5173/" });
-		expect(
-			terminalLinkDestination(
-				url("http://localhost:5173/"),
-				{ ...ssh, nestedRemote: true },
-				opened,
-			),
-		).toEqual({ kind: "external_url", url: "http://localhost:5173/" });
 	});
 
-	it("does not open paths printed inside a nested ssh hop or without a folder", () => {
-		expect(
-			terminalLinkDestination(path, { ...context, nestedRemote: true }, opened),
-		).toBeNull();
+	it("does not open a relative path without a folder", () => {
 		expect(
 			terminalLinkDestination(
 				path,
