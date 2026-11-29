@@ -1,5 +1,10 @@
+import type { PaneSessionRef } from "@/lib/terminal/paneBindingLineage";
+
 export interface AgentPaneParameters {
 	agentRef: { agentId: string } | null;
+	/** The Sessions the pane showed as a shell before it was converted into
+	 * this Agent's pane (paneBindingLineage.ts). */
+	bindingLineage?: readonly PaneSessionRef[];
 }
 
 /** Current content, not the slot's historical spelling, owns its target. */

@@ -1,3 +1,4 @@
+import { agentPaneLineageParameter } from "@/lib/terminal/paneBindingLineage";
 import {
 	type AgentPaneParameters,
 	agentIdFromAgentPanelId,
@@ -61,9 +62,21 @@ export function normalizePersistedPaneDefinition(
 		const normalizedRef = agentId
 			? ref?.agentId === agentId && Object.keys(ref).length === 1
 			: params?.agentRef === null;
-		if (!params || Object.keys(params).length !== 1 || !normalizedRef) {
+		// Beside its reference, an Agent pane keeps only the Sessions it showed
+		// as a shell, entry by entry as the lineage owner reads them.
+		const lineage = agentPaneLineageParameter(params ?? {});
+		const normalizedLineage =
+			JSON.stringify(params?.bindingLineage) ===
+			JSON.stringify(lineage.bindingLineage);
+		if (
+			!params ||
+			Object.keys(params).length !== 1 + Object.keys(lineage).length ||
+			!normalizedRef ||
+			!normalizedLineage
+		) {
 			const next: AgentPaneParameters = {
 				agentRef: agentId ? { agentId } : null,
+				...lineage,
 			};
 			panel = { ...panel, params: next };
 		}

@@ -7,9 +7,11 @@ import {
 	isManagedByAnAgent,
 } from "@/lib/agents/relations/agentRelationFacts";
 import {
+	type PastSession,
 	type ShellRelationNode,
 	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
+import { projectHmuxManagedAgentPaneLayout } from "@/lib/hmux/conversion/hmuxAgentPanePromotion";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	hmuxManagedBinding,
@@ -21,10 +23,15 @@ import type { Agent } from "@/types";
 function facts(
 	agents: readonly Agent[],
 	shells: readonly ShellRelationNode[] = [],
+	pastSessions: readonly PastSession[] = [],
 ): AgentRelationFacts {
 	return {
 		agents,
-		shells: { nodes: shells, byKey: new Map(shells.map((node) => [node.key, node])) },
+		shells: {
+			nodes: shells,
+			byKey: new Map(shells.map((node) => [node.key, node])),
+			pastSessions,
+		},
 	};
 }
 
@@ -34,7 +41,6 @@ function shell(sessionId: string, ...panelIds: string[]): ShellRelationNode {
 	return {
 		key: shellNodeKey(session),
 		session,
-		predecessors: [],
 		panes: (panelIds.length > 0 ? panelIds : ["p-shell"]).map((panelId) => ({
 			key: panelId,
 			desktopId: "d1",
@@ -45,15 +51,15 @@ function shell(sessionId: string, ...panelIds: string[]): ShellRelationNode {
 	};
 }
 
-/** The shell, after its pane showed the `shown` Sessions before. */
-function continued(
-	node: ShellRelationNode,
+/** The `shown` Sessions a pane showed before, held by what it is now. */
+function past(
+	holder: PastSession["holder"],
 	...shown: string[]
-): ShellRelationNode {
-	return {
-		...node,
-		predecessors: shown.map((sessionId) => ({ sessionId, workspaceId: "ws" })),
-	};
+): PastSession[] {
+	return shown.map((sessionId) => ({
+		session: { sessionId, workspaceId: "ws" },
+		holder,
+	}));
 }
 
 function agent(
@@ -257,36 +263,80 @@ describe("a lead in a plain shell pane", () => {
 
 	it("keeps the Run under the shell after its pane's Session is replaced", () => {
 		const worker = agent("worker", "s-worker", fromShell);
-		const lead = continued(shell("s-shell-3"), "s-shell", "s-shell-2");
-		expect(agentRelationEdges(facts([worker], [lead]))).toEqual([
+		const lead = shell("s-shell-3");
+		const shown = past({ shell: lead }, "s-shell", "s-shell-2");
+		expect(agentRelationEdges(facts([worker], [lead], shown))).toEqual([
 			{ child: "worker", manager: lead.key, source: "run_parent_shell" },
 		]);
-		expect(agentRelationsOf(facts([worker], [lead])).managerOf("worker")).toBe(
-			lead.key,
+		expect(
+			agentRelationsOf(facts([worker], [lead], shown)).managerOf("worker"),
+		).toBe(lead.key);
+	});
+
+	it("keeps the Run under the Agent its shell was converted into", () => {
+		const worker = agent("worker", "s-worker", fromShell);
+		const converted = agent("converted", "s-managed");
+		const shown = past({ agentId: "converted" }, "s-shell");
+		expect(agentRelationEdges(facts([converted, worker], [], shown))).toEqual([
+			{ child: "worker", manager: "converted", source: "run_parent_shell" },
+		]);
+		// A provider ran in that shell: an agent follows the Run.
+		const relations = agentRelationsOf(facts([converted, worker], [], shown));
+		expect(relations.managerOf("worker")).toBe("converted");
+		// Never the worker itself, and never twice beside its recorded lead.
+		expect(
+			agentRelationEdges(
+				facts(
+					[agent("worker", "s-worker", fromShell)],
+					[],
+					past({ agentId: "worker" }, "s-shell"),
+				),
+			),
+		).toEqual([]);
+		const recorded = agent("worker", "s-worker", {
+			...fromShell,
+			leadAgentId: "converted",
+		});
+		expect(agentRelationEdges(facts([converted, recorded], [], shown))).toEqual(
+			[
+				{
+					child: "worker",
+					manager: "converted",
+					source: "run_parent_recorded",
+				},
+			],
 		);
 	});
 
-	it("leaves a Session a shell showed before to an Agent bound to it", () => {
+	it("leaves a Session a pane showed before to an Agent bound to it", () => {
 		const worker = agent("worker", "s-worker", fromShell);
-		const lead = continued(shell("s-shell-2"), "s-shell");
+		const lead = shell("s-shell-2");
 		expect(
-			agentRelationEdges(facts([agent("bound", "s-shell"), worker], [lead])),
+			agentRelationEdges(
+				facts(
+					[agent("bound", "s-shell"), worker],
+					[lead],
+					past({ shell: lead }, "s-shell"),
+				),
+			),
 		).toEqual([
 			{ child: "worker", manager: "bound", source: "run_parent_session" },
 		]);
 	});
 
-	it("rebuilds the forest when a shell's past Sessions change", () => {
+	it("rebuilds the forest when the past Sessions change", () => {
 		const agents = [agent("worker", "s-worker", fromShell)];
-		const before = agentRelationsOf(facts(agents, [shell("s-shell-2")]));
+		const lead = shell("s-shell-2");
+		const before = agentRelationsOf(facts(agents, [lead]));
 		expect(before.managerOf("worker")).toBeUndefined();
 		const after = agentRelationsOf(
-			facts(agents, [continued(shell("s-shell-2"), "s-shell")]),
+			facts(agents, [lead], past({ shell: lead }, "s-shell")),
 		);
 		expect(after).not.toBe(before);
-		expect(after.managerOf("worker")).toBe(
-			shellNodeKey({ sessionId: "s-shell-2", workspaceId: "ws" }),
-		);
+		expect(after.managerOf("worker")).toBe(lead.key);
+		expect(
+			agentRelationsOf(facts(agents, [lead], past({ shell: lead }, "s-shell"))),
+		).toBe(after);
 	});
 
 	it("keeps the forest while the shells' Sessions stay the same, wherever their panes move", () => {
@@ -388,6 +438,52 @@ describe("relation facts read from the store", () => {
 		expect(between.managerOf("later")).toBe(
 			shellNodeKey({ sessionId: "s-shell-3", workspaceId: "ws" }),
 		);
+	});
+
+	it("keeps the shell's Runs under the Agent the shell was converted into", () => {
+		const source = hmuxStandaloneBinding("s-shell", "ws");
+		const target = hmuxManagedBinding("s-managed", "ws");
+		const layout = {
+			grid: {
+				root: {
+					type: "branch",
+					data: [{ type: "leaf", data: { views: ["p-shell"], id: "g" } }],
+				},
+			},
+			panels: {
+				"p-shell": {
+					id: "p-shell",
+					contentComponent: "terminal",
+					params: { sessionId: "s-shell", binding: source },
+				},
+			},
+		};
+		const promoted = projectHmuxManagedAgentPaneLayout(
+			layout,
+			{
+				agentId: "agent-converted",
+				agentName: "converted",
+				projectId: "project-1",
+				branch: "agent/converted",
+				sourcePanelId: "p-shell",
+				targetPanelId: "p-shell",
+				conversionId: "convert-1",
+				terminalEnvironment: {},
+			},
+			source,
+			target,
+		);
+		expect(promoted.state).toBe("source");
+		const relations = agentRelationsOfState(
+			state({
+				agents: [
+					agent("agent-converted", "s-managed"),
+					agent("worker", "s-worker", fromShell),
+				],
+				layouts: { d1: promoted.layout },
+			}),
+		);
+		expect(relations.managerOf("worker")).toBe("agent-converted");
 	});
 
 	it("counts an agent as managed by an agent only when one follows it", () => {

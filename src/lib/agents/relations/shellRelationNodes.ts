@@ -5,12 +5,16 @@
 // reattaching a pane keeps the node, and two panes showing one Session are
 // one node. Rehost, the managed shell upgrade, recovery and conversion give
 // a pane a new Session and record the old one on the pane
-// (paneBindingLineage.ts); the node holds those predecessors too, so a Run
-// started before the pane's Session was replaced stays the shell's. The panes
+// (paneBindingLineage.ts). Each such past Session is held by what its pane is
+// now — the shell it shows, or the Agent a converted shell became — so a Run
+// started before the pane's Session was replaced keeps its lead. The panes
 // are the ones the Spaces list interprets (spacesPaneProjection), read from
 // the saved layouts, so every reader of the forest sees the same shells. The
 // module imports no React.
-import type { AgentRunParentSessionV1 } from "@/lib/agents/agentRunParent";
+import type {
+	AgentRunParentSessionV1,
+	AgentRunPastSession,
+} from "@/lib/agents/agentRunParent";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import {
 	createSpacesPaneProjection,
@@ -41,19 +45,35 @@ export interface ShellRelationNode {
 	readonly key: string;
 	/** The parent `dure run` records when it is started in one of its panes. */
 	readonly session: AgentRunParentSessionV1;
-	/** The Sessions its panes showed before, oldest first: the parents of
-	 * Runs started in them then. One no pane shows now and no other shell's
-	 * panes showed. */
-	readonly predecessors: readonly AgentRunParentSessionV1[];
 	/** The panes that show it, in Space and layout order; never empty. */
 	readonly panes: readonly ShellPane[];
 }
 
-/** Every shell node, and each by its key. */
+/** A Session a pane showed before, held by the shell node or the Agent that
+ * pane is now. */
+export type PastSession = AgentRunPastSession<ShellRelationNode>;
+
+/** Every shell node, each by its key, and the past Sessions of every pane. */
 export interface ShellRelationNodeIndex {
 	/** In the order their first pane comes in. */
 	readonly nodes: readonly ShellRelationNode[];
 	readonly byKey: ReadonlyMap<string, ShellRelationNode>;
+	/** Oldest first, in pane order. Only a Session no shell pane shows now,
+	 * which the panes of one node alone showed: of two, which started its
+	 * Runs is unknown. */
+	readonly pastSessions: readonly PastSession[];
+}
+
+/** No shells and no past Sessions. */
+export const NO_SHELL_RELATION_NODES: ShellRelationNodeIndex = {
+	nodes: [],
+	byKey: new Map(),
+	pastSessions: [],
+};
+
+/** The relation node that holds a past Session: a shell key or an Agent id. */
+export function pastSessionHolderKey(holder: PastSession["holder"]): string {
+	return "shell" in holder ? holder.shell.key : holder.agentId;
 }
 
 function isShellPane(pane: SpacePane): pane is ShellPane {
@@ -78,40 +98,56 @@ function shellRelationNodeIndex(
 		if (shell) shell.panes.push(pane);
 		else shells.set(key, { session, panes: [pane] });
 	}
-	// The shells whose panes showed each Session no pane shows now. One that
-	// two shells showed is neither's: which of them started its Runs is
-	// unknown.
+	const byKey = new Map<string, ShellRelationNode>();
+	for (const [key, shell] of shells) byKey.set(key, { key, ...shell });
+	return {
+		nodes: [...byKey.values()],
+		byKey,
+		pastSessions: pastSessionsOf(panes, byKey),
+	};
+}
+
+/** What each pane is now, as the holder of the Sessions it showed before. */
+function paneHolder(
+	pane: SpacePane,
+	shells: ReadonlyMap<string, ShellRelationNode>,
+): PastSession["holder"] | undefined {
+	if (pane.kind === "agent")
+		return pane.agentId ? { agentId: pane.agentId } : undefined;
+	const shell =
+		pane.hmuxIdentity && shells.get(shellNodeKey(pane.hmuxIdentity));
+	return shell ? { shell } : undefined;
+}
+
+function pastSessionsOf(
+	panes: readonly SpacePane[],
+	shells: ReadonlyMap<string, ShellRelationNode>,
+): PastSession[] {
 	const claims = new Map<
 		string,
-		{ session: AgentRunParentSessionV1; shells: Set<string> }
+		{
+			session: AgentRunParentSessionV1;
+			holders: Map<string, PastSession["holder"]>;
+		}
 	>();
-	for (const [key, shell] of shells) {
-		for (const pane of shell.panes) {
-			for (const session of pane.hmuxLineage ?? []) {
-				const predecessor = shellNodeKey(session);
-				if (shells.has(predecessor)) continue;
-				const claim = claims.get(predecessor) ?? {
-					session,
-					shells: new Set(),
-				};
-				claim.shells.add(key);
-				claims.set(predecessor, claim);
-			}
+	for (const pane of panes) {
+		const holder = pane.hmuxLineage && paneHolder(pane, shells);
+		if (!holder) continue;
+		for (const session of pane.hmuxLineage ?? []) {
+			const key = shellNodeKey(session);
+			if (shells.has(key)) continue;
+			const claim = claims.get(key) ?? { session, holders: new Map() };
+			claim.holders.set(pastSessionHolderKey(holder), holder);
+			claims.set(key, claim);
 		}
 	}
-	const byKey = new Map<string, ShellRelationNode>();
-	for (const [key, shell] of shells) {
-		const predecessors = [...claims.values()]
-			.filter((claim) => claim.shells.size === 1 && claim.shells.has(key))
-			.map((claim) => claim.session);
-		byKey.set(key, { key, ...shell, predecessors });
-	}
-	return { nodes: [...byKey.values()], byKey };
+	return [...claims.values()].flatMap(({ session, holders }) =>
+		holders.size === 1 ? [{ session, holder: [...holders.values()][0] }] : [],
+	);
 }
 
 // The projection keeps an unchanged pane's object, so equal nodes hold the
-// same panes. A node's predecessors follow from the panes of every node, so
-// equal nodes hold equal predecessors.
+// same panes.
 function sameNode(left: ShellRelationNode, right: ShellRelationNode): boolean {
 	return (
 		left.key === right.key &&
@@ -120,15 +156,23 @@ function sameNode(left: ShellRelationNode, right: ShellRelationNode): boolean {
 	);
 }
 
+function samePastSession(left: PastSession, right: PastSession): boolean {
+	return (
+		shellNodeKey(left.session) === shellNodeKey(right.session) &&
+		pastSessionHolderKey(left.holder) === pastSessionHolderKey(right.holder)
+	);
+}
+
 const projectPanes = createSpacesPaneProjection();
 let cache: {
 	layouts?: AppState["layouts"];
 	spaces?: AppState["spaces"];
 	index: ShellRelationNodeIndex;
-} = { index: { nodes: [], byKey: new Map() } };
+} = { index: NO_SHELL_RELATION_NODES };
 
-/** The shell nodes of every Space's saved layout. Equal nodes keep the same
- * index, so a selector of it changes only when a shell does. */
+/** The shell nodes and past Sessions of every Space's saved layout. Equal
+ * ones keep the same index, so a selector of it changes only when a shell or
+ * a past Session does. */
 export function shellRelationNodeIndexOf(
 	state: Pick<AppState, "layouts" | "spaces">,
 ): ShellRelationNodeIndex {
@@ -146,7 +190,11 @@ export function shellRelationNodeIndexOf(
 	const previous = cache.index.nodes;
 	const index =
 		next.nodes.length === previous.length &&
-		next.nodes.every((node, i) => sameNode(node, previous[i]))
+		next.nodes.every((node, i) => sameNode(node, previous[i])) &&
+		next.pastSessions.length === cache.index.pastSessions.length &&
+		next.pastSessions.every((past, i) =>
+			samePastSession(past, cache.index.pastSessions[i]),
+		)
 			? cache.index
 			: next;
 	cache = { layouts: state.layouts, spaces: state.spaces, index };

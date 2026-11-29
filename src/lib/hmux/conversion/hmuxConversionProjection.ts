@@ -1,7 +1,10 @@
 import { isHmuxProviderSessionSourceBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { paneContentComponent } from "@/lib/workspace/layout/persistedPaneLayout";
-import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
+import {
+	agentPaneLineageParameter,
+	replacePaneBinding,
+} from "@/lib/terminal/paneBindingLineage";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import type { Provider } from "@/types";
 import {
@@ -91,7 +94,10 @@ export function projectHmuxConversionLayout(
 		) {
 			return { state: "conflict", layout: next };
 		}
-		panel.params = { agentRef: { agentId } };
+		panel.params = {
+			agentRef: { agentId },
+			...agentPaneLineageParameter(params),
+		};
 		return { state: "target", layout: next };
 	}
 	if (component !== "terminal") return { state: "conflict", layout: next };

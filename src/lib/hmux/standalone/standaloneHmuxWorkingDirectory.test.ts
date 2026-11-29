@@ -43,10 +43,34 @@ describe("standalone Hmux working-directory projection", () => {
 		).toEqual({
 			sessionId: target.sessionId,
 			binding: target,
-			bindingLineage: [
-				{ sessionId: source.sessionId, workspaceId: source.workspaceId },
-			],
 		});
+	});
+
+	it("records no lineage for an explicit attach, and drops what the pane remembered", () => {
+		// The pane is pointed at an unrelated Session: it started none of that
+		// Session's Runs, and its old shells' Runs are not that Session's.
+		expect(
+			projectStandaloneHmuxAttachParams(
+				{
+					sessionId: source.sessionId,
+					binding: source,
+					bindingLineage: [
+						{ sessionId: "older", workspaceId: "workspace-source" },
+					],
+				},
+				target,
+			),
+		).toEqual({
+			sessionId: target.sessionId,
+			binding: target,
+			bindingLineage: undefined,
+		});
+		expect(
+			projectStandaloneHmuxAttachParams(
+				{ sessionId: source.sessionId, binding: source },
+				target,
+			),
+		).not.toHaveProperty("bindingLineage");
 	});
 
 	it("preserves a known cwd when an attach keeps the exact session", () => {

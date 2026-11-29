@@ -10,7 +10,7 @@ import type {
 	ProviderConversationIdentityBindingV1,
 } from "@/types";
 import { PROVIDERS } from "@/types";
-import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
+import { attachPaneBinding } from "@/lib/terminal/paneBindingLineage";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import type { SerializedPanelRef } from "@/lib/workspace/layout/layoutLifecycle";
 import { paneContentComponent } from "@/lib/workspace/layout/persistedPaneLayout";
@@ -544,7 +544,7 @@ export function hmuxStandalonePaneParams(
 	cwd?: string,
 ): Record<string, unknown> {
 	return {
-		...replacePaneBinding(
+		...attachPaneBinding(
 			current,
 			hmuxStandaloneBinding(sessionId, workspaceId),
 		),

@@ -10,8 +10,8 @@ import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 // A person opens a plain shell pane and types `dure run` into it, three
 // times. The Runs record the shell's Hmux Session as their parent; the app
 // must nest them under the shell in Spaces and in the Work view, and keep
-// them there after the shell is rehosted to the current build twice, which
-// gives its pane a new Session each time.
+// them there after the Session behind the pane is replaced: by Rehost to
+// current build, and by the app's own recovery of a lost Host.
 
 const proof = process.env.DURE_QA_SHELL_LEAD_PROOF;
 const evidence = process.env.DURE_QA_EVIDENCE_DIR;
@@ -136,36 +136,62 @@ const node = nested.shells.find((entry) => entry.key === shellKey);
 assert.deepEqual(node?.session, { sessionId: pane.sessionId, workspaceId: pane.workspaceId });
 assert.deepEqual(node?.panes, [[space, pane.panelId]]);
 
-// Rehost to current build, the pane menu's action, run through the pane's own
-// action. Each one replaces the Session behind the pane; the Runs started in
-// the first one stay under the shell, which now holds every Session it showed.
-const rehosts = [];
+// Two ways the Session behind the pane is replaced. Rehost to current build
+// is the pane menu's action, run through the pane's own action. A lost Host
+// is recovered by the app on its own: the client stops the shell's Host by
+// the process id this QA app's own Hmux reports for it, as a reboot would.
+// The Runs started in the first Session stay under the shell, which now holds
+// every Session its pane showed.
+function shellHostPid(session) {
+  const listed = json("ls");
+  const rows = Array.isArray(listed) ? listed : listed.agents ?? listed.sessions ?? [];
+  const row = rows.find((entry) => entry.sessionId === session.sessionId && entry.workspaceId === session.workspaceId);
+  const pid = row?.runtime?.hostProcess?.pid;
+  assert.ok(Number.isInteger(pid) && pid > 1, `the shell's Host process: ${JSON.stringify(row)?.slice(0, 2000)}`);
+  return pid;
+}
+const replacements = [
+  ["rehost", () => {
+    const applied = json("client", "pane", "act", pane.panelId, "rehost", "--idempotency-key", `shell-lead-${proof}-rehost`);
+    assert.equal(applied.pane.invoked, "rehost");
+  }],
+  ["host-loss", (session) => {
+    const pid = shellHostPid(session);
+    record({ hostLoss: { session, pid } });
+    process.kill(pid, "SIGKILL");
+  }],
+];
+const replacedSteps = [];
 let shown = { sessionId: pane.sessionId, workspaceId: pane.workspaceId };
 const replaced = [];
-for (const rehost of [1, 2]) {
-  await until(`rehost ${rehost} action`, () => json("client", "pane", "state", pane.panelId), (value) => value.pane.actions.includes("rehost"));
-  const applied = json("client", "pane", "act", pane.panelId, "rehost", "--idempotency-key", `shell-lead-${proof}-rehost-${rehost}`);
-  assert.equal(applied.pane.invoked, "rehost");
-  writeFileSync(join(home, `rehosted-${rehost}`), "");
-  const rehosted = await receipt(`rehosted-${rehost}`, 240_000);
-  assert.notDeepEqual(rehosted.session, shown, `rehost ${rehost} gives the pane a new Session`);
+for (const [index, [label, replace]] of replacements.entries()) {
+  const step = index + 1;
+  await until(`${label}: rehost action`, () => json("client", "pane", "state", pane.panelId), (value) => value.pane.actions.includes("rehost"));
+  replace(shown);
+  writeFileSync(join(home, `replaced-${step}`), "");
+  const after = await receipt(`replaced-${step}`, 300_000);
+  assert.notDeepEqual(after.session, shown, `${label} gives the pane a new Session`);
   replaced.push(shown);
-  shown = rehosted.session;
-  const key = Object.values(rehosted.managers)[0];
-  assert.notEqual(key, shellKey, `rehost ${rehost}: the shell is keyed by its new Session`);
+  shown = after.session;
+  const key = Object.values(after.managers)[0];
+  assert.notEqual(key, shellKey, `${label}: the shell is keyed by its new Session`);
   for (const id of agentIds) {
-    assert.equal(rehosted.managers[id], key, `rehost ${rehost}: ${id} stays under the shell`);
-    assert.deepEqual(rehosted.sources[id], ["run_parent_shell"]);
+    assert.equal(after.managers[id], key, `${label}: ${id} stays under the shell`);
+    assert.deepEqual(after.sources[id], ["run_parent_shell"]);
   }
-  const holder = rehosted.shells.find((entry) => entry.key === key);
+  const holder = after.shells.find((entry) => entry.key === key);
   assert.deepEqual(holder?.session, shown);
-  assert.deepEqual(holder?.predecessors, replaced, `rehost ${rehost}: the shell holds every Session its pane showed`);
   assert.deepEqual(holder?.panes, [[space, pane.panelId]]);
+  assert.deepEqual(
+    after.pastSessions.filter((past) => past.holder === key).map((past) => past.session),
+    replaced,
+    `${label}: the shell holds every Session its pane showed`,
+  );
   shellKey = key;
-  rehosts.push(rehosted);
+  replacedSteps.push({ label, ...after });
 }
 
-const results = { shellEnv, channelPrefixed: Boolean(channelPrefix), installedCli: existsSync(installed), nested, rehosts };
+const results = { shellEnv, channelPrefixed: Boolean(channelPrefix), installedCli: existsSync(installed), nested, replacedSteps };
 const images = [];
 for (const theme of ["light", "dark"]) {
   const spaces = await receipt(`spaces-${theme}`);
@@ -202,4 +228,4 @@ for (const theme of ["light", "dark"]) {
 
 await receipt("done");
 writeFileSync(join(evidence, "shell-lead.json"), JSON.stringify({ result: "passed", results, images }, null, 2));
-console.log("PASS: dure run typed into a plain shell pane nests its Runs under the shell in Spaces and Work, across two rehosts", images);
+console.log("PASS: dure run typed into a plain shell pane nests its Runs under the shell in Spaces and Work, across a rehost and an automatic Host-loss recovery", images);

@@ -284,6 +284,29 @@ describe("Hmux standalone Agent pane promotion", () => {
     expect(next.activeGroup).toBe("group-1");
   });
 
+  it("carries the shell's past Sessions and the one it showed into the Agent pane", () => {
+    const shell = layout();
+    const older = { sessionId: "standalone-older", workspaceId: "workspace-1" };
+    Object.assign(shell.panels[sourcePanelId].params, { bindingLineage: [older] });
+    const projected = projectHmuxManagedAgentPaneLayout(
+      shell,
+      promotion(),
+      source,
+      target,
+    );
+    expect(projected.state).toBe("source");
+    const next = projected.layout as {
+      panels: Record<string, { params: Record<string, unknown> }>;
+    };
+    expect(next.panels[promotion().targetPanelId].params).toEqual({
+      agentRef: { agentId: promotion().agentId },
+      bindingLineage: [
+        older,
+        { sessionId: source.sessionId, workspaceId: source.workspaceId },
+      ],
+    });
+  });
+
   it("replays after reload from the canonical Agent panel identity alone", () => {
     const afterRuntimeResponseLoss = projectHmuxManagedAgentPaneLayout(
       layout(target),

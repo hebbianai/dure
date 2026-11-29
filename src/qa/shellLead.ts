@@ -1,6 +1,7 @@
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import {
 	isShellNodeKey,
+	pastSessionHolderKey,
 	shellNodeKey,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
@@ -18,15 +19,16 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView: the client opens a plain shell pane and
- * types `dure run` into it, as a person would, then rehosts the shell to the
- * current build twice, which gives the pane a new Session each time. Nothing
- * here seeds a relation: the probe only waits for the Runs the shell started
- * to arrive through the app's own presentation and to stay under the shell
- * across the rehosts, then shows the Spaces list and the Work view in both
- * themes and reports what they draw. */
+ * types `dure run` into it, as a person would, then replaces the Session
+ * behind the pane twice: Rehost to current build, and a lost Host the app
+ * recovers on its own. Nothing here seeds a relation: the probe only waits
+ * for the Runs the shell started to arrive through the app's own
+ * presentation and to stay under the shell across both replacements, then
+ * shows the Spaces list and the Work view in both themes and reports what
+ * they draw. */
 
-/** How many times the client rehosts the shell pane. */
-const REHOSTS = 2;
+/** How many times the client replaces the shell pane's Session. */
+const REPLACEMENTS = 2;
 
 const THEMES = ["light", "dark"] as const;
 
@@ -136,8 +138,11 @@ function relationFacts(started: Started) {
 		shells: shells.nodes.map((node) => ({
 			key: node.key,
 			session: node.session,
-			predecessors: node.predecessors,
 			panes: node.panes.map((pane) => [pane.desktopId, pane.key]),
+		})),
+		pastSessions: shells.pastSessions.map((past) => ({
+			session: past.session,
+			holder: pastSessionHolderKey(past.holder),
 		})),
 	};
 }
@@ -262,16 +267,16 @@ async function run(report: (phase: string, facts?: object) => void) {
 	);
 	report("nested", relationFacts(started));
 
-	// The client rehosts the shell pane to the current build: the pane shows a
-	// new Session, and the Runs it started stay under it.
-	for (let rehost = 1; rehost <= REHOSTS; rehost += 1) {
+	// The client replaces the Session behind the shell pane: the pane shows a
+	// new Session, and the Runs the shell started stay under it.
+	for (let replacement = 1; replacement <= REPLACEMENTS; replacement += 1) {
 		const before = shellPane(started.spaceId, started.shellPanelId);
 		await waitForFile(
-			`${home}/rehosted-${rehost}`,
-			`Rehost ${rehost} was not requested`,
+			`${home}/replaced-${replacement}`,
+			`Replacement ${replacement} was not requested`,
 		);
 		await settle(
-			`The Runs left the shell after rehost ${rehost}`,
+			`The Runs left the shell after replacement ${replacement}`,
 			() => {
 				const session = shellPane(started.spaceId, started.shellPanelId);
 				if (!session || !before || session.sessionId === before.sessionId) {
@@ -280,15 +285,18 @@ async function run(report: (phase: string, facts?: object) => void) {
 				const key = shellNodeKey(session);
 				const facts = relationFacts(started);
 				lastFacts = facts;
-				if (!Object.values(facts.managers).every((manager) => manager === key)) {
+				if (
+					!Object.values(facts.managers).every((manager) => manager === key)
+				) {
 					return false;
 				}
 				shellKey = key;
 				return true;
 			},
-			180_000,
+			// A lost Host is noticed on the app's next maintenance pass.
+			240_000,
 		);
-		report(`rehosted-${rehost}`, {
+		report(`replaced-${replacement}`, {
 			session: shellPane(started.spaceId, started.shellPanelId),
 			...relationFacts(started),
 		});

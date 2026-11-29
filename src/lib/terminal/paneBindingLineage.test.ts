@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	attachPaneBinding,
 	paneBindingLineage,
+	paneLineageParameter,
 	replacePaneBinding,
 } from "@/lib/terminal/paneBindingLineage";
 import {
@@ -85,6 +87,67 @@ describe("replacePaneBinding", () => {
 			shell("s-1"),
 		);
 		expect(next).toHaveProperty("bindingLineage", undefined);
+	});
+});
+
+describe("attachPaneBinding", () => {
+	it("records nothing and drops what the pane remembered for another Session", () => {
+		expect(
+			attachPaneBinding(
+				{
+					sessionId: "s-2",
+					binding: shell("s-2"),
+					bindingLineage: [session("s-1")],
+					cwd: "/repo",
+				},
+				shell("s-other"),
+			),
+		).toEqual({
+			sessionId: "s-other",
+			binding: shell("s-other"),
+			bindingLineage: undefined,
+			cwd: "/repo",
+		});
+		expect(
+			attachPaneBinding(
+				{ sessionId: "s-1", binding: shell("s-1") },
+				shell("s-2"),
+			),
+		).not.toHaveProperty("bindingLineage");
+	});
+
+	it("keeps the lineage when the pane already shows the Session", () => {
+		const params = {
+			sessionId: "s-2",
+			binding: shell("s-2"),
+			bindingLineage: [session("s-1")],
+		};
+		expect(attachPaneBinding(params, shell("s-2"))).toEqual(params);
+	});
+});
+
+describe("paneLineageParameter", () => {
+	it("carries the pane's past and the Session it shows into new parameters", () => {
+		expect(
+			paneLineageParameter(
+				{
+					sessionId: "s-2",
+					binding: shell("s-2"),
+					bindingLineage: [session("s-1")],
+				},
+				hmuxManagedBinding("s-3", "ws"),
+			),
+		).toEqual({ bindingLineage: [session("s-1"), session("s-2")] });
+		// An Agent pane has no binding of its own: its lineage stays.
+		expect(
+			paneLineageParameter(
+				{ agentRef: { agentId: "a1" }, bindingLineage: [session("s-1")] },
+				hmuxManagedBinding("s-3", "ws"),
+			),
+		).toEqual({ bindingLineage: [session("s-1")] });
+		expect(
+			paneLineageParameter({ agentRef: { agentId: "a1" } }, shell("s-1")),
+		).toEqual({});
 	});
 });
 

@@ -37,8 +37,9 @@ export type SpacePane = {
 			| "hmux_standalone_v1"
 			| "hmux_managed_v1";
 	};
-	/** The Sessions the pane showed before `hmuxIdentity`, oldest first
-	 * (paneBindingLineage.ts); absent when it showed no other. */
+	/** The Sessions the pane showed before the one it shows now, oldest
+	 * first (paneBindingLineage.ts) — for an Agent pane, those its shell
+	 * showed before it was converted; absent when it showed no other. */
 	readonly hmuxLineage?: readonly PaneSessionRef[];
 };
 
@@ -128,6 +129,7 @@ function classifyPanel(
 	const key = panel.id;
 	const agentId = agentIdFromPane(panel);
 	if (agentId) {
+		const lineage = paneBindingLineage(panel.params);
 		return {
 			key,
 			desktopId,
@@ -135,6 +137,7 @@ function classifyPanel(
 			kind: "agent",
 			agentId,
 			...(hidden ? { hidden: true } : {}),
+			...(lineage.length > 0 ? { hmuxLineage: lineage } : {}),
 		};
 	}
 	const params = readRawParams(panel.params);

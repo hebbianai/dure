@@ -235,10 +235,15 @@ describe("restored standalone pane-set recovery", () => {
     expect(await applyStandaloneHmuxRetargetSync(result.sync)).toBe(true);
     expect(api.getPanel(panelId)?.params?.sessionId).toBe(replacementSummary().sessionId);
     expect(api.getPanel(siblingPanelId)?.params?.sessionId).toBe(sourceSessionId);
+    // Recovery goes on with the source shell: its pane remembers the source.
+    const recovered = [{ sessionId: sourceSessionId, workspaceId }];
+    expect(api.getPanel(panelId)?.params?.bindingLineage).toEqual(recovered);
+    expect(panelParams(useStore.getState().layouts[desktopId], panelId).bindingLineage).toEqual(recovered);
 
     const attached = await retargetHmuxStandaloneTerminalPanel({ panelId, sessionId: replacementSummary().sessionId, workspaceId, cwd: "/current" });
     expect(attached.panelId).toBe(panelId);
     expect(api.getPanel(panelId)?.params?.cwd).toBe("/current");
+    expect(api.getPanel(panelId)?.params?.bindingLineage).toEqual(recovered);
   });
 
   it.each(["agent", "launcher", "other"])("never treats %s content at an old terminal ID as a terminal", async (contentComponent) => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { agentRelationsOf } from "@/lib/agents/relations/agentRelationFacts";
+import { NO_SHELL_RELATION_NODES } from "@/lib/agents/relations/shellRelationNodes";
 import type { DelegateOnceReceiptV1 } from "@/lib/ipc/dureWorkflow";
 import {
 	beginDelegateOnceIntent,
@@ -189,7 +190,7 @@ describe("delegate-once intent", () => {
 		});
 		const relations = agentRelationsOf({
 			agents: [coordinator, first.agent],
-			shells: { nodes: [], byKey: new Map() },
+			shells: NO_SHELL_RELATION_NODES,
 		});
 		expect(relations.managerOf(first.agent.id)).toBe(coordinator.id);
 		expect(relations.managersOf(first.agent.id)).toEqual([
@@ -211,7 +212,7 @@ describe("delegate-once intent", () => {
 		expect(
 			agentRelationsOf({
 				agents: [rehosted, first.agent],
-				shells: { nodes: [], byKey: new Map() },
+				shells: NO_SHELL_RELATION_NODES,
 			}).managersOf(first.agent.id),
 		).toEqual([
 			{

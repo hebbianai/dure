@@ -39,6 +39,8 @@ const mocks = vi.hoisted(() => ({
   killHandler: undefined as (() => void) | undefined,
   prepareConversion: vi.fn(),
   commitConversion: vi.fn(),
+  createStandalone: vi.fn(),
+  attachRecovery: undefined as { resume: () => Promise<void> } | undefined,
   commitDockviewMutation: vi.fn((input: { mutate: () => unknown }) =>
     input.mutate(),
   ),
@@ -48,6 +50,7 @@ vi.mock("@/components/terminal/TerminalView", () => ({
   TerminalView: (props: {
     binding?: import("@/lib/terminal/terminalBinding").TerminalPaneBindingV1;
     onKill?: () => void;
+    attachRecovery?: { resume: () => Promise<void> };
     onRemoteManagedStarted?: (
       marker: import("@/lib/hmux/remote/remoteHmuxCommandBridge").RemoteHmuxManagedStartedMarkerV1,
     ) => void;
@@ -66,6 +69,7 @@ vi.mock("@/components/terminal/TerminalView", () => ({
   }) => {
     mocks.terminalBindings.push(props.binding);
     mocks.killHandler = props.onKill;
+    mocks.attachRecovery = props.attachRecovery;
     mocks.remoteManagedStartedHandler = props.onRemoteManagedStarted;
     mocks.splitHandler = props.onSplit;
     mocks.hmuxExitHandler = props.onHmuxSessionExit;
@@ -84,6 +88,7 @@ vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 
 vi.mock("@/lib/ipc", () => ({
   homeDir: mocks.homeDir,
+  hmux: { createStandalone: mocks.createStandalone },
 }));
 
 vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
@@ -187,6 +192,7 @@ beforeEach(() => {
   setLang("en");
   vi.clearAllMocks();
   mocks.killHandler = undefined;
+  mocks.attachRecovery = undefined;
   mocks.remoteManagedStartedHandler = undefined;
   mocks.resolveRemoteController.mockReset();
   mocks.splitHandler = undefined;
@@ -279,6 +285,13 @@ describe("TerminalPanel", () => {
       expect(managedParams.remoteHmuxManagedReturn.sourceBinding).toEqual(
         remoteShell,
       );
+      // The pane goes on in the managed Session the shell started, and back:
+      // each Session it showed is remembered, so the shell's Runs keep it.
+      const shown = (binding: { sessionId: string; workspaceId: string }) => ({
+        sessionId: binding.sessionId,
+        workspaceId: binding.workspaceId,
+      });
+      expect(managedParams.bindingLineage).toEqual([shown(remoteShell)]);
 
       // The serialized layout must retain the return address across a remount.
       view.unmount();
@@ -291,6 +304,7 @@ describe("TerminalPanel", () => {
       expect(update).toHaveBeenLastCalledWith({
         sessionId: remoteShell.sessionId,
         binding: remoteShell,
+        bindingLineage: [shown(managedMarker.target)],
         ...(transition ? { remoteHmuxTransition: transition } : {}),
       });
       expect(update.mock.lastCall?.[0].remoteHmuxManagedReturn).toBeUndefined();
@@ -300,12 +314,42 @@ describe("TerminalPanel", () => {
         expect(update).toHaveBeenLastCalledWith({
           sessionId: local.sessionId,
           binding: local,
+          bindingLineage: [shown(managedMarker.target), shown(remoteShell)],
         });
       } else {
         expect(update).toHaveBeenCalledTimes(2);
       }
     },
   );
+
+  it("keeps a dead shell's past with its pane when it recovers as a fresh Session", async () => {
+    // Automatic after a reboot or a lost Host, or Start fresh: the recovered
+    // shell goes on with the pane, so Runs the dead shell started keep it.
+    const dead = hmuxStandaloneBinding("dead-shell", "local-workspace");
+    mocks.createStandalone.mockResolvedValue({
+      sessionId: "fresh-shell",
+      workspaceId: "local-workspace",
+      capabilities: [],
+    });
+    const update = vi.fn();
+    render(
+      <TerminalPanel
+        {...panelProps(
+          { sessionId: dead.sessionId, binding: dead, cwd: "/repo" },
+          update,
+        )}
+      />,
+    );
+    await act(() => mocks.attachRecovery!.resume());
+    expect(update).toHaveBeenLastCalledWith({
+      sessionId: "fresh-shell",
+      binding: hmuxStandaloneBinding("fresh-shell", "local-workspace"),
+      cwd: "/repo",
+      bindingLineage: [
+        { sessionId: dead.sessionId, workspaceId: dead.workspaceId },
+      ],
+    });
+  });
 
   it("clears completed handoff metadata from the real Dockview layout", async () => {
     const container = document.createElement("div");
@@ -363,7 +407,17 @@ describe("TerminalPanel", () => {
       act(() => mocks.hmuxExitHandler?.({ exitCode: 0, reason: "completed" }));
       const saved = JSON.parse(JSON.stringify(api.toJSON())).panels[panel.id]
         .params;
-      expect(saved).toEqual({ sessionId: local.sessionId, binding: local });
+      expect(saved).toEqual({
+        sessionId: local.sessionId,
+        binding: local,
+        bindingLineage: [
+          {
+            sessionId: managedMarker.target.sessionId,
+            workspaceId: managedMarker.target.workspaceId,
+          },
+          { sessionId: remoteShell.sessionId, workspaceId: remoteShell.workspaceId },
+        ],
+      });
       expect(useStore.getState().layouts["desktop-test"]).toEqual(api.toJSON());
     } finally {
       view.unmount();
