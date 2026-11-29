@@ -1,4 +1,8 @@
 import { shallow } from "zustand/shallow";
+import {
+	type PaneSessionRef,
+	paneBindingLineage,
+} from "@/lib/terminal/paneBindingLineage";
 import { terminalPaneHostId } from "@/lib/terminal/paneHostIdentity";
 import { reuseStableRows } from "@/lib/ui/stableRows";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
@@ -33,6 +37,9 @@ export type SpacePane = {
 			| "hmux_standalone_v1"
 			| "hmux_managed_v1";
 	};
+	/** The Sessions the pane showed before `hmuxIdentity`, oldest first
+	 * (paneBindingLineage.ts); absent when it showed no other. */
+	readonly hmuxLineage?: readonly PaneSessionRef[];
 };
 
 const HMUX_RUNTIMES = [
@@ -55,6 +62,7 @@ type RawParams = {
 	readonly hostId?: string;
 	readonly cwd?: string;
 	readonly hmuxIdentity?: SpacePane["hmuxIdentity"];
+	readonly hmuxLineage?: SpacePane["hmuxLineage"];
 };
 
 function readRawParams(value: unknown): RawParams {
@@ -99,12 +107,14 @@ function readRawParams(value: unknown): RawParams {
 			) {
 				return {};
 			}
+			const lineage = paneBindingLineage(value);
 			return {
 				hmuxIdentity: {
 					sessionId: binding.sessionId,
 					workspaceId: binding.workspaceId,
 					runtime,
 				},
+				...(lineage.length > 0 ? { hmuxLineage: lineage } : {}),
 			};
 		})(),
 	};
@@ -138,6 +148,7 @@ function classifyPanel(
 			hostId: params.hostId,
 			cwd: params.cwd,
 			hmuxIdentity: params.hmuxIdentity,
+			hmuxLineage: params.hmuxLineage,
 		};
 	}
 	if (panel.component === "ssh" && params.sessionId) {
@@ -156,6 +167,7 @@ function classifyPanel(
 			// 싣는 것뿐이고, 한쪽만 나르면 다음에 읽는 사람이 그 차이를 의도로
 			// 읽는다.
 			hmuxIdentity: params.hmuxIdentity,
+			hmuxLineage: params.hmuxLineage,
 		};
 	}
 	return null;
@@ -194,6 +206,19 @@ function readOpenPanels(
 	return spaces;
 }
 
+function sameSessions(
+	left: readonly PaneSessionRef[] | undefined,
+	right: readonly PaneSessionRef[] | undefined,
+): boolean {
+	return (
+		left === right ||
+		(left !== undefined &&
+			right !== undefined &&
+			left.length === right.length &&
+			left.every((session, index) => shallow(session, right[index])))
+	);
+}
+
 /** Share one interpreted pane list between row identity and presentation. The
  * inputs remain owned by the layout store and the mounted Dockview. */
 export function createSpacesPaneProjection() {
@@ -218,15 +243,22 @@ export function createSpacesPaneProjection() {
 		)
 			return previous;
 		const panes = readOpenPanels(layouts, activeDesktopId, desktopOrder, live);
+		// A re-read pane carries new identity objects; equal ones keep the
+		// previous objects, so an unchanged pane keeps its row.
 		const comparable = panes.map((pane, index) => {
 			const before = previous?.[index];
-			if (
-				!before ||
-				!pane.hmuxIdentity ||
-				!shallow(before.hmuxIdentity, pane.hmuxIdentity)
-			)
-				return pane;
-			return { ...pane, hmuxIdentity: before.hmuxIdentity };
+			if (!before) return pane;
+			const hmuxIdentity =
+				pane.hmuxIdentity && shallow(before.hmuxIdentity, pane.hmuxIdentity)
+					? before.hmuxIdentity
+					: pane.hmuxIdentity;
+			const hmuxLineage = sameSessions(before.hmuxLineage, pane.hmuxLineage)
+				? before.hmuxLineage
+				: pane.hmuxLineage;
+			return hmuxIdentity === pane.hmuxIdentity &&
+				hmuxLineage === pane.hmuxLineage
+				? pane
+				: { ...pane, hmuxIdentity, hmuxLineage };
 		});
 		previous = reuseStableRows(previous, comparable);
 		sourceLayouts = layouts;

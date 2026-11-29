@@ -43,6 +43,9 @@ describe("standalone Hmux working-directory projection", () => {
 		).toEqual({
 			sessionId: target.sessionId,
 			binding: target,
+			bindingLineage: [
+				{ sessionId: source.sessionId, workspaceId: source.workspaceId },
+			],
 		});
 	});
 

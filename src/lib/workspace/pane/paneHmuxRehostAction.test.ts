@@ -135,6 +135,11 @@ it("atomically moves a managed pane to its recovered generation", async () => {
 		createIdempotencyKey: "create-target",
 		stopFence: targetFence,
 	});
+	expect(current).toMatchObject({
+		bindingLineage: [
+			{ sessionId: "managed-source", workspaceId: "workspace-1" },
+		],
+	});
 	expect(useStore.getState().sessionCwd).toEqual({
 		"managed-target": "/repo",
 	});

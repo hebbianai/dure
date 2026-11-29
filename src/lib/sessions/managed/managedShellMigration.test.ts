@@ -63,6 +63,9 @@ describe("managed shell migration layout", () => {
 			sessionId: "target-session",
 			cwd: "/repo",
 			binding: target,
+			bindingLineage: [
+				{ sessionId: source.sessionId, workspaceId: source.workspaceId },
+			],
 			managedShellMigration: {
 				operationId: "promote_shell_123",
 				source,

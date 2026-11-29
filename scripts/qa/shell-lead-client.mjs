@@ -9,7 +9,9 @@ import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 
 // A person opens a plain shell pane and types `dure run` into it, three
 // times. The Runs record the shell's Hmux Session as their parent; the app
-// must nest them under the shell in Spaces and in the Work view.
+// must nest them under the shell in Spaces and in the Work view, and keep
+// them there after the shell is rehosted to the current build twice, which
+// gives its pane a new Session each time.
 
 const proof = process.env.DURE_QA_SHELL_LEAD_PROOF;
 const evidence = process.env.DURE_QA_EVIDENCE_DIR;
@@ -125,7 +127,7 @@ for (const name of workers) {
 writeFileSync(join(home, "runs-started.json"), JSON.stringify({ spaceId: space, shellPanelId: pane.panelId, agentIds }));
 
 const nested = await receipt("nested", 360_000);
-const shellKey = Object.values(nested.managers)[0];
+let shellKey = Object.values(nested.managers)[0];
 for (const id of agentIds) {
   assert.equal(nested.managers[id], shellKey, `${id} nests under the shell`);
   assert.deepEqual(nested.sources[id], ["run_parent_shell"]);
@@ -134,7 +136,36 @@ const node = nested.shells.find((entry) => entry.key === shellKey);
 assert.deepEqual(node?.session, { sessionId: pane.sessionId, workspaceId: pane.workspaceId });
 assert.deepEqual(node?.panes, [[space, pane.panelId]]);
 
-const results = { shellEnv, channelPrefixed: Boolean(channelPrefix), installedCli: existsSync(installed), nested };
+// Rehost to current build, the pane menu's action, run through the pane's own
+// action. Each one replaces the Session behind the pane; the Runs started in
+// the first one stay under the shell, which now holds every Session it showed.
+const rehosts = [];
+let shown = { sessionId: pane.sessionId, workspaceId: pane.workspaceId };
+const replaced = [];
+for (const rehost of [1, 2]) {
+  await until(`rehost ${rehost} action`, () => json("client", "pane", "state", pane.panelId), (value) => value.pane.actions.includes("rehost"));
+  const applied = json("client", "pane", "act", pane.panelId, "rehost", "--idempotency-key", `shell-lead-${proof}-rehost-${rehost}`);
+  assert.equal(applied.pane.invoked, "rehost");
+  writeFileSync(join(home, `rehosted-${rehost}`), "");
+  const rehosted = await receipt(`rehosted-${rehost}`, 240_000);
+  assert.notDeepEqual(rehosted.session, shown, `rehost ${rehost} gives the pane a new Session`);
+  replaced.push(shown);
+  shown = rehosted.session;
+  const key = Object.values(rehosted.managers)[0];
+  assert.notEqual(key, shellKey, `rehost ${rehost}: the shell is keyed by its new Session`);
+  for (const id of agentIds) {
+    assert.equal(rehosted.managers[id], key, `rehost ${rehost}: ${id} stays under the shell`);
+    assert.deepEqual(rehosted.sources[id], ["run_parent_shell"]);
+  }
+  const holder = rehosted.shells.find((entry) => entry.key === key);
+  assert.deepEqual(holder?.session, shown);
+  assert.deepEqual(holder?.predecessors, replaced, `rehost ${rehost}: the shell holds every Session its pane showed`);
+  assert.deepEqual(holder?.panes, [[space, pane.panelId]]);
+  shellKey = key;
+  rehosts.push(rehosted);
+}
+
+const results = { shellEnv, channelPrefixed: Boolean(channelPrefix), installedCli: existsSync(installed), nested, rehosts };
 const images = [];
 for (const theme of ["light", "dark"]) {
   const spaces = await receipt(`spaces-${theme}`);
@@ -171,4 +202,4 @@ for (const theme of ["light", "dark"]) {
 
 await receipt("done");
 writeFileSync(join(evidence, "shell-lead.json"), JSON.stringify({ result: "passed", results, images }, null, 2));
-console.log("PASS: dure run typed into a plain shell pane nests its Runs under the shell in Spaces and Work", images);
+console.log("PASS: dure run typed into a plain shell pane nests its Runs under the shell in Spaces and Work, across two rehosts", images);

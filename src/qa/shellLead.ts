@@ -1,6 +1,7 @@
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import {
 	isShellNodeKey,
+	shellNodeKey,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
@@ -17,10 +18,15 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView: the client opens a plain shell pane and
- * types `dure run` into it, as a person would. Nothing here seeds a relation:
- * the probe only waits for the Runs the shell started to arrive through the
- * app's own presentation, then shows the Spaces list and the Work view in
- * both themes and reports what they draw. */
+ * types `dure run` into it, as a person would, then rehosts the shell to the
+ * current build twice, which gives the pane a new Session each time. Nothing
+ * here seeds a relation: the probe only waits for the Runs the shell started
+ * to arrive through the app's own presentation and to stay under the shell
+ * across the rehosts, then shows the Spaces list and the Work view in both
+ * themes and reports what they draw. */
+
+/** How many times the client rehosts the shell pane. */
+const REHOSTS = 2;
 
 const THEMES = ["light", "dark"] as const;
 
@@ -130,6 +136,7 @@ function relationFacts(started: Started) {
 		shells: shells.nodes.map((node) => ({
 			key: node.key,
 			session: node.session,
+			predecessors: node.predecessors,
 			panes: node.panes.map((pane) => [pane.desktopId, pane.key]),
 		})),
 	};
@@ -254,6 +261,38 @@ async function run(report: (phase: string, facts?: object) => void) {
 		300_000,
 	);
 	report("nested", relationFacts(started));
+
+	// The client rehosts the shell pane to the current build: the pane shows a
+	// new Session, and the Runs it started stay under it.
+	for (let rehost = 1; rehost <= REHOSTS; rehost += 1) {
+		const before = shellPane(started.spaceId, started.shellPanelId);
+		await waitForFile(
+			`${home}/rehosted-${rehost}`,
+			`Rehost ${rehost} was not requested`,
+		);
+		await settle(
+			`The Runs left the shell after rehost ${rehost}`,
+			() => {
+				const session = shellPane(started.spaceId, started.shellPanelId);
+				if (!session || !before || session.sessionId === before.sessionId) {
+					return false;
+				}
+				const key = shellNodeKey(session);
+				const facts = relationFacts(started);
+				lastFacts = facts;
+				if (!Object.values(facts.managers).every((manager) => manager === key)) {
+					return false;
+				}
+				shellKey = key;
+				return true;
+			},
+			180_000,
+		);
+		report(`rehosted-${rehost}`, {
+			session: shellPane(started.spaceId, started.shellPanelId),
+			...relationFacts(started),
+		});
+	}
 
 	for (const theme of THEMES) {
 		useStore.getState().setUiPrefs({ theme });

@@ -1,11 +1,11 @@
 // The client's relation facts, read from its Agents and its plain shells,
 // and the forest they build. Every edge today is a Run parent the client
 // recorded when it presented the Run (agentRunParent.ts) — the parent Agent,
-// the parent Session's lead, or the plain shell showing that Session — so
-// nothing here reads a backend or persists anything. The forest is
-// rebuilt only when what it reads changes — Agent ids and order, Run parents,
-// runtime Sessions and the shells' Sessions — so a title, attention or
-// output change never rebuilds it.
+// the parent Session's lead, or the plain shell showing that Session or
+// whose pane showed it before — so nothing here reads a backend or persists
+// anything. The forest is rebuilt only when what it reads changes — Agent ids
+// and order, Run parents, runtime Sessions and the shells' Sessions, current
+// and past — so a title, attention or output change never rebuilds it.
 import {
 	type AgentRunLead,
 	agentRunParentKey,
@@ -87,11 +87,18 @@ function relationProjection({
 			binding === undefined ? undefined : agentRunParentKey(binding),
 		);
 	}
-	// The count keeps an Agent's facts from ever reading as a shell's. A shell
-	// never has a parent, and its key is its Session, so the key is all it
-	// adds.
+	// The counts keep an Agent's facts from ever reading as a shell's, and a
+	// shell's past Sessions from reading as the next shell. A shell never has
+	// a parent, and its key is its Session, so its key and the Sessions its
+	// panes showed before are all it adds.
 	projection.push(String(agents.length));
-	for (const shell of shells.nodes) projection.push(shell.key);
+	for (const shell of shells.nodes) {
+		projection.push(
+			shell.key,
+			String(shell.predecessors.length),
+			...shell.predecessors.map(agentRunParentKey),
+		);
+	}
 	return projection;
 }
 

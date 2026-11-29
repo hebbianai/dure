@@ -37,6 +37,7 @@ import {
 	sameHmuxConversionBinding,
 	selectHmuxConversionSourceBinding,
 } from "@/lib/hmux/conversion/hmuxSessionConversionIdentity";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	bindingFromPane,
 	hmuxManagedBinding,
@@ -788,11 +789,7 @@ export async function retargetConvertedHmuxPane(
 		panel.api.updateParameters(
 			pane.component === "agent"
 				? { agentRef: { agentId: agentIdFromPaneParameters(params) } }
-				: {
-						...params,
-						sessionId: payload.binding.sessionId,
-						binding: payload.binding,
-					},
+				: replacePaneBinding(params, payload.binding),
 		);
 	}
 	activePanel.api.setActive();

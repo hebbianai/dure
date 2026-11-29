@@ -174,6 +174,12 @@ describe("managed Hmux shell upgrade", () => {
 				runtime: "hmux_managed_v1",
 				stopFence: targetFence,
 			},
+			bindingLineage: [
+				{
+					sessionId: sourceBinding.sessionId,
+					workspaceId: sourceBinding.workspaceId,
+				},
+			],
 		});
 		expect(panel.api.setActive).not.toHaveBeenCalled();
 		expect(mocks.stopManagedCreateChain).toHaveBeenCalledWith(

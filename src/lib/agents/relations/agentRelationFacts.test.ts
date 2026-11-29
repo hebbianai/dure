@@ -10,6 +10,11 @@ import {
 	type ShellRelationNode,
 	shellNodeKey,
 } from "@/lib/agents/relations/shellRelationNodes";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
+import {
+	hmuxManagedBinding,
+	hmuxStandaloneBinding,
+} from "@/lib/terminal/terminalBinding";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
@@ -29,6 +34,7 @@ function shell(sessionId: string, ...panelIds: string[]): ShellRelationNode {
 	return {
 		key: shellNodeKey(session),
 		session,
+		predecessors: [],
 		panes: (panelIds.length > 0 ? panelIds : ["p-shell"]).map((panelId) => ({
 			key: panelId,
 			desktopId: "d1",
@@ -36,6 +42,17 @@ function shell(sessionId: string, ...panelIds: string[]): ShellRelationNode {
 			kind: "term",
 			hmuxIdentity: { ...session, runtime: "hmux_session_v1" },
 		})),
+	};
+}
+
+/** The shell, after its pane showed the `shown` Sessions before. */
+function continued(
+	node: ShellRelationNode,
+	...shown: string[]
+): ShellRelationNode {
+	return {
+		...node,
+		predecessors: shown.map((sessionId) => ({ sessionId, workspaceId: "ws" })),
 	};
 }
 
@@ -238,6 +255,40 @@ describe("a lead in a plain shell pane", () => {
 		expect(relations.chain("worker")).toEqual([shellNodeKey(fromShell), "lead"]);
 	});
 
+	it("keeps the Run under the shell after its pane's Session is replaced", () => {
+		const worker = agent("worker", "s-worker", fromShell);
+		const lead = continued(shell("s-shell-3"), "s-shell", "s-shell-2");
+		expect(agentRelationEdges(facts([worker], [lead]))).toEqual([
+			{ child: "worker", manager: lead.key, source: "run_parent_shell" },
+		]);
+		expect(agentRelationsOf(facts([worker], [lead])).managerOf("worker")).toBe(
+			lead.key,
+		);
+	});
+
+	it("leaves a Session a shell showed before to an Agent bound to it", () => {
+		const worker = agent("worker", "s-worker", fromShell);
+		const lead = continued(shell("s-shell-2"), "s-shell");
+		expect(
+			agentRelationEdges(facts([agent("bound", "s-shell"), worker], [lead])),
+		).toEqual([
+			{ child: "worker", manager: "bound", source: "run_parent_session" },
+		]);
+	});
+
+	it("rebuilds the forest when a shell's past Sessions change", () => {
+		const agents = [agent("worker", "s-worker", fromShell)];
+		const before = agentRelationsOf(facts(agents, [shell("s-shell-2")]));
+		expect(before.managerOf("worker")).toBeUndefined();
+		const after = agentRelationsOf(
+			facts(agents, [continued(shell("s-shell-2"), "s-shell")]),
+		);
+		expect(after).not.toBe(before);
+		expect(after.managerOf("worker")).toBe(
+			shellNodeKey({ sessionId: "s-shell-2", workspaceId: "ws" }),
+		);
+	});
+
 	it("keeps the forest while the shells' Sessions stay the same, wherever their panes move", () => {
 		const agents = [agent("worker", "s-worker", fromShell)];
 		const relations = agentRelationsOf(facts(agents, [shell("s-shell", "p-shell")]));
@@ -288,6 +339,54 @@ describe("relation facts read from the store", () => {
 	it("reads the shells from every Space's saved layout", () => {
 		expect(agentRelationsOfState(state()).managerOf("worker")).toBe(
 			shellNodeKey(fromShell),
+		);
+	});
+
+	it("keeps the shell's Runs under it through a rehost and a managed shell upgrade", () => {
+		const shellPane = (params: Record<string, unknown>) =>
+			state({
+				layouts: {
+					d1: {
+						grid: {
+							root: {
+								type: "branch",
+								data: [{ type: "leaf", data: { views: ["p-shell"], id: "g" } }],
+							},
+						},
+						panels: {
+							"p-shell": {
+								id: "p-shell",
+								contentComponent: "terminal",
+								params,
+							},
+						},
+					},
+				},
+			});
+		const rehosted = replacePaneBinding(
+			{ sessionId: "s-shell", binding: hmuxStandaloneBinding("s-shell", "ws") },
+			hmuxStandaloneBinding("s-shell-2", "ws"),
+		);
+		const upgraded = replacePaneBinding(
+			rehosted,
+			hmuxManagedBinding("s-shell-3", "ws"),
+		);
+		const relations = agentRelationsOfState(shellPane(upgraded));
+		expect(relations.managerOf("worker")).toBe(
+			shellNodeKey({ sessionId: "s-shell-3", workspaceId: "ws" }),
+		);
+		// A Run started between the two replacements stays the shell's too.
+		const between = agentRelationsOfState({
+			...shellPane(upgraded),
+			agents: [
+				agent("later", "s-later", {
+					sessionId: "s-shell-2",
+					workspaceId: "ws",
+				}),
+			],
+		});
+		expect(between.managerOf("later")).toBe(
+			shellNodeKey({ sessionId: "s-shell-3", workspaceId: "ws" }),
 		);
 	});
 

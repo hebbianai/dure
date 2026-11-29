@@ -90,6 +90,7 @@ function fixture(width = 1600, height = 900) {
 		const node: ShellRelationNode = {
 			key: shellNodeKey(leadSession),
 			session: leadSession,
+			predecessors: [],
 			panes: [
 				{
 					key: panelId,

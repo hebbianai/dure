@@ -109,8 +109,9 @@ export function agentRunParentKey(parent: AgentRunParentRefV1): string {
 
 /** How a Run parent names a lead: `session` is the Agent bound to the parent
  * Session now, `recorded` the Agent that owned it when this client first
- * projected the Run, and `shell` a plain shell showing the Session, which
- * no Agent is bound to. */
+ * projected the Run, and `shell` a plain shell showing the Session, or whose
+ * pane showed it before its Session was replaced, which no Agent is bound
+ * to. */
 export type AgentRunLead<A, S = never> =
 	| { readonly lead: A; readonly by: "session" | "recorded" }
 	| { readonly lead: S; readonly by: "shell" };
@@ -118,16 +119,19 @@ export type AgentRunLead<A, S = never> =
 /** A plain shell that shows an Hmux Session: a lead below every Agent. */
 export interface AgentRunShellHolder {
 	readonly session: AgentRunParentSessionV1;
+	/** The Sessions its panes showed before, which no shell shows now. */
+	readonly predecessors: readonly AgentRunParentSessionV1[];
 }
 
 /** Index who holds each Session once; list each worker's leads against it,
  * most direct first. A lead is the one other Agent whose runtime binding is
  * the parent Session; the Agent recorded at first projection follows, so the
- * link survives the lead being rehosted; a shell showing the Session comes
- * last, and only when no Agent is bound to it. A Session two other Agents
- * claim names no Agent lead: which of them started the worker is unknown. An
- * Agent parent names its manager directly, and the relation facts read it as
- * it is (agentRelationFacts.ts), so it lists no Session leads here. */
+ * link survives the lead being rehosted; a shell showing the Session, or
+ * whose pane showed it before, comes last, and only when no Agent is bound
+ * to it. A Session two other Agents claim names no Agent lead: which of them
+ * started the worker is unknown. An Agent parent names its manager directly,
+ * and the relation facts read it as it is (agentRelationFacts.ts), so it
+ * lists no Session leads here. */
 export function createAgentRunLeadsResolver<
 	A extends RunParentedAgent,
 	S extends AgentRunShellHolder = never,
@@ -153,6 +157,10 @@ export function createAgentRunLeadsResolver<
 		if (agent.runtimeBinding) holderOf(agent.runtimeBinding).agents.push(agent);
 	}
 	for (const shell of shells) holderOf(shell.session).shell ??= shell;
+	// A shell that shows a Session holds it before one that showed it.
+	for (const shell of shells) {
+		for (const session of shell.predecessors) holderOf(session).shell ??= shell;
+	}
 	return (agent) => {
 		const parent = agent.runParent;
 		if (!parent || isAgentRunParentAgent(parent)) return [];
