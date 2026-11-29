@@ -403,26 +403,25 @@ describe("Work detail", () => {
 				.getAllByRole("button")
 				.map((row) => row.getAttribute("data-variant")),
 		).toEqual(["compact"]);
-		const heading = within(column("a")).getByRole("heading", {
-			name: t("work.conversation.label"),
-		});
 		const conversation = within(column("a")).getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		// Header, managed list, then the labelled conversation.
+		// Header, managed list, then the conversation, which carries its name
+		// for assistive technology but no visible heading.
 		expect(
-			managed.compareDocumentPosition(heading) &
+			managed.compareDocumentPosition(conversation) &
 				Node.DOCUMENT_POSITION_FOLLOWING,
 		).toBeTruthy();
 		expect(
-			heading.compareDocumentPosition(conversation) &
-				Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
+			within(column("a")).queryByRole("heading", {
+				name: t("work.conversation.label"),
+			}),
+		).toBeNull();
 
 		act(() => useWorkViewStore.getState().select("solo"));
 		expect(managedOf("solo")).toBeNull();
 		expect(
-			within(column("solo")).getByRole("heading", {
+			within(column("solo")).getByRole("region", {
 				name: t("work.conversation.label"),
 			}),
 		).toBeTruthy();
