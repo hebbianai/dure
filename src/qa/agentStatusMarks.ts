@@ -1,3 +1,5 @@
+import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
@@ -15,6 +17,9 @@ import type { Agent } from "@/types";
 const LEAD = "qa-status-lead";
 /** An agent whose account's sign-in expired; its Work detail shows the way out. */
 const SIGNED_OUT = "qa-status-signed-out";
+/** Workers on one login whose sign-in expired, which account recovery is
+ * moving to another account: nobody is called for them. */
+const MOVING = ["qa-status-moving-api", "qa-status-moving-web", "qa-status-moving-docs"];
 const TEAM_LEAD = "qa-status-team";
 const AGENTS: [
 	id: string,
@@ -34,6 +39,9 @@ const AGENTS: [
 	["qa-status-starting", "Mobile push registration", "connecting", LEAD],
 	["qa-status-exited", "Rate limiter", "exited", LEAD],
 	[SIGNED_OUT, "Reconcile versions through v0.2.73", "signedOut", LEAD],
+	[MOVING[0], "API client retries", "signedOut", LEAD],
+	[MOVING[1], "Web settings page", "signedOut", LEAD],
+	[MOVING[2], "Docs search", "signedOut", LEAD],
 	[TEAM_LEAD, "Lead: migrate the queue", "waiting"],
 	["qa-status-team-orders", "Move the orders consumer", "working", TEAM_LEAD],
 	["qa-status-team-emails", "Move the emails consumer", "working", TEAM_LEAD],
@@ -96,6 +104,21 @@ function agent(
 	} as Agent;
 }
 
+/** What the agents' backend recovery reports: it moves the MOVING agents'
+ * sign-outs in their terminals. The window's recovery runtime publishes the
+ * disposable backend's own facts over it, so the probe writes it again
+ * whenever they replace it. */
+function seedRecovery(): boolean {
+	const attention = useAgentAttention.getState();
+	if (MOVING.every((id) => attention.signedOutSwitches[id])) return true;
+	const signedOutSwitches: Record<string, SignedOutSwitch> = {};
+	for (const agentId of MOVING) {
+		signedOutSwitches[agentId] = { agentId, terminalEpoch: `qa-terminal-${agentId}` };
+	}
+	attention.setRecoveryFacts({ waits: attention.recoveryWaits, signedOutSwitches });
+	return false;
+}
+
 /** Writes each agent's Host state and reports whether all of them read as
  * the state they stand for. */
 function seedStates(): boolean {
@@ -117,10 +140,11 @@ function seedStates(): boolean {
 			revision: "1",
 			observedThroughOutputSeq: "0",
 			source: "provider_event",
+			...(host.attention === "none" ? {} : { attentionId: `qa-attention-${id}` }),
 			...host,
 		});
 	}
-	return AGENTS.every(([id]) => shown.some((entry) => entry.id === id));
+	return seedRecovery() && AGENTS.every(([id]) => shown.some((entry) => entry.id === id));
 }
 
 /** What the selected agent's Work detail says above its conversation: its
@@ -238,6 +262,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 			),
 		],
 	}));
+	const keepRecovery = useAgentAttention.subscribe(() => seedRecovery());
 	// Every agent on screen at once: the list expanded under its lead.
 	useWorkViewStore.getState().setDepth("all");
 	useWorkViewStore.getState().setManagedOpen(true);
@@ -251,6 +276,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 		["motion-light", "light", LEAD],
 		["signed-out-light", "light", SIGNED_OUT],
 		["signed-out-dark", "dark", SIGNED_OUT],
+		["recovery-moving-light", "light", MOVING[0]],
+		["recovery-moving-dark", "dark", MOVING[0]],
 	];
 	useWindowSidebarStore.getState().setTab("work");
 	for (const [phase, theme, selected] of phases) {
@@ -284,10 +311,13 @@ async function run(report: (phase: string, facts?: object) => void) {
 			tokens: tokens(),
 			marks: marks(),
 			signedOutLabel: t("agents.status.signedOut"),
+			connectingLabel: t("common.connecting"),
+			moving: MOVING,
 			detail: detail(selected),
 		});
 		await captured(home, phase);
 	}
+	keepRecovery();
 	report("done");
 }
 
