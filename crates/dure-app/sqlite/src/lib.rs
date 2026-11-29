@@ -279,10 +279,12 @@ impl SqliteDomainStore {
     /// which reopens its retry window.
     pub async fn record_held_orchestration_wake(
         &self,
+        authority: &agent_orchestration::domain::AuthorityScope,
         receipt_id: &str,
         held_at_ms: i64,
     ) -> Result<(), DomainStoreErrorV1> {
-        orchestration::wake_retries::record_held(&self.pool, receipt_id, held_at_ms).await
+        orchestration::wake_retries::record_held(&self.pool, authority, receipt_id, held_at_ms)
+            .await
     }
 
     pub fn interaction_service(&self) -> agent_orchestration::service::InteractionService {

@@ -1385,12 +1385,15 @@ impl TerminalReplay {
 
     /// Whether this prompt is a message from another agent that waits out
     /// the provider's limit now; see `held_at_provider_limit`. Its sender is
-    /// told so instead of that the runtime changed.
+    /// told so instead of that the runtime changed. Input of the person's
+    /// that stands at the prompt is named first, as it is without a limit,
+    /// so the prompts a draft holds stay counted against that draft.
     #[must_use]
     pub fn holds_agent_prompt(&self, target: &AgentPromptTarget) -> bool {
-        self.agent_runtime_state.as_ref().is_some_and(|runtime| {
-            held_at_provider_limit(target, runtime, self.terminal_prompt_facts())
-        })
+        !self.has_pending_controller_input()
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                held_at_provider_limit(target, runtime, self.terminal_prompt_facts())
+            })
     }
 
     /// Reads the observed projection, not the published one: a dialog the

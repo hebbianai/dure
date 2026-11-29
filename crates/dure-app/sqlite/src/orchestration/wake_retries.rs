@@ -91,15 +91,19 @@ pub(crate) async fn queued(
 /// `held_at_ms`, which reopens its retry window. Never moves backwards.
 pub(crate) async fn record_held(
     pool: &SqlitePool,
+    authority: &AuthorityScope,
     receipt_id: &str,
     held_at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
+    let authority_key = authority_key(authority)
+        .map_err(|error| map_orchestration_store("record_held_orchestration_wake", error))?;
     sqlx::query(
         "UPDATE workflow_interaction_deliveries
          SET wake_held_at_ms = MAX(COALESCE(wake_held_at_ms, 0), ?1)
-         WHERE receipt_id = ?2",
+         WHERE authority_key = ?2 AND receipt_id = ?3",
     )
     .bind(held_at_ms)
+    .bind(authority_key)
     .bind(receipt_id)
     .execute(pool)
     .await
@@ -139,8 +143,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(held, None);
+        let authority: agent_orchestration::domain::AuthorityScope =
+            serde_json::from_value(serde_json::json!({ "workspaceId": "workspace-none" })).unwrap();
         migrated
-            .record_held_orchestration_wake("delivery-none", 1)
+            .record_held_orchestration_wake(&authority, "delivery-none", 1)
             .await
             .unwrap();
     }

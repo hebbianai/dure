@@ -1576,6 +1576,45 @@ fn a_provider_limit_holds_nothing_undeclared_or_past_its_reset() {
     );
 }
 
+/// A draft the person typed before the limit is named instead of the hold,
+/// as it is without a limit: the message is counted among those the draft
+/// holds, and its sender learns the agent reads it once the draft is sent.
+#[test]
+fn a_draft_typed_before_the_limit_is_named_instead_of_the_hold() {
+    let mut host = ready_host(true);
+    let mut scanner = SubmitScanner::default();
+    let mut writes = Vec::new();
+    assert_eq!(
+        apply_recorded(
+            &mut host,
+            &mut scanner,
+            PtyInput::Bytes(b"and then"),
+            InputAdmission::Ordinary,
+            &mut writes,
+        ),
+        InputTransactionOutcome::Written
+    );
+    host.apply_agent_state_report(
+        &fence(),
+        AgentStateReportObservation {
+            turn_failure: Some(AgentTurnFailure::UsageLimit),
+            ..waiting_report(AgentRuntimeAttention::Error, false)
+        },
+    )
+    .unwrap();
+    let message = agent_message(b"read your inbox", unix_ms_now() + 3_600_000);
+    assert_eq!(
+        apply_recorded(
+            &mut host,
+            &mut scanner,
+            PtyInput::Structured(&message),
+            admission(&message),
+            &mut writes,
+        ),
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
+    );
+}
+
 /// The Unix Host's bounded wait names the hold too: an agent message waits
 /// for nothing there and is refused with the limit as its reason.
 #[cfg(unix)]

@@ -346,7 +346,11 @@ async fn record_queued_wake(
     if held_at_limit {
         let _ = state
             .store
-            .record_held_orchestration_wake(queued.delivery.receipt_id.as_str(), recorded_at_ms)
+            .record_held_orchestration_wake(
+                &context.target.authority,
+                queued.delivery.receipt_id.as_str(),
+                recorded_at_ms,
+            )
             .await;
     }
     Ok(queued.delivery)

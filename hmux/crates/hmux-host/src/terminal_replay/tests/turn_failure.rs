@@ -269,6 +269,20 @@ fn key_input_since_the_limit_ends_the_hold() {
     assert_eq!(replay.prepare_agent_prompt(&message), Some(failed.revision));
 }
 
+/// A person's input standing at the prompt is named before the hold, as it
+/// is without a limit, so the prompts a draft holds stay counted against it.
+#[test]
+fn the_persons_unsent_input_is_named_before_the_hold() {
+    let (mut replay, _) = at_limit(AgentTurnFailure::RateLimit);
+    replay.record_controller_input();
+    let message = agent_message_until(Some(unix_ms_now() + 3_600_000));
+    assert!(!replay.holds_agent_prompt(&message));
+    assert_eq!(
+        replay.agent_prompt_admission(&message),
+        AgentPromptAdmission::Refused
+    );
+}
+
 /// Any other failed turn keeps today's admission: another message is how its
 /// conversation continues, whoever sends it.
 #[test]

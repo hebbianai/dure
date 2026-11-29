@@ -386,10 +386,11 @@ An agent whose last turn stopped at its provider's limit shows `error:usage_limi
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`; Claude reports its 5-hour, weekly and per-model limits as
 `rate_limit`). Do not send it work before the limit resets: that message starts
-a turn that stops the same way. A `--track` message waits instead while this
-machine's usage readings show the limit has not reset; its wake is held until
-then. The reset alone does not wake it, so it stays at the limit until recovery
-or someone sends it input after the reset.
+a turn that stops the same way. On current Hosts a `--track` message waits
+instead while this machine's usage readings show the limit has not reset; its
+wake is held until then and delivered within minutes after the reset, which
+wakes the agent. Without such a message the reset alone does not wake it, so it
+stays at the limit until recovery or someone sends it input after the reset.
 
 ## Find and recover an existing Run
 

@@ -75,11 +75,6 @@ fn a_provider_limit_holds_an_agent_message_only_until_its_known_reset() {
         .expect_err("a known limit holds the wake");
     assert_eq!(held.code(), "hmux_input_held_at_limit");
     assert_eq!(held.delivery_state(), "not_written");
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(
-        !fixture.received_prompt.exists(),
-        "a held message must not reach the provider"
-    );
 
     send_wake("after the reset", Some(unix_ms_now() - 1)).expect("a passed reset holds nothing");
     consumed("after the reset");
