@@ -37,7 +37,26 @@ const MAX_PENDING_SURFACE_EVENTS: usize = 64;
 const MAX_BUFFERED_SURFACE_STEPS_PER_PASS: usize = 64;
 const MAX_BUFFERED_SURFACE_PAYLOAD_BYTES_PER_PASS: usize =
     MAX_VIEWPORT_FRAME_BYTES + DEFAULT_MAX_FRAME_BYTES;
-const AGENT_PROMPT_RECEIPT_MARGIN: Duration = Duration::from_millis(100);
+/// Bounds of `agent_prompt_receipt_margin`.
+const AGENT_PROMPT_RECEIPT_MARGIN_MIN: Duration = Duration::from_millis(500);
+const AGENT_PROMPT_RECEIPT_MARGIN_MAX: Duration = Duration::from_secs(1);
+/// What a confirmed agent prompt or draft-guarded write keeps of its
+/// caller's `timeout` for the Host's receipt; the Host waits the rest. The
+/// Host refuses a write once its wait is spent, but the refusal still has
+/// to reach the caller in time. A receipt that arrives after the caller gave
+/// up turns a clean "not written" into "outcome unknown", which a sender
+/// must not retry. A loaded Host (a busy machine, many sessions at once)
+/// can take several hundred milliseconds to settle the provider's output,
+/// decide and answer, so the margin grows with the wait: a quarter of the
+/// timeout, at least 500 ms and at most 1 s.
+#[must_use]
+pub fn agent_prompt_receipt_margin(timeout: Duration) -> Duration {
+    (timeout / 4).clamp(
+        AGENT_PROMPT_RECEIPT_MARGIN_MIN,
+        AGENT_PROMPT_RECEIPT_MARGIN_MAX,
+    )
+}
+
 /// Pause between definite draft refusals when the Host answered before the
 /// caller's wait budget elapsed.
 const DRAFT_GUARD_RETRY_INTERVAL: Duration = Duration::from_millis(250);
@@ -1250,7 +1269,9 @@ impl TerminalSurfaceAttachment {
         };
         let deadline = now.checked_add(timeout).ok_or_else(overflow)?;
         let wait_deadline = now
-            .checked_add(draft_wait.min(timeout.saturating_sub(AGENT_PROMPT_RECEIPT_MARGIN)))
+            .checked_add(
+                draft_wait.min(timeout.saturating_sub(agent_prompt_receipt_margin(timeout))),
+            )
             .ok_or_else(overflow)?;
         let terminal_epoch = self.current.terminal_epoch.clone();
         let has_text = !text.is_empty();
@@ -1410,12 +1431,11 @@ impl TerminalSurfaceAttachment {
         target: agent_prompt_input_intent::Target,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let admission_wait =
-            timeout
-                .saturating_sub(AGENT_PROMPT_RECEIPT_MARGIN)
-                .min(Duration::from_millis(u64::from(
-                    MAX_AGENT_PROMPT_ADMISSION_WAIT_MS,
-                )));
+        let admission_wait = timeout
+            .saturating_sub(agent_prompt_receipt_margin(timeout))
+            .min(Duration::from_millis(u64::from(
+                MAX_AGENT_PROMPT_ADMISSION_WAIT_MS,
+            )));
         let admission_wait_ms = admission_wait.as_millis().try_into().map_err(|_| {
             TerminalAgentPromptError::not_written(ClientError::transport(
                 "hmux_agent_prompt_deadline_invalid",
@@ -2415,5 +2435,19 @@ mod tests {
         let encoded = encode_record(42, &record).unwrap();
         let frame = TerminalSurfaceFrame::decode(&encoded).unwrap();
         assert_eq!(frame.text(), "    \n");
+    }
+
+    /// The receipt keeps room for a loaded Host at any budget, and never
+    /// more than a second of a long one.
+    #[test]
+    fn the_receipt_margin_grows_with_the_wait_within_its_bounds() {
+        use super::agent_prompt_receipt_margin;
+        use std::time::Duration;
+        let margin = |ms| agent_prompt_receipt_margin(Duration::from_millis(ms));
+        assert_eq!(margin(0), Duration::from_millis(500));
+        assert_eq!(margin(1_500), Duration::from_millis(500));
+        assert_eq!(margin(3_000), Duration::from_millis(750));
+        assert_eq!(margin(4_000), Duration::from_secs(1));
+        assert_eq!(margin(30_000), Duration::from_secs(1));
     }
 }
