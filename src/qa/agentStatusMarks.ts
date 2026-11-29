@@ -104,18 +104,27 @@ function agent(
 	} as Agent;
 }
 
-/** What the agents' backend recovery reports: it moves the MOVING agents'
- * sign-outs in their terminals. The window's recovery runtime publishes the
- * disposable backend's own facts over it, so the probe writes it again
- * whenever they replace it. */
+/** What the agents' backend recovery reports: its attempts are moving the
+ * MOVING agents' sign-outs in their terminals, each having taken the episode
+ * its Host shows, so they read as moving however long the probe runs. The
+ * window's recovery runtime publishes the disposable backend's own facts
+ * over it, so the probe writes it again whenever they replace it. */
 function seedRecovery(): boolean {
 	const attention = useAgentAttention.getState();
 	if (MOVING.every((id) => attention.signedOutSwitches[id])) return true;
 	const signedOutSwitches: Record<string, SignedOutSwitch> = {};
 	for (const agentId of MOVING) {
-		signedOutSwitches[agentId] = { agentId, terminalEpoch: `qa-terminal-${agentId}` };
+		signedOutSwitches[agentId] = {
+			agentId,
+			terminalEpoch: `qa-terminal-${agentId}`,
+			movingAttentionId: `qa-attention-${agentId}`,
+		};
 	}
-	attention.setRecoveryFacts({ waits: attention.recoveryWaits, signedOutSwitches });
+	attention.setRecoveryFacts({
+		waits: attention.recoveryWaits,
+		signedOutSwitches,
+		unknown: {},
+	});
 	return false;
 }
 

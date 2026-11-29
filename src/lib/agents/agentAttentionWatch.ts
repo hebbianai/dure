@@ -20,9 +20,11 @@ import {
   type AgentTierInputs,
   attentionEquivalentState,
   isAttentionTransition,
+  hostActivityDisplayState,
   PERSON_WAIT_EPISODES,
-  recoveryMovesSignOut,
   resolveAgentState,
+  SIGN_OUT_RECOVERY_GRACE_MS,
+  signOutRecovery,
 } from "@/lib/agents/agentStateModel";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
@@ -34,6 +36,16 @@ export interface AgentAttentionSource {
   agentId: string;
   sessionId: string;
   tiers: AgentTierInputs;
+  /** This window has not heard from the agent's backend yet, so whether its
+   *  recovery moves a sign-out is not known. */
+  recoveryUnknown?: true;
+}
+
+/** The Host's current sign-out episode, and since when this window has
+ *  watched it. */
+export interface SignOutSighting {
+  readonly episode: string;
+  readonly sinceMs?: number;
 }
 
 export interface AttentionResolution {
@@ -43,6 +55,15 @@ export interface AttentionResolution {
   switchingAccount: Record<string, true>;
   bumps: AttentionBump[];
   consumedArms: string[];
+  /** The agents whose sign-out episode waits for their recovery facts: the
+   *  next round still compares them with what they read before it. */
+  heldSignOuts: string[];
+  /** agentId → the sign-out episode this window watches (next round's
+   *  input). */
+  signOutsSeen: Map<string, SignOutSighting>;
+  /** When the earliest grace for a sign-out recovery has not taken ends, so
+   *  the agent is read again then without anything else changing. */
+  recheckAtMs?: number;
   /** agentId → 마지막으로 에피소드를 만든 승인 신호 서명 (다음 라운드 입력) */
   approvalSignatures: Map<string, string>;
   /** agentId → 마지막으로 관측한 host 완료 카운터 (다음 라운드 입력) */
@@ -101,6 +122,8 @@ export function deriveAttentionResolution(
     turnCompletedCounts?: ReadonlyMap<string, string>;
     /** 직전 라운드까지의 대기 시작 관측 */
     waitingSince?: ReadonlyMap<string, number>;
+    /** The sign-out episodes this window watched up to the last round. */
+    signOutsSeen?: ReadonlyMap<string, SignOutSighting>;
     /** Wall-clock time of this round, stamped on episodes it sees happen. */
     nowMs?: number;
   },
@@ -109,18 +132,36 @@ export function deriveAttentionResolution(
   const switchingAccount: Record<string, true> = {};
   const bumps: AttentionBump[] = [];
   const consumedArms: string[] = [];
+  const heldSignOuts: string[] = [];
+  const signOutsSeen = new Map<string, SignOutSighting>();
+  let recheckAtMs: number | undefined;
   const remainingArms = { ...armed };
   const approvalSignatures = new Map(options?.approvalSignatures ?? []);
   const turnCompletedCounts = new Map(options?.turnCompletedCounts ?? []);
   const waitingSince = new Map(options?.waitingSince ?? []);
   const nowMs = options?.nowMs;
   for (const source of sources) {
-    const next = resolveAgentState(source.tiers);
+    const sighting = signOutSighting(
+      source.tiers,
+      options?.signOutsSeen?.get(source.agentId),
+      nowMs,
+    );
+    if (sighting) signOutsSeen.set(source.agentId, sighting);
+    const tiers =
+      sighting?.sinceMs !== undefined && nowMs !== undefined
+        ? { ...source.tiers, signOutAgeMs: nowMs - sighting.sinceMs }
+        : source.tiers;
+    const next = resolveAgentState(tiers);
     displayStates[source.agentId] = next;
     // The display state decides: an agent read as exited or unobserved says
     // nothing about a move.
-    if (next === "connecting" && recoveryMovesSignOut(source.tiers)) {
-      switchingAccount[source.agentId] = true;
+    const recovery = next === "connecting" ? signOutRecovery(tiers) : undefined;
+    if (recovery) switchingAccount[source.agentId] = true;
+    // A move recovery promised but has not taken lasts one grace: the agent
+    // is read again as it ends, and calls a person if still not taken.
+    if (recovery === "promised" && sighting?.sinceMs !== undefined) {
+      const endsAtMs = sighting.sinceMs + SIGN_OUT_RECOVERY_GRACE_MS;
+      recheckAtMs = Math.min(recheckAtMs ?? endsAtMs, endsAtMs);
     }
     // 에피소드/서명/알림 로직은 error를 blocked와 동일 취급한다 — 표시(dot)만
     // 다르고 사건 의미는 같아, 정책 분기가 두 배로 갈라지는 것을 막는다.
@@ -181,6 +222,14 @@ export function deriveAttentionResolution(
         ...optionalObservedAt(observedAtMs),
       });
     }
+    // Whether recovery moves this sign-out is not known yet: its episode
+    // waits for the facts, so a move they show a moment later calls nobody.
+    // Only the episode waits; the display already reads the sign-out. A
+    // baseline round opens no episode anyway.
+    if (!options?.baseline && next === "signedOut" && source.recoveryUnknown) {
+      heldSignOuts.push(source.agentId);
+      continue;
+    }
     if (prev === undefined) {
       // 운영 중 새로 관측된 세션이 이미 승인 대기면 새 attention이다.
       const kind = PERSON_WAIT_EPISODE_KIND[next];
@@ -239,10 +288,33 @@ export function deriveAttentionResolution(
     switchingAccount,
     bumps,
     consumedArms,
+    heldSignOuts,
+    signOutsSeen,
+    ...(recheckAtMs === undefined ? {} : { recheckAtMs }),
     approvalSignatures,
     turnCompletedCounts,
     waitingSince,
   };
+}
+
+/** The sign-out episode the agent's running Host reports, kept from the
+ *  round this window first saw it. */
+function signOutSighting(
+  tiers: AgentTierInputs,
+  previous: SignOutSighting | undefined,
+  nowMs: number | undefined,
+): SignOutSighting | undefined {
+  const hmux = tiers.hmux;
+  if (
+    hmux?.lifecycle !== "running" ||
+    hostActivityDisplayState(hmux) !== "signedOut" ||
+    hmux.attentionId === undefined
+  ) {
+    return undefined;
+  }
+  const episode = `${hmux.terminalEpoch ?? ""}\n${hmux.attentionId}`;
+  if (previous?.episode === episode) return previous;
+  return nowMs === undefined ? { episode } : { episode, sinceMs: nowMs };
 }
 
 /** States in which the watcher sees an agent live, so the next episode it
@@ -325,7 +397,7 @@ function hostObservation(
 
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches } = useAgentAttention.getState();
+  const { signedOutSwitches, recoveryUnknown } = useAgentAttention.getState();
   return st.agents.map((agent) => {
     const signedOutSwitch = signedOutSwitches[agent.id];
     const heuristic = st.agentActivity[agent.id];
@@ -355,6 +427,7 @@ function collectSources(): AgentAttentionSource[] {
         ...semantic,
         ...(signedOutSwitch ? { signedOutSwitch } : {}),
       },
+      ...(recoveryUnknown[agent.id] ? { recoveryUnknown: true as const } : {}),
     };
   });
 }
@@ -365,6 +438,8 @@ export function installAgentAttentionWatch(): () => void {
   let approvalSignatures: ReadonlyMap<string, string> = new Map();
   let turnCompletedCounts: ReadonlyMap<string, string> = new Map();
   let waitingSince: ReadonlyMap<string, number> = new Map();
+  let signOutsSeen: ReadonlyMap<string, SignOutSighting> = new Map();
+  let recheck: ReturnType<typeof setTimeout> | undefined;
   let baseline = true;
   let disposed = false;
 
@@ -377,14 +452,29 @@ export function installAgentAttentionWatch(): () => void {
       previousDisplay,
       sources,
       attention.armedCompletions,
-      { baseline, approvalSignatures, turnCompletedCounts, waitingSince, nowMs },
+      {
+        baseline,
+        approvalSignatures,
+        turnCompletedCounts,
+        waitingSince,
+        signOutsSeen,
+        nowMs,
+      },
     );
     baseline = false;
     approvalSignatures = resolution.approvalSignatures;
     turnCompletedCounts = resolution.turnCompletedCounts;
     waitingSince = resolution.waitingSince;
+    signOutsSeen = resolution.signOutsSeen;
+    clearTimeout(recheck);
+    recheck =
+      resolution.recheckAtMs === undefined
+        ? undefined
+        : setTimeout(recompute, Math.max(0, resolution.recheckAtMs - nowMs));
     const knownWaits = Object.fromEntries(resolution.waitingSince);
+    const held = new Set(resolution.heldSignOuts);
     for (const source of sources) {
+      if (held.has(source.agentId)) continue;
       previousDisplay.set(source.agentId, resolution.displayStates[source.agentId]);
     }
     for (const agentId of [...previousDisplay.keys()]) {
@@ -433,7 +523,8 @@ export function installAgentAttentionWatch(): () => void {
   const unsubAttention = useAgentAttention.subscribe((state, previous) => {
     if (
       state.armedCompletions !== previous.armedCompletions ||
-      state.signedOutSwitches !== previous.signedOutSwitches
+      state.signedOutSwitches !== previous.signedOutSwitches ||
+      state.recoveryUnknown !== previous.recoveryUnknown
     ) {
       recompute();
     }
@@ -441,6 +532,7 @@ export function installAgentAttentionWatch(): () => void {
   recompute();
   return () => {
     disposed = true;
+    clearTimeout(recheck);
     unsubStore();
     unsubAttention();
   };

@@ -324,14 +324,19 @@ pub struct AgentRecoveryWaitV1 {
 /// its sign-in expires in `terminal_epoch`, the Host generation its checkpoint
 /// names and the native scanner probes. It is listed while its provider
 /// switches accounts and the pool holds a login it can use, or while its own
-/// attempt is moving it. `stopped_attention_id` is the sign-in episode in that
-/// terminal its latest attempt stopped on without moving it: that episode
-/// waits for a person, and a later one is moved again.
+/// attempt is moving it. The listing is a promise until the owner takes the
+/// episode: `moving_attention_id` is the sign-in episode in that terminal its
+/// unfinished attempt is moving, and `stopped_attention_id` the one its
+/// latest attempt stopped on without moving it, which waits for a person; a
+/// later episode is moved again. An episode neither names is one the owner
+/// has not taken yet, so a client gives it only a short while.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSignedOutSwitchV1 {
     pub agent_id: AgentIdV1,
     pub terminal_epoch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_attention_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_attention_id: Option<String>,
 }

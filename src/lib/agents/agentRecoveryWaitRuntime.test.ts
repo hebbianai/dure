@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
 	RecoveryWait,
@@ -7,8 +9,10 @@ import type {
 import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentRecoveryWaitRuntimeDependencies,
+	type BackendRecoveryReport,
 	installAgentRecoveryWaitRuntime,
 	mergeRecoveryWaits,
+	RECOVERY_FAILED_READS_KEPT,
 	RECOVERY_WAIT_REFRESH_MS,
 	recoveryWaitProfiles,
 } from "@/lib/agents/agentRecoveryWaitRuntime";
@@ -67,6 +71,13 @@ function lists(
 	return { waits, signedOutSwitches };
 }
 
+function report(
+	reported: RecoveryWaits,
+	covers: readonly string[],
+): BackendRecoveryReport {
+	return { lists: reported, covers: new Set(covers), failures: 0 };
+}
+
 function last<T>(values: readonly T[]): T | undefined {
 	return values[values.length - 1];
 }
@@ -105,15 +116,59 @@ describe("recovery waits", () => {
 				new Map([
 					[
 						"local",
-						lists([wait("a", 10), wait("c", 20)], [move("a"), move("b")]),
+						report(
+							lists([wait("a", 10), wait("c", 20)], [move("a"), move("b")]),
+							["a"],
+						),
 					],
-					["team", lists([wait("c", 30), wait("unknown", 40)], [move("b")])],
+					[
+						"team",
+						report(lists([wait("c", 30), wait("unknown", 40)], [move("b")]), [
+							"b",
+							"c",
+						]),
+					],
 				]),
 			),
 		).toEqual({
 			waits: { a: 10, c: 30 },
 			signedOutSwitches: { a: move("a"), b: move("b") },
+			unknown: {},
 		});
+	});
+
+	it("knows nothing yet for an Agent its backend has not answered for", () => {
+		const state = {
+			agents: [terminal("a"), terminal("b"), chat("c", "team")],
+			projects: [project],
+		};
+		// The local backend answered before b existed; team never answered.
+		expect(
+			mergeRecoveryWaits(
+				state,
+				new Map([["local", report(lists([], [move("a")]), ["a"])]]),
+			),
+		).toEqual({
+			waits: {},
+			signedOutSwitches: { a: move("a") },
+			unknown: { b: true, c: true },
+		});
+		// A backend that keeps failing says nothing, which is known.
+		expect(
+			mergeRecoveryWaits(
+				state,
+				new Map([
+					[
+						"local",
+						{
+							covers: new Set<string>(),
+							failures: RECOVERY_FAILED_READS_KEPT + 1,
+						},
+					],
+					["team", { covers: new Set<string>(), failures: 1 }],
+				]),
+			),
+		).toEqual({ waits: {}, signedOutSwitches: {}, unknown: { c: true } });
 	});
 });
 
@@ -157,10 +212,17 @@ describe("installAgentRecoveryWaitRuntime", () => {
 				: lists([wait("c", 30)]),
 		);
 		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		// Before any backend answers, nothing about them is known.
+		expect(run.published[0]).toEqual({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: { a: true, c: true },
+		});
 		await settle();
 		expect(last(run.published)).toEqual({
 			waits: { a: 10, c: 30 },
 			signedOutSwitches: { a: move("a") },
+			unknown: {},
 		});
 		// The local wait ended (continued, or a person answered first), and
 		// its backend no longer moves the Agent's sign-out (no usable login).
@@ -171,51 +233,96 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		expect(last(run.published)).toEqual({
 			waits: { c: 30 },
 			signedOutSwitches: {},
+			unknown: {},
 		});
 		stop();
-		expect(last(run.published)).toEqual({ waits: {}, signedOutSwitches: {} });
+		expect(last(run.published)).toEqual({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: {},
+		});
 		run.readWaits.mockClear();
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
 		expect(run.readWaits).not.toHaveBeenCalled();
 	});
 
-	it("shows no wait from a backend it cannot read", async () => {
+	/** #976 review: one failed poll, a busy backend or one switching
+	 * generations must not drop a move it reported, or the moving Agent reads
+	 * Signed out and calls a person, then flips back. */
+	it("keeps a backend's last lists through failed reads, then says nothing", async () => {
+		vi.useFakeTimers();
 		const run = harness({ agents: [terminal("a")], projects: [project] });
 		run.readWaits.mockResolvedValueOnce(lists([wait("a", 10)], [move("a")]));
 		const stop = installAgentRecoveryWaitRuntime(run.deps);
 		await settle();
-		expect(last(run.published)).toEqual({
+		const reported = {
 			waits: { a: 10 },
 			signedOutSwitches: { a: move("a") },
+			unknown: {},
+		};
+		expect(last(run.published)).toEqual(reported);
+		run.readWaits.mockRejectedValue(new Error("recovering"));
+		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT; read += 1) {
+			await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+			expect(last(run.published)).toEqual(reported);
+		}
+		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+		expect(last(run.published)).toEqual({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: {},
 		});
-		// The local backend becomes unreachable; a second backend predates
-		// the list and fails with its capability.
-		run.readWaits.mockImplementation(async (profileId) => {
-			throw new Error(
-				profileId === "team" ? "capability_missing" : "unreachable",
-			);
-		});
-		run.change({
-			agents: [terminal("a"), chat("c", "team")],
-			projects: [project],
-		});
-		await settle();
-		expect(last(run.published)).toEqual({ waits: {}, signedOutSwitches: {} });
-		expect(run.readWaits).toHaveBeenCalledTimes(3);
+		expect(run.readWaits).toHaveBeenCalledTimes(RECOVERY_FAILED_READS_KEPT + 2);
 		stop();
 	});
 
-	it("reads again only when an Agent brings a backend it has not read", async () => {
+	/** #976 review: a backend still starting fails its first reads; its
+	 * Agents stay unknown meanwhile, and one that never answers says nothing
+	 * after as many failures as a known list would outlive. */
+	it("knows nothing yet from a backend that has not answered, until it keeps failing", async () => {
+		vi.useFakeTimers();
 		const run = harness({ agents: [terminal("a")], projects: [project] });
-		run.readWaits.mockResolvedValue(lists([wait("a", 10), wait("b", 20)]));
+		run.readWaits.mockRejectedValue(new Error("unreachable"));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		await settle();
+		for (let read = 1; read <= RECOVERY_FAILED_READS_KEPT; read += 1) {
+			expect(last(run.published)?.unknown).toEqual({ a: true });
+			await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+		}
+		expect(last(run.published)).toEqual({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: {},
+		});
+		// It answers at last.
+		run.readWaits.mockResolvedValue(lists([], [move("a")]));
+		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+		expect(last(run.published)?.signedOutSwitches).toEqual({ a: move("a") });
+		stop();
+	});
+
+	/** #976 review: an Agent started since the last read, on an expired
+	 * login, is not in that read; it is unknown until the backend answers
+	 * for it, and that read happens now rather than at the next refresh. */
+	it("reads again when an Agent its backend has not answered for arrives", async () => {
+		const run = harness({ agents: [terminal("a")], projects: [project] });
+		run.readWaits.mockResolvedValue(lists([wait("a", 10)]));
 		const stop = installAgentRecoveryWaitRuntime(run.deps);
 		await settle();
 		expect(run.readWaits).toHaveBeenCalledTimes(1);
-		// Another Agent on the same backend merges the list in hand.
-		run.change({ agents: [terminal("a"), terminal("b")], projects: [project] });
+		// Records that change for the same Agents merge the lists in hand.
+		run.change({ agents: [terminal("a")], projects: [project] });
 		await settle();
 		expect(run.readWaits).toHaveBeenCalledTimes(1);
-		expect(last(run.published)?.waits).toEqual({ a: 10, b: 20 });
+		run.readWaits.mockResolvedValue(lists([wait("a", 10)], [move("b")]));
+		run.change({ agents: [terminal("a"), terminal("b")], projects: [project] });
+		expect(last(run.published)?.unknown).toEqual({ b: true });
+		await settle();
+		expect(last(run.published)).toEqual({
+			waits: { a: 10 },
+			signedOutSwitches: { b: move("b") },
+			unknown: {},
+		});
 		run.change({
 			agents: [terminal("a"), terminal("b"), chat("c", "team")],
 			projects: [project],
@@ -227,5 +334,23 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			"team",
 		]);
 		stop();
+	});
+});
+
+describe("the App", () => {
+	/** #976 review: every window resolves display state, so every window
+	 * reads the facts that decide it, beside its attention watch; a window
+	 * that had none read a sign-out recovery is moving as Signed out. */
+	it("reads every backend's recovery facts once in every window", () => {
+		const source = (path: string) =>
+			readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+		const app = source("../../App.tsx");
+		expect(app).toMatch(
+			/\n\s+useEffect\(\(\) => installAgentRecoveryWaitRuntime\(\), \[\]\);\n/,
+		);
+		expect(app.match(/installAgentRecoveryWaitRuntime\(/g)).toHaveLength(1);
+		expect(source("../workspace/mainWindowGlobalServices.ts")).not.toContain(
+			"installAgentRecoveryWaitRuntime",
+		);
 	});
 });

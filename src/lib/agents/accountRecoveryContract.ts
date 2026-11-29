@@ -191,11 +191,14 @@ export interface RecoveryWait {
 
 /** A native terminal Agent the backend's recovery moves to another account
  * if its sign-in expires in `terminalEpoch`, the Host generation recovery
- * watches. `stoppedAttentionId` is the sign-in episode there that its last
- * attempt stopped on without moving it: that one waits for a person. */
+ * watches. The listing is a promise until recovery takes the episode:
+ * `movingAttentionId` is the sign-in episode there its unfinished attempt is
+ * moving, and `stoppedAttentionId` the one its last attempt stopped on
+ * without moving it, which waits for a person. */
 export interface SignedOutSwitch {
 	agentId: string;
 	terminalEpoch: string;
+	movingAttentionId?: string;
 	stoppedAttentionId?: string;
 }
 
@@ -206,7 +209,10 @@ export interface RecoveryWaits {
 }
 
 /** A backend's `signedOutSwitches`: empty when a backend that predates the
- * list omits it, `undefined` when any entry does not have its shape. */
+ * list omits it, `undefined` when it is not a list. An entry without its
+ * shape is left out on its own, and fields a newer backend adds are ignored,
+ * so one entry never costs the rest of the read: that Agent reads as its
+ * Host shows it. */
 export function parseSignedOutSwitches(
 	value: unknown,
 ): SignedOutSwitch[] | undefined {
@@ -217,22 +223,28 @@ export function parseSignedOutSwitches(
 		const move = asRecord(entry);
 		if (
 			!move ||
-			!hasOnlyKeys(move, ["agentId", "terminalEpoch", "stoppedAttentionId"]) ||
 			!isDureDomainIdV1(move.agentId) ||
 			!nonEmptyString(move.terminalEpoch) ||
-			(move.stoppedAttentionId !== undefined &&
-				!nonEmptyString(move.stoppedAttentionId))
+			!optionalNonEmptyString(move.movingAttentionId) ||
+			!optionalNonEmptyString(move.stoppedAttentionId)
 		)
-			return;
+			continue;
 		switches.push({
 			agentId: move.agentId,
 			terminalEpoch: move.terminalEpoch,
+			...(move.movingAttentionId === undefined
+				? {}
+				: { movingAttentionId: move.movingAttentionId as string }),
 			...(move.stoppedAttentionId === undefined
 				? {}
-				: { stoppedAttentionId: move.stoppedAttentionId }),
+				: { stoppedAttentionId: move.stoppedAttentionId as string }),
 		});
 	}
 	return switches;
+}
+
+function optionalNonEmptyString(value: unknown): boolean {
+	return value === undefined || nonEmptyString(value);
 }
 
 /** A backend's `agent_recovery.waits` list, or `undefined` when any entry

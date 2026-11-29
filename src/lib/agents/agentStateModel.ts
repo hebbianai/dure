@@ -107,26 +107,48 @@ export interface AgentTierInputs {
   hmux?: HmuxStateInput;
   /** Where the agent's backend recovery moves an expired sign-in to another
    * account, as that backend last reported it. */
-  signedOutSwitch?: Pick<SignedOutSwitch, "terminalEpoch" | "stoppedAttentionId">;
+  signedOutSwitch?: Pick<
+    SignedOutSwitch,
+    "terminalEpoch" | "movingAttentionId" | "stoppedAttentionId"
+  >;
+  /** How long this window has watched the Host's current sign-out episode;
+   * absent when it has only just seen it. */
+  signOutAgeMs?: number;
 }
 
-/** Whether the backend's account recovery is moving this agent's expired
- * sign-in to another account: its running Host reports a sign-out in the
- * terminal recovery watches, and it is not the episode recovery's last
- * attempt there stopped on. The agent then reads connecting and its rows say
- * it is switching account; nobody is called for it. */
-export function recoveryMovesSignOut({
+/** How long a sign-out recovery lists, but has not taken, still reads as
+ * moving: the native scanner's interval twice, for it to see the sign-out
+ * and the recovery owner to take it, and the recovery read's refresh once,
+ * for the attempt to reach this window. Past it the owner has not taken the
+ * episode, so nothing is moving the agent and the sign-out waits for a
+ * person. */
+export const SIGN_OUT_RECOVERY_GRACE_MS = 45_000;
+
+/** How the backend's account recovery stands on this agent's expired
+ * sign-in, while it moves it to another account: its running Host reports a
+ * sign-out in the terminal recovery watches, and it is not the episode
+ * recovery's last attempt there stopped on. `moving` once recovery's attempt
+ * took the episode; `promised` while recovery lists the agent but has not
+ * taken it yet, for one grace. The agent then reads connecting and its rows
+ * say it is switching account; nobody is called for it. `undefined` when
+ * nothing moves it. */
+export function signOutRecovery({
   hmux,
   signedOutSwitch: move,
-}: AgentTierInputs): boolean {
-  return (
-    hmux?.lifecycle === "running" &&
-    hostActivityDisplayState(hmux) === "signedOut" &&
-    move !== undefined &&
-    hmux.terminalEpoch === move.terminalEpoch &&
-    hmux.attentionId !== undefined &&
-    hmux.attentionId !== move.stoppedAttentionId
-  );
+  signOutAgeMs = 0,
+}: AgentTierInputs): "moving" | "promised" | undefined {
+  if (
+    hmux?.lifecycle !== "running" ||
+    hostActivityDisplayState(hmux) !== "signedOut" ||
+    move === undefined ||
+    hmux.terminalEpoch !== move.terminalEpoch ||
+    hmux.attentionId === undefined ||
+    hmux.attentionId === move.stoppedAttentionId
+  ) {
+    return undefined;
+  }
+  if (hmux.attentionId === move.movingAttentionId) return "moving";
+  return signOutAgeMs < SIGN_OUT_RECOVERY_GRACE_MS ? "promised" : undefined;
 }
 
 /** 스토어 원료 → 표시 상태 해석의 단일 어댑터. The attention watcher resolves
@@ -150,7 +172,7 @@ export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
     // Recovery is about to start the conversation again on another account:
     // it reads as starting, and nobody is called for it. Once recovery cannot
     // move it, the sign-out is a wait for a person.
-    return recoveryMovesSignOut(input) ? "connecting" : hostActivityDisplayState(hmux);
+    return signOutRecovery(input) ? "connecting" : hostActivityDisplayState(hmux);
   }
   const presented = heuristic ?? UNOBSERVED_AGENT_ACTIVITY;
   const fencedHeuristic =

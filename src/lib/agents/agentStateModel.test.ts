@@ -6,6 +6,7 @@ import {
   isAttentionTransition,
   parseHookEvent,
   resolveAgentState,
+  SIGN_OUT_RECOVERY_GRACE_MS,
 } from "@/lib/agents/agentStateModel";
 
 /** A Host stopped at its expired sign-in in terminal epoch-1. */
@@ -100,6 +101,47 @@ describe("resolveAgentState — 결정표", () => {
       "a sign-out that account recovery moves → connecting",
       { heuristic: "waiting", hmux: SIGNED_OUT, signedOutSwitch: { terminalEpoch: "epoch-1" } },
       "connecting",
+    ],
+    [
+      "a sign-out recovery promised but has not taken within its grace → connecting",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS - 1,
+      },
+      "connecting",
+    ],
+    [
+      // #976 review: the owner declined it, or never saw it.
+      "a sign-out recovery still has not taken once its grace ended → signedOut",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
+      },
+      "signedOut",
+    ],
+    [
+      "a sign-out recovery's attempt took moves however long it takes → connecting",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1", movingAttentionId: "attention-7" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS * 10,
+      },
+      "connecting",
+    ],
+    [
+      "an attempt that took an earlier episode leaves this one its grace only",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1", movingAttentionId: "attention-6" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
+      },
+      "signedOut",
     ],
     [
       "a sign-out in the episode recovery's last attempt stopped on → signedOut",

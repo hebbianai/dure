@@ -223,6 +223,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			useAgentAttention.getState().setRecoveryFacts({
 				waits: { [agent.id]: 1_700_000_600_000 },
 				signedOutSwitches: {},
+				unknown: {},
 			}),
 		);
 		expect(wait("hmux-1")).toBe(1_700_000_600_000);
@@ -237,7 +238,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		act(() =>
 			useAgentAttention
 				.getState()
-				.setRecoveryFacts({ waits: {}, signedOutSwitches: {} }),
+				.setRecoveryFacts({ waits: {}, signedOutSwitches: {}, unknown: {} }),
 		);
 		expect(wait("hmux-1")).toBeUndefined();
 	});

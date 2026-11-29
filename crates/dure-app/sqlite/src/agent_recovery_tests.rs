@@ -1141,20 +1141,33 @@ mod native {
         assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
     }
 
+    /// The episode an attempt took in the listed terminal, if any.
+    enum Taken<'a> {
+        Moving(&'a str),
+        Stopped(&'a str),
+    }
+
     fn signed_out_switch(
         terminal_epoch: &str,
-        stopped_attention_id: Option<&str>,
+        taken: Option<Taken>,
     ) -> Vec<AgentSignedOutSwitchV1> {
         vec![AgentSignedOutSwitchV1 {
             agent_id: agent(),
             terminal_epoch: terminal_epoch.into(),
-            stopped_attention_id: stopped_attention_id.map(Into::into),
+            moving_attention_id: match taken {
+                Some(Taken::Moving(attention_id)) => Some(attention_id.into()),
+                _ => None,
+            },
+            stopped_attention_id: match taken {
+                Some(Taken::Stopped(attention_id)) => Some(attention_id.into()),
+                _ => None,
+            },
         }]
     }
 
-    /// The sign-out list promises a move before any attempt exists, keeps it
-    /// while the attempt moves the Agent, and names the episode an attempt
-    /// stopped on, in the terminal it happened in.
+    /// The sign-out list promises a move before any attempt exists, names the
+    /// episode the owner's attempt takes while it moves the Agent, and the
+    /// episode an attempt stopped on, in the terminal it happened in.
     #[tokio::test]
     async fn a_native_agent_is_listed_while_recovery_would_move_its_sign_out() {
         let root = TempDir::new().unwrap();
@@ -1174,11 +1187,17 @@ mod native {
             "attention-3",
         );
         let moving = prepare_native(&store, &sign_out).await.unwrap();
+        // The owner took the episode: the list names it, so a client stops
+        // waiting for it to be taken.
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", Some(Taken::Moving("attention-3")))
+        );
         // The move's own runtime change owns the Agent; it stays listed.
         admit_manual_switch(&store).await;
         assert_eq!(
             store.agent_signed_out_switches(300).await.unwrap(),
-            signed_out_switch("terminal-epoch-1", None)
+            signed_out_switch("terminal-epoch-1", Some(Taken::Moving("attention-3")))
         );
 
         // Once it stops, the runtime change is not its own: no promise.
@@ -1209,7 +1228,7 @@ mod native {
             .unwrap();
         assert_eq!(
             settled.agent_signed_out_switches(300).await.unwrap(),
-            signed_out_switch("terminal-epoch-1", Some("attention-3")),
+            signed_out_switch("terminal-epoch-1", Some(Taken::Stopped("attention-3"))),
             "the stopped episode waits for a person; a later one is moved again"
         );
         // A later terminal makes the stopped episode history.

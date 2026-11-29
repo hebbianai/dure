@@ -88,26 +88,26 @@ it("lists the backend's recovery waits and rejects a malformed one", async () =>
 		terminalEpoch: "terminal-epoch-1",
 		stoppedAttentionId: "attention-3",
 	};
+	const moving = {
+		agentId: "agent-3",
+		terminalEpoch: "terminal-epoch-1",
+		movingAttentionId: "attention-4",
+	};
 	const invoke = vi
 		.fn()
 		.mockResolvedValueOnce(
-			envelope({ waits: [wait], signedOutSwitches: [move] }),
+			envelope({ waits: [wait], signedOutSwitches: [move, moving] }),
 		)
 		// A backend that predates the sign-out list moves no sign-out.
 		.mockResolvedValueOnce(envelope({ waits: [wait] }))
 		.mockResolvedValueOnce(
 			envelope({ waits: [{ ...wait, resumeAtMs: "soon" }] }),
 		)
-		.mockResolvedValueOnce(
-			envelope({
-				waits: [],
-				signedOutSwitches: [{ ...move, terminalEpoch: "" }],
-			}),
-		);
+		.mockResolvedValueOnce(envelope({ waits: [], signedOutSwitches: {} }));
 	const client = createAccountRecoveryClient("team", invoke);
 	await expect(client.waits()).resolves.toEqual({
 		waits: [wait],
-		signedOutSwitches: [move],
+		signedOutSwitches: [move, moving],
 	});
 	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
 		operation: "agent_recovery.waits",
@@ -123,4 +123,31 @@ it("lists the backend's recovery waits and rejects a malformed one", async () =>
 			code: "provider_recovery_response_invalid",
 		});
 	}
+});
+
+/** #976 review: one sign-out entry this client cannot read, or one a newer
+ * backend extended, costs only itself; the waits and the other moves stay. */
+it("keeps the rest of the waits read past one sign-out entry it cannot read", async () => {
+	const wait = {
+		agentId: "agent-1",
+		attemptId: "recovery-1",
+		resumeAtMs: 1_800_000_000_000,
+	};
+	const move = { agentId: "agent-2", terminalEpoch: "terminal-epoch-1" };
+	const invoke = vi.fn().mockResolvedValue(
+		envelope({
+			waits: [wait],
+			signedOutSwitches: [
+				{ ...move, terminalEpoch: "" },
+				{ agentId: "agent-3", terminalEpoch: "t", stoppedAttentionId: 7 },
+				{ ...move, attemptStartedAtMs: 1 },
+			],
+		}),
+	);
+	await expect(
+		createAccountRecoveryClient("team", invoke).waits(),
+	).resolves.toEqual({
+		waits: [wait],
+		signedOutSwitches: [move],
+	});
 });

@@ -883,14 +883,20 @@ async fn signed_out_switch_on(
     let Some(terminal_epoch) = terminal_epoch else {
         return Ok(None);
     };
-    let stopped_attention_id = latest
-        .filter(|record| {
-            record.stopped.is_some() && record.native_failure.terminal_epoch == terminal_epoch
-        })
-        .map(|record| record.native_failure.attention_id);
+    // The episode the latest attempt took in this terminal: moving while it
+    // is unfinished, waiting for a person once it stopped.
+    let taken = latest
+        .filter(|record| record.native_failure.terminal_epoch == terminal_epoch)
+        .map(|record| (record.stopped.is_some(), record.native_failure.attention_id));
+    let (moving_attention_id, stopped_attention_id) = match taken {
+        Some((true, attention_id)) => (None, Some(attention_id)),
+        Some((false, attention_id)) if moving => (Some(attention_id), None),
+        _ => (None, None),
+    };
     Ok(Some(AgentSignedOutSwitchV1 {
         agent_id: agent_id.clone(),
         terminal_epoch,
+        moving_attention_id,
         stopped_attention_id,
     }))
 }

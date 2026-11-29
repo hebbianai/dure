@@ -654,7 +654,11 @@ describe("UnopenedAgentRow diff badge", () => {
     const atMs = Date.now() + 60 * 60_000;
     useAgentAttention
       .getState()
-      .setRecoveryFacts({ waits: { [agent.id]: atMs }, signedOutSwitches: {} });
+      .setRecoveryFacts({
+        waits: { [agent.id]: atMs },
+        signedOutSwitches: {},
+        unknown: {},
+      });
     try {
       const { container, rerender } = render(
         <UnopenedAgentRow
@@ -698,7 +702,7 @@ describe("UnopenedAgentRow diff badge", () => {
     } finally {
       useAgentAttention
         .getState()
-        .setRecoveryFacts({ waits: {}, signedOutSwitches: {} });
+        .setRecoveryFacts({ waits: {}, signedOutSwitches: {}, unknown: {} });
     }
   });
 

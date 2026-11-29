@@ -29,6 +29,9 @@ export interface AgentRecoveryFacts {
   /** agentId → the terminal in which recovery moves its expired sign-in to
    *  another account. */
   readonly signedOutSwitches: Record<string, SignedOutSwitch>;
+  /** The Agents whose backend this window has not heard from yet, so what
+   *  its recovery does for them is not known: not known is not "nothing". */
+  readonly unknown: Record<string, true>;
 }
 
 interface AgentAttentionStore {
@@ -59,6 +62,9 @@ interface AgentAttentionStore {
   /** agentId → the terminal in which its backend's recovery moves its
    *  expired sign-in; the state model reads it. */
   signedOutSwitches: AgentRecoveryFacts["signedOutSwitches"];
+  /** The Agents whose recovery facts this window does not know yet; a
+   *  sign-out episode waits for them before it calls anyone. */
+  recoveryUnknown: AgentRecoveryFacts["unknown"];
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -76,9 +82,9 @@ interface AgentAttentionStore {
   prune: (aliveSessionIds: ReadonlySet<string>, aliveAgentIds: ReadonlySet<string>) => void;
 }
 
-function sameRecord(
-  left: Readonly<Record<string, number>>,
-  right: Readonly<Record<string, number>>,
+function sameRecord<T>(
+  left: Readonly<Record<string, T>>,
+  right: Readonly<Record<string, T>>,
 ): boolean {
   const keys = Object.keys(left);
   return (
@@ -97,6 +103,7 @@ function sameSignedOutSwitches(
     keys.every(
       (key) =>
         left[key].terminalEpoch === right[key]?.terminalEpoch &&
+        left[key].movingAttentionId === right[key]?.movingAttentionId &&
         left[key].stoppedAttentionId === right[key]?.stoppedAttentionId,
     )
   );
@@ -122,13 +129,15 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   armedCompletions: {},
   recoveryWaits: {},
   signedOutSwitches: {},
-  setRecoveryFacts: ({ waits, signedOutSwitches }) =>
+  recoveryUnknown: {},
+  setRecoveryFacts: ({ waits, signedOutSwitches, unknown }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
       if (!sameSignedOutSwitches(s.signedOutSwitches, signedOutSwitches)) {
         next.signedOutSwitches = signedOutSwitches;
       }
+      if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -194,6 +203,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
+        recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,
