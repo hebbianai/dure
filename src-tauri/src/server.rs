@@ -24,7 +24,7 @@ mod request_broker;
 use frontend_receipt::{
     dispatch_frontend_receipt, remote_receipt_busy, wait_for_frontend_receipt, waits_on_remote_host,
 };
-use listener::LocalApiListener;
+use listener::{ListenerHealth, LocalApiListener};
 use replayable_request::replayable_frontend_request;
 pub use request_broker::CliRequestBroker;
 use request_broker::{CliRequestRegistration, CliRequestRegistrationError};
@@ -123,23 +123,27 @@ fn claimed_request_timeout(action: &str) -> Duration {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ServerDescriptor<'a> {
+struct ServerDescriptor {
     app_instance_lock_version: u8,
     schema_version: u32,
     api_version: u32,
-    package_version: &'a str,
-    build_id: &'a str,
+    package_version: &'static str,
+    build_id: &'static str,
     port: u16,
-    token: &'a str,
+    token: String,
     /// Report 스코프 전용 토큰 — 훅처럼 에이전트 세션 내부에서 도는 코드는
     /// 이 토큰만 쓰게 해 세션 조작 라우트 접근을 차단한다(additive 필드,
     /// 구 CLI는 무시하고 `token`을 계속 쓴다).
-    report_token: &'a str,
-    channel: &'a str,
-    generation: &'a str,
+    report_token: String,
+    channel: String,
+    generation: String,
     process_id: u32,
     started_at_unix_ms: u128,
-    capabilities: &'a [&'a str],
+    capabilities: &'static [&'static str],
+    /// Written only once the local API listener has given up, so a CLI that
+    /// cannot reach the app can tell why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_api: Option<ListenerHealth>,
 }
 
 /// A3: 라우트가 요구하는 토큰 스코프. Report는 fire-and-forget 보고(훅 등
@@ -623,10 +627,7 @@ pub fn cli_request_complete(
 
 pub(crate) use crate::random_token::gen_token;
 
-fn write_server_descriptor(
-    dir: &Path,
-    descriptor: &ServerDescriptor<'_>,
-) -> std::io::Result<()> {
+fn write_server_descriptor(dir: &Path, descriptor: &ServerDescriptor) -> std::io::Result<()> {
     let path = dir.join("server.json");
     let temporary_path = dir.join(format!(".server.json.{}.tmp", gen_token()?));
     let mut contents = serde_json::to_vec(descriptor).map_err(std::io::Error::other)?;
@@ -656,10 +657,8 @@ fn write_server_descriptor(
             }
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(&path)?;
-        }
+        // Replaces an existing descriptor in one step on every platform, so a
+        // reader never finds it missing.
         std::fs::rename(&temporary_path, path)
     })();
     if result.is_err() {
@@ -704,32 +703,39 @@ pub fn start(
     // 6767부터 빈 포트를 찾는다
     let mut server = None;
     let mut port = 0u16;
+    let mut bind_error = None;
     for p in 6767..6787 {
-        if let Ok(s) = LocalApiListener::bind(p) {
-            server = Some(s);
-            port = p;
-            break;
+        match LocalApiListener::bind(p) {
+            Ok(s) => {
+                server = Some(s);
+                port = p;
+                break;
+            }
+            Err(error) => bind_error = Some(error),
         }
     }
-    let server = match server {
-        Some(s) => s,
-        None => return,
+    let Some(mut server) = server else {
+        if let Some(error) = bind_error {
+            eprintln!("could not bind the Dure local API on 127.0.0.1:6767-6786: {error}");
+        }
+        return;
     };
 
-    let descriptor = ServerDescriptor {
+    let mut descriptor = ServerDescriptor {
         app_instance_lock_version: crate::app_instance::LOCK_VERSION,
         schema_version: 1,
         api_version: CLI_API_VERSION,
         package_version: env!("CARGO_PKG_VERSION"),
         build_id: env!("DURE_BUILD_ID"),
         port,
-        token: &token,
-        report_token: &report_token,
-        channel: &app_channel.name,
-        generation: &generation,
+        token: token.clone(),
+        report_token: report_token.clone(),
+        channel: app_channel.name.clone(),
+        generation: generation.clone(),
         process_id: std::process::id(),
         started_at_unix_ms,
         capabilities: SERVER_CAPABILITIES,
+        local_api: None,
     };
     if let Err(error) = write_server_descriptor(&app_channel.control_dir, &descriptor) {
         eprintln!("could not publish Dure CLI server descriptor: {error}");
@@ -1066,6 +1072,7 @@ pub fn start(
         return;
     }
     let claude_reports = claude_hook_report_queue(&app);
+    let control_dir = app_channel.control_dir.clone();
     std::thread::spawn(move || {
         // Report 라우트 rate limit — 폭주한 훅이 서버 스레드와 웹뷰 이벤트를
         // 도배하지 못하게 Rust 계층에서 자른다. 한도는 소켓·이벤트 채널
@@ -1078,7 +1085,7 @@ pub fn start(
         const REPORT_RATE_MAX: u32 = 60;
         let mut report_window_start = std::time::Instant::now();
         let mut report_window_count = 0u32;
-        for req in server {
+        while let Some(req) = server.next() {
             let control_header = format!("Bearer {token}");
             let report_header = format!("Bearer {report_token}");
             let presented = req.headers().iter().find_map(|h| {
@@ -1197,6 +1204,7 @@ pub fn start(
                         "processId": std::process::id(),
                         "startedAtUnixMs": started_at_unix_ms,
                         "capabilities": SERVER_CAPABILITIES,
+                        "localApi": server.health(),
                     }),
                 ));
                 continue;
@@ -1220,6 +1228,15 @@ pub fn start(
                 }),
             ));
         }
+        // The listener gave up. Say so in the descriptor, where a CLI that can
+        // no longer reach the app looks.
+        server.publish_failure(|health| {
+            descriptor.local_api = Some(health.clone());
+            write_server_descriptor(&control_dir, &descriptor)
+        });
+        // Keep the published address reserved until the app exits, so no other
+        // process can take the port and receive the CLI's bearer tokens.
+        std::mem::forget(server);
     });
 }
 
@@ -2787,13 +2804,14 @@ mod tests {
             package_version: "0.1.4",
             build_id: "0.1.4+fixture",
             port: 6767,
-            token: "test-token",
-            report_token: "report-token",
-            channel: "dev-test-a1b2c3d4",
-            generation: "generation-1",
+            token: "test-token".into(),
+            report_token: "report-token".into(),
+            channel: "dev-test-a1b2c3d4".into(),
+            generation: "generation-1".into(),
             process_id: 42,
             started_at_unix_ms: 1_722_121_600_000,
             capabilities: SERVER_CAPABILITIES,
+            local_api: None,
         };
         write_server_descriptor(&directory, &descriptor).unwrap();
 

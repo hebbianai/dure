@@ -2475,6 +2475,113 @@ pub fn process_start_time(_pid: u32) -> Option<u64> {
     None
 }
 
+/// How many descriptors and threads one process holds. Either count is `None`
+/// when the OS does not report it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ProcessResources {
+    pub open_descriptors: Option<u32>,
+    pub threads: Option<u32>,
+}
+
+/// Reads both counts with `proc_pidinfo`, which needs no descriptor of its own,
+/// so it still answers for a process that has run out of them.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[must_use]
+pub fn process_resources(pid: u32) -> ProcessResources {
+    ProcessResources {
+        open_descriptors: macos_open_descriptors(pid),
+        threads: macos_threads(pid),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn macos_open_descriptors(pid: u32) -> Option<u32> {
+    const ENTRY: usize = std::mem::size_of::<libc::proc_fdinfo>();
+    // Without a buffer the call reports the size of the descriptor table, which
+    // bounds the open descriptors. Leave room for descriptors opened meanwhile.
+    let table = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDLISTFDS,
+            0,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let capacity = usize::try_from(table).ok().filter(|bytes| *bytes > 0)? / ENTRY + 16;
+    let mut entries = vec![
+        libc::proc_fdinfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        capacity
+    ];
+    let filled = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDLISTFDS,
+            0,
+            entries.as_mut_ptr().cast(),
+            libc::c_int::try_from(capacity * ENTRY).ok()?,
+        )
+    };
+    u32::try_from(usize::try_from(filled).ok().filter(|bytes| *bytes > 0)? / ENTRY).ok()
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn macos_threads(pid: u32) -> Option<u32> {
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    let result = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast(),
+            size,
+        )
+    };
+    (result == size)
+        .then(|| u32::try_from(info.pti_threadnum).ok())
+        .flatten()
+}
+
+/// Reads both counts from `/proc`. Reading needs a descriptor, so a process
+/// that has run out of them gets `None` for itself.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_resources(pid: u32) -> ProcessResources {
+    let open_descriptors = fs::read_dir(format!("/proc/{pid}/fd"))
+        .ok()
+        .and_then(|entries| u32::try_from(entries.count()).ok())
+        // The listing includes the descriptor that reads it.
+        .map(|count| {
+            if pid == std::process::id() {
+                count.saturating_sub(1)
+            } else {
+                count
+            }
+        });
+    let threads = fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("Threads:"))
+                .and_then(|value| value.trim().parse().ok())
+        });
+    ProcessResources {
+        open_descriptors,
+        threads,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
+#[must_use]
+pub fn process_resources(_pid: u32) -> ProcessResources {
+    ProcessResources::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3990,6 +4097,29 @@ mod tests {
         let first = process_start_time(pid).unwrap();
         assert_ne!(first, 0);
         assert_eq!(process_start_time(pid), Some(first));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn current_process_resources_count_held_descriptors_and_threads() {
+        let files: Vec<File> = (0..64).map(|_| File::open("/dev/null").unwrap()).collect();
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let worker = thread::spawn(move || parked.recv());
+
+        let resources = process_resources(std::process::id());
+        assert!(resources.open_descriptors.unwrap() >= 64, "{resources:?}");
+        assert!(resources.threads.unwrap() >= 2, "{resources:?}");
+        drop(release);
+        worker.join().unwrap().unwrap_err();
+        drop(files);
+    }
+
+    #[test]
+    fn resources_of_an_exited_process_are_unknown() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert_eq!(process_resources(pid), ProcessResources::default());
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

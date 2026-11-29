@@ -20,6 +20,8 @@ import { comparePackageVersions } from "./package-version.mjs";
 import { resolveChannelCommand } from "./dure-cli-channel-launcher.mjs";
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
 import { parsePaneRecoveryDiagnostics } from "./contracts/pane-recovery-diagnostics.mjs";
+import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
+import { processExists } from "./process-exists.mjs";
 
 const DEPRECATED_COMMANDS = new Set(["hebbian-ade", "hebbian-ide"]);
 const MAX_JSON_BYTES = 64 * 1024;
@@ -379,6 +381,7 @@ export async function inspectAppRuntime({
   descriptorPath,
   fetchImpl = loopbackFetch,
   timeoutMs = 2_500,
+  isAlive = processExists,
 }) {
   const rawDescriptor = regularJson(descriptorPath);
   if (!rawDescriptor) {
@@ -410,12 +413,23 @@ export async function inspectAppRuntime({
     timeoutMs,
   );
   if (ping.error || !ping.ok || !pingMatchesFence(ping.body, descriptor.fence)) {
+    // An app whose listener gave up says so in its descriptor, which outlives
+    // the app if it then quits.
+    const localApi = parseLocalApiHealth(rawDescriptor.localApi);
+    const listenerFailed = localApi?.state === "failed" && isAlive(descriptor.public.processId);
     return {
-      state: "stale_descriptor",
+      state: listenerFailed ? "listener_failed" : "stale_descriptor",
       ...descriptor.public,
+      ...(localApi ? { localApi } : {}),
       compatibility: { state: "unavailable", mode: null },
     };
   }
+  const localApi = parseLocalApiHealth(ping.body.localApi);
+  const running = {
+    state: "running",
+    ...descriptor.public,
+    ...(localApi ? { localApi } : {}),
+  };
   const diagnostics = await requestJson(
     fetchImpl,
     `${baseUrl}/diagnostics`,
@@ -427,11 +441,7 @@ export async function inspectAppRuntime({
     timeoutMs,
   );
   if (diagnostics.status === 404) {
-    return {
-      state: "running",
-      ...descriptor.public,
-      compatibility: { state: "unsupported", mode: null },
-    };
+    return { ...running, compatibility: { state: "unsupported", mode: null } };
   }
   const compatibility = normalizeCompatibility(diagnostics.body?.compatibility);
   if (
@@ -441,15 +451,10 @@ export async function inspectAppRuntime({
     diagnostics.body?.schemaVersion !== 1 ||
     !compatibility
   ) {
-    return {
-      state: "running",
-      ...descriptor.public,
-      compatibility: { state: "unavailable", mode: null },
-    };
+    return { ...running, compatibility: { state: "unavailable", mode: null } };
   }
   return {
-    state: "running",
-    ...descriptor.public,
+    ...running,
     webviewDiagnostics: parseWebviewDiagnostics(diagnostics.body.webviewDiagnostics) ?? {
       schemaVersion: 1, state: "unavailable", events: [],
     },
@@ -524,6 +529,9 @@ export function createDiagnosticReport({
         ...identity.steps,
         "An unreachable app is not proof that sessions exited. Hmux compatibility checks the executable, not live session health.",
         "Keep the same Dure executable, app channel and backend selection for these read-only checks. Inspect the affected session with dure inspect <session-id> --workspace <workspace-id> --json.",
+        ...(app.state === "listener_failed" ? [
+          "The app is still running, but it stopped restarting its local API listener after repeated failures; app.localApi.lastFailure says why. Save unsent drafts, then quit and reopen the app to restore it.",
+        ] : []),
         ...(app.state !== "running" ? [
           "Reopen the selected app channel if it is stopped. For a development app, use pnpm app:dev from its owning checkout. A different running channel does not repair this channel.",
           "Managed sessions run independently of the app. Reopening the app reconnects presentation; it does not itself stop those sessions. Save unsent drafts before closing a running app; do not stop Hosts, reset data or create replacement Runs to repair app reachability.",
@@ -614,6 +622,17 @@ function formatRuntimeIdentity(identity) {
   ];
 }
 
+function formatLocalApi(localApi) {
+  if (!localApi) return ["  local_api: unknown"];
+  const failure = localApi.lastFailure;
+  return [
+    `  local_api: ${localApi.state} (restarts ${localApi.restarts}, skipped probes ${localApi.skippedProbes})`,
+    ...(failure ? [
+      `  local_api_last_failure: ${label(failure.reason)} (open descriptors ${label(failure.openDescriptors)}, threads ${label(failure.threads)}, at ${new Date(failure.atUnixMs).toISOString()})`,
+    ] : []),
+  ];
+}
+
 export function formatDiagnosticReport(report) {
   const compatibility = report.app.compatibility;
   const webview = report.app.webviewDiagnostics;
@@ -646,6 +665,7 @@ export function formatDiagnosticReport(report) {
     `  source_revision: ${label(compatibility.detail?.frontendSourceRevision)}`,
     `  worktree_overlay: ${label(compatibility.detail?.frontendWorktreeOverlay)}`,
     `  compatibility: ${compatibility.mode ?? compatibility.state}`,
+    ...formatLocalApi(report.app.localApi),
     "webview:",
     `  state: ${webview?.state ?? "unavailable"}`,
     `  retained_events: ${webview?.events.length ?? 0}`,
