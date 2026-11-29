@@ -21,8 +21,9 @@
  * # Why it stops waiting
  *
  * A restart can outlast the hub's round-trip deadline. The answerer stops
- * watching first and says `in_progress`, so the phone tells the person the
- * switch is still running rather than inviting a second press.
+ * watching inside the deadline the question carries and says `in_progress`,
+ * so the phone tells the person the switch is still running rather than
+ * inviting a second press.
  */
 
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
@@ -32,6 +33,7 @@ import {
 	sessionAccountSwitchable,
 	sessionAccountUsageObservable,
 } from "@/lib/hub/sessionAccount";
+import { answerBy } from "@/lib/hub/roundTripDispatch";
 import type {
 	HubSessionAccountDispatch,
 	HubSessionAccountReply,
@@ -61,15 +63,7 @@ export interface SessionAccountPorts {
 		reply: HubSessionAccountReply,
 	) => Promise<unknown>;
 	readonly now?: () => number;
-	/** How long to watch a switch before answering `in_progress`. */
-	readonly watchDeadlineMs?: number;
 }
-
-/**
- * Stay under the hub's 20 s round-trip deadline, so the phone hears
- * `in_progress` from this side rather than a silent timeout.
- */
-const SWITCH_WATCH_DEADLINE_MS = 15_000;
 
 /** Finished presses kept for retries after a lost answer. Bounded: a press
  * older than the last few is not one a phone is still retrying. */
@@ -129,7 +123,6 @@ export function createHubSessionAccountAnswerer(
 ): (dispatch: HubSessionAccountDispatch) => Promise<void> {
 	const presses = new Map<string, Press>();
 	const now = ports.now ?? Date.now;
-	const deadline = ports.watchDeadlineMs ?? SWITCH_WATCH_DEADLINE_MS;
 
 	async function choices(
 		agent: Agent | undefined,
@@ -152,10 +145,11 @@ export function createHubSessionAccountAnswerer(
 
 	async function watch(
 		settled: Promise<Settled>,
+		until: number,
 	): Promise<Settled | undefined> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const stopped = new Promise<undefined>((resolve) => {
-			timer = setTimeout(() => resolve(undefined), deadline);
+			timer = setTimeout(() => resolve(undefined), Math.max(0, until - now()));
 		});
 		try {
 			return await Promise.race([settled, stopped]);
@@ -166,8 +160,11 @@ export function createHubSessionAccountAnswerer(
 
 	/** Answer from a press. The agent is read again by id: the switch may have
 	 * replaced the session the phone named. */
-	async function answer(press: Press): Promise<HubSessionAccountReply> {
-		const settled = await watch(press.settled);
+	async function answer(
+		press: Press,
+		until: number,
+	): Promise<HubSessionAccountReply> {
+		const settled = await watch(press.settled, until);
 		const agent = ports.agentById(press.agentId);
 		if (!settled) {
 			return {
@@ -184,12 +181,13 @@ export function createHubSessionAccountAnswerer(
 
 	async function decide(
 		dispatch: HubSessionAccountDispatch,
+		until: number,
 	): Promise<HubSessionAccountReply> {
 		const request = dispatch.switch;
 		// A retry of a press already taken reaches that press, even when the
 		// switch has since replaced the session the phone named.
 		const earlier = request ? presses.get(request.action_id) : undefined;
-		if (earlier) return answer(earlier);
+		if (earlier) return answer(earlier, until);
 		const agent = ports.agentForSession(dispatch.session_id);
 		if (!agent) {
 			return refused(
@@ -228,13 +226,14 @@ export function createHubSessionAccountAnswerer(
 			),
 		};
 		remember(request.action_id, press);
-		return answer(press);
+		return answer(press, until);
 	}
 
 	return async (dispatch) => {
+		const until = answerBy(dispatch, now());
 		let reply: HubSessionAccountReply;
 		try {
-			reply = await decide(dispatch);
+			reply = await decide(dispatch, until);
 		} catch (cause) {
 			const settled = failure(cause);
 			reply = refused(settled.detail, settled.code);

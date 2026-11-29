@@ -41,15 +41,20 @@ vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 }));
 
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
+import { answerBy } from "@/lib/hub/roundTripDispatch";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
 const press = {
 	request_id: "start-agent-1",
+	answer_within_ms: 16_000,
 	target_id: "s1 p1",
 	kind_id: "claude",
 	action_id: "act-1",
 };
+
+/** How long the saga is watched for a press that arrives at time 0. */
+const WATCH_MS = answerBy(press, 0);
 
 beforeEach(() => {
 	mocks.handlers.length = 0;
@@ -362,7 +367,7 @@ describe("useHubStartAgent", () => {
 		renderHook(() => useHubStartAgent());
 		mocks.handlers[0]?.({ payload: press });
 
-		await vi.advanceTimersByTimeAsync(15_000);
+		await vi.advanceTimersByTimeAsync(WATCH_MS);
 		expect(mocks.report).toHaveBeenCalledWith(
 			"start-agent-1",
 			expect.objectContaining({ started: false, code: "still_starting" }),
@@ -383,7 +388,7 @@ describe("useHubStartAgent", () => {
 		mocks.handlers[0]?.({ payload: press });
 
 		try {
-			await vi.advanceTimersByTimeAsync(14_999);
+			await vi.advanceTimersByTimeAsync(WATCH_MS - 1);
 			expect(mocks.runSaga).toHaveBeenCalledExactlyOnceWith({
 				receiptId: "sp_1",
 			});
@@ -434,7 +439,7 @@ describe("useHubStartAgent", () => {
 			mocks.handlers[0]?.({ payload: press });
 
 			try {
-				await vi.advanceTimersByTimeAsync(14_800);
+				await vi.advanceTimersByTimeAsync(WATCH_MS - 200);
 				expect(mocks.report).not.toHaveBeenCalled();
 				expect(mocks.receipt).not.toHaveBeenCalled();
 				mocks.receipt.mockResolvedValue({ state: "succeeded", steps: [] });
@@ -452,7 +457,7 @@ describe("useHubStartAgent", () => {
 		},
 	);
 
-	it.each([0, 15_000])(
+	it.each([0, WATCH_MS])(
 		"observes a runner rejection after %i ms without reporting twice",
 		async (elapsed) => {
 			vi.useFakeTimers();
