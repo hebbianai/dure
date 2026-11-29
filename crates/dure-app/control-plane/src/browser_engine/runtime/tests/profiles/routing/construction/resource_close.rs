@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 
 #[tokio::test]
 #[ignore = "requires the pinned native engine and Chromium paths"]
@@ -234,7 +235,6 @@ async fn unconfirmed_pending_browser_close_retains_the_same_child_for_retry() {
 #[tokio::test]
 #[ignore = "requires the pinned native engine and Chromium paths"]
 async fn resource_close_waits_for_chromium_before_its_endpoint_is_announced() {
-    use std::os::unix::fs::PermissionsExt;
     let config = NativeBrowserEngineConfig::pinned(
         Path::new(&std::env::var("DURE_BROWSER_TEST_BINARY").unwrap()),
         Path::new(&std::env::var("DURE_BROWSER_TEST_CHROMIUM").unwrap()),
@@ -255,16 +255,14 @@ async fn resource_close_waits_for_chromium_before_its_endpoint_is_announced() {
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     // exec preserves the original child: the resource must wait for its actual
     // Chromium endpoint and retire that same process, including this startup gap.
-    std::fs::write(
+    write_fixture_executable(
         &executable,
         format!(
             "#!/bin/sh\nprintf started > {}\nsleep 1\nexec {} \"$@\"\n",
             quote(&marker),
             quote(&config.chromium)
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let evidence: Result<_, BrowserRuntimeError> = async {
         let mut delayed = config.clone();
         delayed.chromium = executable;

@@ -24,11 +24,10 @@ struct NativeRecovery {
 /// Host knows its conversation.
 async fn native_recovery(key: &str) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 300\n",
-    )
-    .unwrap();
+    );
     make_fixture_mutation_authority(&mut state);
     let directory = state
         .descriptor
@@ -508,6 +507,86 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
     .unwrap();
 }
 
+/// The Work detail's account switch on a signed-out terminal agent: the
+/// default Preserve switch is refused while the provider asks a question, and
+/// moves the same conversation to the chosen account once it is stopped at
+/// its sign-in.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        ..
+    } = native_recovery("manual-sign-in").await;
+    let body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        target_execution_profile: Some(accounts[1].execution_profile()),
+        target_launch_selection: None,
+    };
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    let error = agent_runtime_transition_apply::apply(&state, "question-switch", body.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_source_busy", "{error:?}");
+    assert_eq!(hmux.requests().len(), 1);
+
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    state_reporter::report_sign_in_gate(&hmux, &source);
+    let original = hmux.session(&source);
+    let receipt = agent_runtime_transition_apply::apply(&state, "signed-out-switch", body)
+        .await
+        .unwrap();
+    let projection = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(projection["selectionRevision"], 2, "{projection}");
+    assert_eq!(projection["providerConversationRef"], CONVERSATION);
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.execution_profile, accounts[1].execution_profile());
+    let requests = hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].provider_conversation_ref.as_deref(),
+        Some(CONVERSATION),
+        "the chosen account resumes the same conversation"
+    );
+    RealHmux::assert_exited(&original).await;
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-manual-sign-in-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 async fn a_person_who_resumed_first_supersedes_the_attempt() {
     let NativeRecovery {
         hmux,
@@ -852,11 +931,10 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("failed-turn-native-agent").unwrap();
     let source = launch(&state, &hmux, "failed-turn-native-source").await;

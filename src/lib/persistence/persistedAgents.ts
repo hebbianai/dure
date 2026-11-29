@@ -1,6 +1,7 @@
 import { parseAgentCanonicalSpawnV1 } from "@/lib/agents/agentCanonicalSpawn";
 import { normalizeAgentDisplayName } from "@/lib/agents/agentDisplayName";
 import { parseAgentRunParentV1 } from "@/lib/agents/agentRunParent";
+import { parseAgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { initialAgentRuntimeBinding } from "@/lib/agents/agentLaunchCredential";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { normalizeAgentInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -65,13 +66,16 @@ export function normalizePersistedAgents(
 		const {
 			canonicalSpawn: rawCanonicalSpawn,
 			runParent: rawRunParent,
+			managerChoice: rawManagerChoice,
 			notificationsMuted: rawNotificationsMuted,
 			...persistedAgent
 		} = agent;
 		const canonicalSpawn = parseAgentCanonicalSpawnV1(rawCanonicalSpawn);
 		if (hasCanonicalSpawn && !canonicalSpawn) return undefined;
-		// A malformed parent only ungroups the Agent; the record stays.
+		// A malformed parent or manager choice only drops that fact; the record
+		// stays.
 		const runParent = parseAgentRunParentV1(rawRunParent);
+		const managerChoice = parseAgentManagerChoiceV1(rawManagerChoice);
 		const rawBinding = agent.runtimeBinding;
 		const rawInteractionProfile = agent.interactionProfile;
 		let runtimeBinding = normalizedAgentRuntimeBinding(rawBinding);
@@ -140,6 +144,7 @@ export function normalizePersistedAgents(
 			...persistedAgent,
 			...(canonicalSpawn ? { canonicalSpawn } : {}),
 			...(runParent ? { runParent } : {}),
+			...(managerChoice ? { managerChoice } : {}),
 			displayName: normalizeAgentDisplayName(agent.name, agent.displayName),
 			// Only an explicit true mutes; anything else reads as never muted.
 			...(rawNotificationsMuted === true

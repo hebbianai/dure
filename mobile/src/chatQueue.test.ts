@@ -95,13 +95,22 @@ describe("editing and giving text back", () => {
 });
 
 describe("deliveryDue", () => {
-  it("delivers only a queued prompt, one at a time, to an idle agent", () => {
+  it("delivers only a queued prompt, one at a time, to an agent that takes it", () => {
     expect(deliveryDue(queued(), "idle", false)).toBe(true);
+    expect(deliveryDue(queued(), "while_working", false)).toBe(true);
     expect(deliveryDue(undefined, "idle", false)).toBe(false);
     expect(deliveryDue(queued(), "idle", true)).toBe(false);
-    for (const readiness of ["working", "attention", "starting", "exited", "unknown"] as const) {
-      expect(deliveryDue(queued(), readiness, false)).toBe(false);
-    }
+    expect(deliveryDue(queued(), "while_working", true)).toBe(false);
+    expect(deliveryDue(queued(), "later", false)).toBe(false);
+    expect(deliveryDue(queued(), "later", false, true)).toBe(false);
+  });
+
+  /** Runtime records arrive with every step of a turn; each must not ask again. */
+  it("tries a prompt kept during a turn again only on the retry floor, or at idle", () => {
+    const kept = { ...queued(), wait: "not_idle" as const };
+    expect(deliveryDue(kept, "while_working", false)).toBe(false);
+    expect(deliveryDue(kept, "while_working", false, true)).toBe(true);
+    expect(deliveryDue(kept, "idle", false)).toBe(true);
   });
 });
 

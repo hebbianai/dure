@@ -9,6 +9,7 @@ import {
 	restingSince,
 } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { NEEDS_PERSON_DISPLAY_STATES } from "@/lib/agents/needsPerson";
 
 const NOW = 10 * IDLE_AFTER_MS;
 
@@ -53,6 +54,16 @@ describe("nextRestSightings", () => {
 			expect(watch([[{ key: "a", state, activityAt: 0 }], 100]).get("a")).toEqual({
 				kind: "busy",
 			});
+		}
+	});
+
+	it("never rests an agent that waits for a person, a signed-out one included", () => {
+		expect(NEEDS_PERSON_DISPLAY_STATES.has("signedOut")).toBe(true);
+		for (const state of NEEDS_PERSON_DISPLAY_STATES) {
+			const facts = { key: "a", state: state as AgentDisplayState, activityAt: 0 };
+			const sighting = watch([[facts], IDLE_AFTER_MS * 2]).get("a");
+			expect(sighting, state).toEqual({ kind: "busy" });
+			expect(restingSince(facts, sighting), state).toBeUndefined();
 		}
 	});
 

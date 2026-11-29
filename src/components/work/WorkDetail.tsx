@@ -7,8 +7,17 @@ import {
 	Pin,
 	X,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useMemo } from "react";
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	useCallback,
+	useMemo,
+	useState,
+} from "react";
+import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentRow } from "@/components/agents/AgentRow";
+import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
+import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
 import {
 	useAgentRegistryHydrated,
 	useIndexedAgent,
@@ -29,9 +38,11 @@ import {
 	workShellRowFacts,
 	type WorkShellEntry,
 } from "@/components/work/useWorkView";
+import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import { focusWorkListRow, workListIn } from "@/lib/work/workListFocus";
@@ -122,6 +133,58 @@ function WorkAgentColumn({
 	);
 }
 
+/** An SSH agent signs in on its host from a terminal in its pane's dock,
+ * which the Work detail has none of; its pane's toolbar offers the switch. */
+function signsInOnItsHost(agent: Agent): boolean {
+	return (
+		isHmuxPaneBinding(agent.runtimeBinding) &&
+		agent.runtimeBinding.source === "ssh"
+	);
+}
+
+/** The account control the agent's pane offers, shown while the agent is
+ * signed out: a switch moves its conversation to a signed-in account, the
+ * other way out besides signing in again in its terminal. It stays mounted,
+ * and whenever the pane's toolbar must show it (`mustShow`: a pending switch,
+ * a failure or an open menu) it shows here too, signed in or not. So a
+ * sign-in in the terminal does not cut a switch off mid-flow, and a switch
+ * started from the pane reads the same here. */
+function WorkAccountSwitch({
+	agent,
+	signedOut,
+}: {
+	agent: Agent;
+	signedOut: boolean;
+}) {
+	const [transitioning, setTransitioning] = useState(false);
+	const [menuOpen, setMenuOpen] = useState(false);
+	const port = useMemo(
+		() => ({
+			...agentCredentialPort(agent.id),
+			menu: { open: menuOpen, onOpenChange: setMenuOpen },
+		}),
+		[agent.id, menuOpen],
+	);
+	const account = useAgentAccountSwitch({
+		agent,
+		binding: isHmuxPaneBinding(agent.runtimeBinding)
+			? agent.runtimeBinding
+			: undefined,
+		port,
+		transitioning,
+		setTransitioning,
+	});
+	if (!account.switcher) return null;
+	return (
+		<>
+			{(signedOut || account.mustShow) && (
+				<AgentCredentialSwitcher {...account.switcher} />
+			)}
+			{account.dialog}
+		</>
+	);
+}
+
 function WorkAgentDetail({
 	agent,
 	column,
@@ -138,6 +201,7 @@ function WorkAgentDetail({
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
 	const spaceName = useAgentRevealSpaceNames(agentIds, "pane").get(agent.id);
 	const placement = useAgentAttentionPlacement(agent.id, dayStart);
+	const { state } = useAgentDisplayState(agent);
 	const manager = relations.managerOf(agent.id);
 	// The breadcrumb names the agents above, so the row itself names none.
 	const facts = useAgentRowFacts(agent.id, {
@@ -170,6 +234,14 @@ function WorkAgentDetail({
 					actions={
 						<WorkDetailActions
 							column={column}
+							account={
+								!signsInOnItsHost(agent) && (
+									<WorkAccountSwitch
+										agent={agent}
+										signedOut={state === "signedOut"}
+									/>
+								)
+							}
 							actions={[
 								...(openLargeWindow
 									? [
@@ -214,14 +286,17 @@ interface WorkDetailAction {
 }
 
 /** A detail's controls at its card's trailing edge: its own first, then its
- * column's, ending with the one that closes it. Icons with tooltips and
- * accessible names, so the header spends no line on them. */
+ * account control when it shows (`WorkAccountSwitch`), then its column's,
+ * ending with the one that closes it. Icons with tooltips and accessible
+ * names, so the header spends no line on them. */
 function WorkDetailActions({
 	column,
 	actions,
+	account,
 }: {
 	column: WorkDetailColumnPlace;
 	actions: readonly WorkDetailAction[];
+	account?: ReactNode;
 }) {
 	return (
 		<>
@@ -230,6 +305,7 @@ function WorkDetailActions({
 					<Icon />
 				</IconButton>
 			))}
+			{account}
 			<WorkColumnActions column={column} className="ms-1.5" />
 		</>
 	);

@@ -16,6 +16,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.detail.openLargeWindow": "Open in a large window",
 	"work.detail.managers": "Managed by",
 	"work.detail.alsoManagedBy": "Also managed by",
+	"work.detail.relationSource.personChosen": "you put it there",
 	"work.detail.relationSource.runParentAgent": "started its Run",
 	"work.detail.relationSource.runParentSession": "owns its Run’s parent session",
 	"work.detail.relationSource.runParentRecorded": "owned that session when its Run opened",

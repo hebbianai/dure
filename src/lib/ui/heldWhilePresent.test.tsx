@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
 
@@ -9,9 +10,12 @@ import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
 function Region({
 	order,
 	gone = [],
+	menu = false,
 }: {
 	order: readonly string[];
 	gone?: readonly string[];
+	/** A menu a row opened, portaled outside the region. */
+	menu?: boolean;
 }) {
 	const { value, region, presence } = useHeldWhilePresent(order);
 	return (
@@ -23,6 +27,7 @@ function Region({
 					</button>
 				),
 			)}
+			{menu && createPortal(<div data-testid="menu">menu</div>, document.body)}
 		</div>
 	);
 }
@@ -52,6 +57,22 @@ describe("useHeldWhilePresent", () => {
 		act(() => {
 			fireEvent.pointerLeave(region);
 		});
+		expect(shown()).toEqual(["b", "a"]);
+	});
+
+	it("lets go while the pointer is in a menu a row opened, and holds again back on the rows", () => {
+		const { rerender } = render(<Region order={["a", "b"]} menu />);
+		const region = screen.getByTestId("region");
+		fireEvent.pointerEnter(region);
+		rerender(<Region order={["b", "a"]} menu />);
+		expect(shown()).toEqual(["a", "b"]);
+		// React bubbles the portal's pointer events to the region.
+		act(() => {
+			fireEvent.pointerOver(screen.getByTestId("menu"));
+		});
+		expect(shown()).toEqual(["b", "a"]);
+		fireEvent.pointerOver(screen.getAllByRole("button")[0]);
+		rerender(<Region order={["c", "b", "a"]} menu />);
 		expect(shown()).toEqual(["b", "a"]);
 	});
 

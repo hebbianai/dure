@@ -43,14 +43,13 @@ impl DelegateCheckout {
             })
             .await
             .unwrap();
-        fs::write(
+        write_fixture_executable(
             root.path().join("codex-fixture"),
             format!(
                 "#!/bin/sh\nprintf 'started\\n' >> '{}'\nexec /bin/cat\n",
                 root.path().join("provider-starts").display(),
             ),
-        )
-        .unwrap();
+        );
         let hmux = RealHmux::install(root, &mut state);
         // This fixture exercises actual launch/claim admission, not provider
         // prompt semantics. Preserve the existing deterministic prompt ports.
@@ -647,6 +646,7 @@ fn report_worker_state(
             background_work: false,
             startup_gate: None,
             turn_failure: None,
+            resolved_startup_gate: None,
         },
         fence,
     )
@@ -835,8 +835,7 @@ async fn delegated_worker_failed_launch_releases_only_its_checkout_claim_real_hm
     // Select a separate failing executable for the worker. Rewriting the
     // coordinator's script can truncate it before its shell reads the body.
     let worker_program = fixture.hmux.root.join("failed-worker-fixture");
-    fs::write(&worker_program, "#!/missing/qa-interpreter\n").unwrap();
-    fs::set_permissions(&worker_program, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&worker_program, "#!/missing/qa-interpreter\n");
     fixture.state.agent_providers = Arc::new(provider_extension::test_agent_provider_registry(
         worker_program.to_str().unwrap(),
     ));

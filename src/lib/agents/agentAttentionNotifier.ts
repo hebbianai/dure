@@ -64,6 +64,11 @@ const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificat
   // follows its work, and the person hears from the manager.
   done: { pref: "agentDone", suppressWhenVisible: true, dispatchedWorkers: false, managedAgents: "managedAgentDone", phone: "done" },
   input: { pref: "agentDone", suppressWhenVisible: true, dispatchedWorkers: false, managedAgents: null, phone: "input" },
+  // A signed-out agent cannot go on by itself, a dispatched worker or a
+  // managed one included: only a person can sign it in. Phones hear it on
+  // the input push, whose body is generic, under the same "all" preference
+  // that hears a question.
+  signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: "input" },
   exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: null },
   // `dure notify`: the text is shown nowhere else, so a visible pane does not
   // hide it, and a dispatched worker sent it on purpose. The phone takes it
@@ -144,11 +149,17 @@ function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotification
 }
 
 /** 에피소드 kind → 알림 본문. 순수 함수 — 테스트 대상. The desktop's
- *  turn copy already names both a finished turn and a wait for input. */
+ *  turn copy already names both a finished turn and a wait for input; a
+ *  sign-out says what the Work detail and the phone card say. */
+const EPISODE_NOTIFICATION_BODY: Readonly<Record<AttentionEpisodeKind, string>> = {
+  approval: "agents.attention.approvalNeeded",
+  signIn: "agents.status.signedOutGuidance",
+  done: "agents.attention.turnFinished",
+  input: "agents.attention.turnFinished",
+};
+
 export function episodeNotificationBody(kind: AttentionEpisodeKind): string {
-  return kind === "approval"
-    ? t("agents.attention.approvalNeeded")
-    : t("agents.attention.turnFinished");
+  return t(EPISODE_NOTIFICATION_BODY[kind]);
 }
 
 /**

@@ -17,14 +17,13 @@ async fn native_run_rehost_uses_real_hmux() {
 async fn run_then_rehost(conversation: Option<&str>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let starts = root.path().join("provider-starts");
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         format!(
             "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\" END >> '{}'\nexec sleep 120\n",
             starts.display()
         ),
-    )
-    .unwrap();
+    );
     let repository = crate::workspace_git::tests::repository().await;
     let project_root = repository.path().canonicalize().unwrap();
     let setup_marker = root.path().join("setup-runs");
@@ -137,6 +136,7 @@ async fn run_then_rehost(conversation: Option<&str>) {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    resolved_startup_gate: None,
                 },
                 source_fence,
             )

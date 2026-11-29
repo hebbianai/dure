@@ -191,7 +191,7 @@ fn apply_serialized_input(
                 .host
                 .lock()
                 .ok()
-                .and_then(|host| host.program_reports_blocked(&state.fence).ok())
+                .and_then(|host| host.terminal_dialog_open(&state.fence).ok())
                 .unwrap_or(false)
         });
         #[cfg(feature = "terminal-state-stream")]

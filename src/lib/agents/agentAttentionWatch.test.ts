@@ -147,6 +147,51 @@ describe("deriveAttentionResolution", () => {
     expect(r.consumedArms).toEqual(["sess-a"]);
   });
 
+  it("names a sign-out as its own signIn kind, once per episode", () => {
+    const signedOut = src("a", {
+      heuristic: "waiting",
+      hmux: {
+        lifecycle: "running",
+        activity: "waiting",
+        attention: "input_required",
+        attentionId: "attention-7",
+        startupGate: "login",
+      },
+    });
+    const r = deriveAttentionResolution(prev({ a: "working" }), [signedOut], { "sess-a": true });
+    expect(r.displayStates.a).toBe("signedOut");
+    expect(r.bumps).toEqual([
+      expect.objectContaining({ agentId: "a", kind: "signIn" }),
+    ]);
+    const again = deriveAttentionResolution(prev({ a: "signedOut" }), [signedOut], {});
+    expect(again.bumps).toEqual([]);
+  });
+
+  it("opens a sign-in episode after any other wait for a person", () => {
+    for (const before of ["blocked", "input", "error"] as const) {
+      const r = deriveAttentionResolution(
+        prev({ a: before }),
+        [
+          src("a", {
+            heuristic: "waiting",
+            hmux: {
+              lifecycle: "running",
+              activity: "waiting",
+              attention: "input_required",
+              attentionId: "attention-9",
+              startupGate: "login",
+            },
+          }),
+        ],
+        {},
+      );
+      expect(r.displayStates.a).toBe("signedOut");
+      expect(r.bumps, before).toEqual([
+        expect.objectContaining({ agentId: "a", kind: "signIn" }),
+      ]);
+    }
+  });
+
   it("announces a provider approval that replaces the Host's wait for a terminal dialog", () => {
     const running = { lifecycle: "running" as const, activity: "waiting" as const };
     const dialog = {

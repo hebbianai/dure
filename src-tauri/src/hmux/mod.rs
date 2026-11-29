@@ -551,6 +551,10 @@ pub struct AgentStateReportRequest {
     /// older Hosts get the report without it.
     #[serde(default)]
     pub startup_gate: Option<hmux_client::AgentStartupGate>,
+    /// The startup gate the provider moved past, such as a sign-in that
+    /// succeeded; older Hosts get the plain waiting report.
+    #[serde(default)]
+    pub resolved_startup_gate: Option<hmux_client::AgentStartupGate>,
 }
 
 impl fmt::Debug for AgentStateReportRequest {
@@ -571,6 +575,7 @@ impl fmt::Debug for AgentStateReportRequest {
             .field("approval_request", &self.approval_request)
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
+            .field("resolved_startup_gate", &self.resolved_startup_gate)
             .finish()
     }
 }
@@ -778,6 +783,11 @@ pub struct ObserverAgentRuntimeState {
     /// older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<ObserverHeldPrompts>,
+    /// The gate the provider is stopped at, such as an expired sign-in
+    /// (`login`). Only beside `input_required`; omitted otherwise and by
+    /// older Hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_gate: Option<&'static str>,
     /// Why the Host reports `input_required` itself, such as a dialog the
     /// program shows in its terminal. Only beside `input_required`; omitted
     /// otherwise and by older Hosts.
@@ -1419,6 +1429,7 @@ impl HmuxManager {
             approval_request,
             turn_failure,
             startup_gate,
+            resolved_startup_gate,
         } = request;
         validate_identifier("session id", &session_id)
             .map_err(report_request_failure)?;
@@ -1545,6 +1556,7 @@ impl HmuxManager {
             startup_gate,
             approval_request,
             turn_failure,
+            resolved_startup_gate,
         };
         if report
             .conversation_identity
@@ -1675,6 +1687,7 @@ impl HmuxManager {
                     background_work: false,
                     startup_gate: None,
                     turn_failure: None,
+                    resolved_startup_gate: None,
                 },
                 expected_fence,
             )
@@ -2384,6 +2397,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
             count: held.count,
             since_unix_ms: held.since_unix_ms,
         }),
+        startup_gate: state.startup_gate.map(hmux_client::AgentStartupGate::as_str),
         // A reason this app does not know is a plain input wait: omitted.
         input_reason: state
             .input_reason
@@ -2748,6 +2762,33 @@ mod tests {
     }
 
     #[test]
+    fn agent_runtime_state_projection_carries_the_sign_in_gate() {
+        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            approval_request: None,
+            terminal_epoch: "epoch-1".into(),
+            revision: "9".into(),
+            observed_through_output_seq: "42".into(),
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            attention_id: Some("attention-9".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            progress: None,
+            turn_completed_count: "3".into(),
+            program_status: None,
+            background_work: false,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: Some(hmux_client::AgentStartupGate::Login),
+            input_reason: None,
+        });
+        assert_eq!(
+            serde_json::to_value(projected).unwrap()["startupGate"],
+            "login"
+        );
+    }
+
+    #[test]
     fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
         let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
             approval_request: None,
@@ -2881,6 +2922,7 @@ mod tests {
             approval_request: None,
             turn_failure: None,
             startup_gate: None,
+            resolved_startup_gate: None,
         };
 
         let debug = format!("{request:?}");

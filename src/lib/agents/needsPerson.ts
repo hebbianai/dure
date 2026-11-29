@@ -3,14 +3,19 @@
 // map this module derives; a second inline rule would let them disagree.
 //
 // "Needs a person" is limited to what only a person can resolve: an approval,
-// an answer, an error, or a provider that exited on its own. An error the
+// an answer, a sign-in, an error, or a provider that exited on its own. An error the
 // backend continues by itself after its usage limit resets needs no one
 // while that wait lasts. Nothing here is
 // persisted, answered or acknowledged. The module imports no store, i18n or
 // React, so the phone's build can share it.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
-export type NeedsPersonReason = "approval" | "input" | "error" | "unexpected_exit";
+export type NeedsPersonReason =
+	| "approval"
+	| "input"
+	| "sign_in"
+	| "error"
+	| "unexpected_exit";
 
 export interface NeedsPerson {
 	readonly reason: NeedsPersonReason;
@@ -25,18 +30,28 @@ export interface NeedsPerson {
 /** Agent id → why a person is needed. Agents that need no one are absent. */
 export type NeedsPersonMap = ReadonlyMap<string, NeedsPerson>;
 
-/** Display states that require a person (error · blocked · input). */
+/** Display states that require a person (error · blocked · input ·
+ * signedOut). */
 export const NEEDS_PERSON_DISPLAY_STATES: ReadonlySet<string> = new Set([
 	"error",
 	"blocked",
 	"input",
+	"signedOut",
 ]);
+
+/** Whether an agent in this display state waits for a person: an approval,
+ * a question or a dialog, a sign-in, or an error. Anything that acts on the
+ * agent without asking (a conversion that stops its provider) must not run
+ * through that wait. */
+export function waitsForPerson(displayState: string | undefined): boolean {
+	return displayState !== undefined && NEEDS_PERSON_DISPLAY_STATES.has(displayState);
+}
 
 /** Every display state that needs a person, named for the person. Covering
  * NEEDS_PERSON_DISPLAY_STATES exactly is a tested contract. */
 export const NEEDS_PERSON_REASON_BY_STATE: Readonly<
 	Partial<Record<AgentDisplayState, Exclude<NeedsPersonReason, "unexpected_exit">>>
-> = { blocked: "approval", input: "input", error: "error" };
+> = { blocked: "approval", input: "input", signedOut: "sign_in", error: "error" };
 
 /** The runtime's typed cause for a managed provider that exited at its
  * sign-in screen. Copy keys on this code, never on the summary prose. */
@@ -105,11 +120,9 @@ export function needsPersonOf(input: NeedsPersonInput): NeedsPerson | undefined 
 				: {}),
 		};
 	}
-	const reason =
-		input.displayState !== undefined &&
-		NEEDS_PERSON_DISPLAY_STATES.has(input.displayState)
-			? NEEDS_PERSON_REASON_BY_STATE[input.displayState as AgentDisplayState]
-			: undefined;
+	const reason = waitsForPerson(input.displayState)
+		? NEEDS_PERSON_REASON_BY_STATE[input.displayState as AgentDisplayState]
+		: undefined;
 	// The failed turn continues by itself; a question or an approval still
 	// waits for a person.
 	if (!reason || (reason === "error" && input.continuesAtMs !== undefined)) {

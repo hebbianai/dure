@@ -19,14 +19,13 @@ fn attempt(body: &Value) -> String {
 async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let emit = root.path().join("emit-idle-output");
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         format!(
             "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'idle status\\n'\nexec sleep 300\n",
             emit.display()
         ),
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("retained-idle-agent").unwrap();
@@ -205,11 +204,10 @@ enum CredentialState {
 
 async fn legacy_credential_target(credential: CredentialState) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 300\n",
-    )
-    .unwrap();
+    );
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();

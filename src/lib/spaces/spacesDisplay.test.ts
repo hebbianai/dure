@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveAgentDisplayFromTiers } from "@/lib/agents/agentStateModel";
-import {
-  compareUnopenedAgents,
-  DISPLAY_RANK,
-  latestAgentActivity,
-} from "@/lib/spaces/spacesDisplay";
+import { compareUnopenedAgents, latestAgentActivity } from "@/lib/spaces/spacesDisplay";
+import { SPACES_STATUS_RANK } from "@/lib/spaces/spacesViewOptions";
 
 describe("resolveAgentDisplayFromTiers", () => {
   it("prefers hmux semantic state over heuristic", () => {
@@ -34,8 +31,10 @@ describe("compareUnopenedAgents", () => {
   });
 
   it("ranks attention above working", () => {
-    expect(DISPLAY_RANK.blocked).toBeLessThan(DISPLAY_RANK.input);
-    expect(DISPLAY_RANK.input).toBeLessThan(DISPLAY_RANK.working);
+    expect(SPACES_STATUS_RANK.blocked).toBeLessThan(SPACES_STATUS_RANK.input);
+    expect(SPACES_STATUS_RANK.signedOut).toBeLessThan(SPACES_STATUS_RANK.input);
+    expect(SPACES_STATUS_RANK.input).toBeLessThan(SPACES_STATUS_RANK.working);
+    expect(SPACES_STATUS_RANK.exited).toBeLessThan(SPACES_STATUS_RANK.unknown);
     const blocked = { ...base, unread: false, state: "blocked" as const };
     const working = { ...base, unread: false, state: "working" as const, name: "b" };
     expect(compareUnopenedAgents(blocked, working)).toBeLessThan(0);

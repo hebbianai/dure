@@ -78,6 +78,13 @@ pub struct HubCatalogEntry {
     /// never sends the answer to a desktop that predates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_answer: bool,
+    /// This desktop asks the session's Host to take an `AgentPromptV1`
+    /// during a turn too, as typed input: the provider's prompt takes input
+    /// while it works and the Host negotiates that. The Host still admits
+    /// or refuses each prompt. Its own flag, so a phone never sends during a
+    /// turn to a desktop whose answer would only be `not_idle`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_while_working: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -176,6 +183,13 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// The agent's account is signed out: it waits for someone to sign it
+    /// in, or for recovery to move it to another account. It rides beside
+    /// `display_state: "input"`, the wait an older phone already lists as
+    /// needing a person, so that phone keeps showing it. Absent from older
+    /// desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<bool>,
     /// The agent waits on a dialog its program shows in its terminal, which
     /// its provider never asked about (the Host's `input_required` with the
     /// reason `terminal_dialog`). It is answered in that terminal, not with
@@ -596,6 +610,21 @@ mod tests {
         assert!(!older.approval_answer);
     }
 
+    /// Like `approval_answer`: optional both ways.
+    #[test]
+    fn the_prompt_while_working_flag_is_optional_both_ways() {
+        let mut served = catalog();
+        served.sessions[0].conversation = true;
+        served.sessions[0].prompt_while_working = true;
+        let encoded = encode(&served).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), served);
+
+        let without = serde_json::to_value(entry()).unwrap();
+        assert!(without.get("prompt_while_working").is_none());
+        let older: HubCatalogEntry = serde_json::from_value(without).unwrap();
+        assert!(!older.prompt_while_working);
+    }
+
     /// Who manages whom travels as two Agent ids under the names the phone's
     /// shared presentation type reads, and an older desktop's presentation
     /// reads as "no relation known".
@@ -702,6 +731,28 @@ mod tests {
         );
     }
 
+    /// A sign-out travels beside the input wait older phones show, under the
+    /// name the phone's shared presentation type reads.
+    #[test]
+    fn a_sign_out_rides_beside_the_input_wait() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("input".into()),
+            signed_out: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "input", "signedOut": true })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
+        assert_eq!(older.signed_out, None);
+    }
+
     /// The failure summary is optional both ways: an older desktop sends
     /// none, which a newer phone reads as "no exit recorded", and an entry
     /// without one writes nothing an older phone could trip on.
@@ -780,6 +831,7 @@ mod tests {
             conversation: false,
             background_work: false,
             approval_answer: false,
+            prompt_while_working: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

@@ -717,6 +717,12 @@ export interface HubProbeSession extends RemoteSession {
    * (`AgentApprovalAnswerV1`). Missing from older computers.
    */
   approval_answer?: boolean;
+  /**
+   * The computer asks this session's Host to take a prompt during a turn too
+   * (`AgentPromptV1`), as typed input. Missing from older computers, from
+   * Hosts that predate it and for agents that take input only when idle.
+   */
+  prompt_while_working?: boolean;
   box_id: string;
   box_label: string;
 }

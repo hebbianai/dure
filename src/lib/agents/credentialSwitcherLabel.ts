@@ -1,0 +1,91 @@
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { t } from "@/lib/i18n";
+import type { AccountProfile, DeferredCredentialSwitchIntentV1 } from "@/types";
+
+type CredentialSwitcherState =
+	| "switching"
+	| "error"
+	| "pending"
+	| "ready";
+
+/** What a pane's account trigger says about its switch, in one place. */
+export interface CredentialSwitcherLabel {
+	state: CredentialSwitcherState;
+	/** Full sentence: the accessible name, tooltip and menu header. */
+	description: string;
+	/** Visible words that never fold: only a running or failed switch. */
+	status?: string;
+	/** The account the trigger shows, "→ Work" while a switch waits. Absent
+	 * beside status words: they fill the capped trigger on their own, and the
+	 * name would only show as a clipped fragment. */
+	account?: string;
+	/** A switch waits for the turn to end (or failed to apply). */
+	scheduled: boolean;
+}
+
+interface CredentialSwitcherLabelInput {
+	switching: boolean;
+	failure?: string;
+	pending?: Pick<
+		DeferredCredentialSwitchIntentV1,
+		"targetCredentialId" | "lastError"
+	>;
+	accounts: readonly Pick<AccountProfile, "id" | "name">[];
+	currentAccount?: Pick<AccountProfile, "name">;
+	/** The sentence when no switch is running, waiting or failed. */
+	restingDescription: string;
+}
+
+/** A waiting switch names its target, not the words "switch pending": the
+ * target is the one fact the trigger has room for (#985). */
+export function credentialSwitcherLabel({
+	switching,
+	failure,
+	pending,
+	accounts,
+	currentAccount,
+	restingDescription,
+}: CredentialSwitcherLabelInput): CredentialSwitcherLabel {
+	const failureDescription = credentialSwitchFailureDescription(failure);
+	const pendingError = credentialSwitchFailureDescription(pending?.lastError);
+	const target = pending && accountName(pending.targetCredentialId, accounts);
+	const state: CredentialSwitcherState = switching
+		? "switching"
+		: failureDescription || pendingError
+			? "error"
+			: pending
+				? "pending"
+				: "ready";
+	const status = switching
+		? t("agents.account.switchInProgress")
+		: state === "error"
+			? t("agents.account.switchFailed")
+			: undefined;
+	return {
+		state,
+		description: switching
+			? t("agents.account.switchInProgress")
+			: failureDescription
+				? `${t("agents.account.switchFailed")}: ${failureDescription}`
+				: pendingError
+					? t("agents.account.scheduleSwitchFailed", { error: pendingError })
+					: target
+						? t("agents.account.switchAfterTurn", { name: target })
+						: restingDescription,
+		status,
+		account: status
+			? undefined
+			: target
+				? t("agents.account.switchTarget", { name: target })
+				: (currentAccount?.name ?? t("common.default")),
+		scheduled: target !== undefined,
+	};
+}
+
+function accountName(
+	id: string | null,
+	accounts: CredentialSwitcherLabelInput["accounts"],
+): string {
+	if (id === null) return t("common.default");
+	return accounts.find((account) => account.id === id)?.name ?? id;
+}

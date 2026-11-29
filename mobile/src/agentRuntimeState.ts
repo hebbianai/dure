@@ -10,8 +10,12 @@
  */
 
 import { type AgentApprovalRequest, parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import { type AgentStartupGate, parseStartupGate } from "@/lib/agents/startupGate";
 
 export type AgentAttention = "none" | "input_required" | "approval_required" | "error";
+
+/** What the running program reports about itself (OSC 7501), as the Host relays it. */
+export type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error";
 
 export interface AgentRuntimeState {
   readonly lifecycle: "starting" | "running" | "exited";
@@ -33,17 +37,41 @@ export interface AgentRuntimeState {
    * Missing from older computers, and for prompts that are not a plain approval.
    */
   readonly approvalRequest?: AgentApprovalRequest;
+  /**
+   * `login` when the agent's account is signed out (its sign-in is missing or
+   * expired) and it runs nothing until someone signs in. Only beside
+   * `input_required`; missing from older computers.
+   */
+  readonly startupGate?: AgentStartupGate;
+  /**
+   * What the running program last reported about itself. The Host admits a
+   * prompt during a turn only while it says `working`. Missing from older
+   * computers, from programs that report nothing, and when the state is one
+   * this build does not know.
+   */
+  readonly programStatus?: ProgramStatusState;
 }
 
 /**
- * The identity of the approval a state waits on, or none. The Host names
- * every approval; if one ever arrives unnamed, its revision keeps it distinct
- * from the last one rather than letting it ride on that one's proof or
- * notice. The one rule for both the Face ID gate and the notifier.
+ * The identity of the wait a state raised. The Host names every one; if one
+ * ever arrives unnamed, its revision keeps it distinct from the last one
+ * rather than letting it ride on that one's proof or notice.
+ */
+function waitIdentity(state: AgentRuntimeState): string {
+  return state.attentionId ?? `revision:${state.revision}`;
+}
+
+/**
+ * The identity of the approval a state waits on, or none. The one rule for
+ * both the Face ID gate and the notifier.
  */
 export function approvalIdentity(state: AgentRuntimeState): string | undefined {
-  if (state.attention !== "approval_required") return undefined;
-  return state.attentionId ?? `revision:${state.revision}`;
+  return state.attention === "approval_required" ? waitIdentity(state) : undefined;
+}
+
+/** The identity of the sign-in a state waits on, or none. */
+export function signInIdentity(state: AgentRuntimeState): string | undefined {
+  return state.startupGate === undefined ? undefined : waitIdentity(state);
 }
 
 const LIFECYCLES: ReadonlySet<AgentRuntimeState["lifecycle"]> = new Set([
@@ -56,6 +84,13 @@ const ATTENTIONS: ReadonlySet<AgentAttention> = new Set([
   "none",
   "input_required",
   "approval_required",
+  "error",
+]);
+const PROGRAM_STATES: ReadonlySet<ProgramStatusState> = new Set([
+  "idle",
+  "working",
+  "blocked",
+  "done",
   "error",
 ]);
 
@@ -90,6 +125,8 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
   if (attentionId === null || turnCompletedCount === null) return null;
   const approvalRequest =
     attention === "approval_required" ? parseApprovalRequest(payload.approval_request) : undefined;
+  const startupGate = parseStartupGate({ lifecycle, attention, startupGate: payload.startup_gate });
+  const programStatus = parseProgramStatus(payload.program_status);
 
   return {
     lifecycle,
@@ -99,7 +136,17 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     revision,
     turnCompletedCount: turnCompletedCount ?? "0",
     ...(approvalRequest ? { approvalRequest } : {}),
+    ...(startupGate ? { startupGate } : {}),
+    ...(programStatus ? { programStatus } : {}),
   };
+}
+
+/**
+ * The program's reported state, or none. Like the approval's content it can
+ * never make the state itself unreadable: anything else reads as no report.
+ */
+function parseProgramStatus(value: unknown): ProgramStatusState | undefined {
+  return isRecord(value) && isOneOf(PROGRAM_STATES, value.state) ? value.state : undefined;
 }
 
 /**

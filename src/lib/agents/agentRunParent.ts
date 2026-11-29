@@ -40,7 +40,7 @@ export function isAgentRunParentAgent(
 }
 
 /** The wire and persisted shape of an Agent parent: exactly `{ agentId }`. */
-function parseAgentRunParentAgentV1(
+export function parseAgentRunParentAgentV1(
 	value: unknown,
 ): AgentRunParentAgentV1 | undefined {
 	const candidate = asRecord(value);

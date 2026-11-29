@@ -15,11 +15,15 @@ async fn canceled_profile_delete_retains_pending_native_owner_and_resumes_after_
     let executable = scripts.path().join("chromium");
     let chromium = PathBuf::from(std::env::var("DURE_BROWSER_TEST_CHROMIUM").unwrap());
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-    std::fs::write(&executable,format!(
-        "#!/bin/sh\nprintf 'started\\n' >> {}\nwhile [ ! -f {} ]; do sleep 0.02; done\nexec {} \"$@\"\n",
-        quote(&marker),quote(&release),quote(&chromium)
-    )).unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf 'started\\n' >> {}\nwhile [ ! -f {} ]; do sleep 0.02; done\nexec {} \"$@\"\n",
+            quote(&marker),
+            quote(&release),
+            quote(&chromium)
+        ),
+    );
     let fixture = Arc::new(Fixture::new(&executable).await);
     let created = fixture.service.dispatch(&fixture.store,&json!({"kind":"profile_create","operation_id":"pending:catalog","label":"시작 중 삭제"})).await.unwrap();
     let id = BrowserProfileIdV1::new(

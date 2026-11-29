@@ -653,9 +653,12 @@ fn retain_native_runtime(state: &mut ServiceState) {
         frame.extend(payload);
         fs::write(format!("{}.{}", runtime.display(), suffix), frame).unwrap();
     }
-    fs::write(runtime, format!(
-        "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
-    )).unwrap();
+    write_fixture_executable(
+        runtime,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
+        ),
+    );
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         runtime,

@@ -47,11 +47,10 @@ async fn setup_provider_mode(
     fs::create_dir(&profile).unwrap();
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
     if provider == "claude" {
-        fs::write(
+        write_fixture_executable(
             root.path().join("codex-fixture"),
             "#!/bin/sh\nprintf '2.1.223 (Claude Code)\\n'\n",
-        )
-        .unwrap();
+        );
         let projects = root.path().join(".claude/projects");
         fs::create_dir_all(projects.join("original-project")).unwrap();
         std::os::unix::fs::symlink(
@@ -217,7 +216,13 @@ fn write_provider_inspection(
             "workingDirectory": {"path": workspace["rootPath"], "terminal_epoch": "worker-terminal", "observed_through_output_seq": "0", "source": "launch_fallback"}}).as_object().unwrap().clone());
         target
     }).unwrap_or(Value::Null);
-    fs::write(&state.hmux_identity.executable_path, format!("#!/bin/sh\nif [ \"${{6:-}}\" = coordinator-session ]; then printf '%s' '{}'; else printf '%s' '{}'; fi\n", source, target)).unwrap();
+    write_fixture_executable(
+        &state.hmux_identity.executable_path,
+        format!(
+            "#!/bin/sh\nif [ \"${{6:-}}\" = coordinator-session ]; then printf '%s' '{}'; else printf '%s' '{}'; fi\n",
+            source, target
+        ),
+    );
 }
 
 async fn preview(state: &ServiceState, key: &str) -> Result<Value, BackendDispatchError> {
@@ -739,11 +744,10 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
 #[tokio::test]
 async fn claude_project_move_refuses_old_cli_before_any_stop_or_launch() {
     let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nprintf '2.1.222 (Claude Code)\\n'\n",
-    )
-    .unwrap();
+    );
     assert_eq!(
         preview(&state, "old-claude").await.unwrap_err().code,
         "agent_project_move_provider_version_unsupported"
@@ -754,11 +758,10 @@ async fn claude_project_move_refuses_old_cli_before_any_stop_or_launch() {
 #[tokio::test]
 async fn claude_project_move_refuses_background_auto_attach_versions_before_stop() {
     let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nprintf '2.1.285 (Claude Code)\\n'\n",
-    )
-    .unwrap();
+    );
     assert_eq!(
         preview(&state, "background-claude").await.unwrap_err().code,
         "agent_project_move_provider_version_unsupported"
@@ -780,20 +783,17 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
         let (root, destination, mut state, launcher) =
             setup_provider(vec![LaunchOutcome::Succeed], provider).await;
         let fixture = root.path().join("codex-fixture");
-        fs::write(
+        write_fixture_executable(
             &fixture,
             "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '2.1.223 (Claude Code)\\n'; else printf '%s\\n' \"$@\"; fi\n",
-        )
-        .unwrap();
-        fs::set_permissions(&fixture, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let integration = if provider == "claude" {
             dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
                 path: "/fixture/managed-claude-settings.json".into(),
             }
         } else {
             let wrapper = root.path().join("managed-codex-native.sh");
-            fs::write(&wrapper, "#!/bin/sh\nexec \"$@\"\n").unwrap();
-            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            write_fixture_executable(&wrapper, "#!/bin/sh\nexec \"$@\"\n");
             dure_app::ProviderRuntimeIntegrationV1::CommandWrapper {
                 path: wrapper.to_str().unwrap().into(),
             }

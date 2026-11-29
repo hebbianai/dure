@@ -70,7 +70,7 @@ async fn assert_same_target_recovery(fault: ResumeFault) {
             let original = fs::read_to_string(executable).unwrap();
             // Replace the fixture process with sleep so timeout cleanup owns
             // the exact blocked process, not a shell with an orphaned child.
-            fs::write(
+            write_fixture_executable(
                 executable,
                 format!(
                     "#!/bin/sh\nif [ -f '{}' ]; then exec /bin/sleep {}; fi\n{}",
@@ -78,8 +78,7 @@ async fn assert_same_target_recovery(fault: ResumeFault) {
                     HMUX_QUERY_TIMEOUT.as_secs() + 30,
                     original.strip_prefix("#!/bin/sh\n").unwrap(),
                 ),
-            )
-            .unwrap();
+            );
             state.hmux_identity = resolve_hmux_toolchain_identity(
                 executable,
                 &state.hmux_identity.runtime_executable_path,

@@ -15,6 +15,7 @@ import type { AgentRelationSummary } from "@/lib/agents/relations/agentRelations
 export type AgentRowStatus =
 	| "approval"
 	| "input"
+	| "sign_in"
 	| "error"
 	| "unexpected_exit"
 	| "sign_in_exit"

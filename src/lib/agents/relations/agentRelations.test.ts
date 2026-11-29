@@ -137,6 +137,56 @@ describe("buildAgentRelations", () => {
 		]);
 	});
 
+	it("shows the manager a person chose above every recorded fact", () => {
+		const relations = buildAgentRelations(
+			["lead", "batch-lead", "worker"],
+			[
+				edge("worker", "lead", "run_parent_agent"),
+				edge("worker", "batch-lead", "person_chosen"),
+			],
+		);
+		expect(relations.managerOf("worker")).toBe("batch-lead");
+		expect(relations.managersOf("worker")).toEqual([
+			edge("worker", "batch-lead", "person_chosen"),
+			edge("worker", "lead", "run_parent_agent"),
+		]);
+		expect(relations.managedBy("lead")).toEqual([]);
+	});
+
+	it("keeps an agent a person put at the top level there, its facts still listed", () => {
+		const relations = buildAgentRelations(
+			["lead", "worker", "helper"],
+			[edge("worker", "lead"), edge("helper", "worker")],
+			["worker"],
+		);
+		expect(relations.roots).toEqual(["lead", "worker"]);
+		expect(relations.managerOf("worker")).toBeUndefined();
+		expect(relations.managersOf("worker")).toEqual([edge("worker", "lead")]);
+		// What it manages moves with it.
+		expect(relations.chain("helper")).toEqual(["worker"]);
+	});
+
+	it("keeps a person's choice when it breaks a cycle", () => {
+		// a started first, but a person chose its manager: b loses instead.
+		const relations = buildAgentRelations(
+			["a", "b", "c"],
+			[edge("b", "a"), edge("a", "b", "person_chosen"), edge("c", "a")],
+		);
+		expect(relations.roots).toEqual(["b"]);
+		expect(relations.managerOf("a")).toBe("b");
+		expect(relations.chain("c")).toEqual(["b", "a"]);
+		expect(relations.managersOf("b")).toEqual([edge("b", "a")]);
+	});
+
+	it("breaks a cycle of a person's choices at the member that started first", () => {
+		const relations = buildAgentRelations(
+			["a", "b"],
+			[edge("b", "a", "person_chosen"), edge("a", "b", "person_chosen")],
+		);
+		expect(relations.roots).toEqual(["a"]);
+		expect(relations.managerOf("b")).toBe("a");
+	});
+
 	it("builds a very deep chain without recursion", () => {
 		const nodes = Array.from({ length: 20_000 }, (_, index) => `n${index}`);
 		const relations = buildAgentRelations(

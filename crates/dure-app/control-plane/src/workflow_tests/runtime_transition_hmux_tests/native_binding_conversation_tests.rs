@@ -20,11 +20,10 @@ async fn native_binding_learned_conversation_uses_real_hmux() {
 async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
     const CONTINUED: &str = "019f0000-0000-7000-8000-000000000002";
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("continued-conversation-agent").unwrap();
     let source = launch(&state, &hmux, "continued-conversation-source").await;
@@ -48,6 +47,7 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
         turn_completed,
         turn_completion_id: turn_completed.then(|| "continued-turn".into()),
         turn_failure: None,
+        resolved_startup_gate: None,
         causality: Some(hmux_client::AgentStateReportCausality {
             sequence,
             work_id: turn_completed.then(|| "continued-turn".into()),
@@ -151,11 +151,10 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
 
 async fn ensure_late_conversation(bound_conversation: Option<&str>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 120\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let agent_id = AgentIdV1::new("late-conversation-agent").unwrap();
     let source = launch_conversation(&state, &hmux, "late-conversation-source", None).await;
@@ -217,6 +216,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             fence.clone(),
         )
@@ -347,6 +347,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 background_work: false,
                 startup_gate: None,
                 turn_failure: None,
+                resolved_startup_gate: None,
             },
             fence,
         )

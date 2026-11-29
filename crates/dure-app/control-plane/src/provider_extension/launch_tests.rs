@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use hmux_client::{MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, ManagedRehostRecipe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -560,10 +561,9 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
 #[test]
 #[cfg(unix)]
 fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let executable = |path: &Path| {
-        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_fixture_executable(path, "#!/bin/sh\nexit 0\n");
     };
     // The installed layout: a private runtime and internal executables share
     // the version's bin directory; staging adds a commands directory for PATH.

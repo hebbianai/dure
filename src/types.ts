@@ -8,6 +8,7 @@ export type {
 
 import type { AgentCanonicalSpawnV1 } from "@/lib/agents/agentCanonicalSpawn";
 import type { AgentRunParentV1 } from "@/lib/agents/agentRunParent";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import type {
 	Provider,
 	TerminalEnvironment,
@@ -229,6 +230,10 @@ export interface Agent {
   /** The Session this Run was started from — a lead's, when a lead started
    * it as a worker. Absent for Agents started any other way. */
   runParent?: AgentRunParentV1;
+  /** Where a person put this agent: under another Agent, or at the top
+   * level. It wins over the Run parent for display; delivery still follows
+   * the Run. Absent until a person chooses. */
+  managerChoice?: AgentManagerChoiceV1;
   /** Immutable launch/worktree slug. User-visible rename uses displayName. */
   name: string;
   /** IDE-owned label only; never changes worktree, branch, or runtime identity. */
