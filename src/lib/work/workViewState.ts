@@ -4,7 +4,9 @@
 // columns beside the selection. It belongs to one window; the main window
 // keeps it across restarts. Nothing here records an answer or an
 // acknowledgement. The module imports no store, i18n or React.
+import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { asRecord } from "@/lib/payloadGuards";
+import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import {
 	RESULTS_TODAY_FOLD_KEY,
 	type WorkDepth,
@@ -91,23 +93,6 @@ export function serializeWorkViewState(state: WorkViewState): string {
 	return JSON.stringify({ state: normalizeWorkViewState(state), version: VERSION });
 }
 
-/** `keys` with `key` added at the end (a pin's right end); unchanged when
- * it is there already. */
-export function withKey(
-	keys: readonly string[],
-	key: string,
-): readonly string[] {
-	return keys.includes(key) ? keys : [...keys, key];
-}
-
-/** `keys` without `key`; unchanged when it is not there. */
-export function withoutKey(
-	keys: readonly string[],
-	key: string,
-): readonly string[] {
-	return keys.includes(key) ? keys.filter((other) => other !== key) : keys;
-}
-
 /** `openFolds` with `foldKey` opened or closed, keeping only the folds the
  * list has now (`listFolds`): a fold gone with its project is forgotten. */
 export function withFoldOpen(
@@ -137,10 +122,19 @@ export function withPinMoved(
 	return moved;
 }
 
+/** What a column shows: an Agent, or a plain shell, which has no Agent
+ * record and so cannot be pinned. */
+type WorkDetailColumnKind = "agent" | "shell";
+
 export interface WorkDetailColumn {
 	readonly key: string;
+	readonly kind: WorkDetailColumnKind;
 	readonly pinned: boolean;
 	readonly selected: boolean;
+}
+
+function columnKind(key: string): WorkDetailColumnKind {
+	return isShellNodeKey(key) ? "shell" : "agent";
 }
 
 /** The detail columns side by side: the pinned agents in the person's order,
@@ -152,11 +146,80 @@ export function workDetailColumns(
 ): readonly WorkDetailColumn[] {
 	const columns: WorkDetailColumn[] = state.pinned.map((key) => ({
 		key,
+		kind: columnKind(key),
 		pinned: true,
 		selected: key === state.selected,
 	}));
 	if (state.selected !== null && !state.pinned.includes(state.selected)) {
-		columns.push({ key: state.selected, pinned: false, selected: true });
+		columns.push({
+			key: state.selected,
+			kind: columnKind(state.selected),
+			pinned: false,
+			selected: true,
+		});
 	}
 	return columns;
+}
+
+/** The state without `key`'s column: closing a pinned column unpins it,
+ * closing the selection's clears the selection, and closing a pinned column
+ * that is also selected does both, so the column is gone either way. The
+ * list keeps its place and nothing else changes; a field that does not
+ * change keeps its identity. */
+export function withoutColumn(
+	state: Pick<WorkViewState, "selected" | "pinned">,
+	key: string,
+): Pick<WorkViewState, "selected" | "pinned"> {
+	return {
+		selected: state.selected === key ? null : state.selected,
+		pinned: withoutKey(state.pinned, key),
+	};
+}
+
+/** One control in a column's action row. Every column ends with the one
+ * that closes it: `unpin` on a pinned column, `close` on the selection's. */
+export type WorkColumnActionKind =
+	| "moveLeft"
+	| "moveRight"
+	| "pin"
+	| "unpin"
+	| "close";
+
+export interface WorkColumnAction {
+	readonly kind: WorkColumnActionKind;
+	readonly disabled: boolean;
+}
+
+/** Which kinds of column a person can pin. */
+const PINNABLE: Readonly<Record<WorkDetailColumnKind, boolean>> = {
+	agent: true,
+	shell: false,
+};
+
+/** A column's controls, left to right. A pinned column moves among the
+ * pinned ones (when there are others) and closes by unpinning; the
+ * selection's column offers a pin when its kind can be pinned, then
+ * closes. */
+export function workColumnActions(
+	column: Pick<WorkDetailColumn, "key" | "kind" | "pinned">,
+	pinned: readonly string[],
+): readonly WorkColumnAction[] {
+	const action = (
+		kind: WorkColumnActionKind,
+		disabled = false,
+	): WorkColumnAction => ({ kind, disabled });
+	if (!column.pinned) {
+		return PINNABLE[column.kind]
+			? [action("pin"), action("close")]
+			: [action("close")];
+	}
+	const index = pinned.indexOf(column.key);
+	const moves =
+		pinned.length > 1
+			? [
+					action("moveLeft", index <= 0),
+					action("moveRight", index === -1 || index >= pinned.length - 1),
+				]
+			: [];
+	return [...moves, action("unpin")];
 }

@@ -1415,7 +1415,6 @@
           replacementSession: recoveryReplacementSummary(),
         };
       }
-      case "hmux_managed_create":
       case "hmux_managed_shell_create":
         return managedCreateReceipt(args);
       case "hmux_managed_create_advance_v1": {
@@ -1509,19 +1508,6 @@
         return { state: "connected", message: null };
       case "remote_hmux_known_host_fingerprints":
         return ["SHA256:mediafixturehostkey1234567890"];
-      case "remote_hmux_managed_create": {
-        const request = args?.request ?? {};
-        if (request.sessionId) {
-          terminalCwds.set(request.sessionId, request.cwd ?? "");
-          bindTerminalHost(request.sessionId);
-        }
-        return {
-          idempotencyKey: request.idempotencyKey,
-          bridgeNonce: request.bridgeNonce,
-          outcome: "created",
-          session: remoteHmuxSession(request),
-        };
-      }
       case "remote_hmux_catalog":
         for (const agent of fixture.agents ?? []) {
           const binding = agent.runtimeBinding;

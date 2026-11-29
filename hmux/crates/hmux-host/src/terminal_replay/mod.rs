@@ -1173,8 +1173,20 @@ impl TerminalReplay {
         let changed = self.agent_identity.as_ref().is_none_or(|current| {
             current.agent != projection.agent || current.source != projection.source
         });
+        if let Some(current_until) = observation
+            .current_until
+            .filter(|_| projection.agent.is_none())
+        {
+            self.program_status.seen_without_agent(current_until);
+        }
         self.agent_identity = Some(projection);
         Ok(changed)
+    }
+
+    /// The terminal's provider is the agent itself: its first and only
+    /// program, so every program status reported here is that agent's.
+    pub fn observe_direct_agent_launch(&mut self) {
+        self.program_status.direct_launch();
     }
 
     #[must_use]
@@ -1975,11 +1987,11 @@ impl TerminalReplay {
                 .agent_runtime_state
                 .as_ref()
                 .is_none_or(|current| current.lifecycle != AgentRuntimeLifecycle::Running);
-        if agent_started || observation.lifecycle == AgentRuntimeLifecycle::Exited {
-            // A program's status describes the agent that reported it: one
-            // that exited took its status along, and a starting agent has not
-            // reported yet (an earlier command in this terminal may have).
+        // A program's status describes the agent that reported it.
+        if observation.lifecycle == AgentRuntimeLifecycle::Exited {
             self.program_status.clear();
+        } else if agent_started {
+            self.program_status.agent_started(now);
         }
         let projection = AgentRuntimeStateProjection {
             progress,

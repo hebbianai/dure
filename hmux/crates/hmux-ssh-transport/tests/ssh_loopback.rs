@@ -11,20 +11,9 @@
 //! connection. No fixtures, no daemon, no network.
 
 use hmux_runtime_contract::{
-    MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND,
-    MANAGED_CREATE_ADVANCE_CAPABILITY, MANAGED_CREATE_BROKER_SUBCOMMAND,
-    MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND, MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2,
-    MANAGED_CREATE_CHAIN_STOP_CAPABILITY, MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
-    MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND, MANAGED_CREATE_REQUEST_DIGEST_CONFLICT_CODE,
-    MANAGED_CREATE_RETIRED_EXACT_CODE, MANAGED_STOP_BROKER_SUBCOMMAND,
-    MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedCreateAdvanceBrokerResponse, ManagedCreateBrokerResponse,
-    ManagedCreateChainStopBrokerResponse, ManagedCreateChainStopBrokerResponseV2,
-    ManagedCreateChainStopReceipt, ManagedCreateChainStopReceiptV2, ManagedCreateGenerationFence,
-    ManagedCreateOutcome, ManagedCreateReceipt, ManagedCreateReconcileBrokerResponse,
-    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedStopBrokerResponse,
-    ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest, ManagedStopRequest,
-    PermissionMode,
+    MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
+    ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
+    ManagedStopRequest,
 };
 use hmux_session_protocol::transport::{FrameReader, FrameWriter};
 use hmux_session_protocol::{
@@ -32,16 +21,13 @@ use hmux_session_protocol::{
     PROTOCOL_V1, RetryPosture, SessionFence, WireFrame,
 };
 use hmux_ssh_transport::{
-    DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, RemoteHostLiveness,
-    RemoteManagedCreateAdvanceResolution, RemoteManagedCreateResolution, RemoteSessionClass,
+    DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, RemoteHostLiveness, RemoteSessionClass,
     RemoteSessionInputRequest, RemoteUnpresentedCreationAbandonRequest, SessionRetirementPolicy,
     SessionRetirementReceiptReason, SessionRetirementReceiptState, SshAuthentication, SshEndpoint,
     SshExecConfig, SshExecDialer, SshTransportError, abandon_unpresented_creation_over_ssh,
-    create_managed_or_reconcile_and_advance_over_ssh, create_managed_or_reconcile_over_ssh,
-    create_managed_over_ssh, execute_bounded_over_ssh, list_sessions_over_ssh,
-    list_sessions_with_facts_over_ssh, observe_server_host_key, reconcile_managed_create_over_ssh,
-    reconcile_managed_stop_over_ssh, stop_managed_create_chain_over_ssh,
-    stop_managed_create_chain_v2_over_ssh, stop_managed_over_ssh, write_session_input_over_ssh,
+    execute_bounded_over_ssh, list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
+    observe_server_host_key, reconcile_managed_stop_over_ssh, stop_managed_over_ssh,
+    write_session_input_over_ssh,
 };
 use russh::keys::{Algorithm, HashAlg, PrivateKey, ssh_key};
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Server, Session, VerifiedPublicKey};
@@ -81,24 +67,6 @@ enum Behaviour {
     AbandonUnpresentedCreation,
     /// Answer one exact, receipt-confirmed session input request.
     SessionInput,
-    /// Accept one lifecycle-fenced managed create request.
-    ManagedCreate,
-    /// Return the ledger-owned successor from one create-advance exec.
-    ManagedCreateAdvance,
-    /// Refuse a managed create because another logical session owns the exact
-    /// provider conversation on the remote discovery root.
-    ManagedCreateConversationConflict,
-    /// Refuse create with the one typed digest conflict, then terminalize its
-    /// identity on the second SSH exec.
-    ManagedCreateDigestConflictThenReconcile,
-    /// Refuse an exact replay because its create identity is terminal.
-    ManagedCreateRetired,
-    /// Apply a managed create request but lose its receipt before SSH close.
-    ManagedCreateNoReceipt,
-    /// Return the terminal state of one exact managed-create identity.
-    ManagedCreateReconcile,
-    /// Apply managed-create reconciliation but lose its typed response.
-    ManagedCreateReconcileNoResponse,
     /// Return one exact managed-stop receipt.
     ManagedStop,
     /// Return a valid receipt for the same operation and Host/terminal, but a
@@ -110,14 +78,6 @@ enum Behaviour {
     ManagedStopReconcileWrongRunnerFence,
     /// Apply the request but lose its receipt before SSH close.
     ManagedStopNoReceipt,
-    /// Advertise and execute one logical managed-create successor-chain stop.
-    ManagedCreateChainStop,
-    /// Return build info without the current create-advance capability.
-    ManagedCreateAdvanceLegacyCapability,
-    /// Return build info without the logical chain-stop capability.
-    ManagedCreateChainStopCapabilityMissing,
-    /// Advertise only the legacy chain-stop capability to a v2 caller.
-    ManagedCreateChainStopV2CapabilityMissing,
 }
 
 #[derive(Clone)]
@@ -254,43 +214,6 @@ impl Handler for FakeGateway {
             session.exit_status_request(channel, 0)?;
             session.eof(channel)?;
             session.close(channel)?;
-        } else if matches!(
-            self.behaviour,
-            Behaviour::ManagedCreateAdvance
-                | Behaviour::ManagedCreateAdvanceLegacyCapability
-                | Behaviour::ManagedCreateChainStop
-                | Behaviour::ManagedCreateChainStopCapabilityMissing
-                | Behaviour::ManagedCreateChainStopV2CapabilityMissing
-        ) && command.ends_with(" hmux-build-info")
-        {
-            let capabilities = match self.behaviour {
-                Behaviour::ManagedCreateAdvance => {
-                    serde_json::json!([MANAGED_CREATE_ADVANCE_CAPABILITY])
-                }
-                Behaviour::ManagedCreateAdvanceLegacyCapability => {
-                    serde_json::json!(["managed_create_advance_v2"])
-                }
-                Behaviour::ManagedCreateChainStop => serde_json::json!([
-                    MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
-                    MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
-                ]),
-                Behaviour::ManagedCreateChainStopV2CapabilityMissing => {
-                    serde_json::json!([MANAGED_CREATE_CHAIN_STOP_CAPABILITY])
-                }
-                Behaviour::ManagedCreateChainStopCapabilityMissing => serde_json::json!([]),
-                _ => unreachable!("only capability-gated behaviours probe build info"),
-            };
-            session.data(
-                channel,
-                serde_json::to_vec(&serde_json::json!({
-                    "schemaVersion": 1,
-                    "capabilities": capabilities,
-                }))
-                .expect("build info encodes"),
-            )?;
-            session.exit_status_request(channel, 0)?;
-            session.eof(channel)?;
-            session.close(channel)?;
         }
         Ok(())
     }
@@ -305,27 +228,17 @@ impl Handler for FakeGateway {
             Behaviour::Echo => session.data(channel, data.to_vec())?,
             Behaviour::BoundedCommand
             | Behaviour::BoundedCommandOversize
-            | Behaviour::BoundedCommandStall
-            | Behaviour::ManagedCreateAdvanceLegacyCapability => {}
+            | Behaviour::BoundedCommandStall => {}
             Behaviour::Catalog
             | Behaviour::CatalogWithSessionFacts
             | Behaviour::CatalogWithShippedSessionFacts
             | Behaviour::AbandonUnpresentedCreation
             | Behaviour::SessionInput
-            | Behaviour::ManagedCreate
-            | Behaviour::ManagedCreateAdvance
-            | Behaviour::ManagedCreateConversationConflict
-            | Behaviour::ManagedCreateDigestConflictThenReconcile
-            | Behaviour::ManagedCreateRetired
-            | Behaviour::ManagedCreateNoReceipt
-            | Behaviour::ManagedCreateReconcile
-            | Behaviour::ManagedCreateReconcileNoResponse
             | Behaviour::ManagedStop
             | Behaviour::ManagedStopWrongRunnerFence
             | Behaviour::ManagedStopReconcile
             | Behaviour::ManagedStopReconcileWrongRunnerFence
-            | Behaviour::ManagedStopNoReceipt
-            | Behaviour::ManagedCreateChainStop => {
+            | Behaviour::ManagedStopNoReceipt => {
                 let mut request = self.observed.request_bytes.lock().expect("request lock");
                 request.extend_from_slice(data);
                 let complete = request
@@ -337,11 +250,8 @@ impl Handler for FakeGateway {
                         request.len() == length + 4
                     })
                     .unwrap_or(false);
-                let multiple_answers = matches!(
-                    self.behaviour,
-                    Behaviour::CatalogWithShippedSessionFacts
-                        | Behaviour::ManagedCreateDigestConflictThenReconcile
-                );
+                let multiple_answers =
+                    matches!(self.behaviour, Behaviour::CatalogWithShippedSessionFacts);
                 if complete
                     && (multiple_answers
                         || !self.observed.catalog_answered.swap(true, Ordering::AcqRel))
@@ -488,102 +398,6 @@ impl Handler for FakeGateway {
                                 "reason": null
                             }
                         }),
-                        Behaviour::ManagedCreate => {
-                            serde_json::to_value(ManagedCreateBrokerResponse::Completed(Box::new(
-                                ManagedCreateReceipt::new(
-                                    "managed-create-1",
-                                    "managed-session-1",
-                                    "managed-workspace-1",
-                                    "codex",
-                                    PermissionMode::Default,
-                                    "/tmp/managed-discovery",
-                                    ManagedCreateOutcome::Created,
-                                )
-                                .expect("managed create receipt")
-                                .with_generation_fence(
-                                    ManagedCreateGenerationFence::new(
-                                        "principal-1",
-                                        "runner-1",
-                                        7,
-                                        "host-1",
-                                        "terminal-1",
-                                    )
-                                    .expect("managed create generation fence"),
-                                )
-                                .expect("fenced managed create receipt"),
-                            )))
-                            .expect("managed create response")
-                        }
-                        Behaviour::ManagedCreateAdvance => serde_json::to_value(
-                            ManagedCreateAdvanceBrokerResponse::Advanced(Box::new(
-                                ManagedCreateReceipt::new(
-                                    "create-successor",
-                                    "session-successor",
-                                    "managed-workspace-1",
-                                    "codex",
-                                    PermissionMode::Default,
-                                    "/tmp/managed-discovery",
-                                    ManagedCreateOutcome::Created,
-                                )
-                                .expect("managed create successor receipt")
-                                .with_generation_fence(
-                                    ManagedCreateGenerationFence::new(
-                                        "principal-1",
-                                        "runner-1",
-                                        7,
-                                        "host-1",
-                                        "terminal-1",
-                                    )
-                                    .expect("managed create successor fence"),
-                                )
-                                .expect("fenced managed create successor receipt"),
-                            )),
-                        )
-                        .expect("managed create advance response"),
-                        Behaviour::ManagedCreateConversationConflict => {
-                            serde_json::to_value(ManagedCreateBrokerResponse::refused(
-                                MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
-                                "another managed session owns the exact conversation",
-                            ))
-                            .expect("managed create conversation conflict")
-                        }
-                        Behaviour::ManagedCreateDigestConflictThenReconcile => {
-                            if answer_index == 0 {
-                                serde_json::to_value(ManagedCreateBrokerResponse::refused(
-                                    MANAGED_CREATE_REQUEST_DIGEST_CONFLICT_CODE,
-                                    "the canonical request digest changed",
-                                ))
-                                .expect("managed create digest conflict")
-                            } else {
-                                serde_json::to_value(
-                                    ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion,
-                                )
-                                .expect("managed create reconcile response")
-                            }
-                        }
-                        Behaviour::ManagedCreateRetired => {
-                            serde_json::to_value(ManagedCreateBrokerResponse::refused(
-                                MANAGED_CREATE_RETIRED_EXACT_CODE,
-                                "the exact managed create identity is retired",
-                            ))
-                            .expect("managed create retired response")
-                        }
-                        Behaviour::ManagedCreateNoReceipt => {
-                            session.exit_status_request(channel, 0)?;
-                            session.eof(channel)?;
-                            session.close(channel)?;
-                            return Ok(());
-                        }
-                        Behaviour::ManagedCreateReconcile => serde_json::to_value(
-                            ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion,
-                        )
-                        .expect("managed create reconcile response"),
-                        Behaviour::ManagedCreateReconcileNoResponse => {
-                            session.exit_status_request(channel, 0)?;
-                            session.eof(channel)?;
-                            session.close(channel)?;
-                            return Ok(());
-                        }
                         Behaviour::ManagedStop | Behaviour::ManagedStopReconcile => {
                             let request = ManagedStopRequest::new(
                                 "managed-stop-1",
@@ -641,79 +455,11 @@ impl Handler for FakeGateway {
                             session.close(channel)?;
                             return Ok(());
                         }
-                        Behaviour::ManagedCreateChainStop => {
-                            let root = ManagedCreateReconcileRequest::new(
-                                "managed-create-root-1",
-                                "managed-session-root-1",
-                                "managed-workspace-1",
-                            )
-                            .expect("managed create root");
-                            let effective = ManagedCreateReconcileRequest::new(
-                                "managed-create-successor-1",
-                                "managed-session-successor-1",
-                                "managed-workspace-1",
-                            )
-                            .expect("managed create successor");
-                            let stop_request = ManagedStopRequest::new(
-                                "managed-chain-stop-1",
-                                effective.session_id(),
-                                effective.workspace_id(),
-                            )
-                            .expect("managed successor stop request")
-                            .with_expected_fence(
-                                "principal-1",
-                                "runner-1",
-                                7,
-                                "host-1",
-                                "terminal-1",
-                            )
-                            .expect("managed successor stop fence");
-                            let stop_receipt = ManagedStopReceipt::from_request(
-                                &stop_request,
-                                ManagedStopOutcome::Stopped,
-                                "managed_provider_stop",
-                            )
-                            .expect("managed successor stop receipt");
-                            let command = self
-                                .observed
-                                .exec_command
-                                .lock()
-                                .expect("command lock")
-                                .clone()
-                                .expect("chain-stop command");
-                            if command.ends_with(MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2) {
-                                serde_json::to_value(
-                                    ManagedCreateChainStopBrokerResponseV2::Completed(Box::new(
-                                        ManagedCreateChainStopReceiptV2::stopped(
-                                            vec![root, effective],
-                                            stop_receipt,
-                                        )
-                                        .expect("managed create chain-stop v2 receipt"),
-                                    )),
-                                )
-                                .expect("managed create chain-stop v2 response")
-                            } else {
-                                serde_json::to_value(
-                                    ManagedCreateChainStopBrokerResponse::Completed(Box::new(
-                                        ManagedCreateChainStopReceipt::stopped(
-                                            root,
-                                            effective,
-                                            stop_receipt,
-                                        )
-                                        .expect("managed create chain-stop v1 receipt"),
-                                    )),
-                                )
-                                .expect("managed create chain-stop v1 response")
-                            }
-                        }
                         Behaviour::Echo
                         | Behaviour::NotInstalled
                         | Behaviour::BoundedCommand
                         | Behaviour::BoundedCommandOversize
-                        | Behaviour::BoundedCommandStall
-                        | Behaviour::ManagedCreateAdvanceLegacyCapability
-                        | Behaviour::ManagedCreateChainStopCapabilityMissing
-                        | Behaviour::ManagedCreateChainStopV2CapabilityMissing => {
+                        | Behaviour::BoundedCommandStall => {
                             unreachable!("only document behaviours reach this branch")
                         }
                     };
@@ -729,9 +475,7 @@ impl Handler for FakeGateway {
                     drop(request);
                 }
             }
-            Behaviour::NotInstalled
-            | Behaviour::ManagedCreateChainStopCapabilityMissing
-            | Behaviour::ManagedCreateChainStopV2CapabilityMissing => {}
+            Behaviour::NotInstalled => {}
         }
         Ok(())
     }
@@ -858,17 +602,12 @@ fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
                     observed: server_observed,
                     delays,
                 };
-                let connection_count = if matches!(
-                    behaviour,
-                    Behaviour::CatalogWithShippedSessionFacts
-                        | Behaviour::ManagedCreateDigestConflictThenReconcile
-                        | Behaviour::ManagedCreateAdvance
-                        | Behaviour::ManagedCreateChainStop
-                ) {
-                    2
-                } else {
-                    1
-                };
+                let connection_count =
+                    if matches!(behaviour, Behaviour::CatalogWithShippedSessionFacts) {
+                        2
+                    } else {
+                        1
+                    };
                 for _ in 0..connection_count {
                     let (stream, _peer) = listener.accept().await.expect("expected connection");
                     let session =
@@ -1326,23 +1065,6 @@ fn exact_session_input_uses_a_typed_v5_no_pty_transaction() {
     );
 }
 
-fn managed_create_request() -> ManagedCreateRequest {
-    ManagedCreateRequest::new(
-        "managed-create-1",
-        "managed-session-1",
-        "managed-workspace-1",
-        "codex",
-        PermissionMode::Default,
-        "/tmp/managed-work",
-        vec!["codex".into()],
-        24,
-        80,
-    )
-    .unwrap()
-    .with_required_managed_stop_request_version(MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION)
-    .unwrap()
-}
-
 fn managed_stop_request() -> ManagedStopRequest {
     ManagedStopRequest::new("managed-stop-1", "managed-session-1", "managed-workspace-1")
         .unwrap()
@@ -1350,238 +1072,18 @@ fn managed_stop_request() -> ManagedStopRequest {
         .unwrap()
 }
 
-fn managed_create_chain_root() -> ManagedCreateReconcileRequest {
-    ManagedCreateReconcileRequest::new(
-        "managed-create-root-1",
-        "managed-session-root-1",
-        "managed-workspace-1",
-    )
-    .unwrap()
-}
-
 #[test]
-fn remote_managed_create_reconcile_is_identity_only_and_requires_no_pty() {
-    let fixture = start(Behaviour::ManagedCreateReconcile);
-    let response = reconcile_managed_create_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        ManagedCreateReconcileRequest::new(
-            "managed-create-1",
-            "managed-session-1",
-            "managed-workspace-1",
-        )
-        .unwrap(),
-        Duration::from_secs(5),
-    )
-    .expect("the remote ledger returns its terminal tombstone");
-
-    assert_eq!(
-        response,
-        ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
-    );
-    assert_eq!(
-        fixture
-            .observed
-            .exec_command
-            .lock()
-            .expect("command lock")
-            .as_deref(),
-        Some(
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}"
-            )
-            .as_str()
-        )
-    );
-    assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
-    let request = fixture.observed.request_bytes.lock().expect("request lock");
-    let value: serde_json::Value = serde_json::from_slice(&request[4..]).unwrap();
-    assert_eq!(value.as_object().unwrap().len(), 5);
-    assert!(value.get("providerId").is_none());
-    assert!(value.get("requestDigest").is_none());
-}
-
-#[test]
-fn remote_managed_create_reconcile_response_loss_retries_the_same_identity() {
-    let request = ManagedCreateReconcileRequest::new(
-        "managed-create-1",
-        "managed-session-1",
-        "managed-workspace-1",
-    )
-    .unwrap();
-    let lost = start(Behaviour::ManagedCreateReconcileNoResponse);
-    let error = reconcile_managed_create_over_ssh(
-        config_for(&lost, &lost.host_fingerprint),
-        request.clone(),
-        Duration::from_secs(5),
-    )
-    .expect_err("a lost typed response must preserve an unknown outcome");
-    assert_eq!(
-        error.code(),
-        "hmux_remote_managed_create_reconcile_outcome_unknown"
-    );
-    assert!(!lost.observed.requested_pty.load(Ordering::Acquire));
-
-    let replay = start(Behaviour::ManagedCreateReconcile);
-    assert_eq!(
-        reconcile_managed_create_over_ssh(
-            config_for(&replay, &replay.host_fingerprint),
-            request,
-            Duration::from_secs(5),
-        )
-        .unwrap(),
-        ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
-    );
-}
-
-#[test]
-fn remote_managed_create_advance_preflights_then_uses_one_destructive_no_pty_exec() {
-    let fixture = start(Behaviour::ManagedCreateAdvance);
-    let request = managed_create_request();
-    let resolution = create_managed_or_reconcile_and_advance_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        config_for(&fixture, &fixture.host_fingerprint),
-        request.clone(),
-        Duration::from_secs(5),
-    )
-    .expect("the remote ledger returns its persisted successor");
-    let RemoteManagedCreateAdvanceResolution::Advanced(receipt) = resolution else {
-        panic!("the remote successor must remain distinct from source normalization")
-    };
-    assert_eq!(receipt.session_id(), "session-successor");
-    assert_eq!(
-        fixture
-            .observed
-            .exec_command
-            .lock()
-            .expect("command lock")
-            .as_deref(),
-        Some(
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}"
-            )
-            .as_str()
-        )
-    );
-    assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
-    let bytes = fixture.observed.request_bytes.lock().expect("request lock");
-    let value: serde_json::Value = serde_json::from_slice(&bytes[4..]).unwrap();
-    assert_eq!(value["schema"], "hmux-managed-create-advance-v2");
-    assert_eq!(value["schemaVersion"], 2);
-    assert_eq!(value["request"]["sessionId"], request.session_id());
-    assert_eq!(
-        value["request"]["idempotencyKey"],
-        request.idempotency_key()
-    );
-    assert!(!String::from_utf8_lossy(&bytes).contains("session-successor"));
-    assert!(!String::from_utf8_lossy(&bytes).contains("create-successor"));
-    assert_eq!(
-        fixture
-            .observed
-            .exec_commands
-            .lock()
-            .expect("commands lock")
-            .as_slice(),
-        [
-            "\"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info".to_string(),
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn remote_managed_create_advance_refuses_the_legacy_v2_capability_before_destructive_exec() {
-    assert_eq!(
-        MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND,
-        "internal-hmux-managed-create-advance-v3"
-    );
-    let fixture = start(Behaviour::ManagedCreateAdvanceLegacyCapability);
-    let error = create_managed_or_reconcile_and_advance_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_request(),
-        Duration::from_secs(5),
-    )
-    .expect_err("the pre-atomic v2 runtime must be fenced before create advance");
-    assert_eq!(error.code(), "hmux_remote_runtime_update_required");
-    assert_eq!(
-        fixture
-            .observed
-            .exec_commands
-            .lock()
-            .expect("commands lock")
-            .as_slice(),
-        ["\"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info".to_string()]
-    );
-    assert!(
-        fixture
-            .observed
-            .request_bytes
-            .lock()
-            .expect("request lock")
-            .is_empty()
-    );
-    assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
-}
-
-#[test]
-fn remote_managed_create_negotiates_stop_before_launch_and_stops_without_a_pty() {
-    let create_fixture = start(Behaviour::ManagedCreate);
-    let created = create_managed_over_ssh(
-        config_for(&create_fixture, &create_fixture.host_fingerprint),
-        managed_create_request(),
-        Duration::from_secs(5),
-    )
-    .expect("the lifecycle-compatible runtime creates the provider");
-    assert_eq!(created.outcome(), ManagedCreateOutcome::Created);
-    assert_eq!(
-        created
-            .generation_fence()
-            .expect("remote receipt generation")
-            .terminal_epoch(),
-        "terminal-1"
-    );
-    assert_eq!(
-        create_fixture
-            .observed
-            .exec_command
-            .lock()
-            .expect("command lock")
-            .as_deref(),
-        Some(
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_CREATE_BROKER_SUBCOMMAND}"
-            )
-            .as_str()
-        )
-    );
-    assert!(
-        !create_fixture
-            .observed
-            .requested_pty
-            .load(Ordering::Acquire)
-    );
-    let create_bytes = create_fixture
-        .observed
-        .request_bytes
-        .lock()
-        .expect("request lock");
-    let create_json: serde_json::Value = serde_json::from_slice(&create_bytes[4..]).unwrap();
-    assert_eq!(create_json["schemaVersion"], 3);
-    assert_eq!(create_json["requiredManagedStopRequestVersion"], 3);
-    drop(create_bytes);
-
-    let stop_fixture = start(Behaviour::ManagedStop);
+fn remote_managed_stop_applies_the_complete_fence_without_a_pty() {
+    let fixture = start(Behaviour::ManagedStop);
     let stopped = stop_managed_over_ssh(
-        config_for(&stop_fixture, &stop_fixture.host_fingerprint),
+        config_for(&fixture, &fixture.host_fingerprint),
         managed_stop_request(),
         Duration::from_secs(5),
     )
     .expect("the exact complete-fence stop succeeds");
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
     assert_eq!(
-        stop_fixture
+        fixture
             .observed
             .exec_command
             .lock()
@@ -1594,123 +1096,7 @@ fn remote_managed_create_negotiates_stop_before_launch_and_stops_without_a_pty()
             .as_str()
         )
     );
-    assert!(!stop_fixture.observed.requested_pty.load(Ordering::Acquire));
-}
-
-#[test]
-fn remote_managed_create_receipt_loss_is_ambiguous_not_a_request_failure() {
-    let fixture = start(Behaviour::ManagedCreateNoReceipt);
-
-    let error = create_managed_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_request(),
-        Duration::from_secs(5),
-    )
-    .expect_err("missing receipt cannot prove that remote create was not admitted");
-
-    assert_eq!(error.code(), "hmux_remote_managed_create_outcome_unknown");
-    assert!(error.to_string().contains("no receipt"));
-}
-
-#[test]
-fn remote_managed_create_preserves_exact_conversation_writer_conflict() {
-    let fixture = start(Behaviour::ManagedCreateConversationConflict);
-
-    let error = create_managed_or_reconcile_over_ssh(
-        || config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_request(),
-        Duration::from_secs(5),
-    )
-    .expect_err("the remote Host must preserve exact conversation ownership");
-
-    assert_eq!(error.code(), MANAGED_CONVERSATION_WRITER_CONFLICT_CODE);
     assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
-}
-
-#[test]
-fn remote_managed_create_composes_only_the_typed_digest_conflict() {
-    let fixture = start(Behaviour::ManagedCreateDigestConflictThenReconcile);
-
-    let resolution = create_managed_or_reconcile_over_ssh(
-        || config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_request(),
-        Duration::from_secs(5),
-    )
-    .expect("the typed digest conflict must enter identity-only reconciliation");
-
-    assert!(matches!(
-        resolution,
-        RemoteManagedCreateResolution::AbandonedBeforeCompletion
-    ));
-    let documents = fixture
-        .observed
-        .request_documents
-        .lock()
-        .expect("request documents lock");
-    assert_eq!(documents.len(), 2);
-    let reconcile: serde_json::Value = serde_json::from_slice(&documents[1][4..]).unwrap();
-    assert_eq!(reconcile.as_object().unwrap().len(), 5);
-    assert!(reconcile.get("providerId").is_none());
-    assert!(reconcile.get("requestDigest").is_none());
-}
-
-#[test]
-fn remote_managed_create_projects_exact_tombstone_as_typed_retirement() {
-    let fixture = start(Behaviour::ManagedCreateRetired);
-
-    let resolution = create_managed_or_reconcile_over_ssh(
-        || config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_request(),
-        Duration::from_secs(5),
-    )
-    .expect("an exact tombstone must be a typed terminal resolution");
-
-    assert!(matches!(resolution, RemoteManagedCreateResolution::Retired));
-    assert_eq!(
-        fixture
-            .observed
-            .request_documents
-            .lock()
-            .expect("request documents lock")
-            .len(),
-        1,
-        "an exact tombstone must not invoke identity reconciliation"
-    );
-}
-
-#[test]
-fn remote_managed_create_refuses_changed_ssh_authority_before_reconcile_exec() {
-    let fixture = start(Behaviour::ManagedCreateDigestConflictThenReconcile);
-    let mut calls = 0;
-
-    let error = create_managed_or_reconcile_over_ssh(
-        || {
-            let mut config = config_for(&fixture, &fixture.host_fingerprint);
-            if calls == 1 {
-                config.user = "another-user".into();
-            }
-            calls += 1;
-            config
-        },
-        managed_create_request(),
-        Duration::from_secs(5),
-    )
-    .expect_err("identity reconcile must stay on the create authority");
-
-    assert_eq!(
-        error.code(),
-        "hmux_remote_managed_create_reconcile_authority_inconsistent"
-    );
-    assert_eq!(
-        fixture
-            .observed
-            .request_documents
-            .lock()
-            .expect("request documents lock")
-            .len(),
-        1,
-        "the changed authority must be rejected before a second SSH exec"
-    );
 }
 
 #[test]
@@ -1726,154 +1112,6 @@ fn remote_managed_stop_receipt_loss_is_ambiguous_not_success() {
 
     assert_eq!(error.code(), "hmux_remote_managed_stop_outcome_unknown");
     assert!(error.to_string().contains("no receipt"));
-}
-
-#[test]
-fn remote_managed_create_chain_stop_preflights_and_stops_without_a_pty() {
-    let fixture = start(Behaviour::ManagedCreateChainStop);
-    let receipt = stop_managed_create_chain_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_chain_root(),
-        Duration::from_secs(5),
-    )
-    .expect("the remote runtime closes and stops the successor chain");
-
-    assert_eq!(receipt.root(), &managed_create_chain_root());
-    assert_eq!(
-        receipt.effective().session_id(),
-        "managed-session-successor-1"
-    );
-    assert_eq!(
-        receipt
-            .stop_receipt()
-            .expect("the effective generation was stopped")
-            .session_id(),
-        "managed-session-successor-1"
-    );
-    assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
-    assert_eq!(
-        *fixture
-            .observed
-            .exec_commands
-            .lock()
-            .expect("commands lock"),
-        vec![
-            "\"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info".to_string(),
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND}"
-            ),
-        ]
-    );
-    let documents = fixture
-        .observed
-        .request_documents
-        .lock()
-        .expect("request documents lock");
-    assert_eq!(documents.len(), 1);
-    let root: ManagedCreateReconcileRequest =
-        serde_json::from_slice(&documents[0][4..]).expect("chain-stop root decodes");
-    assert_eq!(root, managed_create_chain_root());
-}
-
-#[test]
-fn remote_managed_create_chain_stop_v2_returns_ordered_chain_without_a_pty() {
-    let fixture = start(Behaviour::ManagedCreateChainStop);
-    let receipt = stop_managed_create_chain_v2_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_chain_root(),
-        Duration::from_secs(5),
-    )
-    .expect("the v2 remote runtime returns its ordered successor chain");
-
-    assert_eq!(receipt.root(), &managed_create_chain_root());
-    assert_eq!(receipt.chain().len(), 2);
-    assert_eq!(
-        receipt.effective().session_id(),
-        "managed-session-successor-1"
-    );
-    assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
-    assert_eq!(
-        *fixture
-            .observed
-            .exec_commands
-            .lock()
-            .expect("commands lock"),
-        vec![
-            "\"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info".to_string(),
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2}"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn remote_managed_create_chain_stop_never_falls_back_without_capability() {
-    let fixture = start(Behaviour::ManagedCreateChainStopCapabilityMissing);
-    let error = stop_managed_create_chain_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_chain_root(),
-        Duration::from_secs(5),
-    )
-    .expect_err("an old runtime cannot safely emulate logical chain stop");
-
-    assert_eq!(error.code(), "hmux_remote_runtime_update_required");
-    assert_eq!(
-        *fixture
-            .observed
-            .exec_commands
-            .lock()
-            .expect("commands lock"),
-        vec!["\"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info".to_string()]
-    );
-    assert!(
-        fixture
-            .observed
-            .request_documents
-            .lock()
-            .expect("request documents lock")
-            .is_empty(),
-        "missing capability must not trigger a destructive exact-stop fallback"
-    );
-}
-
-#[test]
-fn remote_managed_create_chain_stop_v2_does_not_fall_back_to_v1() {
-    let fixture = start(Behaviour::ManagedCreateChainStopV2CapabilityMissing);
-    let error = stop_managed_create_chain_v2_over_ssh(
-        config_for(&fixture, &fixture.host_fingerprint),
-        config_for(&fixture, &fixture.host_fingerprint),
-        managed_create_chain_root(),
-        Duration::from_secs(5),
-    )
-    .expect_err("a v1-only runtime cannot supply an ordered chain receipt");
-
-    assert_eq!(error.code(), "hmux_remote_runtime_update_required");
-    assert!(
-        error
-            .to_string()
-            .contains(MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2)
-    );
-    assert_eq!(
-        *fixture
-            .observed
-            .exec_commands
-            .lock()
-            .expect("commands lock"),
-        vec!["\"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info".to_string()]
-    );
-    assert!(
-        fixture
-            .observed
-            .request_documents
-            .lock()
-            .expect("request documents lock")
-            .is_empty(),
-        "missing v2 capability must not call either destructive broker"
-    );
 }
 
 #[test]

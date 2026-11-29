@@ -8,6 +8,7 @@ import { useState } from "react";
 import type { HmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import type { HmuxSessionConversionTarget } from "@/lib/hmux/conversion/hmuxSessionConversion";
 import { runHmuxSessionConversionWorkflow } from "@/lib/hmux/conversion/hmuxSessionConversionWorkflow";
+import { isHmuxProviderSessionSourceBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { t } from "@/lib/i18n";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 
@@ -20,26 +21,31 @@ export interface PaneSessionConversion {
 
 export function usePaneSessionConversion({
 	binding,
+	component,
 	sessionName,
 	panelId,
 	managedPromotion,
 }: {
 	binding: TerminalPaneBindingV1 | undefined;
+	component: string | undefined;
 	sessionName: string | undefined;
 	panelId: string;
 	managedPromotion: HmuxManagedPromotionAvailability;
 }): PaneSessionConversion {
 	const [busy, setBusy] = useState(false);
+	// A session a provider can be promoted out of (a standalone shell, or a
+	// terminal on the canonical managed shell) converts to managed, as in
+	// Spaces; any other managed session converts back to standalone.
 	const target: HmuxSessionConversionTarget | undefined =
-		binding?.runtime === "hmux_standalone_v1"
+		isHmuxProviderSessionSourceBinding(binding, component)
 			? "managed"
 			: binding?.runtime === "hmux_managed_v1"
 				? "standalone"
 				: undefined;
 	const convert = async () => {
 		if (!binding || !target || busy) return;
-		// Promotion has its own eligibility (idle, known location, local);
-		// demotion does not.
+		// Promotion has its own eligibility (a local, idle, supported provider
+		// in one registered project); demotion does not.
 		if (target === "managed" && managedPromotion !== "eligible") return;
 		setBusy(true);
 		try {

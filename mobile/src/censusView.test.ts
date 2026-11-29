@@ -471,11 +471,12 @@ describe("session row", () => {
 
   /**
    * Greying a row out without a reason reads as a dead session or a stuck app,
-   * and the person keeps pressing it. The reason is the heading the row
-   * stands under, said once, and the lifecycle word on the row's own line
-   * (2026-09-15 승연, 안 3) — not a sentence under every row.
+   * and the person keeps pressing it. A session that is not ready yet stays
+   * where it is, with its real state on its mark and its lifecycle word on
+   * its own line (2026-09-15 승연, 안 3) — not a sentence, and no heading
+   * that files it with the ended ones.
    */
-  it("gathers a row that cannot be opened under its own heading, and only then", () => {
+  it("keeps a session that cannot be attached yet in place, with its real state and why", () => {
     const open = renderHomeScreen(model(ONE_DESKTOP), noActions);
     expect(open.querySelector(".list__note")).toBeNull();
     expect(open.querySelector(".list__heading")).toBeNull();
@@ -489,8 +490,98 @@ describe("session row", () => {
     );
     expect(shut.querySelector<HTMLButtonElement>(".list__open")?.disabled).toBe(true);
     expect(shut.querySelector(".list__note")).toBeNull();
-    expect(shut.querySelector(".list__heading")?.textContent).toContain(t("연결할 수 없음"));
+    expect(shut.querySelector(".list__heading")).toBeNull();
     expect(shut.querySelector(".session-row--unattachable")?.textContent).toContain("starting");
+    expect(shut.querySelector(".session-row__badge")?.getAttribute("aria-label")).toBe(t("common.connecting"));
+  });
+});
+
+describe("ended fold", () => {
+  const placed = (ids: string[]) =>
+    layout(
+      Object.fromEntries(ids.map((id, order) => [id, { desktop: "Workspace", project: "agent-ide", order }])),
+      ["Workspace"],
+    );
+  const hub = (sessions: HubProbeSession[]) => [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions }];
+  /** A live agent, one whose session its computer lists as exited, and one
+   * the desktop reports Exited while its session still stands. */
+  const sessions = () => [
+    hubSession("live"),
+    hubSession("gone", { ready: false, lifecycle: "exited" }),
+    { ...hubSession("quit"), presentation: { displayState: "exited" as const } },
+  ];
+  const titles = (screen: HTMLElement) =>
+    [...screen.querySelectorAll(".session-row__title")].map((title) => title.textContent);
+
+  /**
+   * The desktop's Work list folds a project's ended trees into a closed
+   * "Ended · N" at its bottom (#819); home does the same per group, from the
+   * same rule, and draws the rows only once the person opens it.
+   */
+  it("folds ended agents into a closed Ended at the bottom of the group", () => {
+    const setEndedOpen = vi.fn();
+    const closed = renderHomeScreen(
+      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]) }),
+      { ...noActions, setEndedOpen },
+    );
+    expect(titles(closed)).toEqual(["live"]);
+    const toggle = closed.querySelector<HTMLButtonElement>(".home__fold-toggle");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle?.textContent).toBe(`${t("work.list.ended")}2`);
+    expect(closed.querySelector(".list__heading:last-child .home__fold-toggle")).toBe(toggle);
+    toggle?.click();
+    expect(setEndedOpen).toHaveBeenCalledWith("Workspace", true);
+
+    const open = renderHomeScreen(
+      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]), endedOpen: ["Workspace"] }),
+      { ...noActions, setEndedOpen },
+    );
+    expect(titles(open)).toEqual(["live", "gone", "quit"]);
+    expect(open.querySelector(".home__fold-toggle")?.getAttribute("aria-expanded")).toBe("true");
+    // The fold says why they rest; no row repeats it.
+    expect(open.querySelector(".home__body")?.textContent).not.toContain("exited");
+    for (const badge of open.querySelectorAll(".home__fold ~ li .session-row__badge"))
+      expect(badge.getAttribute("aria-label")).toBe(t("common.exited"));
+    open.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
+    expect(setEndedOpen).toHaveBeenLastCalledWith("Workspace", false);
+  });
+
+  it("draws no fold while nothing ended, and no empty screen when everything did", () => {
+    const live = renderHomeScreen(model({ hubs: hub([hubSession("live")]), layout: placed(["live"]) }), noActions);
+    expect(live.querySelector(".home__fold")).toBeNull();
+
+    const ended = renderHomeScreen(
+      model({ hubs: hub(sessions().slice(1)), layout: placed(["gone", "quit"]) }),
+      noActions,
+    );
+    expect(ended.querySelector(".home__fold-toggle")?.textContent).toBe(`${t("work.list.ended")}2`);
+    expect(ended.querySelector(".home__empty")).toBeNull();
+  });
+
+  it("leaves a pinned ended agent with the pins", () => {
+    const [live, gone, quit] = sessions();
+    const screen = renderHomeScreen(
+      model({
+        hubs: hub([live, { ...gone, presentation: { pinned: true } }, quit]),
+        layout: placed(["live", "gone", "quit"]),
+      }),
+      noActions,
+    );
+    expect(titles(screen)).toEqual(["gone", "live"]);
+    expect(screen.querySelector(".home__fold-toggle")?.textContent).toBe(`${t("work.list.ended")}1`);
+  });
+
+  /** A computer that does not answer cannot say anything ended now. */
+  it("never folds a row from a computer that does not answer", () => {
+    const screen = renderHomeScreen(
+      model({
+        census: [censusRow("gone", { ready: false, lifecycle: "exited" }, false)],
+        layout: placed(["gone"]),
+      }),
+      noActions,
+    );
+    expect(screen.querySelector(".home__fold")).toBeNull();
+    expect(titles(screen)).toEqual(["gone"]);
   });
 });
 

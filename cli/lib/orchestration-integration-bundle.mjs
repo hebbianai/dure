@@ -44,6 +44,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "app-control-location.mjs",
   "app-observation.mjs",
   "client-presentation-command.mjs",
+  "client-pane-close-selection.mjs",
   "client-presentation-state.mjs",
   "client-project-backend.mjs",
   "project-contract.mjs",

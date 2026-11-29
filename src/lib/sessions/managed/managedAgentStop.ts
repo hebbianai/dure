@@ -63,10 +63,7 @@ function isManagedCreateChainAlreadyAbsent(error: unknown): boolean {
 		.replace(/^session_checkout_failed:\s*/, "")
 		.split(":", 1)[0]
 		.trim();
-	return (
-		code === "hmux_managed_create_chain_stop_not_found" ||
-		code === "hmux_remote_managed_create_chain_stop_not_found"
-	);
+	return code === "hmux_managed_create_chain_stop_not_found";
 }
 
 export interface ManagedAgentStopExecution {

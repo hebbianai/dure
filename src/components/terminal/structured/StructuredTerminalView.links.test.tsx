@@ -5,7 +5,6 @@ import type { DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MouseTrackingMode } from "@/contracts/terminalStateProtocol";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
-import { publishTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
@@ -406,23 +405,15 @@ describe("structured terminal links", () => {
 			runtimeWorkingDirectory: "/repo",
 		});
 
-		publishTerminalExecutionLocation("session-a", {
-			kind: "ssh",
-			target: "build-box",
-		});
+		// Without a Space, a file has nowhere to open, but a URL still opens
+		// with the OS.
+		dockviewRegistry.delete(DESKTOP);
 		hover(viewport, at(2));
 		expect(underlines()).toEqual([]);
-		// A URL still opens with the OS from inside the hop.
 		hover(viewport, at(20));
 		expect(underlines()).toEqual([
 			{ left: "130px", top: "19px", width: "190px" },
 		]);
-		publishTerminalExecutionLocation("session-a", { kind: "local" });
-
-		// Without a Space, a file has nowhere to open.
-		dockviewRegistry.delete(DESKTOP);
-		hover(viewport, at(2));
-		expect(underlines()).toEqual([]);
 		dockviewRegistry.set(DESKTOP, {} as DockviewApi);
 		hover(viewport, at(3));
 		expect(underlines()).toEqual([
@@ -465,7 +456,7 @@ describe("structured terminal links", () => {
 		);
 	});
 
-	it("opens nothing for a drag, a plain word or a path inside a nested ssh hop", async () => {
+	it("opens nothing for a drag, a plain word or a click without the modifier", async () => {
 		const viewport = await bootWithText(["src/app.ts:4 plain words"], {
 			runtimeWorkingDirectory: "/repo",
 		});
@@ -473,13 +464,7 @@ describe("structured terminal links", () => {
 		click(viewport, at(2), { metaKey: true }, at(9));
 		click(viewport, at(16));
 		click(viewport, at(2), {});
-		publishTerminalExecutionLocation("session-a", {
-			kind: "ssh",
-			target: "build-box",
-		});
-		click(viewport, at(2));
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		publishTerminalExecutionLocation("session-a", { kind: "local" });
 
 		expect(links.openFileViewer).not.toHaveBeenCalled();
 		expect(links.openExternalUrl).not.toHaveBeenCalled();

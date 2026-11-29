@@ -53,8 +53,6 @@ fn command_process() {
             spawn_receipt_get,
             spawn_receipt_find,
             spawn_receipts_list_running,
-            crate::session_checkout::session_checkout_register_agent_v1,
-            crate::session_checkout::session_checkout_close_agent_registration_v1,
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -76,21 +74,14 @@ fn command_process() {
         .join("application/spawn")
         .join(format!("{receipt_id}.journal.jsonl"))
         .is_file());
-    let registration = invoke(
-        &window,
-        "session_checkout_register_agent_v1",
-        json!({
-            "target": null,
-            "request": {
-                "registrationId": "registration-1",
-                "agent": {
-                    "agentId": "agent-1", "runtimeWorkspaceId": "workspace-1",
-                    "providerId": "local-shell", "workingDirectory": root,
-                    "displayName": "IPC registration"
-                }
-            }
-        }),
-    );
+    let registration = register_checkout(json!({
+        "registrationId": "registration-1",
+        "agent": {
+            "agentId": "agent-1", "runtimeWorkspaceId": "workspace-1",
+            "providerId": "local-shell", "workingDirectory": root,
+            "displayName": "IPC registration"
+        }
+    }));
     if creating {
         invoke(
             &window,
@@ -125,13 +116,7 @@ fn command_process() {
         json!([receipt])
     );
     if !creating {
-        invoke(
-            &window,
-            "session_checkout_close_agent_registration_v1",
-            json!({
-                "binding": registration["binding"], "target": null
-            }),
-        );
+        close_checkout_registration(&registration["binding"]);
         invoke(
             &window,
             "spawn_journal_append",
@@ -144,6 +129,45 @@ fn command_process() {
             json!([])
         );
     }
+}
+
+// The local checkout registration the desktop and the CLI share through the
+// application store. An unlaunched registration never resolves a runtime.
+fn register_checkout(request: Value) -> Value {
+    let request: dure_session_runtime::host_command::AgentCheckoutRegistrationRequestV1 =
+        serde_json::from_value(request).unwrap();
+    let registration = tauri::async_runtime::block_on(async {
+        dure_session_runtime::register_agent_checkout(
+            application_store().await,
+            hmux_client::LocalSessionCatalog::from_environment().unwrap(),
+            request.registration_id,
+            request.agent,
+        )
+        .await
+    })
+    .unwrap();
+    serde_json::to_value(registration).unwrap()
+}
+
+fn close_checkout_registration(binding: &Value) {
+    let binding = serde_json::from_value(binding.clone()).unwrap();
+    tauri::async_runtime::block_on(async {
+        dure_session_runtime::close_agent_registration(
+            application_store().await,
+            hmux_client::LocalSessionCatalog::from_environment().unwrap(),
+            binding,
+            || Err(std::io::Error::other("an unlaunched registration has no runtime").into()),
+        )
+        .await
+    })
+    .unwrap();
+}
+
+async fn application_store() -> dure_app_sqlite::SqliteDomainStore {
+    let (root, _) = crate::app_home::app_root_resolution().unwrap();
+    dure_session_runtime::host_command::open_application_store(&root)
+        .await
+        .unwrap()
 }
 
 fn invoke(

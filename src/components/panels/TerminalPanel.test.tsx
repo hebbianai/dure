@@ -107,6 +107,8 @@ vi.mock("@/lib/files/fileViewerPane", async (importOriginal) => ({
   openFileViewerOn: vi.fn(),
 }));
 
+// Regression guard: TerminalPanel itself never starts a conversion. The
+// explicit pane-header action owns it (see the idle-agent test below).
 vi.mock("@/lib/hmux/conversion/hmuxSessionConversionWorkflow", () => ({
   prepareHmuxSessionConversion: mocks.prepareConversion,
   commitPreparedHmuxSessionConversion: mocks.commitConversion,
@@ -140,7 +142,6 @@ import {
   remoteHmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
-import { publishTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import { useStore } from "@/store";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 
@@ -582,18 +583,8 @@ describe("TerminalPanel", () => {
     expect(mocks.commitDockviewMutation).not.toHaveBeenCalled();
   });
 
-  it.each(["term:panel-under-test", "slot", "launcher:previous", "agent:previous"])("promotes idle terminal content at %s through Agent pane conversion", async (panelId) => {
+  it("leaves an idle terminal agent in its terminal until the person converts it", async () => {
     const sessionId = "standalone-claude";
-    const binding = hmuxStandaloneBinding(sessionId, "workspace-claude");
-    const request = {
-      sourceSessionId: sessionId,
-      sourceWorkspaceId: binding.workspaceId,
-      panelId,
-      target: "managed" as const,
-    };
-    const prepared = { request, inspection: { providerId: "claude" } };
-    mocks.prepareConversion.mockResolvedValue(prepared);
-    mocks.commitConversion.mockResolvedValue({ panelId: "agent:promoted" });
     useStore.setState({
       projects: [
         {
@@ -618,85 +609,23 @@ describe("TerminalPanel", () => {
         },
       },
     });
-    publishTerminalExecutionLocation(sessionId, { kind: "local" });
 
     render(
       <TerminalPanel
         {...panelProps({
           sessionId,
           cwd: "/repo/worktree",
-          binding,
-        }, undefined, panelId)}
+          binding: hmuxStandaloneBinding(sessionId, "workspace-claude"),
+        })}
       />,
     );
-
-    await waitFor(() =>
-      expect(mocks.prepareConversion).toHaveBeenCalledWith(request),
-    );
-    await waitFor(() =>
-      expect(mocks.commitConversion).toHaveBeenCalledWith(prepared),
-    );
-  });
-
-  it.each(["working", "replaced", "closed", "retargeted"])("does not commit a late automatic promotion after the source is %s", async (change) => {
-    const sessionId = "standalone-codex";
-    const binding = hmuxStandaloneBinding(sessionId, "workspace-codex");
-    let finishPreparation: ((value: unknown) => void) | undefined;
-    mocks.prepareConversion.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finishPreparation = resolve;
-        }),
-    );
-    useStore.setState({
-      projects: [
-        {
-          id: "project-1",
-          name: "HebbianIDE",
-          path: "/repo",
-          kind: "local",
-          isRepo: true,
-        },
-      ],
-      sessionCwd: { [sessionId]: "/repo/worktree" },
-      sessionAgent: { [sessionId]: "codex" },
-      sessionAgentRuntimeState: {
-        [sessionId]: {
-          terminalEpoch: "terminal-1",
-          revision: "1",
-          observedThroughOutputSeq: "1",
-          lifecycle: "running",
-          activity: "waiting",
-          attention: "none",
-          source: "process_lifecycle",
-        },
-      },
-    });
-    publishTerminalExecutionLocation(sessionId, { kind: "local" });
-
-    const props = panelProps({ sessionId, cwd: "/repo/worktree", binding });
-    render(<TerminalPanel {...props} />);
-    await waitFor(() => expect(mocks.prepareConversion).toHaveBeenCalledOnce());
-
     await act(async () => {
-      if (change === "working") useStore.getState().setSessionAgentRuntimeState(sessionId, {
-        terminalEpoch: "terminal-1",
-        revision: "2",
-        observedThroughOutputSeq: "2",
-        lifecycle: "running",
-        activity: "working",
-        attention: "none",
-        source: "process_lifecycle",
-      });
-      if (change === "closed") vi.spyOn(props.containerApi, "getPanel").mockReturnValue(undefined);
-      if (change === "replaced") {
-        const previous = props.containerApi.getPanel(props.api.id)!;
-        vi.spyOn(props.containerApi, "getPanel").mockReturnValue({ ...previous, api: { ...previous.api, component: "launcher" } } as typeof previous);
-      }
-      if (change === "retargeted") props.api.updateParameters({ sessionId: "new-target", binding: hmuxStandaloneBinding("new-target", "new-workspace") });
-      finishPreparation?.({ inspection: { providerId: "codex" } });
       await Promise.resolve();
     });
+
+    // Conversion ends the provider process and resumes its conversation in a
+    // managed session, so only the explicit pane-header action starts it.
+    expect(mocks.prepareConversion).not.toHaveBeenCalled();
     expect(mocks.commitConversion).not.toHaveBeenCalled();
   });
 
@@ -793,29 +722,6 @@ describe("TerminalPanel", () => {
     });
     render(<TerminalPanel {...props} />);
     expect(props.api.setTitle).toHaveBeenLastCalledWith("jay-wsl · hongj");
-  });
-
-  it("replaces the local cwd title with a nested SSH target", () => {
-    const props = panelProps({
-      sessionId: "workspace-6-pane-3",
-      cwd: "/Users/jwan",
-      binding: hmuxStandaloneBinding("workspace-6-pane-3", "workspace-6"),
-    });
-    const view = render(<TerminalPanel {...props} />);
-    expect(props.api.setTitle).toHaveBeenLastCalledWith("local · jwan");
-
-    act(() =>
-      publishTerminalExecutionLocation("workspace-6-pane-3", {
-        kind: "ssh",
-        target: "rts@211.181.122.124",
-      }),
-    );
-    view.rerender(<TerminalPanel {...props} />);
-    expect(props.api.setTitle).toHaveBeenLastCalledWith("rts@211.181.122.124");
-
-    act(() =>
-      publishTerminalExecutionLocation("workspace-6-pane-3", { kind: "local" }),
-    );
   });
 
   it("uses the live terminal title as the automatic Dockview title", () => {

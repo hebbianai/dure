@@ -16,7 +16,6 @@ const DIRECT_TAURI_CORE_DEBT = [
 	"^src/components/agents/AccountsDialog\\.tsx$",
 	"^src/components/panels/SshPanel\\.tsx$",
 	"^src/components/panels/TerminalPanel\\.tsx$",
-	"^src/components/search/SearchPane\\.tsx$",
 	"^src/components/settings/SettingsDialog\\.tsx$",
 	"^src/components/ssh/SshPane\\.tsx$",
 	"^src/lib/agents/automations\\.ts$",

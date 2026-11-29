@@ -11,11 +11,12 @@ describe("normalizeSidebarTab", () => {
     expect(normalizeSidebarTab("automations")).toBe("automations");
   });
 
-  it("moves removed overview, agents, and conversations tabs to spaces", () => {
+  it("moves removed overview, agents, conversations, and search tabs to spaces", () => {
     expect(normalizeSidebarTab("overview")).toBe("spaces");
     expect(normalizeSidebarTab("agents")).toBe("spaces");
     expect(normalizeSidebarTab("conversations")).toBe("spaces");
     expect(normalizeSidebarTab("interactions")).toBe("spaces");
+    expect(normalizeSidebarTab("search")).toBe("spaces");
   });
 
   // 시안 판을 띄워 두고 있던 사람이 업데이트 후 빈 사이드바에 갇히지 않아야

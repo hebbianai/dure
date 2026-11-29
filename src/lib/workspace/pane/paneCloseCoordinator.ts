@@ -39,6 +39,29 @@ export interface ClosePanelReceipt {
   departure?: HmuxPaneDepartureReceipt;
 }
 
+/**
+ * A caller's condition on the pane's current saved definition (its Dockview
+ * `panels` entry). The close transaction checks it before removing anything,
+ * so a selection made from an earlier snapshot never closes a pane that has
+ * changed since.
+ */
+export type PaneCloseExpectation = (panelDefinition: unknown) => boolean;
+
+function assertCloseExpectation(
+  layout: unknown,
+  panelId: string,
+  expectation: PaneCloseExpectation | undefined,
+): void {
+  if (!expectation) return;
+  const panels = (layout as { panels?: Record<string, unknown> } | undefined)
+    ?.panels;
+  if (expectation(panels?.[panelId])) return;
+  throw new PaneCommandError(
+    "pane_changed",
+    `pane ${panelId} no longer matches the selection it was closed for`,
+  );
+}
+
 const mountedCloseRequests = new WeakMap<IDockviewPanel, {
   api: DockviewApi;
   desktopId: string;
@@ -54,6 +77,7 @@ const mountedCloseRequests = new WeakMap<IDockviewPanel, {
 async function closeMountedPanel(
   desktopId: string,
   panelId: string,
+  expectation?: PaneCloseExpectation,
 ): Promise<ClosePanelReceipt | null> {
   const api = registry.get(desktopId);
   if (!api) return null;
@@ -80,6 +104,7 @@ async function closeMountedPanel(
       );
     }
     const originalLayout = api.toJSON();
+    assertCloseExpectation(originalLayout, panelId, expectation);
     const removedLayout = removePanelIdsFromLayout(
       originalLayout,
       new Set([panelId]),
@@ -190,6 +215,7 @@ async function closeMountedPanel(
 async function closePersistedPanel(
   desktopId: string,
   panelId: string,
+  expectation?: PaneCloseExpectation,
 ): Promise<ClosePanelReceipt | null> {
   return enqueueDesktopCloseMutation(desktopId, async () => {
     const current = useStore.getState().layouts[desktopId];
@@ -197,6 +223,7 @@ async function closePersistedPanel(
       (candidate) => candidate.id === panelId,
     );
     if (!currentEntry) return null;
+    assertCloseExpectation(current, panelId, expectation);
     // Removing a persisted pane never terminates a session: Hmux sessions are
     // Host-owned and survive their views, and retired legacy panes own no
     // session at all (legacy runtime retirement, 2026-08-16).
@@ -214,12 +241,13 @@ async function closePersistedPanel(
 export async function closePanelById(
   panelId: string,
   targetDesktopId?: string,
+  expectation?: PaneCloseExpectation,
 ): Promise<ClosePanelReceipt | null> {
   const mountedDesktopIds = targetDesktopId
     ? [targetDesktopId]
     : [...registry.keys()];
   for (const desktopId of mountedDesktopIds) {
-    const receipt = await closeMountedPanel(desktopId, panelId);
+    const receipt = await closeMountedPanel(desktopId, panelId, expectation);
     if (receipt) return receipt;
   }
 
@@ -235,7 +263,7 @@ export async function closePanelById(
     ) {
       continue;
     }
-    return closePersistedPanel(desktopId, panelId);
+    return closePersistedPanel(desktopId, panelId, expectation);
   }
   return null;
 }

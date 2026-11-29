@@ -297,10 +297,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
     () => () => clearSpacesPaneHover(paneHoverKey),
     [paneHoverKey],
   );
-  const promotionLabel = hmuxManagedPromotionLabel(
-    space.managedPromotion,
-    space.provider,
-  );
+  const promotionLabel = hmuxManagedPromotionLabel(space.managedPromotion);
   const promotionDescription =
     space.managedPromotion === "eligible"
       ? t("spaces.managed.keepsRunning")

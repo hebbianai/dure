@@ -59,3 +59,7 @@ export function subscribeHmuxControlPlaneCensusSince(
 	}
 	return stop;
 }
+
+export function resetHmuxControlPlaneCensusFeedForTests(): void {
+	latest = undefined;
+}

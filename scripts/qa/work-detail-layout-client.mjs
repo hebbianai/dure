@@ -12,11 +12,15 @@ const home = process.env.HOME;
 assert.ok(proof && evidence && stateRoot && home, "Run through work-detail-layout-smoke.sh");
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 
-const PHASES = [
+const LAYOUT_PHASES = [
   "five-light", "five-dark", "few-light", "few-dark", "many-light", "many-dark",
   "empty-light", "empty-dark", "many-folded-dark", "ended-few-light",
   "ended-few-dark", "ended-many-light", "ended-many-dark", "pinned-light",
 ];
+const COLUMN_PHASES = [
+  "columns-light", "columns-dark", "closed-by-esc-dark", "empty-detail-light", "empty-detail-dark",
+];
+const PHASES = [...LAYOUT_PHASES, ...COLUMN_PHASES];
 
 function receipt(phase, timeoutMs = 240_000) {
   return waitForQaLogReceipt(`work-detail-layout-${phase}`, proof, {
@@ -94,6 +98,36 @@ function verifyEnded(phase, transcript) {
   assert.equal(transcript.lastVisible, true, `${phase}: the last message is out of view`);
 }
 
+/** Every column ends its action row with the control that closes it, at the
+ * column's trailing inset; a pinned one moves among the others and closes
+ * by unpinning, the selection's pins or closes. Esc from a control closes
+ * the selection's column, and each close gives focus back to the list: to
+ * the closed Ended fold that holds the row, or to the row once it shows. */
+function verifyColumns(phase, facts) {
+  const { labels, controls } = facts;
+  const actions = (key) => controls[key].actions.map(({ label, disabled }) => (disabled ? `${label} (off)` : label));
+  for (const [key, control] of Object.entries(controls)) {
+    const last = control.actions.at(-1);
+    assert.ok(last && [labels.unpin, labels.close].includes(last.label), `${phase}: ${key} does not end with its close control`);
+    assert.ok(near(control.lastRight, control.columnRight - 12, 2),
+      `${phase}: ${key}'s close stands at ${control.lastRight}, its column ends at ${control.columnRight}`);
+  }
+  if (phase.startsWith("columns")) {
+    assert.deepEqual(facts.columns, ["qa-lead-five", "qa-lead-few", "qa-lead-many"]);
+    assert.deepEqual(actions("qa-lead-five"), [`${labels.moveLeft} (off)`, labels.moveRight, labels.unpin]);
+    assert.deepEqual(actions("qa-lead-few"), [labels.moveLeft, `${labels.moveRight} (off)`, labels.unpin]);
+    assert.deepEqual(actions("qa-lead-many"), [labels.pin, labels.close]);
+  } else if (phase === "closed-by-esc-dark") {
+    assert.deepEqual(facts.columns, ["qa-lead-five", "qa-lead-few"], `${phase}: Esc did not close the selection's column`);
+    assert.ok(facts.focusedFold?.startsWith(`${labels.ended} · `),
+      `${phase}: focus did not return to the closed Ended fold holding the row (${facts.focusedFold}, ${facts.focusedRow})`);
+  } else {
+    assert.deepEqual(facts.columns, [], `${phase}: a column is left after closing both pins`);
+    assert.equal(facts.empty, true, `${phase}: the empty detail does not show`);
+    assert.equal(facts.focusedRow, "qa-lead-few", `${phase}: focus did not return to the last closed row`);
+  }
+}
+
 // A cold worktree spends minutes in Vite dependency reloads; the window
 // exists once the probe has started.
 await receipt("started", 480_000);
@@ -122,7 +156,7 @@ for (const phase of PHASES) {
   try {
     const facts = reports[phase];
     assert.equal(facts.dark, phase.includes("dark"), `${phase}: wrong theme`);
-    verifyLayout(phase, facts);
+    (COLUMN_PHASES.includes(phase) ? verifyColumns : verifyLayout)(phase, facts);
   } catch (error) {
     failures.push(error.message);
   }
@@ -147,4 +181,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: Work detail shows the managed agents, a hairline and the labelled conversation in light and dark, folded and pinned, and an ended agent's last conversation read only", { imageDir });
+console.log("PASS: Work detail shows the managed agents, a hairline and the labelled conversation in light and dark, folded and pinned, an ended agent's last conversation read only, and closes columns down to the empty detail", { imageDir });

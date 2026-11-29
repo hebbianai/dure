@@ -49,9 +49,28 @@ const sessions: HubProbeSession[] = Array.from({ length: 40 }, (_, index) => ({
 		},
 	},
 }));
-// One session the computer answers for but cannot attach: it stands under the
-// "연결할 수 없음" heading at the end of the list, the way the phone shows it.
-sessions[6] = { ...sessions[6], ready: false, lifecycle: "exited" };
+// A session still starting stays in its place with its real state.
+sessions[11] = {
+	...sessions[11],
+	ready: false,
+	lifecycle: "starting",
+	presentation: { ...sessions[11].presentation, displayState: "connecting" },
+};
+// Ended agents fold into the Space's closed "Ended" at the bottom: two whose
+// sessions the computer lists as exited, a lead and the worker it managed,
+// and one the desktop reports Exited while its session still stands.
+const ended = (index: number, patch: Partial<HubProbeSession> = {}) => {
+	sessions[index] = {
+		...sessions[index],
+		ready: false,
+		lifecycle: "exited",
+		...patch,
+		presentation: { ...sessions[index].presentation, displayState: "exited", ...patch.presentation },
+	};
+};
+ended(6, { presentation: { agentId: "qa-lead" } });
+ended(7, { presentation: { agentId: "qa-worker", managerAgentId: "qa-lead" } });
+ended(9, { ready: true, lifecycle: "ready" });
 // Needs you: an approval the computer carried and answers from the phone, and
 // an agent waiting for an answer. The other blocked rows wait without content.
 sessions[5] = {
@@ -83,7 +102,30 @@ const finishedAnswers = {
 	[queueKey("qa", "this-laptop", "qa", "qa-1")]:
 		"The flaky test was a timing race in the census loop, now fixed and covered by a regression test that waits for the second catalog read.",
 };
-export function createHomeFixture(): CensusModel {
+/**
+ * How many agents ended, for the design captures: none, the few above, or
+ * many, every agent in the first Space past the ones that wait, have a result
+ * or are pinned.
+ */
+export type EndedScenario = "none" | "few" | "many";
+
+function withEnded(scenario: EndedScenario): HubProbeSession[] {
+	if (scenario === "few") return sessions;
+	if (scenario === "none")
+		return sessions.map((row) =>
+			row.lifecycle === "exited" || row.presentation?.displayState === "exited"
+				? { ...row, ready: true, lifecycle: "ready", presentation: { ...row.presentation, displayState: "waiting" } }
+				: row,
+		);
+	return sessions.map((row, index) =>
+		index > 12 && index < 35 && index % 5 !== 0
+			? { ...row, ready: false, lifecycle: "exited", presentation: { ...row.presentation, displayState: "exited" } }
+			: row,
+	);
+}
+
+export function createHomeFixture(scenario: EndedScenario = "few"): CensusModel {
+	const sessions = withEnded(scenario);
 	return {
 		census: [],
 		hubs: [{ hubId: "qa", hubLabel: "QA Mac", reachable: true, sessions }],

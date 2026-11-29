@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
-import { publishTerminalExecutionLocation } from "@/lib/terminal/terminalExecutionLocationStore";
 import { PROVIDERS } from "@/types";
 import { shellPaneSession, shellPaneTitle, shellRowState } from "./shellRow";
 
@@ -13,7 +12,7 @@ describe("a plain shell pane's title", () => {
 	) => shellPaneTitle(shellPaneSession(pane, state));
 
 	it("names the provider found in it, a pinned one first", () => {
-		const pane = { kind: "term", sessionId: "s1", cwd: "/work/app" } as const;
+		const pane = { sessionId: "s1", cwd: "/work/app" };
 		expect(title(pane, { ...NOTHING, sessionAgent: { s1: "codex" } })).toBe(
 			PROVIDERS.codex.label,
 		);
@@ -27,27 +26,14 @@ describe("a plain shell pane's title", () => {
 	});
 
 	it("names its folder, the live one before the pane's saved one", () => {
-		const pane = { kind: "term", sessionId: "s1", cwd: "/work/app" } as const;
+		const pane = { sessionId: "s1", cwd: "/work/app" };
 		expect(title(pane)).toBe("app");
 		expect(title(pane, { ...NOTHING, sessionCwd: { s1: "/work/api" } })).toBe(
 			"api",
 		);
-		expect(title({ kind: "term", sessionId: "s1" })).toBe(
+		expect(title({ sessionId: "s1" })).toBe(
 			t("spaces.session.shell"),
 		);
-	});
-
-	it("names the machine a terminal's shell runs ssh to, not its folder", () => {
-		// The location store is module state: this session is this test's own.
-		publishTerminalExecutionLocation("ssh-shell", {
-			kind: "ssh",
-			target: "build-box",
-		});
-		const pane = { kind: "term", sessionId: "ssh-shell", cwd: "/work/app" } as const;
-		expect(shellPaneSession(pane, NOTHING)).toMatchObject({ cwd: "" });
-		expect(title(pane)).toBe("build-box");
-		// An SSH pane is named by its own facts, not a terminal's location.
-		expect(title({ ...pane, kind: "ssh" })).toBe("app");
 	});
 });
 

@@ -24,10 +24,6 @@ import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNo
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
-import {
-	getTerminalExecutionLocationRevision,
-	subscribeTerminalExecutionLocations,
-} from "@/lib/terminal/terminalExecutionLocationStore";
 import { observedTitle, resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { type AppState, useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -69,13 +65,6 @@ function agentRowTitle(
 export function useAgentRowTitles(
 	keys: readonly string[],
 ): readonly (string | undefined)[] {
-	// A shell's SSH location is not store state: a new one re-renders, and
-	// the selector reads it.
-	useSyncExternalStore(
-		subscribeTerminalExecutionLocations,
-		getTerminalExecutionLocationRevision,
-		getTerminalExecutionLocationRevision,
-	);
 	return useStore(
 		useShallow((state) => {
 			const agents = agentIndexOf(state.agents);
