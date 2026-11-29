@@ -235,6 +235,13 @@ impl AgentTurnFailure {
             Self::ProviderError => "provider_error",
         }
     }
+
+    /// The provider stopped at the account's usage or rate limit: another
+    /// turn started before the limit resets stops the same way.
+    #[must_use]
+    pub const fn is_provider_limit(self) -> bool {
+        matches!(self, Self::UsageLimit | Self::RateLimit)
+    }
 }
 
 /// Longest provider tool name an approval request carries.
@@ -492,6 +499,18 @@ impl AgentRuntimeStateProjection {
             && self.attention == AgentRuntimeAttention::Error
             && !self.background_work
             && self.source == AgentRuntimeStateSource::ProviderEvent
+    }
+
+    /// The provider's last turn stopped at its usage or rate limit and
+    /// nothing has run since. Agent messages wait then, since one typed now
+    /// starts a turn that stops the same way; a person's own input still
+    /// continues the conversation.
+    #[must_use]
+    pub fn is_settled_at_provider_limit(&self) -> bool {
+        self.is_settled_turn_failure()
+            && self
+                .turn_failure
+                .is_some_and(AgentTurnFailure::is_provider_limit)
     }
 
     /// The provider is stopped at a gate its adapter reported, such as an
@@ -848,6 +867,10 @@ pub enum OperationReceiptReason {
     /// was already answered; nothing was written. Classic JSON input never
     /// produces this reason.
     AttentionChanged,
+    /// An agent message found the provider's last turn stopped at its usage
+    /// or rate limit; nothing was written. Classic JSON input never produces
+    /// this reason.
+    ProviderLimit,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
