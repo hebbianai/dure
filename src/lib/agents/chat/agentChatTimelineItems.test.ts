@@ -46,14 +46,31 @@ describe("agentChatTimelineItems", () => {
 			Array.from({ length: 1_000 }, (_, index) => row(index)),
 		);
 		const items = agentChatTimelineItems([source]);
-		expect(items.filter((item) => item.kind === "segment")).toHaveLength(1_000);
-		expect(items[items.length - 1]).toEqual({
-			kind: "footer",
-			key: "footer:turn-span",
-			turn: source,
-		});
+		expect(items).toHaveLength(1_000);
+		expect(items.every((item) => item.turn === source)).toBe(true);
 		const keys = new Set(items.map((item) => item.key));
 		expect(keys.size).toBe(items.length);
+	});
+
+	it("lets a finished turn's last segment carry its footer instead of a row of its own", () => {
+		const source = turn([row(1), row(2)]);
+		const items = agentChatTimelineItems([source]);
+		expect(items.map((item) => [item.key, item.closesTurn])).toEqual([
+			["row:1", false],
+			["row:2", true],
+		]);
+	});
+
+	it("keeps the footer of a finished turn that holds no rows", () => {
+		const source = { ...turn([]), state: "failed" as const };
+		expect(agentChatTimelineItems([source])).toEqual([
+			{
+				key: "footer:turn-span",
+				segment: null,
+				turn: source,
+				closesTurn: true,
+			},
+		]);
 	});
 
 	it("preserves message identity when prepend regroups a standalone row into a turn", () => {
@@ -82,8 +99,8 @@ describe("agentChatTimelineItems", () => {
 		]);
 		expect(items).toHaveLength(2);
 		expect(items[0]).toMatchObject({
-			kind: "segment",
 			segment: { kind: "tools", rows: tools },
 		});
+		expect(items.some((item) => item.closesTurn)).toBe(false);
 	});
 });
