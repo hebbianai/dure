@@ -142,7 +142,9 @@ import {
 import {
   hmuxLocalBinding,
   hmuxManagedBinding,
+  hmuxStandaloneBinding,
   remoteHmuxManagedBinding,
+  remoteHmuxStandaloneBinding,
 	type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
 import type { HmuxPaneHealth } from "@/lib/terminal/terminalHealth";
@@ -1578,11 +1580,48 @@ describe("PaneChrome", () => {
     renderPane(`term:${sessionId}`, {
       sessionId,
       cwd: "/repo/.worktrees/agent-a",
-      binding: bareStandaloneBinding(sessionId, workspaceId),
+      binding: hmuxStandaloneBinding(sessionId, workspaceId),
     });
 
     const action = screen.getByLabelText("관리 세션으로 전환");
     expect(action).not.toHaveProperty("disabled", true);
+  });
+
+  it("offers the managed promotion on a terminal backed by the canonical managed shell", () => {
+    const sessionId = "managed-shell-codex";
+    useStore.setState({
+      projects: [localProject("project-1", "repo", "/repo")],
+      sessionAgentPin: { [sessionId]: "codex" },
+      sessionAgentRuntimeState: { [sessionId]: terminalRuntime("waiting") },
+      sessionCwd: { [sessionId]: "/repo" },
+    });
+    renderPane(`term:${sessionId}`, {
+      sessionId,
+      cwd: "/repo",
+      binding: hmuxManagedBinding(sessionId, "dure-local-shells-v1"),
+    });
+
+    expect(screen.getByLabelText("관리 세션으로 전환")).not.toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("never offers local promotion on a remote standalone shell", () => {
+    const sessionId = "remote-codex";
+    useStore.setState({
+      projects: [localProject("project-1", "repo", "/repo")],
+      sessionAgentPin: { [sessionId]: "codex" },
+      sessionAgentRuntimeState: { [sessionId]: terminalRuntime("waiting") },
+      sessionCwd: { [sessionId]: "/repo" },
+    });
+    renderPane(`term:${sessionId}`, {
+      sessionId,
+      cwd: "/repo",
+      binding: remoteHmuxStandaloneBinding(sessionId, "ws-remote", "host-1", "nonce-1"),
+    });
+
+    expect(screen.queryByLabelText("관리 세션으로 전환")).toBeNull();
   });
 
   it("explains why a working standalone Codex pane cannot be promoted yet", () => {
@@ -1597,7 +1636,7 @@ describe("PaneChrome", () => {
     renderPane(`term:${sessionId}`, {
       sessionId,
       cwd: "/repo",
-      binding: bareStandaloneBinding(sessionId, workspaceId),
+      binding: hmuxStandaloneBinding(sessionId, workspaceId),
     });
 
     expect(

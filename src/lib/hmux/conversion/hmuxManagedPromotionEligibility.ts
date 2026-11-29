@@ -3,12 +3,11 @@ import { isHmuxProviderSessionSourceIdentity } from "@/lib/hmux/identity/hmuxPro
 import { t } from "@/lib/i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { supportsStandaloneManagedPromotion } from "@/lib/sessions/managed/managedProviderCapabilities";
-import { PROVIDERS, type Project, type Provider } from "@/types";
+import type { Project, Provider } from "@/types";
 
 export type HmuxManagedPromotionAvailability =
   | "hidden"
   | "eligible"
-  | "provider_unsupported"
   | "working"
   | "attention_required"
   | "not_ready"
@@ -51,12 +50,12 @@ export function hmuxManagedPromotionAvailability(
       source: "local",
       workspaceId: candidate.workspaceId,
     }) ||
-    !candidate.provider
+    !candidate.provider ||
+    // A provider without a reviewed exact-resume adapter never converts, so
+    // its pane offers nothing rather than a control that stays disabled.
+    !supportsStandaloneManagedPromotion(candidate.provider)
   ) {
     return "hidden";
-  }
-  if (!supportsStandaloneManagedPromotion(candidate.provider)) {
-    return "provider_unsupported";
   }
   if (candidate.displayState === "working") return "working";
   if (
@@ -96,15 +95,10 @@ export function hmuxManagedPromotionAvailability(
 
 export function hmuxManagedPromotionLabel(
   availability: HmuxManagedPromotionAvailability,
-  provider?: Provider | null,
 ): string {
   switch (availability) {
     case "eligible":
       return t("common.switchToManagedSession");
-    case "provider_unsupported":
-      return t("hmux.conversion.eligibility.providerUnsupported", {
-        provider: provider ? PROVIDERS[provider].label : t("hmux.conversion.eligibility.thisProvider"),
-      });
     case "working":
       return t("hmux.conversion.eligibility.agentWorking");
     case "attention_required":

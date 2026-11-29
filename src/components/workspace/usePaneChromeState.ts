@@ -16,6 +16,7 @@ import {
 	type AgentPaneParameters,
 	agentIdFromPane,
 } from "@/lib/workspace/layout/agentPaneParameters";
+import { terminalPaneHostId } from "@/lib/terminal/paneHostIdentity";
 import type { LocalHmuxPaneParameters } from "@/lib/workspace/pane/paneHmuxRehostAction";
 import { useStore } from "@/store";
 import type { Agent, Space } from "@/types";
@@ -101,11 +102,13 @@ export function usePaneChromeState({
 	const agentLiveCwd = useStore((s) =>
 		agent ? s.sessionCwd[agent.sessionId] : undefined,
 	);
-	// A remote binding names the pane's Host; the top-level id only survives
-	// for pre-binding SSH layouts. Without this a remote standalone shell under
-	// a `term:` key has no host here and reads as local.
-	const paneHostId =
-		paneBinding?.source === "ssh" ? paneBinding.hostId : params?.hostId;
+	// The Host that owns the pane, by the rule every pane consumer shares: a
+	// remote binding names it; the top-level id only survives for pre-binding
+	// SSH layouts. Without this a remote standalone shell under a `term:` key
+	// has no host here and reads as local.
+	const paneHostId = params
+		? terminalPaneHostId(params as Readonly<Record<string, unknown>>)
+		: undefined;
 	const sshHost = useStore((s) =>
 		s.sshHosts.find((host) => host.id === paneHostId),
 	);
@@ -131,6 +134,7 @@ export function usePaneChromeState({
 		agent,
 		sessionId,
 		hmuxBinding,
+		paneHostId,
 		projects,
 		sshHosts,
 		desktopKind,

@@ -184,6 +184,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     allAgents,
     sessionId,
     hmuxBinding,
+    paneHostId,
   } = usePaneChromeState({
     params,
     panelId: id,
@@ -331,7 +332,9 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
           : component === "ssh"
             ? "ssh"
             : "other",
-      hostId: params?.hostId,
+      // A remote standalone shell has no top-level hostId; its binding
+      // names the Host, by the rule Spaces reads too.
+      hostId: paneHostId,
       runtime: hmuxBinding?.runtime,
       workspaceId: hmuxBinding?.workspaceId,
       provider: terminalProvider,
@@ -340,10 +343,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     },
     projects,
   );
-  const managedPromotionLabel = hmuxManagedPromotionLabel(
-    managedPromotion,
-    terminalProvider,
-  );
+  const managedPromotionLabel = hmuxManagedPromotionLabel(managedPromotion);
   const icon = agent ? (
     <PaneAgentIcon agent={agent} />
   ) : (
@@ -417,6 +417,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     : null;
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,
+    component,
     sessionName: hmuxSessionName,
     panelId: props.api.id,
     managedPromotion,

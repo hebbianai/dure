@@ -107,6 +107,8 @@ vi.mock("@/lib/files/fileViewerPane", async (importOriginal) => ({
   openFileViewerOn: vi.fn(),
 }));
 
+// Regression guard: TerminalPanel itself never starts a conversion. The
+// explicit pane-header action owns it (see the idle-agent test below).
 vi.mock("@/lib/hmux/conversion/hmuxSessionConversionWorkflow", () => ({
   prepareHmuxSessionConversion: mocks.prepareConversion,
   commitPreparedHmuxSessionConversion: mocks.commitConversion,

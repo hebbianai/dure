@@ -87,7 +87,7 @@ describe("hmuxManagedPromotionAvailability", () => {
         { ...candidate, provider: "kimi" },
         [project],
       ),
-    ).toBe("provider_unsupported");
+    ).toBe("hidden");
   });
 
   it("rejects ambiguous project ownership", () => {
