@@ -4,7 +4,7 @@ import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import { loadChatEntry, queueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
-import type { AgentPromptAnswer, ConversationTranscriptAnswer } from "./ipc";
+import type { AgentPromptAnswer, ConversationTranscriptAnswer, WatchNotice } from "./ipc";
 
 /**
  * A session per test: deliveries in flight are held per session for as long
@@ -617,5 +617,97 @@ describe("background work line", () => {
     await flush();
     await flush();
     expect(container.querySelector<HTMLElement>(".chat__background")?.hidden).toBe(true);
+  });
+});
+
+describe("following a working agent's transcript", () => {
+  const working = () => runtime({ activity: "working", revision: "2" });
+  const POSITIONED = { ...CURSOR, transcript: { offset: 100, file: "file-1" } };
+  const appended = (text: string, offset: number): ConversationTranscriptAnswer => ({
+    outcome: "appended",
+    provider: "claude",
+    conversation_id: "conversation-1",
+    entries: [{ role: "agent", text }],
+    history_complete: false,
+    cursor: { ...CURSOR, transcript: { offset, file: "file-1" } },
+  });
+
+  /** A computer that takes every watch; `notify` speaks on the newest one. */
+  function watchable() {
+    const notices: ((notice: WatchNotice) => void)[] = [];
+    const stops: ReturnType<typeof vi.fn>[] = [];
+    const watch = vi.fn(async (onNotice: (notice: WatchNotice) => void) => {
+      notices.push(onNotice);
+      const stop = vi.fn();
+      stops.push(stop);
+      return stop;
+    });
+    return { watch, stops, notify: (notice: WatchNotice) => notices[notices.length - 1](notice) };
+  }
+
+  it("watches while the agent works and shows each appended message as it is told", async () => {
+    const { watch, notify } = watchable();
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce({ ...TRANSCRIPT, cursor: POSITIONED })
+      .mockResolvedValueOnce(appended("Reading the build log", 180));
+    const { container } = open({ fetch, watch });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    expect(watch).toHaveBeenCalledTimes(1);
+
+    notify("changed");
+    await flush();
+    expect(fetch).toHaveBeenLastCalledWith(POSITIONED);
+    const rows = container.querySelectorAll(".chat__row");
+    expect(rows).toHaveLength(3);
+    expect(rows[2].textContent).toContain("Reading the build log");
+  });
+
+  it("holds no watch for an idle agent or a hidden chat", async () => {
+    const { watch, stops } = watchable();
+    open({ watch });
+    controller?.observe(runtime({ activity: "waiting" }));
+    controller?.setVisible(true);
+    await flush();
+    expect(watch).not.toHaveBeenCalled();
+
+    controller?.observe(working());
+    await flush();
+    expect(watch).toHaveBeenCalledTimes(1);
+    controller?.observe(runtime({ activity: "waiting", turnCompletedCount: "2" }));
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+
+    controller?.observe(working());
+    await flush();
+    controller?.setVisible(false);
+    expect(stops[1]).toHaveBeenCalledTimes(1);
+  });
+
+  it("watches the new conversation once the transcript shows it", async () => {
+    const { watch, stops } = watchable();
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(TRANSCRIPT)
+      .mockResolvedValueOnce({ ...TRANSCRIPT, conversation_id: "conversation-2" });
+    open({ fetch, watch });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "working", turnCompletedCount: "2" }));
+    await flush();
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(watch).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks only on turns and its interval where the computer cannot watch", async () => {
+    const { options } = open();
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "working", revision: "9" }));
+    await flush();
+    expect(options.fetch).toHaveBeenCalledTimes(1);
   });
 });

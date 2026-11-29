@@ -18,16 +18,14 @@
  *
  * Where the computer can tell the chat of a change (`watch`), the chat holds
  * a watch while it is shown and asks again on each change, so an answer grows
- * as it is written. The interval stays as the fallback, at the idle pace while
- * the watch is taken (`pollDelay`); a watch that ends is tried again later
- * (`rewatchDelay`).
+ * as it is written (`hubWatch.ts`). The interval stays as the fallback, at the
+ * idle pace while the watch is taken (`pollDelay`).
  */
 
 import "./agentChatView.css";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
   AGENT_CHAT_IDLE_POLL_MS,
-  AGENT_CHAT_REWATCH_MS,
   type AgentChatFallback,
   type AgentChatNotice,
   type AgentChatStep,
@@ -39,7 +37,6 @@ import {
   mergeOlder,
   pollDelay,
   questionAnswers,
-  rewatchDelay,
   statusKey,
   timelineFailure,
   toolStateKey,
@@ -48,6 +45,7 @@ import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import { createChatFrame } from "./chatFrame";
 import { messageRow } from "./chatView";
 import { element, glyph, loader } from "./dom";
+import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type {
   AgentChatAction,
@@ -56,7 +54,7 @@ import type {
   AgentChatPending,
   AgentChatTimeline,
   AgentChatTimelineAnswer,
-  AgentChatWatchNotice,
+  WatchNotice,
 } from "./ipc";
 import { newActionId } from "./launch";
 
@@ -69,7 +67,7 @@ export interface AgentChatViewOptions {
    * with the function that stops the watch. Absent where the computer cannot
    * tell; the chat then only asks on its interval.
    */
-  readonly watch?: (onNotice: (notice: AgentChatWatchNotice) => void) => Promise<() => void>;
+  readonly watch?: (onNotice: (notice: WatchNotice) => void) => Promise<() => void>;
   readonly activePollMs?: number;
   readonly idlePollMs?: number;
   /** The first wait before watching again (`rewatchDelay`). */
@@ -126,7 +124,6 @@ function noticeText(notice: AgentChatNotice): string {
 export function createAgentChatView(options: AgentChatViewOptions): AgentChatController {
   const activeMs = options.activePollMs ?? AGENT_CHAT_ACTIVE_POLL_MS;
   const idleMs = options.idlePollMs ?? AGENT_CHAT_IDLE_POLL_MS;
-  const rewatchMs = options.rewatchMs ?? AGENT_CHAT_REWATCH_MS;
   const actionId = options.actionId ?? newActionId;
 
   let timeline: AgentChatTimeline | undefined;
@@ -144,17 +141,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let visible = false;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** A watch is asked for or open. */
-  let watching = false;
-  /** The computer took the watch: changes arrive as they happen. */
-  let watched = false;
-  /** Stops the open watch, once the computer took the request. */
-  let stopWatch: (() => void) | undefined;
-  /** Names the current watch, so a late notice from an earlier one is ignored. */
-  let watchGeneration = 0;
-  /** Watches that ended in a row before the computer took one. */
-  let watchEndings = 0;
-  let rewatchTimer: ReturnType<typeof setTimeout> | undefined;
+  const watcher = options.watch
+    ? createHubWatch({
+        open: options.watch,
+        changed: () => void refresh(),
+        // Back to the active pace until a watch is taken again.
+        ended: () => schedule(),
+        rewatchMs: options.rewatchMs,
+      })
+    : undefined;
+  /** Hold the watch while the chat is shown and usable. */
+  const holdWatch = () => watcher?.hold(visible && !disposed && !fallback ? "conversation" : undefined);
   /** Per pending question card: chosen options and own words, by question. */
   const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
 
@@ -221,7 +218,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         silentCloses = 0;
         paint();
         void refresh();
-        watch();
+        holdWatch();
       });
       parts.push(retry);
     } else if (wait) {
@@ -393,7 +390,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     if (step.kind === "fallback") {
       wait = undefined;
       fallback = step.fallback;
-      unwatch();
+      holdWatch();
     } else if (step.kind === "wait") {
       wait = step.wait;
     } else {
@@ -414,55 +411,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         return;
       }
       void refresh();
-    }, pollDelay(timeline, watched, activeMs, idleMs));
-  }
-
-  /** Hold a watch while shown; each change asks again, and `refresh` folds a burst into one more read. */
-  function watch(): void {
-    if (!options.watch || watching || !visible || disposed || fallback) return;
-    const generation = ++watchGeneration;
-    const current = () => generation === watchGeneration;
-    watching = true;
-    const ended = () => {
-      if (!current()) return;
-      unwatch();
-      watchEndings += 1;
-      if (!visible || disposed || fallback) return;
-      rewatchTimer = setTimeout(() => {
-        rewatchTimer = undefined;
-        watch();
-      }, rewatchDelay(watchEndings, rewatchMs));
-      // Back to the active pace until a watch is taken again.
-      schedule();
-    };
-    options
-      .watch((notice) => {
-        if (!current()) return;
-        if (notice === "ended") {
-          ended();
-          return;
-        }
-        watched = true;
-        watchEndings = 0;
-        void refresh();
-      })
-      .then(
-        (stop) => {
-          if (current()) stopWatch = stop;
-          else stop();
-        },
-        ended,
-      );
-  }
-
-  function unwatch(): void {
-    watchGeneration += 1;
-    stopWatch?.();
-    stopWatch = undefined;
-    watching = false;
-    watched = false;
-    if (rewatchTimer !== undefined) clearTimeout(rewatchTimer);
-    rewatchTimer = undefined;
+    }, pollDelay(timeline, watcher?.watched() ?? false, activeMs, idleMs));
   }
 
   /** One read at a time; one asked meanwhile runs after it. */
@@ -576,19 +525,18 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       visible = next;
       if (visible) {
         void refresh();
-        watch();
       } else {
         frame.release();
         if (timer !== undefined) clearTimeout(timer);
         timer = undefined;
-        unwatch();
       }
+      holdWatch();
     },
     dispose() {
       disposed = true;
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
-      unwatch();
+      holdWatch();
     },
   };
 }

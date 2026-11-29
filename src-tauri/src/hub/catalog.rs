@@ -70,6 +70,11 @@ pub fn entry_from(
             &descriptor.provider_id,
             &descriptor.lifecycle,
         ),
+        conversation_watch: super::conversation::offers_conversation_watch(
+            &descriptor.session_class,
+            &descriptor.provider_id,
+            &descriptor.lifecycle,
+        ),
         // Only what the phone's needs-person authority reads: the summary
         // prose, the exit details and the correlation id stay here.
         failure: descriptor
@@ -112,6 +117,7 @@ pub fn remote_entry_from(
         conversation: false,
         background_work: false,
         approval_answer: false,
+        conversation_watch: false,
         // The remote catalog carries no failure capsule yet.
         failure: None,
         box_id: box_id.to_string(),
@@ -231,6 +237,26 @@ mod tests {
         let mut exited = claude.clone();
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
         assert!(!entry_from(&exited, "this-laptop", "이 노트북").background_work);
+    }
+
+    /// Every chat this desktop serves follows its transcript while the agent
+    /// works: Claude Code and Codex transcripts are both read on from where
+    /// a read ended.
+    #[test]
+    fn a_running_agent_with_a_chat_offers_its_transcript_watch() {
+        let mut claude = descriptor();
+        claude.session_class = hmux_client::SessionClass::Managed;
+        claude.provider_id = "claude".into();
+        assert!(entry_from(&claude, "this-laptop", "이 노트북").conversation_watch);
+
+        let mut codex = claude.clone();
+        codex.provider_id = "codex".into();
+        assert!(entry_from(&codex, "this-laptop", "이 노트북").conversation_watch);
+
+        let mut exited = claude;
+        exited.lifecycle = hmux_client::SessionLifecycle::Exited;
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북").conversation_watch);
+        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").conversation_watch);
     }
 
     /// Approvals are answered from the chat only where this desktop knows the

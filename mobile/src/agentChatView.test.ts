@@ -6,7 +6,7 @@ import {
   renderAgentChatScreen,
 } from "./agentChatView";
 import { t } from "./i18n";
-import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer, AgentChatWatchNotice } from "./ipc";
+import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -217,9 +217,9 @@ describe("the chat of a chat-owned agent", () => {
 
 /** A computer that tells the chat of changes: the test plays its notices. */
 function watchable() {
-  const notify: ((notice: AgentChatWatchNotice) => void)[] = [];
+  const notify: ((notice: WatchNotice) => void)[] = [];
   const stops: ReturnType<typeof vi.fn>[] = [];
-  const watch = vi.fn(async (onNotice: (notice: AgentChatWatchNotice) => void) => {
+  const watch = vi.fn(async (onNotice: (notice: WatchNotice) => void) => {
     notify.push(onNotice);
     const stop = vi.fn();
     stops.push(stop);

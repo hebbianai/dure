@@ -892,6 +892,7 @@ mod tests {
                 conversation,
                 background_work: false,
                 approval_answer,
+                conversation_watch: false,
                 failure: None,
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),

@@ -275,10 +275,10 @@ pub async fn hub_conversation_transcript(
 /// Which session, as the catalog entry names it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackgroundWorkInput {
-    box_id: String,
-    workspace_id: String,
-    session_id: String,
+pub struct SessionInput {
+    pub(crate) box_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) session_id: String,
 }
 
 /// The chat is open on an agent whose catalog entry carries `background_work`.
@@ -286,7 +286,7 @@ pub struct BackgroundWorkInput {
 pub async fn hub_agent_background_work(
     app: tauri::AppHandle,
     id: String,
-    input: BackgroundWorkInput,
+    input: SessionInput,
 ) -> Result<HubAgentBackgroundWorkResult, CommandError> {
     let request = HubRequest::AgentBackgroundWorkV1 {
         box_id: input.box_id,
@@ -670,6 +670,7 @@ mod tests {
             turn_completed_count: 2,
             turn_open: false,
             runtime_revision: 7,
+            transcript: None,
         }
     }
 

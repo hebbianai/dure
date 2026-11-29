@@ -78,6 +78,13 @@ pub struct HubCatalogEntry {
     /// never sends the answer to a desktop that predates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_answer: bool,
+    /// This desktop answers `ConversationWatchV1` for this session and reads
+    /// what its transcript appended since a cursor's position: while the
+    /// agent works, the chat may follow the transcript as it is written
+    /// instead of once per turn. Its own flag, so a phone never opens a watch
+    /// on a desktop that predates it, which would close without a word.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conversation_watch: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -564,36 +571,29 @@ mod tests {
         assert!(!older.conversation);
     }
 
-    /// Like `conversation`: an older desktop never sends the background-work
-    /// flag, so a newer phone asks nothing it cannot answer, and an older
-    /// phone ignores it.
+    /// Like `conversation`: an older desktop never sends the flags of the
+    /// requests it predates, so a newer phone asks nothing it cannot answer,
+    /// and an older phone ignores them.
     #[test]
-    fn the_background_work_flag_is_optional_both_ways() {
-        let mut served = catalog();
-        served.sessions[0].conversation = true;
-        served.sessions[0].background_work = true;
-        let encoded = encode(&served).unwrap();
-        assert_eq!(read(&mut encoded.as_slice()).unwrap(), served);
+    fn the_request_flags_are_optional_both_ways() {
+        type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
+        let flags: [(&str, Flag); 3] = [
+            ("background_work", |entry| &mut entry.background_work),
+            ("approval_answer", |entry| &mut entry.approval_answer),
+            ("conversation_watch", |entry| &mut entry.conversation_watch),
+        ];
+        for (name, flag) in flags {
+            let mut served = catalog();
+            served.sessions[0].conversation = true;
+            *flag(&mut served.sessions[0]) = true;
+            let encoded = encode(&served).unwrap();
+            assert_eq!(read(&mut encoded.as_slice()).unwrap(), served, "{name}");
 
-        let without = serde_json::to_value(entry()).unwrap();
-        assert!(without.get("background_work").is_none());
-        let older: HubCatalogEntry = serde_json::from_value(without).unwrap();
-        assert!(!older.background_work);
-    }
-
-    /// Like `background_work`: optional both ways.
-    #[test]
-    fn the_approval_answer_flag_is_optional_both_ways() {
-        let mut served = catalog();
-        served.sessions[0].conversation = true;
-        served.sessions[0].approval_answer = true;
-        let encoded = encode(&served).unwrap();
-        assert_eq!(read(&mut encoded.as_slice()).unwrap(), served);
-
-        let without = serde_json::to_value(entry()).unwrap();
-        assert!(without.get("approval_answer").is_none());
-        let older: HubCatalogEntry = serde_json::from_value(without).unwrap();
-        assert!(!older.approval_answer);
+            let without = serde_json::to_value(entry()).unwrap();
+            assert!(without.get(name).is_none(), "{name}");
+            let mut older: HubCatalogEntry = serde_json::from_value(without).unwrap();
+            assert!(!*flag(&mut older), "{name}");
+        }
     }
 
     /// Who manages whom travels as two Agent ids under the names the phone's
@@ -780,6 +780,7 @@ mod tests {
             conversation: false,
             background_work: false,
             approval_answer: false,
+            conversation_watch: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

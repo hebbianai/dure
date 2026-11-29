@@ -30,7 +30,7 @@
 //!
 //! While the phone shows the chat it holds one `AgentChatWatchV1` stream open
 //! ([`HubAgentChatWatchEvent`]). The desktop subscribes to the conversation
-//! the way its own chat does and writes [`AgentChatWatchSignal::Changed`] when
+//! the way its own chat does and writes [`crate::watch::WatchSignal::Changed`] when
 //! it changes, at most once per coalescing window; the phone then reads the
 //! newest page again, exactly as a poll would. The stream carries no
 //! conversation text, so it adds nothing to what crosses. The phone keeps its
@@ -51,6 +51,7 @@ use crate::conversation::{
     ConversationError, read_versioned_as, serialized_len, truncate_on_char_boundary,
 };
 use crate::frame::{self, FrameError};
+use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -77,9 +78,6 @@ pub const MAX_AGENT_CHAT_LABEL_BYTES: usize = 2 * 1024;
 
 /// The most queued messages one answer previews.
 pub const MAX_AGENT_CHAT_QUEUED: usize = 32;
-
-/// One watch event's limit. It never carries conversation text.
-pub const MAX_AGENT_CHAT_WATCH_EVENT_BYTES: usize = 4 * 1024;
 
 /// The longest identifier the phone may send: an action id becomes part of the
 /// backend's turn and message ids, which are bounded at 160 bytes.
@@ -499,33 +497,12 @@ impl HubAgentChatActionResult {
     }
 }
 
-/// What one frame of a watch says.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentChatWatchSignal {
-    /// The watch is open, and every change from here on is told. Read once
-    /// now: a change between the last read and this point is told by nothing
-    /// else.
-    Watching,
-    /// The conversation changed: read the newest page again.
-    Changed,
-    /// Nothing changed for a while. Written so a phone that left is noticed
-    /// and its subscription let go, and so the phone can tell a quiet watch
-    /// from a lost one.
-    Quiet,
-    /// The watch could not open. `code` says why; the stream ends.
-    Refused,
-    /// A signal a later desktop writes. Reading again is always safe.
-    #[serde(other)]
-    Unknown,
-}
-
 /// One frame on an `AgentChatWatchV1` stream. The stream ends when the
 /// desktop's subscription ends or the phone closes it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubAgentChatWatchEvent {
     pub hub_agent_chat_version: u16,
-    pub signal: AgentChatWatchSignal,
+    pub signal: WatchSignal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<AgentChatRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,7 +511,7 @@ pub struct HubAgentChatWatchEvent {
 
 impl HubAgentChatWatchEvent {
     #[must_use]
-    pub fn signal(signal: AgentChatWatchSignal) -> Self {
+    pub fn signal(signal: WatchSignal) -> Self {
         Self {
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             signal,
@@ -547,7 +524,7 @@ impl HubAgentChatWatchEvent {
     pub fn refused(code: AgentChatRefusal, detail: impl Into<String>) -> Self {
         Self {
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
-            signal: AgentChatWatchSignal::Refused,
+            signal: WatchSignal::Refused,
             code: Some(code),
             detail: Some(bounded_detail(detail.into())),
         }
@@ -610,7 +587,7 @@ pub fn encode_action(result: &HubAgentChatActionResult) -> Result<Vec<u8>, Frame
 /// # Errors
 /// When serialization fails or the event exceeds the frame limit.
 pub fn encode_watch_event(event: &HubAgentChatWatchEvent) -> Result<Vec<u8>, FrameError> {
-    frame::encode(event, MAX_AGENT_CHAT_WATCH_EVENT_BYTES)
+    frame::encode(event, MAX_WATCH_EVENT_BYTES)
 }
 
 /// Phone side: read a timeline answer. Another version is refused.
@@ -638,7 +615,7 @@ pub fn read_action<R: Read>(reader: &mut R) -> Result<HubAgentChatActionResult, 
 pub fn read_watch_event<R: Read>(
     reader: &mut R,
 ) -> Result<HubAgentChatWatchEvent, ConversationError> {
-    read_versioned(reader, MAX_AGENT_CHAT_WATCH_EVENT_BYTES)
+    read_versioned(reader, MAX_WATCH_EVENT_BYTES)
 }
 
 fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
@@ -841,9 +818,9 @@ mod tests {
     #[test]
     fn watch_events_follow_each_other_on_one_stream() {
         let events = [
-            HubAgentChatWatchEvent::signal(AgentChatWatchSignal::Watching),
-            HubAgentChatWatchEvent::signal(AgentChatWatchSignal::Changed),
-            HubAgentChatWatchEvent::signal(AgentChatWatchSignal::Quiet),
+            HubAgentChatWatchEvent::signal(WatchSignal::Watching),
+            HubAgentChatWatchEvent::signal(WatchSignal::Changed),
+            HubAgentChatWatchEvent::signal(WatchSignal::Quiet),
             HubAgentChatWatchEvent::refused(AgentChatRefusal::Unavailable, "no backend"),
         ];
         let mut stream = Vec::new();
@@ -859,16 +836,6 @@ mod tests {
             serde_json::to_value(&events[1]).expect("to value"),
             serde_json::json!({ "hub_agent_chat_version": HUB_AGENT_CHAT_VERSION, "signal": "changed" })
         );
-    }
-
-    #[test]
-    fn a_watch_signal_a_later_desktop_adds_reads_as_unknown() {
-        let event: HubAgentChatWatchEvent = serde_json::from_value(serde_json::json!({
-            "hub_agent_chat_version": HUB_AGENT_CHAT_VERSION,
-            "signal": "compacted",
-        }))
-        .expect("reads");
-        assert_eq!(event.signal, AgentChatWatchSignal::Unknown);
     }
 
     /// An older phone reads a catalog that offers a watch; an older desktop's

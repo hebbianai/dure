@@ -5,6 +5,7 @@ import {
   applyTranscriptAnswer,
   approvalAnswerProblem,
   approvalButtons,
+  CHAT_TRANSCRIPT_LIMIT,
   type ChatTranscript,
   chatRows,
   completedTurns,
@@ -194,6 +195,53 @@ describe("applyTranscriptAnswer", () => {
     expect(applyTranscriptAnswer(previous, longer)).toMatchObject({ kind: "show", changed: true });
     const other = transcriptAnswer({ conversation_id: "conversation-2" });
     expect(applyTranscriptAnswer(previous, other)).toMatchObject({ kind: "show", changed: true });
+  });
+
+  it("joins what was appended to the messages shown, at the answer's cursor", () => {
+    const previous = shown(transcriptAnswer());
+    const next = cursor({ runtime_revision: 14, transcript: { offset: 4096, file: "file-1" } });
+    const step = applyTranscriptAnswer(previous, {
+      outcome: "appended",
+      entries: [{ role: "agent", text: "Reading the build log" }],
+      history_complete: false,
+      cursor: next,
+      provider: "claude",
+      conversation_id: "conversation-1",
+    });
+    expect(step).toEqual({
+      kind: "show",
+      changed: true,
+      transcript: {
+        ...previous,
+        entries: [...previous.entries, { role: "agent", text: "Reading the build log" }],
+        cursor: next,
+      },
+    });
+  });
+
+  it("keeps the newest messages when what was appended runs past the limit", () => {
+    const previous = shown(transcriptAnswer());
+    const appended = Array.from({ length: CHAT_TRANSCRIPT_LIMIT }, (_, index) => ({
+      role: "agent" as const,
+      text: `step ${index}`,
+    }));
+    const joined = shown(
+      { outcome: "appended", entries: appended, history_complete: false, cursor: cursor() },
+      previous,
+    );
+    expect(joined.entries).toEqual(appended);
+    expect(joined.historyComplete).toBe(false);
+  });
+
+  it("asks again whole when an appended answer has nothing to join", () => {
+    expect(
+      applyTranscriptAnswer(undefined, {
+        outcome: "appended",
+        entries: [{ role: "agent", text: "orphan" }],
+        history_complete: false,
+        cursor: cursor(),
+      }),
+    ).toEqual({ kind: "wait", wait: "unknown" });
   });
 
   it("falls back to the terminal for remote and non-agent sessions", () => {
