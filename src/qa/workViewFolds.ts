@@ -20,10 +20,10 @@ import type { Agent, AgentActivity, Project } from "@/types";
  * the real census for a fresh look. With a published generation their exit
  * is proven, and they fold into Ended; without one (an agent imported from
  * provider history) the not-found proves nothing and they read Status
- * unavailable, as on the founder's machine. Live agents carry a presentation
- * lifecycle with no Host binding, and a prompt time when they were asked
- * something; one is starting, so its state stays unknown. Folds are opened
- * by clicking their summaries, as a person does. */
+ * unavailable, as on the founder's machine, dated by their transcripts. Live
+ * agents carry a presentation lifecycle with no Host binding, and a prompt
+ * time when they were asked something; one is starting, so its state stays
+ * unknown. Folds are opened by clicking their summaries, as a person does. */
 
 type Seat = "live" | "ended" | "starting" | "unavailable";
 
@@ -33,7 +33,8 @@ interface SeededAgent {
 	readonly project: string;
 	readonly seat: Seat;
 	readonly activity?: AgentActivity;
-	/** When it was last asked something, in minutes before the scene. */
+	/** When it was last asked something, in minutes before the scene; for an
+	 * imported agent, its transcript's last time. */
 	readonly askedMinutesAgo?: number;
 	readonly manager?: string;
 	readonly provider?: Agent["provider"];
@@ -75,8 +76,9 @@ const unavailable = (
 const HOUR = 60;
 
 /** The founder's catchtype project on 2026-11-29: one working lead, agents
- * imported from provider history that read Status unavailable, a resting
- * agent asked nothing for a day, and agents whose sessions are gone. */
+ * imported from provider history that read Status unavailable, their
+ * transcripts hours to days old, a resting agent asked nothing for 16 hours,
+ * and agents whose sessions are gone. */
 const CATCHTYPE: readonly SeededAgent[] = [
 	live("ct-lead", "Lead the Catchtype batch", "catchtype", "working", {
 		provider: "claude",
@@ -87,10 +89,17 @@ const CATCHTYPE: readonly SeededAgent[] = [
 		"Read Catchtype task brief",
 		"Read engine grammar brief",
 		"Follow grammar brief",
-	].map((title, index) => unavailable(`ct-brief-${index}`, title, "catchtype")),
+	].map((title, index) =>
+		unavailable(`ct-brief-${index}`, title, "catchtype", {
+			askedMinutesAgo: (30 + 6 * index) * HOUR,
+		}),
+	),
 	...["video", "biz", "android", "linux-3", "engine-2", "screen-check", "corpus", "hanyeong"].map(
-		(title) =>
-			unavailable(`ct-${title}`, title, "catchtype", { provider: "claude" }),
+		(title, index) =>
+			unavailable(`ct-${title}`, title, "catchtype", {
+				provider: "claude",
+				askedMinutesAgo: (18 + 3 * index) * HOUR,
+			}),
 	),
 	live("ct-resting", "hanyeong", "catchtype", "waiting", {
 		provider: "claude",
@@ -146,7 +155,9 @@ const SCENES: readonly Scene[] = [
 			live("many-motion", "Still the reduced-motion marks", "dure", "waiting", {
 				askedMinutesAgo: 26 * HOUR,
 			}),
-			unavailable("many-import", "Read the Windows brief", "dure"),
+			unavailable("many-import", "Read the Windows brief", "dure", {
+				askedMinutesAgo: 40 * HOUR,
+			}),
 			ended("many-gc", "Explain the session GC", "dure", { provider: "claude" }),
 			ended("many-zstd", "Read compressed rollouts", "dure"),
 			{

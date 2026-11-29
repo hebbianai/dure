@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { resetRestWatchForTests } from "@/lib/agents/agentRestWatch";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -116,6 +117,7 @@ beforeEach(() => {
 	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
 	useWindowSidebarStore.getState().setTab("work");
 	navigation.revealAgent.mockReset();
+	resetRestWatchForTests();
 });
 
 afterEach(() => {
@@ -249,7 +251,7 @@ describe("ended and idle agents", () => {
 		expect(within(app).getByText("Agent coordinator")).toBeTruthy();
 	});
 
-	it("folds a project's agents nothing happened in for over an hour under Idle, most recently active first", () => {
+	it("folds a project's agents resting since over an hour ago under Idle, most recently active first", () => {
 		const now = Date.now();
 		const hoursAgo = (hours: number) => now - hours * 60 * 60 * 1000;
 		useStore.setState({
@@ -266,6 +268,9 @@ describe("ended and idle agents", () => {
 				"s-old": { text: "Read the brief", at: hoursAgo(9) },
 				"s-recent": { text: "Read the grammar brief", at: hoursAgo(2) },
 				"s-asked": { text: "Measure the latency", at: now },
+				// Imported from provider history, as on the founder's machine:
+				// Status unavailable, dated by its transcript.
+				"s-unavailable": { text: "Read the signing brief", at: hoursAgo(16) },
 			},
 		});
 		useAgentAttention.setState({
@@ -329,30 +334,87 @@ describe("ended and idle agents", () => {
 		}
 	});
 
-	it("keeps an agent the app is starting or runs in view while its state is unknown, and folds one nothing runs", () => {
+	it("keeps an agent nothing has reported on in view for its first hour after launch", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				agents: [agent("lead", "p-app"), agent("unobserved", "p-app")],
+				sessionActivity: {},
+			});
+			useAgentAttention.setState({
+				...useAgentAttention.getInitialState(),
+				displayStates: { lead: "working", unobserved: "unknown" },
+			});
+			render(<WorkPane />);
+			expect(foldOfRow("unobserved")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
+			});
+			expect(foldOfRow("unobserved")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow("unobserved")).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("goes on timing a rest when the list mounts again", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				agents: [agent("lead", "p-app"), agent("fresh", "p-app")],
+				sessionActivity: {},
+			});
+			useAgentAttention.setState({
+				...useAgentAttention.getInitialState(),
+				displayStates: { lead: "working", fresh: "waiting" },
+			});
+			render(<WorkPane />);
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
+			});
+			cleanup();
+			render(<WorkPane />);
+			expect(foldOfRow("fresh")).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow("fresh")).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("reads the lifecycle only while the state is unknown", () => {
+		const fiveHoursAgo = Date.now() - 5 * IDLE_AFTER_MS;
 		useStore.setState({
 			agents: [
 				agent("lead", "p-app"),
 				agent("starting", "p-app"),
-				agent("running", "p-app"),
-				agent("unavailable", "p-app"),
+				agent("background", "p-app"),
 			],
-			agentActivity: { starting: "connecting", running: "waiting" },
-			sessionActivity: {},
+			// A Chat Run presented in the background keeps "connecting".
+			agentActivity: { starting: "connecting", background: "connecting" },
+			sessionActivity: {
+				"s-starting": { text: "Profile the attach path", at: fiveHoursAgo },
+				"s-background": { text: "Read the release notes", at: fiveHoursAgo },
+			},
 		});
 		useAgentAttention.setState({
 			...useAgentAttention.getInitialState(),
 			displayStates: {
 				lead: "working",
 				starting: "unknown",
-				running: "unknown",
-				unavailable: "unknown",
+				background: "waiting",
 			},
 		});
 		render(<WorkPane />);
 		expect(foldOfRow("starting")).toBeUndefined();
-		expect(foldOfRow("running")).toBeUndefined();
-		expect(foldOfRow("unavailable")).toBe(`${t("work.list.idle")} · 1`);
+		expect(foldOfRow("background")).toBe(`${t("work.list.idle")} · 1`);
 	});
 
 	it("dates an agent by its provider conversation alone, and brings it back when the conversation moves", () => {
@@ -533,6 +595,66 @@ describe("idle providers in plain shell panes", () => {
 		render(<WorkPane />);
 		expect(foldOfRow(shellKeyOf("hmux-recent"))).toBeUndefined();
 		expect(foldOfRow(shellKeyOf("hmux-old"))).toBe(`${t("work.list.idle")} · 1`);
+	});
+
+	it("keeps a shell in view for an hour after a long turn ends", () => {
+		vi.useFakeTimers();
+		try {
+			const runtime = (activity: "working" | "waiting") => ({
+				"shell-long": {
+					terminalEpoch: "terminal-1",
+					revision: activity === "working" ? "3" : "4",
+					observedThroughOutputSeq: "9",
+					lifecycle: "running" as const,
+					activity,
+					attention: "none" as const,
+					source: "provider_event" as const,
+				},
+			});
+			useStore.setState({
+				layouts: {
+					"space-a": {
+						grid: { width: 1200, height: 800 },
+						panels: {
+							"term:long": {
+								contentComponent: "terminal",
+								params: {
+									sessionId: "shell-long",
+									cwd: "/app",
+									binding: hmuxBinding("hmux-long"),
+								},
+							},
+						},
+					},
+				},
+				sessionAgent: { "shell-long": "claude" },
+				// Asked two hours ago; the turn ran until now.
+				sessionActivity: {
+					"s-solo": { text: "Check the API", at: Date.now() },
+					"shell-long": {
+						text: "Migrate the tables",
+						at: Date.now() - 2 * IDLE_AFTER_MS,
+					},
+				},
+				sessionAgentRuntimeState: runtime("working"),
+			});
+			const shell = shellKeyOf("hmux-long");
+			render(<WorkPane />);
+			expect(foldOfRow(shell)).toBeUndefined();
+			act(() => useStore.setState({ sessionAgentRuntimeState: runtime("waiting") }));
+			expect(foldOfRow(shell)).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS - 60_000);
+			});
+			expect(foldOfRow(shell)).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(2 * 60_000);
+			});
+			expect(foldOfRow(shell)).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
 	});
 });
 

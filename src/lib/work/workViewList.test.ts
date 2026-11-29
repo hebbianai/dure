@@ -375,13 +375,12 @@ describe("workViewList", () => {
 		);
 		expect(list.groups.map((group) => keys(group.rows))).toEqual([["worker"]]);
 	});
-	it("folds each group's idle trees above its ended ones, most recently active first", () => {
+	it("folds each group's idle trees above its ended ones, the most recently come to rest first", () => {
 		const list = workViewList(
 			facts(
 				[
 					{ key: "working", projectId: "p-app" },
 					{ key: "idle-old", projectId: "p-app" },
-					{ key: "unseen", projectId: "p-app" },
 					{ key: "idle-recent", projectId: "p-app" },
 					{ key: "done", projectId: "p-app" },
 					{ key: "api-idle", projectId: "p-api" },
@@ -389,10 +388,9 @@ describe("workViewList", () => {
 				[],
 				{
 					idle: [
-						{ key: "idle-old", activityAt: 1_000 },
-						{ key: "unseen" },
-						{ key: "idle-recent", activityAt: 3_000 },
-						{ key: "api-idle", activityAt: 2_000 },
+						{ key: "idle-old", restingSince: 1_000 },
+						{ key: "idle-recent", restingSince: 3_000 },
+						{ key: "api-idle", restingSince: 2_000 },
 					],
 					ended: ["done"],
 				},
@@ -409,8 +407,7 @@ describe("workViewList", () => {
 				"app",
 				["working"],
 				[
-					// Activity nobody saw sorts after what was seen.
-					["idle:project:p-app", ["idle-recent", "idle-old", "unseen"]],
+					["idle:project:p-app", ["idle-recent", "idle-old"]],
 					["ended:project:p-app", ["done"]],
 				],
 			],
@@ -425,7 +422,7 @@ describe("workViewList", () => {
 		]);
 	});
 
-	it("folds a tree as idle only when all of it is idle, dated by its latest activity", () => {
+	it("folds a tree as idle only when all of it is idle, dated by its latest rest", () => {
 		const tree = (overrides: Partial<WorkViewListFacts>) =>
 			workViewList(
 				facts(
@@ -439,12 +436,12 @@ describe("workViewList", () => {
 				),
 			).groups[0];
 		const idle = (...entries: [string, number][]) =>
-			entries.map(([key, activityAt]) => ({ key, activityAt }));
+			entries.map(([key, restingSince]) => ({ key, restingSince }));
 		// The worker is still busy: its lead stays open.
 		expect(keys(tree({ idle: idle(["lead", 1], ["solo", 2]) }).rows)).toEqual([
 			"lead",
 		]);
-		// The lead's tree was active later than the solo agent.
+		// The lead's tree came to rest later than the solo agent.
 		const quiet = idle(["lead", 1], ["worker", 5], ["solo", 2]);
 		expect(keys(foldOf(tree({ idle: quiet }), "idle").rows)).toEqual([
 			"lead",
@@ -468,7 +465,7 @@ describe("workViewList", () => {
 		const group = workViewList(
 			facts([{ key: "done", projectId: "p-app" }], [], {
 				ended: ["done"],
-				idle: [{ key: "done", activityAt: 1 }],
+				idle: [{ key: "done", restingSince: 1 }],
 			}),
 		).groups[0];
 		expect(keys(foldOf(group, "ended").rows)).toEqual(["done"]);
@@ -491,11 +488,13 @@ describe("workViewList", () => {
 				}),
 			).groups[0];
 		expect(keys(group([]).rows)).toEqual([shell.key]);
-		expect(keys(foldOf(group([{ key: "lead" }]), "idle").rows)).toEqual([
+		expect(keys(foldOf(group([{ key: "lead", restingSince: 1 }]), "idle").rows)).toEqual([
 			shell.key,
 		]);
 		// A provider running in it has a state of its own, which is not idle.
-		expect(keys(group([{ key: "lead" }], true).rows)).toEqual([shell.key]);
+		expect(keys(group([{ key: "lead", restingSince: 1 }], true).rows)).toEqual([
+			shell.key,
+		]);
 	});
 
 	it("moves through an idle fold only while it is open", () => {
@@ -507,7 +506,7 @@ describe("workViewList", () => {
 					{ key: "done", projectId: "p-app" },
 				],
 				[],
-				{ idle: [{ key: "quiet" }], ended: ["done"] },
+				{ idle: [{ key: "quiet", restingSince: 1 }], ended: ["done"] },
 			),
 		);
 		const idleFold = workFoldKey("idle", workGroupKey("project", "p-app"));

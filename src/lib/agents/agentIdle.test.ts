@@ -1,112 +1,114 @@
 import { describe, expect, it } from "vitest";
 import {
+	type AgentRestFacts,
 	compareRecentActivity,
 	IDLE_AFTER_MS,
 	isIdle,
-	nextRestingSince,
+	nextRestSightings,
+	type RestSighting,
+	restingSince,
 } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 const NOW = 10 * IDLE_AFTER_MS;
 
-describe("isIdle", () => {
-	it("is a resting agent with no activity in the last hour", () => {
-		for (const state of ["waiting", "unknown", "exited"] as const) {
-			expect(isIdle({ state, activityAt: NOW - IDLE_AFTER_MS }, NOW)).toBe(true);
-			expect(isIdle({ state, activityAt: NOW - IDLE_AFTER_MS + 1 }, NOW)).toBe(
-				false,
-			);
-		}
-	});
+/** The sightings after each round, starting from none. */
+function watch(
+	...rounds: [entries: AgentRestFacts[], nowMs: number][]
+): ReadonlyMap<string, RestSighting> {
+	let sightings: ReadonlyMap<string, RestSighting> = new Map();
+	for (const [entries, nowMs] of rounds) {
+		sightings = nextRestSightings(sightings, entries, nowMs);
+	}
+	return sightings;
+}
 
-	it("counts activity nobody saw as quiet only where nothing newer can be reported", () => {
-		// Status unavailable with nothing running it, or ended.
-		expect(isIdle({ state: "unknown" }, NOW)).toBe(true);
-		expect(isIdle({ state: "unknown", lifecycle: "exited" }, NOW)).toBe(true);
-		expect(isIdle({ state: "exited" }, NOW)).toBe(true);
-		// A finished turn, or one this client runs, can still report: an
-		// unseen time is not a long time ago.
-		expect(isIdle({ state: "waiting" }, NOW)).toBe(false);
-		expect(isIdle({ state: "unknown", lifecycle: "waiting" }, NOW)).toBe(false);
-		expect(isIdle({ state: "unknown", lifecycle: "working" }, NOW)).toBe(false);
-	});
-
-	it("idles one that can still report, with no activity time, once it was seen resting for an hour", () => {
-		const resting = (restingSince: number) =>
-			isIdle({ state: "waiting", restingSince }, NOW);
-		expect(resting(NOW - IDLE_AFTER_MS)).toBe(true);
-		expect(resting(NOW - IDLE_AFTER_MS + 1)).toBe(false);
-		// An activity time, when there is one, is what counts.
+describe("nextRestSightings", () => {
+	it("times a rest from the moment it is seen to begin", () => {
+		const busy = { key: "a", state: "working" } as const;
+		const resting = { key: "a", state: "waiting", activityAt: 0 } as const;
+		expect(watch([[busy], 100]).get("a")).toEqual({ kind: "busy" });
+		expect(watch([[busy], 100], [[resting], 200]).get("a")).toEqual({
+			kind: "settled",
+			at: 200,
+		});
+		// It keeps that moment while the rest goes on, and drops it once busy.
 		expect(
-			isIdle({ state: "waiting", activityAt: NOW, restingSince: 0 }, NOW),
-		).toBe(false);
+			watch([[busy], 100], [[resting], 200], [[resting], 300]).get("a"),
+		).toEqual({ kind: "settled", at: 200 });
+		expect(
+			watch([[busy], 100], [[resting], 200], [[busy], 300]).get("a"),
+		).toEqual({ kind: "busy" });
 	});
 
-	it("never idles work in progress, a session on its way or a wait for a person", () => {
-		const busy: AgentDisplayState[] = [
-			"working",
-			"connecting",
-			"input",
-			"blocked",
-			"error",
-		];
+	it("marks an entry first seen resting as found then", () => {
+		expect(
+			watch([[{ key: "a", state: "unknown" }], 100], [[{ key: "a", state: "waiting" }], 200]).get("a"),
+		).toEqual({ kind: "found", at: 100 });
+	});
+
+	it("never rests work in progress, a session on its way or a wait for a person", () => {
+		const busy: AgentDisplayState[] = ["working", "connecting", "input", "blocked", "error"];
 		for (const state of busy) {
-			expect(isIdle({ state }, NOW)).toBe(false);
-			expect(isIdle({ state, activityAt: 0 }, NOW)).toBe(false);
+			expect(watch([[{ key: "a", state, activityAt: 0 }], 100]).get("a")).toEqual({
+				kind: "busy",
+			});
 		}
 	});
 
-	it("is not idle while the client is starting it, though its state can only be reported", () => {
-		expect(isIdle({ state: "unknown", lifecycle: "connecting" }, NOW)).toBe(false);
-		expect(
-			isIdle({ state: "waiting", lifecycle: "connecting", restingSince: 0 }, NOW),
-		).toBe(false);
+	it("reads the lifecycle only while the display state is unknown", () => {
+		const sighting = (state: AgentDisplayState, lifecycle: AgentRestFacts["lifecycle"]) =>
+			watch([[{ key: "a", state, lifecycle }], 100]).get("a")?.kind;
+		expect(sighting("unknown", "connecting")).toBe("busy");
+		expect(sighting("unknown", "working")).toBe("busy");
+		expect(sighting("unknown", "waiting")).toBe("found");
+		expect(sighting("unknown", undefined)).toBe("found");
+		// A lifecycle left behind never outranks a state the mark reads.
+		expect(sighting("waiting", "connecting")).toBe("found");
+		expect(sighting("working", "waiting")).toBe("busy");
 	});
 
-	it("is not idle before its state was projected", () => {
-		expect(isIdle({ state: undefined, activityAt: 0 }, NOW)).toBe(false);
+	it("keeps what it saw of an entry whose state is not projected, and drops one no longer listed", () => {
+		const sightings = watch(
+			[[{ key: "a", state: "working" }, { key: "gone", state: "waiting" }], 100],
+			[[{ key: "a", state: undefined }, { key: "new", state: undefined }], 200],
+		);
+		expect([...sightings]).toEqual([["a", { kind: "busy" }]]);
 	});
 });
 
-describe("nextRestingSince", () => {
-	it("keeps when each entry that can still report, with no activity time, was first seen resting", () => {
-		const first = nextRestingSince(
-			new Map(),
-			[
-				{ key: "fresh", state: "waiting" },
-				{ key: "run-unknown", state: "unknown", lifecycle: "working" },
-				{ key: "dated", state: "waiting", activityAt: 5 },
-				{ key: "unavailable", state: "unknown" },
-				{ key: "gone", state: "exited" },
-				{ key: "busy", state: "working" },
-				{ key: "starting", state: "waiting", lifecycle: "connecting" },
-				{ key: "unprojected", state: undefined },
-			],
-			100,
-		);
-		expect([...first]).toEqual([
-			["fresh", 100],
-			["run-unknown", 100],
-		]);
-		// A later round keeps the first sighting, times a new one from now,
-		// and drops one that acted or gained a time, so its next rest starts
-		// afresh.
-		const next = nextRestingSince(
-			first,
-			[
-				{ key: "fresh", state: "waiting" },
-				{ key: "run-unknown", state: "working", lifecycle: "working" },
-				{ key: "late", state: "waiting" },
-			],
-			200,
-		);
-		expect([...next]).toEqual([
-			["fresh", 100],
-			["late", 200],
-		]);
-		expect([
-			...nextRestingSince(next, [{ key: "run-unknown", state: "waiting" }], 300),
-		]).toEqual([["run-unknown", 300]]);
+describe("restingSince", () => {
+	const settled: RestSighting = { kind: "settled", at: 1_000 };
+	const found: RestSighting = { kind: "found", at: 1_000 };
+
+	it("dates a rest seen to begin from that moment, whatever was asked before", () => {
+		expect(restingSince({ key: "a", state: "waiting", activityAt: 0 }, settled)).toBe(1_000);
+		expect(restingSince({ key: "a", state: "waiting" }, settled)).toBe(1_000);
+	});
+
+	it("dates a rest that began unseen by the last activity, else by when it was found", () => {
+		expect(restingSince({ key: "a", state: "unknown", activityAt: 10 }, found)).toBe(10);
+		expect(restingSince({ key: "a", state: "unknown" }, found)).toBe(1_000);
+	});
+
+	it("moves a rest later when the entry acts after it began", () => {
+		expect(restingSince({ key: "a", state: "waiting", activityAt: 5_000 }, settled)).toBe(5_000);
+		expect(restingSince({ key: "a", state: "waiting", activityAt: 5_000 }, found)).toBe(5_000);
+	});
+
+	it("has none while the entry does not rest or was never seen", () => {
+		expect(restingSince({ key: "a", state: "working" }, settled)).toBeUndefined();
+		expect(restingSince({ key: "a", state: undefined }, found)).toBeUndefined();
+		expect(restingSince({ key: "a", state: "waiting" }, { kind: "busy" })).toBeUndefined();
+		expect(restingSince({ key: "a", state: "waiting" }, undefined)).toBeUndefined();
+	});
+});
+
+describe("isIdle", () => {
+	it("is resting since over an hour ago", () => {
+		expect(isIdle(NOW - IDLE_AFTER_MS, NOW)).toBe(true);
+		expect(isIdle(NOW - IDLE_AFTER_MS + 1, NOW)).toBe(false);
+		expect(isIdle(undefined, NOW)).toBe(false);
 	});
 });
 

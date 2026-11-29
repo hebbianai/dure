@@ -1,11 +1,11 @@
 // Store wiring for the Work view's list. Who manages whom comes from the
 // relation owner, who needs a person and what has a result from the Next up
 // order (with the Work view's own window, the local day), what ended from the
-// display state each row's dot shows, what is idle from that state, the
-// activity time each row shows and when this list first saw an entry rest
-// with no such time (agentIdle), and plain shell panes from the Spaces rows,
-// which already find them. The list arrangement itself is workViewList.
-import { useEffect, useMemo, useRef } from "react";
+// display state each row's dot shows, what is idle from when each entry came
+// to rest, as the window's rest watch keeps it (agentRestWatch), and plain
+// shell panes from the Spaces rows, which already find them. The list
+// arrangement itself is workViewList.
+import { useMemo } from "react";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import {
@@ -15,11 +15,8 @@ import {
 import { useClockValue, useLocalDayTick } from "@/components/spaces/useNowTick";
 import { type SpaceRow, useSpaces } from "@/components/spaces/useSpaces";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import {
-	type AgentIdleFacts,
-	isIdle,
-	nextRestingSince,
-} from "@/lib/agents/agentIdle";
+import { type AgentRestFacts, isIdle } from "@/lib/agents/agentIdle";
+import { watchRest } from "@/lib/agents/agentRestWatch";
 import type {
 	AgentRowFacts,
 	AgentRowManagedSummary,
@@ -123,25 +120,6 @@ export function workShellRowFacts(
 	};
 }
 
-type IdleEntry = AgentIdleFacts & { readonly key: string };
-
-/** When this list first saw each entry rest with no activity time
- * (`nextRestingSince`), carried from one change of the entries to the next.
- * A fresh mount starts over, which only keeps such entries in view longer. */
-function useRestingSince(
-	entries: readonly IdleEntry[],
-): ReadonlyMap<string, number> {
-	const seen = useRef<ReadonlyMap<string, number>>(new Map());
-	const since = useMemo(
-		() => nextRestingSince(seen.current, entries, Date.now()),
-		[entries],
-	);
-	useEffect(() => {
-		seen.current = since;
-	}, [since]);
-	return since;
-}
-
 /** One shell pane's entry, for a view of that entry alone. */
 export function useWorkShell(key: string): WorkShellEntry | undefined {
 	const spaceRows = useSpaces();
@@ -183,13 +161,13 @@ export function useWorkView(): WorkView {
 	);
 	// What the idle rule reads of each entry. A shell with no provider has
 	// no state of its own: the list reads it from what it started.
-	const idleEntries = useMemo(
-		(): IdleEntry[] => [
+	const restEntries = useMemo(
+		(): AgentRestFacts[] => [
 			...agents.map((agent) => ({
 				key: agent.id,
 				state: displayStates[agent.id],
-				activityAt: activityTimes.get(agent.id),
 				lifecycle: lifecycles[agent.id],
+				activityAt: activityTimes.get(agent.id),
 			})),
 			...shells
 				.filter((shell) => shell.runsProvider)
@@ -201,17 +179,16 @@ export function useWorkView(): WorkView {
 		],
 		[agents, displayStates, activityTimes, lifecycles, shells],
 	);
-	const restingSince = useRestingSince(idleEntries);
+	// Each change of the facts is a sighting the window's rest watch records.
+	const restingSince = useMemo(() => watchRest(restEntries), [restEntries]);
 	// Read off the clock as its content, so the list re-renders and rebuilds
 	// only when an entry turns idle or stops being idle, never merely on a
-	// tick: an idle entry's activity time cannot move without it leaving.
+	// tick: an idle entry's rest cannot move without it leaving.
 	const idleContent = useClockValue((now) =>
 		JSON.stringify(
-			idleEntries
-				.filter((entry) =>
-					isIdle({ ...entry, restingSince: restingSince.get(entry.key) }, now),
-				)
-				.map(({ key, activityAt }) => ({ key, activityAt })),
+			[...restingSince].flatMap(([key, since]) =>
+				isIdle(since, now) ? [{ key, restingSince: since }] : [],
+			),
 		),
 	);
 	const idle = useMemo(
