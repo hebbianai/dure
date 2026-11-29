@@ -93,7 +93,7 @@ export function WorkList({ className }: { className?: string }) {
 	useLayoutEffect(() => keepPicksWithin(order), [order, keepPicksWithin]);
 
 	const onClick = (key: string, event: MouseEvent) => {
-		const click = rowClickOf(event, picks, order);
+		const click = rowClickOf(event, picks.anchor, order);
 		if (click === "plain") {
 			select(key);
 			return;

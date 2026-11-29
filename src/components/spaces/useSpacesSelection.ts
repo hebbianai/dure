@@ -37,8 +37,9 @@ import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxMana
 import { runHmuxSessionConversionBatch } from "@/lib/hmux/conversion/hmuxSessionConversionBatch";
 import { resolveSpacesDragItems } from "@/lib/spaces/spacesDrag";
 import {
+  rowAnchorAfterClick,
   rowClickOf,
-  rowPicksAfterClick,
+  rowKeysAfterClick,
   rowPicksTargets,
   rowPicksWithin,
 } from "@/lib/ui/rowPicks";
@@ -150,12 +151,12 @@ export function useSpacesSelection({
   }, [flatKeys]);
 
   const onSpaceClick = useCallback((event: MouseEvent, key: string, desktopId: string) => {
-    const { flatKeys: order, selected: keys } = stateRef.current;
-    const picks = { keys, anchor: lastClicked.current };
-    const click = rowClickOf(event, picks, order);
-    const next = rowPicksAfterClick(picks, key, click, order);
-    setSelected(next.keys);
-    lastClicked.current = next.anchor;
+    const order = stateRef.current.flatKeys;
+    const anchor = lastClicked.current;
+    const click = rowClickOf(event, anchor, order);
+    // From the latest picks: two clicks can land before a render.
+    setSelected((keys) => rowKeysAfterClick(keys, anchor, key, click, order));
+    lastClicked.current = rowAnchorAfterClick(anchor, key, click);
     // A plain click goes to its pane; a modified click only picks.
     if (click === "plain") navigateToPanel(desktopId, key);
     else event.preventDefault();

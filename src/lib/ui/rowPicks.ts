@@ -28,14 +28,53 @@ interface ClickModifiers {
  * its anchor on screen; without one, a Shift-click is a plain click. */
 export function rowClickOf(
 	event: ClickModifiers,
-	picks: RowPicks,
+	anchor: string | null,
 	order: readonly string[],
 ): RowClick {
 	if (event.metaKey || event.ctrlKey) return "toggle";
-	if (event.shiftKey && picks.anchor !== null && order.includes(picks.anchor)) {
+	if (event.shiftKey && anchor !== null && order.includes(anchor)) {
 		return "range";
 	}
 	return "plain";
+}
+
+/** The picked keys after a click on `key` among the rows on screen
+ * (`order`): none after a plain click, one more or one fewer after a toggle,
+ * and every row from the anchor after a range. */
+export function rowKeysAfterClick(
+	keys: ReadonlySet<string>,
+	anchor: string | null,
+	key: string,
+	click: RowClick,
+	order: readonly string[],
+): ReadonlySet<string> {
+	switch (click) {
+		case "plain":
+			return new Set();
+		case "toggle": {
+			const next = new Set(keys);
+			if (next.has(key)) next.delete(key);
+			else next.add(key);
+			return next;
+		}
+		case "range": {
+			const from = order.indexOf(anchor ?? "");
+			const to = order.indexOf(key);
+			if (from === -1 || to === -1) return keys;
+			const [low, high] = from < to ? [from, to] : [to, from];
+			return new Set(order.slice(low, high + 1));
+		}
+	}
+}
+
+/** The anchor after a click on `key`: that row, except that a range keeps
+ * the row it ranged from. */
+export function rowAnchorAfterClick(
+	anchor: string | null,
+	key: string,
+	click: RowClick,
+): string | null {
+	return click === "range" ? anchor : key;
 }
 
 /** The picks after a click on `key` among the rows on screen (`order`). */
@@ -45,26 +84,11 @@ export function rowPicksAfterClick(
 	click: RowClick,
 	order: readonly string[],
 ): RowPicks {
-	switch (click) {
-		case "plain":
-			return { keys: new Set(), anchor: key };
-		case "toggle": {
-			const keys = new Set(picks.keys);
-			if (keys.has(key)) keys.delete(key);
-			else keys.add(key);
-			return { keys, anchor: key };
-		}
-		case "range": {
-			const from = order.indexOf(picks.anchor ?? "");
-			const to = order.indexOf(key);
-			if (from === -1 || to === -1) return picks;
-			const [low, high] = from < to ? [from, to] : [to, from];
-			return {
-				keys: new Set(order.slice(low, high + 1)),
-				anchor: picks.anchor,
-			};
-		}
-	}
+	const keys = rowKeysAfterClick(picks.keys, picks.anchor, key, click, order);
+	const anchor = rowAnchorAfterClick(picks.anchor, key, click);
+	return keys === picks.keys && anchor === picks.anchor
+		? picks
+		: { keys, anchor };
 }
 
 /** The picked keys still on screen: a row folded away, filtered out or gone

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-	NO_ROW_PICKS,
 	type PickRunLine,
 	pickedRowSurface,
 	pickedRuns,
 	type RowPicks,
+	rowAnchorAfterClick,
 	rowClickOf,
+	rowKeysAfterClick,
 	rowPicksAfterClick,
 	rowPicksTargets,
 	rowPicksWithin,
@@ -26,19 +27,19 @@ describe("rowClickOf", () => {
 			{ ...none, ctrlKey: true },
 			{ ...none, metaKey: true, shiftKey: true },
 		]) {
-			expect(rowClickOf(modifiers, NO_ROW_PICKS, order)).toBe("toggle");
+			expect(rowClickOf(modifiers, null, order)).toBe("toggle");
 		}
 	});
 
 	it("ranges with Shift only from an anchor on screen", () => {
 		const shift = { ...none, shiftKey: true };
-		expect(rowClickOf(shift, picks([], "b"), order)).toBe("range");
-		expect(rowClickOf(shift, picks([], null), order)).toBe("plain");
-		expect(rowClickOf(shift, picks([], "folded"), order)).toBe("plain");
+		expect(rowClickOf(shift, "b", order)).toBe("range");
+		expect(rowClickOf(shift, null, order)).toBe("plain");
+		expect(rowClickOf(shift, "folded", order)).toBe("plain");
 	});
 
 	it("is plain without a modifier", () => {
-		expect(rowClickOf(none, picks(["a"], "a"), order)).toBe("plain");
+		expect(rowClickOf(none, "a", order)).toBe("plain");
 	});
 });
 
@@ -149,5 +150,18 @@ describe("pickedRowSurface", () => {
 		}
 		expect(pickedRowSurface("first")).not.toContain("inset_0_-1px_0");
 		expect(pickedRowSurface("last")).not.toContain("inset_0_1px_0");
+	});
+});
+
+describe("rowKeysAfterClick and rowAnchorAfterClick", () => {
+	it("build the picks a click leaves, one step at a time", () => {
+		const keys = new Set(["a"]);
+		expect([...rowKeysAfterClick(keys, "a", "c", "toggle", order)]).toEqual([
+			"a",
+			"c",
+		]);
+		expect(rowAnchorAfterClick("a", "c", "toggle")).toBe("c");
+		expect(rowAnchorAfterClick("a", "c", "range")).toBe("a");
+		expect(rowKeysAfterClick(keys, "a", "gone", "range", order)).toBe(keys);
 	});
 });

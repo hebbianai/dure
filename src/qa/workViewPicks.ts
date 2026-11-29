@@ -284,14 +284,15 @@ function menuItem(name: string): HTMLElement | undefined {
 const SHELLS = ["api build", "web dev", "db migrate", "logs", "e2e"];
 const shellPanels: string[] = [];
 
-async function openShells(home: string) {
+async function openShells() {
 	const desktopId = useStore.getState().activeSpaceId;
 	const dockview = getDockview(desktopId);
 	check(dockview, "The active Space has no Dockview");
 	for (const title of SHELLS) {
 		const session = await createHmuxStandaloneTerminalOn(
 			dockview,
-			`${home}/projects/${PROJECT}`,
+			// Outside the disposable root, whose path a row would show.
+			"/tmp",
 			undefined,
 			undefined,
 			desktopId,
@@ -495,7 +496,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		await show(`moved-${theme}`);
 
 		// Spaces picks the same way and draws adjacent picks as one surface.
-		if (shellPanels.length === 0) await openShells(home);
+		if (shellPanels.length === 0) await openShells();
 		useWindowSidebarStore.getState().setTab("spaces");
 		await waitFor(
 			"The shells' Spaces rows did not render",
