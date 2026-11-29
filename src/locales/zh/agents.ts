@@ -309,6 +309,8 @@ export const agents: Record<string, string> = {
 	"agents.notifications.muted": "通知已静音",
 	"agents.manager.moveUnder": "移到其他智能体下",
 	"agents.manager.moveToTopLevel": "移到顶层",
+	"agents.manager.moveManyUnder": "将 {n} 个移到其他智能体下",
+	"agents.manager.moveManyToTopLevel": "将 {n} 个移到顶层",
 	"agents.branch.githubSearchPlaceholder": "名称 · #1234 · 分支 · GitHub URL",
 	"agents.branch.namePlaceholder": "分支名称",
 	"agents.branch.newNamePlaceholder": "新分支名称",

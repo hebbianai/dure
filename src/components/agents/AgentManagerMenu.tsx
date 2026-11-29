@@ -14,17 +14,31 @@ import {
 	ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import { setAgentManagerChoice } from "@/lib/agents/agentManagerChoiceState";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { t } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 
-/** A context menu's entries that put an agent under another agent of its
- * project, or back at the top level: the person names both sides. Likely
- * managers come first; the current one carries the one-of-N mark. Mount it in
- * the menu's content, which Radix mounts only while the menu is open, so a
- * list of rows pays nothing until a right-click. */
-export function AgentManagerMenuItems({ agentId }: { agentId: string }) {
-	const { manager, likely, rest } = useAgentManagerOptions(agentId);
+/** A context menu's entries that put agents under another agent of their
+ * project, or back at the top level, all in one change: the person names both
+ * sides. Likely managers come first; a manager they all share carries the
+ * one-of-N mark. Mount it in the menu's content, which Radix mounts only while
+ * the menu is open, so a list of rows pays nothing until a right-click. */
+export function AgentManagerMenuItems({
+	agentIds,
+	onMoved,
+}: {
+	agentIds: readonly string[];
+	/** After the agents moved. */
+	onMoved?: () => void;
+}) {
+	const { moving, manager, topLevel, likely, rest } =
+		useAgentManagerOptions(agentIds);
 	const now = useNowTick();
+	const many = moving.length > 1;
+	const move = (choice: AgentManagerChoiceV1) => {
+		setAgentManagerChoice(moving, choice);
+		onMoved?.();
+	};
 	const option = (candidate: AgentManagerOption) => (
 		<AgentManagerOptionItem
 			key={candidate.agentId}
@@ -37,7 +51,9 @@ export function AgentManagerMenuItems({ agentId }: { agentId: string }) {
 			<ContextMenuSub>
 				<ContextMenuSubTrigger disabled={likely.length + rest.length === 0}>
 					<span className="min-w-0 flex-1 truncate">
-						{t("agents.manager.moveUnder")}
+						{many
+							? t("agents.manager.moveManyUnder", { n: moving.length })
+							: t("agents.manager.moveUnder")}
 					</span>
 				</ContextMenuSubTrigger>
 				<ContextMenuSubContent className="max-h-[min(20rem,var(--radix-context-menu-content-available-height))] w-72 overflow-y-auto">
@@ -45,7 +61,7 @@ export function AgentManagerMenuItems({ agentId }: { agentId: string }) {
 						value={manager ?? ""}
 						onValueChange={(candidate) => {
 							if (candidate === manager) return;
-							setAgentManagerChoice(agentId, { agentId: candidate });
+							move({ agentId: candidate });
 						}}
 					>
 						{likely.map(option)}
@@ -54,12 +70,12 @@ export function AgentManagerMenuItems({ agentId }: { agentId: string }) {
 					</ContextMenuRadioGroup>
 				</ContextMenuSubContent>
 			</ContextMenuSub>
-			{manager !== undefined && (
-				<ContextMenuItem
-					onSelect={() => setAgentManagerChoice(agentId, { topLevel: true })}
-				>
+			{!topLevel && (
+				<ContextMenuItem onSelect={() => move({ topLevel: true })}>
 					<span className="min-w-0 flex-1 truncate">
-						{t("agents.manager.moveToTopLevel")}
+						{many
+							? t("agents.manager.moveManyToTopLevel", { n: moving.length })
+							: t("agents.manager.moveToTopLevel")}
 					</span>
 				</ContextMenuItem>
 			)}

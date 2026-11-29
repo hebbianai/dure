@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
+import {
+	type KeyboardEvent,
+	type MouseEvent,
+	type ReactNode,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+} from "react";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
 	type AgentListRowVariant,
@@ -25,6 +33,13 @@ import {
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
+import {
+	type PickedRun,
+	pickedRuns,
+	rowClickOf,
+	rowPicksTargets,
+} from "@/lib/ui/rowPicks";
+import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import { focusWorkListRow, workListRowKey } from "@/lib/work/workListFocus";
 import {
@@ -32,8 +47,8 @@ import {
 	type WorkListFold,
 	type WorkListFoldKind,
 	type WorkListRow,
+	workListDrawnRows,
 	workListFoldKeys,
-	workListOrder,
 } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 
@@ -54,19 +69,46 @@ const FOLD_LOOK: Readonly<
  * what needs a person at any depth with its path, each group's idle and ended
  * agents and today's results, folded. Selecting a row only changes the
  * selection: it mounts no terminal, opens no pane and acknowledges nothing.
+ * Cmd/Ctrl- and Shift-click pick rows to move together, and Esc lets them go.
  * While the pointer or focus is in the list its arrangement holds still. */
 export function WorkList({ className }: { className?: string }) {
 	const view = useWorkView();
 	const { value: list, region, presence } = useHeldWhilePresent(view.list);
 	const selected = useWorkViewStore((state) => state.selected);
+	const picks = useWorkViewStore((state) => state.picks);
 	const select = useWorkViewStore((state) => state.select);
+	const clickRow = useWorkViewStore((state) => state.click);
+	const keepPicksWithin = useWorkViewStore((state) => state.keepPicksWithin);
+	const clearPicks = useWorkViewStore((state) => state.clearPicks);
 	const openFolds = useWorkViewStore((state) => state.openFolds);
 	const grouping = useWorkViewStore((state) => state.grouping);
 	const scroller = useRef<HTMLDivElement>(null);
 	const empty = list.groups.length === 0;
 	const listFolds = workListFoldKeys(list);
+	// The rows on screen as drawn, a row shown twice at each place, and each
+	// row once for keyboard movement.
+	const drawnRows = useMemo(
+		() => workListDrawnRows(list, openFolds),
+		[list, openFolds],
+	);
+	const drawn = useMemo(() => drawnRows.map((row) => row.key), [drawnRows]);
+	const order = useMemo(() => [...new Set(drawn)], [drawn]);
+	useLayoutEffect(() => keepPicksWithin(order), [order, keepPicksWithin]);
+
+	const onClick = (row: WorkListRow, event: MouseEvent) => {
+		const clicked = { key: row.key, at: drawnRows.indexOf(row) };
+		const click = rowClickOf(event, picks.anchor, drawn);
+		if (click !== "plain") event.preventDefault();
+		clickRow(clicked, click, drawn);
+	};
+	const selection: WorkRowSelection = {
+		selected,
+		picked: picks.keys,
+		onClick,
+		onMoved: clearPicks,
+	};
 	const rows = (listed: readonly WorkListRow[]) => (
-		<WorkRows rows={listed} view={view} selected={selected} onSelect={select} />
+		<WorkRows rows={listed} view={view} selection={selection} />
 	);
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -78,21 +120,25 @@ export function WorkList({ className }: { className?: string }) {
 		) {
 			return;
 		}
-		const keys = workListOrder(list, openFolds);
-		if (keys.length === 0) return;
+		if (picks.keys.size > 0 && isUnclaimedEscape(event.nativeEvent)) {
+			event.preventDefault();
+			clearPicks();
+			return;
+		}
+		if (order.length === 0) return;
 		// From the focused row, which a closed column hands focus back to with
 		// nothing selected; otherwise from the selection.
 		const from = workListRowKey(event.target) ?? selected;
-		const index = from === null ? -1 : keys.indexOf(from);
+		const index = from === null ? -1 : order.indexOf(from);
 		const next =
 			event.key === "ArrowDown"
-				? keys[Math.min(keys.length - 1, index + 1)]
+				? order[Math.min(order.length - 1, index + 1)]
 				: event.key === "ArrowUp"
-					? keys[Math.max(0, index - 1)]
+					? order[Math.max(0, index - 1)]
 					: event.key === "Home"
-						? keys[0]
+						? order[0]
 						: event.key === "End"
-							? keys[keys.length - 1]
+							? order[order.length - 1]
 							: undefined;
 		if (next === undefined) return;
 		event.preventDefault();
@@ -122,10 +168,14 @@ export function WorkList({ className }: { className?: string }) {
 					viewportClassName="pb-3"
 					viewportRef={scroller}
 				>
-					{/* Arrow keys, Home and End move the selection between the rows. */}
+					{/* Arrow keys, Home and End move the selection between the rows;
+					    Esc lets the picks go. */}
+					{/* WebKit focuses no button on a click, so the list takes focus
+					    itself, and Esc after a mouse pick reaches it. */}
 					<div
 						ref={region}
-						className="px-1.5"
+						tabIndex={-1}
+						className="px-1.5 outline-none"
 						onKeyDown={onKeyDown}
 						{...presence}
 					>
@@ -261,19 +311,29 @@ function WorkFold({
 	);
 }
 
+/** What the list's rows show of the selection and the picks, and where a
+ * click on one goes. */
+interface WorkRowSelection {
+	readonly selected: string | null;
+	readonly picked: ReadonlySet<string>;
+	readonly onClick: (row: WorkListRow, event: MouseEvent) => void;
+	/** After a row's menu moved agents. */
+	readonly onMoved: () => void;
+}
+
 /** Rows in reading order; absent when there are none. */
 function WorkRows({
 	rows,
 	view,
-	selected,
-	onSelect,
+	selection,
 }: {
 	rows: readonly WorkListRow[];
 	view: WorkView;
-	selected: string | null;
-	onSelect: (key: string) => void;
+	selection: WorkRowSelection;
 }) {
 	if (rows.length === 0) return null;
+	// The rows of one list follow each other: adjacent picks are one surface.
+	const runs = pickedRuns(rows, selection.picked);
 	return (
 		<ul>
 			{rows.map((row) => (
@@ -281,8 +341,8 @@ function WorkRows({
 					key={row.key}
 					row={row}
 					view={view}
-					selected={selected === row.key}
-					onSelect={onSelect}
+					selection={selection}
+					pickedRun={runs.get(row.key)}
 				/>
 			))}
 		</ul>
@@ -292,19 +352,28 @@ function WorkRows({
 function WorkRow({
 	row,
 	view,
-	selected,
-	onSelect,
+	selection,
+	pickedRun,
 }: {
 	row: WorkListRow;
 	view: WorkView;
-	selected: boolean;
-	onSelect: (key: string) => void;
+	selection: WorkRowSelection;
+	pickedRun: PickedRun | undefined;
 }) {
 	const shell = view.shells.get(row.key);
+	const selected = selection.selected === row.key;
+	// This copy of the row: a row drawn twice ranges from where it was clicked.
+	const onSelect = (_key: string, event: MouseEvent) =>
+		selection.onClick(row, event);
 	return (
 		<li style={row.level > 0 ? { paddingLeft: row.level * LEVEL_INDENT_PX } : undefined}>
 			{shell ? (
-				<WorkShellRow shell={shell} selected={selected} onSelect={onSelect} />
+				<WorkShellRow
+					shell={shell}
+					selected={selected}
+					picked={pickedRun}
+					onSelect={onSelect}
+				/>
 			) : (
 				<WorkAgentRow
 					agentId={row.key}
@@ -312,34 +381,50 @@ function WorkRow({
 					spaceName={view.spaceNames.get(row.key)}
 					dayStart={view.dayStart}
 					selected={selected}
+					picks={selection.picked}
+					pickedRun={pickedRun}
 					onSelect={onSelect}
+					onMoved={selection.onMoved}
 				/>
 			)}
 		</li>
 	);
 }
 
+const NO_PICKS: ReadonlySet<string> = new Set();
+
 /** One Agent's row, reporting it the way every row does, with the Work
  * view's result window: a result since the start of the day. Under its
  * manager (Expand all, or a detail's managed list) the indentation or the
  * list shows the path, so the row names only the managers below that one.
- * Its context menu moves it under another agent or to the top level. */
+ * Its context menu moves it under another agent or to the top level, and
+ * when it is picked, every picked agent with it. */
 export function WorkAgentRow({
 	agentId,
 	under,
 	spaceName,
 	dayStart,
 	selected = false,
+	picks = NO_PICKS,
+	pickedRun,
 	variant = "list",
 	onSelect,
+	onMoved,
 }: {
 	agentId: string;
 	under?: string;
 	spaceName: string | undefined;
 	dayStart: number;
 	selected?: boolean;
+	/** The rows picked in its list; its menu acts on all of them when it is
+	 * one of them. */
+	picks?: ReadonlySet<string>;
+	/** Where it sits among the picked rows next to it; absent unpicked. */
+	pickedRun?: PickedRun;
 	variant?: AgentListRowVariant;
-	onSelect?: (key: string) => void;
+	onSelect?: (key: string, event: MouseEvent) => void;
+	/** After its menu moved agents. */
+	onMoved?: () => void;
 }) {
 	const placement = useAgentAttentionPlacement(agentId, dayStart);
 	const facts = useAgentRowFacts(agentId, {
@@ -347,6 +432,10 @@ export function WorkAgentRow({
 		...(spaceName ? { spaceName } : {}),
 		...(under ? { below: under } : {}),
 	});
+	const moving = useMemo(
+		() => [...rowPicksTargets(picks, agentId)],
+		[picks, agentId],
+	);
 	if (!facts) return null;
 	return (
 		<ContextMenu>
@@ -356,12 +445,13 @@ export function WorkAgentRow({
 						row={agentRowModel(facts)}
 						variant={variant}
 						selected={selected}
+						picked={pickedRun}
 						onSelect={onSelect}
 					/>
 				</div>
 			</ContextMenuTrigger>
-			<ContextMenuContent className="w-56">
-				<AgentManagerMenuItems agentId={agentId} />
+			<ContextMenuContent className="min-w-56 max-w-80">
+				<AgentManagerMenuItems agentIds={moving} onMoved={onMoved} />
 			</ContextMenuContent>
 		</ContextMenu>
 	);
@@ -371,17 +461,20 @@ export function WorkAgentRow({
 function WorkShellRow({
 	shell,
 	selected,
+	picked,
 	onSelect,
 }: {
 	shell: WorkShellEntry;
 	selected: boolean;
-	onSelect: (key: string) => void;
+	picked: PickedRun | undefined;
+	onSelect: (key: string, event: MouseEvent) => void;
 }) {
 	const managed = useAgentManagedSummary(shell.key);
 	return (
 		<AgentRow
 			row={agentRowModel(workShellRowFacts(shell, managed))}
 			selected={selected}
+			picked={picked}
 			onSelect={onSelect}
 		/>
 	);

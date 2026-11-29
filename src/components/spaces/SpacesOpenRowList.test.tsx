@@ -217,3 +217,56 @@ describe("lead and worker rows", () => {
 		expect(screen.getByText(t("spaces.workers.other", { n: 2 }))).toBeTruthy();
 	});
 });
+
+describe("picked rows", () => {
+	function PickedSidebar(
+		props: Pick<SpacesRowListBindings, "selected" | "killConfirm">,
+	) {
+		const rows = useSpaces();
+		return (
+			<SpacesOpenRowList spaces={rows} spaceHeading {...bindings} {...props} />
+		);
+	}
+
+	function runs(): Record<string, string | undefined> {
+		return Object.fromEntries(
+			[...document.querySelectorAll<HTMLElement>("[data-space-key]")].map(
+				(row) => [row.dataset.spaceKey ?? "", row.dataset.spaceSelected],
+			),
+		);
+	}
+
+	it("draws adjacent picks as one surface, split by a lead's workers fold and a kill question", () => {
+		seed();
+		const every = new Set([
+			"agent:solo",
+			"agent:lead",
+			"agent:work-551",
+			"agent:work-552",
+			"agent:work-553",
+		]);
+		const { rerender } = render(
+			<PickedSidebar selected={every} killConfirm={null} />,
+		);
+		expect(runs()).toEqual({
+			"agent:solo": "first",
+			"agent:lead": "last",
+			"agent:work-551": "first",
+			"agent:work-552": "middle",
+			"agent:work-553": "last",
+		});
+
+		rerender(
+			<PickedSidebar
+				selected={every}
+				killConfirm={{
+					anchorKey: "agent:work-552",
+					question: "End it?",
+					busy: false,
+				}}
+			/>,
+		);
+		expect(runs()["agent:work-552"]).toBe("last");
+		expect(runs()["agent:work-553"]).toBe("alone");
+	});
+});

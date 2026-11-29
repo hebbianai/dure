@@ -26,7 +26,7 @@ describe("agentManagerCandidates", () => {
 		list.map((agent) => agent.id);
 
 	it("lists agents that manage others and working agents first, the rest after, each in start order", () => {
-		const options = agentManagerCandidates("solo", agents, relations, {
+		const options = agentManagerCandidates(["solo"], agents, relations, {
 			busy: "working",
 			helper: "waiting",
 		});
@@ -36,14 +36,14 @@ describe("agentManagerCandidates", () => {
 	});
 
 	it("keeps the current manager among the likely ones", () => {
-		const options = agentManagerCandidates("worker", agents, relations, {});
+		const options = agentManagerCandidates(["worker"], agents, relations, {});
 		expect(options.manager).toBe("lead");
 		expect(ids(options.likely)).toEqual(["lead"]);
 		expect(ids(options.rest)).toEqual(["solo", "busy"]);
 	});
 
 	it("never offers an agent below it, which would close a cycle", () => {
-		const options = agentManagerCandidates("lead", agents, relations, {});
+		const options = agentManagerCandidates(["lead"], agents, relations, {});
 		expect([...ids(options.likely), ...ids(options.rest)]).toEqual([
 			"solo",
 			"busy",
@@ -52,9 +52,52 @@ describe("agentManagerCandidates", () => {
 
 	it("offers nothing for an agent alone in its project or unknown", () => {
 		for (const agentId of ["other", "gone"]) {
-			const options = agentManagerCandidates(agentId, agents, relations, {});
+			const options = agentManagerCandidates([agentId], agents, relations, {});
 			expect([...options.likely, ...options.rest]).toEqual([]);
 		}
+	});
+
+	it("moves the known agents, in start order, and offers none below any of them", () => {
+		const options = agentManagerCandidates(
+			["busy", "shell:pane", "worker", "gone"],
+			agents,
+			relations,
+			{},
+		);
+		expect(options.moving).toEqual(["worker", "busy"]);
+		expect([...ids(options.likely), ...ids(options.rest)]).toEqual([
+			"lead",
+			"solo",
+		]);
+	});
+
+	it("marks the manager they all share, and none for different managers", () => {
+		const shared = agentManagerCandidates(["worker"], agents, relations, {});
+		expect(shared.manager).toBe("lead");
+		expect(shared.topLevel).toBe(false);
+		const mixed = agentManagerCandidates(
+			["worker", "helper"],
+			agents,
+			relations,
+			{},
+		);
+		expect(mixed.manager).toBeUndefined();
+		expect(mixed.topLevel).toBe(false);
+		const top = agentManagerCandidates(["solo", "busy"], agents, relations, {});
+		expect(top.manager).toBeUndefined();
+		expect(top.topLevel).toBe(true);
+	});
+
+	it("offers nothing for agents of different projects", () => {
+		const options = agentManagerCandidates(
+			["solo", "other"],
+			agents,
+			relations,
+			{},
+		);
+		expect(options.moving).toEqual(["other", "solo"]);
+		expect([...options.likely, ...options.rest]).toEqual([]);
+		expect(options.topLevel).toBe(true);
 	});
 });
 

@@ -293,3 +293,39 @@ describe("useSpacesSelection agent removal", () => {
     expect(mocks.movePanelsToDesktop).not.toHaveBeenCalled();
   });
 });
+
+describe("useSpacesSelection picking", () => {
+  const order = ["a", "b", "c", "d", "e"];
+  const click = (modifiers: Partial<MouseEvent> = {}) =>
+    ({
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      ...modifiers,
+    }) as unknown as MouseEvent;
+
+  it("keeps every pick when clicks land before a render", () => {
+    const hook = renderHook(() =>
+      useSpacesSelection({
+        spaces: [],
+        selectionOrder: order,
+        diffCapabilities: new Map(),
+        probeDiffCapability: vi.fn(),
+        onRequestAgentRemoval: vi.fn(),
+      }),
+    );
+    act(() => {
+      const { onSpaceClick } = hook.result.current;
+      onSpaceClick(click(), "a", "desktop-1");
+      onSpaceClick(click({ shiftKey: true }), "c", "desktop-1");
+      onSpaceClick(click({ metaKey: true }), "e", "desktop-1");
+    });
+    expect([...hook.result.current.selected].sort()).toEqual([
+      "a",
+      "b",
+      "c",
+      "e",
+    ]);
+  });
+});

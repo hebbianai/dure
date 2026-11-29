@@ -1,7 +1,7 @@
-// Who a person can put an agent under, read from the relation forest: the
-// other agents of its project, never one below it. Likely managers come
-// first, and each candidate carries what tells it apart from the others. The
-// module imports no store, i18n or React.
+// Who a person can put agents under, read from the relation forest: the
+// other agents of their project, never one below any of them. Likely managers
+// come first, and each candidate carries what tells it apart from the others.
+// The module imports no store, i18n or React.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { pathBasename } from "@/lib/files/paths";
@@ -13,9 +13,15 @@ interface CandidateAgent {
 }
 
 export interface AgentManagerCandidates<A> {
-	/** Its display manager now: an Agent, or the plain shell it was started
-	 * from. Absent at the top level. */
+	/** The Agents being moved: those of the ids asked about that are Agents,
+	 * in start order. */
+	readonly moving: readonly string[];
+	/** The display manager they all have now: an Agent, or the plain shell
+	 * they were started from. Absent when they are at the top level or under
+	 * different managers. */
 	readonly manager: string | undefined;
+	/** Whether every one of them is at the top level already. */
+	readonly topLevel: boolean;
 	/** Likely managers, in start order: agents that already manage others,
 	 * the current manager among them, and working agents. */
 	readonly likely: readonly A[];
@@ -23,34 +29,53 @@ export interface AgentManagerCandidates<A> {
 	readonly rest: readonly A[];
 }
 
-/** The Agents it can be put under: the others in its project, except those
- * below it, which would close a cycle. */
+/** The Agents they can be put under: the others in their one project, except
+ * those below any of them, which would close a cycle. Agents of different
+ * projects have none. */
 export function agentManagerCandidates<A extends CandidateAgent>(
-	agentId: string,
+	agentIds: readonly string[],
 	agents: readonly A[],
 	relations: AgentRelations,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
 ): AgentManagerCandidates<A> {
-	const projectId = agents.find((agent) => agent.id === agentId)?.projectId;
-	// The forest has no cycles, so each agent below is reached once.
-	const below = new Set([agentId]);
-	const visit = [agentId];
-	for (let index = 0; index < visit.length; index += 1) {
-		for (const child of relations.managedBy(visit[index])) {
-			below.add(child);
-			visit.push(child);
-		}
-	}
+	const asked = new Set(agentIds);
+	const moving = agents.filter((agent) => asked.has(agent.id));
+	const projects = new Set(moving.map((agent) => agent.projectId));
+	const managers = new Set(
+		moving.map((agent) => relations.managerOf(agent.id)),
+	);
 	const likely: A[] = [];
 	const rest: A[] = [];
-	for (const agent of agents) {
-		if (agent.projectId !== projectId || below.has(agent.id)) continue;
-		const manages = relations.managedBy(agent.id).length > 0;
-		(manages || displayStates[agent.id] === "working" ? likely : rest).push(
-			agent,
-		);
+	if (projects.size === 1) {
+		const [projectId] = projects;
+		// The forest has no cycles; an agent below two moving ones is one
+		// visit.
+		const below = new Set(moving.map((agent) => agent.id));
+		const visit = [...below];
+		for (let index = 0; index < visit.length; index += 1) {
+			for (const child of relations.managedBy(visit[index])) {
+				if (below.has(child)) continue;
+				below.add(child);
+				visit.push(child);
+			}
+		}
+		for (const agent of agents) {
+			if (agent.projectId !== projectId || below.has(agent.id)) continue;
+			const manages = relations.managedBy(agent.id).length > 0;
+			(manages || displayStates[agent.id] === "working" ? likely : rest).push(
+				agent,
+			);
+		}
 	}
-	return { manager: relations.managerOf(agentId), likely, rest };
+	return {
+		moving: moving.map((agent) => agent.id),
+		manager: managers.size === 1 ? [...managers][0] : undefined,
+		topLevel: moving.every(
+			(agent) => relations.managerOf(agent.id) === undefined,
+		),
+		likely,
+		rest,
+	};
 }
 
 /** What a candidate's row shows muted beside its title, to tell it apart:
