@@ -137,8 +137,6 @@ describe("runner-local Cargo target manager", () => {
     "verify",
     "windows-cross-target",
     "linux-musl-artifacts",
-    "hmux-release-trust",
-    "hmux-release-promotion",
   ])("admits the declared %s profile", (profile) => {
     const fixture = createFixture();
 

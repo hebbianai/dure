@@ -1,4 +1,4 @@
-# Pinned native GNU/Linux environment for the full upstream TUF suite.
+# Pinned native GNU/Linux guest for the spawn-prompt SSH receipt-loss smoke.
 minimumLimaVersion: 1.2.1
 vmType: vz
 os: Linux

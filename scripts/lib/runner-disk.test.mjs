@@ -113,8 +113,6 @@ describe("profileEviction", () => {
     // 두 곳이 어긋나면 살아 있는 캐시를 고아로 오인해 매번 전량 회수한다.
     expect([...KNOWN_CI_TARGET_PROFILES].sort()).toEqual(
       [
-        "hmux-release-promotion",
-        "hmux-release-trust",
         "linux-musl-artifacts",
         "verify",
         "windows-cross-target",

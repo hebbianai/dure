@@ -40,8 +40,6 @@ export const RELEASE_CARGO_WORKSPACES = [
       "hmux-client",
       "hmux-host",
       "hmux-local-platform",
-      "hmux-release-candidate",
-      "hmux-release-trust",
       "hmux-runtime",
       "hmux-runtime-contract",
       "hmux-session-protocol",

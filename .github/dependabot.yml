@@ -71,9 +71,7 @@ updates:
     ignore:
       # Hmux keeps its Rust 1.85 baseline (rust-version in hmux/Cargo.toml;
       # the Ghostty VT proof and the Windows Hmux clippy gate build with
-      # 1.85.0). idna_adapter is pinned for that reason in hmux/Cargo.toml
-      # (1.2.2 requires Rust 1.86), and uuid 1.27 and later require Rust 1.89.
-      - dependency-name: idna_adapter
+      # 1.85.0). uuid 1.27 and later require Rust 1.89.
       - dependency-name: uuid
         versions:
           - ">= 1.27"

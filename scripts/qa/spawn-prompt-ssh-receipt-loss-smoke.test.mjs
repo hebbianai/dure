@@ -98,7 +98,7 @@ function fixture({
     path.join(qa, path.basename(guestSetupSource)),
   );
   for (const name of [
-    "hmux-tuf-conformance-lima.yaml",
+    "spawn-prompt-ssh-lima.yaml",
     "spawn-prompt-ssh-home-setup.mjs",
     "spawn-prompt-receipt-loss-client.mjs",
   ]) {

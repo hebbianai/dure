@@ -305,7 +305,7 @@ done
   echo "$qa_name: bounded process runner is missing" >&2
   exit 1
 }
-lima_template="$repo_root/scripts/qa/hmux-tuf-conformance-lima.yaml"
+lima_template="$repo_root/scripts/qa/spawn-prompt-ssh-lima.yaml"
 home_setup="$repo_root/scripts/qa/spawn-prompt-ssh-home-setup.mjs"
 guest_setup="$repo_root/scripts/qa/spawn-prompt-ssh-guest-setup.sh"
 client="$repo_root/scripts/qa/spawn-prompt-receipt-loss-client.mjs"
