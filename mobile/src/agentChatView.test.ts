@@ -79,6 +79,44 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(true);
   });
 
+  it("draws a tool that finished again alone and keeps the rows before it", async () => {
+    const running = timeline({
+      items: [
+        { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+        { kind: "tool", sequence: 2, name: "Bash", state: "running" },
+      ],
+      latest: 2,
+      turn: { turn_id: "turn-1" },
+    });
+    const fetch = vi
+      .fn<AgentChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(answer(running))
+      .mockResolvedValueOnce(
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+              { kind: "tool", sequence: 2, name: "Bash", state: "completed" },
+              { kind: "message", sequence: 3, role: "agent", text: "Fixed." },
+            ],
+          }),
+        ),
+      );
+    const { watch, notify } = watchable();
+    const { container } = open({ fetch, watch });
+    await flush();
+    const message = container.querySelector(".chat__row");
+    const tool = container.querySelector(".agent-chat__tool");
+
+    notify[0]?.("changed");
+    await flush();
+    expect(container.querySelector(".chat__row")).toBe(message);
+    const finished = container.querySelector(".agent-chat__tool");
+    expect(finished).not.toBe(tool);
+    expect(finished?.textContent).toBe(`Bash${t("agentChat.tool.completed")}`);
+    expect(container.querySelectorAll(".chat__row")[1]?.textContent).toContain("Fixed.");
+  });
+
   it("sends a message and reads the timeline again", async () => {
     const { container, options } = open();
     await flush();

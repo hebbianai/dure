@@ -42,7 +42,7 @@ import {
   toolStateKey,
 } from "./agentChat";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
-import { createChatFrame } from "./chatFrame";
+import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow } from "./chatView";
 import { element, glyph, loader } from "./dom";
 import { createHubWatch } from "./hubWatch";
@@ -95,23 +95,27 @@ export const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_phone: "agentChat.fallback.updatePhone",
 };
 
-function itemRow(item: AgentChatItem): HTMLElement | undefined {
+function itemRow(item: AgentChatItem): LogRow | undefined {
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify(item), draw });
   switch (item.kind) {
     case "message":
-      return item.text.trim() === "" ? undefined : messageRow(item.role, item.text, item.truncated === true);
-    case "tool": {
-      // By name and state only: the input stays on the computer.
-      const row = element("div", `agent-chat__tool agent-chat__tool--${item.state}`);
-      row.append(
-        element("span", "agent-chat__tool-name", item.name),
-        element("span", "agent-chat__tool-state", t(toolStateKey(item.state))),
-      );
-      return row;
-    }
+      return item.text.trim() === ""
+        ? undefined
+        : row(() => messageRow(item.role, item.text, item.truncated === true));
+    case "tool":
+      return row(() => {
+        // By name and state only: the input stays on the computer.
+        const tool = element("div", `agent-chat__tool agent-chat__tool--${item.state}`);
+        tool.append(
+          element("span", "agent-chat__tool-name", item.name),
+          element("span", "agent-chat__tool-state", t(toolStateKey(item.state))),
+        );
+        return tool;
+      });
     case "status":
-      return element("p", "agent-chat__status-row", t(statusKey(item.state)));
+      return row(() => element("p", "agent-chat__status-row", t(statusKey(item.state))));
     case "error":
-      return element("p", "agent-chat__error-row", item.message);
+      return row(() => element("p", "agent-chat__error-row", item.message));
     default:
       return undefined;
   }
@@ -167,7 +171,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     composerControls: [stop],
     refresh: () => void refresh(),
   });
-  const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  const { outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
   input.placeholder = t("chat.composer.placeholder");
   send.setAttribute("aria-label", t("chat.composer.send"));
 
@@ -178,11 +182,13 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const drawn = JSON.stringify([timeline?.items, timeline?.live_text, timeline?.turn, timeline?.queued, sending]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
-    list.replaceChildren(
-      ...(timeline?.items ?? []).flatMap((item) => {
-        const row = itemRow(item);
-        return row ? [row] : [];
-      }),
+    frame.keepPlace(() =>
+      frame.showRows(
+        (timeline?.items ?? []).flatMap((item) => {
+          const row = itemRow(item);
+          return row ? [row] : [];
+        }),
+      ),
     );
     outgoing.replaceChildren();
     const live = timeline?.turn ? timeline.live_text?.trim() : undefined;

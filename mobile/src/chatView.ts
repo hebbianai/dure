@@ -342,14 +342,18 @@ export function createChatView(options: ChatViewOptions): ChatController {
     saveReturnedDraft(options.storage, key, input.value, reason);
   };
 
-  const paintRows = () => {
-    older.hidden = !transcript || transcript.historyComplete;
-    list.replaceChildren(
-      ...chatRows(transcript?.entries ?? []).map((row) =>
-        messageRow(row.role, row.text, row.truncated),
-      ),
-    );
-  };
+  // An appended message adds its row and, with the window full, takes the
+  // oldest off the front; every other row stays as drawn.
+  const paintRows = () =>
+    frame.keepPlace(() => {
+      older.hidden = !transcript || transcript.historyComplete;
+      frame.showRows(
+        chatRows(transcript?.entries ?? []).map((row) => ({
+          key: JSON.stringify([row.role, row.text, row.truncated]),
+          draw: () => messageRow(row.role, row.text, row.truncated),
+        })),
+      );
+    });
 
   // Runtime records arrive often while an agent works; repainting a bubble
   // nobody changed would take the Edit or Cancel being pressed out from under

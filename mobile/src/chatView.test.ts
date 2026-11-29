@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import { loadChatEntry, queueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
@@ -663,6 +663,87 @@ describe("following a working agent's transcript", () => {
     const rows = container.querySelectorAll(".chat__row");
     expect(rows).toHaveLength(3);
     expect(rows[2].textContent).toContain("Reading the build log");
+  });
+
+  /**
+   * jsdom lays nothing out, so this does: rows 50 px tall under the "older"
+   * line (20 px while shown), in a 400 px log the test scrolls.
+   */
+  function laidOut(container: HTMLElement) {
+    const scroll = container.querySelector<HTMLElement>(".chat__scroll");
+    const older = container.querySelector<HTMLElement>(".chat__older");
+    const list = container.querySelector<HTMLElement>(".chat__messages");
+    if (!scroll || !older || !list) throw new Error("no log");
+    const ROW = 50;
+    const VIEW = 400;
+    let top = 0;
+    const above = () => (older.hidden ? 0 : 20);
+    Object.defineProperties(scroll, {
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => (top = Math.max(0, value)) },
+      clientHeight: { configurable: true, get: () => VIEW },
+      scrollHeight: { configurable: true, get: () => above() + list.childElementCount * ROW },
+    });
+    const box = (y: number, height: number) =>
+      ({ x: 0, y, top: y, bottom: y + height, left: 0, right: 300, width: 300, height }) as DOMRect;
+    const layout = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === scroll) return box(0, VIEW);
+      const index = this.parentElement === list ? [...list.children].indexOf(this) : -1;
+      return index < 0 ? box(0, 0) : box(above() + index * ROW - top, ROW);
+    });
+    return {
+      scrollTo(y: number) {
+        scroll.scrollTop = y;
+        scroll.dispatchEvent(new Event("scroll"));
+      },
+      /** The first row in view and how far from the log's top it shows. */
+      firstShown() {
+        const row = [...list.children].find((child) => child.getBoundingClientRect().bottom > 0);
+        return { row, offset: row?.getBoundingClientRect().top };
+      },
+      restore: () => layout.mockRestore(),
+    };
+  }
+
+  it("adds an appended message without redrawing the others or moving a person reading back", async () => {
+    const { watch, notify } = watchable();
+    const full: ConversationTranscriptAnswer = {
+      ...TRANSCRIPT,
+      entries: Array.from({ length: CHAT_TRANSCRIPT_LIMIT }, (_, index) => ({
+        role: index % 2 === 0 ? ("user" as const) : ("agent" as const),
+        text: `Message ${index}`,
+      })),
+      cursor: POSITIONED,
+    };
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(full)
+      .mockResolvedValueOnce(appended("Reading the build log", 180));
+    const { container } = open({ fetch, watch });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    const log = laidOut(container);
+    try {
+      log.scrollTo(1_000);
+      const before = [...container.querySelectorAll(".chat__row")];
+      const reading = log.firstShown();
+      expect(before).toHaveLength(CHAT_TRANSCRIPT_LIMIT);
+      expect(reading.row).toBe(before[20]);
+
+      notify("changed");
+      await flush();
+      const after = [...container.querySelectorAll(".chat__row")];
+      expect(after).toHaveLength(CHAT_TRANSCRIPT_LIMIT);
+      // The oldest left the front; every other bubble is the node it was.
+      expect(before[0].isConnected).toBe(false);
+      for (const [index, row] of after.slice(0, -1).entries()) expect(row).toBe(before[index + 1]);
+      expect(after[after.length - 1]?.textContent).toContain("Reading the build log");
+      // The "older" line appeared above too; the row being read did not move.
+      expect(container.querySelector<HTMLElement>(".chat__older")?.hidden).toBe(false);
+      expect(log.firstShown()).toEqual(reading);
+    } finally {
+      log.restore();
+    }
   });
 
   it("holds no watch for an idle agent or a hidden chat", async () => {
