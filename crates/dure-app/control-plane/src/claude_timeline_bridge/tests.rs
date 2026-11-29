@@ -919,6 +919,87 @@ async fn a_launch_bound_without_a_start_starts_at_its_init() {
     );
 }
 
+/// hebbianai/dure#942: Claude reports `system:init` at the start of every
+/// turn, not only the first. A later turn's init is not a new session under
+/// that turn: the turn stays active, so a client steers into it, and input
+/// queued behind it waits for its end instead of being sent to a busy Query.
+#[tokio::test]
+async fn a_later_turns_init_keeps_the_turn_running_and_its_queue_waiting() {
+    use dure_app::AgentQueuedTurnStore;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let bridge = bridge_over(&store);
+    let session = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let intent = |id: &str| AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(),
+        turn_id: dure_app::AgentTurnIdV1::new(id).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+        input: format!("input for {id}"),
+        requested_at_ms: 10,
+    };
+    let completed = |sequence, id: &str| {
+        claude_event(
+            sequence,
+            "turn_completed",
+            json!({ "clientMessageId": id, "result": null }),
+        )
+    };
+    let active_turn = |page: dure_app::AgentTimelinePageV1| {
+        page.active_turn
+            .map(|turn| turn.client_message_id.as_str().to_owned())
+    };
+
+    bridge
+        .ingest_pushed(&claude_event(
+            1,
+            "initialized",
+            json!({ "providerSessionId": null }),
+        ))
+        .await
+        .unwrap();
+    store
+        .record_agent_turn_intent(&intent("turn-1"))
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_session_initialized(2))
+        .await
+        .unwrap();
+    bridge.ingest_pushed(&completed(3, "turn-1")).await.unwrap();
+    store
+        .record_agent_turn_intent(&intent("turn-2"))
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_session_initialized(4))
+        .await
+        .unwrap();
+    let running = tail(&store).await;
+    assert_eq!(session_ready_rows(&running), 1);
+    assert_eq!(active_turn(running).as_deref(), Some("turn-2"));
+
+    store.enqueue_agent_turn(&intent("turn-3")).await.unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_turn(&session, &runtime(), 20)
+            .await
+            .unwrap()
+            .is_none(),
+        "queued input was claimed while the turn ahead of it ran"
+    );
+    bridge.ingest_pushed(&completed(5, "turn-2")).await.unwrap();
+    let started = store
+        .prepare_queued_agent_turn(&session, &runtime(), 30)
+        .await
+        .unwrap()
+        .expect("queued input starts once the turn ahead of it ends");
+    assert_eq!(started.intent.client_message_id.as_str(), "turn-3");
+    assert_eq!(active_turn(tail(&store).await).as_deref(), Some("turn-3"));
+}
+
 fn permission() -> Value {
     json!({
         "clientMessageId": "client-claude-1",
