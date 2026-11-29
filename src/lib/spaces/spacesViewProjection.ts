@@ -147,8 +147,7 @@ export function spacesRowFacets(row: SpacesFacetSource): SpacesRowFacets {
 		: { value: UNKNOWN_VALUE };
 	// A local row's host label is the generic "Local" — the environment's
 	// word, not a machine's name — so the machine facet has nothing to add
-	// there; only a remote host names one. (A nested SSH session reads as
-	// "ssh" with its target as the host.)
+	// there; only a remote host names one.
 	const machine =
 		environment === "local"
 			? { value: JSON.stringify(["machine", "local"]) }

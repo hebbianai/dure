@@ -151,7 +151,7 @@ describe("window sidebar state", () => {
 			state: {
 				sidebarOpen: false,
 				sidebarWidth: 240,
-				sidebarTab: "search",
+				sidebarTab: "files",
 			},
 		});
 

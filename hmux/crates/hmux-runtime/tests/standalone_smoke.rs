@@ -9419,18 +9419,23 @@ fn pause_exact_test_group(process: &ProcessDescriptor, role: &str) -> PausedTest
     PausedTestProcessGroup(group)
 }
 
+/// SIGKILLs the test-owned group while this exact generation still leads it.
+///
+/// The generation can exit on its own at any point: killing a Host closes its
+/// PTY, which hangs up the provider. Callers wait for that exit, so an exited
+/// generation is the outcome, not a fault, and its group is left alone.
 fn signal_exact_test_group(process: &ProcessDescriptor, expected_group: libc::pid_t, role: &str) {
+    let process_id = libc::pid_t::try_from(process.process_id).unwrap();
+    // SAFETY: getpgid only reads process-group identity. A failed read means
+    // the process is gone, which the generation check below reports.
+    let observed_group = unsafe { libc::getpgid(process_id) };
+    // A generation still live after the read owned this PID during the read.
     if !process_generation_is_live(process).unwrap() {
         return;
     }
     assert_eq!(
-        process_group(process.process_id),
-        expected_group,
+        observed_group, expected_group,
         "temporary {role} process-group ownership changed"
-    );
-    assert!(
-        process_generation_is_live(process).unwrap(),
-        "temporary {role} generation changed before fault injection"
     );
     // SAFETY: the exact temporary process generation and its group ownership
     // were revalidated immediately above. The negative PID targets only that

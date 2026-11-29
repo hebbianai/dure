@@ -109,8 +109,8 @@ mod tests {
         assert!(matches!(error, CatalogError::Response(_)));
         assert!(error.to_string().contains("fixture post-answer failure"));
         assert_eq!(
-            crate::RemoteManagedCreateError::from(error).code(),
-            "hmux_remote_managed_create_outcome_unknown"
+            crate::RemoteManagedStopError::from(error).code(),
+            "hmux_remote_managed_stop_outcome_unknown"
         );
     }
 

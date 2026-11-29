@@ -1,6 +1,5 @@
 use super::managed_create::{
-    advance_managed_create as execute_managed_create_advance, prepare_credential_launch,
-    project_direct_created, ManagedCreateProjectionContext, ManagedCreateSummary,
+    advance_managed_create as execute_managed_create_advance, ManagedCreateSummary,
 };
 use super::managed_create_timing::ManagedCreateTiming;
 use super::{validate_identifier, HmuxManager};
@@ -15,7 +14,6 @@ use tauri::{AppHandle, Runtime};
 pub(super) struct PreparedManagedCreateRequest {
     pub(super) request: ManagedCreateRequest,
     pub(super) replace_current: bool,
-    idempotency_key: String,
     pub(super) credential_id: Option<String>,
     pub(super) credential_generation: Option<u64>,
     pub(super) conversation_id: Option<String>,
@@ -159,7 +157,6 @@ pub(super) fn prepare_managed_create_request(
     Ok(PreparedManagedCreateRequest {
         request,
         replace_current,
-        idempotency_key,
         credential_id,
         credential_generation,
         conversation_id,
@@ -168,14 +165,20 @@ pub(super) fn prepare_managed_create_request(
 }
 
 impl HmuxManager {
-    pub fn create_managed<R: Runtime>(
+    /// Test entry for a live managed identity. A fresh or replayed identity
+    /// has no successor, so the advance path can only resolve it as Current.
+    #[cfg(test)]
+    pub fn create_current_managed<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         launch: super::ManagedCreateLaunch,
     ) -> Result<ManagedCreateSummary, String> {
-        let prepared = prepare_managed_create_request(launch)?;
-        let _operation = self.operations.lock().expect("Hmux operations poisoned");
-        self.create_managed_request_locked(app, prepared)
+        match self.advance_managed_create(app, launch)? {
+            ManagedCreateAdvanceCommandResolution::Current { receipt } => Ok(receipt),
+            other => Err(format!(
+                "a live managed identity must resolve as current: {other:?}"
+            )),
+        }
     }
 
     #[cfg(test)]
@@ -213,45 +216,6 @@ impl HmuxManager {
         let result = execute_managed_create_advance(app, prepared, timing);
         timing.mark("adapter.returned");
         result
-    }
-
-    pub(super) fn create_managed_request_locked<R: Runtime>(
-        &self,
-        app: &AppHandle<R>,
-        prepared: PreparedManagedCreateRequest,
-    ) -> Result<ManagedCreateSummary, String> {
-        let PreparedManagedCreateRequest {
-            request,
-            replace_current: _,
-            idempotency_key,
-            credential_id,
-            credential_generation,
-            conversation_id,
-            initial_prompt_accepted,
-        } = prepared;
-        let request = super::require_conversation_fenced_managed_stop_lifecycle(request)?;
-        // Resolve the exact runtime before recording credential launch intent.
-        // A missing/stale runtime must not leave a journal entry for a provider
-        // process that was never eligible to start.
-        let runtime = super::runtime::resolve_runtime(app)?;
-        let credential_launch = prepare_credential_launch(
-            &request,
-            &idempotency_key,
-            credential_id.as_deref(),
-            conversation_id.as_deref(),
-        )?;
-        let expected_cwd = request.provider_cwd().to_path_buf();
-        let created = crate::session_checkout::create(runtime, None, request)?;
-        project_direct_created(
-            created,
-            credential_launch.as_ref(),
-            ManagedCreateProjectionContext {
-                expected_cwd,
-                credential_id,
-                credential_generation,
-                initial_prompt_accepted,
-            },
-        )
     }
 }
 

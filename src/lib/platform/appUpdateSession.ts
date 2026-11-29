@@ -5,6 +5,7 @@ import {
 	upsertUpdateNotice,
 	type UpdateNotice,
 } from "@/lib/updates/updateNotice";
+import { isNewerVersion } from "@/lib/updates/version";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { withPreparedAppRestart } from "@/lib/workspace/window/appRestart";
 
@@ -21,7 +22,8 @@ const restartErrors: Record<string, string> = {
 	app_restart_owner_missing: "platform.updater.restartUnavailable",
 };
 
-/** Owns one signed update resource until replacement or process exit. */
+/** Owns one signed update resource until replacement or process exit.
+ * The owner supplies the notice action and calls `advance()` for each step. */
 export class AppUpdateSession {
 	private stage:
 		| "available"
@@ -31,21 +33,35 @@ export class AppUpdateSession {
 	private busy = false;
 	private progress: UpdateNotice["progress"];
 	private progressLabel = "common.updating";
-	readonly revision: string;
+	private readonly revision: string;
 
 	constructor(
 		private readonly sourceRef: string,
 		private readonly update: Update,
-		private readonly actionStarted: () => void,
+		private readonly action: () => Promise<void>,
 	) {
 		this.revision = JSON.stringify([update.currentVersion, update.version]);
 	}
 
-	get blocksChecks(): boolean {
-		return this.busy || this.stage !== "available";
+	/** Nothing has started yet that a newer release must not interrupt. */
+	get replaceable(): boolean {
+		return (
+			!this.busy && (this.stage === "available" || this.stage === "downloaded")
+		);
 	}
-	close(): Promise<void> {
-		return this.update.close();
+
+	/** Whether a check result takes over from this release. Offers only move
+	 * forward, so a stale feed cannot bring back an older release; verified
+	 * bytes stay until a newer release supersedes them. */
+	supersededBy(update: Update | null): boolean {
+		if (!this.replaceable) return false;
+		if (!update) return this.stage === "available";
+		return isNewerVersion(update.version, this.update.version);
+	}
+
+	/** Release the native resource; failures surface as a rejection, never a throw. */
+	async close(): Promise<void> {
+		await this.update.close();
 	}
 
 	publish(): void {
@@ -86,7 +102,7 @@ export class AppUpdateSession {
 				progressLabel: t(this.progressLabel),
 				disabled: this.stage === "restart-requested",
 				completion: "retain",
-				run: () => this.run(),
+				run: this.action,
 			},
 		});
 	}
@@ -97,9 +113,9 @@ export class AppUpdateSession {
 		this.publish();
 	}
 
-	private async run(): Promise<void> {
+	/** Download, then install and restart: one step per person's action. */
+	async advance(): Promise<void> {
 		if (this.busy || this.stage === "restart-requested") return;
-		this.actionStarted();
 		this.busy = true;
 		let failure = "platform.updater.downloadFailed";
 		try {

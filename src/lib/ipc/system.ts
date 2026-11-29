@@ -278,9 +278,6 @@ export interface DroppedFilePayload {
 	dataB64: string;
 }
 
-export const saveTempFile = ({ dataB64, fileName }: DroppedFilePayload) =>
-	invoke<string>("save_temp_file", { dataB64, fileName });
-
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });
 

@@ -16,17 +16,20 @@ written once, after Claude rests, as Claude's first prompt.
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
 credential is used. Provider reports come from this script in place of the
-app's managed Claude endpoint, through the same Host broker. The first one is
-sent before Claude starts. That order keeps Claude's startup dialog report
-from being dropped as an earlier program's (#901).
+app's managed Claude endpoint, through the same Host broker. The first one,
+Claude's SessionStart, is sent once Claude has drawn its dialog, the order the
+app sees: the Host keeps the status Claude reported before it saw the agent
+start (#901). Claude is launched as the session's provider, as the app does;
+`--through-shell` runs it from a shell instead, where the Host keeps only what
+Claude reported after its own probe.
 """
+import argparse
 import base64
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -96,7 +99,7 @@ class Messages(BaseHTTPRequestHandler):
         self.send(200, 'text/event-stream', stream.encode())
 
 
-def main():
+def main(through_shell):
     state_root = Path(os.environ['DURE_HMUX_TEST_STATE_ROOT']).resolve(strict=True)
     assert state_root.name.startswith('dure-hmux-test.')
     cli = str(Path(os.environ['DURE_QA_HMUX_BIN']).resolve(strict=True))
@@ -151,21 +154,15 @@ def main():
         screen = re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]', ' ', screen)
         state = taken['agentRuntimeState'] or {}
         return {'controllerInputPending': taken['controllerInputPending'],
-                'semanticIdleMs': taken['semanticIdleMs'],
+                'semanticIdleMs': taken['semanticIdleMs'], 'runtimeSource': state.get('source'),
                 'activity': state.get('activity'), 'attention': state.get('attention'),
                 'programStatus': (state.get('program_status') or {}).get('state'),
                 'offerOnScreen': OFFER in re.sub(r'\s+', ' ', screen)}
 
-    # The provider waits at this gate, so Claude starts only once the Host
-    # holds the first provider report.
-    gate = root / 'start-claude'
-    provider = root / 'provider'
-    provider.write_text('#!/bin/sh\nwhile [ ! -e ' + shlex.quote(str(gate)) + ' ]; do sleep 0.05; done\n'
-                        'exec ' + shlex.quote(claude) + '\n')
-    provider.chmod(0o700)
     broker('create', {'schema': 'hmux-managed-create-v1', 'schemaVersion': 1, 'idempotencyKey': SESSION,
                       'sessionId': SESSION, 'workspaceId': WORKSPACE, 'providerId': 'claude',
-                      'permissionMode': 'default', 'providerCwd': str(project), 'command': [str(provider)],
+                      'permissionMode': 'default', 'providerCwd': str(project),
+                      'command': ['/bin/sh', '-c', 'exec "$0"', claude] if through_shell else [claude],
                       'initialRows': 30, 'initialColumns': 100})
     session = command('session', 'show', SESSION, '--workspace', WORKSPACE)
     fence = {key: session[key] for key in FENCE_KEYS}
@@ -197,11 +194,19 @@ def main():
 
     steps = {}
     try:
+        # Claude reports its dialog as it draws it, ahead of its SessionStart.
+        # Process inspection may see the agent start before or after that.
+        wait(lambda: snapshot()['offerOnScreen'], 'Claude did not draw its auto-mode offer')
+        time.sleep(.5)
+        steps['beforeFirstReport'] = snapshot()
         report('waiting')  # Claude's SessionStart, as the app's endpoint reports it.
-        gate.touch()
-        steps['dialogOpen'] = wait(lambda: (taken if (taken := snapshot())['programStatus'] == 'blocked'
-                                            and taken['offerOnScreen'] else None),
-                                   'Claude did not report its own dialog open')
+        try:
+            steps['dialogOpen'] = wait(lambda: (taken if (taken := snapshot())['programStatus'] == 'blocked'
+                                                and taken['offerOnScreen'] else None),
+                                       'no dialog reported open', 5)
+        except AssertionError:
+            raise AssertionError({'failure': 'the Host dropped the dialog Claude reported as it started',
+                                  'steps': {**steps, 'afterFirstReport': snapshot()}}) from None
         # The brief waits out the dialog instead of being typed into it.
         brief = {}
         sender = threading.Thread(target=send_brief, args=(brief,), daemon=True)
@@ -266,6 +271,7 @@ def main():
         if steps['promptAfterReport']['controllerInputPending'] is not False:
             failures.append("the provider report did not acknowledge the person's prompt")
         result = {'ok': not failures, 'failures': failures, 'realCredentialsUsed': False,
+                  'launch': 'through_shell' if through_shell else 'direct',
                   'claudeVersion': subprocess.run([claude, '--version'], capture_output=True, text=True,
                                                   env=env, timeout=20).stdout.strip(),
                   'steps': steps, 'apiPrompts': len(Messages.prompts)}
@@ -279,4 +285,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--through-shell', action='store_true',
+                        help='run Claude from a shell instead of as the provider itself')
+    main(parser.parse_args().through_shell)

@@ -155,6 +155,33 @@ describe("home relations", () => {
 		expect(needsYou(rows).map((card) => card.status)).toEqual(["unexpected_exit"]);
 	});
 
+	/**
+	 * The desktop's fold rule over this forest: a row folds only when its whole
+	 * tree, from its outermost manager down, ended and none of it needs a
+	 * person, so an ended agent under a working manager stays beside it.
+	 */
+	it("folds a row only when its whole tree ended and none of it needs a person", () => {
+		const exited = (id: string, manager?: string, patch: Partial<HubProbeSession> = {}) =>
+			session(id, "exited", manager, { ready: false, lifecycle: "exited", ...patch });
+		const folded = (sessions: HubProbeSession[]) =>
+			rowsOf(sessions).flatMap((view) => (view.foldsAsEnded ? [view.row.sessionId] : []));
+
+		expect(folded([session("lead", "working"), exited("worker", "lead"), exited("lone")]))
+			.toEqual(["session-lone"]);
+		expect(folded([exited("lead"), exited("worker", "lead"), exited("helper", "worker")]))
+			.toEqual(["session-lead", "session-worker", "session-helper"]);
+		// The Host's own record of an exit it did not expect needs a person.
+		const crashed = exited("worker", "lead", {
+			failure: { code: "provider_exited", terminal_epoch: "epoch-worker", occurred_unix_ms: String(now) },
+		});
+		expect(folded([exited("lead"), crashed])).toEqual([]);
+		// Unknown never folds, even under an ended manager.
+		expect(folded([exited("lead"), session("worker", "unknown", "lead")])).toEqual([]);
+		// The Host's word that a session ended outranks an older word about it.
+		expect(folded([session("stale", "waiting", undefined, { ready: false, lifecycle: "exited" })]))
+			.toEqual(["session-stale"]);
+	});
+
 	it("draws the path over the card and the list row, and what a manager manages under them", () => {
 		document.body.replaceChildren(
 			renderHomeScreen(model(team()), {

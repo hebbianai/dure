@@ -1468,7 +1468,6 @@ describe("media capture scenarios", () => {
     expect(mock).toContain("cancelTerminalRenderProbe");
     expect(mock).toContain("activeDesktop?.contains(element)");
     expect(mock).toContain("bounds.left < window.innerWidth");
-    expect(mock).toContain('case "hmux_managed_create"');
     expect(mock).toContain('case "hmux_managed_create_advance_v1"');
     expect(mock).toContain('case "hmux_managed_shell_create"');
     expect(mock).toContain('case "hmux_plan_recovery"');
@@ -2018,25 +2017,30 @@ describe("media capture scenarios", () => {
       totalCount: 1,
       subagents: [{ id: "child-remote" }],
     });
-    const created = await invoke("hmux_managed_create", {
-      idempotencyKey: "create-1",
-      sessionId: "session-1",
-      workspaceId: "workspace-1",
-      cwd: "/workspace/dure",
-    });
-    expect(created).toMatchObject({
-      idempotencyKey: "create-1",
-      outcome: "created",
-      session: {
+    const created = await invoke("hmux_managed_create_advance_v1", {
+      request: {
+        idempotencyKey: "create-1",
         sessionId: "session-1",
         workspaceId: "workspace-1",
-        lifecycle: "ready",
-        stopFence: {
-          runnerPrincipal: "media-user",
-          runnerInstance: "runner-session-1",
-          channelEpoch: "1",
-          hostInstanceId: "host-session-1",
-          terminalEpoch: "epoch-session-1",
+        cwd: "/workspace/dure",
+      },
+    });
+    expect(created).toMatchObject({
+      state: "current",
+      receipt: {
+        idempotencyKey: "create-1",
+        outcome: "created",
+        session: {
+          sessionId: "session-1",
+          workspaceId: "workspace-1",
+          lifecycle: "ready",
+          stopFence: {
+            runnerPrincipal: "media-user",
+            runnerInstance: "runner-session-1",
+            channelEpoch: "1",
+            hostInstanceId: "host-session-1",
+            terminalEpoch: "epoch-session-1",
+          },
         },
       },
     });
@@ -2181,11 +2185,13 @@ describe("media capture scenarios", () => {
     };
     vm.runInNewContext(mock, { TextDecoder, TextEncoder, atob, btoa, window });
     const invoke = window.__TAURI_INTERNALS__.invoke;
-    await invoke("hmux_managed_create", {
-      idempotencyKey: "create-sequence",
-      sessionId: "session-sequence",
-      workspaceId: "workspace-sequence",
-      cwd: "/workspace/dure",
+    await invoke("hmux_managed_create_advance_v1", {
+      request: {
+        idempotencyKey: "create-sequence",
+        sessionId: "session-sequence",
+        workspaceId: "workspace-sequence",
+        cwd: "/workspace/dure",
+      },
     });
     await invoke("hmux_structured_terminal_attach", {
       observerId: "observer-sequence",
@@ -2710,7 +2716,7 @@ describe("media capture scenarios", () => {
     vm.runInNewContext(mock, { TextDecoder, TextEncoder, atob, btoa, structuredClone, window });
     const capture = window.__DURE_MEDIA_CAPTURE_MOCK__;
     expect(capture.resolveTerminalSessionId("tour-session-new")).toBe("tour-session-new");
-    await window.__TAURI_INTERNALS__.invoke("hmux_managed_create", { sessionId: "launched-codex", workspaceId: "workspace-tour", command: "codex" });
+    await window.__TAURI_INTERNALS__.invoke("hmux_managed_create_advance_v1", { request: { sessionId: "launched-codex", workspaceId: "workspace-tour", command: "codex" } });
     expect(capture.resolveTerminalSessionId("tour-session-new")).toBe("launched-codex");
     expect(capture.resolveTerminalSessionId("unrelated")).toBe("unrelated");
     expect(capture.diagnostics().terminalSnapshotGeometry["launched-codex"]).toEqual({ columns: 48, rows: 15 });
@@ -2721,7 +2727,7 @@ describe("media capture scenarios", () => {
     const window = { __DURE_MEDIA_CAPTURE_CONFIG__: { terminalSurfaceSelectors: TERMINAL_SURFACE_SELECTORS, fixture: {} } };
     vm.runInNewContext(mock, { TextDecoder, TextEncoder, atob, btoa, window });
     const invoke = window.__TAURI_INTERNALS__.invoke;
-    const { session } = await invoke("hmux_managed_create", { sessionId: "tour-session", workspaceId: "tour-workspace" });
+    const { receipt: { session } } = await invoke("hmux_managed_create_advance_v1", { request: { sessionId: "tour-session", workspaceId: "tour-workspace" } });
     const absent = { sessionId: "tour-session", workspaceId: "another-workspace" };
     await expect(invoke("hmux_inspect_sessions_exact", { targets: [
       { sessionId: "tour-session", workspaceId: "tour-workspace" }, absent,

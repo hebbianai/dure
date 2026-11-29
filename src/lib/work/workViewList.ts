@@ -3,7 +3,8 @@
 // pane, and so does a plain shell pane that runs a provider or that agents
 // were started from. Who manages whom comes only from the relation owner
 // (agentRelations.ts), who needs a person only from the needs-person order
-// Next up keeps, and what has a result only from agentResult; this module
+// Next up keeps, what has a result only from agentResult, and which trees
+// fold as ended only from the shared fold rule (endedFold.ts); this module
 // arranges what they say. Missing facts never exclude an entry: without a
 // manager this list shows it is a top-level row in its project, without a
 // project it is in the no-project group, and a tree that ended or that
@@ -11,6 +12,7 @@
 // never left out. The module imports no store, i18n or React.
 import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
+import { type EndedFoldFacts, foldsAsEnded } from "@/lib/agents/relations/endedFold";
 
 /** Top level lists only the agents with no manager, each summing up what it
  * manages on its own row; Expand all lists every agent under its manager. */
@@ -62,8 +64,6 @@ export type WorkListFoldKind = "idle" | "ended" | "resultsToday";
 type WorkGroupFoldKind = Exclude<WorkListFoldKind, "resultsToday">;
 /** The folds every group has, in the order they follow its open rows. */
 const GROUP_FOLDS: readonly WorkGroupFoldKind[] = ["idle", "ended"];
-/** A tree that ended is Ended even though it is idle too. */
-const FOLD_PRECEDENCE: readonly WorkGroupFoldKind[] = ["ended", "idle"];
 
 /** A folded part of the list: its rows show only while the person has it
  * open. */
@@ -183,28 +183,32 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	const listed = new Set(project.keys());
 	const needsYou = facts.needsYou.filter((key) => listed.has(key));
 	const waiting = new Set(needsYou);
-	// A tree folds only when every entry in it is no news (nothing a person
-	// must answer and no result today): into Ended when every entry ended,
-	// otherwise into Idle when every entry is idle. A shell with no provider
-	// running in it has no state of its own, so it is as ended and as idle
-	// as what it started.
+	// A tree folds only when every entry in it is no news: nothing a person
+	// must answer and no result today. It folds into Ended by the shared rule
+	// (endedFold.ts), and otherwise into Idle when every entry is idle, so a
+	// tree that ended is Ended even though it is idle too. A shell with no
+	// provider running in it has no state of its own, so it is as ended and
+	// as idle as what it started.
 	const stateless = facts.shells.flatMap((shell) =>
 		shell.runsProvider ? [] : [shell.key],
 	);
-	const ended = new Set([...facts.ended, ...stateless]);
+	const foldFacts: EndedFoldFacts = {
+		ended: new Set([...facts.ended, ...stateless]),
+		news: new Set([...waiting, ...facts.resultsToday]),
+	};
 	const idleSince = new Map<string, number | undefined>(
 		stateless.map((key) => [key, undefined]),
 	);
 	for (const entry of facts.idle) idleSince.set(entry.key, entry.activityAt);
-	const results = new Set(facts.resultsToday);
-	const noNews = (key: string) => !waiting.has(key) && !results.has(key);
-	const foldsAs: Readonly<Record<WorkGroupFoldKind, (key: string) => boolean>> =
-		{
-			ended: (key) => ended.has(key) && noNews(key),
-			idle: (key) => idleSince.has(key) && noNews(key),
-		};
-	const foldOf = (tree: readonly string[]) =>
-		FOLD_PRECEDENCE.find((kind) => tree.every(foldsAs[kind]));
+	const foldOf = (
+		root: string,
+		tree: readonly string[],
+	): WorkGroupFoldKind | undefined => {
+		if (foldsAsEnded(facts.relations, root, foldFacts)) return "ended";
+		return tree.every((key) => idleSince.has(key) && !foldFacts.news.has(key))
+			? "idle"
+			: undefined;
+	};
 	const rowsFor = (keys: readonly string[]): WorkListRow[] =>
 		keys.flatMap((key) => [
 			{ key, level: 0 },
@@ -224,7 +228,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 				key,
 				...subtreeRows(facts.relations, key).map((row) => row.key),
 			];
-			const kind = foldOf(tree);
+			const kind = foldOf(key, tree);
 			if (kind === undefined) open.push(key);
 			else folded[kind].push({ key, activityAt: latestActivity(tree, idleSince) });
 		}

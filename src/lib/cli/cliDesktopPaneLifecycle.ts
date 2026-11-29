@@ -4,6 +4,12 @@ import {
 } from "@/lib/cli/cliSpaceIdentity";
 import type { CliSpaceOwnerRoute } from "@/lib/cli/cliSpaceOwnerRouting";
 import { containsCliControlCharacter } from "@/lib/cli/cliTextBoundary";
+import {
+	type DureClientRuntimeBindingV1,
+	parseDureClientRuntimeBinding,
+	sameDureClientRuntimeBinding,
+} from "@/lib/persistence/dureClientPresentation";
+import type { PaneCloseExpectation } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { localFilePanePath } from "../../../cli/lib/contracts/local-file-pane.mjs";
 
 export interface CliDesktopPaneRequest {
@@ -22,7 +28,16 @@ export interface CliDesktopPaneDependencies {
 		result: Record<string, unknown>,
 		action: string,
 	): Promise<unknown>;
-	closePanel(panelId: string, spaceId?: string): Promise<object | null>;
+	closePanel(
+		panelId: string,
+		spaceId?: string,
+		expectation?: PaneCloseExpectation,
+	): Promise<object | null>;
+	/** The binding the client projection publishes for a pane definition. */
+	publishedPaneBinding(
+		panelId: string,
+		definition: unknown,
+	): DureClientRuntimeBindingV1 | null;
 	movePanel(
 		panelId: string,
 		fromSpaceId: string,
@@ -53,10 +68,20 @@ function errorPayload(error: unknown, fallbackCode: string) {
 	};
 }
 
+/** A close may name the binding its caller read from the client projection;
+ * the close transaction then refuses a pane bound to anything else. */
+function expectedPaneBinding(value: unknown) {
+	if (value === undefined) return undefined;
+	const binding = parseDureClientRuntimeBinding(value);
+	if (!binding) throw invalidRequest("expectedBinding is invalid");
+	return binding;
+}
+
 function paneCloseTarget(params: Record<string, unknown>) {
 	return {
 		panelId: String(params.targetPanelId ?? params.panelId ?? "").trim(),
 		spaceId: resolveCliSpaceId(params),
+		expectedBinding: expectedPaneBinding(params.expectedBinding),
 	};
 }
 
@@ -77,7 +102,7 @@ async function handlePaneClose(
 		};
 	}
 	if (!(await dependencies.claim(request.reqId))) return null;
-	const { panelId, spaceId } = target;
+	const { panelId, spaceId, expectedBinding } = target;
 	if (!panelId) {
 		return {
 			ok: false,
@@ -88,7 +113,16 @@ async function handlePaneClose(
 		};
 	}
 	try {
-		const closed = await dependencies.closePanel(panelId, spaceId);
+		const closed = await dependencies.closePanel(
+			panelId,
+			spaceId,
+			expectedBinding &&
+				((definition) =>
+					sameDureClientRuntimeBinding(
+						dependencies.publishedPaneBinding(panelId, definition),
+						expectedBinding,
+					)),
+		);
 		if (!closed) {
 			return {
 				ok: false,

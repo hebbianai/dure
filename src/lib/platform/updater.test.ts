@@ -18,15 +18,29 @@ vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
-	const promise = new Promise<T>((done) => {
+	let reject!: (error: Error) => void;
+	const promise = new Promise<T>((done, fail) => {
 		resolve = done;
+		reject = fail;
 	});
-	return { promise, resolve };
+	return { promise, resolve, reject };
+}
+
+function release(version: string, download = vi.fn().mockResolvedValue(undefined)) {
+	return { currentVersion: "1.0.0", version, download, close: vi.fn().mockResolvedValue(undefined) };
+}
+
+/** Serve `version` from the feed. Like the plugin, every check returns a new
+ * resource; the first one is the resource the notice keeps. */
+function publish(version: string, download?: Parameters<typeof release>[1]) {
+	const offered = release(version, download);
+	mocks.check.mockResolvedValueOnce(offered).mockImplementation(async () => release(version));
+	return offered;
 }
 
 afterEach(() => {
 	resetUpdateNotices();
-	vi.clearAllMocks();
+	vi.resetAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
 });
@@ -34,11 +48,11 @@ afterEach(() => {
 describe("shared app update checks", () => {
 	it.each([null, "1.0.2"])("retires the old action before closing its resource for %s", async (version) => {
 		const closing = deferred<void>();
-		const previous = { currentVersion: "1.0.0", version: "1.0.1", download: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockReturnValue(closing.promise) };
-		mocks.check.mockResolvedValueOnce(previous);
+		const previous = publish("1.0.1");
+		previous.close.mockReturnValue(closing.promise);
 		await checkForAppUpdates();
-		const next = version ? { currentVersion: "1.0.0", version, download: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined) } : null;
-		mocks.check.mockResolvedValueOnce(next);
+		const next = version ? publish(version) : null;
+		if (!next) mocks.check.mockResolvedValueOnce(null);
 		const pending = checkForAppUpdates();
 		try {
 			await vi.waitFor(() => expect(previous.close).toHaveBeenCalledOnce());
@@ -54,16 +68,20 @@ describe("shared app update checks", () => {
 		}
 	});
 
-	it("keeps the action-owned status when an older check fails late", async () => {
-		mocks.check.mockResolvedValue({ currentVersion: "1.0.0", version: "1.0.1", download: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined) });
+	it("lets an action wait for a pending check and keep its release when that check fails", async () => {
+		const offered = publish("1.0.1");
 		await checkForAppUpdates();
-		let reject!: (error: Error) => void;
-		mocks.check.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
-		const pending = checkForAppUpdates();
+		const pending = deferred<null>();
+		mocks.check.mockReturnValueOnce(pending.promise);
+		const request = checkForAppUpdates();
+		const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		await Promise.resolve();
-		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
-		reject(new Error("late network error"));
-		expect(await pending).toBe("available");
+		expect(offered.download).not.toHaveBeenCalled();
+		pending.reject(new Error("late network error"));
+		expect(await request).toBe("error");
+		await action;
+		expect(mocks.check).toHaveBeenCalledTimes(2);
+		expect(offered.download).toHaveBeenCalledOnce();
 		expect(appUpdateCheckSnapshot()).toBe("available");
 		expect(updateNoticeSnapshot().notices[0].phase).toBe("ready");
 	});
@@ -87,84 +105,30 @@ describe("shared app update checks", () => {
 		stop();
 	});
 	it.each([null, "1.0.2"])(
-		"preserves a failed action when a superseded check returns %s",
+		"lets an action started during a pending check act on its answer %s",
 		async (nextVersion) => {
-			const download = vi
-				.fn()
-				.mockRejectedValue(new Error("install failed"));
-			mocks.check.mockResolvedValue({
-				currentVersion: "1.0.0",
-				version: "1.0.1",
-				download,
-				close: vi.fn().mockResolvedValue(undefined),
-			});
+			const offered = publish("1.0.1");
 			await checkForAppUpdates();
 			const pending = deferred<unknown>();
-			const close = vi.fn().mockResolvedValue(undefined);
-			mocks.check.mockReturnValue(pending.promise);
-			const request = checkForAppUpdates();
-			await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
-			pending.resolve(
-				nextVersion === null
-					? null
-					: {
-							currentVersion: "1.0.0",
-							version: nextVersion,
-							download,
-							close,
-						},
-			);
-			expect(await request).toBe("available");
-			expect(appUpdateCheckSnapshot()).toBe("available");
-			expect(updateNoticeSnapshot().notices[0]).toMatchObject({
-				revision: JSON.stringify(["1.0.0", "1.0.1"]),
-				phase: "failed",
-				error: expect.stringContaining("install failed"),
-			});
-			expect(close).toHaveBeenCalledTimes(nextVersion === null ? 0 : 1);
-		},
-	);
-
-	it.each([null, "1.0.2"])(
-		"preserves a running action when a pending check returns %s",
-		async (nextVersion) => {
-			const installation = deferred<void>();
-			const download = vi.fn().mockReturnValue(installation.promise);
-			mocks.relaunch.mockResolvedValue(undefined);
-			mocks.check.mockResolvedValue({
-				currentVersion: "1.0.0",
-				version: "1.0.1",
-				download,
-				close: vi.fn().mockResolvedValue(undefined),
-			});
-			await checkForAppUpdates();
-			const pending = deferred<unknown>();
-			const close = vi.fn().mockResolvedValue(undefined);
-			mocks.check.mockReturnValue(pending.promise);
+			mocks.check.mockReturnValueOnce(pending.promise);
 			const request = checkForAppUpdates();
 			const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
-			pending.resolve(
-				nextVersion === null
-					? null
-					: {
-							currentVersion: "1.0.0",
-							version: nextVersion,
-							download,
-							close,
-						},
-			);
-			try {
-				expect(await request).toBe("available");
+			const newest = nextVersion ? release(nextVersion) : null;
+			if (nextVersion) mocks.check.mockImplementation(async () => release(nextVersion));
+			pending.resolve(newest);
+			expect(await request).toBe(newest ? "available" : "current");
+			await action;
+			expect(offered.download).not.toHaveBeenCalled();
+			expect(offered.close).toHaveBeenCalledOnce();
+			if (newest) {
+				expect(newest.download).toHaveBeenCalledOnce();
 				expect(updateNoticeSnapshot().notices[0]).toMatchObject({
-					revision: JSON.stringify(["1.0.0", "1.0.1"]),
-					phase: "running",
+					revision: JSON.stringify(["1.0.0", "1.0.2"]),
+					phase: "ready",
 				});
-				await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
-				expect(download).toHaveBeenCalledOnce();
-				expect(close).toHaveBeenCalledTimes(nextVersion === null ? 0 : 1);
-			} finally {
-				installation.resolve();
-				await action;
+			} else {
+				expect(updateNoticeSnapshot().notices).toEqual([]);
+				expect(appUpdateCheckSnapshot()).toBe("current");
 			}
 		},
 	);
@@ -200,21 +164,18 @@ describe("shared app update checks", () => {
 	it("keeps downloading in the notice action, suppresses checks during it, and recovers from failure", async () => {
 		const installation = deferred<void>();
 		const download = vi.fn(async () => { await installation.promise; throw new Error("download failed"); });
-		mocks.check.mockResolvedValue({
-			currentVersion: "1.0.0",
-			version: "1.0.1",
-			download,
-			close: vi.fn().mockResolvedValue(undefined),
-		});
+		publish("1.0.1", download);
 		expect(await checkForAppUpdates()).toBe("available");
 		expect(download).not.toHaveBeenCalled();
 		expect(mocks.relaunch).not.toHaveBeenCalled();
 
 		const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(download).toHaveBeenCalledOnce();
+		// The action's own re-check is the second request; a check during the download sends none.
 		expect(await checkForAppUpdates()).toBe("available");
-		expect(mocks.check).toHaveBeenCalledOnce();
+		expect(mocks.check).toHaveBeenCalledTimes(2);
 		installation.resolve();
 		await action;
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
@@ -222,6 +183,12 @@ describe("shared app update checks", () => {
 			error: expect.stringContaining("download failed"),
 		});
 
+		// The same release keeps the failed notice and its error for a retry.
+		expect(await checkForAppUpdates()).toBe("available");
+		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
+			phase: "failed",
+			error: expect.stringContaining("download failed"),
+		});
 		mocks.check.mockRejectedValueOnce(new Error("HTTP 404"));
 		expect(await checkForAppUpdates()).toBe("error");
 		expect(appUpdateCheckSnapshot()).toBe("error");

@@ -2548,10 +2548,11 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
   margin-top: 2px;
 }
 
-/* A session that cannot be attached (2026-09-15 승연, 안 3). It stands under
-   the list's "연결할 수 없음" heading, so the row itself only dims: muted title,
-   the mark at 45% with the status table's exited mark at its corner
-   (homeSessionRow draws it) and its lifecycle word on the metadata line. No
+/* A session that cannot be attached (2026-09-15 승연, 안 3). The row only
+   dims: muted title and the mark at 45% with its state at its corner
+   (homeSessionRow draws it). Home folds an ended one under Ended, and one
+   not ready yet carries its lifecycle word on the metadata line; the server
+   list (sessionListView) still gathers them under "연결할 수 없음". No
    sentence. */
 .session-row--unattachable .session-row__title,
 .card__row--unattachable .card__row-title {
@@ -2590,6 +2591,44 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 
 .home__list .group-heading {
   margin: 0;
+}
+
+/* The Ended fold (censusView `endedFold`): a group heading that opens. Its
+   words stand where a heading's do, 24 under the row above and 4 over the
+   first row it opens, and the button's tap height reaches up into that air
+   rather than pushing the rows down. The chevron stands on the rows' mark
+   column, the words on their title column (8 + 16 + 8), as on the desktop's
+   Work list. */
+.home__list .home__fold {
+  padding: 0 8px;
+}
+
+.home__fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: 24px 0 4px;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.home__list .home__fold:first-child .home__fold-toggle {
+  padding-top: 12px;
+}
+
+.home__fold-toggle:active,
+.home__fold-toggle:active .group-heading,
+.home__fold-toggle:active .group-heading__count {
+  color: var(--foreground);
+}
+
+.home__fold-toggle[aria-expanded="true"] .home__fold-chevron {
+  transform: rotate(90deg);
 }
 
 /* ── One session, and the tray that drives it ───────────────────────────────

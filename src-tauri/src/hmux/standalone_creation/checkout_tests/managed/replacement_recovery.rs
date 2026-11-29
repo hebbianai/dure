@@ -9,10 +9,7 @@ fn native_completed_exact_resume_reconnect_keeps_its_original_target() {
     let id = "completed-resume-reconnect";
     let mut request = launch(&fixture, id);
     request.conversation_id = Some("completed-resume-conversation".into());
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), request)
-        .unwrap();
+    let source = create_current(&fixture, request);
     let mut request = launch(&fixture, id);
     request.conversation_id = Some("completed-resume-conversation".into());
     request.replace_current = true;
@@ -86,10 +83,7 @@ fn native_exact_resume_reconnect_retains_the_prepared_target_checkout() {
     let id = "resume-interrupted-writer";
     let mut request = launch(&fixture, id);
     request.conversation_id = Some("interrupted-checkout-conversation".into());
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), request)
-        .unwrap();
+    let source = create_current(&fixture, request);
     let mut request = launch(&fixture, id);
     request.conversation_id = Some("interrupted-checkout-conversation".into());
     request.replace_current = true;

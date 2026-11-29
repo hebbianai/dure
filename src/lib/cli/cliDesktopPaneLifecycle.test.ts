@@ -12,6 +12,7 @@ function dependencies(
 		claim: vi.fn(async () => true),
 		complete: vi.fn(async () => undefined),
 		closePanel: vi.fn(async () => null),
+		publishedPaneBinding: vi.fn(() => null),
 		movePanel: vi.fn(async (panelId, fromSpaceId, spaceId) => ({
 			panelId,
 			fromSpaceId,
@@ -386,7 +387,7 @@ describe("dispatchCliDesktopPaneRequest", () => {
 				deps,
 			),
 		).toBe(true);
-		expect(closePanel).toHaveBeenCalledWith("term:a", "desktop-a");
+		expect(closePanel).toHaveBeenCalledWith("term:a", "desktop-a", undefined);
 		expect(deps.complete).toHaveBeenCalledWith(
 			"request-close",
 			{
@@ -398,6 +399,60 @@ describe("dispatchCliDesktopPaneRequest", () => {
 					mode: "live",
 				},
 			},
+			"pane.close",
+		);
+	});
+
+	it("closes only while the pane still publishes the binding its caller selected", async () => {
+		const selected = {
+			schemaVersion: 1 as const,
+			runtime: "hmux_session_v1",
+			source: "local" as const,
+			hostId: "local",
+			workspaceId: "workspace-1",
+			sessionId: "session-exited",
+		};
+		const closePanel = vi.fn<CliDesktopPaneDependencies["closePanel"]>(async () => ({
+			desktopId: "space-a",
+			mode: "persisted",
+		}));
+		const publishedPaneBinding = vi.fn((_panelId: string, definition: unknown) =>
+			definition === "rebound" ? { ...selected, sessionId: "session-new" } : selected,
+		);
+		const deps = dependencies({ closePanel, publishedPaneBinding });
+
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "request-expected",
+				action: "pane.close",
+				params: { targetPanelId: "term:a", spaceId: "space-a", expectedBinding: selected },
+			},
+			deps,
+		);
+
+		const expectation = closePanel.mock.calls[0]?.[2];
+		expect(closePanel).toHaveBeenCalledWith("term:a", "space-a", expect.any(Function));
+		expect(expectation?.("unchanged")).toBe(true);
+		expect(expectation?.("rebound")).toBe(false);
+		expect(publishedPaneBinding).toHaveBeenCalledWith("term:a", "rebound");
+	});
+
+	it("refuses a malformed expected binding before closing anything", async () => {
+		const deps = dependencies();
+
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "request-bad-binding",
+				action: "pane.close",
+				params: { targetPanelId: "term:a", spaceId: "space-a", expectedBinding: { sessionId: "s" } },
+			},
+			deps,
+		);
+
+		expect(deps.closePanel).not.toHaveBeenCalled();
+		expect(deps.complete).toHaveBeenCalledWith(
+			"request-bad-binding",
+			{ ok: false, error: { code: "invalid_request", message: "expectedBinding is invalid" } },
 			"pane.close",
 		);
 	});

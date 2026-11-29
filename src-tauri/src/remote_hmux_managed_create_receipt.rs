@@ -21,9 +21,7 @@ fn is_false(value: &bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{RemoteHmuxCatalogSession, RemoteHmuxManagedCreateReceipt};
-    use crate::managed_create_resolution::{
-        LegacyManagedCreateReceipt, ManagedCreateAdvanceCommandResolution,
-    };
+    use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
     use serde::Deserialize;
 
     // The pre-prompt SSH client rejects unknown top-level receipt fields.
@@ -64,13 +62,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_remote_create_decodes_with_pre_prompt_receipt_contract() {
+    fn unprompted_remote_create_keeps_the_pre_prompt_receipt_contract() {
         for outcome in ["created", "reused"] {
-            let value =
-                serde_json::to_value(LegacyManagedCreateReceipt::new(receipt(outcome, false)))
-                    .unwrap();
+            let value = serde_json::to_value(receipt(outcome, false)).unwrap();
             let historical: HistoricalReceipt = serde_json::from_value(value)
-                .expect("an unprompted legacy create must remain readable after Host admission");
+                .expect("an unprompted create must remain readable after Host admission");
             assert_eq!(historical.idempotency_key, "create-1");
             assert_eq!(historical.bridge_nonce, "bridge-1");
             assert_eq!(historical.outcome, outcome);

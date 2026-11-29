@@ -4891,11 +4891,16 @@ describe("페어링한 컴퓨터", () => {
     hubRows = [hubRow()];
     const root = await launch();
 
-    const rows = [...root.querySelectorAll<HTMLButtonElement>(".list__open")];
-    const live = rows.find((row) => row.textContent?.includes("배선"));
-    const done = rows.find((row) => row.textContent?.includes("끝난 것"));
+    const rows = () => [...root.querySelectorAll<HTMLButtonElement>(".list__open")];
+    const row = (title: string) => rows().find((candidate) => candidate.textContent?.includes(title));
+    // The ended session rests in its group's closed Ended fold; opened, it
+    // stands there and does not open.
+    expect(row("끝난 것")).toBeUndefined();
+    root.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
+    await settle();
+    expect(row("끝난 것")?.disabled).toBe(true);
+    const live = row("배선");
     expect(live?.disabled).toBe(false);
-    expect(done?.disabled).toBe(true);
 
     live?.click();
     await settle();

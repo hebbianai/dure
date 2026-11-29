@@ -1641,6 +1641,7 @@ async function cmdClient(args) {
     const report = await runClientPresentationCommand(args, {
       descriptor: loadServer(),
       directory: APP_CONTROL_DIR,
+      collectSpace: (spaceId) => collectSpaceReport("show", spaceId),
     });
     if (report.help) {
       process.stdout.write(`${CLIENT_PRESENTATION_HELP}\n`);
@@ -2860,19 +2861,27 @@ async function cmdSpaces(sub, opts) {
         "        dure spaces show <id-or-name> [--backend ID] [--json]",
     );
   }
+  const { formatSpaceQuery, spaceQueryExitCode } = await import(
+    "./lib/space-query.mjs"
+  );
+  const report = await collectSpaceReport(action, spaceId, opts);
+  process.stdout.write(
+    (opts.json ? JSON.stringify(report) : formatSpaceQuery(report)) + "\n",
+  );
+  process.exitCode = spaceQueryExitCode(report);
+}
+
+/** The Space projection `dure spaces` prints and pane close selections read. */
+async function collectSpaceReport(action, spaceId, opts = {}) {
   const { loadSessionClientProjection } = await import(
     "./lib/session-query.mjs"
   );
-  const {
-    collectSpaceQuery,
-    formatSpaceQuery,
-    spaceQueryExitCode,
-  } = await import("./lib/space-query.mjs");
+  const { collectSpaceQuery } = await import("./lib/space-query.mjs");
   const { registry, backend } = await sessionQueryContext(
     opts,
     loadSessionClientProjection,
   );
-  const report = await collectSpaceQuery({
+  return collectSpaceQuery({
     action,
     spaceId,
     registry,
@@ -2887,10 +2896,6 @@ async function cmdSpaces(sub, opts) {
       backend,
     },
   });
-  process.stdout.write(
-    (opts.json ? JSON.stringify(report) : formatSpaceQuery(report)) + "\n",
-  );
-  process.exitCode = spaceQueryExitCode(report);
 }
 
 async function confirmWorkspaceImport(opts) {
@@ -4409,6 +4414,8 @@ Usage:
                                       Open a local document with the GUI file viewer
   dure client pane open file PATH --window [--json]
                                       Present a local image, video, document or report in one large window in front
+  dure client pane close --space-id ID --exited [--yes] [--json]
+                                      List a Space's panes whose session exited; --yes closes them
   dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
                                       Add a shared app working location; no pane or worktree creation
   dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--json]

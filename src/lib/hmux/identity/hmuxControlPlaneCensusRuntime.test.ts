@@ -7,6 +7,7 @@ import { useStore } from "@/store";
 import { hmuxSessionSummaryFixture } from "@/test/agentFixtures";
 import {
 	publishHmuxControlPlaneCensus,
+	resetHmuxControlPlaneCensusFeedForTests,
 	subscribeHmuxControlPlaneCensusSince,
 } from "./hmuxControlPlaneCensusFeed";
 import {
@@ -46,6 +47,8 @@ function setVisibility(state: DocumentVisibilityState): void {
 }
 
 afterEach(() => {
+	vi.useRealTimers();
+	resetHmuxControlPlaneCensusFeedForTests();
 	setVisibility("visible");
 	useStore.setState({ hmuxSessionMetadata: {} });
 	mocks.requestHmuxControlPlaneCensus.mockReset();
@@ -191,6 +194,10 @@ describe("Hmux control-plane census runtime", () => {
 	});
 
 	it("answers a refresh with a census requested after it, even in a hidden window", async () => {
+		// Askers are matched by the millisecond a census was requested, so the
+		// test owns the clock: "the same moment" and "a moment later" must not
+		// depend on where a real millisecond boundary falls.
+		vi.useFakeTimers();
 		setVisibility("hidden");
 		const resolvers: ((value: HmuxControlPlaneCensus) => void)[] = [];
 		const request = vi.fn(
@@ -211,26 +218,31 @@ describe("Hmux control-plane census runtime", () => {
 			const second = vi.fn();
 			nextHmuxControlPlaneCensus(first);
 			nextHmuxControlPlaneCensus(second);
-			// Concurrent askers share one request, labelled as session recovery.
+			// Askers at the same moment share one request, labelled as session
+			// recovery.
 			expect(request).toHaveBeenCalledOnce();
 			expect(request).toHaveBeenCalledWith({
 				source: "session_recovery",
 				trigger: "refresh",
 				windowRole: "main",
 			});
-			// One asked while that request is in flight needs a later one.
-			await new Promise((done) => setTimeout(done, 2));
+			// One who asks a moment later, while that request is in flight,
+			// needs a later one.
+			vi.advanceTimersByTime(1);
 			const late = vi.fn();
 			nextHmuxControlPlaneCensus(late);
 			expect(request).toHaveBeenCalledOnce();
 			resolvers[0](census);
-			await vi.waitFor(() => expect(second).toHaveBeenCalledOnce());
+			await vi.advanceTimersByTimeAsync(0);
 			expect(first).toHaveBeenCalledOnce();
+			expect(second).toHaveBeenCalledOnce();
 			expect(late).not.toHaveBeenCalled();
-			await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+			expect(request).toHaveBeenCalledTimes(2);
 			resolvers[1](census);
-			await vi.waitFor(() => expect(late).toHaveBeenCalledOnce());
+			await vi.advanceTimersByTimeAsync(0);
+			expect(late).toHaveBeenCalledOnce();
 			expect(first).toHaveBeenCalledOnce();
+			expect(second).toHaveBeenCalledOnce();
 		} finally {
 			stop();
 		}

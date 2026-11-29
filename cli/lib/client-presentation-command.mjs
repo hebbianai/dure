@@ -9,6 +9,13 @@ import { join, resolve } from "node:path";
 import { loadSessionClientProjection } from "./client-registry.mjs";
 import { resolveClientSpaceTarget } from "./space-selection.mjs";
 import { localFilePanePath } from "./contracts/local-file-pane.mjs";
+import {
+  closeSelectedPanes,
+  formatPaneCloseSelection,
+  PANE_CLOSE_SELECTION_FLAGS,
+  paneCloseRequest,
+  paneCloseSelectionExitCode,
+} from "./client-pane-close-selection.mjs";
 
 const PANE_API_VERSION = "dure.client-pane/v1";
 const PRESENTATION_API_VERSION = "dure.client-presentation/v1";
@@ -38,6 +45,7 @@ Usage:
   dure client pane split <reference-session-id> [--reference-panel-id ID]
                          [--direction below|right] [--cwd PATH] [--json]
   dure client pane close <panel-id> --space-id ID --yes [--json]
+  dure client pane close --space-id ID --exited [--yes] [--json]
   dure client pane move <panel-id> --from-space-id SOURCE --space-id TARGET [--json]
   dure client pane state <panel-id> [--json]
   dure client pane act <panel-id> <action-id> [--args-json OBJECT]
@@ -95,6 +103,11 @@ A failed local create sets error.retryable=true only after its pane and session 
 Use pane state/act for the mounted pane's actions (including terminal.input).
 Pane state answers only panes a window has mounted. For every saved pane's session
 liveness and idle time in a Space, mounted or not, use dure spaces show <space-id>.
+Pane close --exited selects the panes in that Space whose session dure spaces show
+reports exited (never stale or unknown) and lists them without closing anything.
+Add --yes to close each one through the same close transaction; a pane bound to
+another session since the listing is refused with pane_changed. Sessions and their
+history are untouched. Exit code 1 means some selected panes were not closed.
 When a managed Agent pane offers refresh, pane act uses the same conversation
 recovery as the UI Refresh and Resume session controls, including closed-source recovery.
 When a terminal offers reconnect, pane act retries the same session attachment without restarting its provider.
@@ -408,6 +421,7 @@ function parsePaneCommand(action, tail) {
           ["--json", "json"],
           ["--yes", "yes"],
           ["-y", "yes"],
+          ...PANE_CLOSE_SELECTION_FLAGS,
         ]);
   const { options, target } = readCommandTail(tail, {
     values,
@@ -433,6 +447,8 @@ function parsePaneCommand(action, tail) {
     return { domain: "pane", action, path: "/pane/create", body };
   }
 
+  const selections = PANE_CLOSE_SELECTION_FLAGS.filter(([, selection]) => options[selection]);
+  if (selections.length > 0) return parsePaneCloseSelection(selections, target, options);
   if (!options.yes) {
     throw new ClientPresentationCommandError(
       "confirmation_required",
@@ -446,12 +462,29 @@ function parsePaneCommand(action, tail) {
   return {
     domain: "pane",
     action,
-    path: "/pane/close",
-    body: {
-      targetPanelId: boundedIdentity(target, "pane ID"),
-      ...spaceIdentity,
-      confirm: true,
-    },
+    ...paneCloseRequest({ panelId: boundedIdentity(target, "pane ID"), spaceIdentity }),
+  };
+}
+
+/** A selection previews by default; --yes closes what it selected. */
+function parsePaneCloseSelection(selections, target, options) {
+  const flags = selections.map(([flag]) => flag);
+  if (selections.length > 1) {
+    throw invalidRequest(`client pane close takes one selection, not ${flags.join(" and ")}.`);
+  }
+  if (target !== undefined) {
+    throw invalidRequest(`client pane close ${flags[0]} selects its panes; omit the pane ID.`);
+  }
+  const spaceIdentity = clientSpaceIdentityPayload(options);
+  if (!spaceIdentity.spaceId) {
+    throw invalidRequest(`client pane close ${flags[0]} requires --space-id.`);
+  }
+  return {
+    domain: "pane",
+    action: "close",
+    selection: selections[0][1],
+    spaceIdentity,
+    confirm: options.yes === true,
   };
 }
 
@@ -574,11 +607,15 @@ function responseMember(payload, command) {
 
 export async function runClientPresentationCommand(
   args,
-  { descriptor, directory, environment = process.env, fetchImpl } = {},
+  { descriptor, directory, environment = process.env, fetchImpl, collectSpace } = {},
 ) {
   const command = parseClientPresentationCommand(args);
   if (command.help) return command;
   if (command.action === "observe") return observeApp({ directory, descriptor, fetchImpl });
+  if (command.selection) {
+    const report = await closeSelectedPanes({ ...command, descriptor, collectSpace, fetchImpl });
+    return { ...report, client: clientIdentity(descriptor) };
+  }
   if (descriptor && command.domain === "pane" && command.action === "move"
     && !descriptor.capabilities?.includes("pane.move_v1")) {
     throw new AppControlClientError("client_capability_missing", "Update the running Dure app; pane.move_v1 is required.");
@@ -778,6 +815,7 @@ function humanReceiptIdentity(value) {
 }
 
 export function formatClientPresentationReceipt(report) {
+  if (report.kind === "dure.client_pane.close_selection") return formatPaneCloseSelection(report);
   if (report.space) return `✓ Space ${report.action === "create" ? "created" : "selected"} → ${humanReceiptIdentity(report.space.spaceId) ?? "unknown"}`;
   if (report.registration?.host) {
     return `✓ SSH host ${report.registration.created ? "registered" : "already registered"} → ${humanReceiptIdentity(report.registration.host.id) ?? "unknown"}`;
@@ -846,6 +884,7 @@ export function formatClientPresentationReceipt(report) {
 }
 
 export function clientPresentationExitCode(report) {
+  if (report.kind === "dure.client_pane.close_selection") return paneCloseSelectionExitCode(report);
   if (["refused", "failed"].includes(report.pane?.result?.outcome)) return 2;
   // The app registration succeeded, the requested backend registration did
   // not: a partial result, reported like a Run whose receipt did not succeed.

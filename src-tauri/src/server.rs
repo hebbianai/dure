@@ -94,6 +94,9 @@ const SERVER_CAPABILITIES: &[&str] = &[
     // A Run presentation's `parent` may also be the Agent that started the
     // Run (`{ agentId }`), a Chat agent with no Session of its own.
     "agent.run_parent_agent_v1",
+    // `/pane/close` may carry the `expectedBinding` its caller read from the
+    // client projection; the close refuses a pane bound to another session.
+    "pane.close_expected_binding_v1",
 ];
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
@@ -2841,7 +2844,8 @@ mod tests {
                 "agent.run_parent_v1",
                 "agent.run_start_order_v1",
                 "agent.notify_v1",
-                "agent.run_parent_agent_v1"
+                "agent.run_parent_agent_v1",
+                "pane.close_expected_binding_v1"
             ])
         );
         std::fs::remove_dir_all(directory).unwrap();

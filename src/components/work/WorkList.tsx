@@ -20,6 +20,7 @@ import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
 import { cn } from "@/lib/utils";
+import { focusWorkListRow, workListRowKey } from "@/lib/work/workListFocus";
 import {
 	type WorkDepth,
 	type WorkListFold,
@@ -65,7 +66,10 @@ export function WorkList({ className }: { className?: string }) {
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		const keys = workListOrder(list, openFolds);
 		if (keys.length === 0) return;
-		const index = selected === null ? -1 : keys.indexOf(selected);
+		// From the focused row, which a closed column hands focus back to with
+		// nothing selected; otherwise from the selection.
+		const from = workListRowKey(event.target) ?? selected;
+		const index = from === null ? -1 : keys.indexOf(from);
 		const next =
 			event.key === "ArrowDown"
 				? keys[Math.min(keys.length - 1, index + 1)]
@@ -79,11 +83,7 @@ export function WorkList({ className }: { className?: string }) {
 		if (next === undefined) return;
 		event.preventDefault();
 		select(next);
-		scroller.current
-			?.querySelector<HTMLElement>(
-				`[data-agent-row-key="${CSS.escape(next)}"]`,
-			)
-			?.focus();
+		focusWorkListRow(scroller.current, [next]);
 	};
 
 	return (

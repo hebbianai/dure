@@ -51,7 +51,6 @@ function fixture(overrides: Partial<ExternalWorkspaceDependencies> = {}) {
 			uiPrefs: preferences,
 			setUiPrefs,
 		}),
-		executionLocation: () => ({ kind: "local" }),
 		open,
 		openFile,
 		...overrides,
@@ -104,11 +103,11 @@ describe("external workspace action", () => {
 		expect(base.open).toHaveBeenCalledWith("/review", "finder");
 	});
 
-	it.each(["unknown", "ssh"] as const)("keeps %s execution location from opening a local terminal workspace", async (kind) => {
+	it("keeps a terminal on an SSH host from opening a local workspace", async () => {
 		const base = fixture();
-		const panel = paneSnapshot("slot", "terminal", { sessionId: "shell", cwd: "/repo" });
+		const panel = paneSnapshot("slot", "terminal", { sessionId: "shell", cwd: "/repo", hostId: "host-1" });
 		const dockview = { getPanel: () => panel };
-		await expect(openExternalWorkspaceForPane({ spaceId: "space-1", panelId: panel.id, targetId: "finder" }, { ...base.dependencies, dockview: () => dockview, executionLocation: () => kind === "ssh" ? { kind, target: "remote" } : { kind } })).rejects.toMatchObject({ code: kind === "ssh" ? "workspace_remote" : "workspace_unavailable" });
+		await expect(openExternalWorkspaceForPane({ spaceId: "space-1", panelId: panel.id, targetId: "finder" }, { ...base.dependencies, dockview: () => dockview })).rejects.toMatchObject({ code: "workspace_remote" });
 		expect(base.open).not.toHaveBeenCalled();
 	});
 

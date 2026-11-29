@@ -73,10 +73,6 @@ import {
   spacesPaneHoverKey,
   subscribeSpacesPaneHover,
 } from "@/lib/spaces/spacesPaneHover";
-import {
-  useTerminalExecutionLocation,
-  useTerminalExecutionLocationObservation,
-} from "@/lib/terminal/terminalExecutionLocationStore";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { createPaneTranscriptCopyAction } from "@/lib/agents/chat/agentTranscriptClipboard";
 import { usePaneRenameControls } from "@/components/workspace/PaneRenameControls";
@@ -188,6 +184,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     allAgents,
     sessionId,
     hmuxBinding,
+    paneHostId,
   } = usePaneChromeState({
     params,
     panelId: id,
@@ -197,14 +194,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     pinKey,
     includeSwitchCandidates: paneMenuOpen || paneContextMenuOpen,
   });
-  const executionLocation = useTerminalExecutionLocation(sessionId ?? "");
-  const executionLocationObserved = useTerminalExecutionLocationObservation(
-    sessionId ?? "",
-  );
-  const nestedSsh =
-    component === "terminal" && executionLocation.kind === "ssh"
-      ? executionLocation
-      : undefined;
   const paneActionParams: PaneParams | undefined = component === "agent"
     ? {
         agentId: agent?.id,
@@ -337,42 +326,29 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     component === "terminal" || component === "ssh" ? sessionProvider : null;
   const managedPromotion = hmuxManagedPromotionAvailability(
     {
-      kind: nestedSsh
-        ? "ssh"
-        : component === "terminal"
+      kind:
+        component === "terminal"
           ? "term"
           : component === "ssh"
             ? "ssh"
             : "other",
-      hostId: params?.hostId,
+      // A remote standalone shell has no top-level hostId; its binding
+      // names the Host, by the rule Spaces reads too.
+      hostId: paneHostId,
       runtime: hmuxBinding?.runtime,
       workspaceId: hmuxBinding?.workspaceId,
       provider: terminalProvider,
-      executionLocationKnown:
-        !hmuxBinding ||
-        (Boolean(sessionId) &&
-          executionLocationObserved &&
-          executionLocation.kind !== "unknown"),
       displayState: sessionRuntimeDisplayState(sessionAgentRuntimeState),
-      cwd: nestedSsh ? undefined : liveCwd || params?.cwd,
+      cwd: liveCwd || params?.cwd,
     },
     projects,
   );
-  const managedPromotionLabel = hmuxManagedPromotionLabel(
-    managedPromotion,
-    terminalProvider,
+  const managedPromotionLabel = hmuxManagedPromotionLabel(managedPromotion);
+  const icon = agent ? (
+    <PaneAgentIcon agent={agent} />
+  ) : (
+    <PaneChromeIcon component={component} terminalProvider={terminalProvider} />
   );
-  const icon =
-    agent && !nestedSsh ? (
-      <PaneAgentIcon agent={agent} />
-    ) : (
-      <PaneChromeIcon
-        component={component}
-        nestedSsh={Boolean(nestedSsh)}
-        agentProvider={agent?.provider}
-        terminalProvider={terminalProvider}
-      />
-    );
 
   const agentCwd = agentLiveCwd || agent?.worktreePath;
   const agentExecutionProfile = agent
@@ -380,24 +356,22 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     : undefined;
   const agentHost = agentExecutionProfile?.hostLabel(agentSshHost?.name) ?? "local";
   const agentConversationTitle = useConversationTitle(agent?.id);
-  const terminalDirectory = cwdName(nestedSsh ? undefined : liveCwd || params?.cwd);
+  const terminalDirectory = cwdName(liveCwd || params?.cwd);
   const terminalAutomaticFallback = terminalProvider
       ? [PROVIDERS[terminalProvider].label, terminalDirectory].filter(Boolean).join(" · ")
       : title;
   const agentOpaqueConversationId =
     hmuxPaneConversationId(hmuxBinding) ?? agent?.conversationId;
-  const automaticLabel = nestedSsh
-    ? nestedSsh.target
-    : agent
-      ? resolveAgentPaneTitle({
-          agent,
-          runtimeTitle: agentConversationTitle ?? terminalTitle,
-          opaqueConversationId: agentOpaqueConversationId,
-          directoryCandidates: [agentLiveCwd, agent.worktreePath],
-        })
-      : component === "agent"
-        ? t("common.unavailable")
-        : paneTitleFromObservedTitle(terminalTitle, terminalAutomaticFallback);
+  const automaticLabel = agent
+    ? resolveAgentPaneTitle({
+        agent,
+        runtimeTitle: agentConversationTitle ?? terminalTitle,
+        opaqueConversationId: agentOpaqueConversationId,
+        directoryCandidates: [agentLiveCwd, agent.worktreePath],
+      })
+    : component === "agent"
+      ? t("common.unavailable")
+      : paneTitleFromObservedTitle(terminalTitle, terminalAutomaticFallback);
   const renameControls = usePaneRenameControls({
     agent,
     api: props.api,
@@ -416,9 +390,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
   const terminalDetail = component === "ssh"
     ? `${sshHost?.name ?? "ssh"} (${sshHost ? `${sshHost.user}@${sshHost.host}:${sshHost.port}` : "unknown host"}) · ${liveCwd || params?.cwd || "~"}`
     : component === "terminal"
-      ? nestedSsh
-        ? nestedSsh.target
-        : showsHmux
+      ? showsHmux
         ? `${sshHost?.name ?? "local"} · ${displayedHmuxLabel} · ${liveCwd || params?.cwd || "~"}`
         : `${terminalTitle || "local"} · ${liveCwd || params?.cwd || "~"}`
       : undefined;
@@ -445,6 +417,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     : null;
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,
+    component,
     sessionName: hmuxSessionName,
     panelId: props.api.id,
     managedPromotion,
@@ -522,16 +495,14 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         project,
         binding: paneActionBinding,
         sessionId,
-        cwd: agentCwd ?? (nestedSsh ? undefined : liveCwd || params?.cwd),
+        cwd: agentCwd ?? (liveCwd || params?.cwd),
         executionLocation: resolvePaneInfoExecutionLocation({
           agentProfile: agentExecutionProfile,
           agentSshHostName: agentSshHost?.name,
-          nestedSsh,
           component,
           binding: hmuxBinding,
           sshHostName: sshHost?.name,
           paramsHostId: paneActionParams?.hostId,
-          observed: executionLocation,
         }),
         provider: terminalProvider,
         sessionMetadata: displayedHmuxMetadata,

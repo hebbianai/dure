@@ -144,18 +144,21 @@ describe("Work list", () => {
 	it("moves the selection with the arrow keys and selects only", () => {
 		render(<WorkPane />);
 		const before = useStore.getState();
+		const press = (key: string) =>
+			fireEvent.keyDown(document.activeElement as HTMLElement, { key });
+		// With nothing selected, the arrows start from the row in focus (a
+		// closed column hands focus back to its row).
 		const first = document.querySelector<HTMLElement>("[data-agent-row-key]");
 		first?.focus();
-		fireEvent.keyDown(first as HTMLElement, { key: "ArrowDown" });
-		expect(useWorkViewStore.getState().selected).toBe("helper");
-		fireEvent.keyDown(document.activeElement as HTMLElement, {
-			key: "ArrowDown",
-		});
+		expect(first?.dataset.agentRowKey).toBe("helper");
+		press("ArrowDown");
 		expect(useWorkViewStore.getState().selected).toBe("coordinator");
 		expect(
 			(document.activeElement as HTMLElement).dataset.agentRowKey,
 		).toBe("coordinator");
-		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "End" });
+		press("ArrowUp");
+		expect(useWorkViewStore.getState().selected).toBe("helper");
+		press("End");
 		expect(useWorkViewStore.getState().selected).toBe("solo");
 		// Selecting opens no pane, switches no Space and acknowledges nothing.
 		expect(useStore.getState().activeSpaceId).toBe(before.activeSpaceId);
@@ -462,6 +465,21 @@ describe("a lead in a plain shell pane", () => {
 		useWorkViewStore.getState().select(shellKey);
 		render(<WorkMain />);
 	};
+
+	it("closes the shell's column, which offers no pin", () => {
+		renderShellDetail();
+		const shellColumn = document.querySelector<HTMLElement>(
+			'[data-slot="work-column"]',
+		) as HTMLElement;
+		expect(
+			within(shellColumn).queryByRole("button", { name: t("work.detail.pin") }),
+		).toBeNull();
+		fireEvent.click(
+			within(shellColumn).getByRole("button", { name: t("common.close") }),
+		);
+		expect(useWorkViewStore.getState().selected).toBeNull();
+		expect(document.querySelector('[data-slot="work-column"]')).toBeNull();
+	});
 
 	it("shows a live shell nothing reports on with the quiet mark", () => {
 		renderShellDetail();

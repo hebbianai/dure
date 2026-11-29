@@ -8,14 +8,14 @@ import {
 	writePresentationItem,
 } from "@/lib/persistence/windowPresentationStorage";
 import { windowSidebarScope } from "@/lib/sidebar/windowSidebarState";
+import { withKey } from "@/lib/state/orderedKeys";
 import type { WorkDepth, WorkGrouping } from "@/lib/work/workViewList";
 import {
 	parseWorkViewState,
 	serializeWorkViewState,
 	type WorkViewState,
 	withFoldOpen,
-	withKey,
-	withoutKey,
+	withoutColumn,
 	withPinMoved,
 } from "@/lib/work/workViewState";
 
@@ -36,8 +36,10 @@ export interface WorkViewStore extends WorkViewState {
 	) => void;
 	setManagedOpen: (open: boolean) => void;
 	pin: (agentId: string) => void;
-	unpin: (agentId: string) => void;
 	movePin: (agentId: string, offset: -1 | 1) => void;
+	/** Close `key`'s column (withoutColumn): unpin it, clear the selection,
+	 * or both. */
+	closeColumn: (key: string) => void;
 }
 
 export function createWorkViewStore(
@@ -56,12 +58,11 @@ export function createWorkViewStore(
 		setManagedOpen: (managedOpen) => set({ managedOpen }),
 		pin: (agentId) =>
 			set((current) => ({ pinned: withKey(current.pinned, agentId) })),
-		unpin: (agentId) =>
-			set((current) => ({ pinned: withoutKey(current.pinned, agentId) })),
 		movePin: (agentId, offset) =>
 			set((current) => ({
 				pinned: withPinMoved(current.pinned, agentId, offset),
 			})),
+		closeColumn: (key) => set((current) => withoutColumn(current, key)),
 	}));
 	if (save) {
 		store.subscribe((current, previous) => {
