@@ -335,7 +335,7 @@ impl TerminalSurfaceFrame {
             terminal_epoch: record.terminal_epoch,
             through_output_seq: record.through_output_seq,
             state_revision: record.state_revision,
-            viewport,
+            viewport: *viewport,
             text,
         })
     }
@@ -2335,80 +2335,82 @@ mod tests {
             terminal_epoch: "terminal-surface-red".into(),
             through_output_seq: 23,
             state_revision: 11,
-            body: Some(terminal_state_record::Body::ViewportFrame(ViewportFrame {
-                projection_revision: 7,
-                damage_base_projection_revision: 0,
-                canonical_columns: 4,
-                viewport_rows: 2,
-                active_buffer: BufferId::Normal as i32,
-                rows: vec![
-                    TerminalRow {
-                        row_id: 1,
-                        continues_from_previous: false,
-                        cells: vec![TerminalCell {
-                            grapheme_index: 0,
-                            style_index: 0,
-                        }],
-                        termination: RowTermination::SoftWrap as i32,
-                        logical_line_id: 1,
-                        logical_cell_offset: 0,
-                        logical_cell_span: 2,
-                    },
-                    TerminalRow {
-                        row_id: 2,
-                        continues_from_previous: true,
-                        cells: vec![TerminalCell {
-                            grapheme_index: 1,
-                            style_index: 0,
-                        }],
-                        termination: RowTermination::HardBreak as i32,
-                        logical_line_id: 1,
-                        logical_cell_offset: 2,
-                        logical_cell_span: 2,
-                    },
-                ],
-                tables: Some(TerminalTables {
-                    graphemes: vec![
-                        Grapheme {
-                            text: "한".into(),
-                            display_width: 2,
+            body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
+                ViewportFrame {
+                    projection_revision: 7,
+                    damage_base_projection_revision: 0,
+                    canonical_columns: 4,
+                    viewport_rows: 2,
+                    active_buffer: BufferId::Normal as i32,
+                    rows: vec![
+                        TerminalRow {
+                            row_id: 1,
+                            continues_from_previous: false,
+                            cells: vec![TerminalCell {
+                                grapheme_index: 0,
+                                style_index: 0,
+                            }],
+                            termination: RowTermination::SoftWrap as i32,
+                            logical_line_id: 1,
+                            logical_cell_offset: 0,
+                            logical_cell_span: 2,
                         },
-                        Grapheme {
-                            text: "글".into(),
-                            display_width: 2,
+                        TerminalRow {
+                            row_id: 2,
+                            continues_from_previous: true,
+                            cells: vec![TerminalCell {
+                                grapheme_index: 1,
+                                style_index: 0,
+                            }],
+                            termination: RowTermination::HardBreak as i32,
+                            logical_line_id: 1,
+                            logical_cell_offset: 2,
+                            logical_cell_span: 2,
                         },
                     ],
-                    styles: vec![CellStyle {
-                        underline: UnderlineKind::None as i32,
-                        ..CellStyle::default()
-                    }],
-                    hyperlinks: Vec::new(),
-                }),
-                cursor: None,
-                input_modes: Some(InputModes {
-                    mouse_tracking: MouseTrackingMode::None as i32,
-                    mouse_encoding: MouseEncoding::Default as i32,
-                    ..InputModes::default()
-                }),
-                color_overrides: Some(TerminalColorOverrides::default()),
-                unicode_width: Some(UnicodeWidthProfile {
-                    unicode_version: "test".into(),
-                    ambiguous_width: 1,
-                    emoji_width: 2,
-                }),
-                through_event_id: 3,
-                title: "surface".into(),
-                working_directory_uri: "file:///tmp".into(),
-                follow_tail: true,
-                has_more_before: true,
-                has_more_after: false,
-                changed_row_indices: Vec::new(),
-                applied_intent_seq: 1,
-                anchor_status: ViewportAnchorStatus::FollowTail as i32,
-                rows_from_tail: Some(0),
-                input_output_timing: None,
-                find: None,
-            })),
+                    tables: Some(TerminalTables {
+                        graphemes: vec![
+                            Grapheme {
+                                text: "한".into(),
+                                display_width: 2,
+                            },
+                            Grapheme {
+                                text: "글".into(),
+                                display_width: 2,
+                            },
+                        ],
+                        styles: vec![CellStyle {
+                            underline: UnderlineKind::None as i32,
+                            ..CellStyle::default()
+                        }],
+                        hyperlinks: Vec::new(),
+                    }),
+                    cursor: None,
+                    input_modes: Some(InputModes {
+                        mouse_tracking: MouseTrackingMode::None as i32,
+                        mouse_encoding: MouseEncoding::Default as i32,
+                        ..InputModes::default()
+                    }),
+                    color_overrides: Some(TerminalColorOverrides::default()),
+                    unicode_width: Some(UnicodeWidthProfile {
+                        unicode_version: "test".into(),
+                        ambiguous_width: 1,
+                        emoji_width: 2,
+                    }),
+                    through_event_id: 3,
+                    title: "surface".into(),
+                    working_directory_uri: "file:///tmp".into(),
+                    follow_tail: true,
+                    has_more_before: true,
+                    has_more_after: false,
+                    changed_row_indices: Vec::new(),
+                    applied_intent_seq: 1,
+                    anchor_status: ViewportAnchorStatus::FollowTail as i32,
+                    rows_from_tail: Some(0),
+                    input_output_timing: None,
+                    find: None,
+                },
+            ))),
         }
     }
 

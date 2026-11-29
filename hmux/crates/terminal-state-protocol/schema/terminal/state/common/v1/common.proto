@@ -158,12 +158,3 @@ message UnicodeWidthProfile {
   uint32 ambiguous_width = 2;
   uint32 emoji_width = 3;
 }
-
-message TableAppend {
-  uint32 grapheme_base = 1;
-  repeated Grapheme graphemes = 2;
-  uint32 style_base = 3;
-  repeated CellStyle styles = 4;
-  uint32 hyperlink_base = 5;
-  repeated Hyperlink hyperlinks = 6;
-}
