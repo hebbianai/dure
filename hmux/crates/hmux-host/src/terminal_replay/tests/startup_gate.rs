@@ -622,6 +622,133 @@ fn a_sign_in_a_person_ran_leaves_the_work_the_provider_reported() {
     }
 }
 
+/// Background work goes on under the confirmation: a subagent's tool call
+/// reports working, but the provider's foreground still shows the
+/// confirmation, so senders stay held until the person closes it.
+#[test]
+fn a_sign_in_confirmation_holds_senders_through_background_work() {
+    let existing = existing_conversation_prompt_target();
+    for closed_with in [Answer::Enter, Answer::Escape] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        let mut working = state_report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        working.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
+        replay
+            .apply_agent_state_report_at(sequenced(working, 1, Some("prompt-0001")), now)
+            .unwrap();
+        // The turn stopped with a background agent still running.
+        let mut ended = idle_report();
+        ended.background_work = true;
+        replay
+            .apply_agent_state_report_at(sequenced(ended, 2, Some("prompt-0001")), now)
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Eligible
+        );
+
+        // `/login` and Enter, then its success.
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::Inserted(6),
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        replay
+            .apply_agent_state_report_at(sequenced(signed_in_report(), 3, None), now)
+            .unwrap();
+        assert!(replay.terminal_dialog_open(), "{closed_with:?}");
+
+        // The background agent's next tool call.
+        let mut subagent = state_report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        subagent.background_work = true;
+        subagent.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
+        replay
+            .apply_agent_state_report_at(sequenced(subagent, 4, Some("prompt-0001")), now)
+            .unwrap();
+        assert!(
+            replay.agent_runtime_state.as_ref().unwrap().background_work,
+            "{closed_with:?}: the report applied"
+        );
+        assert!(replay.terminal_dialog_open(), "{closed_with:?}");
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "{closed_with:?}: a prompt written now would land in the confirmation"
+        );
+
+        answer(&mut replay, closed_with);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "{closed_with:?}"
+        );
+        settle_answer(&mut replay);
+        assert!(!replay.terminal_dialog_open(), "{closed_with:?}");
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Eligible,
+            "{closed_with:?}"
+        );
+    }
+}
+
+/// An answer the program goes on working past settles when the program
+/// rests, not when its grace passes: until then the turn it started may
+/// still be drawing over the confirmation.
+#[test]
+fn an_answer_the_program_works_past_settles_when_the_program_rests() {
+    let existing = existing_conversation_prompt_target();
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+        .unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=working:app=claude-code\x07")
+        .unwrap();
+    answer(&mut replay, Answer::Enter);
+    replay
+        .expire_agent_runtime_state(Instant::now() + TERMINAL_DIALOG_GRACE)
+        .unwrap();
+    assert!(
+        replay.terminal_dialog_open(),
+        "the grace settles no answer while the program works"
+    );
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing),
+        AgentPromptAdmission::Refused
+    );
+
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(Instant::now() + TERMINAL_DIALOG_GRACE)
+        .unwrap();
+    assert!(!replay.terminal_dialog_open());
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing),
+        AgentPromptAdmission::Eligible
+    );
+}
+
 /// A sign-in resolves only the gate: an approval, a question or an error
 /// raised in its place outlives it, with its request or failure, as a plain
 /// idle report would leave it. Its confirmation still holds the keys until

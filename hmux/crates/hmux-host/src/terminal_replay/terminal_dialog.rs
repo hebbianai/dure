@@ -29,7 +29,7 @@ use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
 use crate::local_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection,
+    AgentRuntimeStateProjection, ProgramStatusState,
 };
 use std::time::{Duration, Instant};
 
@@ -142,12 +142,16 @@ impl TerminalReplay {
 
     /// An answered confirmation whose grace passed with the program not
     /// working is closed, and the Enter that answered it was taken up. One
-    /// the program still reports its own dialog over waits for that rest.
+    /// the program still reports itself working past stays until it rests,
+    /// or until the turn's reports close it. One the program still reports
+    /// its own dialog over waits for that rest.
     pub(super) fn settle_sign_in_confirmation(&mut self, now: Instant) {
         let SignInConfirmation::Answered(answered_at) = self.sign_in_confirmation else {
             return;
         };
-        if !grace_over(Some(answered_at), now) {
+        if !grace_over(Some(answered_at), now)
+            || self.program_state() == Some(ProgramStatusState::Working)
+        {
             return;
         }
         self.sign_in_confirmation = SignInConfirmation::Closed;

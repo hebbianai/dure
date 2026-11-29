@@ -1709,13 +1709,18 @@ impl TerminalReplay {
         self.observe_progress(report.progress.as_ref(), now)?;
         // A sign-in leaves its confirmation on screen. Set before the fold
         // publishes, so the wait the person has left reads as that dialog at
-        // once and no sender writes into it.
+        // once and no sender writes into it. Background work says nothing of
+        // the foreground: a subagent's tool call, or a stop that leaves tasks
+        // running, does not show the provider past the confirmation. Only a
+        // foreground report that moves on, a completed turn, or the person's
+        // answer settling closes it.
         let previous_sign_in_confirmation = self.sign_in_confirmation;
+        let reports_only_background_work = report.background_work && !report.turn_completed;
         self.sign_in_confirmation = if report.resolved_startup_gate.is_some()
             && lifecycle == AgentRuntimeLifecycle::Running
         {
             SignInConfirmation::Open
-        } else if keeps_attention_episode {
+        } else if keeps_attention_episode || reports_only_background_work {
             previous_sign_in_confirmation
         } else {
             SignInConfirmation::Closed
