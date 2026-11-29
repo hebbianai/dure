@@ -244,12 +244,16 @@ impl TerminalReplay {
     /// is why only a bare Enter, with no text the Host counted, answers a
     /// dialog: had the dialog already closed, it submitted an empty prompt.
     /// One the program goes on working from may have started a turn, and a
-    /// cleared or unchanged record says nothing, so neither settles it.
+    /// cleared or unchanged record says nothing, so neither settles it; such
+    /// work also ends a confirmation of a sign-in the person answered.
     /// Nothing the provider reported changes, so semantic idle age stays put.
     pub(super) fn program_status_changed(
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        if self.program_state() == Some(ProgramStatusState::Working) {
+            self.program_works_past_sign_in_confirmation();
+        }
         let projection = self.republish_presentation(now)?;
         if matches!(
             self.program_state(),

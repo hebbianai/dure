@@ -1,3 +1,4 @@
+use super::super::terminal_dialog::TERMINAL_DIALOG_GRACE;
 use super::*;
 use crate::local_protocol::{
     AgentApprovalChoice, AgentApprovalRequest, AgentInputReason, AgentStartupGate,
@@ -224,18 +225,7 @@ fn a_resolved_sign_in_ends_its_episode_and_leaves_its_confirmation_for_the_perso
     );
     // A plain idle notification keeps the episode, as any provider's does.
     replay
-        .apply_agent_state_report_at(
-            sequenced(
-                state_report(
-                    AgentRuntimeActivity::Waiting,
-                    AgentRuntimeAttention::None,
-                    false,
-                ),
-                5,
-                None,
-            ),
-            now,
-        )
+        .apply_agent_state_report_at(sequenced(idle_report(), 5, None), now)
         .unwrap();
     assert_eq!(replay.agent_startup_gate(), Some(AgentStartupGate::Login));
 
@@ -265,58 +255,177 @@ fn a_resolved_sign_in_ends_its_episode_and_leaves_its_confirmation_for_the_perso
     ));
     assert_eq!(replay.agent_runtime_state(), Some(&confirmation));
 
-    // The person's Enter answers the confirmation: the agent is idle again.
-    let idle = replay
+    // The person's Enter answers the confirmation, and once that settles
+    // the agent is idle again.
+    replay
         .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
-        .unwrap()
-        .expect("closing the confirmation publishes");
+        .unwrap();
+    let idle = settle_answer(&mut replay).expect("the settled answer ends the wait");
     assert_eq!(idle.attention, AgentRuntimeAttention::None);
     assert_eq!(idle.attention_id, None);
     assert_eq!(idle.input_reason, None);
     assert!(replay.is_semantically_quiescent());
 }
 
+/// A plain idle notification, which keeps its attention episode.
+fn idle_report() -> AgentStateReportObservation {
+    state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    )
+}
+
+/// The person closes the confirmation with Enter or with Escape; Claude Code
+/// 2.1.332 takes either.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    Enter,
+    Escape,
+}
+
+fn answer(replay: &mut TerminalReplay, answer: Answer) {
+    match answer {
+        Answer::Enter => {
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+                .unwrap();
+        }
+        Answer::Escape => {
+            replay.record_controller_interrupt_request().unwrap();
+        }
+    }
+}
+
+/// An answer holds the keys through its grace: the provider may still draw
+/// the confirmation while it finishes the sign-in. Returns what the poll
+/// after the grace publishes.
+fn settle_answer(replay: &mut TerminalReplay) -> Option<AgentRuntimeStateProjection> {
+    let answered = Instant::now();
+    assert!(
+        replay
+            .expire_agent_runtime_state(answered)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        replay.terminal_dialog_open(),
+        "the confirmation holds the keys until its answer settles"
+    );
+    replay
+        .expire_agent_runtime_state(answered + TERMINAL_DIALOG_GRACE)
+        .unwrap()
+}
+
 /// While the confirmation shows, its keys are the person's: a sender's text
 /// and Enter would be dropped by it and the Enter would dismiss it, so the
-/// prompt waits. The person's own bare Enter answers it, starts no turn and
-/// is followed by no report, so it is settled as it lands and the prompts
-/// held through the sign-out go next.
+/// prompt waits. The person's bare Enter or Escape closes it and starts no
+/// turn here, so nothing reports after it: once its grace passes with the
+/// program not working, the prompts held through the sign-out go next.
 #[test]
-fn a_sign_in_confirmation_holds_senders_until_the_persons_enter_answers_it() {
-    let (mut replay, _) = provider_ready_for_agent_prompt();
-    let now = Instant::now();
+fn a_sign_in_confirmation_holds_senders_until_the_persons_answer_settles() {
     let existing = existing_conversation_prompt_target();
-    replay
-        .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
-        .unwrap();
-    assert_eq!(
-        replay.agent_prompt_admission(&existing),
-        AgentPromptAdmission::Refused
-    );
-    replay
-        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
-        .unwrap();
-    assert!(replay.terminal_dialog_open());
-    assert!(replay.input_reserved_for_person());
-    assert_eq!(
-        replay.agent_prompt_admission(&existing),
-        AgentPromptAdmission::Refused,
-        "a prompt written now would land in the confirmation"
-    );
+    for closed_with in [Answer::Enter, Answer::Escape] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused
+        );
+        replay
+            .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+            .unwrap();
+        assert!(replay.terminal_dialog_open());
+        assert!(replay.input_reserved_for_person());
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "a prompt written now would land in the confirmation"
+        );
 
-    replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
-        .unwrap();
-    assert!(!replay.terminal_dialog_open());
-    assert!(
-        !replay.has_pending_controller_input(),
-        "the answer is no prompt that waits for its provider's report"
-    );
-    assert!(!replay.input_reserved_for_person());
-    assert_eq!(
-        replay.agent_prompt_admission(&existing),
-        AgentPromptAdmission::Eligible
-    );
+        answer(&mut replay, closed_with);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "{closed_with:?}: the provider may still draw the confirmation"
+        );
+        let closed = settle_answer(&mut replay).expect("the wait ends");
+        assert_eq!(closed.input_reason, None, "{closed_with:?}");
+        assert!(!replay.terminal_dialog_open(), "{closed_with:?}");
+        assert!(
+            !replay.has_pending_controller_input(),
+            "{closed_with:?}: the answer is no prompt that waits for its provider's report"
+        );
+        assert!(!replay.input_reserved_for_person(), "{closed_with:?}");
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Eligible,
+            "{closed_with:?}"
+        );
+    }
+}
+
+/// Closing the confirmation after a turn that failed on the sign-in makes
+/// Claude Code retry that turn. Work the program or the provider reports
+/// before the answer's grace passes means the answer started it: the
+/// confirmation is closed, and the turn's own reports and rest settle the
+/// Enter, never the grace.
+#[test]
+fn an_answer_that_starts_a_retry_settles_with_that_turn() {
+    let existing = existing_conversation_prompt_target();
+    for retry_seen_by in ["program status", "provider report"] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
+            .unwrap();
+        replay
+            .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+            .unwrap();
+        answer(&mut replay, Answer::Enter);
+        if retry_seen_by == "program status" {
+            replay
+                .ingest_output(b"\x1b]7501;state=working:app=claude-code\x07")
+                .unwrap();
+        } else {
+            replay
+                .apply_agent_state_report_at(
+                    sequenced(
+                        state_report(
+                            AgentRuntimeActivity::Working,
+                            AgentRuntimeAttention::None,
+                            false,
+                        ),
+                        3,
+                        Some("prompt-0002"),
+                    ),
+                    now,
+                )
+                .unwrap();
+        }
+        assert!(!replay.terminal_dialog_open(), "{retry_seen_by}");
+        replay
+            .expire_agent_runtime_state(Instant::now() + TERMINAL_DIALOG_GRACE)
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "{retry_seen_by}: the retry runs"
+        );
+        if retry_seen_by == "program status" {
+            assert!(
+                replay.has_pending_controller_input(),
+                "the grace settles no Enter the program went on working from"
+            );
+            replay
+                .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+                .unwrap();
+            assert!(!replay.has_pending_controller_input());
+        }
+    }
 }
 
 /// The confirmation lasts like the gate it follows: the episode's idle
@@ -332,18 +441,7 @@ fn a_sign_in_confirmation_lasts_until_the_provider_moves_on() {
         .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
         .unwrap();
     replay
-        .apply_agent_state_report_at(
-            sequenced(
-                state_report(
-                    AgentRuntimeActivity::Waiting,
-                    AgentRuntimeAttention::None,
-                    false,
-                ),
-                3,
-                None,
-            ),
-            now,
-        )
+        .apply_agent_state_report_at(sequenced(idle_report(), 3, None), now)
         .unwrap();
     assert!(replay.terminal_dialog_open());
     let working = applied(
@@ -367,12 +465,172 @@ fn a_sign_in_confirmation_lasts_until_the_provider_moves_on() {
     assert_eq!(working.input_reason, None);
 }
 
+/// An agent that exits takes its confirmation along: nothing holds the keys
+/// of a provider that is gone.
+#[test]
+fn a_sign_in_confirmation_ends_with_its_agent() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+        .unwrap();
+    assert!(replay.terminal_dialog_open());
+    let exited = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap()
+        .expect("the exit publishes");
+    assert_eq!(exited.input_reason, None);
+    assert!(!replay.terminal_dialog_open());
+    assert!(!replay.input_reserved_for_person());
+}
+
+/// A person may run the sign-in themselves, at no gate: Claude Code's
+/// `/login`, to switch accounts or before any turn failed on it. It is a
+/// local command, so no provider report acknowledges its submit, and that
+/// holds senders while its screens show. Its success then shows the same
+/// confirmation, which the Host holds and raises as at a gate, and the
+/// success is the provider's word that it took up the `/login` submit.
+#[test]
+fn a_sign_in_a_person_ran_holds_senders_until_its_confirmation_closes() {
+    let existing = existing_conversation_prompt_target();
+    for closed_with in [Answer::Enter, Answer::Escape] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(
+                sequenced(
+                    state_report(
+                        AgentRuntimeActivity::Working,
+                        AgentRuntimeAttention::None,
+                        false,
+                    ),
+                    1,
+                    Some("prompt-0001"),
+                ),
+                now,
+            )
+            .unwrap();
+        let mut ended = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        );
+        ended.turn_completion_id = Some("prompt-0001".into());
+        replay
+            .apply_agent_state_report_at(sequenced(ended, 2, Some("prompt-0001")), now)
+            .unwrap();
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Eligible
+        );
+
+        // `/login` and Enter.
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::Inserted(6),
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused
+        );
+
+        let confirmation = applied(
+            replay
+                .apply_agent_state_report_at(sequenced(signed_in_report(), 3, None), now)
+                .unwrap(),
+        );
+        assert_eq!(
+            confirmation.input_reason,
+            Some(AgentInputReason::TerminalDialog),
+            "{closed_with:?}"
+        );
+        assert!(!replay.has_pending_controller_input(), "{closed_with:?}");
+        assert!(replay.terminal_dialog_open(), "{closed_with:?}");
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "{closed_with:?}: a prompt written now would land in the confirmation"
+        );
+
+        answer(&mut replay, closed_with);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "{closed_with:?}"
+        );
+        settle_answer(&mut replay).expect("the wait ends");
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Eligible,
+            "{closed_with:?}"
+        );
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().turn_completed_count,
+            1,
+            "{closed_with:?}: the sign-in is no turn"
+        );
+    }
+}
+
+/// A sign-in a person ran says nothing of the provider's work: a turn it
+/// reported working, or background work after an ended turn, stands under
+/// the confirmation, and the session stays busy.
+#[test]
+fn a_sign_in_a_person_ran_leaves_the_work_the_provider_reported() {
+    let now = Instant::now();
+    for background_work in [false, true] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        let mut working = state_report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        working.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
+        replay
+            .apply_agent_state_report_at(sequenced(working, 1, Some("prompt-0001")), now)
+            .unwrap();
+        if background_work {
+            let mut ended = idle_report();
+            ended.background_work = true;
+            replay
+                .apply_agent_state_report_at(sequenced(ended, 2, Some("prompt-0001")), now)
+                .unwrap();
+        }
+        let before = replay.agent_runtime_state.clone().unwrap();
+        replay
+            .apply_agent_state_report_at(sequenced(signed_in_report(), 3, None), now)
+            .unwrap();
+        let observed = replay.agent_runtime_state.as_ref().unwrap();
+        assert_eq!(observed.activity, before.activity, "{background_work}");
+        assert_eq!(
+            observed.background_work, before.background_work,
+            "{background_work}"
+        );
+        assert!(replay.terminal_dialog_open(), "{background_work}");
+        assert!(!replay.is_semantically_quiescent(), "{background_work}");
+    }
+}
+
 /// A sign-in resolves only the gate: an approval, a question or an error
 /// raised in its place outlives it, with its request or failure, as a plain
-/// idle report would leave it.
+/// idle report would leave it. Its confirmation still holds the keys until
+/// the person closes it, even where the attention alone would admit a
+/// prompt (an error ends the turn).
 #[test]
 fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
     let now = Instant::now();
+    let existing = existing_conversation_prompt_target();
     let mut approval = state_report(
         AgentRuntimeActivity::Waiting,
         AgentRuntimeAttention::ApprovalRequired,
@@ -395,12 +653,13 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
         false,
     );
     for raised in [approval, failure, question] {
-        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        let (mut replay, _) = provider_ready_for_agent_prompt();
         let before = applied(
             replay
                 .apply_agent_state_report_at(sequenced(raised, 1, Some("prompt-0001")), now)
                 .unwrap(),
         );
+        let admitted_before = replay.agent_prompt_admission(&existing);
         let after = replay
             .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
             .unwrap();
@@ -408,17 +667,40 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
             matches!(after, AgentStateReportFold::NoOp),
             "a resolution with no gate current changed {before:?}: {after:?}"
         );
-        let state = replay.agent_runtime_state().unwrap();
-        assert_eq!(state.attention, before.attention);
-        assert_eq!(state.attention_id, before.attention_id);
-        assert_eq!(state.approval_request, before.approval_request);
-        assert_eq!(state.turn_failure, before.turn_failure);
+        let kept = |replay: &TerminalReplay| {
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.attention, before.attention);
+            assert_eq!(state.attention_id, before.attention_id);
+            assert_eq!(state.approval_request, before.approval_request);
+            assert_eq!(state.turn_failure, before.turn_failure);
+            assert_eq!(state.input_reason, before.input_reason);
+        };
+        kept(&replay);
+        assert!(replay.terminal_dialog_open(), "{:?}", before.attention);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "{:?}",
+            before.attention
+        );
+
+        answer(&mut replay, Answer::Escape);
+        settle_answer(&mut replay);
+        kept(&replay);
+        assert!(!replay.terminal_dialog_open(), "{:?}", before.attention);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            admitted_before,
+            "{:?}",
+            before.attention
+        );
     }
 }
 
 /// The fold scopes a resolution by itself, apart from the causal order
 /// check: an unsequenced approval and an unsequenced resolution, which that
-/// check lets through, leave the approval with its request in place.
+/// check lets through, leave the approval with its request in place, and
+/// the confirmation still holds the keys.
 #[test]
 fn an_unsequenced_resolution_leaves_an_approval_in_place() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -445,7 +727,8 @@ fn an_unsequenced_resolution_leaves_an_approval_in_place() {
     assert_eq!(state.attention, AgentRuntimeAttention::ApprovalRequired);
     assert_eq!(state.attention_id, before.attention_id);
     assert_eq!(state.approval_request, before.approval_request);
-    assert!(!replay.terminal_dialog_open());
+    assert!(replay.terminal_dialog_open());
+    assert!(replay.input_reserved_for_person());
 }
 
 /// A sign-in raised on the same input request as a question answered in the

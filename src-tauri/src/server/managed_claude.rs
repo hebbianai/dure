@@ -161,8 +161,9 @@ pub(super) fn normalize_hook_report(
             "blocked"
         }
         // Claude Code signed in (/login succeeded): the sign-in it was
-        // stopped at is past, so that wait ends without a turn. Its
-        // confirmation then waits for the person's Enter (see the Host).
+        // stopped at, if any, is past, so that wait ends without a turn. Its
+        // confirmation then waits for the person's Enter or Escape (see the
+        // Host).
         "Notification"
             if object.get("notification_type").and_then(Value::as_str) == Some("auth_success") =>
         {

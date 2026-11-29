@@ -526,7 +526,7 @@ mod tests {
                 ..
             })
         ));
-        // The gate ends; its confirmation then waits for the person's Enter.
+        // The gate ends; its confirmation then waits for the person.
         let state = runtime_state(&host);
         assert_eq!(state.startup_gate, None);
         assert_eq!(

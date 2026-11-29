@@ -15,17 +15,18 @@
 //! clears (the provider's `working` after an approval can arrive before the
 //! program's own).
 //!
-//! A provider's own confirmation after its sign-in gate is such a dialog
-//! too (Claude Code's "Login successful. Press Enter to continue"): the
-//! provider reported the sign-in and its program status shows nothing, so
-//! the Host raises it at once, with no grace, until the person's next
-//! submit closes it.
+//! A provider's own confirmation after it signed in is such a dialog too
+//! (Claude Code's "Login successful. Press Enter to continue"): the provider
+//! reported the sign-in and its program status shows nothing, so the Host
+//! raises it at once, with no grace, and follows it as a
+//! `SignInConfirmation` until the person's answer settles.
 //!
 //! The observed projection (`TerminalReplay::agent_runtime_state`) never
 //! holds this attention, so the provider report fold keeps its own rules.
 //! The published projection is the observed one with the dialog raised over
 //! it; everything outside the fold reads that one.
 use super::TerminalReplay;
+use super::agent_runtime::InputAcknowledgement;
 use crate::local_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection,
@@ -38,6 +39,29 @@ use std::time::{Duration, Instant};
 /// such an approval does not first read as a plain input wait. A provider
 /// slower than the grace still replaces the wait once it reports.
 pub(super) const TERMINAL_DIALOG_GRACE: Duration = Duration::from_secs(3);
+
+/// The confirmation a provider shows once it signed in (Claude Code's
+/// "Login successful. Press Enter to continue"), which its program status
+/// does not report as a dialog. Any newer report of a sign-in opens it,
+/// whether it ends the gate the provider was stopped at or a person ran the
+/// sign-in themselves (Claude Code's `/login`). Like `provider_prompt_open`,
+/// only its episode's idle reports keep it; any other report, a completed
+/// turn included, means the provider moved past it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum SignInConfirmation {
+    #[default]
+    Closed,
+    /// It shows and waits for the person.
+    Open,
+    /// The person's Enter or Escape reached it at this time. Either key
+    /// closes it, but the provider may still draw it while it finishes the
+    /// sign-in, and may start a turn from it: Claude Code retries a turn
+    /// that failed on the sign-in. It holds the keys until its grace passes
+    /// with the program not working, and then the Enter that answered it
+    /// was taken up. Work the program reports first ends it, and that
+    /// turn's reports settle the Enter instead.
+    Answered(Instant),
+}
 
 /// Whether the Host raises, over `observed`, a dialog that is due: the
 /// program's past its grace, or a provider's confirmation.
@@ -81,19 +105,55 @@ fn present(
 impl TerminalReplay {
     /// Whether a dialog holds the terminal's keys: one the program reports
     /// open (OSC 7501 `blocked`), or the confirmation a provider shows after
-    /// its sign-in. Text and Enter written now would answer it, so writes the
-    /// Host admits for a sender do not go out: a prompt to a running
-    /// conversation refuses, and a fresh agent's brief and a draft-guarded
-    /// write wait. Ordinary input still reaches it, and a bare Enter answers
-    /// it (`submitted_input`).
+    /// its sign-in until the person's answer settles. Text and Enter written
+    /// now would answer it, so writes the Host admits for a sender do not go
+    /// out: a prompt to a running conversation refuses, and a fresh agent's
+    /// brief and a draft-guarded write wait. Ordinary input still reaches
+    /// it, and a bare Enter answers it (`submitted_input`).
     #[must_use]
     pub fn terminal_dialog_open(&self) -> bool {
-        self.program_reports_blocked() || self.gate_confirmation_open
+        self.program_reports_blocked() || self.sign_in_confirmation_holds_keys()
+    }
+
+    /// Whether the confirmation of a sign-in holds the keys of the running
+    /// agent. An agent that exited took it along.
+    fn sign_in_confirmation_holds_keys(&self) -> bool {
+        self.sign_in_confirmation != SignInConfirmation::Closed
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
     }
 
     /// Whether a dialog is due to be raised at `now`.
     fn terminal_dialog_due(&self, now: Instant) -> bool {
-        self.gate_confirmation_open || grace_over(self.dialog_grace_started(), now)
+        self.sign_in_confirmation_holds_keys() || grace_over(self.dialog_grace_started(), now)
+    }
+
+    /// The program reports itself working. A confirmation the person
+    /// answered is closed: their key started a turn, as Claude Code's retry
+    /// of a turn that failed on its sign-in, and that turn's reports and
+    /// rest settle the Enter.
+    pub(super) fn program_works_past_sign_in_confirmation(&mut self) {
+        if matches!(self.sign_in_confirmation, SignInConfirmation::Answered(_)) {
+            self.sign_in_confirmation = SignInConfirmation::Closed;
+        }
+    }
+
+    /// An answered confirmation whose grace passed with the program not
+    /// working is closed, and the Enter that answered it was taken up. One
+    /// the program still reports its own dialog over waits for that rest.
+    pub(super) fn settle_sign_in_confirmation(&mut self, now: Instant) {
+        let SignInConfirmation::Answered(answered_at) = self.sign_in_confirmation else {
+            return;
+        };
+        if !grace_over(Some(answered_at), now) {
+            return;
+        }
+        self.sign_in_confirmation = SignInConfirmation::Closed;
+        if !self.program_reports_blocked() {
+            self.acknowledge_controller_submit(InputAcknowledgement::DialogClosed);
+        }
     }
 
     /// When the open dialog's grace started: when the program reported it,
@@ -113,9 +173,14 @@ impl TerminalReplay {
     /// wait ends with the next publish. Keys that only choose in the dialog,
     /// such as an arrow moving its selection, change nothing: the person is
     /// still answering the same dialog, and ending its wait would raise it
-    /// again as a new episode once they pause.
+    /// again as a new episode once they pause. Either key answers the
+    /// confirmation of a sign-in too, which stays raised until that settles
+    /// (`SignInConfirmation::Answered`).
     pub(super) fn person_answered_dialog(&mut self, now: Instant) {
         self.program_status.restart_dialog(now);
+        if self.sign_in_confirmation != SignInConfirmation::Closed {
+            self.sign_in_confirmation = SignInConfirmation::Answered(now);
+        }
     }
 
     /// Notes, before the fold publishes `next`, when a provider attention
