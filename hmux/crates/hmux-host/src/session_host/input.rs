@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
-use crate::terminal_replay::{AgentPromptKey, ControllerDraftEdit, SubmitWrite};
+use crate::terminal_replay::{AgentPromptKey, ControllerDraftEdit, ProgramStatusRead, SubmitWrite};
 
 impl SessionHost {
     /// Consumes fresh-prompt authority after a controller-to-PTY operation may
@@ -49,6 +49,7 @@ impl SessionHost {
         &mut self,
         expected_fence: &SessionFence,
         edit: ControllerDraftEdit,
+        read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -57,7 +58,7 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay
-            .record_controller_draft_edit(edit)
+            .record_controller_draft_edit(edit, read)
             .map_err(SessionHostError::from)
     }
 
@@ -117,6 +118,23 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         Ok(replay.input_reserved_for_person())
+    }
+
+    /// Whether the program reports a dialog open; see
+    /// `TerminalReplay::program_reports_blocked`. A write the Host does not
+    /// admit for a sender reads it before the PTY I/O lock, to settle the
+    /// provider's output first: its keys may be read as that dialog's answer.
+    pub fn program_reports_blocked(
+        &self,
+        expected_fence: &SessionFence,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.program_reports_blocked())
     }
 
     /// Records a bare Escape that reached the PTY. During a provider-reported
@@ -224,6 +242,7 @@ impl SessionHost {
         &mut self,
         expected_fence: &SessionFence,
         write: SubmitWrite,
+        read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -232,7 +251,7 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay
-            .record_controller_submit(write)
+            .record_controller_submit(write, read)
             .map_err(SessionHostError::from)
     }
 }

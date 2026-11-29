@@ -1012,10 +1012,16 @@ fn partial_nonblocking_delivery_retains_exact_prefix_and_failure_certainty() {
     )
     .unwrap();
     let step = input
-        .advance(&mut host, &fence(), &mut scanner, |bytes| {
-            assert_eq!(bytes, b"status\r");
-            PtyWriteOutcome::nonblocking(bytes.len(), Ok(1))
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |bytes| {
+                assert_eq!(bytes, b"status\r");
+                PtyWriteOutcome::nonblocking(bytes.len(), Ok(1))
+            },
+        )
         .unwrap();
     assert!(matches!(step, InputStep::Pending(_)));
     assert_eq!(input.bytes_written(), 1);
@@ -1024,10 +1030,16 @@ fn partial_nonblocking_delivery_retains_exact_prefix_and_failure_certainty() {
         InputTransactionOutcome::Failed(OperationReceiptReason::PtyWriteFailed)
     );
     let step = input
-        .advance(&mut host, &fence(), &mut scanner, |bytes| {
-            assert_eq!(bytes, b"tatus\r");
-            PtyWriteOutcome::nonblocking(bytes.len(), Err(io::ErrorKind::WouldBlock.into()))
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |bytes| {
+                assert_eq!(bytes, b"tatus\r");
+                PtyWriteOutcome::nonblocking(bytes.len(), Err(io::ErrorKind::WouldBlock.into()))
+            },
+        )
         .unwrap();
     assert!(matches!(step, InputStep::Pending(_)));
     assert_eq!(input.bytes_written(), 1);
@@ -1049,20 +1061,32 @@ fn a_fresh_prompt_completes_once_across_write_chunks_and_output_mode_changes() {
     .unwrap();
     let mut written = Vec::new();
     let step = input
-        .advance(&mut host, &fence(), &mut scanner, |bytes| {
-            written.extend_from_slice(&bytes[..1]);
-            PtyWriteOutcome::nonblocking(bytes.len(), Ok(1))
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |bytes| {
+                written.extend_from_slice(&bytes[..1]);
+                PtyWriteOutcome::nonblocking(bytes.len(), Ok(1))
+            },
+        )
         .unwrap();
     assert!(matches!(step, InputStep::Pending(_)));
     let admitted = input.admitted_revision();
     assert!(admitted.is_some());
     host.ingest_output(&fence(), b"\x1b[?2004l").unwrap();
     let step = input
-        .advance(&mut host, &fence(), &mut scanner, |bytes| {
-            written.extend_from_slice(bytes);
-            PtyWriteOutcome::nonblocking(bytes.len(), Ok(bytes.len()))
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |bytes| {
+                written.extend_from_slice(bytes);
+                PtyWriteOutcome::nonblocking(bytes.len(), Ok(bytes.len()))
+            },
+        )
         .unwrap();
     let InputStep::Complete(transaction) = step else {
         panic!("input remained pending")
@@ -1102,17 +1126,27 @@ fn existing_conversation_prompt_names_a_draft_typed_before_its_first_byte() {
     .unwrap();
     assert!(matches!(
         input
-            .advance(&mut host, &fence(), &mut scanner, |bytes| {
-                PtyWriteOutcome::nonblocking(bytes.len(), Err(io::ErrorKind::WouldBlock.into()))
-            })
+            .advance(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                ProgramStatusRead::Settled,
+                |bytes| {
+                    PtyWriteOutcome::nonblocking(bytes.len(), Err(io::ErrorKind::WouldBlock.into()))
+                }
+            )
             .unwrap(),
         InputStep::Pending(_)
     ));
     host.record_controller_input(&fence()).unwrap();
     let InputStep::Complete(transaction) = input
-        .advance(&mut host, &fence(), &mut scanner, |_| {
-            panic!("a prompt must never merge into a person's draft")
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |_| panic!("a prompt must never merge into a person's draft"),
+        )
         .unwrap()
     else {
         panic!("refusal remained pending")
@@ -1140,17 +1174,27 @@ fn zero_byte_wait_rechecks_prompt_authority_before_delivery() {
     .unwrap();
     assert!(matches!(
         input
-            .advance(&mut host, &fence(), &mut scanner, |bytes| {
-                PtyWriteOutcome::nonblocking(bytes.len(), Err(io::ErrorKind::WouldBlock.into()))
-            })
+            .advance(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                ProgramStatusRead::Settled,
+                |bytes| {
+                    PtyWriteOutcome::nonblocking(bytes.len(), Err(io::ErrorKind::WouldBlock.into()))
+                }
+            )
             .unwrap(),
         InputStep::Pending(_)
     ));
     host.record_controller_input(&fence()).unwrap();
     let InputStep::Complete(transaction) = input
-        .advance(&mut host, &fence(), &mut scanner, |_| {
-            panic!("changed prompt authority must reject before delivery")
-        })
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |_| panic!("changed prompt authority must reject before delivery"),
+        )
         .unwrap()
     else {
         panic!("refusal remained pending")
@@ -1500,5 +1544,154 @@ fn draft_guarded_input_requires_its_negotiated_capability() {
             false,
         ),
         Err(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
+    );
+}
+
+const PROGRAM_BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07";
+const PROGRAM_IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
+
+/// The person's keys in a dialog the program reports open, each written as
+/// its own legacy byte frame after a decision that read the program's status
+/// as `read`, then whether a fresh brief is written after the program rests.
+fn fresh_brief_after_dialog_keys(
+    keys: &[&[u8]],
+    read: ProgramStatusRead,
+    provider_reports: &[AgentRuntimeObservation],
+) -> InputTransactionOutcome {
+    let mut session = ready_host(false);
+    let mut scanner = SubmitScanner::default();
+    let mut writes = Vec::new();
+    session.ingest_output(&fence(), PROGRAM_BLOCKED).unwrap();
+    for key in keys {
+        let mut input = PreparedInput::new(
+            &mut session,
+            &fence(),
+            PtyInput::Bytes(key),
+            ControllerInputEffect::DraftCapable,
+            InputAdmission::Ordinary,
+        )
+        .unwrap();
+        let step = input
+            .advance(&mut session, &fence(), &mut scanner, read, |bytes| {
+                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+            })
+            .unwrap();
+        assert!(matches!(
+            step,
+            InputStep::Complete(InputTransaction {
+                outcome: InputTransactionOutcome::Written,
+                ..
+            })
+        ));
+    }
+    for report in provider_reports {
+        session
+            .observe_agent_runtime_state(&fence(), *report)
+            .unwrap();
+    }
+    session.ingest_output(&fence(), PROGRAM_IDLE).unwrap();
+    let brief = fresh_prompt(b"the brief");
+    apply_recorded(
+        &mut session,
+        &mut scanner,
+        PtyInput::Structured(&brief),
+        admission(&brief),
+        &mut writes,
+    )
+}
+
+/// An arrow choosing an option and a bare Enter answer the dialog and begin
+/// no conversation, so the brief is written once the program rests. A second
+/// Up and Enter may be a recalled history entry reaching the provider's
+/// prompt (#902): a conversation the brief no longer starts.
+#[test]
+fn keys_that_only_answer_a_dialog_leave_a_fresh_brief_its_attempt() {
+    assert_eq!(
+        fresh_brief_after_dialog_keys(&[b"\x1b[B", b"\r"], ProgramStatusRead::Settled, &[]),
+        InputTransactionOutcome::Written
+    );
+    assert_eq!(
+        fresh_brief_after_dialog_keys(
+            &[b"\x1b[B", b"\r", b"\x1b[A", b"\r"],
+            ProgramStatusRead::Settled,
+            &[]
+        ),
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+    );
+}
+
+/// The Windows Host writes without applying the provider's output first, so
+/// the dialog it sees may already have closed: the same keys consume the
+/// brief's attempt, as any input did before.
+#[test]
+fn keys_decided_on_an_unsettled_read_consume_the_fresh_brief() {
+    assert_eq!(
+        fresh_brief_after_dialog_keys(&[b"\x1b[B", b"\r"], ProgramStatusRead::Unsettled, &[]),
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+    );
+}
+
+/// A dialog answer the provider then reports a turn for started that turn
+/// after all: the dialog had closed. The brief no longer has a fresh agent to
+/// brief, even once that turn ends.
+#[test]
+fn a_dialog_answer_that_started_a_turn_consumes_the_fresh_brief() {
+    assert_eq!(
+        fresh_brief_after_dialog_keys(
+            &[b"\x1b[B", b"\r"],
+            ProgramStatusRead::Settled,
+            &[
+                AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+                AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+            ],
+        ),
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+    );
+    assert_eq!(
+        fresh_brief_after_dialog_keys(
+            &[b"\x1b[B", b"\r"],
+            ProgramStatusRead::Settled,
+            &[AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent
+            )],
+        ),
+        InputTransactionOutcome::Written,
+        "a report of rest is no turn"
+    );
+}
+
+/// Every pass before the first byte settles a sender's write. Any other
+/// write settles only while the Host sees a dialog, and only then reads it.
+#[cfg(unix)]
+#[test]
+fn a_write_settles_before_it_decides_on_every_pass_that_wrote_nothing() {
+    let guarded = InputAdmission::DraftGuarded {
+        wait: Duration::from_secs(1),
+    };
+    let not_read = || -> bool { panic!("the Host is read only for a write it may settle") };
+    assert!(guarded.settles_before_write(true, not_read));
+    assert!(!guarded.settles_before_write(false, not_read));
+    assert!(InputAdmission::Ordinary.settles_before_write(true, || true));
+    assert!(!InputAdmission::Ordinary.settles_before_write(true, || false));
+    assert!(!InputAdmission::Ordinary.settles_before_write(false, not_read));
+}
+
+/// A write the settled output still holds back waits only for what remains
+/// of its budget, and refuses once that is spent.
+#[cfg(unix)]
+#[test]
+fn a_held_back_write_waits_only_for_what_remains_of_its_budget() {
+    let guarded = InputAdmission::DraftGuarded {
+        wait: Duration::from_secs(1),
+    };
+    assert_eq!(
+        guarded.remaining_host_wait(Duration::from_millis(400)),
+        Some(Duration::from_millis(600))
+    );
+    assert_eq!(guarded.remaining_host_wait(Duration::from_secs(1)), None);
+    assert_eq!(guarded.remaining_host_wait(Duration::from_secs(2)), None);
+    assert_eq!(
+        InputAdmission::Ordinary.remaining_host_wait(Duration::ZERO),
+        None
     );
 }

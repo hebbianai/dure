@@ -84,7 +84,7 @@ fn input_at_the_sign_in_screen_keeps_the_gate() {
         .apply_agent_state_report_at(sign_in_report(), Instant::now())
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(replay.agent_startup_gate(), Some(AgentStartupGate::Login));
 }

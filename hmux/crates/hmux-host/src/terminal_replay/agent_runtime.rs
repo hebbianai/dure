@@ -181,6 +181,18 @@ pub enum SubmitWrite {
     Admitted,
 }
 
+/// Whether the Host applied the program's readable output before deciding on
+/// a write, so the dialog it sees reported open (or closed) is the one the
+/// write's keys reached. Keys that answer a dialog keep a fresh brief's
+/// authority only when `Settled`: the dialog may have closed with its rest
+/// still unread otherwise. The Unix Host settles a write while it sees a
+/// dialog; the Windows Host never settles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProgramStatusRead {
+    Settled,
+    Unsettled,
+}
+
 /// What an accepted Enter answered, which decides what proves it was taken
 /// up. Ordered by how much that takes: a later submit never shortens the
 /// wait of an earlier one nothing has acknowledged.
@@ -276,6 +288,13 @@ pub enum ControllerDraftEdit {
     /// draft changed in a way the Host cannot count, but an empty line
     /// stays empty.
     EditedUncounted,
+}
+
+impl ControllerDraftEdit {
+    /// A key whose effect the Host cannot count, such as an arrow.
+    fn is_uncounted(self) -> bool {
+        matches!(self, Self::InsertedUncounted | Self::EditedUncounted)
+    }
 }
 
 /// One agent prompt across the attempts that send it again. A sender that
@@ -429,7 +448,7 @@ impl TerminalReplay {
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
         if acknowledges_input {
-            self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+            self.acknowledge_provider_report(working_observation);
         }
         // A repeated controller-submit remains a fresh acknowledgement even
         // when the projection is a no-op. Commit these related mutations only
@@ -472,7 +491,10 @@ impl TerminalReplay {
     /// the Host cannot count what that input put into the line. Such input
     /// never empties the line, so no held prompt is released.
     pub fn record_controller_input(&mut self) {
-        self.apply_controller_draft_edit(ControllerDraftEdit::InsertedUncounted);
+        self.apply_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        );
     }
 
     /// Records one accepted edit of the unsubmitted line. This is
@@ -487,16 +509,25 @@ impl TerminalReplay {
     pub fn record_controller_draft_edit(
         &mut self,
         edit: ControllerDraftEdit,
+        read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        self.apply_controller_draft_edit(edit);
+        self.apply_controller_draft_edit(edit, read);
         if !self.unsubmitted_controller_draft.is_empty() || !self.held_agent_prompts.release() {
             return Ok(None);
         }
         self.republish_presentation()
     }
 
-    fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit) {
-        self.record_controller_write();
+    fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit, read: ProgramStatusRead) {
+        // An uncounted key while the program reports a dialog, read settled,
+        // chooses in that dialog (an arrow picking an option), which begins
+        // no conversation, so a fresh agent's brief keeps its one attempt.
+        if !(edit.is_uncounted()
+            && read == ProgramStatusRead::Settled
+            && self.program_reports_blocked())
+        {
+            self.record_controller_write();
+        }
         let before = self.unsubmitted_controller_draft;
         let after = before.apply(edit);
         self.unsubmitted_controller_draft = after;
@@ -744,11 +775,29 @@ impl TerminalReplay {
     pub fn record_controller_submit(
         &mut self,
         write: SubmitWrite,
+        read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
-        self.record_controller_write();
+        let provider_reports_turns = self.pending_turn_completion.is_some()
+            || self.agent_runtime_state.as_ref().is_some_and(|state| {
+                matches!(
+                    state.source,
+                    AgentRuntimeStateSource::ProviderEvent
+                        | AgentRuntimeStateSource::OrchestrationEvent
+                )
+            });
+        // Nor does an Enter that answers the program's dialog, where the
+        // provider reports any turn it does start (see
+        // `acknowledge_provider_report`). Elsewhere the submit becomes the
+        // runtime's working state, which no fresh brief waits through.
+        if !(submitted == SubmittedInput::DialogAnswer
+            && read == ProgramStatusRead::Settled
+            && provider_reports_turns)
+        {
+            self.record_controller_write();
+        }
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
         // the turn it starts has its own reports to answer an earlier Escape.
@@ -757,15 +806,7 @@ impl TerminalReplay {
         // next attempts meet the turn it starts instead.
         let released = self.held_agent_prompts.release();
         self.interrupt_requested = false;
-        if self.pending_turn_completion.is_some()
-            || self.agent_runtime_state.as_ref().is_some_and(|state| {
-                matches!(
-                    state.source,
-                    AgentRuntimeStateSource::ProviderEvent
-                        | AgentRuntimeStateSource::OrchestrationEvent
-                )
-            })
-        {
+        if provider_reports_turns {
             // A submit starts a new work boundary even if its provider begin
             // report is lost. An older completion cannot acknowledge it, but
             // the turn's own end must still be able to say it stopped.
@@ -832,5 +873,20 @@ impl TerminalReplay {
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
+    }
+
+    /// A provider or orchestration report applied after the submit, which
+    /// acknowledges it. When a dialog answer is what waits, a report of a
+    /// turn (working, or a turn completed) says that Enter started one after
+    /// all: the dialog had closed, so the person began a conversation, and
+    /// the authority the answer left a fresh brief is consumed.
+    pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool) {
+        if reports_turn
+            && self.pending_controller_input.unacknowledged_submit()
+                == Some(SubmittedInput::DialogAnswer)
+        {
+            self.record_controller_write();
+        }
+        self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
     }
 }

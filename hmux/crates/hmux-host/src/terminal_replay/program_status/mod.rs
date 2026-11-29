@@ -7,8 +7,9 @@
 //! provider's lifecycle, activity, attention or completed turns, and they are
 //! published only beside a running agent. The Host reads them in three places,
 //! all through `TerminalReplay::program_state`:
-//! - while the program reports `blocked`, agent prompts and draft-guarded
-//!   input wait instead of answering its dialog
+//! - while the program reports `blocked`, nothing admitted for a sender
+//!   answers its dialog: a prompt to a running conversation refuses, and a
+//!   fresh brief and draft-guarded input wait
 //!   (`TerminalReplay::program_reports_blocked`);
 //! - during a turn it admits a prompt only while the program says `working`;
 //! - the person's bare Enter while the program reports `blocked` answers that
@@ -167,7 +168,8 @@ impl TerminalReplay {
     /// still answers the dialog: what the person types, and also `dure
     /// enter` and `hmux send-keys` (#910). It reads the record whether or not
     /// an agent is observed, since holding writes back is its only use here.
-    pub(super) fn program_reports_blocked(&self) -> bool {
+    #[must_use]
+    pub fn program_reports_blocked(&self) -> bool {
         self.program_state() == Some(ProgramStatusState::Blocked)
     }
 

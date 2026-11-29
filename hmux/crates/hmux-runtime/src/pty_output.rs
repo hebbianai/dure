@@ -47,14 +47,13 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
         let read = read_pty_output(&state, &mut pty_io, input.is_some());
         drop(pty_io);
         drop(input);
-        let mut reports = OutputReports::default();
+        let mut reports = OutputReports::new(&state);
         match read {
             OutputRead::Applied(publication) => publication.publish(&state, &mut reports),
             OutputRead::MutationStopped(stop) => reports.push(OutputReport::MutationStopped(stop)),
             OutputRead::Discarded | OutputRead::Idle => {}
             OutputRead::Closed => break,
         }
-        reports.report(&state);
     }
 }
 
@@ -67,12 +66,13 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
 /// decision then misses what it wrote during the last read.
 ///
 /// The caller holds the input frame, so what the reads leave to report goes
-/// to `reports`, to report once it lets the frame go; see `OutputReport`.
+/// to `reports`, which report once the caller lets the frame go; see
+/// `OutputReport`.
 #[cfg(feature = "terminal-state-stream")]
 pub(super) fn settle_pty_output<'a>(
     state: &'a ServerState,
     mut pty_io: MutexGuard<'a, pty_io::PtyIo>,
-    reports: &mut OutputReports,
+    reports: &mut OutputReports<'_>,
 ) -> MutexGuard<'a, pty_io::PtyIo> {
     for _ in 0..MAX_SETTLE_READS {
         match read_pty_output(state, &mut pty_io, true) {
@@ -205,7 +205,7 @@ impl OutputPublication<'_> {
     /// its terminal records and the viewport's dirty mark), then wakes a
     /// write waiting on the program's status. Only leaf locks are taken, so
     /// an input frame may be held. What the read degraded goes to `reports`.
-    fn publish(self: Box<Self>, state: &ServerState, reports: &mut OutputReports) {
+    fn publish(self: Box<Self>, state: &ServerState, reports: &mut OutputReports<'_>) {
         let Self {
             ingested,
             #[cfg(feature = "terminal-state-stream")]
@@ -263,24 +263,37 @@ impl OutputPublication<'_> {
     }
 }
 
-/// What reads leave to report, in read order; see `OutputReport`.
-#[derive(Default)]
-#[must_use = "output reports retire viewport attachments once no input frame is held"]
-pub(super) struct OutputReports(Vec<OutputReport>);
+/// What reads leave to report, in read order. Each is reported when this is
+/// dropped: its owner drops it holding no input frame and no PTY I/O lock
+/// (see `OutputReport`), and a panic that unwinds past it still reports, so
+/// no Final retirement is lost.
+pub(super) struct OutputReports<'a> {
+    state: &'a ServerState,
+    reports: Vec<OutputReport>,
+}
 
-impl OutputReports {
-    fn push(&mut self, report: OutputReport) {
-        self.0.push(report);
+impl<'a> OutputReports<'a> {
+    pub(super) fn new(state: &'a ServerState) -> Self {
+        Self {
+            state,
+            reports: Vec::new(),
+        }
     }
 
+    fn push(&mut self, report: OutputReport) {
+        self.reports.push(report);
+    }
+}
+
+impl Drop for OutputReports<'_> {
     /// Records each diagnostic and retires the viewport attachments it
-    /// affects. Called holding no input frame and no PTY I/O lock.
-    pub(super) fn report(self, state: &ServerState) {
-        for report in self.0 {
+    /// affects.
+    fn drop(&mut self) {
+        for report in self.reports.drain(..) {
             match report {
                 #[cfg(feature = "terminal-state-stream")]
-                OutputReport::Degraded(degradation) => degradation.report(state),
-                OutputReport::MutationStopped(stop) => stop.report(state),
+                OutputReport::Degraded(degradation) => degradation.report(self.state),
+                OutputReport::MutationStopped(stop) => stop.report(self.state),
             }
         }
     }

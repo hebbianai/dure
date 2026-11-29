@@ -33,7 +33,7 @@ fn semantic_idle_age_is_live_only_and_passive_output_does_not_reset_it() {
     replay.agent_runtime_state.as_mut().unwrap().revision = u64::MAX;
     replay.record_controller_input();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     assert!(
         replay
@@ -104,7 +104,7 @@ fn semantic_idle_age_survives_observers_but_not_activity_or_acknowledged_input()
         "a repeated idle report cannot erase a draft"
     );
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(replay.semantic_idle_ms_at(later), None);
     replay.apply_agent_state_report_at(waiting, later).unwrap();
@@ -137,7 +137,7 @@ fn existing_conversation_prompt_commits_written_submit_and_rearms_on_provider_wa
     replay.record_controller_input();
     assert!(
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap()
             .is_none()
     );
@@ -183,7 +183,7 @@ fn provider_acknowledgement_preserves_a_newer_unsubmitted_draft() {
         let (mut replay, _) = provider_ready_for_agent_prompt();
         replay.record_controller_input();
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         replay.record_controller_input();
         replay
@@ -194,7 +194,7 @@ fn provider_acknowledgement_preserves_a_newer_unsubmitted_draft() {
             "provider progress cannot consume a newer draft"
         );
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         replay
             .apply_agent_state_report(state_report(activity, AgentRuntimeAttention::None, false))
@@ -213,7 +213,7 @@ fn input_acknowledgement_advances_revision_without_inventing_a_completed_turn() 
         let now = Instant::now();
         replay.record_controller_input();
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         let mut report = state_report(
             AgentRuntimeActivity::Waiting,
@@ -274,7 +274,7 @@ fn exhausted_input_acknowledgement_preserves_pending_input_and_completion_state(
         let before_ids = replay.accepted_turn_completion_ids.clone();
         replay.record_controller_input();
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         let before = replay.agent_runtime_state().cloned();
         let mut report = state_report(
@@ -315,7 +315,7 @@ fn snapshot_fenced_report_cannot_acknowledge_intervening_submit() {
     });
     replay.record_controller_input();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(
         replay.apply_agent_state_report(report).unwrap(),
@@ -357,7 +357,7 @@ fn delayed_completion_settlement_cannot_acknowledge_a_later_submit() {
     replay.record_controller_input();
     assert!(
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap()
             .is_none()
     );
@@ -392,7 +392,7 @@ fn submit_preserves_semantic_activity_attention_and_deadline() {
     replay.record_controller_input();
     assert!(
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap()
             .is_none()
     );
@@ -415,7 +415,7 @@ fn submit_preserves_semantic_activity_attention_and_deadline() {
     );
     replay.record_controller_input();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     assert_eq!(replay.agent_runtime_state(), Some(&attention));
 }
@@ -432,7 +432,7 @@ fn orchestration_activity_has_the_same_authority_over_controller_input() {
     replay.record_controller_input();
     assert!(
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap()
             .is_none()
     );
@@ -484,7 +484,7 @@ fn unsubmitted_controller_draft_is_released_by_any_submit_but_not_by_provider_pr
     shell.record_controller_input();
     assert!(shell.has_unsubmitted_controller_draft());
     shell
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     assert!(!shell.has_unsubmitted_controller_draft());
     assert!(shell.has_pending_controller_input());
@@ -494,7 +494,7 @@ fn unsubmitted_controller_draft_is_released_by_any_submit_but_not_by_provider_pr
         replay.record_controller_input();
         assert!(replay.has_unsubmitted_controller_draft());
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         assert!(
             replay.has_pending_controller_input(),
@@ -518,7 +518,7 @@ fn unsubmitted_controller_draft_is_released_by_any_submit_but_not_by_provider_pr
             "control-only traffic cannot erase a draft"
         );
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         assert!(!replay.has_unsubmitted_controller_draft());
     }
@@ -563,10 +563,10 @@ fn a_draft_typed_and_erased_again_releases_both_input_facts() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let target = existing_conversation_prompt_target();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(2))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(2), ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
         .unwrap();
     assert!(replay.has_unsubmitted_controller_draft());
     assert!(replay.has_pending_controller_input());
@@ -576,7 +576,7 @@ fn a_draft_typed_and_erased_again_releases_both_input_facts() {
     );
 
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
         .unwrap();
     assert!(!replay.has_unsubmitted_controller_draft());
     assert!(!replay.has_pending_controller_input());
@@ -594,10 +594,13 @@ fn a_draft_typed_and_erased_again_releases_both_input_facts() {
 
     // Erasing an empty line, or moving its cursor, changes nothing.
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(3), ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::EditedUncounted)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::EditedUncounted,
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     assert!(!replay.has_pending_controller_input());
     assert_eq!(
@@ -617,10 +620,12 @@ fn a_draft_the_host_cannot_count_waits_for_a_submit() {
         let (mut replay, _) = provider_ready_for_agent_prompt();
         let target = existing_conversation_prompt_target();
         for edit in &edits {
-            replay.record_controller_draft_edit(*edit).unwrap();
+            replay
+                .record_controller_draft_edit(*edit, ProgramStatusRead::Settled)
+                .unwrap();
         }
         replay
-            .record_controller_draft_edit(Erased(usize::MAX))
+            .record_controller_draft_edit(Erased(usize::MAX), ProgramStatusRead::Settled)
             .unwrap();
         assert!(replay.has_unsubmitted_controller_draft(), "{edits:?}");
         assert_eq!(
@@ -629,7 +634,7 @@ fn a_draft_the_host_cannot_count_waits_for_a_submit() {
             "{edits:?}"
         );
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
         assert!(!replay.has_unsubmitted_controller_draft());
         replay
@@ -649,19 +654,19 @@ fn erasing_a_draft_typed_after_a_submit_keeps_waiting_for_the_provider() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let target = existing_conversation_prompt_target();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
         .unwrap();
     assert!(
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap()
             .is_none()
     );
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
         .unwrap();
     assert!(!replay.has_unsubmitted_controller_draft());
     assert!(
@@ -688,13 +693,13 @@ fn erasing_a_draft_typed_after_a_submit_keeps_waiting_for_the_provider() {
 fn provider_acknowledgement_during_a_draft_settles_the_earlier_submit() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
         .unwrap();
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -706,7 +711,7 @@ fn provider_acknowledgement_during_a_draft_settles_the_earlier_submit() {
         "provider progress cannot consume a newer draft"
     );
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
         .unwrap();
     assert!(
         !replay.has_pending_controller_input(),
@@ -736,7 +741,7 @@ fn unsent_input_counts_each_prompt_it_holds_once_until_a_submit_releases_them() 
     );
 
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(5))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(5), ProgramStatusRead::Settled)
         .unwrap();
     let one = replay
         .hold_agent_prompt(first, 1_000)
@@ -759,14 +764,14 @@ fn unsent_input_counts_each_prompt_it_holds_once_until_a_submit_releases_them() 
     assert_eq!(replay.semantic_idle_ms_at(Instant::now()), None);
 
     let submitted = replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap()
         .expect("a submit that releases held prompts republishes");
     assert_eq!(submitted.held_prompts, None);
     assert_eq!(submitted.revision, two.revision + 1);
 
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
         .unwrap();
     let again = replay.hold_agent_prompt(first, 90_000).unwrap().unwrap();
     assert_eq!(
@@ -781,18 +786,21 @@ fn erasing_unsent_input_releases_the_prompts_it_held() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let prompt = AgentPromptKey::of(b"prompt");
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(2))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(2), ProgramStatusRead::Settled)
         .unwrap();
     replay.hold_agent_prompt(prompt, 5).unwrap().unwrap();
     assert_eq!(
         replay
-            .record_controller_draft_edit(ControllerDraftEdit::Erased(1))
+            .record_controller_draft_edit(
+                ControllerDraftEdit::Erased(1),
+                ProgramStatusRead::Settled
+            )
             .unwrap(),
         None,
         "a character remains"
     );
     let released = replay
-        .record_controller_draft_edit(ControllerDraftEdit::Erased(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
         .unwrap()
         .expect("an empty line releases them");
     assert_eq!(released.held_prompts, None);
@@ -809,13 +817,16 @@ fn input_the_host_cannot_count_holds_prompts_until_a_submit() {
         .unwrap();
     assert_eq!(
         replay
-            .record_controller_draft_edit(ControllerDraftEdit::Erased(usize::MAX))
+            .record_controller_draft_edit(
+                ControllerDraftEdit::Erased(usize::MAX),
+                ProgramStatusRead::Settled
+            )
             .unwrap(),
         None
     );
     assert_eq!(
         replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter)
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap()
             .unwrap()
             .held_prompts,
@@ -827,7 +838,7 @@ fn input_the_host_cannot_count_holds_prompts_until_a_submit() {
 fn held_prompts_survive_runtime_reports_but_not_the_agent() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
         .unwrap();
     replay
         .hold_agent_prompt(AgentPromptKey::of(b"prompt"), 7)
@@ -851,7 +862,7 @@ fn held_prompts_survive_runtime_reports_but_not_the_agent() {
 fn a_full_count_stops_growing_instead_of_counting_retries() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1))
+        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
         .unwrap();
     for index in 0..1024_u32 {
         replay

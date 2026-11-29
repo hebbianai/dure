@@ -45,11 +45,9 @@ use crate::local_protocol::{
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
     AgentPromptKey, AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
-    ControllerDraftEdit, SubmitWrite,
+    ControllerDraftEdit, ProgramStatusRead, SubmitWrite,
 };
-use agent_runtime::{
-    ControllerDraft, HeldAgentPrompts, InputAcknowledgement, PendingControllerInput,
-};
+use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
 pub use execution_location::ExecutionLocationObservation;
 use std::time::{Duration, Instant};
@@ -1295,10 +1293,18 @@ impl TerminalReplay {
 
     #[must_use]
     pub fn agent_prompt_admission(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
-        if self.has_pending_controller_input()
-            || (target.is_fresh() && self.fresh_agent_prompt_consumed)
-        {
+        if target.is_fresh() && self.fresh_agent_prompt_consumed {
             return AgentPromptAdmission::Refused;
+        }
+        if self.has_pending_controller_input() {
+            // While the program reports a dialog, the person's keys answer it,
+            // and its rest settles a bare Enter that did. A fresh brief waits
+            // through that instead of giving up its one attempt.
+            return if target.is_fresh() && self.program_reports_blocked() {
+                AgentPromptAdmission::Pending
+            } else {
+                AgentPromptAdmission::Refused
+            };
         }
         if self.provider_conversation_identity.is_none() {
             if let AgentPromptTarget::ProcessObservedFreshAgent {
@@ -1498,7 +1504,7 @@ impl TerminalReplay {
                     report,
                 });
                 if acknowledges_input {
-                    self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+                    self.acknowledge_provider_report(true);
                 }
                 // A completed turn is past any question or approval it
                 // asked. Its projected gate ends when the completion settles.
@@ -1563,6 +1569,8 @@ impl TerminalReplay {
         let acknowledges_input = settle_identified_completion
             && report.expected_observation.is_none()
             && (!report.background_work || report.activity != AgentRuntimeActivity::Working);
+        let reports_turn =
+            report.activity == AgentRuntimeActivity::Working || report.turn_completed;
         let previous_progress = self.agent_progress.clone();
         self.observe_progress(report.progress.as_ref(), now)?;
         let projection = self
@@ -1595,7 +1603,7 @@ impl TerminalReplay {
         // A snapshot-fenced read or delayed settlement cannot acknowledge input
         // accepted since the original observation. Only a new semantic event can.
         if acknowledges_input {
-            self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+            self.acknowledge_provider_report(reports_turn);
         }
         if projection.is_some() {
             if let Some(completion_id) = completion_id {

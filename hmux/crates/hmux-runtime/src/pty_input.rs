@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use hmux_host::local_protocol::{FrameBody, OperationReceiptReason};
+use hmux_host::terminal_replay::ProgramStatusRead;
 
 use crate::controller_input_effect::ControllerInputEffect;
 pub(crate) use crate::input_transaction::{InputAdmission, PtyInput};
@@ -54,8 +55,11 @@ pub(crate) fn apply_pty_input(
         if let Some(refused) = wait_for_host_admission(state, &admission, started)? {
             return Ok(refused);
         }
+        // What the settle degraded is reported when `output_reports` drops,
+        // after `apply_serialized_input` released the input frame (see
+        // `OutputReport`), even if it panics.
         #[cfg(feature = "terminal-state-stream")]
-        let mut output_reports = super::pty_output::OutputReports::default();
+        let mut output_reports = super::pty_output::OutputReports::new(state);
         let applied = apply_serialized_input(
             state,
             input,
@@ -67,14 +71,32 @@ pub(crate) fn apply_pty_input(
             #[cfg(feature = "terminal-state-stream")]
             &mut output_reports,
         );
-        // The input frame is released: what the settle degraded may now
-        // retire viewport attachments (see `OutputReport`).
         #[cfg(feature = "terminal-state-stream")]
-        output_reports.report(state);
+        drop(output_reports);
         if let Some(application) = applied? {
             return Ok(application);
         }
+        // Still waiting once the settled output was read. A spent budget
+        // refuses as a wait that ran out, so the wait never runs past the
+        // sender's budget. A pass that found the write admitted still writes,
+        // even when that pass itself ends after the budget.
+        #[cfg(feature = "terminal-state-stream")]
+        if admission
+            .remaining_host_wait(started.elapsed())
+            .is_none()
+        {
+            return refuse_wait(
+                state,
+                &admission,
+                crate::agent_prompt_admission::AgentPromptWaitOutcome::TimedOut,
+            );
+        }
     }
+}
+
+fn host_exiting(state: &ServerState) -> bool {
+    state.termination_requested.load(Ordering::Acquire)
+        || state.provider_exit_observed.load(Ordering::Acquire)
 }
 
 /// Waits, outside the PTY writer and within what remains of the sender's
@@ -99,14 +121,10 @@ fn wait_for_host_admission(
     let Some(wait) = admission.host_wait() else {
         return Ok(None);
     };
-    let host_exiting = || {
-        state.termination_requested.load(Ordering::Acquire)
-            || state.provider_exit_observed.load(Ordering::Acquire)
-    };
     let waited = state
         .agent_prompt_admission
         .wait(wait.saturating_sub(started.elapsed()), || {
-            if host_exiting() {
+            if host_exiting(state) {
                 return Ok(AgentPromptAdmission::Refused);
             }
             let host = lock(&state.host)?;
@@ -117,20 +135,27 @@ fn wait_for_host_admission(
     if waited == AgentPromptWaitOutcome::Ready {
         return Ok(None);
     }
+    refuse_wait(state, admission, waited).map(Some)
+}
+
+/// A write whose Host wait did not end ready: why it was not written, with
+/// the prompts an unsubmitted draft now holds published.
+#[cfg(feature = "terminal-state-stream")]
+fn refuse_wait(
+    state: &ServerState,
+    admission: &InputAdmission,
+    waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
+) -> Result<InputApplication> {
     let mut host = lock(&state.host)?;
-    let (reason, held) = admission.wait_refusal(&mut host, &state.fence, waited, host_exiting());
+    let (reason, held) =
+        admission.wait_refusal(&mut host, &state.fence, waited, host_exiting(state));
     let controller_generation = host.controller_generation();
     if let Some(runtime_state) = held {
         let _publish_order = lock(&state.publish_order)?;
         drop(host);
         state.broadcast_ordered(FrameBody::AgentRuntimeState(runtime_state));
     }
-    Ok(Some(failed_application(
-        controller_generation,
-        None,
-        reason,
-        None,
-    )))
+    Ok(failed_application(controller_generation, None, reason, None))
 }
 
 /// Writes one input frame under the whole-frame serialization. Returns `None`
@@ -145,33 +170,48 @@ fn apply_serialized_input(
     admission: &InputAdmission,
     requested_controller_generation: Option<u64>,
     #[cfg(feature = "terminal-state-stream")] timing_correlation: Option<InputTimingCorrelation>,
-    #[cfg(feature = "terminal-state-stream")] output_reports: &mut super::pty_output::OutputReports,
+    #[cfg(feature = "terminal-state-stream")] output_reports: &mut super::pty_output::OutputReports<
+        '_,
+    >,
 ) -> Result<Option<InputApplication>> {
     let _input = lock_pty_writer_preserving_liveness(&state.pty_input_serial, "input frame");
     let mut prepared: Option<PreparedInput<'_>> = None;
     let mut mutation_generation = requested_controller_generation;
-    // Only the frame's first pass settles: a later pass follows a partial
-    // write or a reply flush that waited for POLLOUT, and the output loop
-    // keeps applying output meanwhile.
-    #[cfg(feature = "terminal-state-stream")]
-    let mut settle = admission.settles_provider_output();
     loop {
         let before_first_byte = prepared
             .as_ref()
             .is_none_or(|input| input.bytes_written() == 0);
         let mut writer = lock_pty_writer_preserving_liveness(&state.pty_io, "input");
+        // Read under the PTY I/O lock, which keeps output from being applied
+        // between this read and the decision. The Host lock follows it here
+        // as everywhere on the input path.
         #[cfg(feature = "terminal-state-stream")]
-        let settled = std::mem::take(&mut settle);
+        let settled = admission.settles_before_write(before_first_byte, || {
+            state
+                .host
+                .lock()
+                .ok()
+                .and_then(|host| host.program_reports_blocked(&state.fence).ok())
+                .unwrap_or(false)
+        });
         #[cfg(feature = "terminal-state-stream")]
         if settled {
             writer = super::pty_output::settle_pty_output(state, writer, output_reports);
         }
+        // Only a settled read lets keys keep a fresh brief's authority as a
+        // dialog's answer.
+        #[cfg(feature = "terminal-state-stream")]
+        let read = if settled {
+            ProgramStatusRead::Settled
+        } else {
+            ProgramStatusRead::Unsettled
+        };
+        #[cfg(not(feature = "terminal-state-stream"))]
+        let read = ProgramStatusRead::Unsettled;
         let mut host = lock(&state.host)?;
         let controller_generation = host.controller_generation();
         let generation = *mutation_generation.get_or_insert(controller_generation);
-        let refusal = if state.termination_requested.load(Ordering::Acquire)
-            || state.provider_exit_observed.load(Ordering::Acquire)
-        {
+        let refusal = if host_exiting(state) {
             Some((OperationReceiptReason::HostExiting, None))
         } else {
             host.admit_mutation(&state.fence, generation)
@@ -249,7 +289,7 @@ fn apply_serialized_input(
             .expect("input was prepared under the I/O lock");
         let step = {
             let mut scanner = lock(&state.controller_submit)?;
-            prepared.advance(&mut host, &state.fence, &mut scanner, |bytes| {
+            prepared.advance(&mut host, &state.fence, &mut scanner, read, |bytes| {
                 PtyWriteOutcome::nonblocking(bytes.len(), writer.write_input(bytes))
             })
         };

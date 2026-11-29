@@ -205,7 +205,7 @@ fn submitted_input_without_a_new_begin_cannot_be_acknowledged_by_old_completion(
         .apply_agent_state_report_at(causal(1, "old-work", false), now)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "old-work", true), now)
@@ -235,7 +235,7 @@ fn a_submit_that_starts_no_turn_cannot_hold_the_ended_turn_working() {
             .unwrap();
         for _ in 0..submits {
             replay
-                .record_controller_submit(SubmitWrite::OrdinaryEnter)
+                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
                 .unwrap();
         }
         replay
@@ -261,7 +261,7 @@ fn input_submitted_during_a_turn_is_acknowledged_only_by_the_turn_it_starts() {
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "turn", true), now)
@@ -300,7 +300,7 @@ fn a_queued_prompt_starting_inside_the_settle_window_never_shows_waiting() {
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "turn", true), now)
@@ -333,7 +333,7 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
         .apply_agent_state_report_at(causal(2, "turn", false), now)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay
         .apply_agent_state_report_at(causal(3, "old-turn", true), now)
@@ -349,7 +349,7 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     let mut unknown = causal(2, "unknown", false);
     unknown.causality = None;
@@ -368,7 +368,7 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
         .apply_agent_state_report_at(causal(1, "turn", false), now)
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay
         .apply_agent_state_report_at(causal(2, "turn", true), now)
@@ -544,7 +544,7 @@ fn first_causal_bootstrap_cannot_acknowledge_submitted_input() {
         )
         .unwrap();
     replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter)
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     let mut bootstrap = causal(1, "bootstrap", false);
     bootstrap.activity = AgentRuntimeActivity::Waiting;

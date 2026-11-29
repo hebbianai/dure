@@ -281,21 +281,35 @@ impl SubmitScanner {
     }
 }
 
+/// One accepted PTY prefix of an input frame, and where it falls in it.
+pub(crate) struct WrittenPrefix<'a> {
+    pub(crate) bytes: &'a [u8],
+    /// An earlier prefix of the same frame was written before it.
+    pub(crate) continues_frame: bool,
+    /// It ends the frame.
+    pub(crate) completes_frame: bool,
+}
+
 /// Applies the semantic effects of one accepted draft-capable PTY prefix of
-/// input `admission` let through. Unix and Windows call this for complete
-/// and partial writes while holding their serialized writer and Host state.
+/// input `admission` let through, decided on a `read` of the program's
+/// status. Unix and Windows call this for complete and partial writes while
+/// holding their serialized writer and Host state.
 pub(crate) fn fold_written_input_prefix(
     host: &mut hmux_host::session_host::SessionHost,
     fence: &hmux_host::local_protocol::SessionFence,
     scanner: &mut SubmitScanner,
-    bytes: &[u8],
-    continues_frame: bool,
-    completes_frame: bool,
+    prefix: WrittenPrefix<'_>,
     admission: &InputAdmission,
+    read: hmux_host::terminal_replay::ProgramStatusRead,
 ) -> Result<
     Option<hmux_host::local_protocol::AgentRuntimeStateProjection>,
     hmux_host::session_host::SessionHostError,
 > {
+    let WrittenPrefix {
+        bytes,
+        continues_frame,
+        completes_frame,
+    } = prefix;
     // Legacy byte input has no typed Key intent. A whole frame that is one
     // keypress that cannot insert text (a bare Escape, an arrow, Backspace,
     // Ctrl+C...) outside paste is that key, not typed text. It carries no
@@ -304,7 +318,7 @@ pub(crate) fn fold_written_input_prefix(
     if !continues_frame && completes_frame {
         if let Some(fold) = scanner.non_inserting_key_fold(bytes) {
             return match fold {
-                DraftFold::Edit(edit) => host.record_controller_draft_edit(fence, edit),
+                DraftFold::Edit(edit) => host.record_controller_draft_edit(fence, edit, read),
                 DraftFold::InterruptRequest => {
                     host.record_controller_interrupt_request(fence)?;
                     Ok(None)
@@ -317,16 +331,21 @@ pub(crate) fn fold_written_input_prefix(
         }
     }
     let scan = scanner.observe_chunk(bytes, continues_frame);
+    // A submit and each draft edit record their own write, and the Host
+    // decides whether it consumes fresh-prompt authority (a key answering a
+    // program's dialog does not). Only a write with neither is recorded here.
     let mut runtime_state = if scan.submitted {
-        host.record_controller_submit(fence, admission.submit_write(scan.text_before_submit))?
+        host.record_controller_submit(fence, admission.submit_write(scan.text_before_submit), read)?
     } else {
-        host.record_controller_write(fence)?;
+        if scan.edits.is_empty() {
+            host.record_controller_write(fence)?;
+        }
         None
     };
     // Each projection is the Host's whole current state, so the newest one
     // supersedes any earlier one from the same chunk.
     for edit in scan.edits {
-        if let Some(projection) = host.record_controller_draft_edit(fence, edit)? {
+        if let Some(projection) = host.record_controller_draft_edit(fence, edit, read)? {
             runtime_state = Some(projection);
         }
     }
