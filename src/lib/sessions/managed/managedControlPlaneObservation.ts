@@ -11,13 +11,22 @@
 // 경계 보증(AGENTS 검토 기준)이 캐시로 약화되면 안 된다.
 
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
+import { isRuntimeStateInBindingGeneration } from "@/lib/agents/agentRuntimeLiveness";
 import {
 	exactHmuxSessionTargetKey,
 	foundExactHmuxSessions,
 	inspectHmuxSessionsExact,
 } from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { isHmuxProviderSessionSourceBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
-import type { HmuxExactSessionTarget, HmuxSessionSummary } from "@/lib/ipc";
+import type {
+	HmuxExactSessionInspectionResult,
+	HmuxExactSessionTarget,
+	HmuxSessionSummary,
+} from "@/lib/ipc";
+import {
+	createSampledSessionAgentRuntimeObservations,
+	type SessionAgentRuntimeSample,
+} from "@/lib/sessions/runtime/sampledSessionAgentRuntimeObservations";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import {
 	assessDesktopVisibilityLeases,
@@ -25,6 +34,12 @@ import {
 } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { useStore } from "@/store";
+import type { AgentRuntimeBindingV1 } from "@/types";
+
+type ManagedAgentBinding = Extract<
+	AgentRuntimeBindingV1,
+	{ runtime: "hmux_managed_v1" }
+>;
 
 export interface ManagedControlPlaneObservation {
 	sessions: HmuxSessionSummary[];
@@ -34,9 +49,50 @@ export interface ManagedControlPlaneObservation {
 /** 두 서비스의 5초 틱이 같은 창에서 겹칠 때만 공유되도록 주기의 절반 이하. */
 export const MANAGED_OBSERVATION_SHARE_MS = 2_500;
 
+/** How long a pass vouches for the Agents' Host states it found. A pass runs
+ * every 5 s, but the maintenance lane may hold one up to 60 s behind
+ * interaction; the observation outlives that, then lapses. */
+export const MANAGED_OBSERVATION_FRESHNESS_MS = 90_000;
+
+const agentRuntimeObservations = createSampledSessionAgentRuntimeObservations({
+	begin: (sessionId) =>
+		useStore.getState().beginSessionAgentRuntimeObservation(sessionId),
+	freshnessMs: MANAGED_OBSERVATION_FRESHNESS_MS,
+});
+
+/** The Host runtime states an inspection carries, split by what the pass can
+ * vouch for. A state in a registered Agent's binding generation is observed,
+ * the rule the Agent's semantic stream follows, so a reconnecting stream does
+ * not leave a live Agent reading Status unavailable (#819). Every other state
+ * only converges. */
+function inspectedRuntimeStates(
+	results: readonly HmuxExactSessionInspectionResult[],
+	agentBindings: ReadonlyMap<string, ManagedAgentBinding>,
+): {
+	observed: SessionAgentRuntimeSample[];
+	converged: SessionAgentRuntimeSample[];
+} {
+	const observed: SessionAgentRuntimeSample[] = [];
+	const converged: SessionAgentRuntimeSample[] = [];
+	for (const result of results) {
+		if (result.outcome !== "found" || !result.agentRuntimeState) continue;
+		const sample = {
+			sessionId: result.session.sessionId,
+			state: result.agentRuntimeState,
+		};
+		const binding = agentBindings.get(exactHmuxSessionTargetKey(result.session));
+		const vouched =
+			binding !== undefined &&
+			isRuntimeStateInBindingGeneration(binding, sample.state);
+		(vouched ? observed : converged).push(sample);
+	}
+	return { observed, converged };
+}
+
 async function fetchObservation() {
 	const state = useStore.getState();
 	const targets = new Map<string, HmuxExactSessionTarget>();
+	const agentBindings = new Map<string, ManagedAgentBinding>();
 	for (const agent of state.agents) {
 		const binding = agent.runtimeBinding;
 		if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "local") {
@@ -46,7 +102,9 @@ async function fetchObservation() {
 			sessionId: binding.sessionId,
 			workspaceId: binding.workspaceId,
 		};
-		targets.set(exactHmuxSessionTargetKey(target), target);
+		const key = exactHmuxSessionTargetKey(target);
+		targets.set(key, target);
+		agentBindings.set(key, binding);
 	}
 	for (const layout of Object.values(state.layouts)) {
 		for (const panel of panelsFromLayout(layout)) {
@@ -76,11 +134,7 @@ async function fetchObservation() {
 	// window that missed one (a pane read as waiting through a whole turn,
 	// 2026-09-14, #840). The store's revision fence keeps a stale probe from
 	// moving anything backwards.
-	const runtimeStates = inspectionResults.flatMap((result) =>
-		result.outcome === "found" && result.agentRuntimeState
-			? [{ sessionId: result.session.sessionId, state: result.agentRuntimeState }]
-			: [],
-	);
+	const runtimeStates = inspectedRuntimeStates(inspectionResults, agentBindings);
 	const workspaceWindows = windows.filter((window) =>
 		isDesktopWorkspaceWindowLabel(window.label),
 	);
@@ -135,7 +189,8 @@ export async function observeManagedControlPlane(options: {
 			if (result) {
 				const store = useStore.getState();
 				store.setHmuxSessionsMetadata(result.sessions);
-				for (const { sessionId, state } of result.runtimeStates) {
+				agentRuntimeObservations.publishPass(result.runtimeStates.observed);
+				for (const { sessionId, state } of result.runtimeStates.converged) {
 					store.setSessionAgentRuntimeState(sessionId, state);
 				}
 			}
@@ -159,4 +214,5 @@ export async function observeManagedControlPlane(options: {
 export function resetManagedControlPlaneObservationForTest(): void {
 	cached = undefined;
 	inFlight = undefined;
+	agentRuntimeObservations.releaseAll();
 }

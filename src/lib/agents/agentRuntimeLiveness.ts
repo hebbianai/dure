@@ -32,6 +32,18 @@ export function hasPositiveAgentRuntimeObservation(input: {
 	);
 }
 
+/** Whether a Host runtime state belongs to a managed binding's own
+ * generation. A binding with no recorded generation takes any. */
+export function isRuntimeStateInBindingGeneration(
+	binding: Pick<ManagedBinding, "stopFence">,
+	state: Pick<HmuxAgentRuntimeState, "terminalEpoch">,
+): boolean {
+	return (
+		binding.stopFence === undefined ||
+		state.terminalEpoch === binding.stopFence.terminalEpoch
+	);
+}
+
 /** The census entry for a managed binding's exact session, if it lists one. */
 export function exactCensusSession(
 	sessions: readonly HmuxSessionSummary[],

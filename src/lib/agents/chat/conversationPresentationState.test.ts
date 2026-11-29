@@ -8,6 +8,7 @@ import {
 	publishConversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
+import { t } from "@/lib/i18n";
 
 describe("conversationPresentationState", () => {
 	it("restores the last readable prompt and clears it on complete snapshots or conversation changes", () => {
@@ -20,6 +21,19 @@ describe("conversationPresentationState", () => {
 		expect(conversationPrompt(id, "thread-2")).toBeUndefined();
 		publishConversationMetadata(id, "thread-1", { title: null, activityAt: null, recentPrompts: [] });
 		expect(conversationPrompt(id, "thread-1")).toBeUndefined();
+	});
+
+	it("summarises a recorded prompt without the images the person attached", () => {
+		const id = "prompt-images";
+		publishConversationMetadata(id, "thread-1", {
+			title: null, activityAt: null,
+			recentPrompts: ["compare it with the diagram\n\nRead the attached image 1 before starting: /a/1.png"],
+		});
+		expect(conversationPrompt(id, "thread-1")).toBe("compare it with the diagram");
+		publishConversationMetadata(id, "thread-1", {
+			title: null, activityAt: null, recentPrompts: ["[Image #4] [Image #5]"],
+		});
+		expect(conversationPrompt(id, "thread-1")).toBe(t("agents.chat.image.count", { count: 2 }));
 	});
 
 	it("replaces exact activity snapshots without inventing time on rename or conversation switch", () => {

@@ -186,6 +186,26 @@ pub(crate) async fn read_provider_conversation_transcript(
     .map_err(|error| format!("provider transcript task failed: {error}"))?
 }
 
+/// The bytes of the images one person's message holds, which a transcript
+/// read referenced (its attachments' `record`), for the conversation view to
+/// show while the message is on screen: the record is read and parsed once
+/// for all of them, from the file the transcript is read from, bounded
+/// (`dure_provider_transcript::transcript_record_images`). Each image is in
+/// its place, or `null` when it cannot be shown.
+#[tauri::command(async)]
+pub(crate) async fn read_provider_transcript_images(
+    provider: String,
+    conversation_id: String,
+    record: u64,
+) -> Result<Vec<Option<dure_provider_profile::transcript::TranscriptImage>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = conv::transcript_file_any_account(&provider, &conversation_id)?;
+        dure_provider_profile::transcript::transcript_record_images(&path, &provider, record)
+    })
+    .await
+    .map_err(|error| format!("provider transcript images task failed: {error}"))?
+}
+
 /// Follow one exact provider-owned transcript while a conversation view
 /// shows it (see `conv::transcript_follow`): after each write to its file,
 /// `on_message` receives `changed` and the view reads from its

@@ -57,7 +57,7 @@ impl Usage {
         let mut usage = Self::default();
         for record in records {
             if let Some(entry) = &record.entry {
-                usage.output += entry.text.len();
+                usage.output += entry.output_bytes();
                 usage.entries += 1;
             }
             for event in &record.tool_events {

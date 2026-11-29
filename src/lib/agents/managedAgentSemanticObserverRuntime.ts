@@ -1,6 +1,7 @@
 import {
 	censusProvesSessionEnded,
 	hasPositiveAgentRuntimeObservation,
+	isRuntimeStateInBindingGeneration,
 } from "@/lib/agents/agentRuntimeLiveness";
 import type { AgentRuntimeProjectionRefreshHintV1 } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
 import {
@@ -196,8 +197,7 @@ function startSemanticObservation(
 					if (
 						!current() ||
 						runtimeObservation !== attempt ||
-						(target.binding.stopFence &&
-							runtime.terminalEpoch !== target.binding.stopFence.terminalEpoch)
+						!isRuntimeStateInBindingGeneration(target.binding, runtime)
 					) {
 						return;
 					}

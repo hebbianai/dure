@@ -207,6 +207,42 @@ describe("Chat history older than its seeded window", () => {
 		).toEqual(["turn", "turn", "row", "row"]);
 	});
 
+	it("names no image of a page the backend read, so its tokens stay text", () => {
+		const backendRead: ProviderConversationActivity = {
+			...read(["ask one"]),
+			entries: [
+				{
+					role: "user",
+					text: "[Image #1] ask one",
+					// Offsets into the backend's file, which this desktop cannot read.
+					attachments: [
+						{
+							kind: "image",
+							record: 42,
+							index: 0,
+							mediaType: "image/png",
+							byteSize: 8,
+							pasteId: 1,
+						},
+					],
+				},
+			],
+		};
+		let pages = providerHistoryPages(900);
+		pages = withOlderProviderPage(pages, 900, backendRead);
+		const page = chatPageWithOlderProviderHistory(seededPage(), pages);
+		const loaded = page.rows.find(
+			({ item }) =>
+				item.body.type === "message" &&
+				item.body.markdown === "[Image #1] ask one",
+		);
+		expect(loaded?.item.body).toEqual({
+			type: "message",
+			role: "user",
+			markdown: "[Image #1] ask one",
+		});
+	});
+
 	it("pages in the history before the provider's compaction", () => {
 		// A compacted conversation seeds a complete history from the summary
 		// the provider resumes from; the turns before it stay in the transcript.

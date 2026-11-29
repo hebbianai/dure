@@ -1188,10 +1188,12 @@ mod tests {
                 ProviderTranscriptEntry {
                     role: ConversationTurnRole::User,
                     text: "Run the tests".into(),
+                    attachments: Vec::new(),
                 },
                 ProviderTranscriptEntry {
                     role: ConversationTurnRole::Agent,
                     text: "All green.".into(),
+                    attachments: Vec::new(),
                 },
             ],
         }

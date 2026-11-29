@@ -7,6 +7,7 @@ fn said(role: ConversationTurnRole, text: &str) -> ConversationRecord {
         entry: Some(ProviderTranscriptEntry {
             role,
             text: text.into(),
+            attachments: Vec::new(),
         }),
         tool_events: Vec::new(),
     }
