@@ -1119,7 +1119,10 @@ mod tests {
             .expect("one composed --settings before the resume arguments");
         assert_eq!(
             Path::new(composed).parent().unwrap(),
-            directory.join("claude-launch-settings")
+            directory
+                .canonicalize()
+                .unwrap()
+                .join("claude-launch-settings")
         );
         let composed: serde_json::Value =
             serde_json::from_slice(&std::fs::read(composed).unwrap()).unwrap();
