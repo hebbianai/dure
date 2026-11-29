@@ -1674,6 +1674,67 @@ describe("reclaim process fence", () => {
   });
 });
 
+describe("reclaim landed check", () => {
+  // Pull requests land as squash commits, so a finished worker branch is not
+  // an ancestor of main. The safe run must still see its changes in main.
+  const squashOntoMain = ({ repository, runGit }) => {
+    writeFileSync(join(repository, "feature"), "worker change\n");
+    runGit(["add", "feature"]);
+    runGit(["commit", "-m", "worker change (#1)"]);
+    runGit(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  };
+
+  it.each([
+    ["a squash-merged branch", squashOntoMain, null],
+    ["an unmerged branch", () => {}, "unlanded"],
+    [
+      "a branch with a commit after its squash merge",
+      (fixture) => {
+        squashOntoMain(fixture);
+        writeFileSync(join(fixture.linked, "follow-up"), "later work\n");
+        fixture.runGit(["add", "follow-up"], fixture.linked);
+        fixture.runGit(["commit", "-m", "follow-up"], fixture.linked);
+      },
+      "unlanded",
+    ],
+  ])("judges %s by its changes, not its ancestry", (_name, land, skipReason) => {
+    const fixture = makeGitWorktree("landed-repository", "landed-worker");
+    writeFileSync(join(fixture.linked, "feature"), "worker change\n");
+    fixture.runGit(["add", "feature"], fixture.linked);
+    fixture.runGit(["commit", "-m", "worker change"], fixture.linked);
+    land(fixture);
+    const target = make("landed-worker", "hmux", "target");
+    writeFileSync(join(target, "artifact"), "generated\n");
+    const worker = realpathSync(fixture.linked);
+
+    const report = reclaim({
+      all: true,
+      cwd: fixture.repository,
+      processObserver: (worktrees, { selectedWorktrees }) => ({
+        status: "complete",
+        scope: [...selectedWorktrees],
+        worktrees: selectedWorktrees.map((path) => ({
+          path,
+          pids: [],
+          roles: [],
+        })),
+      }),
+    });
+
+    const selected = report.plan.selected.map((entry) => entry.path);
+    if (skipReason === null) {
+      expect(selected).toEqual([realpathSync(target)]);
+      expect(report.plan.selected[0].tier).toBe("safe");
+    } else {
+      expect(selected).toEqual([]);
+      expect(report.skipped).toContainEqual({
+        worktree: worker,
+        reason: skipReason,
+      });
+    }
+  });
+});
+
 describe("build storage admission", () => {
   it("plans safe reclaim when local generated cache exceeds its root budget", () => {
     const { linked, repository } = makeGitWorktree(

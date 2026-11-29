@@ -49,6 +49,7 @@
   "scripts/lib/dev-server-profile.mjs",
   "scripts/lib/durable-file.mjs",
   "scripts/lib/git-environment.mjs",
+  "scripts/lib/git-integration.mjs",
   "scripts/lib/hmux-app-stage-admission.mjs",
   "scripts/lib/unix-process-tools.mjs",
   "scripts/lib/hmux-version-gc.mjs",
