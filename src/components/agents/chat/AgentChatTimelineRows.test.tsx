@@ -21,13 +21,19 @@ import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/termi
 const mocks = vi.hoisted(() => ({
 	renderMarkdown: vi.fn(),
 	readChatAttachment: vi.fn(),
+	readProviderTranscriptImage: vi.fn(),
 }));
 
 vi.mock("@/lib/agents/chat/chatFormat", { spy: true });
 
 vi.mock("@/lib/ipc", () => ({
 	readChatAttachment: (path: string) => mocks.readChatAttachment(path),
+	readProviderTranscriptImage: (...read: unknown[]) =>
+		mocks.readProviderTranscriptImage(...read),
 }));
+
+const unavailable = (name: string) =>
+	t("agents.chat.image.unavailable", { name });
 
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
 	ChatMarkdown: ({ markdown }: { markdown: string }) => {
@@ -351,7 +357,7 @@ describe("TranscriptContents", () => {
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(4);
 		await view.findByAltText("3.png");
 		expect(view.queryByAltText("4.png")).toBeNull();
-		expect(view.getByText("4.png")).toBeTruthy();
+		expect(view.getByLabelText("4.png").getAttribute("aria-busy")).toBe("true");
 		expect(mocks.readChatAttachment.mock.calls.map(([path]) => path)).toEqual(
 			paths.slice(0, 4),
 		);
@@ -381,7 +387,7 @@ describe("TranscriptContents", () => {
 			notify!(true);
 		});
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(1);
-		expect(view.getByText("missing.png")).toBeTruthy();
+		expect(view.getByRole("img", { name: unavailable("missing.png") })).toBeTruthy();
 		expect(view.queryByAltText("missing.png")).toBeNull();
 		expect(attachmentObservers.size).toBe(0);
 	});
@@ -436,7 +442,7 @@ describe("TranscriptContents", () => {
 			/>,
 		);
 		expect(view.queryByAltText("old.png")).toBeNull();
-		expect(view.getByText("new.png")).toBeTruthy();
+		expect(view.getByLabelText("new.png")).toBeTruthy();
 		revealAttachments();
 		const image = await view.findByAltText("new.png");
 		await act(async () => finish({ mime: "image/png", dataB64: "b2xk" }));
@@ -743,7 +749,7 @@ describe("TranscriptContents", () => {
 		expect(mocks.readChatAttachment).toHaveBeenCalledTimes(2);
 	});
 
-	it("keeps the filename visible when the attachment cannot be read", async () => {
+	it("leaves one quiet tile when the attachment cannot be read", async () => {
 		mocks.readChatAttachment.mockRejectedValue(new Error("gone"));
 		const source = page();
 		source.rows = [
@@ -772,7 +778,101 @@ describe("TranscriptContents", () => {
 			/>,
 		);
 		revealAttachments();
-		expect(await view.findByText("2-gone.png")).toBeTruthy();
+		expect(
+			await view.findByRole("img", { name: unavailable("2-gone.png") }),
+		).toBeTruthy();
+		expect(view.container.querySelector("img")).toBeNull();
+	});
+
+	function pastedImagePage(markdown: string, pasteIds: number[]) {
+		const source = page();
+		source.rows[0]!.item.body = {
+			type: "message",
+			role: "user",
+			markdown,
+			images: pasteIds.map((pasteId, index) => ({
+				source: {
+					kind: "provider_transcript",
+					provider: "claude",
+					conversationId: "conversation-1",
+					record: 40,
+					index,
+				},
+				pasteId,
+			})),
+		};
+		return source;
+	}
+
+	it("shows a pasted image in place of its token and opens it in the image viewer", async () => {
+		mocks.readProviderTranscriptImage
+			.mockReset()
+			.mockResolvedValue({ mime: "image/png", dataB64: "aGk=" });
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage("[Image #1] [Image #2] what is this?", [1])}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		// The token of the shown image leaves; one with no image stays.
+		expect(view.getByText("[Image #2] what is this?")).toBeTruthy();
+		expect(view.queryByText(/\[Image #1\]/)).toBeNull();
+		expect(mocks.readProviderTranscriptImage).not.toHaveBeenCalled();
+		revealAttachments();
+		const thumbnail = await view.findByAltText(
+			t("agents.chat.image.pasted", { number: 1 }),
+		);
+		expect(thumbnail.getAttribute("src")).toBe("data:image/png;base64,aGk=");
+		expect(mocks.readProviderTranscriptImage).toHaveBeenCalledWith(
+			"claude",
+			"conversation-1",
+			40,
+			0,
+		);
+		fireEvent.click(
+			view.getByRole("button", {
+				name: t("agents.chat.image.open", {
+					name: t("agents.chat.image.pasted", { number: 1 }),
+				}),
+			}),
+		);
+		const viewer = await view.findByRole("dialog");
+		expect(viewer.querySelector("img")?.getAttribute("src")).toBe(
+			"data:image/png;base64,aGk=",
+		);
+		expect(
+			view.getByRole("button", { name: t("panels.imageViewer.zoomIn") }),
+		).toBeTruthy();
+		// The viewer shows the bytes the thumbnail read.
+		expect(mocks.readProviderTranscriptImage).toHaveBeenCalledTimes(1);
+	});
+
+	it("wraps several pasted images as one row and leaves a tile for one that cannot show", async () => {
+		mocks.readProviderTranscriptImage
+			.mockReset()
+			.mockResolvedValueOnce({ mime: "image/png", dataB64: "aGk=" })
+			.mockRejectedValueOnce(new Error("the image exceeds the size limit"))
+			.mockResolvedValueOnce({ mime: "image/png", dataB64: "bm90IGFuIGltYWdl" });
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage("[Image #1] [Image #2] [Image #3]", [1, 2, 3])}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const row = view.container.querySelector('[data-slot="message-images"]');
+		expect(row?.children).toHaveLength(3);
+		revealAttachments();
+		const pasted = (number: number) =>
+			t("agents.chat.image.pasted", { number });
+		await view.findByRole("img", { name: unavailable(pasted(2)) });
+		// Bytes the view cannot decode are no better than none.
+		fireEvent.error(await view.findByAltText(pasted(3)));
+		await view.findByRole("img", { name: unavailable(pasted(3)) });
+		expect(view.getByAltText(pasted(1))).toBeTruthy();
+		// Only the person's words are left, and there were none.
+		expect(row?.parentElement?.textContent).toBe("");
 	});
 
 	it("shows elapsed time since the live turn's user message while active", () => {

@@ -400,6 +400,40 @@ export function recordedAgentTranscriptSource(agent) {
     : source;
 }
 
+function count(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+/** The well-formed image references of a provider transcript entry. The
+ * field is additive and a backend may be newer than this client, so an
+ * attachment of a kind it does not know, or a malformed one, is left out
+ * rather than failing the read. */
+function providerAttachments(value) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((attachment) =>
+    record(attachment) &&
+    attachment.kind === "image" &&
+    count(attachment.record) &&
+    count(attachment.index) &&
+    typeof attachment.mediaType === "string" &&
+    count(attachment.byteSize) &&
+    (attachment.pasteId === undefined || count(attachment.pasteId))
+      ? [
+          {
+            kind: "image",
+            record: attachment.record,
+            index: attachment.index,
+            mediaType: attachment.mediaType,
+            byteSize: attachment.byteSize,
+            ...(attachment.pasteId === undefined
+              ? {}
+              : { pasteId: attachment.pasteId }),
+          },
+        ]
+      : [],
+  );
+}
+
 /** Converts a provider-owned transcript into the shared model: a native CLI
  * transcript this module reads, or a page of a provider's history in the same
  * shape that the backend owning a Chat session read for it, as it does for a
@@ -440,12 +474,14 @@ export function agentTranscriptFromProvider({
         "A provider transcript entry is invalid.",
       );
     }
+    const attachments = providerAttachments(entry.attachments);
     return {
       id: `provider:${index + 1}`,
       createdAtMs: index,
       kind: "message",
       role: entry.role === "user" ? "user" : "assistant",
       text: entry.text,
+      ...(attachments.length > 0 ? { attachments } : {}),
     };
   });
   return transcriptResult(

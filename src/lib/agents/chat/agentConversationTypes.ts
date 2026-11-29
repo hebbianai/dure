@@ -57,13 +57,41 @@ export type AgentTimelineToolStateV1 =
 	| "failed"
 	| "canceled";
 
+/** Where the bytes of an image attached to a person's message are read
+ * from: the provider transcript the message was read from (one of its
+ * attachments, `ProviderTranscriptAttachmentV1`), or a file the composer
+ * saved for the message to reference (`buildPromptWithAttachments`). */
+export type MessageImageSourceV1 =
+	| {
+			kind: "provider_transcript";
+			provider: string;
+			conversationId: string;
+			record: number;
+			index: number;
+	  }
+	| { kind: "chat_attachment"; path: string };
+
+export interface MessageImageV1 {
+	source: MessageImageSourceV1;
+	/** The number of the `[Image #N]` token that stands for it in the
+	 * message text. */
+	pasteId?: number;
+}
+
 export type AgentTimelineItemBodyV1 =
 	| {
 			type: "lifecycle";
 			state: AgentTimelineLifecycleStateV1;
 			detail: string | null;
 	  }
-	| { type: "message"; role: "user" | "assistant"; markdown: string }
+	| {
+			type: "message";
+			role: "user" | "assistant";
+			markdown: string;
+			/** What the person attached, where the client holds it: a provider
+			 * transcript this desktop read the message from. */
+			images?: readonly MessageImageV1[];
+	  }
 	| { type: "goal_continuation"; objective: string; goalRevision: number }
 	| {
 			type: "queued_input";

@@ -390,6 +390,60 @@ describe("native conversation timeline", () => {
 		).toHaveLength(16_000);
 	});
 
+	it("names the images a person's message holds in the conversation it was read from", () => {
+		const image = (index: number, extra: object = {}) => ({
+			kind: "image" as const,
+			record: 12,
+			index,
+			mediaType: "image/png",
+			byteSize: 8,
+			...extra,
+		});
+		const page = nativeAgentChatPage({
+			source,
+			transcript: transcript([
+				{
+					role: "user",
+					text: "[Image #3] what is this?",
+					attachments: [
+						image(0, { pasteId: 3 }),
+						// A malformed reference and an unknown kind are left out.
+						image(-1),
+						{ kind: "file", record: 12, index: 0 } as never,
+					],
+				},
+				{ role: "agent", text: "A chart." },
+			]),
+			terminalEpoch: "epoch-one",
+			working: false,
+		});
+		const bodies = page.rows.flatMap(({ item }) =>
+			item.body.type === "message" ? [item.body] : [],
+		);
+		expect(bodies).toEqual([
+			{
+				type: "message",
+				role: "user",
+				// The text stays the provider's; the row decides what a token
+				// stands for.
+				markdown: "[Image #3] what is this?",
+				images: [
+					{
+						source: {
+							kind: "provider_transcript",
+							provider: "claude",
+							conversationId: "conversation-one",
+							record: 12,
+							index: 0,
+						},
+						pasteId: 3,
+					},
+				],
+			},
+			{ type: "message", role: "assistant", markdown: "A chart." },
+		]);
+	});
+
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),

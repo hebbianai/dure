@@ -133,7 +133,7 @@ mod windows_managed_provider_launch;
 use conversation_commands::{
     follow_provider_conversation_transcript, list_conversations, list_provider_conversations,
     list_remote_provider_conversations, provider_conversation_metadata, read_agent_background_work,
-    read_provider_conversation_transcript, ssh_list_conversations,
+    read_provider_conversation_transcript, read_provider_transcript_image, ssh_list_conversations,
     ssh_provider_conversation_metadata, transcript_follow_page,
     unfollow_provider_conversation_transcript,
 };
@@ -2460,6 +2460,7 @@ pub fn run() {
             list_provider_conversations,
             provider_conversation_metadata,
             read_provider_conversation_transcript,
+            read_provider_transcript_image,
             follow_provider_conversation_transcript,
             transcript_follow_page,
             unfollow_provider_conversation_transcript,

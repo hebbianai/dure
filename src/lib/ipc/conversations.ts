@@ -7,6 +7,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import type { SshConnectOpts } from "./sessions";
+import type { InlineImage } from "./system";
 
 // ---------- conversations (resume) ----------
 
@@ -151,6 +152,23 @@ export function readProviderConversationTranscript(
 			: { provider, conversationId },
 	);
 }
+
+/** The bytes of one image a transcript read referenced: an attachment's
+ * `record` and `index`, read from the conversation's transcript on this
+ * desktop. Refused for anything but an image the person attached, inline
+ * and within the reader's size bound. */
+export const readProviderTranscriptImage = (
+	provider: string,
+	conversationId: string,
+	record: number,
+	index: number,
+) =>
+	invoke<InlineImage>("read_provider_transcript_image", {
+		provider,
+		conversationId,
+		record,
+		index,
+	});
 
 /** Where newer records begin in a transcript file: an offset in the file
  * the read was taken from. */

@@ -1,0 +1,102 @@
+import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import type { ProviderTranscriptAttachmentV1 } from "../../../../cli/lib/agent-transcript.mjs";
+import type { MessageImageV1 } from "./agentConversationTypes";
+
+/** One image a person's message shows, in the order it shows them. */
+export interface PresentedMessageImage extends MessageImageV1 {
+	/** Unique within the message, and names the source exactly: another
+	 * source is another key. */
+	key: string;
+	/** The file the composer attached, by name. */
+	fileName?: string;
+}
+
+/** The images a provider transcript entry references, as a message body
+ * names them: each read back from the conversation's transcript. */
+export function transcriptMessageImages(
+	{ provider, conversationId }: { provider: string; conversationId: string },
+	attachments: readonly ProviderTranscriptAttachmentV1[] = [],
+): MessageImageV1[] {
+	return attachments.map(({ record, index, pasteId }) => ({
+		source: {
+			kind: "provider_transcript",
+			provider,
+			conversationId,
+			record,
+			index,
+		},
+		...(pasteId === undefined ? {} : { pasteId }),
+	}));
+}
+
+/** A person's message as its bubble shows it. The images are the ones the
+ * message holds (`images`), then the files the composer attached by
+ * reference, whose reference lines leave the text (`splitPromptAttachments`).
+ * An `[Image #N]` token that stands for a shown image leaves the text too, so
+ * the thumbnail takes its place; a token with no image stays as written. */
+export function presentUserMessage(
+	markdown: string,
+	images: readonly MessageImageV1[] = [],
+): { text: string; images: PresentedMessageImage[] } {
+	const { body, attachments } = splitPromptAttachments(markdown);
+	const shown = new Set(
+		images.flatMap(({ pasteId }) => (pasteId === undefined ? [] : [pasteId])),
+	);
+	const files = attachments.map(({ path, fileName }) => ({
+		source: { kind: "chat_attachment" as const, path },
+		fileName,
+	}));
+	return {
+		text: withoutImageTokens(body, shown),
+		images: [...images, ...files].map((image, position) => ({
+			...image,
+			key: `${position}:${JSON.stringify(image.source)}`,
+		})),
+	};
+}
+
+/** Splits a line at its `[Image #N]` tokens, keeping each token's number. */
+const IMAGE_TOKEN = /\[Image #(\d+)\]/;
+
+/** `text` without the `[Image #N]` tokens whose number is `shown`. Where a
+ * token sat between words they stay one space apart; a line left with
+ * nothing on it goes, and so do blank lines left at either end. Every other
+ * character stays as the person wrote it. */
+function withoutImageTokens(text: string, shown: ReadonlySet<number>) {
+	if (shown.size === 0) return text;
+	let removed = false;
+	const lines = text.split("\n").flatMap((line) => {
+		// Even places hold text, odd ones a token's number.
+		const parts = line.split(IMAGE_TOKEN);
+		// The text between the tokens that leave.
+		const pieces: string[] = [];
+		let current = parts[0] ?? "";
+		for (let place = 1; place < parts.length; place += 2) {
+			const number = parts[place] ?? "";
+			const after = parts[place + 1] ?? "";
+			if (shown.has(Number(number))) {
+				pieces.push(current);
+				current = after;
+			} else {
+				current += `[Image #${number}]${after}`;
+			}
+		}
+		if (pieces.length === 0) return [line];
+		pieces.push(current);
+		removed = true;
+		const kept = pieces
+			.map((piece, place) =>
+				place === 0
+					? piece.trimEnd()
+					: place === pieces.length - 1
+						? piece.trimStart()
+						: piece.trim(),
+			)
+			.filter((piece) => piece.length > 0);
+		return kept.length > 0 ? [kept.join(" ")] : [];
+	});
+	if (!removed) return text;
+	while (lines.length > 0 && lines[0]?.trim() === "") lines.shift();
+	while (lines.length > 0 && lines[lines.length - 1]?.trim() === "") lines.pop();
+	return lines.join("\n");
+}

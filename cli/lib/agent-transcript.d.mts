@@ -36,7 +36,27 @@ export interface ProviderConversationTranscriptV1 {
   historyComplete: boolean;
   /** Latest provider-marked final answer; absent on older desktop adapters. */
   finalResponse?: string | null;
-  entries: Array<{ role: "user" | "agent"; text: string }>;
+  entries: Array<{
+    role: "user" | "agent";
+    text: string;
+    /** What the person attached to their message; absent when nothing. */
+    attachments?: ProviderTranscriptAttachmentV1[];
+  }>;
+}
+
+/** An image a person attached to a message, by where the provider's
+ * transcript holds it (`dure-provider-transcript`): the `index`th image of
+ * the record that starts at byte `record`. Never its bytes. */
+export interface ProviderTranscriptAttachmentV1 {
+  kind: "image";
+  record: number;
+  index: number;
+  /** Empty when the provider named none. */
+  mediaType: string;
+  /** Decoded; 0 for an image the record does not hold inline. */
+  byteSize: number;
+  /** The number of the `[Image #N]` token for it in the message text. */
+  pasteId?: number;
 }
 
 /** The provider conversation a transcript in the shared shape was read from:
@@ -64,6 +84,8 @@ export type AgentTranscriptEntryV1 =
       kind: "message";
       role: "user" | "assistant";
       text: string;
+      /** A provider transcript's references to what the person attached. */
+      attachments?: ProviderTranscriptAttachmentV1[];
     }
   | {
       id: string;

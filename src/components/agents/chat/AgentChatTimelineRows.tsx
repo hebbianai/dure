@@ -2,10 +2,8 @@ import { Copy } from "lucide-react";
 import {
 	memo,
 	type ReactNode,
-	useEffect,
 	useLayoutEffect,
 	useMemo,
-	useRef,
 	useState,
 } from "react";
 import {
@@ -13,6 +11,7 @@ import {
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
 import { useProviderHistoryGap } from "@/components/agents/chat/ProviderHistoryGapContext";
@@ -23,7 +22,6 @@ import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
-import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import {
 	type DureSendHeader,
 	splitDureSendHeader,
@@ -46,12 +44,14 @@ import type {
 	AgentTimelineItemBodyV1,
 	AgentTimelinePageV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { presentPendingAnswer } from "@/lib/agents/chat/agentPendingPresentation";
 import {
 	formatWorkedDuration,
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { presentUserMessage } from "@/lib/agents/chat/messageImages";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -61,99 +61,7 @@ import {
 	TURN_FAILURE_REASON_COPY,
 } from "@/lib/agents/chat/turnFailureReason";
 import { t } from "@/lib/i18n";
-import { readChatAttachment } from "@/lib/ipc";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
-
-/** Read attachment bytes when their placeholder reaches the viewport. Reserve
- * the preview's maximum height so a stack of short filenames cannot admit all
- * images before their bytes arrive. Loaded bytes stay with this mounted row. */
-function ChatAttachmentImage({
-	path,
-	fileName,
-}: {
-	path: string;
-	fileName: string;
-}) {
-	const targetRef = useRef<HTMLSpanElement>(null);
-	const [image, setImage] = useState<{ path: string; source: string | null }>();
-	const source = image?.path === path ? image.source : undefined;
-	useEffect(() => {
-		const target = targetRef.current;
-		const view = target?.ownerDocument.defaultView;
-		if (!target || !view) return;
-		let cancelled = false;
-		let requested = false;
-		const observer = new view.IntersectionObserver(
-			(entries) => {
-				if (
-					cancelled ||
-					requested ||
-					!entries.some(
-						(entry) => entry.target === target && entry.isIntersecting,
-					)
-				)
-					return;
-				requested = true;
-				observer.disconnect();
-				void readChatAttachment(path).then(
-					({ mime, dataB64 }) => {
-						if (!cancelled)
-							setImage({ path, source: `data:${mime};base64,${dataB64}` });
-					},
-					() => {
-						if (!cancelled) setImage({ path, source: null });
-					},
-				);
-			},
-			{ rootMargin: "200px 0px" },
-		);
-		observer.observe(target);
-		return () => {
-			cancelled = true;
-			observer.disconnect();
-		};
-	}, [path]);
-	return (
-		<span ref={targetRef} className="block">
-			{source ? (
-				<img
-					src={source}
-					alt={fileName}
-					className="max-h-56 max-w-full rounded-md object-contain"
-				/>
-			) : (
-				<span
-					className={`text-[0.85em] text-muted-foreground ${source === undefined ? "flex h-56 items-center" : ""}`}
-				>
-					{fileName}
-				</span>
-			)}
-		</span>
-	);
-}
-
-/** The user's prompt chip: pasted images render as images and the file
- * references the provider needs stay out of sight; the typed text keeps its
- * exact whitespace. */
-function UserMessageChip({ markdown }: { markdown: string }) {
-	const { body, attachments } = useMemo(
-		() => splitPromptAttachments(markdown),
-		[markdown],
-	);
-	if (attachments.length === 0) return markdown;
-	return (
-		<span className="flex flex-col gap-1.5">
-			{attachments.map((attachment) => (
-				<ChatAttachmentImage
-					key={attachment.path}
-					path={attachment.path}
-					fileName={attachment.fileName}
-				/>
-			))}
-			{body && <span>{body}</span>}
-		</span>
-	);
-}
 
 /** Marks input that arrived through `dure send`, apart from what the person
  * typed. The header is in-band text, so this is a reading aid, not proof of
@@ -176,17 +84,27 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 }
 
 /** A person's message. A queued one is the same shape, quieter, and says it
- * waits for the agent to take it up. */
+ * waits for the agent to take it up. The images it holds show as thumbnails
+ * above its text (`presentUserMessage`); the typed text keeps its exact
+ * whitespace. */
 function UserBubble({
 	markdown,
+	images,
 	dimmed = false,
 	queued = false,
 }: {
 	markdown: string;
+	images?: readonly MessageImageV1[];
 	dimmed?: boolean;
 	queued?: boolean;
 }) {
-	const sent = splitDureSendHeader(markdown);
+	const { sent, message } = useMemo(() => {
+		const sent = splitDureSendHeader(markdown);
+		return {
+			sent,
+			message: presentUserMessage(sent ? sent.body : markdown, images),
+		};
+	}, [markdown, images]);
 	return (
 		<article
 			data-selectable
@@ -206,7 +124,14 @@ function UserBubble({
 				</span>
 			)}
 			{sent && <DureSendCaption header={sent} />}
-			<UserMessageChip markdown={sent ? sent.body : markdown} />
+			{message.images.length > 0 ? (
+				<span className="flex flex-col gap-1.5">
+					<ChatMessageImages images={message.images} />
+					{message.text && <span>{message.text}</span>}
+				</span>
+			) : (
+				message.text
+			)}
 		</article>
 	);
 }
@@ -366,7 +291,13 @@ function TimelineRow({
 					</div>
 				);
 			}
-			return <UserBubble markdown={body.markdown} dimmed={dimmed} />;
+			return (
+				<UserBubble
+					markdown={body.markdown}
+					images={body.images}
+					dimmed={dimmed}
+				/>
+			);
 		}
 		case "goal_continuation":
 			return (
