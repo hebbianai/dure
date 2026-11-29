@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://www.dureai.dev/">
-  <img src="../../public/readme/dure-logo.png" alt="Dure" width="88" height="88" />
+  <img src="media/dure-logo.png" alt="Dure" width="88" height="88" />
 </a>
 
 # Dure
@@ -20,10 +20,10 @@ AI 코딩 에이전트를 위한 **오픈소스 작업 공간**.<br>
 <br>
 
 <a href="https://www.dureai.dev/#hero-film">
-  <img src="../../public/readme/workspace-tour.webp" alt="Claude Code, Codex, Pi와 셸을 여섯 개 패널에 배치하고 Spaces에서 프로젝트와 세션을 함께 보는 Dure" width="960" />
+  <img src="media/workspace-tour.webp" alt="Claude Code, Codex, Pi와 셸을 여섯 개 패널에 배치하고 Spaces에서 프로젝트와 세션을 함께 보는 Dure" width="960" />
 </a>
 
-**[▶ 29초로 보는 Dure](https://www.dureai.dev/#hero-film)** · [MP4 다운로드](https://raw.githubusercontent.com/hebbianai/dure/main/public/readme/workspace-tour.mp4)
+**[▶ 29초로 보는 Dure](https://www.dureai.dev/#hero-film)** · [MP4 다운로드](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)
 
 <sub>샘플 프로젝트에서 실제 코딩 에이전트 CLI를 실행한 네이티브 앱 영상입니다.<br>GitHub 이슈 목록은 데모 데이터입니다. 개발 빌드로 촬영했으므로 다운로드 버전과 화면이 다를 수 있습니다.</sub>
 
@@ -38,7 +38,7 @@ AI 코딩 에이전트를 위한 **오픈소스 작업 공간**.<br>
 [병렬 작업 시작하기 →](https://docs.dureai.dev/ko/first-parallel-workflow)
 
 <a href="https://docs.dureai.dev/ko/first-parallel-workflow">
-  <img src="../../public/readme/start-agent.png" alt="작업, 프로바이더, 전용 worktree 옵션을 선택하세요." width="880" />
+  <img src="media/start-agent.png" alt="작업, 프로바이더, 전용 worktree 옵션을 선택하세요." width="880" />
 </a>
 
 <sub>작업, 프로바이더, 전용 worktree 옵션을 선택하세요.</sub>
@@ -50,7 +50,7 @@ AI 코딩 에이전트를 위한 **오픈소스 작업 공간**.<br>
 [Spaces와 패널 →](https://docs.dureai.dev/ko/spaces-and-panes) · [SSH 설정](https://docs.dureai.dev/ko/remote-and-ssh)
 
 <a href="https://docs.dureai.dev/ko/spaces-and-panes">
-  <img src="../../public/readme/pane-arrangement.png" alt="샘플 프로젝트에서 실행 중인 에이전트 패널을 배치하는 모습입니다." width="880" />
+  <img src="media/pane-arrangement.png" alt="샘플 프로젝트에서 실행 중인 에이전트 패널을 배치하는 모습입니다." width="880" />
 </a>
 
 <sub>샘플 프로젝트에서 실행 중인 에이전트 패널을 배치하는 모습입니다.</sub>
@@ -62,7 +62,7 @@ AI 코딩 에이전트를 위한 **오픈소스 작업 공간**.<br>
 [리뷰와 피드백 →](https://docs.dureai.dev/ko/review-and-feedback)
 
 <a href="https://docs.dureai.dev/ko/review-and-feedback">
-  <img src="../../docs/public/images/diff-review.png" alt="리뷰 댓글을 달기 전에 샘플 프로젝트의 변경 내용을 확인하는 화면입니다." width="880" />
+  <img src="media/diff-review.png" alt="리뷰 댓글을 달기 전에 샘플 프로젝트의 변경 내용을 확인하는 화면입니다." width="880" />
 </a>
 
 <sub>리뷰 댓글을 달기 전에 샘플 프로젝트의 변경 내용을 확인하는 화면입니다.</sub>
