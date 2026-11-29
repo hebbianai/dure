@@ -1,6 +1,7 @@
-/* The images of a person's message, above its words in their bubble: a row
-   of thumbnails that wraps, starting where the words start. Each one keeps
-   the box `thumbnailBox` gives it, the desktop's own: 8rem tall, 4rem to
+/* The images of a person's message, above its words in their bubble: one
+   row of thumbnails, starting where the words start, that scrolls sideways
+   when it does not fit, so pictures never take more than one line. Each
+   one keeps the box `THUMBNAIL_LAYOUT.phone` gives it: 6rem tall, 4rem to
    16rem wide, rounded, with a hairline. */
 .chat__images {
   display: flex;
@@ -12,15 +13,22 @@
 
 .chat__images-row {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
   max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.chat__images-row::-webkit-scrollbar {
+  display: none;
 }
 
 .chat__image {
   display: block;
   flex: none;
-  max-width: 100%;
+  scroll-snap-align: start;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--glass-hairline-soft);
@@ -61,10 +69,9 @@
   background: none;
 }
 
+/* The row itself stays start-aligned: one that scrolls must be reachable
+   from its first picture. A row narrower than the bubble sits at its right
+   edge as a whole. */
 .chat__bubble--pictures .chat__images {
   align-items: flex-end;
-}
-
-.chat__bubble--pictures .chat__images-row {
-  justify-content: flex-end;
 }

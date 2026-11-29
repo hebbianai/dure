@@ -1,11 +1,21 @@
 /* One image over everything: the scrim of a dialog, the picture fitted to
-   the screen inside its safe area, and one close button in the corner. */
+   the screen inside its safe area, and one close button in the corner. The
+   viewer moves the picture itself (`imageViewer.ts`), so the stage takes
+   every touch and nothing behind it scrolls. */
 .image-viewer {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(0, 0, 0, 0.88);
   overscroll-behavior: contain;
+}
+
+/* The scrim thins as the fitted picture is swiped down to close. */
+.image-viewer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.88);
+  opacity: var(--image-viewer-fade, 1);
 }
 
 .image-viewer__stage {
@@ -15,8 +25,8 @@
   place-items: center;
   padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
     max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
+  overflow: hidden;
+  touch-action: none;
 }
 
 .image-viewer__image {
@@ -25,23 +35,17 @@
   max-height: 100%;
   border-radius: 8px;
   object-fit: contain;
-  cursor: zoom-in;
+  transform-origin: center;
+  will-change: transform;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
 
-/* At its own size the picture can be larger than the screen: the stage
-   scrolls, starting from its top left corner. */
-.image-viewer--actual .image-viewer__stage {
-  place-items: start;
-}
-
-.image-viewer--actual .image-viewer__image {
-  max-width: none;
-  max-height: none;
-  border-radius: 0;
-  cursor: zoom-out;
+/* After the fingers lift: back inside the screen, or back from a swipe that
+   did not close. While they move, the picture follows them at once. */
+.image-viewer--settling .image-viewer__image {
+  transition: transform var(--motion-fast) var(--ease-decelerate);
 }
 
 .image-viewer__close {

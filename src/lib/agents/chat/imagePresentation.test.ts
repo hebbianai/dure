@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	imageTokenNumbers,
+	THUMBNAIL_LAYOUT,
 	thumbnailBox,
-	thumbnailLayout,
 	withoutImageTokens,
 } from "./imagePresentation";
 
@@ -33,34 +33,40 @@ describe("imageTokenNumbers", () => {
 	});
 });
 
-describe("thumbnailLayout", () => {
-	it("sets several images in a row and one alone", () => {
-		expect(thumbnailLayout(1)).toBe("single");
-		expect(thumbnailLayout(2)).toBe("row");
-	});
-});
-
 describe("thumbnailBox", () => {
 	const size = (width: number, height: number) => ({ width, height });
+	const desktop = THUMBNAIL_LAYOUT.desktop;
+	const phone = THUMBNAIL_LAYOUT.phone;
 
-	it("gives a row one height, each width clamped to 4–16rem", () => {
-		expect(thumbnailBox("row", size(960, 540))).toEqual(size(228, 128));
+	it("gives a desktop row one height, each width clamped to 4–16rem", () => {
+		expect(thumbnailBox(desktop, 2, size(960, 540))).toEqual(size(228, 128));
 		// A tall phone screen and a wide strip are cropped to the clamp.
-		expect(thumbnailBox("row", size(390, 844))).toEqual(size(64, 128));
-		expect(thumbnailBox("row", size(1600, 300))).toEqual(size(256, 128));
+		expect(thumbnailBox(desktop, 2, size(390, 844))).toEqual(size(64, 128));
+		expect(thumbnailBox(desktop, 2, size(1600, 300))).toEqual(size(256, 128));
 		// A small image is brought up to the row's height.
-		expect(thumbnailBox("row", size(96, 64))).toEqual(size(192, 128));
+		expect(thumbnailBox(desktop, 2, size(96, 64))).toEqual(size(192, 128));
 	});
 
-	it("keeps a single image's aspect within the caps, never enlarged", () => {
-		expect(thumbnailBox("single", size(960, 540))).toEqual(size(228, 128));
-		expect(thumbnailBox("single", size(390, 844))).toEqual(size(59, 128));
-		expect(thumbnailBox("single", size(1600, 300))).toEqual(size(256, 48));
-		expect(thumbnailBox("single", size(96, 64))).toEqual(size(96, 64));
+	it("keeps a desktop message's only image in its aspect within the caps, never enlarged", () => {
+		expect(thumbnailBox(desktop, 1, size(960, 540))).toEqual(size(228, 128));
+		expect(thumbnailBox(desktop, 1, size(390, 844))).toEqual(size(59, 128));
+		expect(thumbnailBox(desktop, 1, size(1600, 300))).toEqual(size(256, 48));
+		expect(thumbnailBox(desktop, 1, size(96, 64))).toEqual(size(96, 64));
+	});
+
+	it("gives every phone thumbnail one 6rem height, an only image too", () => {
+		for (const count of [1, 3]) {
+			expect(thumbnailBox(phone, count, size(960, 540))).toEqual(size(171, 96));
+			expect(thumbnailBox(phone, count, size(390, 844))).toEqual(size(64, 96));
+			expect(thumbnailBox(phone, count, size(1600, 300))).toEqual(
+				size(256, 96),
+			);
+		}
 	});
 
 	it("holds the widest box for an image of unknown size", () => {
-		expect(thumbnailBox("row")).toEqual(size(256, 128));
-		expect(thumbnailBox("single")).toEqual(size(256, 128));
+		expect(thumbnailBox(desktop, 2)).toEqual(size(256, 128));
+		expect(thumbnailBox(desktop, 1)).toEqual(size(256, 128));
+		expect(thumbnailBox(phone, 1)).toEqual(size(256, 96));
 	});
 });

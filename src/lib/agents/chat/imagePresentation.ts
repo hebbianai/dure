@@ -4,41 +4,51 @@
  * module imports nothing, so the phone's build shares it.
  */
 
-/** A thumbnail's caps, in CSS pixels: 8rem tall, 4rem to 16rem wide. */
-const THUMBNAIL = { height: 128, minWidth: 64, maxWidth: 256 } as const;
-
-/** How a message's thumbnails sit: its only image alone, several in a row. */
-export type ThumbnailLayout = "single" | "row";
-
-/** The layout of a message that holds `count` images. */
-export function thumbnailLayout(count: number): ThumbnailLayout {
-	return count > 1 ? "row" : "single";
+/** How one client sizes a message's thumbnails, in CSS pixels. Every
+ * thumbnail of a row has `height` and the width its aspect makes it, clamped
+ * to `minWidth`–`maxWidth`, covering its box and cropped only where that
+ * clamp cuts it. `alone` is how a message's only image sits: `fit` keeps its
+ * own aspect within the caps and is never enlarged; `row` sizes it like one
+ * of a row. How a row that does not fit flows (wrapping, or scrolling
+ * sideways) is the client's stylesheet's. */
+export interface ThumbnailLayout {
+	readonly height: number;
+	readonly minWidth: number;
+	readonly maxWidth: number;
+	readonly alone: "fit" | "row";
 }
 
-/** The box, in CSS pixels, a thumbnail takes from before its bytes arrive,
- * so nothing moves when they do. In a row, every image has the same height
- * and the width its aspect makes it within the caps, covering the box and
- * cropped only where that clamp cuts it. Alone, an image keeps its own
- * aspect within the caps and is never enlarged. One of unknown size takes
- * the widest box, so learning its size can only shrink the row. */
+/** Each client's thumbnails: one rule, one row of numbers per client. */
+export const THUMBNAIL_LAYOUT = {
+	/** 8rem tall, 4rem to 16rem wide; the row wraps. */
+	desktop: { height: 128, minWidth: 64, maxWidth: 256, alone: "fit" },
+	/** 6rem tall and the same widths, an only image too; the row scrolls
+	 * sideways, so a message's pictures never take more than one line. */
+	phone: { height: 96, minWidth: 64, maxWidth: 256, alone: "row" },
+} as const satisfies Record<string, ThumbnailLayout>;
+
+/** The box a thumbnail of a message holding `count` images takes from
+ * before its bytes arrive, so nothing moves when they do. One of unknown
+ * size takes the widest box, so learning its size can only shrink it. */
 export function thumbnailBox(
 	layout: ThumbnailLayout,
+	count: number,
 	size?: { width: number; height: number },
 ): { width: number; height: number } {
-	if (!size) return { width: THUMBNAIL.maxWidth, height: THUMBNAIL.height };
-	if (layout === "row") {
-		const width = (THUMBNAIL.height * size.width) / size.height;
+	if (!size) return { width: layout.maxWidth, height: layout.height };
+	if (count > 1 || layout.alone === "row") {
+		const width = (layout.height * size.width) / size.height;
 		return {
 			width: Math.round(
-				Math.min(THUMBNAIL.maxWidth, Math.max(THUMBNAIL.minWidth, width)),
+				Math.min(layout.maxWidth, Math.max(layout.minWidth, width)),
 			),
-			height: THUMBNAIL.height,
+			height: layout.height,
 		};
 	}
 	const scale = Math.min(
 		1,
-		THUMBNAIL.height / size.height,
-		THUMBNAIL.maxWidth / size.width,
+		layout.height / size.height,
+		layout.maxWidth / size.width,
 	);
 	return {
 		width: Math.round(size.width * scale),

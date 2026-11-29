@@ -1,9 +1,11 @@
 /**
- * The images of a person's message in Chat (#951): a row of thumbnails in
- * their bubble, then one line for those that cannot be shown.
+ * The images of a person's message in Chat (#951): one row of thumbnails in
+ * their bubble that scrolls sideways when it does not fit, then one line for
+ * those that cannot be shown.
  *
- * Each thumbnail holds the box it will have (`thumbnailBox`) from before its
- * bytes arrive, so the conversation does not move when they do. It reads
+ * Each thumbnail holds the box the phone's layout gives it
+ * (`THUMBNAIL_LAYOUT.phone`) from before its bytes arrive, so the
+ * conversation does not move when they do. It reads
  * them when it comes into view (`ImageReads`) and opens the viewer when
  * tapped. One that cannot be shown gives its place up to its message's one
  * line, never a broken picture.
@@ -11,7 +13,7 @@
 
 import "./chatImagesView.css";
 
-import { type ThumbnailLayout, thumbnailBox, thumbnailLayout } from "@/lib/agents/chat/imagePresentation";
+import { THUMBNAIL_LAYOUT, thumbnailBox } from "@/lib/agents/chat/imagePresentation";
 import type { ImageRead, ImageReads } from "./chatImages";
 import { element } from "./dom";
 import { t } from "./i18n";
@@ -38,8 +40,8 @@ function imageLabel(image: ConversationImage): string {
     : t("chat.image.pasted", { number: image.paste_id });
 }
 
-function sizeBox(thumb: HTMLElement, layout: ThumbnailLayout, size?: { width: number; height: number }) {
-  const box = thumbnailBox(layout, size);
+function sizeBox(thumb: HTMLElement, count: number, size?: { width: number; height: number }) {
+  const box = thumbnailBox(THUMBNAIL_LAYOUT.phone, count, size);
   thumb.style.width = rem(box.width);
   thumb.style.height = rem(box.height);
 }
@@ -83,7 +85,6 @@ export function createChatImages(reads: ImageReads): ChatImages {
     const note = element("p", "chat__images-unavailable");
     note.hidden = true;
     holder.append(row, note);
-    const layout = thumbnailLayout(images.length);
     let missing = 0;
 
     const giveUp = (thumb: HTMLElement) => {
@@ -103,7 +104,7 @@ export function createChatImages(reads: ImageReads): ChatImages {
       thumb.disabled = true;
       thumb.setAttribute("aria-label", t("chat.image.open", { name: label }));
       thumb.setAttribute("aria-busy", "true");
-      sizeBox(thumb, layout, size);
+      sizeBox(thumb, images.length, size);
       row.append(thumb);
 
       const show = (read: ImageRead) => {
@@ -117,7 +118,7 @@ export function createChatImages(reads: ImageReads): ChatImages {
           () => {
             // An image whose header named no size takes its own box now.
             if (!size && picture.naturalWidth > 0 && picture.naturalHeight > 0) {
-              sizeBox(thumb, layout, { width: picture.naturalWidth, height: picture.naturalHeight });
+              sizeBox(thumb, images.length, { width: picture.naturalWidth, height: picture.naturalHeight });
             }
           },
           { once: true },
