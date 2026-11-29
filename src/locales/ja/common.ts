@@ -196,6 +196,7 @@ export const common: Record<string, string> = {
 	"common.conversationResumeFailed": "会話の再開に失敗しました",
 	"common.copiedToClipboard": "クリップボードにコピーしました",
 	"common.copy": "コピー",
+	"common.copyCode": "コードをコピー",
 	"common.copyToClipboardFailed": "クリップボードにコピーできませんでした",
 	"common.default": "デフォルト",
 	"common.delegateTask": "タスクを委任",

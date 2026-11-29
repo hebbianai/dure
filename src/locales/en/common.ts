@@ -203,6 +203,7 @@ export const commonEnglishTranslations = {
 	"common.conversationResumeFailed": "Failed to resume conversation",
 	"common.copiedToClipboard": "Copied to clipboard",
 	"common.copy": "Copy",
+	"common.copyCode": "Copy code",
 	"common.copyToClipboardFailed": "Could not copy to the clipboard",
 	"common.default": "Default",
 	"common.delegateTask": "Delegate task",
