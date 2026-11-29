@@ -133,7 +133,9 @@ export function AgentCredentialSwitcher({
 					data-credential-state={label.state}
 					icon={<CredentialSwitchMark label={label} />}
 				>
-					<span className="truncate">{label.account}</span>
+					{label.account === undefined ? undefined : (
+						<span className="truncate">{label.account}</span>
+					)}
 				</ToolbarControl>
 			}
 		>

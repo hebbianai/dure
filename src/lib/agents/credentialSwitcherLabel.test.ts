@@ -66,7 +66,7 @@ describe("credentialSwitcherLabel", () => {
 		}
 	});
 
-	it("keeps the target beside a failed scheduled switch", () => {
+	it("lets a failed scheduled switch speak in status words alone", () => {
 		expect(
 			credentialSwitcherLabel({
 				...resting,
@@ -78,7 +78,7 @@ describe("credentialSwitcherLabel", () => {
 				error: "credential unavailable",
 			}),
 			status: t("agents.account.switchFailed"),
-			account: "→ Work",
+			account: undefined,
 			scheduled: true,
 		});
 	});
@@ -90,7 +90,7 @@ describe("credentialSwitcherLabel", () => {
 			state: "error",
 			description: `${t("agents.account.switchFailed")}: provider unavailable`,
 			status: t("agents.account.switchFailed"),
-			account: "Personal",
+			account: undefined,
 			scheduled: false,
 		});
 	});
@@ -106,6 +106,7 @@ describe("credentialSwitcherLabel", () => {
 			state: "switching",
 			description: t("agents.account.switchInProgress"),
 			status: t("agents.account.switchInProgress"),
+			account: undefined,
 		});
 	});
 });

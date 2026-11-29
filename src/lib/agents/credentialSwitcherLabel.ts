@@ -15,9 +15,11 @@ export interface CredentialSwitcherLabel {
 	description: string;
 	/** Visible words that never fold: only a running or failed switch. */
 	status?: string;
-	/** The account the trigger shows: "→ Work" while a switch waits. */
-	account: string;
-	/** A switch to `account` waits for the turn to end. */
+	/** The account the trigger shows, "→ Work" while a switch waits. Absent
+	 * beside status words: they fill the capped trigger on their own, and the
+	 * name would only show as a clipped fragment. */
+	account?: string;
+	/** A switch waits for the turn to end (or failed to apply). */
 	scheduled: boolean;
 }
 
@@ -54,6 +56,11 @@ export function credentialSwitcherLabel({
 			: pending
 				? "pending"
 				: "ready";
+	const status = switching
+		? t("agents.account.switchInProgress")
+		: state === "error"
+			? t("agents.account.switchFailed")
+			: undefined;
 	return {
 		state,
 		description: switching
@@ -65,14 +72,12 @@ export function credentialSwitcherLabel({
 					: target
 						? t("agents.account.switchAfterTurn", { name: target })
 						: restingDescription,
-		status: switching
-			? t("agents.account.switchInProgress")
-			: state === "error"
-				? t("agents.account.switchFailed")
-				: undefined,
-		account: target
-			? t("agents.account.switchTarget", { name: target })
-			: (currentAccount?.name ?? t("common.default")),
+		status,
+		account: status
+			? undefined
+			: target
+				? t("agents.account.switchTarget", { name: target })
+				: (currentAccount?.name ?? t("common.default")),
 		scheduled: target !== undefined,
 	};
 }
