@@ -24,25 +24,11 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
     assert!(fixture
         .checkout
         .starts_with("/tmp/dure-checkout-ssh.fixture/tauri/"));
-    let app = tauri::test::mock_builder()
-        .invoke_handler(tauri::generate_handler![
-            crate::session_checkout::session_checkout_register_agent_v1,
-            crate::session_checkout::session_checkout_close_agent_registration_v1
-        ])
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let window = tauri::WebviewWindowBuilder::new(&app, "ssh-checkout", Default::default())
-        .build()
-        .unwrap();
-    let target = json!({
-        "hostId": "checkout-qa", "host": fixture.ssh.host, "port": fixture.ssh.port.unwrap(),
-        "user": fixture.ssh.user, "auth": "key", "keyPath": fixture.ssh.key_path,
-        "hostKeyFingerprints": fixture.ssh.host_key_fingerprints,
-    });
+    let app = tauri::test::mock_app();
     let prepare = || RemoteCheckoutHost::prepare_registration(app.handle(), fixture.ssh.clone());
     let host = prepare().expect("registration must not require an installed runtime");
     assert!(host.context.runtime_executable.is_none());
-    let request: AgentCheckoutRegistrationRequestV1 = serde_json::from_value(serde_json::json!({
+    let request: AgentCheckoutRegistrationRequestV1 = serde_json::from_value(json!({
         "registrationId": "tauri-ssh-incarnation",
         "agent": {
             "agentId": "tauri-ssh-agent", "runtimeWorkspaceId": "tauri-ssh-workspace",
@@ -51,9 +37,7 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
         }
     }))
     .unwrap();
-    let register = CheckoutHostCommandV1::RegisterAgent {
-        request: request.clone(),
-    };
+    let register = CheckoutHostCommandV1::RegisterAgent { request };
     let timeout = Duration::from_secs(30);
     let repository = format!(
         "{}/repository",
@@ -74,29 +58,19 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
         matches!(git_command(&host, "remove-v1", removal.clone()), Err(HelperCallErrorV1::Reported(error)) if error.code == "checkout_use_in_use")
     );
     drop(host);
+    // A fresh helper connection replays the same registration and closes it.
+    let replayed = prepare().unwrap();
     assert_eq!(
-        invoke(
-            &window,
-            "session_checkout_register_agent_v1",
-            json!({
-                "request": request, "target": target,
-            })
-        ),
-        serde_json::to_value(&first).unwrap()
-    );
-    assert_eq!(
-        invoke(
-            &window,
-            "session_checkout_close_agent_registration_v1",
-            json!({
-                "binding": first.binding, "target": target,
-            })
-        ),
-        Value::Null
+        replayed
+            .execute::<AgentCheckoutRegistrationV1>(register.clone(), timeout)
+            .unwrap(),
+        first
     );
     let cancel = CheckoutHostCommandV1::CloseAgentRegistration {
         binding: first.binding,
     };
+    replayed.execute::<()>(cancel.clone(), timeout).unwrap();
+    drop(replayed);
     let closed = prepare().unwrap();
     closed.execute::<()>(cancel.clone(), timeout).unwrap();
     assert!(matches!(
@@ -163,12 +137,8 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
     let root = fixture.checkout.rsplit_once('/').unwrap().0;
     let app = tauri::test::mock_builder()
         .invoke_handler(tauri::generate_handler![
-            crate::session_checkout::session_checkout_register_agent_v1,
-            crate::session_checkout::session_checkout_close_agent_registration_v1,
             crate::session_checkout::session_checkout_reconcile_managed_close_v1,
-            crate::remote_hmux::remote_hmux_managed_create,
             crate::remote_hmux::remote_hmux_managed_create_advance_v1,
-            crate::remote_hmux::remote_hmux_managed_create_chain_stop_v1,
             crate::remote_hmux::remote_hmux_managed_create_chain_stop_v2,
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -198,20 +168,21 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
             "policy": "require_clean",
         });
         let registration = (scenario == "registered").then(|| {
-            invoke(
-                &window,
-                "session_checkout_register_agent_v1",
-                json!({
-                    "target": target,
-                    "request": {
-                        "registrationId": "native-incarnation", "agent": {
-                            "agentId": "native-agent", "runtimeWorkspaceId": "native-workspace",
-                            "providerId": "claude", "workingDirectory": checkout,
-                            "displayName": "Disposable shell provider"
-                        }
-                    }
-                }),
-            )
+            let request = serde_json::from_value(json!({
+                "registrationId": "native-incarnation", "agent": {
+                    "agentId": "native-agent", "runtimeWorkspaceId": "native-workspace",
+                    "providerId": "claude", "workingDirectory": checkout,
+                    "displayName": "Disposable shell provider"
+                }
+            }))
+            .unwrap();
+            let registration: AgentCheckoutRegistrationV1 = host
+                .execute(
+                    CheckoutHostCommandV1::RegisterAgent { request },
+                    Duration::from_secs(30),
+                )
+                .unwrap();
+            serde_json::to_value(registration).unwrap()
         });
         let native_root = registration
             .as_ref()
@@ -230,26 +201,22 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
         });
         let created = invoke(
             &window,
-            "remote_hmux_managed_create",
+            "remote_hmux_managed_create_advance_v1",
             json!({"request": request}),
         );
+        assert_eq!(created["state"], "current", "{created}");
+        let created = &created["receipt"];
         assert_eq!(created["session"]["lifecycle"], "ready");
         let replay = invoke(
-            &window,
-            "remote_hmux_managed_create",
-            json!({"request": request}),
-        );
-        assert_eq!(
-            replay["session"], created["session"],
-            "create replay replaced the native generation"
-        );
-        let current = invoke(
             &window,
             "remote_hmux_managed_create_advance_v1",
             json!({"request": request}),
         );
-        assert_eq!(current["state"], "current");
-        assert_eq!(current["receipt"]["session"], created["session"]);
+        assert_eq!(replay["state"], "current", "{replay}");
+        assert_eq!(
+            replay["receipt"]["session"], created["session"],
+            "create replay replaced the native generation"
+        );
         let close_identity = hmux_client::ManagedCreateReconcileRequest::new(
             native_root["idempotencyKey"].as_str().unwrap(),
             native_root["sessionId"].as_str().unwrap(),
@@ -365,11 +332,6 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
             ),
             stopped
         );
-        invoke(
-            &window,
-            "remote_hmux_managed_create_chain_stop_v1",
-            json!({"request": stop}),
-        );
         // Stop retains the exited manifest for history; it does not erase it.
         // Observe the exact generation's terminal lifecycle, not catalog absence.
         let after_stop = native_sessions(&host)
@@ -386,13 +348,12 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
                 ),
                 "ordinary Stop must retain Agent registration ownership"
             );
-            invoke(
-                &window,
-                "session_checkout_close_agent_registration_v1",
-                json!({
-                    "target": target, "binding": registration["binding"],
-                }),
-            );
+            let binding = serde_json::from_value(registration["binding"].clone()).unwrap();
+            host.execute::<()>(
+                CheckoutHostCommandV1::CloseAgentRegistration { binding },
+                Duration::from_secs(30),
+            )
+            .unwrap();
         }
         assert_eq!(
             git_command(&host, "remove-v1", removal).unwrap()["outcome"],

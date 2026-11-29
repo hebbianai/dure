@@ -6,8 +6,8 @@ use dure_app::{AgentProviderLaunchPlanV1, ProviderRuntimeIntegrationV1};
 use dure_session_runtime::host_command::{CheckoutHostCommandV1, HelperCallErrorV1};
 use dure_session_runtime::ManagedCreateRetrySameReason;
 use hmux_client::{
-    interactive_shell_with_command_bridge, ManagedCreateChainStopReceipt,
-    ManagedCreateChainStopReceiptV2, ManagedCreateOutcome, ManagedCreateReconcileRequest,
+    interactive_shell_with_command_bridge, ManagedCreateChainStopReceiptV2, ManagedCreateOutcome,
+    ManagedCreateReconcileRequest,
     ManagedCreateRequest, ManagedRehostReceipt, ManagedRehostRecipe,
     ManagedRehostReconcileRequest, ManagedRehostReplacement, ManagedRehostRequest,
     ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopReceipt, ManagedStopReconcileRequest,
@@ -49,9 +49,7 @@ use crate::hmux_input_contract::{
     send_command_input, send_fresh_agent_prompt, HmuxCommandInputReceipt,
     HmuxInitialAgentPromptReceipt, HmuxInputFailure,
 };
-use crate::managed_create_resolution::{
-    LegacyManagedCreateReceipt, ManagedCreateAdvanceCommandResolution,
-};
+use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use crate::ssh;
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 
@@ -1544,36 +1542,6 @@ fn project_remote_managed_create_resolution(
 }
 
 #[tauri::command]
-pub(crate) async fn remote_hmux_managed_create<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    request: RemoteHmuxManagedCreateCommand,
-) -> Result<LegacyManagedCreateReceipt<RemoteHmuxManagedCreateReceipt>, String> {
-    let prepared = prepare_remote_managed_create(request)?;
-    let receipt = tauri::async_runtime::spawn_blocking(move || {
-        let ready = ready_remote_managed_create(&app, prepared)?;
-        let receipt = ready
-            .checkout_host
-            .execute(
-                CheckoutHostCommandV1::CreateManaged {
-                    request: ready.create,
-                },
-                CREATE_TIMEOUT,
-            )
-            .map_err(|error| error.to_string())?;
-        let catalog_ssh = build_config(&ready.catalog_target)?;
-        project_remote_managed_create_receipt(
-            receipt,
-            catalog_ssh,
-            &ready.expected,
-            RemoteManagedCreateReceiptState::Current,
-        )
-    })
-    .await
-    .map_err(|error| format!("remote_hmux_managed_create_task_failed: {error}"))??;
-    Ok(LegacyManagedCreateReceipt::new(receipt))
-}
-
-#[tauri::command]
 pub(crate) async fn remote_hmux_managed_create_advance_v1<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     request: RemoteHmuxManagedCreateCommand,
@@ -1834,23 +1802,6 @@ pub(crate) async fn remote_hmux_managed_stop(
     })
     .await
     .map_err(|error| format!("remote_hmux_managed_stop_task_failed: {error}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn remote_hmux_managed_create_chain_stop_v1<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    request: RemoteHmuxManagedCreateChainStopCommand,
-) -> Result<ManagedCreateChainStopReceipt, String> {
-    let root = ManagedCreateReconcileRequest::new(
-        &request.idempotency_key,
-        &request.session_id,
-        &request.workspace_id,
-    )
-    .map_err(|error| format!("remote_hmux_managed_create_chain_stop_invalid: {error}"))?;
-    remote_hmux_managed_create_chain_stop_v2(app, request)
-        .await?
-        .legacy_projection(&root)
-        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

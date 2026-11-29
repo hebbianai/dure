@@ -731,7 +731,7 @@ async function runManagedSteps(
       request.permissionMode === "skip-permissions" ? "bypass_approvals" : "default";
     return {
       detail: {
-        launchedBy: "hmux_managed_create",
+        launchedBy: "hmux_managed_create_advance_v1",
         permissionModeRequested: requested,
         permissionModeApplied: applied,
         mismatch: requested !== applied || undefined,
