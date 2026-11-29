@@ -15,7 +15,6 @@ import {
 } from "@/lib/hmux/managed/managedRefreshTiming";
 import { t } from "@/lib/i18n";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
-import { rehostManagedBuild } from "@/lib/sessions/managed/managedBuildRehostWorkflow";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { hmuxPaneConversationId, type TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
@@ -23,15 +22,15 @@ import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRunt
 import { showErrorToast, showToast } from "@/lib/toast";
 import { definePaneAction } from "@/lib/workspace/pane/paneAction";
 import {
-	beginPaneActionProgress,
-	paneActionPending,
-} from "@/lib/workspace/pane/paneActionRegistry";
-import {
 	executeLocalHmuxPaneRehost,
 	type LocalHmuxPaneParameters,
 	localHmuxRehostWorkflow,
 } from "@/lib/workspace/pane/paneHmuxRehostAction";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import {
+	rehostPaneOnCurrentBuild,
+	runPaneRehost,
+} from "@/lib/workspace/pane/paneRehost";
 import { type Agent, PROVIDERS } from "@/types";
 
 export interface PaneRehostAction {
@@ -107,42 +106,37 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 			action: "rehost" | "refresh" = "rehost",
 			diagnostics?: ManagedCreateDiagnostics,
 		) => {
-			if (paneActionPending(api.id, "rehost"))
-				throw new Error("Hmux pane rehost action is already running");
 			// Both entry points replace the Host and share one pane progress owner.
-			const finishProgress = beginPaneActionProgress(api.id, "rehost");
-			try {
-				if (action === "refresh") {
-					if (!refreshAvailable || !agent || !conversationId) {
-						throw new Error(
-							"managed exact resume launch target is unavailable",
-						);
-					}
-					await recoverManagedConversationPane(
+			if (action === "refresh") {
+				if (!refreshAvailable || !agent || !conversationId) {
+					throw new Error("managed exact resume launch target is unavailable");
+				}
+				await runPaneRehost(api.id, () =>
+					recoverManagedConversationPane(
 						agent.id,
 						api.id,
 						conversationId,
 						diagnostics,
-					);
-					return;
-				}
-				if (localPaneRehost && hmuxBinding) {
-					await executeLocalHmuxPaneRehost({
+					),
+				);
+				return;
+			}
+			if (localPaneRehost && hmuxBinding) {
+				await runPaneRehost(api.id, () =>
+					executeLocalHmuxPaneRehost({
 						panelId: api.id,
 						component: api.component,
 						binding: hmuxBinding,
 						readParameters: () => paneParamsRef.current,
 						persistParameters: persistLocalRehostParameters,
-					});
-					return;
-				}
-				if (!buildRehostSource) {
-					throw new Error("Hmux pane rehost action is unavailable");
-				}
-				await rehostManagedBuild(buildRehostSource, api.id);
-			} finally {
-				finishProgress();
+					}),
+				);
+				return;
 			}
+			if (!buildRehostSource) {
+				throw new Error("Hmux pane rehost action is unavailable");
+			}
+			await rehostPaneOnCurrentBuild(buildRehostSource, api.id);
 		},
 		[
 			agent,

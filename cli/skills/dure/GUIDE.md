@@ -637,6 +637,14 @@ drafts before closing an app that is still running. Do not stop Hosts, delete
 state, or create replacement Runs to repair app reachability. Keep the original
 message receipt/idempotency key and inspect delivery before any resend.
 
+`app_listener_failed` means the app is still running, but its local API
+listener stopped accepting connections and the app gave up restarting it after
+repeated failures. `app.localApi.lastFailure` gives the reason and the app's
+open descriptor and thread counts at that moment. Save unsent drafts, then quit
+and reopen that app channel. As with a stale descriptor, sessions keep running,
+and Hosts and state must not be touched. A running app reports earlier restarts
+in `app.localApi`.
+
 `--check` is the opt-in automation contract: it grafts one `check` object onto
 the same receipt — read `.check.required`, `.check.failed` and `.check.passed`,
 not the top level — then exits non-zero when a selected runtime requirement is
