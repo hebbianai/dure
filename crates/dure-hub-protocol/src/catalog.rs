@@ -85,6 +85,13 @@ pub struct HubCatalogEntry {
     /// on a desktop that predates it, which would close without a word.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conversation_watch: bool,
+    /// This desktop asks the session's Host to take an `AgentPromptV1`
+    /// during a turn too, as typed input: the provider's prompt takes input
+    /// while it works and the Host negotiates that. The Host still admits
+    /// or refuses each prompt. Its own flag, so a phone never sends during a
+    /// turn to a desktop whose answer would only be `not_idle`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_while_working: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -577,10 +584,11 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 3] = [
+        let flags: [(&str, Flag); 4] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
+            ("prompt_while_working", |entry| &mut entry.prompt_while_working),
         ];
         for (name, flag) in flags {
             let mut served = catalog();
@@ -781,6 +789,7 @@ mod tests {
             background_work: false,
             approval_answer: false,
             conversation_watch: false,
+            prompt_while_working: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

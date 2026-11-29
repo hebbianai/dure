@@ -75,6 +75,7 @@ pub fn entry_from(
             &descriptor.provider_id,
             &descriptor.lifecycle,
         ),
+        prompt_while_working: super::conversation::offers_prompt_while_working(descriptor),
         // Only what the phone's needs-person authority reads: the summary
         // prose, the exit details and the correlation id stay here.
         failure: descriptor
@@ -118,6 +119,7 @@ pub fn remote_entry_from(
         background_work: false,
         approval_answer: false,
         conversation_watch: false,
+        prompt_while_working: false,
         // The remote catalog carries no failure capsule yet.
         failure: None,
         box_id: box_id.to_string(),
@@ -275,6 +277,33 @@ mod tests {
         let mut exited = claude;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
         assert!(!entry_from(&exited, "this-laptop", "이 노트북").approval_answer);
+    }
+
+    /// A prompt during a turn is offered only where the provider's prompt
+    /// takes typed input while it works (Claude Code for now) and the
+    /// session's Host negotiates it: a Host started before the capability
+    /// admits only a ready prompt.
+    #[test]
+    fn only_a_claude_agent_on_a_current_host_offers_a_prompt_while_working() {
+        let mut claude = descriptor();
+        claude.session_class = hmux_client::SessionClass::Managed;
+        claude.provider_id = "claude".into();
+        let older_host = entry_from(&claude, "this-laptop", "이 노트북");
+        assert!(older_host.conversation);
+        assert!(!older_host.prompt_while_working);
+
+        claude
+            .capabilities
+            .push(hmux_client::AGENT_PROMPT_WHILE_WORKING_CAPABILITY.into());
+        assert!(entry_from(&claude, "this-laptop", "이 노트북").prompt_while_working);
+
+        let mut codex = claude.clone();
+        codex.provider_id = "codex".into();
+        assert!(!entry_from(&codex, "this-laptop", "이 노트북").prompt_while_working);
+
+        let mut exited = claude;
+        exited.lifecycle = hmux_client::SessionLifecycle::Exited;
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북").prompt_while_working);
     }
 
     /// The Host's record of a provider that exited on its own reaches the

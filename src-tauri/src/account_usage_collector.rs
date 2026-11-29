@@ -553,7 +553,9 @@ fn persist_cache<T: Serialize>(path: &Path, cache: &T) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind};
+    use crate::usage::{
+        ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
+    };
 
     #[tokio::test]
     async fn concurrent_refresh_joins_the_running_collection_result() {
@@ -582,6 +584,10 @@ mod tests {
                 used_percent: used,
                 resets_at: Some(500),
             }],
+            extra_usage: Some(ClaudeExtraUsage {
+                is_enabled: true,
+                used_percent: Some(25.0),
+            }),
         }
     }
 
@@ -617,6 +623,7 @@ mod tests {
         assert_eq!(stored["schemaVersion"], 1);
         assert_eq!(stored["snapshots"][0]["windows"][0]["kind"], "modelWeekly");
         assert_eq!(stored["snapshots"][0]["windows"][0]["usedPercent"], 100.0);
+        assert_eq!(stored["snapshots"][0]["extraUsage"]["isEnabled"], true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -688,6 +695,7 @@ mod tests {
                     "usedPercent": 100.0,
                     "resetsAt": 500,
                 }],
+                "extraUsage": {"isEnabled": true, "usedPercent": 25.0},
             }])
         );
         assert_eq!(wire["codexAccountSnapshots"], serde_json::json!([]));

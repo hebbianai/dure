@@ -3,8 +3,9 @@
  *
  * The phone reads the agent's provider conversation through the paired
  * computer (`ConversationTranscriptV1`) and types into it through the Host's
- * idle-prompt admission (`AgentPromptV1`). It observes the running agent; it
- * never takes it over, and the terminal stays one tap away.
+ * prompt admission (`AgentPromptV1`): at an idle prompt, and during a turn
+ * where the computer offers it ([`promptAdmission`]). It observes the running
+ * agent; it never takes it over, and the terminal stays one tap away.
  *
  * Everything here is a function of its input so it can be tested without a
  * DOM or a computer; `chatView.ts` draws it.
@@ -12,7 +13,7 @@
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import type { AgentReadiness } from "./chatQueue";
+import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { isCommandError } from "./commandError";
 import type {
   AgentPromptAnswer,
@@ -109,6 +110,27 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
   // The Host admits a prompt only with no attention raised, whatever its kind.
   if (runtime.attention !== "none") return "attention";
   return runtime.activity === "working" ? "working" : "idle";
+}
+
+/**
+ * When a prompt from the phone goes to the agent (#863), mirroring the Host's
+ * admission: at an idle prompt, or during a turn when the computer asks the
+ * Host to take it then (`whileWorking`, the catalog's `prompt_while_working`)
+ * and the program itself reports it works — the Host admits nothing else
+ * during a turn, so a dialog the program has open never takes the text.
+ *
+ * One such prompt at a time: while one the phone sent is not in the
+ * transcript yet (`unseen`), the next waits for idle, held on the phone.
+ */
+export function promptAdmission(
+  runtime: AgentRuntimeState | undefined,
+  { whileWorking, unseen }: { readonly whileWorking: boolean; readonly unseen: boolean },
+): PromptAdmission {
+  const readiness = agentReadiness(runtime);
+  if (readiness === "idle") return "idle";
+  return readiness === "working" && whileWorking && !unseen && runtime?.programStatus === "working"
+    ? "while_working"
+    : "later";
 }
 
 /**
@@ -294,6 +316,8 @@ export interface SentPrompt {
   /** Completed turns the attached session reported when it was sent. */
   readonly turnsAtSend?: number;
   readonly conversationId?: string;
+  /** Written during a turn: the agent takes it up at its next step. */
+  readonly whileWorking?: true;
 }
 
 /** Whitespace is not what tells two prompts apart. */
@@ -321,11 +345,13 @@ export function completedTurns(runtime: AgentRuntimeState | undefined): number |
  * `turns` is the attached session's count at that moment, not the last
  * transcript's: the transcript is usually a turn or more behind by the time a
  * queued prompt goes out, and comparing against it would settle at once.
+ * `admission` is how it went (`deliveryDue`).
  */
 export function sentPrompt(
   text: string,
   transcript: ChatTranscript | undefined,
   turns: number | undefined,
+  admission: PromptAdmission = "idle",
 ): SentPrompt {
   const current = transcript?.cursor !== undefined && turns !== undefined &&
     transcript.cursor.turn_completed_count === turns;
@@ -334,6 +360,7 @@ export function sentPrompt(
     ...(current ? { matchesAtSend: userMatches(transcript, text) } : {}),
     ...(turns !== undefined ? { turnsAtSend: turns } : {}),
     ...(transcript?.conversationId ? { conversationId: transcript.conversationId } : {}),
+    ...(admission === "while_working" ? { whileWorking: true as const } : {}),
   };
 }
 
@@ -373,6 +400,6 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
 }
 
 /** A send now goes straight to the agent rather than into the queue. */
-export function sendsNow(readiness: AgentReadiness, queued: boolean): boolean {
-  return readiness === "idle" && !queued;
+export function sendsNow(admission: PromptAdmission, queued: boolean): boolean {
+  return admission !== "later" && !queued;
 }

@@ -12,6 +12,7 @@ import {
   CONVERSATION_DEFAULT_VIEW,
   defaultSessionView,
   offersServerChat,
+  promptAdmission,
   refreshMark,
   sendsNow,
   sentPrompt,
@@ -130,10 +131,41 @@ describe("agentReadiness", () => {
     expect(agentReadiness(undefined)).toBe("unknown");
   });
 
-  it("sends at once only when idle with nothing queued", () => {
+  it("sends at once only when the agent takes it with nothing queued", () => {
     expect(sendsNow("idle", false)).toBe(true);
+    expect(sendsNow("while_working", false)).toBe(true);
     expect(sendsNow("idle", true)).toBe(false);
-    expect(sendsNow("working", false)).toBe(false);
+    expect(sendsNow("while_working", true)).toBe(false);
+    expect(sendsNow("later", false)).toBe(false);
+  });
+});
+
+describe("promptAdmission", () => {
+  const working = runtime({ activity: "working", programStatus: "working" });
+  const offered = { whileWorking: true, unseen: false };
+
+  it("takes a prompt at an idle prompt, whatever the computer offers", () => {
+    expect(promptAdmission(runtime(), { whileWorking: false, unseen: true })).toBe("idle");
+    expect(promptAdmission(runtime(), offered)).toBe("idle");
+  });
+
+  it("takes one during a turn where the computer offers it and the program says it works", () => {
+    expect(promptAdmission(working, offered)).toBe("while_working");
+    expect(promptAdmission(working, { ...offered, whileWorking: false })).toBe("later");
+  });
+
+  /** The Host admits during a turn only on that word: a dialog never takes the text. */
+  it("waits while the program reports anything but working, or nothing", () => {
+    for (const programStatus of ["blocked", "idle", "done", "error", undefined] as const) {
+      expect(promptAdmission(runtime({ activity: "working", programStatus }), offered)).toBe("later");
+    }
+    expect(promptAdmission(runtime({ ...working, attention: "approval_required" }), offered)).toBe("later");
+    expect(promptAdmission(runtime({ ...working, lifecycle: "starting" }), offered)).toBe("later");
+    expect(promptAdmission(undefined, offered)).toBe("later");
+  });
+
+  it("holds a second prompt until the first one sent during the turn shows", () => {
+    expect(promptAdmission(working, { ...offered, unseen: true })).toBe("later");
   });
 });
 
@@ -354,6 +386,12 @@ describe("a sent prompt", () => {
       }),
     );
     expect(sentPromptSettled(sent, after)).toBe(true);
+  });
+
+  it("remembers that it was written during a turn", () => {
+    expect(sentPrompt("Also lint", before, 2, "while_working").whileWorking).toBe(true);
+    expect(sentPrompt("Also lint", before, 2, "idle").whileWorking).toBeUndefined();
+    expect(sentPrompt("Also lint", before, 2).whileWorking).toBeUndefined();
   });
 
   it("settles once the prompt's own turn has completed, even if the text reads differently", () => {

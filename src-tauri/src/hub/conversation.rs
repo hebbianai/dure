@@ -117,6 +117,33 @@ pub fn offers_approval_answer(
         && offers_conversation(session_class, provider_id, lifecycle)
 }
 
+/// Whether the catalog offers a prompt during a turn: a chat this desktop
+/// serves whose provider takes typed input while it works, on a Host that
+/// negotiates `agent_prompt_while_working_v1`. A Host started before it
+/// admits only a ready prompt.
+#[must_use]
+pub fn offers_prompt_while_working(descriptor: &SessionDescriptor) -> bool {
+    takes_input_while_working(&descriptor.provider_id)
+        && descriptor
+            .capabilities
+            .iter()
+            .any(|capability| capability == hmux_client::AGENT_PROMPT_WHILE_WORKING_CAPABILITY)
+        && offers_conversation(
+            &descriptor.session_class,
+            &descriptor.provider_id,
+            &descriptor.lifecycle,
+        )
+}
+
+/// The provider adapter's word that the provider's prompt takes typed input
+/// while a turn runs. A prompt then asks the Host to admit it during a turn
+/// too; the Host still decides.
+fn takes_input_while_working(provider_id: &str) -> bool {
+    dure_app::ProviderIdV1::new(provider_id).is_ok_and(|provider| {
+        dure_provider_adapter::native_provider_accepts_input_while_working(&provider)
+    })
+}
+
 /// Where the request's box is, from this hub's point of view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoxRoute {
@@ -1044,8 +1071,12 @@ impl ConversationSink for LocalConversations {
                 return refusal;
             }
         };
-        let sent =
-            surface.send_existing_idle_agent_prompt_confirmed(request.text, &expected, PROMPT_TIMEOUT);
+        let sent = surface.send_existing_agent_prompt_confirmed(
+            request.text,
+            &expected,
+            takes_input_while_working(&descriptor.provider_id),
+            PROMPT_TIMEOUT,
+        );
         let _ = surface.detach();
         match sent {
             Ok(receipt) => HubAgentPromptResult::written(

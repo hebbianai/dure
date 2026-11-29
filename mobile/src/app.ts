@@ -4333,7 +4333,7 @@ export function startApp(root: HTMLElement): () => void {
   function chatChannel(
     screenState: Extract<Screen, { kind: "terminal" }>,
     key: string,
-  ): Pick<ChatViewOptions, "fetch" | "send" | "backgroundWork" | "answerApproval" | "watch"> {
+  ): Pick<ChatViewOptions, "fetch" | "send" | "promptWhileWorking" | "backgroundWork" | "answerApproval" | "watch"> {
     const { source, session } = screenState;
     if (source.kind === "hub") {
       const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
@@ -4359,6 +4359,8 @@ export function startApp(root: HTMLElement): () => void {
           : {}),
         send: (text, prompt) =>
           ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId),
+        // Only a computer that asks the Host for it is sent a prompt during a turn.
+        promptWhileWorking: (session as Partial<HubProbeSession>).prompt_while_working === true,
       };
     }
     // The server is asked by the exact fence, so it is read from the screen

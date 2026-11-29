@@ -295,6 +295,7 @@ mod tests {
             background_work: false,
             approval_answer: true,
             conversation_watch: false,
+            prompt_while_working: false,
             failure: None,
             box_id: "this-laptop".into(),
             box_label: "Laptop".into(),
