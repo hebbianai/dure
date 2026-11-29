@@ -140,14 +140,13 @@ async fn publication_never_invokes_recovery(by_operation: bool, launch_reference
     write_ready_hmux_session(&state, &target, "conversation-1");
     let called = root.path().join("recovery-invoked");
     let runtime = state.hmux_identity.runtime_executable_path.clone();
-    fs::write(
+    write_fixture_executable(
         &runtime,
         format!(
             "#!/bin/sh\nprintf invoked > '{}'\nexit 91\n",
             called.display()
         ),
-    )
-    .unwrap();
+    );
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &runtime,

@@ -1,3 +1,4 @@
+use crate::fixture_executable::write_fixture_executable;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -558,12 +559,10 @@ async fn retired_exact_crash_replay_parks_the_published_generation_without_rotat
     let fake_runtime = root.path().join("fake-hmux-runtime");
     let fake_runtime_file =
         |suffix: &str| PathBuf::from(format!("{}{suffix}", fake_runtime.to_string_lossy()));
-    fs::write(
+    write_fixture_executable(
         &fake_runtime,
         b"#!/bin/sh\n/bin/cat >> \"${0}.requests\"\nif [ -e \"${0}.first\" ]; then\n  /bin/rm \"${0}.first\"\n  /bin/cat \"${0}.retired\"\nelse\n  /bin/cat \"${0}.refused\"\nfi\n",
-    )
-    .unwrap();
-    fs::set_permissions(&fake_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     fs::write(fake_runtime_file(".first"), b"armed\n").unwrap();
     for (suffix, response) in [
         (

@@ -30,6 +30,7 @@ import { focusWorkListRow, workListRowKey } from "@/lib/work/workListFocus";
 import {
 	type WorkDepth,
 	type WorkListFold,
+	type WorkListFoldKind,
 	type WorkListRow,
 	workListFoldKeys,
 	workListOrder,
@@ -39,11 +40,21 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
 /** How far one level of nesting indents a row under its manager. */
 const LEVEL_INDENT_PX = 12;
 
+/** What each fold is called. Idle and finished work stay quiet, at the group
+ * heading's tone; today's results read like the rows. */
+const FOLD_LOOK: Readonly<
+	Record<WorkListFoldKind, { readonly labelKey: string; readonly quiet: boolean }>
+> = {
+	idle: { labelKey: "work.list.idle", quiet: true },
+	ended: { labelKey: "work.list.ended", quiet: true },
+	resultsToday: { labelKey: "work.list.resultsToday", quiet: false },
+};
+
 /** The Work view's list: every agent in every project and on every backend,
- * what needs a person at any depth with its path, each group's ended agents
- * and today's results, folded. Selecting a row only changes the selection: it
- * mounts no terminal, opens no pane and acknowledges nothing. While the
- * pointer or focus is in the list its arrangement holds still. */
+ * what needs a person at any depth with its path, each group's idle and ended
+ * agents and today's results, folded. Selecting a row only changes the
+ * selection: it mounts no terminal, opens no pane and acknowledges nothing.
+ * While the pointer or focus is in the list its arrangement holds still. */
 export function WorkList({ className }: { className?: string }) {
 	const view = useWorkView();
 	const { value: list, region, presence } = useHeldWhilePresent(view.list);
@@ -125,22 +136,14 @@ export function WorkList({ className }: { className?: string }) {
 								}
 							>
 								{rows(group.rows)}
-								{/* Finished work stays quiet, at the group heading's tone. */}
-								<WorkFold
-									fold={group.ended}
-									label={t("work.list.ended")}
-									listFolds={listFolds}
-									summaryClassName="text-muted-foreground hover:text-foreground"
-								>
-									{rows(group.ended.rows)}
-								</WorkFold>
+								{group.folds.map((fold) => (
+									<WorkFold key={fold.key} fold={fold} listFolds={listFolds}>
+										{rows(fold.rows)}
+									</WorkFold>
+								))}
 							</WorkSection>
 						))}
-						<WorkFold
-							fold={list.resultsToday}
-							label={t("work.list.resultsToday")}
-							listFolds={listFolds}
-						>
+						<WorkFold fold={list.resultsToday} listFolds={listFolds}>
 							{rows(list.resultsToday.rows)}
 						</WorkFold>
 					</div>
@@ -221,29 +224,29 @@ function WorkSection({
  * rows above. */
 function WorkFold({
 	fold,
-	label,
 	listFolds,
-	summaryClassName,
 	children,
 }: {
 	fold: WorkListFold;
-	label: string;
 	/** Every fold the list has now; a saved key matching none is dropped. */
 	listFolds: readonly string[];
-	summaryClassName?: string;
 	children: ReactNode;
 }) {
 	const open = useWorkViewStore((state) => state.openFolds.includes(fold.key));
 	const setFoldOpen = useWorkViewStore((state) => state.setFoldOpen);
 	if (fold.rows.length === 0) return null;
+	const look = FOLD_LOOK[fold.kind];
 	return (
 		<Disclosure
 			size="meta"
-			summaryClassName={cn("h-7 px-1.5", summaryClassName)}
+			summaryClassName={cn(
+				"h-7 px-1.5",
+				look.quiet && "text-muted-foreground hover:text-foreground",
+			)}
 			bodyClassName="mt-0 pl-0"
 			open={open}
 			onOpenChange={(next) => setFoldOpen(fold.key, next, listFolds)}
-			label={`${label} · ${fold.rows.length}`}
+			label={`${t(look.labelKey)} · ${fold.rows.length}`}
 		>
 			{children}
 		</Disclosure>

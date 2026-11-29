@@ -1,27 +1,51 @@
 //! Test fixture executables that a parallel test's fork cannot keep busy.
+//!
+//! Linux refuses to execute a file that any process holds open for writing
+//! (`ETXTBSY`). When a test writes a fixture itself (`fs::write`,
+//! `fs::copy`), a child that another test thread forks meanwhile keeps a copy
+//! of the writable descriptor until it execs or exits, and the fixture's next
+//! launch fails intermittently. Writing a temporary file and renaming it into
+//! place does not help: the renamed file is the inode that copied descriptor
+//! still refers to. These helpers hand every write to a short-lived writer
+//! process instead. It owns the only writable descriptor and closes it when it
+//! exits, so no fork of the test process can inherit one.
+//!
+//! The library's unit tests and the integration tests under `tests/` share
+//! this file, so every test binary of this crate writes fixtures one way.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-/// Writes `script` to `path` as an owner-only executable, from a short-lived
-/// writer process.
-///
-/// Linux refuses to execute a file that any process holds open for writing
-/// (`ETXTBSY`). `fs::write` opens the fixture in this test process, and a child
-/// that another test thread forks meanwhile keeps a copy of that descriptor
-/// until it execs or exits. The fixture's first launch then fails
-/// intermittently. A separate writer process owns the only writable descriptor
-/// and closes it when it exits, so no fork of this process can inherit one.
-pub(crate) fn write_fixture_executable(path: &Path, script: &str) {
+/// Writes `script` to `path` as an owner-only executable, replacing any
+/// existing file. Takes the same arguments as `fs::write`. The script reaches
+/// the writer as one argument, so it must fit the platform's argument limit
+/// (128 KiB on Linux); copy anything larger from a file.
+pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>) {
+    run_writer(
+        path.as_ref(),
+        r#"printf '%s' "$1""#,
+        OsStr::from_bytes(script.as_ref()),
+    );
+}
+
+/// Copies the file at `source` to `path` as an owner-only executable,
+/// replacing any existing file. Takes the same arguments as `fs::copy`.
+pub(crate) fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
+    run_writer(path.as_ref(), r#"cat -- "$1""#, source.as_ref().as_os_str());
+}
+
+/// Has a writer process redirect `producer`, which reads `input` as `$1`,
+/// into `path`.
+fn run_writer(path: &Path, producer: &str, input: &OsStr) {
     let status = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"umask 077 && printf '%s' "$1" > "$2""#,
-            "write-fixture-executable",
-        ])
-        .arg(script)
+        .arg("-c")
+        .arg(format!(r#"umask 077 && {producer} > "$2""#))
+        .arg("fixture-executable-writer")
+        .arg(input)
         .arg(path)
         .status()
         .expect("start the fixture writer");
@@ -37,6 +61,10 @@ pub(crate) fn write_fixture_executable(path: &Path, script: &str) {
 mod tests {
     use super::*;
 
+    fn owner_only_executable(path: &Path) -> bool {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777 == 0o700
+    }
+
     #[test]
     fn writes_the_script_verbatim_as_an_owner_only_executable() {
         let root = tempfile::tempdir().unwrap();
@@ -47,12 +75,37 @@ mod tests {
         write_fixture_executable(&path, script);
 
         assert_eq!(fs::read_to_string(&path).unwrap(), script);
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert!(owner_only_executable(&path));
         let output = Command::new(&path).arg("ran").output().unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"ran\n");
+    }
+
+    #[test]
+    fn rewrites_an_existing_fixture_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture");
+        write_fixture_executable(&path, "#!/bin/sh\nexit 3\n");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        write_fixture_executable(&path, b"#!/bin/sh\nexit 4\n");
+
+        assert!(owner_only_executable(&path));
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(4));
+    }
+
+    #[test]
+    fn copies_the_source_verbatim_as_an_owner_only_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let contents = b"#!/bin/sh\nexit 5\n# \xff\x00 not text\n";
+        fs::write(&source, contents).unwrap();
+        let path = root.path().join("copy with 'quotes'");
+
+        copy_fixture_executable(&source, &path);
+
+        assert_eq!(fs::read(&path).unwrap(), contents);
+        assert!(owner_only_executable(&path));
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(5));
     }
 }

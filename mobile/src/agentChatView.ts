@@ -45,6 +45,7 @@ import {
   toolStateKey,
 } from "./agentChat";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
+import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import { messageRow } from "./chatView";
 import { element, glyph, loader } from "./dom";
@@ -64,6 +65,8 @@ export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
   readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer>;
+  /** What a code block's copy button calls. */
+  readonly copyText: CopyText;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -97,10 +100,12 @@ export const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_phone: "agentChat.fallback.updatePhone",
 };
 
-function itemRow(item: AgentChatItem): HTMLElement | undefined {
+function itemRow(item: AgentChatItem, copyText: CopyText): HTMLElement | undefined {
   switch (item.kind) {
     case "message":
-      return item.text.trim() === "" ? undefined : messageRow(item.role, item.text, item.truncated === true);
+      return item.text.trim() === ""
+        ? undefined
+        : messageRow(item.role, item.text, item.truncated === true, copyText);
     case "tool": {
       // By name and state only: the input stays on the computer.
       const row = element("div", `agent-chat__tool agent-chat__tool--${item.state}`);
@@ -183,25 +188,25 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     rowsDrawn = drawn;
     list.replaceChildren(
       ...(timeline?.items ?? []).flatMap((item) => {
-        const row = itemRow(item);
+        const row = itemRow(item, options.copyText);
         return row ? [row] : [];
       }),
     );
     outgoing.replaceChildren();
     const live = timeline?.turn ? timeline.live_text?.trim() : undefined;
     if (live) {
-      const row = messageRow("agent", live, false);
+      const row = messageRow("agent", live, false, options.copyText);
       row.classList.add("agent-chat__live");
       outgoing.append(row);
     }
     for (const queued of timeline?.queued ?? []) {
-      const row = messageRow("user", queued.preview, false);
+      const row = messageRow("user", queued.preview, false, options.copyText);
       row.classList.add("chat__row--queued");
       row.append(element("div", "chat__meta", t("agentChat.queued")));
       outgoing.append(row);
     }
     if (sending !== undefined) {
-      const row = messageRow("user", sending, false);
+      const row = messageRow("user", sending, false, options.copyText);
       row.classList.add("chat__row--queued");
       const meta = element("div", "chat__meta");
       meta.append(loader(12), element("span", undefined, t("chat.queue.sending")));

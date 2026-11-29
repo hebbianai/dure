@@ -516,8 +516,7 @@ class RelaySpawnedProcess {
 		if (this.#state !== "ready" || this.#stdoutEnded || this.#pendingStdoutSequence) {
 			throw relayProtocolError("stdout_eof_invalid");
 		}
-		this.#stdoutEnded = true;
-		this.stdout.push(null);
+		this.#endStdout();
 	}
 
 	#receiveExit(frame) {
@@ -581,8 +580,19 @@ class RelaySpawnedProcess {
 			this.#pendingFinal = undefined;
 			callback(error);
 		}
-		this.stdout.destroy(error);
+		// A child's stdout just ends when the child goes away; the failure is
+		// reported once, on the process. The SDK stops reading stdout at that
+		// process error, so an error raised on stdout would have no listener,
+		// and this process lives in the shared SDK host beside every other
+		// Claude run: one vanished relay must not end the host and those runs.
+		this.#endStdout();
 		this.#events.emit("error", error);
+	}
+
+	#endStdout() {
+		if (this.#stdoutEnded) return;
+		this.#stdoutEnded = true;
+		this.stdout.push(null);
 	}
 
 	#removeAbortListener() {

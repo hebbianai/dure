@@ -14,10 +14,14 @@ async fn account_switch(provider: &str) {
     let starts = root.path().join("provider-starts");
     let environment = root.path().join("provider-environment");
     let executable = root.path().join("codex-fixture");
-    fs::write(&executable, format!(
-        "#!/bin/sh\nprintf 'started\\n' >> '{}'\nprintf '%s\\n' \"$CODEX_HOME\" \"$CLAUDE_CONFIG_DIR\" \"$@\" > '{}'\nexec sleep 120\n",
-        starts.display(), environment.display(),
-    )).unwrap();
+    write_fixture_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf 'started\\n' >> '{}'\nprintf '%s\\n' \"$CODEX_HOME\" \"$CLAUDE_CONFIG_DIR\" \"$@\" > '{}'\nexec sleep 120\n",
+            starts.display(),
+            environment.display(),
+        ),
+    );
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
         provider,
         executable.to_str().unwrap(),

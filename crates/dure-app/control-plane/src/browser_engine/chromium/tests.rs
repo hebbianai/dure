@@ -1,11 +1,12 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use dure_app::BrowserProfileIdV1;
 
 #[tokio::test]
 async fn profile_startup_uses_owned_output_and_drains_later_diagnostics() {
     let root = tempfile::tempdir().unwrap();
     let executable = root.path().join("child");
-    fs::write(
+    write_fixture_executable(
         &executable,
         br#"#!/bin/sh
 for value in "$@"; do
@@ -18,9 +19,7 @@ printf 'drained' > "$profile/diagnostics-complete"
 while [ ! -f "$profile/stop" ]; do /bin/sleep 0.01; done
 exit 0
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let id = BrowserProfileIdV1::new("output-proof").unwrap();
     let mut browser = OwnedChromium::launch_profile(&executable, root.path(), &id)
         .await
@@ -95,8 +94,7 @@ fn profile_claim_requires_confirmed_retirement_and_preserves_preferences() {
 async fn profile_forced_startup_retirement_is_recoverable_after_writer_exit() {
     let root = tempfile::tempdir().unwrap();
     let executable = root.path().join("child");
-    fs::write(&executable,b"#!/bin/sh\nprintf 'DevTools listening on ws://example.invalid:80/devtools/browser/foreign\\n' >&2\nexec /bin/sleep 30\n").unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&executable,b"#!/bin/sh\nprintf 'DevTools listening on ws://example.invalid:80/devtools/browser/foreign\\n' >&2\nexec /bin/sleep 30\n");
     let id = BrowserProfileIdV1::new("failed-startup").unwrap();
     let code = OwnedChromium::launch_profile(&executable, root.path(), &id)
         .await
@@ -147,7 +145,7 @@ async fn profile_abnormal_exit_releases_only_after_all_writers_retire() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("child");
-        fs::write(
+        write_fixture_executable(
             &executable,
             format!(
                 r#"#!/bin/sh
@@ -159,9 +157,7 @@ while [ ! -f "$profile/stop" ]; do /bin/sleep 0.01; done
 {termination}
 "#
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let id = BrowserProfileIdV1::new("abnormal-exit").unwrap();
         let mut browser = OwnedChromium::launch_profile(&executable, root.path(), &id)
             .await
