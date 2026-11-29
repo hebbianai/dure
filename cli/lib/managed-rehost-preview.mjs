@@ -9,12 +9,38 @@ import {
 import { collectManagedRehostStatus, observeManagedRehostSource } from "./managed-rehost-status.mjs";
 import {
   agentRuntimeChatBinding,
+  agentRuntimeRepairTarget,
   agentRuntimeRestartableClosedSource,
   agentRuntimeSourceUnavailableReason,
   agentRuntimeWakeTarget,
+  parseAgentRuntimeRepairIntent,
 } from "./contracts/agent-runtime.mjs";
 
 const RUNTIME_TARGETS = { native_cli: "terminal", structured_protocol: "chat" };
+const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
+
+/** Replace one exact failed runtime change with its source. Naming no account
+ * keeps the source's account, launch settings and folder; the backend resumes
+ * the same conversation through the app's repair. */
+export const runtimeRepairCommand = ({ agentId, interactionProfile, sourceRevision, operationId, idempotencyKey, backendId }) => [
+  "runtime", "switch", agentId, RUNTIME_TARGETS[interactionProfile], "--expected-revision", String(sourceRevision),
+  "--expected-operation-id", operationId, "--idempotency-key", idempotencyKey, "--backend", backendId, "--json"];
+
+/** The source a parked change stopped, read through the same backend intent the app's repair uses. */
+async function inspectRepairIntent({ agentId, target, backend, requestBackend }) {
+  let response;
+  try {
+    response = await requestBackend(backend.profile, {
+      operation: REPAIR_INTENT_INSPECT, requiredCapabilities: [REPAIR_INTENT_INSPECT],
+      body: { schemaVersion: 1, agentId, ...target },
+    }, backend.transportOptions);
+  } catch (error) {
+    return { error: backendRequestFailure(error, backend.profile) };
+  }
+  const intent = parseAgentRuntimeRepairIntent(response?.result, { agentId, ...target });
+  return intent ? { intent } : { error: { code: "agent_runtime_repair_intent_invalid",
+    message: `The backend did not describe the failed change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
+}
 
 /** Name candidates carry exact selectors: project/name when that is unique,
  * and the Agent ID, which runs resume accepts with or without a Run record. */
@@ -133,6 +159,28 @@ export async function collectManagedRehostPreview({
       agentId, backend: report.backend, observation,
       continuation: {
         kind: "runtime_wake", ...wake, requestId, start, retry: [...start],
+        status: ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"],
+      },
+    };
+  }
+  const repair = agentRuntimeRepairTarget(observation);
+  if (repair) {
+    // A change whose target never started (an account switch whose provider
+    // exited as it started) keeps no provider running. The app's repair
+    // replaces that exact change with the stopped source.
+    const { intent, error } = await inspectRepairIntent({ agentId, target: repair, backend, requestBackend });
+    if (error) return failure(error, { agentId, observation });
+    const requestId = randomUUID();
+    const start = runtimeRepairCommand({ agentId, interactionProfile: intent.sourceInteractionProfile,
+      sourceRevision: intent.sourceSelectionRevision, operationId: repair.operationId,
+      idempotencyKey: requestId, backendId: backend.profile.id });
+    return {
+      ...base, ok: true, state: "preview", backendExecution: "not_requested",
+      agentId, backend: report.backend, observation,
+      continuation: {
+        kind: "runtime_repair", targetInteractionProfile: intent.sourceInteractionProfile,
+        expectedSourceRevision: intent.sourceSelectionRevision, expectedOperationId: repair.operationId,
+        requestId, start, retry: [...start],
         status: ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"],
       },
     };
@@ -258,12 +306,15 @@ export const rehostCommandLine = (args) =>
   "dure " + args.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
 
 /** Recoveries the backend runs, by continuation kind: what it recovers, what
- * the command does, and the command's label. Native rehost has none of these. */
+ * the command does, and the command's label. `transition` recoveries apply
+ * one revision-fenced runtime switch. Native rehost has none of these. */
 export const BACKEND_RECOVERY = {
   runtime_wake: { subject: "dormant runtime", label: "Wake",
     guidance: "The backend owns wake and binding publication. Retain this exact operation, revision and request key." },
-  runtime_restart: { subject: "stopped runtime", label: "Restart",
+  runtime_restart: { subject: "stopped runtime", label: "Restart", transition: true,
     guidance: "This Agent is stopped. The backend restarts it with its retained conversation through the app's transition. Retain this exact revision and request key." },
+  runtime_repair: { subject: "unfinished runtime change", label: "Restart", transition: true,
+    guidance: "A change to this Agent's runtime, such as an account switch, did not start its provider, so nothing is running and its queued input waits. The backend restarts it as it was before that change, with the same account, mode, folder and conversation, through the app's repair. Retain this exact operation, revision and request key." },
   runtime_recover: { subject: "Chat runtime", label: "Recover",
     guidance: "This is a Chat Agent. If its provider process ended, the backend relaunches it on the same conversation, through the same recover the app uses. A provider that is still running is left as it is, so repeating this never restarts it." },
 };

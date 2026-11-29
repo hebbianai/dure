@@ -49,9 +49,11 @@ live Session after the app lost its panes. Resume previews exact local recovery;
 for a deferred target uses backend wake; an existing native source uses native
 rehost; a closed, stopped Agent restarts through the app's backend transition.
 A Chat Agent uses the same backend recover as the app: it relaunches a provider
-that ended and leaves a running one as it is, so repeating it is safe. All
-preserve the conversation without an open app. On an SSH backend, wake, restart
-and Chat recover run from here; a native rehost runs on the backend's host. An
+that ended and leaves a running one as it is, so repeating it is safe. An Agent
+whose runtime change, such as an account switch, did not start its provider
+(repair_required) restarts as it was before that change through the app's repair.
+All preserve the conversation without an open app. On an SSH backend, wake,
+restart, repair and Chat recover run from here; a native rehost runs on the backend's host. An
 Agent stopped with dure stop is removed and cannot restart in place; resume
 names its conversation for resume --conversation, which continues it in a new Agent.
 Resuming an Agent retains its original project and working folder, and refuses
@@ -99,6 +101,8 @@ restarts: background work it started (shells, subagents or workflows) ends with 
 and is not resumed, so let that work finish before you apply.
 If a local Terminal provider exits as it starts on the new account, --confirm-restart
 restarts that conversation once through the same recovery as resume --confirm-restart.
+If the provider does not start on the new account and the switch reports
+agent_runtime_repair_required, resume restarts it on its previous account.
 dure recovery get claude or codex on the same --backend lists registered account
 IDs with profile names and usage. --account default selects provider defaults.
 An unregistered account must first be prepared on that backend through Dure's

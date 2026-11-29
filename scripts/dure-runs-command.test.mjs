@@ -163,7 +163,7 @@ describe("durable Run commands", () => {
 
   it.each([
     { deferredTarget: undefined }, { deferredTarget: { state: "future" } },
-    { journalRevision: 0 }, { stage: "repair_required" }, { operationId: "" },
+    { journalRevision: 0 }, { operationId: "" },
     { targetInteractionProfile: "structured_protocol" },
   ])("refuses an incomplete or different stopped boundary: %j", async (change) => {
     const f = dormantFixture();
@@ -644,6 +644,30 @@ describe("Run account switching", () => {
       expect(f.requestBackend).toHaveBeenCalledTimes(4);
     },
   );
+
+  it("names resume, not a replay of the refused switch, when the new account's provider does not start", async () => {
+    const f = accountFixture("claude", "local", "structured_protocol");
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", execution: "failed",
+      error: { remoteCode: "agent_runtime_repair_required" } } });
+    expect(report.accountSwitch.continuation.resume).toEqual(["runs", "resume", f.entry.agentId, "--confirm-restart",
+      "--backend", "local", "--json"]);
+    expect(runsCommandExitCode(report)).toBe(2);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("The provider did not start on the new account, so nothing is running now.");
+    expect(text).toContain("Resume: dure 'runs' 'resume'");
+    expect(text).toContain("Status: dure 'runtime' 'get'");
+    expect(text).not.toContain("Retry:");
+    expect(text).not.toContain("After an uncertain response");
+  });
 
   it("switches explicitly to provider default without looking up another personal account", async () => {
     const f = accountFixture();
@@ -1413,6 +1437,116 @@ describe("Closed Agents", () => {
     expect(accountSwitch).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
     expect(accountSwitch.error.message).toContain("close is still in progress");
     expect(f.requestBackend.mock.calls.map((call) => call[1].operation)).not.toContain("agent_runtime.transition");
+  });
+});
+
+describe("Unfinished runtime changes", () => {
+  const REPAIR_INTENT = "agent_runtime.repair_intent.inspect.v1";
+
+  /** An account switch whose Chat target did not start: the backend parks it
+   * as repair_required, with the stopped source in its repair intent. */
+  function parkedFixture({ intent: changeIntent = () => {} } = {}) {
+    const f = fixture();
+    f.entry.providerId = "claude";
+    f.runtime.projectionContext.agent.providerId = "claude";
+    const parked = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+      projectionContext: f.runtime.projectionContext, operationId: "switch-operation", stage: "repair_required",
+      journalRevision: 3, targetInteractionProfile: "structured_protocol",
+      targetExecutionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" },
+      targetFailure: { kind: "launch_failed", providerCode: "claude_conversation_host_attach_failed" } };
+    const intent = { schemaVersion: 1, state: "repair_required", agentId: f.entry.agentId,
+      operationId: "switch-operation", journalRevision: 3, sourceSelectionRevision: 1,
+      sourceInteractionProfile: "structured_protocol", sourceExecutionProfile: { kind: "provider_default" },
+      sourceLaunchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
+      targetInteractionProfile: "structured_protocol", targetExecutionProfile: parked.targetExecutionProfile,
+      targetLaunchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
+      targetFailure: parked.targetFailure };
+    changeIntent(intent);
+    const profile = { schemaVersion: 1, providerId: "claude", referenceId: "work", credentialGeneration: "generation-2" };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.projection.inspect") return { result: parked };
+      if (request.operation === REPAIR_INTENT) return { result: intent };
+      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null } };
+      if (request.operation === "agent_runtime.transition") return { result: { schemaVersion: 1, receipt: {
+        schemaVersion: 1, agentId: f.entry.agentId, providerId: "claude", selectionRevision: 2,
+        executionProfile: { kind: "provider_default" }, providerConversationRef: "conversation-1",
+        authority: { interactionProfile: "structured_protocol", binding: {} },
+        transitionLineage: { operationId: "repair-operation", predecessorOperationId: "switch-operation" } } } };
+      throw new Error(`Unexpected operation ${request.operation}`);
+    });
+    return { ...f, parked, intent, run: vi.fn(), opts: { rest: ["resume", f.entry.name] } };
+  }
+  const operations = (f) => f.requestBackend.mock.calls.map((call) => call[1].operation);
+
+  it("previews restarting an Agent whose change did not start, from the backend's repair intent", async () => {
+    const f = parkedFixture();
+    const report = await collectRunsCommand(f);
+    expect(report).toMatchObject({ ok: true, recovery: { state: "preview", backendExecution: "not_requested",
+      continuation: { kind: "runtime_repair", targetInteractionProfile: "structured_protocol",
+        expectedSourceRevision: 1, expectedOperationId: "switch-operation" } } });
+    const c = report.recovery.continuation;
+    expect(c.start).toEqual(["runtime", "switch", f.entry.agentId, "chat", "--expected-revision", "1",
+      "--expected-operation-id", "switch-operation", "--idempotency-key", c.requestId, "--backend", "local", "--json"]);
+    expect(c.retry).toEqual(c.start);
+    expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", REPAIR_INTENT]);
+    expect(f.requestBackend.mock.calls[2][1]).toEqual({ operation: REPAIR_INTENT, requiredCapabilities: [REPAIR_INTENT],
+      body: { schemaVersion: 1, agentId: f.entry.agentId, operationId: "switch-operation", expectedJournalRevision: 3 } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("did not start its provider, so nothing is running");
+    expect(text).toContain("as it was before that change, with the same account, mode, folder and conversation");
+    expect(text).toContain("Restart: dure 'runtime' 'switch'");
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("replaces exactly the failed change with its source, keeping the source's account", async () => {
+    const f = parkedFixture();
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.agentId], confirmRestart: true } });
+    expect(report).toMatchObject({ ok: true, recovery: { state: "completed", backendExecution: "completed",
+      publication: "published", conversationId: "conversation-1" } });
+    expect(runsCommandExitCode(report)).toBe(0);
+    expect(f.requestBackend.mock.calls.at(-1)[1]).toEqual({ requestId: report.recovery.continuation.requestId,
+      operation: "agent_runtime.transition", requiredCapabilities: ["agent_runtime.transition"],
+      body: { schemaVersion: 1, agentId: f.entry.agentId, targetInteractionProfile: "structured_protocol",
+        expectedSourceRevision: 1, expectedOperationId: "switch-operation" } });
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["names another operation", (intent) => { intent.operationId = "other-operation"; }],
+    ["is at another journal revision", (intent) => { intent.journalRevision = 4; }],
+    ["has no source revision", (intent) => { delete intent.sourceSelectionRevision; }],
+    ["is no longer parked", (intent) => { intent.state = "admitted"; }],
+  ])("starts nothing when the repair intent %s", async (_case, change) => {
+    const f = parkedFixture({ intent: change });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, error: { code: "agent_runtime_repair_intent_invalid" } });
+    expect(report.error.message).toContain("nothing was started");
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+  });
+
+  it("starts nothing on a backend that cannot describe the failed change", async () => {
+    const f = parkedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === REPAIR_INTENT) {
+        throw new BackendTransportError("backend_transport_capability_missing", { details: { capability: REPAIR_INTENT } });
+      }
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, error: { code: "backend_transport_capability_missing" } });
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+  });
+
+  it("points an account switch on a parked Agent to resume instead of back to runtime get", async () => {
+    const f = parkedFixture();
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["switch-account", f.entry.name], account: "work",
+      confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
+    expect(report.error.message).toContain("did not start its provider (operation switch-operation), so nothing is running");
+    expect(report.error.message).toContain(`dure runs resume ${f.entry.agentId}`);
+    expect(operations(f)).not.toContain("agent_runtime.transition");
   });
 });
 
