@@ -54,11 +54,21 @@ export function useNowTick(enabled = true): number {
 	);
 }
 
-/** Local calendar day, updated by the shared clock only when the day changes. */
-export function useLocalDayTick(enabled = true): number {
+/** A value read off the shared clock. The reader re-renders only when the
+ * value changes, never merely because the clock ticked, so `read` returns a
+ * primitive (compared with Object.is). */
+export function useClockValue<T extends string | number | boolean>(
+	read: (nowMs: number) => T,
+	enabled = true,
+): T {
 	return useSyncExternalStore(
 		enabled ? subscribe : doNotSubscribe,
-		() => spacesLocalDayStart(now),
-		() => spacesLocalDayStart(now),
+		() => read(now),
+		() => read(now),
 	);
+}
+
+/** Local calendar day, updated by the shared clock only when the day changes. */
+export function useLocalDayTick(enabled = true): number {
+	return useClockValue(spacesLocalDayStart, enabled);
 }
