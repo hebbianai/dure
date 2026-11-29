@@ -9,7 +9,9 @@ import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 
 // A person opens a plain shell pane and types `dure run` into it, three
 // times. The Runs record the shell's Hmux Session as their parent; the app
-// must nest them under the shell in Spaces and in the Work view.
+// must nest them under the shell in Spaces and in the Work view, and keep
+// them there after the Session behind the pane is replaced twice by the
+// app's own recovery of a lost Host.
 
 const proof = process.env.DURE_QA_SHELL_LEAD_PROOF;
 const evidence = process.env.DURE_QA_EVIDENCE_DIR;
@@ -125,7 +127,7 @@ for (const name of workers) {
 writeFileSync(join(home, "runs-started.json"), JSON.stringify({ spaceId: space, shellPanelId: pane.panelId, agentIds }));
 
 const nested = await receipt("nested", 360_000);
-const shellKey = Object.values(nested.managers)[0];
+let shellKey = Object.values(nested.managers)[0];
 for (const id of agentIds) {
   assert.equal(nested.managers[id], shellKey, `${id} nests under the shell`);
   assert.deepEqual(nested.sources[id], ["run_parent_shell"]);
@@ -134,7 +136,73 @@ const node = nested.shells.find((entry) => entry.key === shellKey);
 assert.deepEqual(node?.session, { sessionId: pane.sessionId, workspaceId: pane.workspaceId });
 assert.deepEqual(node?.panes, [[space, pane.panelId]]);
 
-const results = { shellEnv, channelPrefixed: Boolean(channelPrefix), installedCli: existsSync(installed), nested };
+// The Session behind the pane is replaced the way it most often is: its Host
+// is lost, as in a reboot, and the dead shell is recovered as a fresh one in
+// the same pane. The client stops the shell's Host by the process id this QA
+// app's own Hmux reports for it, and only when no other Session shares that
+// process. It then runs the pane's own rehost action, which runs the
+// standalone recovery the app's automatic pass runs; that pass observes only
+// a visible window, and this one stays in the background. It does so twice,
+// so the shell must hold both Sessions its pane showed.
+function shellHostPid(session) {
+  const listed = json("ls");
+  const rows = Array.isArray(listed) ? listed : listed.agents ?? listed.sessions ?? [];
+  const hostPid = (entry) => entry?.runtime?.hostProcess?.pid;
+  const row = rows.find((entry) => entry.sessionId === session.sessionId && entry.workspaceId === session.workspaceId);
+  const pid = hostPid(row);
+  assert.ok(Number.isInteger(pid) && pid > 1, `the shell's Host process: ${JSON.stringify(row)?.slice(0, 2000)}`);
+  const sharing = rows.filter((entry) => entry !== row && hostPid(entry) === pid);
+  assert.deepEqual(sharing.map((entry) => entry.sessionId), [], "the shell's Host serves no other Session");
+  return pid;
+}
+function attempt(args) {
+  const result = spawnSync(process.execPath, [cliPath, ...args, "--json"], {
+    cwd: home, env: environment, encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  record({ args, code: result.status, stdout: result.stdout?.slice(0, 2000), stderr: result.stderr?.slice(0, 1000) });
+  return result.status === 0 ? JSON.parse(result.stdout) : undefined;
+}
+async function loseHostAndRecover(session, step) {
+  const pid = shellHostPid(session);
+  record({ hostLoss: { session, pid } });
+  process.kill(pid, "SIGKILL");
+  // Until Hmux sees the Host gone, the live shell is not recoverable.
+  const recovered = await until(`recovery ${step}`, () =>
+    attempt(["client", "pane", "act", pane.panelId, "rehost", "--idempotency-key", `shell-lead-${proof}-recover-${step}-${Date.now()}`]),
+  (value) => value?.pane?.invoked === "rehost", 120_000);
+  assert.equal(recovered.pane.invoked, "rehost");
+}
+const replacements = [["first host loss", loseHostAndRecover], ["second host loss", loseHostAndRecover]];
+const replacedSteps = [];
+let shown = { sessionId: pane.sessionId, workspaceId: pane.workspaceId };
+const replaced = [];
+for (const [index, [label, replace]] of replacements.entries()) {
+  const step = index + 1;
+  await replace(shown, step);
+  writeFileSync(join(home, `replaced-${step}`), "");
+  const after = await receipt(`replaced-${step}`, 300_000);
+  assert.notDeepEqual(after.session, shown, `${label} gives the pane a new Session`);
+  replaced.push(shown);
+  shown = after.session;
+  const key = Object.values(after.managers)[0];
+  assert.notEqual(key, shellKey, `${label}: the shell is keyed by its new Session`);
+  for (const id of agentIds) {
+    assert.equal(after.managers[id], key, `${label}: ${id} stays under the shell`);
+    assert.deepEqual(after.sources[id], ["run_parent_shell"]);
+  }
+  const holder = after.shells.find((entry) => entry.key === key);
+  assert.deepEqual(holder?.session, shown);
+  assert.deepEqual(holder?.panes, [[space, pane.panelId]]);
+  assert.deepEqual(
+    after.pastSessions.filter((past) => past.holder === key).map((past) => past.session),
+    replaced,
+    `${label}: the shell holds every Session its pane showed`,
+  );
+  shellKey = key;
+  replacedSteps.push({ label, ...after });
+}
+
+const results = { shellEnv, channelPrefixed: Boolean(channelPrefix), installedCli: existsSync(installed), nested, replacedSteps };
 const images = [];
 for (const theme of ["light", "dark"]) {
   const spaces = await receipt(`spaces-${theme}`);
@@ -171,4 +239,4 @@ for (const theme of ["light", "dark"]) {
 
 await receipt("done");
 writeFileSync(join(evidence, "shell-lead.json"), JSON.stringify({ result: "passed", results, images }, null, 2));
-console.log("PASS: dure run typed into a plain shell pane nests its Runs under the shell in Spaces and Work", images);
+console.log("PASS: dure run typed into a plain shell pane nests its Runs under the shell in Spaces and Work, across two automatic Host-loss recoveries", images);

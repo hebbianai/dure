@@ -91,6 +91,18 @@ pub struct ExistingConversationPromptTarget {
     /// still refuse it. Hosts that predate the field admit only a ready prompt.
     #[prost(bool, tag = "3")]
     pub accepts_input_while_working: bool,
+    /// The sender delivers a message from another agent or an automation, such
+    /// as an inbox wake, and knows that the provider's usage limit lasts until
+    /// this Unix millisecond. While the provider's last turn stopped at its usage
+    /// or rate limit, nobody has typed into the terminal since, and that time
+    /// has not passed, the Host holds the prompt, refusing it with
+    /// INPUT_REFUSAL_REASON_PROVIDER_LIMIT, so it is not spent on a turn that
+    /// would stop the same way. Zero declares nothing and is admitted as before:
+    /// the person's own input, the conversation owner's continuation, and a
+    /// message whose sender does not know when the limit resets. Hosts that
+    /// predate the field admit the prompt as before.
+    #[prost(uint64, tag = "4")]
+    pub limit_hold_until_unix_ms: u64,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
@@ -363,6 +375,11 @@ pub enum InputRefusalReason {
     /// one, or controller input reached the PTY after it was raised. Nothing
     /// was written; the attention may already have been answered.
     AttentionChanged = 8,
+    /// An agent prompt that declared limit_hold_until_unix_ms found the
+    /// provider's last turn stopped at its usage or rate limit before that time.
+    /// Nothing was written; the sender may retry once the limit resets or the
+    /// conversation continues. Only a prompt that declared the hold receives it.
+    ProviderLimit = 9,
 }
 impl InputRefusalReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -380,6 +397,7 @@ impl InputRefusalReason {
             Self::AgentRuntimeChanged => "INPUT_REFUSAL_REASON_AGENT_RUNTIME_CHANGED",
             Self::UnsubmittedDraft => "INPUT_REFUSAL_REASON_UNSUBMITTED_DRAFT",
             Self::AttentionChanged => "INPUT_REFUSAL_REASON_ATTENTION_CHANGED",
+            Self::ProviderLimit => "INPUT_REFUSAL_REASON_PROVIDER_LIMIT",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -394,6 +412,7 @@ impl InputRefusalReason {
             "INPUT_REFUSAL_REASON_AGENT_RUNTIME_CHANGED" => Some(Self::AgentRuntimeChanged),
             "INPUT_REFUSAL_REASON_UNSUBMITTED_DRAFT" => Some(Self::UnsubmittedDraft),
             "INPUT_REFUSAL_REASON_ATTENTION_CHANGED" => Some(Self::AttentionChanged),
+            "INPUT_REFUSAL_REASON_PROVIDER_LIMIT" => Some(Self::ProviderLimit),
             _ => None,
         }
     }

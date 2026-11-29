@@ -1,4 +1,5 @@
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	type HmuxManagedPaneBindingV1,
 	type HmuxStandalonePaneBindingV1,
@@ -157,10 +158,8 @@ export function projectManagedShellMigrationLayout(
 		params.managedShellMigration === undefined
 	) {
 		panel.params = {
-			...params,
-			sessionId: payload.target.sessionId,
+			...replacePaneBinding(params, payload.target),
 			cwd: payload.cwd,
-			binding: payload.target,
 			managedShellMigration: {
 				schemaVersion: 1,
 				operationId: payload.operationId,

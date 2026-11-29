@@ -931,14 +931,38 @@ where
         profile: &AgentExecutionProfileV1,
         observed_at_ms: i64,
     ) -> Option<i64> {
+        self.observe_profile_login(provider_id, profile, observed_at_ms)
+            .await?
+            .limit_resets_at_ms
+    }
+
+    /// When the login's used-up limit window resets, as this host's latest
+    /// usage reading records it; see `ProviderLoginObservationV1::used_up_until`.
+    pub(crate) async fn observe_used_up_limit_reset(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        observed_at_ms: i64,
+    ) -> Option<i64> {
+        self.observe_profile_login(provider_id, profile, observed_at_ms)
+            .await?
+            .used_up_until(observed_at_ms)
+    }
+
+    /// The host's latest record of the login one execution profile runs.
+    async fn observe_profile_login(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        observed_at_ms: i64,
+    ) -> Option<ProviderLoginObservationV1> {
         let registered = self
             .store
             .provider_credential_profiles(provider_id)
             .await
             .unwrap_or_default();
         self.observe_login(provider_id, &registered, profile, observed_at_ms)
-            .await?
-            .limit_resets_at_ms
+            .await
     }
 
     /// The host's latest record of one login, with every ID registered for

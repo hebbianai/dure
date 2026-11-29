@@ -1763,6 +1763,7 @@ CREATE TABLE IF NOT EXISTS workflow_interaction_deliveries (
     receipt_id TEXT NOT NULL,
     event_cursor INTEGER NOT NULL CHECK (event_cursor > 0),
     delivery_json TEXT NOT NULL,
+    wake_held_at_ms INTEGER,
     PRIMARY KEY (authority_key, receipt_id),
     FOREIGN KEY (authority_key, event_cursor)
         REFERENCES workflow_interaction_events(authority_key, cursor) ON DELETE RESTRICT
@@ -3175,6 +3176,32 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     56,
                     &statements,
                     "migrate_v55_to_v56",
+                )
+                .await?;
+            }
+            56 => {
+                // A wake retry records when the Host last held the wake at a
+                // provider limit, so held time does not count against its
+                // retry window.
+                let statements = if table_column_exists(
+                    pool,
+                    "workflow_interaction_deliveries",
+                    "wake_held_at_ms",
+                )
+                .await?
+                {
+                    vec![]
+                } else {
+                    vec![crate::orchestration::wake_retries::ADD_WAKE_HELD_AT]
+                };
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    56,
+                    57,
+                    &statements,
+                    "migrate_v56_to_v57",
                 )
                 .await?;
             }

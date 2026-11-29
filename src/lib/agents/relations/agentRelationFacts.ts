@@ -1,11 +1,12 @@
 // The client's relation facts, read from its Agents and its plain shells,
 // and the forest they build. Every edge today is a Run parent the client
 // recorded when it presented the Run (agentRunParent.ts) — the parent Agent,
-// the parent Session's lead, or the plain shell showing that Session — so
-// nothing here reads a backend or persists anything. The forest is
-// rebuilt only when what it reads changes — Agent ids and order, Run parents,
-// runtime Sessions and the shells' Sessions — so a title, attention or
-// output change never rebuilds it.
+// the parent Session's lead, the plain shell showing that Session, or what a
+// pane that showed it before is now — so nothing here reads a backend or
+// persists anything. The forest is rebuilt only when what it reads changes —
+// Agent ids and order, Run parents, runtime Sessions, the shells' Sessions
+// and the panes' past Sessions — so a title, attention or output change never
+// rebuilds it.
 import {
 	type AgentRunLead,
 	agentRunParentKey,
@@ -20,6 +21,7 @@ import {
 	buildAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
 import {
+	pastSessionHolderKey,
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
@@ -27,7 +29,7 @@ import { shellPaneProvider } from "@/lib/spaces/shellRow";
 import type { AppState } from "@/store";
 
 /** What the forest is built from: the Agents in start order, and the plain
- * shells that can be a lead. */
+ * shells and past Sessions that can name a lead. */
 export interface AgentRelationFacts {
 	readonly agents: readonly RunParentedAgent[];
 	readonly shells: ShellRelationNodeIndex;
@@ -39,6 +41,9 @@ const RUN_LEAD_SOURCE: Readonly<
 	session: "run_parent_session",
 	recorded: "run_parent_recorded",
 	shell: "run_parent_shell",
+	// The Agent a shell was converted into is still the shell the Run was
+	// started in.
+	pane: "run_parent_shell",
 };
 
 /** Every relation fact these Agents record, with its source. A Run parent
@@ -47,7 +52,11 @@ const RUN_LEAD_SOURCE: Readonly<
 export function agentRelationEdges(
 	facts: AgentRelationFacts,
 ): AgentRelationEdge[] {
-	const leadsOf = createAgentRunLeadsResolver(facts.agents, facts.shells.nodes);
+	const leadsOf = createAgentRunLeadsResolver(
+		facts.agents,
+		facts.shells.nodes,
+		facts.shells.pastSessions,
+	);
 	const edges: AgentRelationEdge[] = [];
 	for (const agent of facts.agents) {
 		const parent = agent.runParent;
@@ -87,11 +96,19 @@ function relationProjection({
 			binding === undefined ? undefined : agentRunParentKey(binding),
 		);
 	}
-	// The count keeps an Agent's facts from ever reading as a shell's. A shell
-	// never has a parent, and its key is its Session, so the key is all it
-	// adds.
+	// The counts keep an Agent's facts from ever reading as a shell's, and a
+	// shell's from reading as a past Session's. A shell never has a parent,
+	// and its key is its Session, so the key is all it adds; a past Session
+	// adds itself and what holds it.
 	projection.push(String(agents.length));
 	for (const shell of shells.nodes) projection.push(shell.key);
+	projection.push(String(shells.nodes.length));
+	for (const past of shells.pastSessions) {
+		projection.push(
+			agentRunParentKey(past.session),
+			pastSessionHolderKey(past.holder),
+		);
+	}
 	return projection;
 }
 
