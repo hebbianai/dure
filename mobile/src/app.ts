@@ -2,7 +2,7 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { activatedApproval, activatedRow, type PushActivation } from "./pushActivation";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
-import { withKey, withoutKey } from "@/lib/orderedKeys";
+import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import type { HomeMenuSection } from "./homeViewMenu";
 import { loadHomeViewOptions, saveHomeViewOptions } from "./homeViewPreferences";
 import { preserveHomeScroll } from "./homeScroll";

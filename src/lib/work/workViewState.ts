@@ -6,7 +6,7 @@
 // acknowledgement. The module imports no store, i18n or React.
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { asRecord } from "@/lib/payloadGuards";
-import { withKey, withoutKey } from "@/lib/orderedKeys";
+import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import {
 	RESULTS_TODAY_FOLD_KEY,
 	type WorkDepth,

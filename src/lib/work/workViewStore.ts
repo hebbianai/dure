@@ -8,7 +8,7 @@ import {
 	writePresentationItem,
 } from "@/lib/persistence/windowPresentationStorage";
 import { windowSidebarScope } from "@/lib/sidebar/windowSidebarState";
-import { withKey } from "@/lib/orderedKeys";
+import { withKey } from "@/lib/state/orderedKeys";
 import type { WorkDepth, WorkGrouping } from "@/lib/work/workViewList";
 import {
 	parseWorkViewState,
