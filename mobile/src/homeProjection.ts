@@ -29,6 +29,7 @@ import {
 	groupSpacesRows,
 	projectSpacesRows,
 	spacesFilterChoices,
+	spacesLocalDayStart,
 	spacesRowFacets,
 } from "@/lib/spaces/spacesViewProjection";
 import {
@@ -196,16 +197,16 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 }
 
 /**
- * Whether the row's agent has a result in the phone's window. "Has a result"
- * is the shared predicate (`agentResult.ts`) over the desktop's display
- * state: an idle agent with nothing raised (`waiting`) finished the turn it
- * ran. The phone sees that only while the agent still waits: a session its
- * computer lists as ended has no result here, whatever the desktop last
- * said. An agent a person is needed for has none: it is in Needs you.
+ * Whether the row's agent has a result since `sinceMs`. "Has a result" is the
+ * shared predicate (`agentResult.ts`) over the desktop's display state: an
+ * idle agent with nothing raised (`waiting`) finished the turn it ran. The
+ * phone sees that only while the agent still waits: a session its computer
+ * lists as ended has no result here, whatever the desktop last said. An
+ * agent a person is needed for has none: it is in Needs you.
  */
-function hasRecentResult(
+function hasResultSince(
 	view: Pick<HomeRow, "row" | "need" | "displayState" | "activityAt">,
-	now: number,
+	sinceMs: number,
 ): boolean {
 	return (
 		!view.need &&
@@ -216,7 +217,7 @@ function hasRecentResult(
 					view.displayState === "waiting" && homeRowDisplayState(view) === "waiting",
 				...(view.activityAt === undefined ? {} : { resultAtMs: view.activityAt }),
 			},
-			{ sinceMs: now - RECENTLY_FINISHED_WINDOW_MS },
+			{ sinceMs },
 		)
 	);
 }
@@ -225,7 +226,7 @@ function hasRecentResult(
  * The agents with a result from the last day, newest first.
  *
  * Read across every group and filter, as Needs you is: a result in another
- * Space is still the result the person came for (`hasRecentResult`). An
+ * Space is still the result the person came for (`hasResultSince`). An
  * agent with no answer yet shows no card. Only agents whose conversation the
  * computer serves (`conversation`) are listed: the answer is read from there.
  */
@@ -241,7 +242,7 @@ export function recentlyFinished(
 			!source.reachable ||
 			!source.session.ready ||
 			source.session.conversation !== true ||
-			!hasRecentResult(view, now)
+			!hasResultSince(view, now - RECENTLY_FINISHED_WINDOW_MS)
 		)
 			continue;
 		const session = source.session;
@@ -422,6 +423,9 @@ export function homeRows(
 	now: number,
 ): { rows: HomeRow[]; hidden: number } {
 	const { views, hidden } = homeViews(model);
+	// A result keeps its tree open for the rest of the local day, as on the
+	// desktop's Work list, so both fold the same trees.
+	const today = spacesLocalDayStart(now);
 	// Over every row, before any filter: a filter changes what is shown, not
 	// who manages whom, nor which trees ended or rest. Only a computer that
 	// answers can say a row ended or rests.
@@ -433,7 +437,7 @@ export function homeRows(
 				...view,
 				ended: facts.state === "exited",
 				...(isIdle(since, now) ? { idleSince: since } : {}),
-				hasResult: hasRecentResult(view, now),
+				hasResult: hasResultSince(view, today),
 			};
 		}),
 	);

@@ -7,7 +7,7 @@
  * something it never asked about, and somebody decides on it.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CensusRow } from "./census";
 import type { HubLayout, HubProbeSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
@@ -588,6 +588,13 @@ describe("ended fold", () => {
 
 describe("idle fold", () => {
   const HOUR = 60 * 60 * 1000;
+  // Local noon, so "today" and "yesterday" don't depend on when this runs.
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 10, 30, 12).getTime());
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   const placed = (ids: string[]) =>
     layout(
       Object.fromEntries(ids.map((id, order) => [id, { desktop: "Workspace", project: "agent-ide", order }])),
@@ -651,16 +658,17 @@ describe("idle fold", () => {
         .not.toBe(t("common.exited"));
   });
 
-  it("keeps in view what rested under an hour, what has a result in home's window and what needs a person", () => {
+  it("keeps in view what rested under an hour, what has a result today and what needs a person", () => {
     const screen = homeOf([
       agent("fresh", "unknown", 0.5),
       agent("answered", "waiting", 5),
       agent("asking", "input", 30),
-      agent("yesterday", "waiting", 30),
+      agent("yesterday", "waiting", 16),
       agent("unseen", "waiting"),
     ]);
-    // A result older than home's day folds; a wait first seen now, with no
-    // time known, stays in view for its first hour.
+    // A result from before today folds, as on the desktop's Work list; a
+    // wait first seen now, with no time known, stays in view for its first
+    // hour.
     expect(titles(screen)).toEqual(["fresh", "answered", "asking", "unseen"]);
     expect(folds(screen)).toEqual([`${t("work.list.idle")}1`]);
   });

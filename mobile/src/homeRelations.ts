@@ -23,7 +23,7 @@
  * (`@/lib/agents/relations/endedFold`) over this same forest: a row folds
  * when its whole tree, from its outermost manager down, ended, or rested
  * for over an hour, and none of it is news: it needs a person, or it has a
- * result in home's window.
+ * result today.
  */
 
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -50,7 +50,7 @@ export interface HomeRelationRow {
 	/** When it came to rest, while that was over an hour ago on a computer
 	 * that answers for it (`@/lib/agents/agentIdle`). */
 	readonly idleSince?: number;
-	/** It has a result in home's window: news, as a person being needed is. */
+	/** It has a result from today: news, as a person being needed is. */
 	readonly hasResult?: boolean;
 }
 
