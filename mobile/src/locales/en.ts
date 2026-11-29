@@ -725,6 +725,7 @@ export const en: Record<string, string> = {
   "chat.loading": "Loading the conversation…",
   "chat.empty": "No messages yet. Send the agent a prompt below.",
   "chat.truncated": "This message was shortened. The full text is in the terminal.",
+  "chat.copyCode": "Copy code",
   "chat.image.label": "Image",
   "chat.image.pasted": "Image #{number}",
   "chat.image.open": "Open {name}",

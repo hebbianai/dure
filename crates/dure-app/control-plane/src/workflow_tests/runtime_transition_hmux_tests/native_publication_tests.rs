@@ -20,15 +20,13 @@ async fn publication_uses_real_hmux(automatic: bool) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let starts = root.path().join("provider-starts");
     let provider = root.path().join("codex-fixture");
-    fs::write(
+    write_fixture_executable(
         &provider,
         format!(
             "#!/bin/sh\nprintf 'started\\n' >> '{}'\nexec sleep 120\n",
             starts.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     let native_launcher = Arc::clone(&state.credential_aware_workflow_launcher);
     let agent_id = AgentIdV1::new("native-publication-agent").unwrap();
@@ -83,15 +81,13 @@ async fn publication_uses_real_hmux(automatic: bool) {
     // Native execution is complete. Publication has no authority to invoke it again.
     let invoked = hmux.root.join("publication-invoked-runtime");
     let unavailable_runtime = hmux.root.join("unavailable-runtime");
-    fs::write(
+    write_fixture_executable(
         &unavailable_runtime,
         format!(
             "#!/bin/sh\nprintf invoked > '{}'\nexit 91\n",
             invoked.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&unavailable_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &unavailable_runtime,

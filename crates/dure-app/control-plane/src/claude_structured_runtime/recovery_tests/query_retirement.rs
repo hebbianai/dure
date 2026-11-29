@@ -142,9 +142,9 @@ async fn exercise_restart(finish_before_restart: bool, legacy: bool) {
         .unwrap(),
     )
     .unwrap();
-    write_executable(
+    write_fixture_executable(
         &broker,
-        &format!(
+        format!(
             "#!/bin/sh\nexec {} {} {} \"$@\"\n",
             shell_path(&node),
             shell_path(&fixture.join("query-retirement-broker-proxy.mjs")),
@@ -154,9 +154,9 @@ async fn exercise_restart(finish_before_restart: bool, legacy: bool) {
     // The real relay and SDK child exit normally. Its owned launch shell stays
     // alive to model delayed relay quiescence until the exact Hmux stop wins.
     let held_relay = root.as_path().join("held-relay");
-    write_executable(
+    write_fixture_executable(
         &held_relay,
-        &format!(
+        format!(
             "#!/bin/sh\n{} \"$@\" || exit $?\nIFS= read -r fixture_hold\n",
             shell_path(&relay)
         ),
@@ -497,11 +497,6 @@ fn required_executable(name: &str) -> PathBuf {
 
 fn shell_path(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', "'\"'\"'"))
-}
-
-fn write_executable(path: &Path, source: &str) {
-    fs::write(path, source).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 struct ExactRelayCleanup {

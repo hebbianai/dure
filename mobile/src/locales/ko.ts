@@ -175,6 +175,7 @@ export const ko: Record<string, string> = {
   "chat.loading": "대화를 불러오는 중…",
   "chat.empty": "아직 메시지가 없습니다. 아래에서 에이전트에게 프롬프트를 보내세요.",
   "chat.truncated": "메시지가 잘렸습니다. 전체 내용은 터미널에 있습니다.",
+  "chat.copyCode": "코드 복사",
   "chat.image.label": "이미지",
   "chat.image.pasted": "이미지 #{number}",
   "chat.image.open": "{name} 열기",

@@ -147,6 +147,35 @@
   white-space: pre;
 }
 
+.chat__code-block {
+  position: relative;
+}
+
+/* The block's copy button (`chatCodeBlock.ts`), always showing: the phone has
+   no hover. It is a one-line block tall, so its glyph sits on the first line;
+   its right corners follow the block's, which a one-line block shows both of.
+   It wears the block's own fill out to the edge, faded in over its first 12px,
+   so a long line scrolls away under it instead of showing past it. */
+.chat__code-copy {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 38px;
+  padding: 0 0 0 12px;
+  border: 0;
+  border-radius: 0 8px 8px 0;
+  background: linear-gradient(to right, transparent, var(--surface-sunken) 12px);
+  color: var(--muted-foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat__code-copy:active {
+  color: var(--foreground);
+}
+
 .chat__inline-code {
   padding: 1px 4px;
   border-radius: 4px;

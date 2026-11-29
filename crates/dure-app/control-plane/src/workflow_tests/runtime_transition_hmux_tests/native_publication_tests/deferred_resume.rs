@@ -6,14 +6,13 @@ use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 async fn named_cli_resume_wakes_a_deferred_source_without_an_app() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let starts = root.path().join("provider-starts");
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         format!(
             "#!/bin/sh\nprintf 'started\\n' >> '{}'\nexec sleep 120\n",
             starts.display()
         ),
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("cli-deferred-resume-agent").unwrap();

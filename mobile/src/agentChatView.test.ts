@@ -37,6 +37,7 @@ function open(overrides: Partial<AgentChatViewOptions> = {}) {
   const options = {
     fetch: vi.fn(async () => answer(timeline())),
     act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done", delivery: "started" })),
+    copyText: vi.fn(async () => true),
     activePollMs: 60_000,
     idlePollMs: 60_000,
     actionId: () => "press-1",
@@ -77,6 +78,25 @@ describe("the chat of a chat-owned agent", () => {
     const tool = container.querySelector(".agent-chat__tool");
     expect(tool?.textContent).toBe(`Bash${t("agentChat.tool.completed")}`);
     expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(true);
+  });
+
+  it("copies a code block from the agent's answer and from its live text", async () => {
+    const { container, options } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [{ kind: "message", sequence: 1, role: "agent", text: "Done:\n\n```\ncargo test\n```" }],
+            turn: { turn_id: "turn-7" },
+            live_text: "Next:\n\n```\ncargo clippy -- -D warnings\n```",
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const buttons = container.querySelectorAll<HTMLButtonElement>(".chat__code-copy");
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) button.click();
+    expect(vi.mocked(options.copyText).mock.calls).toEqual([["cargo test"], ["cargo clippy -- -D warnings"]]);
   });
 
   it("sends a message and reads the timeline again", async () => {

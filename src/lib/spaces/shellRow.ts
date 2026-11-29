@@ -4,7 +4,9 @@
 // facts alone.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { pathBasename } from "@/lib/files/paths";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
+import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 import type { SpacePane } from "@/lib/spaces/spacesPaneProjection";
 import type { AppState } from "@/store";
 import { PROVIDERS, type Provider } from "@/types";
@@ -49,23 +51,37 @@ export function shellPaneTitle({ provider, cwd }: ShellPaneSession): string {
 	);
 }
 
-/** What a plain shell row's mark is drawn from. */
-export interface ShellRowStateFacts {
-	/** The Host's state for the provider running in it; none while nothing
-	 * the Host reports on runs there. */
-	readonly displayState?: AgentDisplayState;
-	/** Whether the Host lists the shell's own session as ended. */
-	readonly sessionEnded?: boolean;
-}
+/** What a plain shell pane's mark is read from: the provider found in its
+ * session, the Host's state for it, and the Hmux Sessions the Host lists as
+ * ended, by metadata key (createSpacesSessionMetadataSelector). */
+export type ShellMarkFacts = Pick<
+	AppState,
+	"sessionAgentPin" | "sessionAgent" | "sessionAgentRuntimeState"
+> & {
+	readonly endedSessions: Readonly<Record<string, true>>;
+};
 
-/** The state a plain shell row's mark shows, from the status table every
- * row draws from: hollow once its session ended, else the Host's state for
- * what runs in it, else the quiet mark of a session known only to be
- * running. */
-export function shellRowState({
-	displayState,
-	sessionEnded,
-}: ShellRowStateFacts): AgentDisplayState {
-	if (sessionEnded) return "exited";
-	return displayState ?? "waiting";
+/** The state a plain shell pane's mark shows, from the status table every
+ * row draws from: hollow once the Host lists its Hmux Session as ended,
+ * whatever was last reported, else the Host's state for the provider running
+ * in it, else the quiet mark of a session known only to be running. The
+ * shell's row and the rest watch both read it, so the two never disagree on
+ * whether a shell is at rest. */
+export function shellPaneState(
+	pane: Pick<SpacePane, "sessionId" | "hmuxIdentity">,
+	facts: ShellMarkFacts,
+): AgentDisplayState {
+	const session = pane.hmuxIdentity;
+	if (
+		session &&
+		facts.endedSessions[
+			hmuxSessionMetadataKey(session.workspaceId, session.sessionId)
+		]
+	) {
+		return "exited";
+	}
+	const reported = shellPaneProvider(pane.sessionId, facts)
+		? sessionRuntimeDisplayState(facts.sessionAgentRuntimeState[pane.sessionId])
+		: undefined;
+	return reported ?? "waiting";
 }

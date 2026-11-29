@@ -242,11 +242,12 @@ async fn assert_schedule_run_uses_real_hmux(project_root: bool) {
     let marker = hmux.root.join("provider-start.txt");
     let marker_quoted = format!("'{}'", marker.to_str().unwrap().replace('\'', "'\\''"));
     // Publish the complete startup evidence atomically, not a partially written argv.
-    fs::write(
+    write_fixture_executable(
         hmux.root.join("codex-fixture"),
-        format!("#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > {marker_quoted}.tmp\nmv {marker_quoted}.tmp {marker_quoted}\nexec sleep 60\n"),
-    )
-    .unwrap();
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > {marker_quoted}.tmp\nmv {marker_quoted}.tmp {marker_quoted}\nexec sleep 60\n"
+        ),
+    );
     schedule_runtime::tick(&state, 120_000).await.unwrap();
     let occurrences = state.store.schedule_occurrences(None, 10).await.unwrap();
     assert_eq!(occurrences.len(), 1);

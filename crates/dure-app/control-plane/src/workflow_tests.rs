@@ -53,6 +53,7 @@ use tempfile::TempDir;
 use tokio::sync::{Mutex, Notify, Semaphore};
 
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
@@ -1116,7 +1117,7 @@ async fn fixture_with_source_launch_authority(
             "conversation_id": conversation_id,
         }))
     });
-    fs::write(
+    write_fixture_executable(
         &hmux,
         format!(
             "#!/bin/sh\nif [ \"${{4:-}}\" = managed-rehost-resolve ] && [ -f '{}' ]; then cat '{}'; exit 0; fi\nif [ \"${{4:-}}\" = session ] && [ -f \"{}/session-${{6:-}}.json\" ]; then cat \"{}/session-${{6:-}}.json\"; exit 0; fi\nif [ \"${{4:-}}\" = session ] && [ -f '{}' ]; then cat '{}'; exit 0; fi\nprintf '%s' '{}'\n",
@@ -1129,15 +1130,11 @@ async fn fixture_with_source_launch_authority(
             discovery_root.join("current-session.json").display(),
             coordinator,
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let hmux_runtime = root.path().join("hmux-runtime-fixture");
-    fs::write(&hmux_runtime, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&hmux_runtime, "#!/bin/sh\nexit 0\n");
     let provider = root.path().join("codex-fixture");
-    fs::write(&provider, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&provider, "#!/bin/sh\nexit 0\n");
 
     let hmux_identity =
         resolve_hmux_toolchain_identity(&hmux, &hmux_runtime, &discovery_root).unwrap();
@@ -2913,15 +2910,13 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         }
     });
     let hmux = state.hmux_identity.executable_path.clone();
-    fs::write(
+    write_fixture_executable(
         &hmux,
         format!(
             "#!/bin/sh\nif [ \"${{6:-}}\" = \"native-account-a-session\" ]; then printf '%s' '{}'; else printf '%s' '{}'; fi\n",
             source_inspection, target_inspection
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let stop_request = ManagedStopRequest::new(
         agent_runtime_transition_apply::quiescent_stop_identity(&operation_id, 1, 0),
@@ -2967,7 +2962,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     fs::write(&completed_response_path, encoded).unwrap();
     let stop_calls_path = root.path().join("stop-calls");
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         format!(
             "#!/bin/sh\nif [ \"${{2:-}}\" = \"{}\" ]; then cat '{}'; exit 0; fi\nif [ \"${{2:-}}\" = \"{}\" ]; then printf x >> '{}'; cat '{}'; exit 0; fi\nexit 1\n",
@@ -2977,9 +2972,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             stop_calls_path.display(),
             completed_response_path.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     state.hmux_identity =
         resolve_hmux_toolchain_identity(&hmux, &hmux_runtime, &state.hmux_identity.discovery_root)
             .unwrap();
@@ -3505,12 +3498,10 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
     exited["agentRuntimeState"] = Value::Null;
     fs::write(hmux.with_extension("inspection-ready"), ready.to_string()).unwrap();
     fs::write(hmux.with_extension("inspection-exited"), exited.to_string()).unwrap();
-    fs::write(
+    write_fixture_executable(
         &hmux,
         "#!/bin/sh\ncount=0\nif [ -f \"$0.inspect-count\" ]; then count=$(cat \"$0.inspect-count\"); fi\ncount=$((count + 1))\nprintf '%s' \"$count\" > \"$0.inspect-count\"\nif [ \"$count\" -eq 1 ]; then exec cat \"$0.inspection-ready\"; fi\nexec cat \"$0.inspection-exited\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hmux, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &hmux,
         &state.hmux_identity.runtime_executable_path,
@@ -3693,21 +3684,17 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
         second_inspection.to_string(),
     )
     .unwrap();
-    fs::write(
+    write_fixture_executable(
         &hmux,
         "#!/bin/sh\ncount=0\nif [ -f \"$0.inspect-count\" ]; then count=$(cat \"$0.inspect-count\"); fi\ncount=$((count + 1))\nprintf '%s' \"$count\" > \"$0.inspect-count\"\nif [ \"$count\" -eq 1 ]; then exec cat \"$0.inspection-1\"; fi\nexec cat \"$0.inspection-2\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hmux, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         format!(
             "#!/bin/sh\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND})\n    cat > /dev/null\n    exec cat \"$0.reconcile\"\n    ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND})\n    count=0\n    if [ -f \"$0.stop-count\" ]; then count=$(cat \"$0.stop-count\"); fi\n    count=$((count + 1))\n    printf '%s' \"$count\" > \"$0.stop-count\"\n    cat > \"$0.stop-request-$count\"\n    exec cat \"$0.stop-$count\"\n    ;;\n  *) exit 64 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let write_broker_frame = |path: &std::path::Path, response: &ManagedStopBrokerResponse| {
         let payload = serde_json::to_vec(response).unwrap();
@@ -3925,15 +3912,12 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         }
     });
     fs::write(hmux.with_extension("inspection"), inspection.to_string()).unwrap();
-    fs::write(&hmux, "#!/bin/sh\nexec cat \"$0.inspection\"\n").unwrap();
-    fs::set_permissions(&hmux, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&hmux, "#!/bin/sh\nexec cat \"$0.inspection\"\n");
 
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         "#!/bin/sh\ncount=0\nif [ -f \"$0.stop-count\" ]; then count=$(cat \"$0.stop-count\"); fi\ncount=$((count + 1))\nprintf '%s' \"$count\" > \"$0.stop-count\"\ncat > /dev/null\nif [ \"$count\" -eq 1 ]; then exec cat \"$0.refused\"; fi\nexec cat \"$0.completed\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let write_broker_frame = |path: &std::path::Path, response: &ManagedStopBrokerResponse| {
         let payload = serde_json::to_vec(response).unwrap();
         let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
@@ -4063,14 +4047,12 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         "the same definitive refusal must not be replayed"
     );
 
-    fs::write(
+    write_fixture_executable(
         &hmux_runtime,
         format!(
             "#!/bin/sh\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND})\n    cat > /dev/null\n    exec cat \"$0.discard-reconcile\"\n    ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND})\n    count=0\n    if [ -f \"$0.discard-stop-count\" ]; then count=$(cat \"$0.discard-stop-count\"); fi\n    count=$((count + 1))\n    printf '%s' \"$count\" > \"$0.discard-stop-count\"\n    cat > \"$0.discard-stop-request\"\n    exec cat \"$0.discard-stop\"\n    ;;\n  *) exit 64 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hmux_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     state.hmux_identity =
         resolve_hmux_toolchain_identity(&hmux, &hmux_runtime, &state.hmux_identity.discovery_root)
             .unwrap();
@@ -7380,16 +7362,10 @@ async fn mixed_durable_and_drainable_pty_rebind_uses_the_exact_target_create_key
         .hmux_identity
         .discovery_root
         .join("current-session.json");
-    fs::write(
+    write_fixture_executable(
         &state.hmux_identity.executable_path,
         format!("#!/bin/sh\ncat '{}'\n", current_session_path.display()),
-    )
-    .unwrap();
-    fs::set_permissions(
-        &state.hmux_identity.executable_path,
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    );
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,

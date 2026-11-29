@@ -4,11 +4,10 @@ use super::*;
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn hibernated_native_removal_never_wakes_a_replacement() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    fs::write(
+    write_fixture_executable(
         root.path().join("codex-fixture"),
         "#!/bin/sh\nexec sleep 300\n",
-    )
-    .unwrap();
+    );
     let hmux = RealHmux::install(root, &mut state);
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("hibernated-remove-agent").unwrap();

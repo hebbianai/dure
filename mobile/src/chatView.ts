@@ -59,6 +59,7 @@ import {
   type TranscriptStep,
   transcriptFailure,
 } from "./chat";
+import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import { type AskImage, createImageReads } from "./chatImages";
 import { createChatImages } from "./chatImagesView";
@@ -90,6 +91,8 @@ export interface ChatViewOptions {
   readonly terminalEpoch: string;
   readonly fetch: (after?: ConversationCursor) => Promise<ConversationTranscriptAnswer>;
   readonly send: (text: string, target: PromptTarget) => Promise<AgentPromptAnswer>;
+  /** What a code block's copy button calls. */
+  readonly copyText: CopyText;
   /** The one-tap way to the Terminal tab. */
   readonly openTerminal: () => void;
   /** The chat cannot serve this session; the caller switches to Terminal and says why. */
@@ -194,18 +197,15 @@ function inline(spans: readonly ChatInline[]): Node[] {
   });
 }
 
-function block(item: ChatBlock): HTMLElement {
+function block(item: ChatBlock, copyText: CopyText): HTMLElement {
   switch (item.kind) {
     case "paragraph": {
       const paragraph = element("p", "chat__p");
       paragraph.append(...inline(item.inline));
       return paragraph;
     }
-    case "code": {
-      const pre = element("pre", "chat__code");
-      pre.append(element("code", undefined, item.text));
-      return pre;
-    }
+    case "code":
+      return codeBlock(item.text, copyText);
     case "list": {
       const list = element(item.ordered ? "ol" : "ul", "chat__list-block");
       if (item.ordered && item.start !== 1) list.setAttribute("start", String(item.start));
@@ -220,20 +220,23 @@ function block(item: ChatBlock): HTMLElement {
 }
 
 /**
- * One message as a bubble. The chat of a chat-owned agent draws the same
- * rows. `images` (`chatImagesView`) sit above the person's words; a message
- * of only images shows them without the bubble's fill.
+ * One message as a bubble. The chat of a chat-owned agent draws the same rows.
+ * The agent's answer is read as markdown, and each of its code blocks copies
+ * through `copyText`; the person's own words are drawn as written. `images`
+ * (`chatImagesView`) sit above the person's words; a message of only images
+ * shows them without the bubble's fill.
  */
 export function messageRow(
   role: "user" | "agent",
   text: string,
   truncated: boolean,
+  copyText: CopyText,
   images?: HTMLElement,
 ): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
   if (images) bubble.append(images);
-  if (role === "agent") bubble.append(...chatBlocks(text).map(block));
+  if (role === "agent") bubble.append(...chatBlocks(text).map((item) => block(item, copyText)));
   else if (text.trim() !== "") bubble.append(element("p", "chat__p", text));
   else if (images) bubble.classList.add("chat__bubble--pictures");
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
@@ -354,6 +357,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
           row.role,
           row.text,
           row.truncated,
+          options.copyText,
           row.images.length > 0 ? images.render(conversationId, row.images) : undefined,
         ),
       ),
@@ -372,7 +376,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     outgoingDrawn = drawn;
     outgoing.replaceChildren();
     if (queued) {
-      const row = messageRow("user", queued.text, false);
+      const row = messageRow("user", queued.text, false, options.copyText);
       row.classList.add("chat__row--queued");
       const meta = element("div", "chat__meta");
       if (delivering) {
@@ -407,7 +411,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       row.append(meta);
       outgoing.append(row);
     } else if (sent) {
-      const row = messageRow("user", sent.text, false);
+      const row = messageRow("user", sent.text, false, options.copyText);
       row.classList.add("chat__row--sent");
       row.append(element("div", "chat__meta", t("chat.sent")));
       outgoing.append(row);
