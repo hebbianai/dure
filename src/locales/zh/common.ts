@@ -196,6 +196,7 @@ export const common: Record<string, string> = {
 	"common.conversationResumeFailed": "恢复对话失败",
 	"common.copiedToClipboard": "已复制到剪贴板",
 	"common.copy": "复制",
+	"common.copyCode": "复制代码",
 	"common.copyToClipboardFailed": "无法复制到剪贴板",
 	"common.default": "默认",
 	"common.delegateTask": "委派任务",

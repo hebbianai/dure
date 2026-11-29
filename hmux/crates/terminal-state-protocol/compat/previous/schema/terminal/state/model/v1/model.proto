@@ -62,6 +62,9 @@ message ReplaceBuffersOperation {
   uint32 rows = 2;
   terminal.state.common.v1.BufferState normal_buffer = 3;
   terminal.state.common.v1.BufferState alternate_buffer = 4;
+  // Geometry replacement invalidates the old physical history projection and
+  // installs the engine-authored paging fence in the same mutation.
+  terminal.state.history.v1.HistoryAnchor history = 5;
 }
 message ReplaceRowOperation {
   terminal.state.common.v1.BufferId buffer = 1;

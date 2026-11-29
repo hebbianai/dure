@@ -19,6 +19,15 @@ enum HistoryDirection {
   HISTORY_DIRECTION_AFTER = 2;
 }
 
+// Upstream-only request for one bounded page adjacent to the client's current
+// projection. The cursor is opaque engine-owned state; clients never derive a
+// row offset or retry a stale cursor with guessed coordinates.
+message HistoryRequest {
+  HistoryDirection direction = 1;
+  bytes cursor = 2;
+  uint32 maximum_rows = 3;
+}
+
 message HistoryPage {
   HistoryDirection direction = 1;
   bytes request_cursor = 2;
@@ -27,6 +36,10 @@ message HistoryPage {
   bytes after_cursor = 5;
   bool has_more_before = 6;
   bool has_more_after = 7;
-  terminal.state.common.v1.TableAppend tables = 8;
+  // Deprecated before product cutover: a subscriber-local history page must
+  // not participate in a Host-global append sequence.
+  terminal.state.common.v1.TableAppend table_append = 8;
   reserved 9;
+  // Page-local dictionary. The client remaps it into its private replica.
+  terminal.state.common.v1.TerminalTables tables = 10;
 }

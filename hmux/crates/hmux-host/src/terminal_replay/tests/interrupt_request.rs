@@ -38,7 +38,7 @@ fn escape_during_a_provider_working_turn_admits_prompts_but_stays_busy() {
         AgentPromptAdmission::Refused
     );
 
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
     assert!(replay.has_interrupt_request());
     // The request is not a guess about the provider: the projection stays
     // working, so nothing treats the pane as idle.
@@ -81,7 +81,7 @@ fn escape_during_a_provider_working_turn_admits_prompts_but_stays_busy() {
     );
 
     // The turn's own Stop report grants the ordinary ready prompt.
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
     assert!(replay.has_interrupt_request());
     let ended = applied(
         replay
@@ -108,7 +108,7 @@ fn an_accepted_submit_ends_the_interrupt_request() {
     replay
         .apply_agent_state_report_at(working_report(), now)
         .unwrap();
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
     assert_eq!(
         replay.agent_prompt_admission(&target),
         AgentPromptAdmission::Eligible
@@ -152,7 +152,7 @@ fn escape_outside_a_provider_working_turn_records_no_request() {
     let target = existing_conversation_prompt_target();
     let now = Instant::now();
 
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
     assert!(!replay.has_interrupt_request());
     assert_eq!(replay.agent_runtime_state(), Some(&waiting));
     assert!(replay.is_semantically_quiescent());
@@ -173,7 +173,7 @@ fn escape_outside_a_provider_working_turn_records_no_request() {
             now,
         )
         .unwrap();
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
     assert!(!replay.has_interrupt_request());
     assert_eq!(
         replay.agent_prompt_admission(&target),
@@ -186,7 +186,7 @@ fn escape_outside_a_provider_working_turn_records_no_request() {
     ended.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
     let ended = applied(replay.apply_agent_state_report_at(ended, now).unwrap());
     assert!(ended.background_work);
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
     assert!(!replay.has_interrupt_request());
     assert_eq!(
         replay.agent_prompt_admission(&target),
@@ -200,11 +200,11 @@ fn escape_outside_a_provider_working_turn_records_no_request() {
             AgentRuntimeStateSource::ControllerInput,
         ))
         .unwrap();
-    legacy.record_controller_interrupt_request();
+    legacy.record_controller_interrupt_request().unwrap();
     assert!(!legacy.has_interrupt_request());
 
     let mut unobserved = replay_with_limits(TerminalReplayLimits::default());
-    unobserved.record_controller_interrupt_request();
+    unobserved.record_controller_interrupt_request().unwrap();
     assert!(!unobserved.has_interrupt_request());
 }
 
@@ -219,7 +219,7 @@ fn a_report_the_host_ignores_or_cannot_apply_leaves_the_request_standing() {
     replay
         .apply_agent_state_report_at(working_report(), now)
         .unwrap();
-    replay.record_controller_interrupt_request();
+    replay.record_controller_interrupt_request().unwrap();
 
     // A report fenced to an observation the Host has moved past.
     let mut stale = waiting_report();

@@ -1,3 +1,4 @@
+import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
@@ -210,11 +211,16 @@ export async function requestAppControl({
     });
   } catch (error) {
     if (timeoutSignal.aborted) throw requestTimeoutError();
+    // The app writes this into its descriptor once its listener gave up.
+    const listenerFailed = parseLocalApiHealth(client.localApi)?.state === "failed"
+      ? " The app reported that its local API listener stopped and it gave up restarting it; dure diagnostics shows why."
+      : "";
     throw new AppControlClientError(
       "client_request_failed",
-      error?.cause?.code === "ECONNREFUSED"
+      (error?.cause?.code === "ECONNREFUSED"
         ? `Dure connection refused at 127.0.0.1:${client.port} (ECONNREFUSED). Check that the selected Dure app is running.`
-        : `Dure client request failed: ${error instanceof Error ? error.message : String(error)}`,
+        : `Dure client request failed: ${error instanceof Error ? error.message : String(error)}`) +
+        listenerFailed,
       { cause: error },
     );
   }

@@ -2111,9 +2111,9 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
         terminal_epoch: frame.terminal_epoch().to_string(),
         through_output_seq: frame.through_output_seq(),
         state_revision: frame.state_revision(),
-        body: Some(terminal_state_record::Body::ViewportFrame(
+        body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
             frame.viewport().clone(),
-        )),
+        ))),
     };
     assert!(
         matches!(

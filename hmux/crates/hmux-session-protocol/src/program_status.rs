@@ -3,11 +3,13 @@
 //! A program running in the terminal describes itself; the Host enforces the
 //! protocol's framing, limits and record lifetime and nothing more. This is
 //! presentation the program wrote to its own terminal, not a Host-owned fact:
-//! it never changes agent lifecycle, activity, attention, source or completed
-//! turns, and clients show it only alongside the terminal it came from. Agent
-//! prompt admission reads it in one way, and only to refuse: no prompt is
-//! written while the program reports `blocked`, and none during a turn unless
-//! it reports `working`.
+//! it never changes agent lifecycle, source or completed turns, and clients
+//! show it only alongside the terminal it came from. Agent prompt admission
+//! reads it to refuse: no prompt is written while the program reports
+//! `blocked`, and none during a turn unless it reports `working`. And one
+//! report reaches the Host's attention: a dialog the program keeps reporting
+//! open while no provider report raised an attention is published as
+//! `input_required` with the reason `terminal_dialog` until it closes.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

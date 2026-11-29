@@ -3,18 +3,8 @@
 /* eslint-disable */
 
 import type { Message } from "@bufbuild/protobuf";
-import type {
-	GenEnum,
-	GenFile,
-	GenMessage,
-} from "@bufbuild/protobuf/codegenv2";
-import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
-import type {
-	TableAppend,
-	TerminalRow,
-	TerminalTables,
-} from "../../common/v1/common_pb";
-import { file_terminal_state_common_v1_common } from "../../common/v1/common_pb";
+import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 
 /**
  * Describes the file terminal/state/history/v1/history.proto.
@@ -22,13 +12,12 @@ import { file_terminal_state_common_v1_common } from "../../common/v1/common_pb"
 export const file_terminal_state_history_v1_history: GenFile =
 	/*@__PURE__*/
 	fileDesc(
-		"Cid0ZXJtaW5hbC9zdGF0ZS9oaXN0b3J5L3YxL2hpc3RvcnkucHJvdG8SGXRlcm1pbmFsLnN0YXRlLmhpc3RvcnkudjEibQoNSGlzdG9yeUFuY2hvchIVCg1iZWZvcmVfY3Vyc29yGAEgASgMEhQKDGFmdGVyX2N1cnNvchgCIAEoDBIXCg9oYXNfbW9yZV9iZWZvcmUYAyABKAgSFgoOaGFzX21vcmVfYWZ0ZXIYBCABKAgidgoOSGlzdG9yeVJlcXVlc3QSPgoJZGlyZWN0aW9uGAEgASgOMisudGVybWluYWwuc3RhdGUuaGlzdG9yeS52MS5IaXN0b3J5RGlyZWN0aW9uEg4KBmN1cnNvchgCIAEoDBIUCgxtYXhpbXVtX3Jvd3MYAyABKA0i9QIKC0hpc3RvcnlQYWdlEj4KCWRpcmVjdGlvbhgBIAEoDjIrLnRlcm1pbmFsLnN0YXRlLmhpc3RvcnkudjEuSGlzdG9yeURpcmVjdGlvbhIWCg5yZXF1ZXN0X2N1cnNvchgCIAEoDBIzCgRyb3dzGAMgAygLMiUudGVybWluYWwuc3RhdGUuY29tbW9uLnYxLlRlcm1pbmFsUm93EhUKDWJlZm9yZV9jdXJzb3IYBCABKAwSFAoMYWZ0ZXJfY3Vyc29yGAUgASgMEhcKD2hhc19tb3JlX2JlZm9yZRgGIAEoCBIWCg5oYXNfbW9yZV9hZnRlchgHIAEoCBI7Cgx0YWJsZV9hcHBlbmQYCCABKAsyJS50ZXJtaW5hbC5zdGF0ZS5jb21tb24udjEuVGFibGVBcHBlbmQSOAoGdGFibGVzGAogASgLMigudGVybWluYWwuc3RhdGUuY29tbW9uLnYxLlRlcm1pbmFsVGFibGVzSgQICRAKKnAKEEhpc3RvcnlEaXJlY3Rpb24SIQodSElTVE9SWV9ESVJFQ1RJT05fVU5TUEVDSUZJRUQQABIcChhISVNUT1JZX0RJUkVDVElPTl9CRUZPUkUQARIbChdISVNUT1JZX0RJUkVDVElPTl9BRlRFUhACYgZwcm90bzM",
-		[file_terminal_state_common_v1_common],
+		"Cid0ZXJtaW5hbC9zdGF0ZS9oaXN0b3J5L3YxL2hpc3RvcnkucHJvdG8SGXRlcm1pbmFsLnN0YXRlLmhpc3RvcnkudjEibQoNSGlzdG9yeUFuY2hvchIVCg1iZWZvcmVfY3Vyc29yGAEgASgMEhQKDGFmdGVyX2N1cnNvchgCIAEoDBIXCg9oYXNfbW9yZV9iZWZvcmUYAyABKAgSFgoOaGFzX21vcmVfYWZ0ZXIYBCABKAhiBnByb3RvMw",
 	);
 
 /**
- * Snapshots fence history availability without embedding history rows. Rows
- * are transported only by bounded HistoryPage or history mutation records.
+ * Engine-authored history availability fence for a StateSnapshot. History
+ * rows stay with the engine; the cursors are opaque engine-owned state.
  *
  * @generated from message terminal.state.history.v1.HistoryAnchor
  */
@@ -62,126 +51,3 @@ export type HistoryAnchor =
 export const HistoryAnchorSchema: GenMessage<HistoryAnchor> =
 	/*@__PURE__*/
 	messageDesc(file_terminal_state_history_v1_history, 0);
-
-/**
- * Upstream-only request for one bounded page adjacent to the client's current
- * projection. The cursor is opaque engine-owned state; clients never derive a
- * row offset or retry a stale cursor with guessed coordinates.
- *
- * @generated from message terminal.state.history.v1.HistoryRequest
- */
-export type HistoryRequest =
-	Message<"terminal.state.history.v1.HistoryRequest"> & {
-		/**
-		 * @generated from field: terminal.state.history.v1.HistoryDirection direction = 1;
-		 */
-		direction: HistoryDirection;
-
-		/**
-		 * @generated from field: bytes cursor = 2;
-		 */
-		cursor: Uint8Array;
-
-		/**
-		 * @generated from field: uint32 maximum_rows = 3;
-		 */
-		maximumRows: number;
-	};
-
-/**
- * Describes the message terminal.state.history.v1.HistoryRequest.
- * Use `create(HistoryRequestSchema)` to create a new message.
- */
-export const HistoryRequestSchema: GenMessage<HistoryRequest> =
-	/*@__PURE__*/
-	messageDesc(file_terminal_state_history_v1_history, 1);
-
-/**
- * @generated from message terminal.state.history.v1.HistoryPage
- */
-export type HistoryPage = Message<"terminal.state.history.v1.HistoryPage"> & {
-	/**
-	 * @generated from field: terminal.state.history.v1.HistoryDirection direction = 1;
-	 */
-	direction: HistoryDirection;
-
-	/**
-	 * @generated from field: bytes request_cursor = 2;
-	 */
-	requestCursor: Uint8Array;
-
-	/**
-	 * @generated from field: repeated terminal.state.common.v1.TerminalRow rows = 3;
-	 */
-	rows: TerminalRow[];
-
-	/**
-	 * @generated from field: bytes before_cursor = 4;
-	 */
-	beforeCursor: Uint8Array;
-
-	/**
-	 * @generated from field: bytes after_cursor = 5;
-	 */
-	afterCursor: Uint8Array;
-
-	/**
-	 * @generated from field: bool has_more_before = 6;
-	 */
-	hasMoreBefore: boolean;
-
-	/**
-	 * @generated from field: bool has_more_after = 7;
-	 */
-	hasMoreAfter: boolean;
-
-	/**
-	 * Deprecated before product cutover: a subscriber-local history page must
-	 * not participate in a Host-global append sequence.
-	 *
-	 * @generated from field: terminal.state.common.v1.TableAppend table_append = 8;
-	 */
-	tableAppend?: TableAppend | undefined;
-
-	/**
-	 * Page-local dictionary. The client remaps it into its private replica.
-	 *
-	 * @generated from field: terminal.state.common.v1.TerminalTables tables = 10;
-	 */
-	tables?: TerminalTables | undefined;
-};
-
-/**
- * Describes the message terminal.state.history.v1.HistoryPage.
- * Use `create(HistoryPageSchema)` to create a new message.
- */
-export const HistoryPageSchema: GenMessage<HistoryPage> =
-	/*@__PURE__*/
-	messageDesc(file_terminal_state_history_v1_history, 2);
-
-/**
- * @generated from enum terminal.state.history.v1.HistoryDirection
- */
-export enum HistoryDirection {
-	/**
-	 * @generated from enum value: HISTORY_DIRECTION_UNSPECIFIED = 0;
-	 */
-	UNSPECIFIED = 0,
-
-	/**
-	 * @generated from enum value: HISTORY_DIRECTION_BEFORE = 1;
-	 */
-	BEFORE = 1,
-
-	/**
-	 * @generated from enum value: HISTORY_DIRECTION_AFTER = 2;
-	 */
-	AFTER = 2,
-}
-
-/**
- * Describes the enum terminal.state.history.v1.HistoryDirection.
- */
-export const HistoryDirectionSchema: GenEnum<HistoryDirection> =
-	/*@__PURE__*/
-	enumDesc(file_terminal_state_history_v1_history, 0);

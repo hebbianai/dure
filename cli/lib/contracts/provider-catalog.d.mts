@@ -47,6 +47,10 @@ export type TerminalEnvironment = Partial<
 
 export interface ProviderSpec {
   label: string;
+  /** The `app` token this provider's program names itself with in its own
+   *  status reports (OSC 7501), so such a report reads by the provider's
+   *  name. Only a token the program was seen sending. */
+  programStatusApp?: string;
   /** 새 세션 실행 명령. 설치 감지도 이 명령의 첫 낱말로 한다. */
   cmd: string;
   /** 직전 대화 이어서. 모르면 비워둔다 — 새 세션으로 폴백한다. */

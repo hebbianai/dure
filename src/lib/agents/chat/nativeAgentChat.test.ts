@@ -794,21 +794,25 @@ describe("native conversation composer", () => {
 			runtime: { ...idle, programStatus: { state: "working" } },
 			state: "working",
 			sending: false,
-			acceptsInputWhileWorking: true,
+			inputWhileWorking: "accepted",
 		} as const;
 		expect(nativeAgentChatComposerState({ ...working, pending: undefined })).toEqual({
 			kind: "ready",
 		});
 		// Only the program's own word that it is working opens Send: a
 		// program that reports nothing may be showing a dialog.
-		for (const programStatus of [undefined, { state: "idle" }] as const) {
+		for (const programStatus of [
+			undefined,
+			{ state: "idle" },
+			{ state: "done" },
+		] as const) {
 			expect(
 				nativeAgentChatComposerState({
 					...working,
 					runtime: { ...idle, ...(programStatus ? { programStatus } : {}) },
 					pending: undefined,
 				}),
-			).toEqual({ kind: "disabled", reason: "working" });
+			).toEqual({ kind: "disabled", reason: "unreported" });
 		}
 		// A queued message the agent has not taken up holds the next one; it
 		// says so itself in the conversation, so the composer adds no hint.
@@ -849,6 +853,58 @@ describe("native conversation composer", () => {
 		).toEqual({ kind: "disabled", reason: "attention" });
 		// The working turn is never an idle prompt for idle-only rules.
 		expect(nativeAgentChatIdle({ runtime: idle, state: "working" })).toBe(false);
+	});
+
+	it("says which of the agent's own facts keeps Send closed during a turn", () => {
+		const turn = {
+			runtime: { ...idle, programStatus: { state: "working" } },
+			state: "working",
+			sending: false,
+			pending: undefined,
+		} as const;
+		const reasons = Object.fromEntries(
+			(["accepted", "host_predates", "idle_only"] as const).map((input) => [
+				input,
+				nativeAgentChatComposerState({ ...turn, inputWhileWorking: input }),
+			]),
+		);
+		expect(reasons).toEqual({
+			accepted: { kind: "ready" },
+			// The provider would take it; a Host on the current build would too.
+			host_predates: { kind: "disabled", reason: "hostOutdated" },
+			idle_only: { kind: "disabled", reason: "working" },
+		});
+		// Only the Host that predates the capability has a remedy to offer.
+		expect(nativeAgentChatComposerReason(reasons.host_predates)).toEqual({
+			text: t("agents.nativeChat.reason.hostOutdated"),
+			remedy: "rehost",
+		});
+		expect(nativeAgentChatComposerReason(reasons.idle_only)).toEqual({
+			text: t("agents.nativeChat.reason.working"),
+		});
+		// Attention and a sent prompt still come first; at an idle prompt the
+		// Host's age changes nothing.
+		for (const inputWhileWorking of ["host_predates", "idle_only"] as const) {
+			expect(
+				nativeAgentChatComposerState({
+					...turn,
+					inputWhileWorking,
+					runtime: { ...idle, programStatus: { state: "blocked" } },
+				}),
+			).toEqual({ kind: "disabled", reason: "attention" });
+			expect(
+				nativeAgentChatComposerState({
+					...turn,
+					inputWhileWorking,
+					runtime: idle,
+					state: "waiting",
+				}),
+			).toEqual({ kind: "ready" });
+		}
+		expect(nativeAgentChatComposerState({ ...turn, sending: true })).toEqual({
+			kind: "disabled",
+			reason: "sending",
+		});
 	});
 
 	it.each([
@@ -896,9 +952,9 @@ describe("native conversation composer", () => {
 			approvalShown: "approvalShown" in input ? input.approvalShown : false,
 		});
 		expect(state).toEqual({ kind: "disabled", reason });
-		expect(nativeAgentChatComposerReason(state)).toBe(
-			t(`agents.nativeChat.reason.${reason}`),
-		);
+		expect(nativeAgentChatComposerReason(state)).toEqual({
+			text: t(`agents.nativeChat.reason.${reason}`),
+		});
 	});
 
 	it("humanizes known refusals, shows a carried message, and keeps bare unknown tokens verbatim", () => {

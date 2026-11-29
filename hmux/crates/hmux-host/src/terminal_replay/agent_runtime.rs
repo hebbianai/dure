@@ -515,7 +515,7 @@ impl TerminalReplay {
         if !self.unsubmitted_controller_draft.is_empty() || !self.held_agent_prompts.release() {
             return Ok(None);
         }
-        self.republish_presentation()
+        self.republish_presentation(Instant::now())
     }
 
     fn apply_controller_draft_edit(&mut self, edit: ControllerDraftEdit, read: ProgramStatusRead) {
@@ -580,7 +580,7 @@ impl TerminalReplay {
         {
             return Ok(None);
         }
-        self.republish_presentation()
+        self.republish_presentation(Instant::now())
     }
 
     /// Held prompts are published only beside a running agent.
@@ -593,21 +593,28 @@ impl TerminalReplay {
             .flatten()
     }
 
-    /// Republishes the agent projection after a presentation-only fact
-    /// changed: the program's own status or the prompts unsent input holds.
-    /// Only those and the ordering fields move. Nothing the Host knows about
-    /// the turn has changed, so semantic idle age stays put and every
-    /// revision-fenced decision (a settling turn completion, a working lease)
-    /// moves to the new revision instead of being superseded by it.
+    /// Republishes the agent projection after a fact from the terminal side
+    /// changed: the program's own status, the prompts unsent input holds, or
+    /// the dialog the program reports open coming due or closing. Only those
+    /// and the ordering fields move. Nothing the provider reported about the
+    /// turn has changed, so every revision-fenced decision (a settling turn
+    /// completion, a working lease) moves to the new revision instead of
+    /// being superseded by it. Semantic idle age stays put, unless a terminal
+    /// dialog's person-wait was raised or ended.
     pub(super) fn republish_presentation(
         &mut self,
+        now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let Some(current) = &self.agent_runtime_state else {
             return Ok(None);
         };
         let program_status = self.program_status_projection(current.lifecycle);
         let held_prompts = self.held_prompts_projection(current.lifecycle);
-        if current.program_status == program_status && current.held_prompts == held_prompts {
+        let dialog_changes = self.terminal_dialog_changes(now);
+        if current.program_status == program_status
+            && current.held_prompts == held_prompts
+            && !dialog_changes
+        {
             return Ok(None);
         }
         let previous = current.revision;
@@ -635,8 +642,11 @@ impl TerminalReplay {
         {
             pending.state_revision = Some(revision);
         }
-        self.agent_runtime_state = Some(projection.clone());
-        Ok(Some(projection))
+        self.agent_runtime_state = Some(projection);
+        if dialog_changes {
+            self.agent_runtime_changed_at = Some(now);
+        }
+        Ok(self.publish_agent_runtime_state(now))
     }
 
     /// Whether the running provider reports a question or approval prompt it
@@ -677,8 +687,12 @@ impl TerminalReplay {
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
     /// the pane look idle. Outside a provider-reported working turn Escape
-    /// is a plain control write.
-    pub fn record_controller_interrupt_request(&mut self) {
+    /// is a plain control write. An Escape may also dismiss a dialog the
+    /// program reports open, which ends a raised wait for it (see
+    /// `terminal_dialog`); returns the projection to publish then.
+    pub fn record_controller_interrupt_request(
+        &mut self,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.record_controller_write();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
@@ -688,6 +702,9 @@ impl TerminalReplay {
         }) {
             self.interrupt_requested = true;
         }
+        let now = Instant::now();
+        self.person_answered_dialog(now);
+        self.republish_presentation(now)
     }
 
     /// Records that key input from a controller reached the PTY: typing, a
@@ -696,8 +713,7 @@ impl TerminalReplay {
     /// it, so no attention response is admitted for it any more.
     pub fn record_controller_key_input(&mut self) {
         if self
-            .agent_runtime_state
-            .as_ref()
+            .agent_runtime_state()
             .is_some_and(|state| state.attention_id.is_some())
         {
             self.attention_input_since_raised = true;
@@ -708,6 +724,8 @@ impl TerminalReplay {
     /// written now: that attention is still the current one and no key input
     /// reached the PTY since it was raised. The caller checks under the
     /// serialized PTY writer, so nothing can interleave before the first byte.
+    /// Only a provider's own attention takes a response: a terminal dialog
+    /// nothing reported has no answer the Host could write.
     #[must_use]
     pub fn attention_response_admitted(&self, expected_attention_id: &str) -> bool {
         !self.attention_input_since_raised
@@ -729,8 +747,7 @@ impl TerminalReplay {
         !self.has_pending_controller_input()
             && !self.interrupt_requested
             && self
-                .agent_runtime_state
-                .as_ref()
+                .agent_runtime_state()
                 .is_some_and(|state| state.is_semantically_quiescent())
     }
 
@@ -746,7 +763,7 @@ impl TerminalReplay {
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
                 && !self.attention_input_since_raised
-                && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                && self.agent_runtime_state().is_some_and(|state| {
                     state.is_settled_turn_failure() || state.is_settled_startup_gate()
                 }))
     }
@@ -780,6 +797,8 @@ impl TerminalReplay {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
+        let now = Instant::now();
+        self.person_answered_dialog(now);
         let provider_reports_turns = self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
                 matches!(
@@ -803,8 +822,9 @@ impl TerminalReplay {
         // the turn it starts has its own reports to answer an earlier Escape.
         self.unsubmitted_controller_draft = ControllerDraft::Empty;
         // The submitted input no longer holds prompts back; their senders'
-        // next attempts meet the turn it starts instead.
-        let released = self.held_agent_prompts.release();
+        // next attempts meet the turn it starts instead. What it released is
+        // published below with anything else the submit changed.
+        self.held_agent_prompts.release();
         self.interrupt_requested = false;
         if provider_reports_turns {
             // A submit starts a new work boundary even if its provider begin
@@ -818,11 +838,8 @@ impl TerminalReplay {
                 self.submitted_over_work_id = Some(work_id);
             }
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
-            return if released {
-                self.republish_presentation()
-            } else {
-                Ok(None)
-            };
+            // Publishes the prompts it released or the dialog wait it ended.
+            return self.republish_presentation(now);
         }
         if !self.has_agent_runtime_state() {
             return Ok(None);
@@ -830,7 +847,7 @@ impl TerminalReplay {
         match self.observe_agent_runtime_state(AgentRuntimeObservation::working(
             AgentRuntimeStateSource::ControllerInput,
         ))? {
-            None if released => self.republish_presentation(),
+            None => self.republish_presentation(now),
             projection => Ok(projection),
         }
     }

@@ -17,6 +17,7 @@ Usage:
   dure schedule run-once <id> --expected-revision N [--idempotency-key KEY]
   dure schedule runs [id]
   dure schedule inspect <run-key>
+  dure schedule prune <id> [--yes]
 
 All commands support --backend ID and --json. Runs use an isolated Git worktree by default.
 A scheduled agent hibernates after 30 minutes of confirmed idle. Once it has stopped, its
@@ -32,14 +33,22 @@ Set changes only the given fields in place and keeps the schedule's revision his
 --disabled pauses future runs, --enabled resumes them. Read N from show.
 Project, provider, permissions, credentials and workspace policy are kept as recorded.
 Run-once queues a test without changing the schedule. Inspect reads the retained report.
+Prune lists the schedule's idle Runs: started, no report, and no turn running, such as a
+Run stuck at a provider prompt or limit. --yes stops each one as dure stop does, keeping its
+workspace; working, sleeping and unobserved Runs are left alone. Disable the schedule first
+if it should launch no more. Prune needs backend capability schedule.runtime_observation_v1.
 Scheduled Claude requires prior trust of the registered project folder in the selected account.
 Review that folder and complete Claude's interactive startup before scheduling; bypass approvals does not grant folder trust.
 Runs/inspect show live provider attention when supported. Started means launch accepted, not task completed.
 Unavailable runtime status does not prove exit. A retained completion report remains authoritative.`;
 
-export async function runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail }) {
+export async function runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, stopAgent }) {
   if ([undefined, "help", "-h", "--help"].includes(sub)) {
     process.stdout.write(`${SCHEDULE_HELP}\n`);
+    return;
+  }
+  if (sub === "prune") {
+    await runSchedulePrune(opts, { backendProfileQueryContext, fail, stopAgent });
     return;
   }
   const action =
@@ -178,6 +187,22 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
     deadlineMs: deadlineOption(opts),
   });
   await writeScheduleReport(report, opts);
+}
+
+/** `prune` lists a schedule's idle Runs; with --yes it stops each one. */
+async function runSchedulePrune(opts, { backendProfileQueryContext, fail, stopAgent }) {
+  const scheduleId = opts.rest[1];
+  if (opts.rest.length !== 2 || !scheduleId) fail(SCHEDULE_HELP);
+  const { collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode } = await import("./schedule-prune.mjs");
+  const report = await collectSchedulePrune({
+    scheduleId,
+    apply: Boolean(opts.yes),
+    backend: await backendProfileQueryContext(opts),
+    deadlineMs: deadlineOption(opts),
+    stopAgent,
+  });
+  process.stdout.write(`${opts.json ? JSON.stringify(report) : formatSchedulePrune(report)}\n`);
+  process.exitCode = schedulePruneExitCode(report);
 }
 
 function announceRetryKey(idempotencyKey, opts) {

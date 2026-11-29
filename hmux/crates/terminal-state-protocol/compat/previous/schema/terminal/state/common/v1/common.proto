@@ -43,6 +43,10 @@ message TerminalRow {
   // engine-authored reflow without treating a physical row as a line.
   uint64 logical_line_id = 5;
   uint32 logical_cell_offset = 6;
+  // Exact number of logical display cells represented by this physical row.
+  // Current peers use it to prove adjacent soft-wrapped segments have neither
+  // gaps nor overlap; renderers never recalculate it.
+  uint32 logical_cell_span = 7;
 }
 
 enum RowTermination {

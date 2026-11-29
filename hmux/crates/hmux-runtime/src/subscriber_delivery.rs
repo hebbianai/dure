@@ -697,6 +697,7 @@ mod tests {
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,
+                input_reason: None,
             }),
             provider_conversation_identity: None,
             recovered_presentation: None,
@@ -937,6 +938,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
         let observer = delivery(SnapshotProjection::new(false, false));
@@ -1077,7 +1079,7 @@ mod tests {
         .map(str::to_string);
         let selected_minor = selected_terminal_base_protocol_minor(&selected_capabilities).unwrap();
         let bodies = [
-            terminal_state_record::Body::ViewportFrame(viewport_frame(1, "direct-frame")),
+            terminal_state_record::Body::ViewportFrame(Box::new(viewport_frame(1, "direct-frame"))),
             terminal_state_record::Body::InputReceipt(InputReceipt {
                 in_reply_to_record_id: 11,
                 outcome: Some(input_receipt::Outcome::WrittenToPty(
@@ -1137,10 +1139,10 @@ mod tests {
                 terminal_epoch: "terminal-ordered-encoding".into(),
                 through_output_seq: 1,
                 state_revision: 1,
-                body: Some(terminal_state_record::Body::ViewportFrame(viewport_frame(
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(viewport_frame(
                     1,
                     "prepared-before-receipt",
-                ))),
+                )))),
             },
             4,
             true,
@@ -1204,7 +1206,7 @@ mod tests {
                 terminal_epoch: "terminal-legacy".into(),
                 through_output_seq: 1,
                 state_revision: 1,
-                body: Some(terminal_state_record::Body::ViewportFrame(frame.clone())),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame.clone()))),
             },
             4,
             false,
@@ -1221,7 +1223,7 @@ mod tests {
                 terminal_epoch: "terminal-maximum".into(),
                 through_output_seq: 1,
                 state_revision: 1,
-                body: Some(terminal_state_record::Body::ViewportFrame(frame.clone())),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame.clone()))),
             },
             4,
             true,
@@ -1260,7 +1262,7 @@ mod tests {
                 terminal_epoch: "terminal-oversized".into(),
                 through_output_seq: 1,
                 state_revision: 1,
-                body: Some(terminal_state_record::Body::ViewportFrame(frame)),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame))),
             },
             4,
             true,

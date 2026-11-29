@@ -121,13 +121,8 @@ pub fn decode_record(bytes: &[u8]) -> Result<DecodedRecord, ProtocolError> {
 
 fn record_kind(record: &TerminalStateRecord) -> Result<RecordKind, ProtocolError> {
     match record.body.as_ref() {
-        Some(terminal_state_record::Body::Snapshot(_)) => Ok(RecordKind::Snapshot),
-        Some(terminal_state_record::Body::Mutation(_)) => Ok(RecordKind::Mutation),
-        Some(terminal_state_record::Body::HistoryPage(_)) => Ok(RecordKind::HistoryPage),
         Some(terminal_state_record::Body::Event(_)) => Ok(RecordKind::Event),
         Some(terminal_state_record::Body::InputIntent(_)) => Ok(RecordKind::InputIntent),
-        Some(terminal_state_record::Body::SnapshotPart(_)) => Ok(RecordKind::SnapshotPart),
-        Some(terminal_state_record::Body::HistoryRequest(_)) => Ok(RecordKind::HistoryRequest),
         Some(terminal_state_record::Body::ViewportFrame(_)) => Ok(RecordKind::ViewportFrame),
         Some(terminal_state_record::Body::ViewportIntent(_)) => Ok(RecordKind::ViewportIntent),
         Some(terminal_state_record::Body::InputReceipt(_)) => Ok(RecordKind::InputReceipt),

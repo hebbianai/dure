@@ -685,6 +685,14 @@ fn validate_agent_runtime_state_projection(
     }) {
         return Err(inconsistent("agent_runtime_state.held_prompts"));
     }
+    // A reason a newer Host adds may ride beside another state; only the
+    // one this build knows is checked.
+    if projection.input_reason == Some(crate::AgentInputReason::TerminalDialog)
+        && (projection.lifecycle != AgentRuntimeLifecycle::Running
+            || projection.attention != AgentRuntimeAttention::InputRequired)
+    {
+        return Err(inconsistent("agent_runtime_state.input_reason"));
+    }
     Ok(())
 }
 
@@ -1885,6 +1893,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         };
         let state = frame(FrameBody::AgentRuntimeState(valid.clone()));
         assert!(state.validate(&FrameLimits::default()).is_ok());
@@ -2042,6 +2051,7 @@ mod tests {
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,
+                input_reason: None,
             }),
             provider_conversation_identity: None,
             recovered_presentation: None,
@@ -2221,6 +2231,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(busy.clone()))
@@ -2419,6 +2430,7 @@ mod tests {
             held_prompts: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
             startup_gate: None,
+            input_reason: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(failed.clone()))
@@ -2504,6 +2516,7 @@ mod tests {
             background_work: false,
             held_prompts: None,
             turn_failure: None,
+            input_reason: None,
             startup_gate: Some(AgentStartupGate::Login),
         };
         assert!(
@@ -2566,6 +2579,95 @@ mod tests {
                 Err(FrameValidationError::Inconsistent {
                     field: "agent_runtime_state.startup_gate",
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn an_input_reason_rides_only_beside_a_running_input_wait() {
+        use crate::AgentInputReason;
+
+        let dialog = AgentRuntimeStateProjection {
+            approval_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 2,
+            observed_through_output_seq: 4,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            attention_id: Some("attention-2".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            program_status: None,
+            background_work: false,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: Some(AgentInputReason::TerminalDialog),
+        };
+        assert!(
+            frame(FrameBody::AgentRuntimeState(dialog.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        assert!(!dialog.is_semantically_quiescent());
+        assert_eq!(
+            serde_json::to_value(&dialog).unwrap()["input_reason"],
+            "terminal_dialog"
+        );
+        let untyped = AgentRuntimeStateProjection {
+            input_reason: None,
+            ..dialog.clone()
+        };
+        assert!(
+            serde_json::to_value(&untyped)
+                .unwrap()
+                .get("input_reason")
+                .is_none()
+        );
+        for projection in [
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                ..dialog.clone()
+            },
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                ..dialog.clone()
+            },
+            AgentRuntimeStateProjection {
+                lifecycle: AgentRuntimeLifecycle::Exited,
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                ..dialog.clone()
+            },
+        ] {
+            assert_eq!(
+                frame(FrameBody::AgentRuntimeState(projection)).validate(&FrameLimits::default()),
+                Err(FrameValidationError::Inconsistent {
+                    field: "agent_runtime_state.input_reason",
+                })
+            );
+        }
+
+        // A reason a newer Host adds decodes as a plain input wait, and is
+        // not checked against the state it rides beside.
+        let mut newer = serde_json::to_value(&dialog).unwrap();
+        newer["input_reason"] = "signed_out".into();
+        let newer: AgentRuntimeStateProjection = serde_json::from_value(newer).unwrap();
+        assert_eq!(newer.input_reason, Some(AgentInputReason::Unknown));
+        for projection in [
+            newer.clone(),
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                ..newer
+            },
+        ] {
+            assert!(
+                frame(FrameBody::AgentRuntimeState(projection))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
             );
         }
     }

@@ -319,10 +319,7 @@ pub(crate) fn fold_written_input_prefix(
         if let Some(fold) = scanner.non_inserting_key_fold(bytes) {
             return match fold {
                 DraftFold::Edit(edit) => host.record_controller_draft_edit(fence, edit, read),
-                DraftFold::InterruptRequest => {
-                    host.record_controller_interrupt_request(fence)?;
-                    Ok(None)
-                }
+                DraftFold::InterruptRequest => host.record_controller_interrupt_request(fence),
                 DraftFold::Bytes | DraftFold::WriteOnly => {
                     host.record_controller_write(fence)?;
                     Ok(None)

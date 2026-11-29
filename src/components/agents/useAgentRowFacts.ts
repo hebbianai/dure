@@ -20,6 +20,7 @@ import {
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { programStatusNotice } from "@/lib/agents/programStatus";
+import { programStatusAppLabel } from "@/lib/agents/providerCatalog";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
@@ -128,8 +129,14 @@ export function useAgentRowFacts(
 	const running = runtime?.lifecycle === "running";
 	// What the program reports, for a row the needs-person authority put
 	// here. On a result its report is history.
-	const programNotice =
+	const notice =
 		waiting && running ? programStatusNotice(runtime.programStatus) : undefined;
+	const programNotice = notice && {
+		kind: notice.kind,
+		...(notice.app ? { app: programStatusAppLabel(notice.app) } : {}),
+		...(notice.message ? { message: notice.message } : {}),
+	};
+	const inputReason = waiting && running ? runtime.inputReason : undefined;
 	const approval =
 		placement.needsPerson?.reason === "approval"
 			? pendingApproval(runtime)?.request
@@ -142,6 +149,7 @@ export function useAgentRowFacts(
 		...(path.length > 0 ? { path } : {}),
 		...(managed ? { managed } : {}),
 		...(programNotice ? { programNotice } : {}),
+		...(inputReason ? { inputReason } : {}),
 		...(approval
 			? {
 					approval: {

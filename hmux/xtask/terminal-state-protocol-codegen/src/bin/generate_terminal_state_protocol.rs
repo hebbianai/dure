@@ -38,7 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = prost_build::Config::new();
     config.protoc_executable(protoc);
     config.out_dir(&generated_dir);
-    config.boxed(".terminal.state.envelope.v1.TerminalStateRecord.body.snapshot");
+    // A complete viewport replacement is several times larger than any other
+    // body; boxing it keeps every record small.
+    config.boxed(".terminal.state.envelope.v1.TerminalStateRecord.body.viewport_frame");
     // Terminal payloads can contain stdin, paste, clipboard, title, URI, and
     // screen text. Generated messages must never derive a payload-leaking
     // Debug implementation. The runtime exposes one redacted record Debug.

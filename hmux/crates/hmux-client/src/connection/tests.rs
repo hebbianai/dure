@@ -858,60 +858,62 @@ fn viewport_seed_record() -> terminal_state_protocol::TerminalStateRecord {
         terminal_epoch: fence().terminal_epoch,
         through_output_seq: 1,
         state_revision: 1,
-        body: Some(terminal_state_record::Body::ViewportFrame(ViewportFrame {
-            projection_revision: 1,
-            damage_base_projection_revision: 0,
-            canonical_columns: 1,
-            viewport_rows: 1,
-            active_buffer: BufferId::Normal as i32,
-            rows: vec![TerminalRow {
-                row_id: 1,
-                continues_from_previous: false,
-                cells: vec![TerminalCell {
-                    grapheme_index: 0,
-                    style_index: 0,
+        body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
+            ViewportFrame {
+                projection_revision: 1,
+                damage_base_projection_revision: 0,
+                canonical_columns: 1,
+                viewport_rows: 1,
+                active_buffer: BufferId::Normal as i32,
+                rows: vec![TerminalRow {
+                    row_id: 1,
+                    continues_from_previous: false,
+                    cells: vec![TerminalCell {
+                        grapheme_index: 0,
+                        style_index: 0,
+                    }],
+                    termination: RowTermination::HardBreak as i32,
+                    logical_line_id: 1,
+                    logical_cell_offset: 0,
+                    logical_cell_span: 1,
                 }],
-                termination: RowTermination::HardBreak as i32,
-                logical_line_id: 1,
-                logical_cell_offset: 0,
-                logical_cell_span: 1,
-            }],
-            tables: Some(TerminalTables {
-                graphemes: vec![Grapheme {
-                    text: "x".into(),
-                    display_width: 1,
-                }],
-                styles: vec![CellStyle {
-                    underline: UnderlineKind::None as i32,
-                    ..CellStyle::default()
-                }],
-                hyperlinks: Vec::new(),
-            }),
-            cursor: None,
-            input_modes: Some(InputModes {
-                mouse_tracking: MouseTrackingMode::None as i32,
-                mouse_encoding: MouseEncoding::Default as i32,
-                ..InputModes::default()
-            }),
-            color_overrides: Some(TerminalColorOverrides::default()),
-            unicode_width: Some(UnicodeWidthProfile {
-                unicode_version: "test".into(),
-                ambiguous_width: 1,
-                emoji_width: 2,
-            }),
-            through_event_id: 0,
-            title: "surface".into(),
-            working_directory_uri: String::new(),
-            follow_tail: true,
-            has_more_before: false,
-            has_more_after: false,
-            changed_row_indices: Vec::new(),
-            applied_intent_seq: 1,
-            anchor_status: ViewportAnchorStatus::FollowTail as i32,
-            rows_from_tail: Some(0),
-            input_output_timing: None,
-            find: None,
-        })),
+                tables: Some(TerminalTables {
+                    graphemes: vec![Grapheme {
+                        text: "x".into(),
+                        display_width: 1,
+                    }],
+                    styles: vec![CellStyle {
+                        underline: UnderlineKind::None as i32,
+                        ..CellStyle::default()
+                    }],
+                    hyperlinks: Vec::new(),
+                }),
+                cursor: None,
+                input_modes: Some(InputModes {
+                    mouse_tracking: MouseTrackingMode::None as i32,
+                    mouse_encoding: MouseEncoding::Default as i32,
+                    ..InputModes::default()
+                }),
+                color_overrides: Some(TerminalColorOverrides::default()),
+                unicode_width: Some(UnicodeWidthProfile {
+                    unicode_version: "test".into(),
+                    ambiguous_width: 1,
+                    emoji_width: 2,
+                }),
+                through_event_id: 0,
+                title: "surface".into(),
+                working_directory_uri: String::new(),
+                follow_tail: true,
+                has_more_before: false,
+                has_more_after: false,
+                changed_row_indices: Vec::new(),
+                applied_intent_seq: 1,
+                anchor_status: ViewportAnchorStatus::FollowTail as i32,
+                rows_from_tail: Some(0),
+                input_output_timing: None,
+                find: None,
+            },
+        ))),
     }
 }
 
@@ -1491,6 +1493,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         held_prompts: None,
         turn_failure: None,
         startup_gate: None,
+        input_reason: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1598,6 +1601,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         held_prompts: None,
         turn_failure: None,
         startup_gate: None,
+        input_reason: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1698,6 +1702,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         held_prompts: None,
         turn_failure: None,
         startup_gate: None,
+        input_reason: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -2075,11 +2080,11 @@ fn default_color_builder_is_always_a_semantic_writer() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-fn viewport_stream_refuses_a_legacy_snapshot_record_after_attach() {
+fn viewport_stream_refuses_a_retired_snapshot_record_after_attach() {
     use hmux_runtime_contract::{
         TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
     };
-    use terminal_state_protocol::{decode_record, encode_record};
+    use terminal_state_protocol::encode_record;
 
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -2102,20 +2107,23 @@ fn viewport_stream_refuses_a_legacy_snapshot_record_after_attach() {
         &encode_record(2, &viewport_seed_record()).unwrap(),
     );
 
-    let fixture =
-        include_bytes!("../../../terminal-state-protocol/fixtures/terminal-state-current-v1.bin");
-    let mut snapshot = decode_record(fixture).unwrap().record;
-    snapshot.terminal_epoch = fence().terminal_epoch;
-    snapshot.through_output_seq = 2;
-    snapshot.state_revision = 2;
-    write_opaque_payload(&mut host, &encode_record(3, &snapshot).unwrap());
+    // Envelope kind 1 carried the retired replica snapshot; it is now unknown.
+    let mut retired = encode_record(3, &viewport_record_at(3, "retired")).unwrap();
+    retired[6] = 1;
+    write_opaque_payload(&mut host, &retired);
 
     let mut connection =
         terminal_surface_connection(client, crate::TerminalSurfaceAccess::ReadOnly);
     let error = connection
         .read_record()
         .expect_err("the removed snapshot stream must not re-enter through live delivery");
-    assert_eq!(error.code(), "hmux_inconsistent_stream");
+    assert!(matches!(
+        error,
+        ClientError::TerminalStateProtocol(
+            terminal_state_protocol::ProtocolError::InvalidEnvelope("unknown record kind")
+        )
+    ));
+    assert_eq!(error.code(), "hmux_terminal_state_protocol_failed");
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -2741,6 +2749,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         held_prompts: None,
                         turn_failure: None,
                         startup_gate: None,
+                        input_reason: None,
                     }),
                 })
                 .unwrap(),
@@ -5360,6 +5369,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         })
     };
     let mut reducer = TerminalStreamReducer::new(fence(), 2, None, Some(3), None, None);
@@ -5473,6 +5483,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         })
     };
     let identity = |conversation_id: &str, revision: u64, output_seq: u64| {

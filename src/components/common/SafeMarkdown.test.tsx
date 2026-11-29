@@ -1,9 +1,31 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SafeMarkdown } from "@/components/common/SafeMarkdown";
 import { t } from "@/lib/i18n";
+
+const mocks = vi.hoisted(() => ({
+	writeText: vi.fn(async (_text: string) => {}),
+	showToast: vi.fn(),
+	showErrorToast: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+	writeText: mocks.writeText,
+}));
+
+vi.mock("@/lib/toast", () => ({
+	showToast: mocks.showToast,
+	showErrorToast: mocks.showErrorToast,
+}));
 
 describe("SafeMarkdown", () => {
 	afterEach(cleanup);
@@ -133,5 +155,80 @@ describe("SafeMarkdown", () => {
 		rerender(<SafeMarkdown markdown={markdown} />);
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
 		expect(container.querySelector("a, img")).toBeNull();
+	});
+});
+
+describe("SafeMarkdown fenced code copy", () => {
+	afterEach(() => {
+		cleanup();
+		mocks.writeText.mockReset();
+		mocks.showToast.mockReset();
+		mocks.showErrorToast.mockReset();
+	});
+
+	const copyButtons = () =>
+		screen.queryAllByRole("button", { name: t("common.copyCode") });
+
+	it("copies a long single-line command exactly and confirms in place", async () => {
+		const command = `pnpm exec vitest run ${"src/components/common/".repeat(12)}SafeMarkdown.test.tsx --reporter verbose`;
+		render(
+			<SafeMarkdown markdown={`Run this:\n\n\`\`\`sh\n${command}\n\`\`\``} />,
+		);
+		const [button] = copyButtons();
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(button.querySelector(".lucide-check")).not.toBeNull(),
+		);
+		expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(command);
+		expect(mocks.showToast).not.toHaveBeenCalled();
+		expect(mocks.showErrorToast).not.toHaveBeenCalled();
+	});
+
+	it("copies a multi-line block with its blank lines, each block its own text", () => {
+		const script = "cd mobile\n\npnpm install\npnpm test";
+		render(
+			<SafeMarkdown
+				markdown={`\`\`\`\n${script}\n\`\`\`\n\n- step\n\n  \`\`\`ts\n  const a = 1;\n  \`\`\``}
+			/>,
+		);
+		const [first, second] = copyButtons();
+		fireEvent.click(first);
+		fireEvent.click(second);
+		expect(mocks.writeText.mock.calls).toEqual([[script], ["const a = 1;"]]);
+		expect(within(screen.getByRole("listitem")).getByRole("button")).toBe(
+			second,
+		);
+	});
+
+	it("gives inline code no copy button", () => {
+		render(<SafeMarkdown markdown="Run `pnpm lint` before pushing." />);
+		expect(screen.getByText("pnpm lint").tagName).toBe("CODE");
+		expect(copyButtons()).toHaveLength(0);
+	});
+
+	it("shows the shared clipboard failure message when the write fails", async () => {
+		mocks.writeText.mockRejectedValue(new Error("denied"));
+		render(<SafeMarkdown markdown={"```\nls\n```"} />);
+		const [button] = copyButtons();
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(mocks.showErrorToast).toHaveBeenCalledExactlyOnceWith(
+				t("common.copyToClipboardFailed"),
+			),
+		);
+		expect(button.querySelector(".lucide-check")).toBeNull();
+	});
+
+	it("keeps the button and its confirmation while the message streams on", async () => {
+		const fence = "```\nls -la\n```";
+		const { rerender } = render(<SafeMarkdown markdown={fence} />);
+		const [button] = copyButtons();
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(button.querySelector(".lucide-check")).not.toBeNull(),
+		);
+		rerender(<SafeMarkdown markdown={`${fence}\n\nMore output`} />);
+		expect(copyButtons()).toEqual([button]);
+		expect(button.querySelector(".lucide-check")).not.toBeNull();
 	});
 });

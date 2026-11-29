@@ -7,6 +7,7 @@ import {
   projectCanonicalAgentStopV1,
 } from "./contracts/agent-dispatch-stop.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatRunCandidates, listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
 
 export const AGENT_STOP_HELP = `Usage:
@@ -59,6 +60,12 @@ export function parseAgentStopCommand(args) {
   return options;
 }
 
+/** The Agent a parsed stop command selects, and the pane it names, if any. */
+export function agentStopRequest(options) {
+  return { selector: (options.name ?? options.rest[1]).trim(),
+    ...(options.targetPanelId ? { targetPanelId: options.targetPanelId } : {}) };
+}
+
 const NO_APP_PRESENTATION = new Set(["pane_not_found", "app_server_not_found"]);
 
 /** Stands in for the app's answer on a host that runs no Dure app, such as a
@@ -74,9 +81,41 @@ export function appServerMissingReceipt() {
  * launched without the app, such as a schedule occurrence, is owned by its
  * backend Run record until `dure runs open` presents it, so the stop continues
  * there. */
-export function stopsRunRecord(receipt, options) {
+export function stopsRunRecord(receipt, { selector, targetPanelId }) {
   return receipt?.ok === false && NO_APP_PRESENTATION.has(receipt.error?.code) &&
-    !options.targetPanelId && isDureDomainIdV1(options.name ?? options.rest[1]);
+    !targetPanelId && isDureDomainIdV1(selector);
+}
+
+/** The app's stop receipt. The app owns an Agent it presents: it stops it and
+ * removes its panes. */
+async function requestAppStop(appServer, { selector, targetPanelId }, requestApp) {
+  let response;
+  try {
+    response = await requestApp(`http://127.0.0.1:${appServer.port}/hmux/stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${appServer.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: selector, ...(targetPanelId ? { targetPanelId } : {}), confirm: true }),
+    });
+  } catch (error) {
+    return { httpOk: false, receipt: { ok: false, error: { code: "app_server_request_failed",
+      message: `App server request failed: ${error.message}` } } };
+  }
+  return { httpOk: response.ok, receipt: await response.json().catch(() => null) };
+}
+
+/** Stops one Agent and returns its dure.agent-stop/v1 report. The app, when
+ * one runs here, stops an Agent it presents; any other Run is stopped through
+ * its Run record on the backend `resolveBackend` selects. `dure stop` and every
+ * bulk stop go through here. */
+export async function collectAgentStop({ selector, targetPanelId, appServer, resolveBackend,
+  requestApp = loopbackFetch, requestBackend }) {
+  const request = { selector, targetPanelId };
+  const { receipt, httpOk } = appServer
+    ? await requestAppStop(appServer, request, requestApp)
+    : { receipt: appServerMissingReceipt(), httpOk: false };
+  if (!stopsRunRecord(receipt, request)) return agentStopReport(receipt, httpOk);
+  return agentStopReport(await collectRunRecordStop({ selector, appReceipt: receipt, resolveBackend,
+    requestBackend }), true);
 }
 
 class RunRecordStopError extends Error {
@@ -200,7 +239,7 @@ export async function collectRunRecordStop({
   }
 }
 
-export function agentStopReport(receipt, httpOk) {
+function agentStopReport(receipt, httpOk) {
   const valid = receipt && typeof receipt === "object" && typeof receipt.ok === "boolean" &&
     (!receipt.ok || receipt.dispatchStop || receipt.stop || receipt.cleanup);
   return {
