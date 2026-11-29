@@ -82,6 +82,43 @@ describe("AgentRow", () => {
 		);
 	});
 
+	it("keeps a card's controls beside its first line only", () => {
+		render(
+			<AgentRow
+				row={row}
+				variant="card"
+				actions={<button type="button">Close</button>}
+			/>,
+		);
+		const card = screen.getByRole("button", { name: /Fix the build/ });
+		const controls = screen.getByRole("button", { name: "Close" });
+		// A button cannot hold buttons: the card's frame holds both, the
+		// controls in its top-trailing corner.
+		expect(card.contains(controls)).toBe(false);
+		expect(controls.parentElement?.className).toContain("absolute");
+		expect(controls.parentElement?.parentElement).toBe(card.parentElement);
+		// Only the first line keeps clear of them, by their width held on the
+		// frame from the moment they mount; the lines below run the card's
+		// full width.
+		const lines = card.lastElementChild as HTMLElement;
+		expect(lines.className).toContain(
+			"[&>:first-child]:pe-[var(--agent-card-clearance,0px)]",
+		);
+		expect(lines.firstElementChild?.textContent).toBe("coordinator › lead");
+		const frame = card.parentElement as HTMLElement;
+		expect(frame.style.getPropertyValue("--agent-card-clearance")).toBe(
+			"calc(0px + 0.25rem)",
+		);
+		cleanup();
+		// A card without controls reserves nothing.
+		render(<AgentRow row={row} variant="card" />);
+		expect(
+			(
+				screen.getByRole("button").parentElement as HTMLElement
+			).style.getPropertyValue("--agent-card-clearance"),
+		).toBe("");
+	});
+
 	it("adds nothing for facts it lacks", () => {
 		render(<AgentRow row={agentRowModel({ agentId: "a", title: "Plain" })} />);
 		expect(screen.getByRole("button").textContent).toBe("Plain");

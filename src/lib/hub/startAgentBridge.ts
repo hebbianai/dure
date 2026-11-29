@@ -29,11 +29,14 @@
  */
 
 import { seatOfLaunchTarget } from "@/lib/hub/launchOffer";
+import {
+	answerBy,
+	type HubRoundTripDispatch,
+} from "@/lib/hub/roundTripDispatch";
 import { t } from "@/lib/i18n";
 
 /** What the hub emits when a phone presses start. */
-export interface HubStartAgentDispatch {
-	request_id: string;
+export interface HubStartAgentDispatch extends HubRoundTripDispatch {
 	target_id: string;
 	kind_id: string;
 	/** The phone's name for this press. A retry reuses it; a second press does not. */
@@ -113,6 +116,12 @@ export interface StartAgentPlan {
 	 * name: the desk then derives the branch the way its own dialog does.
 	 */
 	readonly branch?: string;
+	/**
+	 * When to stop watching the saga and answer `still_starting`: inside the
+	 * hub's deadline, counted from when the press arrived, so the time spent
+	 * bringing up the space comes out of the same budget.
+	 */
+	readonly answerBy: number;
 }
 
 /**
@@ -145,6 +154,7 @@ async function decide(
 	dispatch: HubStartAgentDispatch,
 	ports: StartAgentPorts,
 ): Promise<HubStartAgentReply> {
+	const by = answerBy(dispatch, Date.now());
 	const named = seatOfLaunchTarget(dispatch.target_id);
 	const anchor = ports.seat(dispatch.target_id);
 	if (!named || (!dispatch.folder_path && !anchor)) {
@@ -216,6 +226,7 @@ async function decide(
 			// means the safer of the two.
 			useWorktree: dispatch.use_worktree !== false,
 			...(dispatch.branch?.trim() ? { branch: dispatch.branch.trim() } : {}),
+			answerBy: by,
 		});
 		// A started agent without a session id is still started. Reporting it as
 		// a failure would send somebody to press again, and the second press is
