@@ -293,7 +293,7 @@ export const agents: Record<string, string> = {
 	"agents.account.switchAfterTurn": "現在の作業が終わったら {name} に切り替え",
 	"agents.account.switchFailed": "アカウントの切り替えに失敗しました",
 	"agents.account.switchFailedReselect": "切り替え失敗 ・アカウントを選び直して再試行してください",
-	"agents.account.switchPending": "切り替え予定",
+	"agents.account.switchTarget": "→ {name}",
 	"agents.add.skipPermissionsDefaultWarn": "このプロバイダはマシン既定で承認スキップ（skip permissions）の状態で起動します。",
 	"agents.add.chooseWhereAndWhat": "どこで何を実行するかを選んでください。",
 	"agents.add.creating": "作成中…",
