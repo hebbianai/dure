@@ -8,8 +8,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import {
+	type CredentialSwitcherLabel,
+	credentialSwitcherLabel,
+} from "@/lib/agents/credentialSwitcherLabel";
 import { t } from "@/lib/i18n";
-import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { cn } from "@/lib/utils";
 import {
@@ -76,42 +79,20 @@ export function AgentCredentialSwitcher({
 	const replacing = useManagedCredentialSwitchTransition(agentId);
 	const switching = accountBusy || replacing;
 	const mutationDisabled = disabled || switching;
-	const pendingAccount = pending?.targetCredentialId
-		? accounts.find((account) => account.id === pending.targetCredentialId)
-		: undefined;
-	const pendingAccountName = pending
-		? pending.targetCredentialId === null
-			? t("common.default")
-			: (pendingAccount?.name ?? pending.targetCredentialId)
-		: undefined;
 	const selectedAccountId = currentAccount?.id ?? null;
 	const remoteActionAccount = recoveryAccount ?? currentAccount;
-	const failureDescription = credentialSwitchFailureDescription(failure);
-	const pendingError = credentialSwitchFailureDescription(pending?.lastError);
 	const switchAccount = (accountId: string | null) => {
 		if (accountId === selectedAccountId && !allowCurrentAccountReselect) return;
 		onSwitch(accountId);
 	};
-	const statusLabel = switching
-		? t("agents.account.switchInProgress")
-		: failure || pendingError
-			? t("agents.account.switchFailed")
-			: pending
-				? t("agents.account.switchPending")
-				: undefined;
-	const title = switching
-		? t("agents.account.switchInProgress")
-		: failureDescription
-			? `${t("agents.account.switchFailed")}: ${failureDescription}`
-			: pendingError
-				? t("agents.account.scheduleSwitchFailed", { error: pendingError })
-				: pending && pendingAccountName
-					? t("agents.account.switchAfterTurn", {
-							name: pendingAccountName,
-						})
-					: disabled
-						? t("common.paneAccount")
-						: disabledTitle;
+	const label = credentialSwitcherLabel({
+		switching,
+		failure,
+		pending,
+		accounts,
+		currentAccount,
+		restingDescription: disabled ? t("common.paneAccount") : disabledTitle,
+	});
 
 	return (
 		<CredentialAccountMenu
@@ -124,63 +105,37 @@ export function AgentCredentialSwitcher({
 			followsGlobal={followsGlobal}
 			hostName={hostName}
 			disabled={mutationDisabled}
-			disabledTitle={switching ? title : disabled ? disabledTitle : undefined}
+			disabledTitle={
+				switching ? label.description : disabled ? disabledTitle : undefined
+			}
 			onSwitch={switchAccount}
 			onManageAccounts={onManageAccounts}
 			header={
-				statusLabel && (
+				label.state !== "ready" && (
 					<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
-						{title}
+						{label.description}
 					</DropdownMenuLabel>
 				)
 			}
 			trigger={
 				<ToolbarControl
-					label={title}
+					label={label.description}
 					aria-busy={switching}
 					reveal={3}
 					className="max-w-[150px]"
 					status={
-						statusLabel && (
+						label.status && (
 							<span role="status" aria-live="polite">
-								{statusLabel}
+								{label.status}
 							</span>
 						)
 					}
-					data-credential-state={
-						switching
-							? "switching"
-							: failure || pending?.lastError
-								? "error"
-								: pending
-									? "pending"
-									: "ready"
-					}
-					icon={
-						switching ? (
-							<DureLoader size={14} decorative />
-						) : pending ? (
-							<Clock3
-								className={cn(
-									"size-3.5 shrink-0",
-									pending.lastError ? "text-destructive" : "text-status-warn",
-								)}
-							/>
-						) : (
-							<KeyRound
-								className={cn(
-									"size-3.5 shrink-0",
-									failure && "text-destructive",
-								)}
-							/>
-						)
-					}
+					data-credential-state={label.state}
+					icon={<CredentialSwitchMark label={label} />}
 				>
-					<span className="truncate">
-						{pending && pendingAccountName
-							? pendingAccountName
-							: (currentAccount?.name ?? t("common.default"))}
-					</span>
+					{label.account === undefined ? undefined : (
+						<span className="truncate">{label.account}</span>
+					)}
 				</ToolbarControl>
 			}
 		>
@@ -230,5 +185,21 @@ export function AgentCredentialSwitcher({
 				</>
 			)}
 		</CredentialAccountMenu>
+	);
+}
+
+/** The leading glyph: a key at rest, a clock while a switch waits. */
+function CredentialSwitchMark({ label }: { label: CredentialSwitcherLabel }) {
+	if (label.state === "switching") return <DureLoader size={14} decorative />;
+	const Mark = label.scheduled ? Clock3 : KeyRound;
+	return (
+		<Mark
+			className={cn(
+				"size-3.5 shrink-0",
+				label.state === "error"
+					? "text-destructive"
+					: label.scheduled && "text-status-warn",
+			)}
+		/>
 	);
 }

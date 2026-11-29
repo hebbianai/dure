@@ -293,7 +293,7 @@ export const agents: Record<string, string> = {
 	"agents.account.switchAfterTurn": "当前任务结束后切换到 {name}",
 	"agents.account.switchFailed": "账户切换失败",
 	"agents.account.switchFailedReselect": "切换失败 · 请重新选择账户后再试",
-	"agents.account.switchPending": "待切换",
+	"agents.account.switchTarget": "→ {name}",
 	"agents.add.skipPermissionsDefaultWarn": "此提供方按机器默认以跳过审批（skip permissions）状态启动。",
 	"agents.add.chooseWhereAndWhat": "选择在哪里运行以及运行什么。",
 	"agents.add.creating": "正在创建…",
