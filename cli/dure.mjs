@@ -608,8 +608,16 @@ function managedInputDirectCompatible(compatibility, draftGuard) {
     (!draftGuard || compatibility.draftGuardCompatible);
 }
 
-/** Actionable guidance for the two stable draft-guard refusal codes. */
+/** Actionable guidance for the stable draft-guard refusal codes. */
 function draftGuardGuidance(code, draftGuard) {
+  if (code === "hmux_input_held_at_limit") {
+    return " The target agent's last turn stopped at its provider's usage or rate limit, so its" +
+      " Host holds messages from other agents and nothing was sent: a message written now would" +
+      " start a turn that stops the same way. Use --track to queue a durable message, which is" +
+      " delivered once the conversation continues: the user sends the agent input, or account" +
+      " recovery moves the conversation or continues it after the limit resets." +
+      " --ignore-draft writes anyway; use it only when the user asks for that.";
+  }
   if (code === "hmux_input_draft_pending") {
     return ` The target terminal is still reserved for its user` +
       `${draftGuard ? ` after waiting ${draftGuard.waitMs / 1000}s` : ""}, so nothing was sent:` +
@@ -1820,9 +1828,11 @@ ACTIVITY shows error:usage_limit, error:rate_limit or error:provider_error, and
 runtime.agentRuntimeState.turnFailure the same reason, when the agent's last
 turn failed and its provider said why. Claude reports its 5-hour, weekly and
 per-model limits as rate_limit. The reason stays until another turn starts: the
-provider does not retry, a reset alone does not wake the agent, and a message
-sent before the reset starts a turn that stops the same way. Hosts that predate
-the reason show error.
+provider does not retry and a reset alone does not wake the agent. At
+usage_limit or rate_limit the Host holds messages from other agents (dure send,
+inbox wakes) until the conversation continues, so none is spent on a turn that
+would stop the same way; the user's own input still goes through. Hosts that
+predate the reason show error.
 HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
 since when. They wait until that text is sent or cleared in the terminal; Dure

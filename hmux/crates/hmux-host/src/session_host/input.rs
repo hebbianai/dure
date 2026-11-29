@@ -120,6 +120,21 @@ impl SessionHost {
         Ok(replay.input_reserved_for_person())
     }
 
+    /// Reports whether messages from other agents wait; see
+    /// `TerminalReplay::holds_agent_messages`.
+    pub fn holds_agent_messages(
+        &self,
+        expected_fence: &SessionFence,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.holds_agent_messages())
+    }
+
     /// Whether the program reports a dialog open; see
     /// `TerminalReplay::program_reports_blocked`. A write the Host does not
     /// admit for a sender reads it before the PTY I/O lock, to settle the

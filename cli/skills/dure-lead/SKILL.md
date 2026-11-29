@@ -307,9 +307,15 @@ the tracking issue still shows that item as in progress.
   `needs:founder`, put the question in a comment, and continue with other
   items. Product decisions, scope changes and anything that spends money or
   touches users' data are never yours to decide.
-- **Worker's turn failed** (`attention: error`, such as the provider's API
-  being unreachable, a rate limit or a server error). The provider does not
-  retry that turn. Read the screen; once the cause has passed, send one
+- **Worker stopped at a limit** (`error:usage_limit` or `error:rate_limit`).
+  Its Host holds your messages until its conversation continues: `dure send`
+  fails with `hmux_input_held_at_limit`, and a `--track` message waits with
+  its wake held. With account recovery on, Dure moves it to another account
+  or continues it after the reset (`CONTINUES` says when), and held messages
+  are delivered then. Otherwise tell the user it waits for them.
+- **Worker's turn failed** (`attention: error` for another reason, such as
+  the provider's API being unreachable or a server error). The provider does
+  not retry that turn. Read the screen; once the cause has passed, send one
   message telling it to continue. Report a failure that keeps returning.
 - **Everything parked on the trust prompt.** §3. Report and wait; do not work
   around it with another account or provider on your own.

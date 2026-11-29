@@ -181,3 +181,114 @@ fn key_input_since_the_failure_keeps_the_session() {
     replay.record_controller_key_input();
     assert!(!replay.is_stop_boundary());
 }
+
+fn agent_message_target() -> AgentPromptTarget {
+    AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: false,
+        agent_message: true,
+    }
+}
+
+/// At a usage or rate limit another agent's message would start a turn that
+/// stops the same way, so the Host holds it. The person's own prompt and the
+/// conversation owner's continuation, which do not declare themselves agent
+/// messages, still continue the conversation.
+#[test]
+fn an_agent_message_waits_at_a_provider_limit_while_the_persons_prompt_goes_through() {
+    for failure in [AgentTurnFailure::UsageLimit, AgentTurnFailure::RateLimit] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let failed = applied(
+            replay
+                .apply_agent_state_report_at(failed_turn_report(failure), Instant::now())
+                .unwrap(),
+        );
+        assert!(failed.is_settled_at_provider_limit(), "{failure:?}");
+        assert!(replay.holds_agent_messages(), "{failure:?}");
+        assert_eq!(
+            replay.agent_prompt_admission(&agent_message_target()),
+            AgentPromptAdmission::Refused,
+            "{failure:?}"
+        );
+        assert_eq!(replay.prepare_agent_prompt(&agent_message_target()), None);
+        let person = existing_conversation_prompt_target();
+        assert_eq!(
+            replay.agent_prompt_admission(&person),
+            AgentPromptAdmission::Eligible,
+            "{failure:?}"
+        );
+        assert_eq!(replay.prepare_agent_prompt(&person), Some(failed.revision));
+    }
+}
+
+/// Any other failed turn keeps today's admission: another message is how its
+/// conversation continues, whoever sends it.
+#[test]
+fn an_agent_message_continues_a_turn_that_failed_for_another_reason() {
+    let untyped = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::Error,
+        false,
+    );
+    for report in [failed_turn_report(AgentTurnFailure::ProviderError), untyped] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        replay
+            .apply_agent_state_report_at(report, Instant::now())
+            .unwrap();
+        assert!(!replay.holds_agent_messages());
+        assert_eq!(
+            replay.agent_prompt_admission(&agent_message_target()),
+            AgentPromptAdmission::Eligible
+        );
+    }
+}
+
+/// The hold lasts exactly as long as the limit's error episode. An idle
+/// report keeps it; the person's input starting a turn ends it, and once
+/// that turn settles the next agent message is admitted again.
+#[test]
+fn the_hold_ends_when_the_conversation_continues() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(failed_turn_report(AgentTurnFailure::RateLimit), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(
+            state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            now,
+        )
+        .unwrap();
+    assert!(replay.holds_agent_messages());
+
+    replay
+        .apply_agent_state_report_at(
+            state_report(
+                AgentRuntimeActivity::Working,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            now,
+        )
+        .unwrap();
+    assert!(!replay.holds_agent_messages());
+    replay
+        .apply_agent_state_report_at(
+            state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&agent_message_target()),
+        AgentPromptAdmission::Eligible
+    );
+}

@@ -88,6 +88,11 @@ pub enum AgentPromptTarget {
         /// prompt takes typed input while a turn runs, queueing it or
         /// steering the turn with it, as typing in its terminal does.
         accepts_input_while_working: bool,
+        /// The prompt delivers a message from another agent or an
+        /// automation, such as an inbox wake, rather than the person's own
+        /// input or the conversation owner's continuation. It waits while
+        /// the provider's last turn stopped at its limit.
+        agent_message: bool,
     },
 }
 
@@ -104,6 +109,19 @@ impl AgentPromptTarget {
             self,
             Self::ExistingConversation {
                 accepts_input_while_working: true,
+                ..
+            }
+        )
+    }
+
+    /// Whether the prompt is a message from another agent, which waits
+    /// while the provider's last turn stopped at its limit.
+    #[must_use]
+    pub fn is_agent_message(&self) -> bool {
+        matches!(
+            self,
+            Self::ExistingConversation {
+                agent_message: true,
                 ..
             }
         )
@@ -179,12 +197,17 @@ fn runtime_agent_prompt_admission(
         || (target.accepts_input_while_working() && terminal.program_working);
     // A question or an approval would take the prompt as its answer. A failed
     // turn is over instead: the provider is back at its own prompt and does
-    // not retry, so another message is how its conversation continues, just
-    // as a provider error does not hold guarded input. A fresh agent's
-    // one-shot brief still waits for a start that did not fail.
+    // not retry, so another message is how its conversation continues. A
+    // fresh agent's one-shot brief still waits for a start that did not
+    // fail. At a usage or rate limit another agent's message waits too: it
+    // would start a turn that stops the same way, while the person's own
+    // input and the owner's continuation still go through.
     let attention_admits_prompt = match runtime.attention {
         AgentRuntimeAttention::None => runtime.attention_id.is_none(),
-        AgentRuntimeAttention::Error => !target.is_fresh(),
+        AgentRuntimeAttention::Error => {
+            !target.is_fresh()
+                && !(target.is_agent_message() && runtime.is_settled_at_provider_limit())
+        }
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
     };
     if runtime.lifecycle != AgentRuntimeLifecycle::Running

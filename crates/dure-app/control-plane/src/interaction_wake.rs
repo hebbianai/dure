@@ -205,7 +205,7 @@ async fn prepare_wake_request(
         runtime_kind_id,
         delivery_idempotency_key: format!("wake:{}", delivery.receipt_id),
         session: session.clone(),
-        intent: WorkflowPromptDeliveryIntentV1::ExistingConversation {
+        intent: WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
         },
         handoff: format!(
@@ -296,10 +296,14 @@ async fn record_queued_wake(
 const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 
 /// Refusals that prove nothing was written because the exact Session was not
-/// ready for a prompt yet. Other reasons cannot change by waiting.
+/// ready for a prompt yet. Other reasons cannot change by waiting. The Host
+/// holds a wake (`hmux_input_held_at_limit`) while the provider's last turn
+/// stopped at its usage or rate limit, until a person's input, account
+/// recovery or the limit's reset continues the conversation.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
+    "hmux_input_held_at_limit",
     "workflow_prompt_provider_busy",
     SIGNED_OUT_WAKE_REASON,
 ];

@@ -1276,18 +1276,18 @@ fn deliver_agent_prompt(
         },
         WorkflowPromptDeliveryIntentV1::ExistingConversation {
             provider_conversation_id,
-        } => {
-            let expected = ProviderConversationIdentitySeed::new(
-                request.session.provider_id.as_str(),
-                provider_conversation_id,
-            )
-            .map_err(|_| prompt_failure("workflow_prompt_delivery_invalid", false))?;
-            surface.send_existing_idle_agent_prompt_confirmed(
-                request.handoff.clone(),
-                &expected,
-                PROMPT_DELIVERY_TIMEOUT,
-            )
-        }
+        } => surface.send_existing_idle_agent_prompt_confirmed(
+            request.handoff.clone(),
+            &expected_conversation(request, provider_conversation_id)?,
+            PROMPT_DELIVERY_TIMEOUT,
+        ),
+        WorkflowPromptDeliveryIntentV1::AgentMessage {
+            provider_conversation_id,
+        } => surface.send_existing_agent_message_confirmed(
+            request.handoff.clone(),
+            &expected_conversation(request, provider_conversation_id)?,
+            PROMPT_DELIVERY_TIMEOUT,
+        ),
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))
@@ -1303,6 +1303,17 @@ fn deliver_agent_prompt(
         });
     let _ = surface.detach();
     result
+}
+
+fn expected_conversation(
+    request: &WorkflowPromptDeliveryRequestV1,
+    provider_conversation_id: &str,
+) -> Result<ProviderConversationIdentitySeed, WorkflowPromptDeliveryFailureV1> {
+    ProviderConversationIdentitySeed::new(
+        request.session.provider_id.as_str(),
+        provider_conversation_id,
+    )
+    .map_err(|_| prompt_failure("workflow_prompt_delivery_invalid", false))
 }
 
 fn workflow_session_fence(

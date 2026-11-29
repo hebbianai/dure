@@ -315,6 +315,22 @@ describe("scriptable dure send input", () => {
     expect(requests[0].payload.draftGuardWaitMs).toBe(3_000);
   });
 
+  it("names a send held at the target's provider limit and points to --track", async () => {
+    const { run, requests } = await fixture({ refused: true, refusal: {
+      code: "hmux_input_held_at_limit",
+      message: "the target agent's last turn stopped at its provider's usage or rate limit",
+      deliveryState: "not_written",
+    } });
+    const result = await run(["worker", "lane report"]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("hmux_input_held_at_limit");
+    expect(result.stderr).toContain("nothing was sent");
+    expect(result.stderr).toContain("Use --track to queue a durable message");
+    expect(result.stderr).toContain("once the conversation continues");
+    expect(result.stderr).not.toContain("after waiting");
+    expect(requests).toHaveLength(1);
+  });
+
   it("does not turn a refused delivery into success or retry it", async () => {
     const { run, requests } = await fixture({ refused: true });
     const result = await run(["worker", "--stdin", "--json"], "hello");

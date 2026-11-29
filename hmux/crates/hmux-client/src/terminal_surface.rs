@@ -1456,6 +1456,28 @@ impl TerminalSurfaceAttachment {
         self.send_existing_agent_prompt_confirmed(prompt, expected, false, timeout)
     }
 
+    /// A message from another agent or an automation, such as an inbox wake,
+    /// to the conversation the provider reported, admitted only at its ready
+    /// prompt. The Host holds it (`hmux_input_held_at_limit`) while the
+    /// provider's last turn stopped at its usage or rate limit, so it is not
+    /// spent on a turn that would stop the same way; a Host that predates the
+    /// hold admits it as an idle prompt.
+    pub fn send_existing_agent_message_confirmed(
+        &mut self,
+        prompt: String,
+        expected: &crate::ProviderConversationIdentitySeed,
+        timeout: Duration,
+    ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+        self.send_existing_conversation_prompt_confirmed(
+            prompt,
+            ExistingConversationPromptTarget {
+                agent_message: true,
+                ..existing_conversation_target(expected)
+            },
+            timeout,
+        )
+    }
+
     /// A prompt to the conversation the provider reported. When the
     /// provider's adapter declares that its prompt takes typed input while a
     /// turn runs (`accepts_input_while_working`) and the Host negotiated
@@ -1474,15 +1496,25 @@ impl TerminalSurfaceAttachment {
                 .input_writer
                 .as_ref()
                 .is_some_and(TerminalInputWriterCapability::supports_agent_prompt_while_working);
+        self.send_existing_conversation_prompt_confirmed(
+            prompt,
+            ExistingConversationPromptTarget {
+                accepts_input_while_working,
+                ..existing_conversation_target(expected)
+            },
+            timeout,
+        )
+    }
+
+    fn send_existing_conversation_prompt_confirmed(
+        &mut self,
+        prompt: String,
+        target: ExistingConversationPromptTarget,
+        timeout: Duration,
+    ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
         self.send_agent_prompt_target_confirmed(
             prompt,
-            agent_prompt_input_intent::Target::ExistingConversation(
-                ExistingConversationPromptTarget {
-                    expected_provider_id: expected.provider_id().to_string(),
-                    expected_conversation_id: expected.conversation_id().to_string(),
-                    accepts_input_while_working,
-                },
-            ),
+            agent_prompt_input_intent::Target::ExistingConversation(target),
             0,
             timeout,
         )
@@ -2138,6 +2170,7 @@ fn require_written_attention_response(receipt: InputReceipt) -> Result<InputRece
 /// names them all, since the wire reason cannot tell them apart and an older
 /// Host only knows the draft.
 fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputReceipt, ClientError> {
+    refuse_held_at_provider_limit(&receipt)?;
     let draft_pending = matches!(
         receipt.outcome.as_ref(),
         Some(input_receipt::Outcome::Refused(refused))
@@ -2153,10 +2186,42 @@ fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputRec
     require_written_input(receipt)
 }
 
+/// A ready-prompt target for the exact conversation, declaring nothing else.
+fn existing_conversation_target(
+    expected: &crate::ProviderConversationIdentitySeed,
+) -> ExistingConversationPromptTarget {
+    ExistingConversationPromptTarget {
+        expected_provider_id: expected.provider_id().to_string(),
+        expected_conversation_id: expected.conversation_id().to_string(),
+        ..ExistingConversationPromptTarget::default()
+    }
+}
+
+/// An agent message the Host held because the provider's last turn stopped
+/// at its usage or rate limit: a definite not-written outcome with its own
+/// stable code, so the sender can say why and send again once the
+/// conversation continues. Hosts that predate the hold write the message.
+fn refuse_held_at_provider_limit(receipt: &InputReceipt) -> Result<(), ClientError> {
+    match receipt.outcome.as_ref() {
+        Some(input_receipt::Outcome::Refused(refused))
+            if refused.reason == InputRefusalReason::ProviderLimit as i32 =>
+        {
+            Err(ClientError::transport(
+                "hmux_input_held_at_limit",
+                "the target agent's last turn stopped at its provider's usage or rate limit, so \
+                 messages from other agents wait until its conversation continues; nothing was \
+                 written",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn require_written_agent_prompt(
     receipt: &InputReceipt,
     selection: Option<AgentPromptCapabilitySelection>,
 ) -> Result<(u64, Option<u64>), ClientError> {
+    refuse_held_at_provider_limit(receipt)?;
     match receipt.outcome.as_ref() {
         Some(input_receipt::Outcome::WrittenToPty(written)) => {
             let input_baseline_output_sequence =

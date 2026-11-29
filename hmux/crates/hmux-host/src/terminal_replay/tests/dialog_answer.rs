@@ -466,6 +466,7 @@ fn a_settled_answer_never_admits_mid_turn_input_without_working() {
         expected_provider_id: "codex".into(),
         expected_conversation_id: "conversation-1".into(),
         accepts_input_while_working: true,
+        agent_message: false,
     };
     let (mut replay, _) = answered_during_a_turn();
     for rest in [IDLE, DONE] {

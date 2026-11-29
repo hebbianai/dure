@@ -46,6 +46,13 @@ message ExistingConversationPromptTarget {
   // open question, approval or other attention and the person's unsent input
   // still refuse it. Hosts that predate the field admit only a ready prompt.
   bool accepts_input_while_working = 3;
+  // The sender delivers a message from another agent or an automation, such
+  // as an inbox wake, rather than the person's own input or the conversation
+  // owner's continuation. The Host holds such a prompt while the provider's
+  // last turn stopped at its usage or rate limit, refusing it with
+  // INPUT_REFUSAL_REASON_PROVIDER_LIMIT, so it is not spent on a turn that
+  // would stop the same way. Hosts that predate the field admit it as before.
+  bool agent_message = 4;
 }
 message KeyInputIntent {
   string key = 1;
@@ -147,6 +154,12 @@ enum InputRefusalReason {
   // one, or controller input reached the PTY after it was raised. Nothing
   // was written; the attention may already have been answered.
   INPUT_REFUSAL_REASON_ATTENTION_CHANGED = 8;
+  // An agent message (a draft-guarded intent, or an agent prompt marked
+  // agent_message) found the provider's last turn stopped at its usage or
+  // rate limit. Nothing was written; the sender may retry after the
+  // conversation continues: a person's input, account recovery, or the
+  // limit's reset.
+  INPUT_REFUSAL_REASON_PROVIDER_LIMIT = 9;
 }
 
 message InputFailed {
@@ -208,7 +221,9 @@ enum ResizeFailureReason {
 // transaction. The Host admits it only while no unsubmitted controller draft
 // is pending, so automation can neither merge into nor submit text a person
 // is still composing. Admission waits up to admission_wait_ms for that draft
-// to be submitted, then refuses with nothing written.
+// to be submitted, then refuses with nothing written. It is an agent message:
+// while the provider's last turn stopped at its usage or rate limit the Host
+// refuses it at once with INPUT_REFUSAL_REASON_PROVIDER_LIMIT.
 message DraftGuardedInputIntent {
   bytes utf8 = 1;
   bool submit = 2;

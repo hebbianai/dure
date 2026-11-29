@@ -8577,7 +8577,7 @@ async fn exact_existing_session_persists_then_wakes_once_without_replaying_messa
     assert_eq!(wake_requests.len(), 1);
     assert_eq!(
         wake_requests[0].intent,
-        WorkflowPromptDeliveryIntentV1::ExistingConversation {
+        WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id: "coordinator-conversation".into(),
         }
     );
@@ -8752,6 +8752,56 @@ async fn a_wake_refused_by_a_busy_worker_is_delivered_once_the_worker_can_take_i
     assert_eq!(prompt_deliverer.requests().len(), 3);
 }
 
+/// A worker whose last turn stopped at its provider's limit holds the wake
+/// without writing it. The wake waits with that reason, so `dure send` can
+/// say why, and is delivered once the conversation continues.
+#[tokio::test]
+async fn a_wake_held_at_a_provider_limit_is_delivered_once_the_conversation_continues() {
+    let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        Vec::new(),
+        vec![
+            DeliveryOutcome::Fail("hmux_input_held_at_limit", false),
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    let (_context, mut body) = prepare_exact_session_message(&state).await;
+    let opened_at = crate::now_ms().unwrap();
+    body["openedAtMs"] = json!(opened_at);
+    let opened = invoke_orchestration(
+        &state,
+        "open-at-limit",
+        "interaction.message.open.exact-session",
+        body.clone(),
+    )
+    .await;
+    let wake = &opened["receipt"]["deliveries"][0]["wake"];
+    assert_eq!(wake["state"], "queued_until_next_turn");
+    assert_eq!(wake["reasonCode"], "hmux_input_held_at_limit");
+
+    let mut attempted = std::collections::HashMap::new();
+    crate::interaction_wake::retry_queued_wakes(&state, opened_at + 60 * 60_000, &mut attempted)
+        .await;
+    let requests = prompt_deliverer.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].handoff, requests[0].handoff);
+    assert!(matches!(
+        requests[1].intent,
+        WorkflowPromptDeliveryIntentV1::AgentMessage { .. }
+    ));
+    let replayed = invoke_orchestration(
+        &state,
+        "replay-after-limit",
+        "interaction.message.open.exact-session",
+        body,
+    )
+    .await;
+    assert_eq!(
+        replayed["receipt"]["deliveries"][0]["wake"]["state"],
+        "triggered"
+    );
+}
+
 /// A worker's acknowledgement also reads the Events after its cursor. A
 /// message that arrived while the worker was finishing that turn is then read
 /// but not handled, and nothing else wakes the idle worker for it.
@@ -8887,10 +8937,10 @@ async fn a_wake_targets_the_conversation_its_session_runs_now() {
         "queued_until_next_turn"
     );
     let conversation = |request: &WorkflowPromptDeliveryRequestV1| match &request.intent {
-        WorkflowPromptDeliveryIntentV1::ExistingConversation {
+        WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
         } => provider_conversation_id.clone(),
-        WorkflowPromptDeliveryIntentV1::FreshAgent => panic!("a wake addresses its conversation"),
+        intent => panic!("a wake is an agent message to its conversation, not {intent:?}"),
     };
     assert_eq!(
         conversation(&prompt_deliverer.requests()[0]),

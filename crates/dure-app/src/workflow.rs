@@ -1008,7 +1008,33 @@ impl DelegateOncePromptOutcomeRequestV1 {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkflowPromptDeliveryIntentV1 {
     FreshAgent,
-    ExistingConversation { provider_conversation_id: String },
+    /// The conversation's owner continues it, such as account recovery's
+    /// one continuation after a limit.
+    ExistingConversation {
+        provider_conversation_id: String,
+    },
+    /// A message from another agent, such as an inbox wake. The Host holds
+    /// it while the provider's last turn stopped at its usage or rate limit.
+    AgentMessage {
+        provider_conversation_id: String,
+    },
+}
+
+impl WorkflowPromptDeliveryIntentV1 {
+    /// The conversation the prompt continues, for every intent but a fresh
+    /// agent's brief.
+    #[must_use]
+    pub fn provider_conversation_id(&self) -> Option<&str> {
+        match self {
+            Self::FreshAgent => None,
+            Self::ExistingConversation {
+                provider_conversation_id,
+            }
+            | Self::AgentMessage {
+                provider_conversation_id,
+            } => Some(provider_conversation_id),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1027,10 +1053,7 @@ impl WorkflowPromptDeliveryRequestV1 {
             &self.delivery_idempotency_key,
         )?;
         self.session.validate()?;
-        if let WorkflowPromptDeliveryIntentV1::ExistingConversation {
-            provider_conversation_id,
-        } = &self.intent
-        {
+        if let Some(provider_conversation_id) = self.intent.provider_conversation_id() {
             validate_token(
                 "promptDelivery.providerConversationId",
                 provider_conversation_id,
