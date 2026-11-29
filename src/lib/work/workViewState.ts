@@ -6,6 +6,7 @@
 // acknowledgement. The module imports no store, i18n or React.
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { asRecord } from "@/lib/payloadGuards";
+import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import {
 	RESULTS_TODAY_FOLD_KEY,
 	type WorkDepth,
@@ -90,23 +91,6 @@ export function parseWorkViewState(raw: string | null): WorkViewState {
 
 export function serializeWorkViewState(state: WorkViewState): string {
 	return JSON.stringify({ state: normalizeWorkViewState(state), version: VERSION });
-}
-
-/** `keys` with `key` added at the end (a pin's right end); unchanged when
- * it is there already. */
-export function withKey(
-	keys: readonly string[],
-	key: string,
-): readonly string[] {
-	return keys.includes(key) ? keys : [...keys, key];
-}
-
-/** `keys` without `key`; unchanged when it is not there. */
-function withoutKey(
-	keys: readonly string[],
-	key: string,
-): readonly string[] {
-	return keys.includes(key) ? keys.filter((other) => other !== key) : keys;
 }
 
 /** `openFolds` with `foldKey` opened or closed, keeping only the folds the
