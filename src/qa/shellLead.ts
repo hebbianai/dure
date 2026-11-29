@@ -1,6 +1,8 @@
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import {
 	isShellNodeKey,
+	pastSessionHolderKey,
+	shellNodeKey,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
@@ -17,10 +19,16 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView: the client opens a plain shell pane and
- * types `dure run` into it, as a person would. Nothing here seeds a relation:
- * the probe only waits for the Runs the shell started to arrive through the
- * app's own presentation, then shows the Spaces list and the Work view in
- * both themes and reports what they draw. */
+ * types `dure run` into it, as a person would, then loses the shell's Host
+ * twice and recovers the dead shell in the same pane with a new Session each
+ * time.
+ * Nothing here seeds a relation: the probe only waits for the Runs the shell
+ * started to arrive through the app's own presentation and to stay under
+ * the shell across both replacements, then shows the Spaces list and the
+ * Work view in both themes and reports what they draw. */
+
+/** How many times the client replaces the shell pane's Session. */
+const REPLACEMENTS = 2;
 
 const THEMES = ["light", "dark"] as const;
 
@@ -89,9 +97,13 @@ async function waitForFile(path: string, message: string, timeoutMs = 600_000) {
 	}
 }
 
+function shellParams(spaceId: string, panelId: string) {
+	return getDockview(spaceId)?.getPanel(panelId)?.params;
+}
+
 /** The plain shell pane the client opened, once its Hmux Session is bound. */
 function shellPane(spaceId: string, panelId: string) {
-	const params = getDockview(spaceId)?.getPanel(panelId)?.params as
+	const params = shellParams(spaceId, panelId) as
 		| { binding?: { sessionId?: string; workspaceId?: string } }
 		| undefined;
 	const binding = params?.binding;
@@ -131,6 +143,10 @@ function relationFacts(started: Started) {
 			key: node.key,
 			session: node.session,
 			panes: node.panes.map((pane) => [pane.desktopId, pane.key]),
+		})),
+		pastSessions: shells.pastSessions.map((past) => ({
+			session: past.session,
+			holder: pastSessionHolderKey(past.holder),
 		})),
 	};
 }
@@ -254,6 +270,47 @@ async function run(report: (phase: string, facts?: object) => void) {
 		300_000,
 	);
 	report("nested", relationFacts(started));
+
+	// The client replaces the Session behind the shell pane: the pane shows a
+	// new Session, and the Runs the shell started stay under it.
+	for (let replacement = 1; replacement <= REPLACEMENTS; replacement += 1) {
+		const before = shellPane(started.spaceId, started.shellPanelId);
+		await waitForFile(
+			`${home}/replaced-${replacement}`,
+			`Replacement ${replacement} was not requested`,
+		);
+		await settle(
+			`The Runs left the shell after replacement ${replacement}`,
+			() => {
+				const session = shellPane(started.spaceId, started.shellPanelId);
+				if (!session || !before || session.sessionId === before.sessionId) {
+					return false;
+				}
+				const key = shellNodeKey(session);
+				const facts = relationFacts(started);
+				lastFacts = facts;
+				if (
+					!Object.values(facts.managers).every((manager) => manager === key)
+				) {
+					return false;
+				}
+				shellKey = key;
+				return true;
+			},
+			// A lost Host is noticed on the app's next maintenance pass.
+			240_000,
+		);
+		const params = shellParams(started.spaceId, started.shellPanelId) ?? {};
+		report(`replaced-${replacement}`, {
+			session: shellPane(started.spaceId, started.shellPanelId),
+			// Which recovery ran: the pane-set transaction leaves its handoff.
+			runtime: (params.binding as { runtime?: string } | undefined)?.runtime,
+			paneSetHandoff: "hmuxStandaloneHandoff" in params,
+			// The app's automatic pass observes only a visible window.
+			visibility: document.visibilityState,
+			...relationFacts(started),
+		});
+	}
 
 	for (const theme of THEMES) {
 		useStore.getState().setUiPrefs({ theme });

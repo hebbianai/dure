@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	isShellNodeKey,
+	pastSessionHolderKey,
+	type ShellRelationNodeIndex,
 	shellNodeKey,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
@@ -15,7 +17,12 @@ const leaf = (views: readonly string[]) => ({
 	panels: {} as Record<string, unknown>,
 });
 
-function terminal(sessionId: string, hmuxSessionId?: string) {
+/** A terminal pane; `shown` are the Hmux Sessions its pane showed before. */
+function terminal(
+	sessionId: string,
+	hmuxSessionId?: string,
+	shown: readonly string[] = [],
+) {
 	return {
 		contentComponent: "terminal",
 		params: {
@@ -30,9 +37,29 @@ function terminal(sessionId: string, hmuxSessionId?: string) {
 						},
 					}
 				: {}),
+			...(shown.length > 0
+				? {
+						bindingLineage: {
+							through: { sessionId: hmuxSessionId, workspaceId: "ws" },
+							sessions: shown.map((id) => ({
+								sessionId: id,
+								workspaceId: "ws",
+							})),
+						},
+					}
+				: {}),
 		},
 	};
 }
+
+const ws = (sessionId: string) => ({ sessionId, workspaceId: "ws" });
+
+/** Each past Session, and the relation node that holds it. */
+const pastOf = (index: ShellRelationNodeIndex) =>
+	index.pastSessions.map((past) => [
+		past.session.sessionId,
+		pastSessionHolderKey(past.holder),
+	]);
 
 function space(panels: Record<string, unknown>) {
 	const layout = leaf(Object.keys(panels));
@@ -91,6 +118,70 @@ describe("shell nodes", () => {
 		expect(index.nodes).toEqual([]);
 	});
 
+	it("holds the Sessions a shell's panes showed before, oldest first", () => {
+		const index = shellRelationNodeIndexOf({
+			layouts: {
+				a: space({ "p-1": terminal("s-3", "s-3", ["s-1", "s-2"]) }),
+			},
+			spaces: [{ id: "a", name: "A" }],
+		});
+		expect(index.nodes.map((node) => node.key)).toEqual([
+			shellNodeKey(ws("s-3")),
+		]);
+		expect(pastOf(index)).toEqual([
+			["s-1", shellNodeKey(ws("s-3"))],
+			["s-2", shellNodeKey(ws("s-3"))],
+		]);
+		// A past Session is not a node: nothing shows it now.
+		expect(index.byKey.has(shellNodeKey(ws("s-1")))).toBe(false);
+	});
+
+	it("gives the Sessions a converted shell showed to its Agent", () => {
+		const index = shellRelationNodeIndexOf({
+			layouts: {
+				a: space({
+					"agent:a1": {
+						contentComponent: "agent",
+						params: {
+							agentRef: { agentId: "a1" },
+							bindingLineage: {
+								through: { agentId: "a1" },
+								sessions: [ws("s-1")],
+							},
+						},
+					},
+				}),
+			},
+			spaces: [{ id: "a", name: "A" }],
+		});
+		expect(index.nodes).toEqual([]);
+		expect(pastOf(index)).toEqual([["s-1", "a1"]]);
+	});
+
+	it("leaves a past Session to the shell showing it, and to neither of two that showed it", () => {
+		const index = shellRelationNodeIndexOf({
+			layouts: {
+				a: space({
+					"p-1": terminal("s-2", "s-2", ["s-1", "s-gone"]),
+					"p-2": terminal("s-1", "s-1"),
+					"p-3": terminal("s-4", "s-4", ["s-gone", "s-3"]),
+					"agent:a1": {
+						contentComponent: "agent",
+						params: {
+							agentRef: { agentId: "a1" },
+							bindingLineage: {
+								through: { agentId: "a1" },
+								sessions: [ws("s-3"), ws("s-5")],
+							},
+						},
+					},
+				}),
+			},
+			spaces: [{ id: "a", name: "A" }],
+		});
+		expect(pastOf(index)).toEqual([["s-5", "a1"]]);
+	});
+
 	it("keeps the same index while the shells stay the same", () => {
 		const spaces = [{ id: "a", name: "A" }];
 		const first = shellRelationNodeIndexOf({
@@ -110,5 +201,18 @@ describe("shell nodes", () => {
 		expect(moved.nodes.map((node) => node.key)).toEqual(
 			first.nodes.map((node) => node.key),
 		);
+		const replaced = shellRelationNodeIndexOf({
+			layouts: { a: space({ "p-2": terminal("t-1", "s-next", ["s-shell"]) }) },
+			spaces,
+		});
+		expect(pastOf(replaced)).toEqual([["s-shell", replaced.nodes[0].key]]);
+		expect(
+			shellRelationNodeIndexOf({
+				layouts: {
+					a: space({ "p-2": terminal("t-1", "s-next", ["s-shell"]) }),
+				},
+				spaces,
+			}),
+		).toBe(replaced);
 	});
 });

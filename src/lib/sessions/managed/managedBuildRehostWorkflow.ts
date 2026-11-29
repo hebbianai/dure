@@ -23,6 +23,7 @@ import {
 	type RemoteManagedRehostBrokerReceipt,
 	reconcileRemoteManagedRehostBroker,
 } from "@/lib/sessions/managed/remoteManagedRehostBroker";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	bindingFromPane,
 	type RemoteHmuxManagedPaneBindingV1,
@@ -492,11 +493,9 @@ async function repairRemotePaneBuildRehost(
 			!agentPanel &&
 			!sameRemoteManagedBinding(latestBinding, replacementBinding)
 		) {
-			latestPanel.api.updateParameters({
-				...latestParams,
-				sessionId: replacementBinding.sessionId,
-				binding: replacementBinding,
-			});
+			latestPanel.api.updateParameters(
+				replacePaneBinding(latestParams, replacementBinding),
+			);
 		}
 		const cwd =
 			sourceCwd?.trim() ||

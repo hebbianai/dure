@@ -2,8 +2,11 @@ import type { HmuxSessionSummary } from "@/lib/ipc";
 import { asRecord as record } from "@/lib/payloadGuards";
 import { paneContentComponent } from "@/lib/workspace/layout/persistedPaneLayout";
 import {
+  attachPaneBinding,
+  replacePaneBinding,
+} from "@/lib/terminal/paneBindingLineage";
+import {
   hmuxStandaloneBinding,
-  hmuxStandalonePaneParams,
   normalizeTerminalPaneBindingV1,
   type HmuxStandalonePaneBindingV1,
   type TerminalPaneBindingV1,
@@ -108,24 +111,40 @@ export function standaloneTerminalBinding(
     : undefined;
 }
 
-/** Project a standalone attach without carrying a cwd across session
- * identities. An omitted cwd remains valid only for the exact same target. */
+/** Project a pane onto a standalone Session without carrying a cwd across
+ * session identities. An omitted cwd remains valid only for the exact same
+ * target. `commit` says whether the pane's shell goes on in the target or the
+ * pane is pointed at it (paneBindingLineage.ts). */
+function projectStandaloneHmuxParams(
+  current: Record<string, unknown>,
+  target: { sessionId: string; workspaceId: string },
+  cwd: string | undefined,
+  commit: (
+    params: Record<string, unknown>,
+    binding: HmuxStandalonePaneBindingV1,
+  ) => Record<string, unknown>,
+): Record<string, unknown> {
+  const previous = standaloneTerminalBinding(current);
+  const next: Record<string, unknown> = {
+    ...commit(
+      current,
+      hmuxStandaloneBinding(target.sessionId, target.workspaceId),
+    ),
+    ...(cwd === undefined ? {} : { cwd }),
+  };
+  if (cwd === undefined && !sameStandaloneHmuxIdentity(previous, target)) {
+    delete next.cwd;
+  }
+  return next;
+}
+
+/** An explicit attach: the pane shows an unrelated Session. */
 export function projectStandaloneHmuxAttachParams(
   current: Record<string, unknown>,
   target: { sessionId: string; workspaceId: string },
   cwd?: string,
 ): Record<string, unknown> {
-  const previous = standaloneTerminalBinding(current);
-  const next = hmuxStandalonePaneParams(
-    current,
-    target.sessionId,
-    target.workspaceId,
-    cwd,
-  );
-  if (cwd === undefined && !sameStandaloneHmuxIdentity(previous, target)) {
-    delete next.cwd;
-  }
-  return next;
+  return projectStandaloneHmuxParams(current, target, cwd, attachPaneBinding);
 }
 
 function handoffFromParams(
@@ -266,8 +285,15 @@ export function projectStandaloneHmuxConsumerParams(
   if (state === "source" && !payload) return { state, params };
   if (state === "target" && !payload) return { state, params };
 
+  // Recovery and upgrade go on with the source shell; without a payload the
+  // pane already shows the source.
   const target = payload?.target ?? source;
-  const next = projectStandaloneHmuxAttachParams(params, target);
+  const next = projectStandaloneHmuxParams(
+    params,
+    target,
+    undefined,
+    replacePaneBinding,
+  );
   if (payload) next[HANDOFF_PARAM] = handoffForPayload(payload, consumer);
   else delete next[HANDOFF_PARAM];
   return { state, params: next };

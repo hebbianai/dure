@@ -42,6 +42,16 @@ pub(crate) struct ProviderLoginObservationV1 {
 }
 
 impl ProviderLoginObservationV1 {
+    /// When the login's used-up limit window resets, if the app's latest
+    /// reading found the fuller window used up and its reset is still ahead.
+    /// A window short of its limit (Claude also reports a passing capacity
+    /// throttle as a rate limit) or a reset already passed says nothing.
+    pub(crate) fn used_up_until(&self, observed_at_ms: i64) -> Option<i64> {
+        let used = self.usage?.0?;
+        self.limit_resets_at_ms
+            .filter(|resets_at_ms| used >= 100.0 && *resets_at_ms > observed_at_ms)
+    }
+
     /// Whether this login refuses an agent that runs `model` because that
     /// model's own window is used up. Without a selected model the provider
     /// picks one, so only windows over every model (in `usage`) apply.

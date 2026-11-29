@@ -29,6 +29,7 @@ import {
 } from "@/lib/ipc";
 import { projectAttachedStandaloneHmuxWorkingDirectory } from "@/lib/hmux/standalone/standaloneHmuxWorkingDirectory";
 import { projectManagedPaneConversationIdentity } from "@/lib/terminal/managedPaneConversationIdentity";
+import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
 import { providerRunCmd, providerSupportsExplicitResume } from "@/lib/agents/providers";
@@ -197,10 +198,10 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
         ) {
           throw new Error("remote_hmux_pane_changed_before_managed_handoff");
         }
+        // The pane follows the managed Session its shell started and returns
+        // to the shell when it exits: both go on with the same pane.
         const next = {
-          ...latest,
-          sessionId: managedBinding.sessionId,
-          binding: managedBinding,
+          ...replacePaneBinding(latest, managedBinding),
           remoteHmuxManagedReturn: {
             schemaVersion: 1 as const,
             sourceBinding: currentBinding,
@@ -235,9 +236,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
     const { remoteHmuxTransition: _transition, ...withoutTransition } =
       withoutManagedReturn;
     commitRemoteParameters({
-      ...withoutTransition,
-      sessionId: planned.binding.sessionId,
-      binding: planned.binding,
+      ...replacePaneBinding(withoutTransition, planned.binding),
       ...(planned.transition ? { remoteHmuxTransition: planned.transition } : {}),
     });
   }, [commitRemoteParameters]);
@@ -384,15 +383,11 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
                     terminalDefaultColors: currentTerminalDefaultColors(),
                   });
                   useStore.getState().setHmuxSessionMetadata(created);
-                  const latest = paramsRef.current;
-                  const next = {
-                    ...latest,
-                    sessionId: created.sessionId,
-                    binding: hmuxStandaloneBinding(
-                      created.sessionId,
-                      created.workspaceId,
-                    ),
-                  };
+                  // The recovered shell goes on with the dead one's pane.
+                  const next = replacePaneBinding(
+                    paramsRef.current,
+                    hmuxStandaloneBinding(created.sessionId, created.workspaceId),
+                  );
                   paramsRef.current = next;
                   props.api.updateParameters(next);
                   commitWorkspaceLayout?.();

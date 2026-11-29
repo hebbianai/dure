@@ -36,6 +36,44 @@ describe("Spaces pane projection", () => {
 		expect(project({}, "one", order, undefined)).toEqual([]);
 	});
 
+	it("carries the Sessions a shell pane showed before, keeping the row while they stay the same", () => {
+		const project = createSpacesPaneProjection();
+		const layout = (width: number, shown: readonly string[]) => ({
+			one: {
+				grid: { width },
+				panels: {
+					"term:one": {
+						contentComponent: "terminal",
+						params: {
+							...params("workspace"),
+							bindingLineage: {
+								through: {
+									sessionId: "host-session",
+									workspaceId: "workspace",
+								},
+								sessions: shown.map((sessionId) => ({
+									sessionId,
+									workspaceId: "workspace",
+								})),
+							},
+						},
+					},
+				},
+			},
+		});
+		const first = project(layout(1000, ["s-1"]), "one", order, undefined);
+		expect(first[0]?.hmuxLineage).toEqual([
+			{ sessionId: "s-1", workspaceId: "workspace" },
+		]);
+		expect(project(layout(1200, ["s-1"]), "one", order, undefined)).toBe(first);
+		const next = project(layout(1200, ["s-1", "s-2"]), "one", order, undefined);
+		expect(next).not.toBe(first);
+		expect(next[0]?.hmuxLineage).toHaveLength(2);
+		expect(
+			project(layout(1200, []), "one", order, undefined)[0]?.hmuxLineage,
+		).toBeUndefined();
+	});
+
 	it("reads live parameter replacements and visibility before persistence, then falls back on unmount", () => {
 		const project = createSpacesPaneProjection();
 		const layouts = {

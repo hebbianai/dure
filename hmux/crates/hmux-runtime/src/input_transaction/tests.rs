@@ -3,8 +3,8 @@ mod controller_input;
 
 use super::*;
 use hmux_host::local_protocol::{
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeStateSource, ProcessProof,
-    ProviderConversationIdentitySource,
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeStateSource, AgentTurnFailure,
+    ProcessProof, ProviderConversationIdentitySource,
 };
 use hmux_host::terminal_replay::{
     AgentRuntimeObservation, AgentStateReportObservation, ProviderConversationIdentityObservation,
@@ -91,6 +91,7 @@ fn existing_prompt(prompt: &[u8], conversation_id: &str) -> InputIntent {
                     expected_provider_id: "codex".into(),
                     expected_conversation_id: conversation_id.into(),
                     accepts_input_while_working: false,
+                    limit_hold_until_unix_ms: 0,
                 },
             )),
         })),
@@ -1447,6 +1448,179 @@ fn a_provider_error_does_not_hold_draft_guarded_input() {
             &mut writes,
         ),
         InputTransactionOutcome::Written
+    );
+}
+
+fn unix_ms_now() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// A message from another agent whose sender knows the provider's limit
+/// lasts until `limit_hold_until_unix_ms`, as an inbox wake sends it.
+fn agent_message(prompt: &[u8], limit_hold_until_unix_ms: u64) -> InputIntent {
+    InputIntent {
+        intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+            utf8: prompt.to_vec(),
+            admission_wait_ms: 0,
+            target: Some(agent_prompt_input_intent::Target::ExistingConversation(
+                ExistingConversationPromptTarget {
+                    expected_provider_id: "codex".into(),
+                    expected_conversation_id: "conversation-1".into(),
+                    accepts_input_while_working: false,
+                    limit_hold_until_unix_ms,
+                },
+            )),
+        })),
+    }
+}
+
+fn host_at_limit(failure: AgentTurnFailure) -> SessionHost {
+    let mut host = ready_host(true);
+    host.apply_agent_state_report(
+        &fence(),
+        AgentStateReportObservation {
+            turn_failure: Some(failure),
+            ..waiting_report(AgentRuntimeAttention::Error, false)
+        },
+    )
+    .unwrap();
+    host
+}
+
+fn apply_once(
+    host: &mut SessionHost,
+    intent: &InputIntent,
+    admission: InputAdmission,
+) -> InputTransactionOutcome {
+    apply_recorded(
+        host,
+        &mut SubmitScanner::default(),
+        PtyInput::Structured(intent),
+        admission,
+        &mut Vec::new(),
+    )
+}
+
+/// Before the reset its sender declared, a message from another agent is
+/// held with its own reason and nothing written. Only that sender, which
+/// declared the hold, is told so.
+#[test]
+fn a_known_provider_limit_holds_a_declared_agent_message() {
+    for failure in [AgentTurnFailure::UsageLimit, AgentTurnFailure::RateLimit] {
+        let mut host = host_at_limit(failure);
+        let message = agent_message(b"read your inbox", unix_ms_now() + 3_600_000);
+        assert_eq!(
+            apply_recorded(
+                &mut host,
+                &mut SubmitScanner::default(),
+                PtyInput::Structured(&message),
+                admission(&message),
+                &mut Vec::new(),
+            ),
+            InputTransactionOutcome::NotWritten(OperationReceiptReason::ProviderLimit),
+            "{failure:?}"
+        );
+    }
+}
+
+/// Everything else at a limit is admitted as before: a message whose reset
+/// has passed or is unknown, the person's own prompt or keys, the owner's
+/// continuation, and a guarded send, whose sender never declares a hold and
+/// so never receives a reason an older client cannot read.
+#[test]
+fn a_provider_limit_holds_nothing_undeclared_or_past_its_reset() {
+    let past = agent_message(b"after the reset", unix_ms_now() - 1);
+    let unknown = agent_message(b"reset unknown", 0);
+    let person = existing_prompt(b"continue", "conversation-1");
+    let guarded = draft_guarded(b"lane report", true);
+    for (intent, admission) in [
+        (&past, admission(&past)),
+        (&unknown, admission(&unknown)),
+        (&person, admission(&person)),
+        (&guarded, guarded_admission(&guarded)),
+    ] {
+        let mut host = host_at_limit(AgentTurnFailure::RateLimit);
+        assert_eq!(
+            apply_once(&mut host, intent, admission),
+            InputTransactionOutcome::Written
+        );
+    }
+    let mut host = host_at_limit(AgentTurnFailure::RateLimit);
+    assert_eq!(
+        apply_recorded(
+            &mut host,
+            &mut SubmitScanner::default(),
+            PtyInput::Bytes(b"/login\r"),
+            InputAdmission::Ordinary,
+            &mut Vec::new(),
+        ),
+        InputTransactionOutcome::Written
+    );
+}
+
+/// A draft the person typed before the limit is named instead of the hold,
+/// as it is without a limit: the message is counted among those the draft
+/// holds, and its sender learns the agent reads it once the draft is sent.
+#[test]
+fn a_draft_typed_before_the_limit_is_named_instead_of_the_hold() {
+    let mut host = ready_host(true);
+    let mut scanner = SubmitScanner::default();
+    let mut writes = Vec::new();
+    assert_eq!(
+        apply_recorded(
+            &mut host,
+            &mut scanner,
+            PtyInput::Bytes(b"and then"),
+            InputAdmission::Ordinary,
+            &mut writes,
+        ),
+        InputTransactionOutcome::Written
+    );
+    host.apply_agent_state_report(
+        &fence(),
+        AgentStateReportObservation {
+            turn_failure: Some(AgentTurnFailure::UsageLimit),
+            ..waiting_report(AgentRuntimeAttention::Error, false)
+        },
+    )
+    .unwrap();
+    let message = agent_message(b"read your inbox", unix_ms_now() + 3_600_000);
+    assert_eq!(
+        apply_recorded(
+            &mut host,
+            &mut scanner,
+            PtyInput::Structured(&message),
+            admission(&message),
+            &mut writes,
+        ),
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
+    );
+}
+
+/// The Unix Host's bounded wait names the hold too: an agent message waits
+/// for nothing there and is refused with the limit as its reason.
+#[cfg(unix)]
+#[test]
+fn the_unix_wait_names_a_held_agent_message() {
+    use crate::agent_prompt_admission::AgentPromptWaitOutcome;
+    use hmux_host::terminal_replay::AgentPromptAdmission;
+
+    let mut host = host_at_limit(AgentTurnFailure::UsageLimit);
+    let message = agent_message(b"read your inbox", unix_ms_now() + 3_600_000);
+    let message = admission(&message);
+    assert_eq!(
+        message.host_readiness(&host, &fence()).unwrap(),
+        AgentPromptAdmission::Refused
+    );
+    assert_eq!(
+        message.wait_refusal(&mut host, &fence(), AgentPromptWaitOutcome::Refused, false),
+        (OperationReceiptReason::ProviderLimit, None)
     );
 }
 

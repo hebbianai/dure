@@ -6314,15 +6314,27 @@ fn supersede_host_spawn_failure_keeps_the_new_recipe_as_replay_authority() {
 #[test]
 fn supersede_refuses_a_live_provider_after_its_host_exits() {
     let state = tempfile::tempdir().unwrap();
-    let mut fixture = IdleRetirementFixture::create_with_runtime(
+    // Killing the Host hangs up the provider's PTY. Only a provider that
+    // ignores SIGHUP survives that on every Unix: pausing it is not enough,
+    // because Linux sends SIGCONT with the SIGHUP.
+    let hangup_ignored = state.path().join("provider-ignores-hangup.pid");
+    let mut fixture = IdleRetirementFixture::create(
         &state,
         "supersede-live-provider",
-        vec!["/bin/sh".into()],
-        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "trap '' HUP; echo $$ > \"$1\"; while :; do sleep 1; done".into(),
+            "supersede-live-provider".into(),
+            hangup_ignored.to_string_lossy().into_owned(),
+        ],
+    );
+    assert_eq!(
+        wait_for_pid_file(&hangup_ignored),
+        fixture.descriptor.provider_process.process_id
     );
     let canonical =
         read_only_resurrection_recipe(fixture.catalog.discovery_root(), "supersede-live-provider");
-    let paused = pause_exact_test_group(&fixture.descriptor.provider_process, "provider");
     let host_group = exact_owned_process_group(&fixture.descriptor.host_process, "Host");
     signal_exact_test_group(&fixture.descriptor.host_process, host_group, "Host");
     wait_for_process_generation_exit(&fixture.descriptor.host_process, "Host");
@@ -6355,7 +6367,6 @@ fn supersede_refuses_a_live_provider_after_its_host_exits() {
         provider_group,
         "provider",
     );
-    drop(paused);
     wait_for_process_generation_exit(&fixture.descriptor.provider_process, "provider");
     fixture.cleaned = true;
 }

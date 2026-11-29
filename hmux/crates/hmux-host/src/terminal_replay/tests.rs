@@ -1472,6 +1472,7 @@ fn existing_conversation_prompt_target() -> AgentPromptTarget {
         expected_provider_id: "codex".into(),
         expected_conversation_id: "conversation-1".into(),
         accepts_input_while_working: false,
+        limit_hold_until_unix_ms: None,
     }
 }
 
@@ -1759,11 +1760,13 @@ fn existing_conversation_prompt_refuses_missing_or_mismatched_identity_immediate
             expected_provider_id: "claude".into(),
             expected_conversation_id: "conversation-1".into(),
             accepts_input_while_working: true,
+            limit_hold_until_unix_ms: None,
         },
         AgentPromptTarget::ExistingConversation {
             expected_provider_id: "codex".into(),
             expected_conversation_id: "conversation-2".into(),
             accepts_input_while_working: true,
+            limit_hold_until_unix_ms: None,
         },
     ] {
         assert_eq!(
