@@ -65,7 +65,6 @@ const valid = JSON.stringify({
   schemaVersion: 1,
   cli: { path: "/usr/local/bin/dure" },
   dependencies: [
-    { id: "session-hook", label: "훅", ok: true, fixCommand: "dure hooks install --global" },
     {
       id: "dure-skills",
       label: "스킬",
@@ -90,10 +89,10 @@ describe("agent environment report", () => {
   it("정상 doctor 출력을 해석한다", () => {
     const report = parseAgentEnvironmentReport({ code: 0, stdout: valid });
     expect(report.cliState).toBe("ok");
-    expect(report.dependencies).toHaveLength(3);
+    expect(report.dependencies).toHaveLength(2);
     expect(integrationDetailsOf(report)[0]?.installRoot).toBe("/integration/claude");
-    expect(report.dependencies[2]?.updateCommand).toContain("integration update");
-    expect(report.dependencies[2]?.uninstallCommand).toContain("integration uninstall");
+    expect(report.dependencies[1]?.updateCommand).toContain("integration update");
+    expect(report.dependencies[1]?.uninstallCommand).toContain("integration uninstall");
     expect(skillDetailsOf(report)).toEqual([skillDetail("claude", "dure-cli", "outdated")]);
     expect(missingDependencyCount(report)).toBe(1);
   });
@@ -159,7 +158,7 @@ describe("agent environment report", () => {
     );
 
     expect(report.cliState).toBe("outdated");
-    expect(report.dependencies).toHaveLength(3);
+    expect(report.dependencies).toHaveLength(2);
     expect(integrationDetailsOf(report)[1]).toMatchObject({
       provider: "codex",
       status: "current",
@@ -179,6 +178,25 @@ describe("agent environment report", () => {
       }),
     });
     expect(report).toEqual({ cliState: "outdated", dependencies: [] });
+  });
+
+  it("drops the retired SessionStart hook entries an older CLI still reports", () => {
+    const source = JSON.parse(valid);
+    source.dependencies.push(
+      ...["session-hook", "codex-session-hook", "gemini-session-hook"].map((id) => ({
+        id,
+        label: id,
+        ok: false,
+        fixCommand: "dure hooks install --global",
+      })),
+    );
+
+    const report = parseAgentEnvironmentReport({ code: 0, stdout: JSON.stringify(source) });
+    expect(report.cliState).toBe("ok");
+    expect(report.dependencies.map((dependency) => dependency.id)).toEqual([
+      "dure-skills",
+      "orchestration-integration",
+    ]);
   });
 
   it("rejects an unowned approved-refresh command before it reaches the updater", () => {

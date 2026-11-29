@@ -114,10 +114,6 @@ function dependencyCommandIsOwned(
 				dependency.updateCommand === integrationCommand("update") &&
 				dependency.uninstallCommand === integrationCommand("uninstall")
 			);
-		case "session-hook":
-		case "codex-session-hook":
-		case "gemini-session-hook":
-			return dependency.fixCommand === "dure hooks install --global";
 		case "dure-skills":
 			return (
 				dependency.fixCommand === "dure skills install --global" &&
