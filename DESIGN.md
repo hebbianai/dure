@@ -84,6 +84,7 @@ verification inputs. Design decisions and measurement receipts belong in Issues.
 | Usage popover track | `--spacing-usage-popover-track` | `0.8125rem` | — |
 | Usage popover empty notice | `--spacing-usage-popover-notice-empty` | `3.25rem` | — |
 | Usage popover collected notice | `--spacing-usage-popover-notice-collected` | `4.75rem` | — |
+| Transcript turn separation | `--spacing-chat-turn` | `1.5rem` | — |
 | Usage popover radius | `--radius-usage-popover` | `0.875rem` | — |
 | Surface opacity | `--surface-alpha` | `100%` | inherited |
 | Pane surface | `--surface-pane` | `color-mix(in srgb, var(--glass-pane-tint, var(--glass-pane)) var(--surface-alpha), transparent)` | inherited |

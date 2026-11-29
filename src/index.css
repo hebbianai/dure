@@ -42,6 +42,11 @@
     --spacing-usage-popover-track: 0.8125rem;
     --spacing-usage-popover-notice-empty: 3.25rem;
     --spacing-usage-popover-notice-collected: 4.75rem;
+    /* The separation between turns of a conversation transcript, on every
+       surface that shows one (Chat, a pane's Conversation, the Work detail).
+       A turn's footer overlays it when it has only its copy action, so the
+       action fits within it (20px) and reserves no row of its own. */
+    --spacing-chat-turn: 1.5rem;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -1226,7 +1231,9 @@
 .prose-terminal a { color: var(--link); text-decoration: underline; }
 .prose-terminal ul,
 .prose-terminal ol { margin: 0.7em 0; padding-left: 1.6em; }
-.prose-terminal li { margin: 0.3em 0; }
+/* Items are spaced from each other, not from the list's edges: the list's own
+   margin sets those, so no item's margin collapses out past it. */
+.prose-terminal li + li { margin-top: 0.3em; }
 .prose-terminal ul { list-style: disc; }
 .prose-terminal ol { list-style: decimal; }
 .prose-terminal blockquote {
@@ -1259,6 +1266,21 @@
 .prose-terminal th { background: var(--prose-chip); font-weight: 600; }
 .prose-terminal img { max-width: 100%; border-radius: 6px; }
 .prose-terminal hr { border: none; border-top: 1px solid var(--border); margin: 1.6em 0; }
+/* Prose set in a transcript row (ChatMarkdown) ends at its text, so the
+   transcript's own gaps set the space around a message. A margin at an edge
+   collapses out through the blocks that hold it, so the trim follows the edge
+   into a code block's wrapper and into a list's edge item: its paragraph in a
+   loose list, or a nested list. */
+.prose-terminal.prose-flush > :first-child,
+.prose-terminal.prose-flush > div:first-child > pre,
+.prose-terminal.prose-flush > :is(ul, ol):first-child > li:first-child > :first-child {
+    margin-top: 0;
+}
+.prose-terminal.prose-flush > :last-child,
+.prose-terminal.prose-flush > div:last-child > pre,
+.prose-terminal.prose-flush > :is(ul, ol):last-child > li:last-child > :last-child {
+    margin-bottom: 0;
+}
 
 /* Chat pane running-state shimmer — state carried by light moving through
    the verb text, not by spinners or pulsing dots. Chartered by SOUL §5.3's
