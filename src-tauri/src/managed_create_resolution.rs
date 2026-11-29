@@ -2,7 +2,7 @@ pub(crate) use dure_session_runtime::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
 use hmux_client::{PermissionMode, TerminalDefaultColors};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize)]
@@ -27,19 +27,6 @@ pub(crate) struct ManagedCreateCommandPayload {
     pub(crate) columns: u16,
     pub(crate) terminal_env: Option<BTreeMap<String, Option<String>>>,
     pub(crate) terminal_default_colors: TerminalDefaultColors,
-}
-
-/// Explicit wire compatibility boundary for the original create commands.
-/// The transparent wrapper prevents a resolution envelope from being returned
-/// under a v1 command name while preserving the raw receipt JSON shape.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(transparent)]
-pub(crate) struct LegacyManagedCreateReceipt<T>(T);
-
-impl<T> LegacyManagedCreateReceipt<T> {
-    pub(crate) fn new(receipt: T) -> Self {
-        Self(receipt)
-    }
 }
 
 #[cfg(test)]
@@ -97,23 +84,5 @@ mod tests {
                 "message": "still pending"
             })
         );
-    }
-
-    #[test]
-    fn legacy_commands_keep_raw_receipts_while_advance_uses_an_envelope() {
-        let receipt = serde_json::json!({
-            "idempotencyKey": "create-1",
-            "outcome": "created"
-        });
-        let legacy =
-            serde_json::to_value(LegacyManagedCreateReceipt::new(receipt.clone())).unwrap();
-        let advance =
-            serde_json::to_value(ManagedCreateAdvanceCommandResolution::Advanced { receipt })
-                .unwrap();
-
-        assert_eq!(legacy["idempotencyKey"], "create-1");
-        assert!(legacy.get("state").is_none());
-        assert_eq!(advance["state"], "advanced");
-        assert_eq!(advance["receipt"]["idempotencyKey"], "create-1");
     }
 }

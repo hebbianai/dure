@@ -6,11 +6,11 @@ cd "$repo_root"
 : "${DURE_HMUX_TEST_STATE_ROOT:?run through scripts/run-hmux-tests.mjs}"
 case "$(uname -s)" in
   Darwin | Linux) ;;
-  *) echo "managed create compatibility requires a native Unix target" >&2; exit 1 ;;
+  *) echo "managed create timing requires a native Unix target" >&2; exit 1 ;;
 esac
 target_triple=$(rustc -vV | sed -n 's/^host: //p')
 if [ -z "$target_triple" ] || [ "${CARGO_BUILD_TARGET:-$target_triple}" != "$target_triple" ]; then
-  echo "managed create compatibility requires the current native Rust target" >&2
+  echo "managed create timing requires the current native Rust target" >&2
   exit 1
 fi
 
@@ -26,7 +26,7 @@ build_id=$(node scripts/hmux-dev-build-id.mjs)
 # Immutable CLI code and package caches are build artifacts, not Hmux discovery
 # state. Keep them in this worktree's artifact tree instead of making the
 # bounded session scanner walk a complete SDK dependency installation.
-cli_home="$repo_root/artifacts/qa/managed-create-compatibility-cli"
+cli_home="$repo_root/artifacts/qa/managed-create-timing-cli"
 install_root="$cli_home/install"
 mkdir -p "$cli_home" "$qa_home/.local/share/hebbian-ide-cli/channels"
 chmod 700 "$cli_home"
@@ -49,5 +49,5 @@ run_isolated env HOME="$cli_home" DURE_HOME="$cli_home/.dure" \
 ln -s "$install_root" "$qa_home/.local/share/hebbian-ide-cli/channels/$qa_channel"
 run_isolated env HMUX_RUNTIME="$runtime" \
   cargo test --locked --manifest-path src-tauri/Cargo.toml --lib \
-    hmux::managed_create_compatibility_smoke:: \
+    hmux::managed_create_timing_smoke:: \
     -- --ignored --nocapture --test-threads=1

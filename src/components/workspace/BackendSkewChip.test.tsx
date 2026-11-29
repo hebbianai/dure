@@ -32,7 +32,7 @@ describe("BackendSkewChip", () => {
 					runtimeFingerprint: null,
 					features: ["windows.desktop-preview-v1"],
 				},
-				missingFeatures: ["hmux.managed-create-v1"],
+				missingFeatures: ["hmux.managed-create-advance-v1"],
 			},
 		});
 

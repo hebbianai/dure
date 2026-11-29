@@ -30,8 +30,8 @@ use hmux_runtime_contract::{
 };
 use hmux_ssh_transport::{
     HostKeyPolicy, RemoteManagedRehostError, RemoteManagedStopError, SshAuthentication,
-    SshEndpoint, SshExecConfig, create_managed_over_ssh, reconcile_managed_rehost_over_ssh,
-    rehost_managed_over_ssh, stop_managed_over_ssh,
+    SshEndpoint, SshExecConfig, reconcile_managed_rehost_over_ssh, rehost_managed_over_ssh,
+    stop_managed_over_ssh,
 };
 use rand::rng;
 use russh::keys::{Algorithm, HashAlg, PrivateKey, ssh_key};
@@ -205,7 +205,6 @@ impl Handler for RuntimeBrokerSshServer {
             return Ok(());
         }
         enum ResponseKind {
-            Create,
             Rehost,
             Stop,
         }
@@ -224,12 +223,6 @@ impl Handler for RuntimeBrokerSshServer {
                 )
             } else if command.contains(MANAGED_STOP_BROKER_SUBCOMMAND) {
                 (MANAGED_STOP_BROKER_SUBCOMMAND, false, ResponseKind::Stop)
-            } else if command.contains(MANAGED_CREATE_BROKER_SUBCOMMAND) {
-                (
-                    MANAGED_CREATE_BROKER_SUBCOMMAND,
-                    false,
-                    ResponseKind::Create,
-                )
             } else {
                 assert!(
                     command.contains(MANAGED_REHOST_BROKER_SUBCOMMAND),
@@ -241,24 +234,16 @@ impl Handler for RuntimeBrokerSshServer {
             .broker_invocations
             .fetch_add(1, Ordering::AcqRel);
 
-        let mut command = Command::new(&self.runtime);
-        command
-            .arg("--no-autostart")
-            .arg(subcommand)
-            .current_dir(&self.cwd)
-            .env(hmux_client::DISCOVERY_ROOT_ENV, &self.discovery_root)
-            .env("HOME", &self.isolated_home)
-            .env("DURE_HOME", self.isolated_home.join("dure"))
-            .env_remove(hmux_client::MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV)
-            .env_remove("HEBBIAN_HOME")
-            .env_remove("BEADS_ACTOR")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut command = isolated_broker(
+            &self.runtime,
+            subcommand,
+            &self.cwd,
+            &self.discovery_root,
+            &self.isolated_home,
+        );
+        command.stderr(Stdio::piped());
         if self.poison_codex_home {
             command.env("CODEX_HOME", POISONED_CODEX_HOME);
-        } else {
-            command.env_remove("CODEX_HOME");
         }
         let mut child = command.spawn().expect("real remote runtime broker starts");
         child
@@ -274,15 +259,6 @@ impl Handler for RuntimeBrokerSshServer {
             String::from_utf8_lossy(&output.stderr)
         );
         match response_kind {
-            ResponseKind::Create => {
-                let response: ManagedCreateBrokerResponse =
-                    read_json_frame(&mut Cursor::new(&output.stdout))
-                        .expect("create broker response decodes");
-                assert!(
-                    matches!(response, ManagedCreateBrokerResponse::Completed(_)),
-                    "remote create broker did not complete: {response:?}"
-                );
-            }
             ResponseKind::Rehost => {
                 let response: ManagedRehostBrokerResponse =
                     read_json_frame(&mut Cursor::new(&output.stdout))
@@ -959,9 +935,12 @@ fn current_remote_broker_applies_exact_some_rolling_stop_to_old_host() {
     let ssh = SshFixture::start(&runtime, &cwd, &discovery_root, &isolated_home);
     let omitted = "managed_provider_conversation_fenced_stop_v1";
 
-    let current = create_managed_over_ssh(
-        ssh.config(),
-        ManagedCreateRequest::new(
+    let current_descriptor = create_with_local_broker(
+        &runtime,
+        &cwd,
+        &discovery_root,
+        &isolated_home,
+        &ManagedCreateRequest::new(
             "ssh-v5-create",
             "ssh-v5-session",
             "ssh-v5-workspace",
@@ -981,15 +960,8 @@ fn current_remote_broker_applies_exact_some_rolling_stop_to_old_host() {
             ProviderConversationIdentitySeed::new("codex", "conversation-ssh-v5").unwrap(),
         )
         .unwrap(),
-        Duration::from_secs(10),
-    )
-    .unwrap();
-    let current_descriptor = LocalSessionCatalog::new(&discovery_root)
-        .find(&SessionSelector::new(
-            current.session_id(),
-            Some(current.workspace_id().to_string()),
-        ))
-        .unwrap();
+        "",
+    );
     assert!(
         current_descriptor
             .capabilities
@@ -1012,6 +984,7 @@ fn current_remote_broker_applies_exact_some_rolling_stop_to_old_host() {
         &runtime,
         &cwd,
         &discovery_root,
+        &isolated_home,
         "ssh-discard",
         "conversation-ssh-discard",
         omitted,
@@ -1033,6 +1006,7 @@ fn current_remote_broker_applies_exact_some_rolling_stop_to_old_host() {
         &runtime,
         &cwd,
         &discovery_root,
+        &isolated_home,
         "ssh-preserve",
         "conversation-ssh-preserve",
         omitted,
@@ -1056,7 +1030,15 @@ fn current_remote_broker_applies_exact_some_rolling_stop_to_old_host() {
         ("ssh-none", None),
     ] {
         let actual = format!("conversation-{suffix}");
-        let descriptor = create_old_host(&runtime, &cwd, &discovery_root, suffix, &actual, omitted);
+        let descriptor = create_old_host(
+            &runtime,
+            &cwd,
+            &discovery_root,
+            &isolated_home,
+            suffix,
+            &actual,
+            omitted,
+        );
         let error = stop_managed_over_ssh(
             ssh.config(),
             exact_conversation_stop(format!("{suffix}-refused"), &descriptor, expected, None),
@@ -1089,6 +1071,7 @@ fn current_remote_broker_applies_exact_some_rolling_stop_to_old_host() {
         &runtime,
         &cwd,
         &discovery_root,
+        &isolated_home,
         "ssh-no-projection",
         "conversation-ssh-no-projection",
         "managed_provider_conversation_fenced_stop_v1,provider_conversation_identity_v1",
@@ -1119,6 +1102,7 @@ fn create_old_host(
     runtime: &Path,
     cwd: &Path,
     discovery_root: &Path,
+    isolated_home: &Path,
     suffix: &str,
     conversation_id: &str,
     omitted_capabilities: &str,
@@ -1143,21 +1127,75 @@ fn create_old_host(
         ProviderConversationIdentitySeed::new("codex", conversation_id).unwrap(),
     )
     .unwrap();
-    let mut input = Vec::new();
-    write_json_frame(&mut input, &request).unwrap();
-    let mut child = Command::new(runtime)
+    let descriptor = create_with_local_broker(
+        runtime,
+        cwd,
+        discovery_root,
+        isolated_home,
+        &request,
+        omitted_capabilities,
+    );
+    assert!(
+        !descriptor
+            .capabilities
+            .iter()
+            .any(|capability| { capability == "managed_provider_conversation_fenced_stop_v1" })
+    );
+    descriptor
+}
+
+/// One runtime broker invocation in the fixture account's isolated
+/// environment, as the loopback SSH login runs it.
+fn isolated_broker(
+    runtime: &Path,
+    subcommand: &str,
+    cwd: &Path,
+    discovery_root: &Path,
+    isolated_home: &Path,
+) -> Command {
+    let mut command = Command::new(runtime);
+    command
         .arg("--no-autostart")
-        .arg(hmux_runtime_contract::MANAGED_CREATE_BROKER_SUBCOMMAND)
+        .arg(subcommand)
         .current_dir(cwd)
         .env(hmux_client::DISCOVERY_ROOT_ENV, discovery_root)
-        .env(
-            "HMUX_RUNTIME_TEST_HOST_OMIT_CAPABILITIES",
-            omitted_capabilities,
-        )
+        .env("HOME", isolated_home)
+        .env("DURE_HOME", isolated_home.join("dure"))
+        .env_remove(hmux_client::MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV)
+        .env_remove("HEBBIAN_HOME")
+        .env_remove("BEADS_ACTOR")
+        .env_remove("CODEX_HOME")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    command
+}
+
+/// Creates one managed session through the fixture account's create broker,
+/// with `omitted_capabilities` (comma-separated, possibly empty) withheld from
+/// the Host it starts.
+fn create_with_local_broker(
+    runtime: &Path,
+    cwd: &Path,
+    discovery_root: &Path,
+    isolated_home: &Path,
+    request: &ManagedCreateRequest,
+    omitted_capabilities: &str,
+) -> SessionDescriptor {
+    let mut input = Vec::new();
+    write_json_frame(&mut input, request).unwrap();
+    let mut child = isolated_broker(
+        runtime,
+        MANAGED_CREATE_BROKER_SUBCOMMAND,
+        cwd,
+        discovery_root,
+        isolated_home,
+    )
+    .env(
+        "HMUX_RUNTIME_TEST_HOST_OMIT_CAPABILITIES",
+        omitted_capabilities,
+    )
+    .spawn()
+    .unwrap();
     child.stdin.take().unwrap().write_all(&input).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
@@ -1167,19 +1205,12 @@ fn create_old_host(
         response,
         ManagedCreateBrokerResponse::Completed(_)
     ));
-    let descriptor = LocalSessionCatalog::new(discovery_root)
+    LocalSessionCatalog::new(discovery_root)
         .find(&SessionSelector::new(
-            format!("{suffix}-session"),
-            Some("ssh-old-host-workspace".into()),
+            request.session_id(),
+            Some(request.workspace_id().to_string()),
         ))
-        .unwrap();
-    assert!(
-        !descriptor
-            .capabilities
-            .iter()
-            .any(|capability| { capability == "managed_provider_conversation_fenced_stop_v1" })
-    );
-    descriptor
+        .unwrap()
 }
 
 fn exact_conversation_stop(

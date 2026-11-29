@@ -149,11 +149,11 @@ describe("Windows desktop build gate", () => {
     expect(backend).toContain('"hmux.terminal-state-binary-v1"');
     expect(backend).toContain('"hmux.standalone-terminal-surface-v1"');
     expect(backend).not.toContain('"hmux.standalone-controller-canary-v1"');
-    expect(backend).toContain('"hmux.managed-create-v1"');
+    expect(backend).toContain('"hmux.managed-create-advance-v1"');
     expect(backend).toContain('"hmux.managed-shell-v1"');
     expect(backend).toContain('"hmux.managed-stop-v1"');
     expect(backend).toContain('"hmux.initial-agent-prompt-v1"');
-    expect(backend).toContain("hmux_managed_create");
+    expect(backend).toContain("hmux_managed_create_advance_v1");
     expect(backend).toContain("hmux_initial_agent_prompt");
     expect(backend).toContain("hmux_structured_terminal_attach");
     expect(backend).toContain("prepare_remote_git_checkout_helper");

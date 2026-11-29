@@ -24,6 +24,7 @@ import {
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openMobileSimulatorPanel } from "@/lib/workspace/dock/openMobileSimulatorPanel";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
+import { publishedClientPaneBinding } from "@/lib/persistence/registry";
 import { hmux, type ProviderPreflight } from "@/lib/ipc";
 import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { runSpawnSagaFromCli } from "@/lib/sessions/launch/spawnSaga";
@@ -108,6 +109,7 @@ const cliDesktopPaneDependencies = {
   claim: claimCliRequest,
   complete: completeCliRequest,
   closePanel: closePanelById,
+  publishedPaneBinding: publishedClientPaneBinding,
   movePanel: movePaneToSpace,
   addSpace: (name?: string, select = true) => useStore.getState().addSpace({ name, activate: select }),
   waitForSpace: waitForDesktopDockview,

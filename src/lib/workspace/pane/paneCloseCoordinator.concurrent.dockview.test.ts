@@ -149,3 +149,68 @@ it("preserves a binding replaced while its close waits behind another desktop mu
 	expect(remote.depart).not.toHaveBeenCalled();
 	expect(api.getPanel(panel.id)?.params).toMatchObject(params("replacement"));
 });
+
+it("checks a caller's expectation on the pane inside its queued close, before anything changes", async () => {
+	const { api, panel } = mounted();
+	const before = useStore.getState().layouts[desktopId];
+	let release!: () => void;
+	const previous = enqueueDesktopCloseMutation(
+		desktopId,
+		() =>
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+	);
+	const expectation = vi.fn(() => false);
+	const closing = Promise.allSettled([
+		closePanelById(panel.id, desktopId, expectation),
+	]);
+	await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+	expect(expectation).not.toHaveBeenCalled();
+	release();
+	await previous;
+	expect(await closing).toMatchObject([
+		{ status: "rejected", reason: { code: "pane_changed" } },
+	]);
+	expect(expectation).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ params: params("original") }),
+	);
+	expect(remote.depart).not.toHaveBeenCalled();
+	expect(api.getPanel(panel.id)).toBe(panel);
+	expect(useStore.getState().layouts[desktopId]).toEqual(before);
+});
+
+it("closes a mounted pane whose definition still meets the caller's expectation", async () => {
+	const { api, panel } = mounted();
+	await expect(
+		closePanelById(panel.id, desktopId, (definition) =>
+			JSON.stringify(definition).includes("original"),
+		),
+	).resolves.toMatchObject({ desktopId, mode: "live" });
+	expect(api.getPanel(panel.id)).toBeUndefined();
+});
+
+it("refuses a saved-only pane that no longer meets the caller's expectation", async () => {
+	const layout = {
+		grid: {
+			root: { type: "branch", data: [{ type: "leaf", data: { views: ["term:saved"], id: "1" }, size: 100 }], size: 100 },
+			width: 100,
+			height: 100,
+			orientation: "HORIZONTAL",
+		},
+		panels: {
+			"term:saved": { id: "term:saved", contentComponent: "terminal", params: params("saved") },
+		},
+	};
+	useStore.setState({ layouts: { "saved-only": layout } });
+	await expect(
+		closePanelById("term:saved", "saved-only", () => false),
+	).rejects.toMatchObject({ code: "pane_changed" });
+	expect(useStore.getState().layouts["saved-only"]).toEqual(layout);
+	await expect(
+		closePanelById("term:saved", "saved-only", (definition) =>
+			JSON.stringify(definition).includes("saved"),
+		),
+	).resolves.toMatchObject({ desktopId: "saved-only", mode: "persisted" });
+	expect(useStore.getState().layouts["saved-only"]).toMatchObject({ panels: {} });
+});

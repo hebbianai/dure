@@ -62,7 +62,9 @@ const MAX_COMMAND_BYTES: usize = 64 * 1024;
 const MAX_PROCESS_ARGUMENT_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_PAYLOAD_BYTES: usize =
     MAX_PS_OUTPUT_BYTES * 3 + MAX_PROCESS_RECORDS * 16 + std::mem::size_of::<u64>() + 4;
-const DEFAULT_FRESHNESS: Duration = Duration::from_millis(500);
+/// How old a cached process table may be when the host-default sampler
+/// answers from it.
+pub const DEFAULT_FRESHNESS: Duration = Duration::from_millis(500);
 /// Budget for a fresh or complete census. Idle retirement waits on these while
 /// holding the Host's attach gate, so they stay short and fail closed.
 const PROCESS_SAMPLE_TIMEOUT: Duration = Duration::from_secs(1);

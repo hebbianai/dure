@@ -10,9 +10,7 @@ const WINDOWS_FEATURES: &[&str] = &[
     "hmux.terminal-state-binary-v1",
     "hmux.standalone-terminal-surface-v1",
     "hmux.standalone-command-v1",
-    "hmux.managed-create-v1",
     "hmux.managed-create-advance-v1",
-    "hmux.managed-create-chain-stop-v1",
     "hmux.managed-create-chain-stop-v2",
     "hmux.managed-shell-v1",
     "hmux.managed-stop-v1",
@@ -339,8 +337,6 @@ pub fn run() {
             crate::spawn::spawn_receipt_get,
             crate::spawn::spawn_receipt_find,
             crate::spawn::spawn_receipts_list_running,
-            crate::session_checkout::session_checkout_register_agent_v1,
-            crate::session_checkout::session_checkout_close_agent_registration_v1,
             crate::session_checkout::session_checkout_reconcile_managed_close_v1,
             crate::codex_trust::codex_trust_workspace,
             crate::windows_hmux::provider_preflight,
@@ -350,7 +346,6 @@ pub fn run() {
             crate::windows_hmux::hmux_standalone_abandon_unpresented,
             crate::windows_hmux::hmux_pane_depart_gracefully,
             crate::windows_hmux::hmux_pane_attachment_status,
-            crate::windows_hmux::hmux_managed_create,
             crate::windows_hmux::hmux_managed_create_advance_v1,
             crate::windows_hmux::hmux_managed_shell_create,
             crate::windows_hmux::hmux_structured_terminal_attach,
@@ -364,7 +359,6 @@ pub fn run() {
             crate::windows_hmux::hmux_managed_stop,
             crate::hmux_exact_termination::hmux_managed_stop_completed,
             crate::hmux_exact_termination::hmux_managed_session_retirement,
-            crate::windows_hmux::hmux_managed_create_chain_stop_v1,
             crate::windows_hmux::hmux_managed_create_chain_stop_v2,
             crate::hardware_profile::system_hardware_profile,
             git_status,
@@ -443,9 +437,7 @@ mod tests {
         assert!(
             super::WINDOWS_FEATURES.contains(&"hmux.standalone-terminal-surface-v1")
         );
-        assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-create-v1"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-create-advance-v1"));
-        assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-create-chain-stop-v1"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-create-chain-stop-v2"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-shell-v1"));
         assert!(super::WINDOWS_FEATURES.contains(&"hmux.managed-stop-v1"));

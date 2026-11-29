@@ -84,13 +84,8 @@ pub use exec::{SshExecOutput, execute_bounded_over_ssh};
 pub use host_key::{ObservedHostKey, observe_server_host_key};
 pub use inbound::ChannelCompletion;
 pub use managed_broker::{
-    RemoteManagedCreateAdvanceResolution, RemoteManagedCreateChainStopError,
-    RemoteManagedCreateError, RemoteManagedCreateReconcileError, RemoteManagedCreateResolution,
-    RemoteManagedCreateResolutionError, RemoteManagedRehostError, RemoteManagedStopError,
-    create_managed_or_reconcile_and_advance_over_ssh, create_managed_or_reconcile_over_ssh,
-    create_managed_over_ssh, reconcile_managed_create_over_ssh, reconcile_managed_rehost_over_ssh,
-    reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_create_chain_over_ssh,
-    stop_managed_create_chain_v2_over_ssh, stop_managed_over_ssh,
+    RemoteManagedRehostError, RemoteManagedStopError, reconcile_managed_rehost_over_ssh,
+    reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
