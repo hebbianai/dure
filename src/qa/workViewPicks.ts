@@ -177,13 +177,19 @@ function seedHostStates(): boolean {
 	for (const entry of AGENTS) {
 		if (!entry.reported) continue;
 		const sessionId = sessionIdOf(entry.id);
+		const terminalEpoch = `qa-picks-terminal-${entry.id}`;
 		const current = store.sessionAgentRuntimeState[sessionId];
 		if (current?.lifecycle === "running" && current.activity === entry.activity)
 			continue;
 		reported = false;
+		// A report is taken only when it is newer than the one it replaces.
+		const revision =
+			current?.terminalEpoch === terminalEpoch
+				? String(BigInt(current.revision) + 1n)
+				: "1";
 		store.setSessionAgentRuntimeState(sessionId, {
-			terminalEpoch: `qa-picks-terminal-${entry.id}`,
-			revision: "1",
+			terminalEpoch,
+			revision,
 			observedThroughOutputSeq: "0",
 			source: "provider_event",
 			lifecycle: "running",
@@ -286,8 +292,12 @@ function facts() {
 		})),
 	}));
 	const state = useWorkViewStore.getState();
+	const store = useStore.getState();
 	return {
 		dark: document.documentElement.classList.contains("dark"),
+		theme: store.uiPrefs?.theme,
+		leadState: useAgentAttention.getState().displayStates[LEAD],
+		leadReport: store.sessionAgentRuntimeState[sessionIdOf(LEAD)],
 		selected: state.selected,
 		picks: [...state.picks.keys],
 		rows,
@@ -358,6 +368,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 		useStore.getState().setUiPrefs({ theme });
 		await durableAppStorage.flush();
 		await settle(`The ${theme} scene did not settle`, () => {
+			// The app applies its saved appearance shortly after start.
+			if (useStore.getState().uiPrefs?.theme !== theme)
+				useStore.getState().setUiPrefs({ theme });
 			// The app's own projections may drop what the probe seeded.
 			if (!seeded()) useStore.setState({ sessionActivity: sessionActivity() });
 			return (
