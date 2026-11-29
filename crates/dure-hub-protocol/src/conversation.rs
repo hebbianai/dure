@@ -28,8 +28,28 @@
 //! echoes it as `after` gets `unchanged`, without the file being read, until a
 //! turn starts or completes or the process or conversation changes
 //! ([`ConversationCursor::same_turns_as`]). A turn starting re-reads once, so
-//! the prompt that started it shows; text the agent writes in the middle of a
-//! turn shows when that turn completes.
+//! the prompt that started it shows.
+//!
+//! The cursor also says where the answer's read of the transcript ended
+//! ([`TranscriptPosition`]). While the Host reports the agent working, a
+//! request whose `after` carries it is answered with only what the provider
+//! appended since ([`TranscriptOutcome::Appended`]), or `unchanged` when that
+//! holds no message: the desktop reads from that position to the end, never
+//! the whole file again. Text the agent writes in the middle of a turn shows
+//! as it is written. An older phone never echoes the position, so it keeps
+//! the per-turn answers.
+//!
+//! # Being told of a change
+//!
+//! While the chat is shown and the agent works, the phone holds one
+//! `ConversationWatchV1` stream open ([`HubConversationWatchEvent`]). The
+//! desktop follows the transcript's file the way its own conversation view
+//! does and writes [`WatchSignal::Changed`] when the provider writes to it,
+//! at most once per coalescing window; the phone then asks with its cursor
+//! and receives what was appended. The stream carries no conversation text.
+//! The phone keeps its interval as the fallback, and only watches a session
+//! whose catalog entry says the desktop answers
+//! (`HubCatalogEntry::conversation_watch`).
 //!
 //! # Why the prompt is short
 //!
@@ -62,6 +82,7 @@
 //! version of this document loses the chat only, not the session list.
 
 use crate::frame::{self, FrameError};
+use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -183,6 +204,25 @@ pub struct ConversationCursor {
     /// client can use it to see that the agent's state moved (attention was
     /// raised, for example) without asking for the transcript again.
     pub runtime_revision: u64,
+    /// Where the answer's read of the transcript ended. Not compared by
+    /// [`Self::same_turns_as`]: while the agent works, the desktop reads what
+    /// was appended from here instead. Absent from older desktops, and from an
+    /// answer that read no transcript to its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<TranscriptPosition>,
+}
+
+/// Where one read of a provider transcript ended: just past its last whole
+/// record, in the file it read. The phone keeps it opaque and echoes it in
+/// `after`; the desktop reads what was appended from here.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TranscriptPosition {
+    /// A byte offset in the transcript's file.
+    pub offset: u64,
+    /// The desktop's name for that file, which a file renamed over the
+    /// transcript does not share: what was appended to another file is never
+    /// read from this offset, and the desktop reads the transcript whole.
+    pub file: String,
 }
 
 impl ConversationCursor {
@@ -255,6 +295,11 @@ pub enum TranscriptOutcome {
     Transcript,
     /// Nothing moved since the cursor the request carried. No entries.
     Unchanged,
+    /// What the provider appended since the request's `after`: the entries
+    /// that follow the ones that cursor's answer held, oldest first. Answered
+    /// only to an `after` that carries a [`TranscriptPosition`], which older
+    /// phones never send.
+    Appended,
     /// No transcript. `code` says why.
     Refused,
 }
@@ -365,6 +410,27 @@ impl HubConversationTranscriptResult {
         result
     }
 
+    /// What was appended since the request's `after`, when every appended
+    /// entry fits one answer of `limit` entries; `None` when some would be
+    /// left out, and only a newest-entries answer ([`Self::transcript`])
+    /// tells the phone where its messages stop joining.
+    #[must_use]
+    pub fn appended(parts: TranscriptParts, limit: Option<u32>) -> Option<Self> {
+        let appended = parts.entries.len();
+        let mut result = Self::transcript(
+            TranscriptParts {
+                final_response: None,
+                history_complete: false,
+                ..parts
+            },
+            limit,
+        );
+        (result.entries.len() == appended).then(|| {
+            result.outcome = TranscriptOutcome::Appended;
+            result
+        })
+    }
+
     /// Nothing moved since `cursor`.
     #[must_use]
     pub fn unchanged(
@@ -399,6 +465,45 @@ impl HubConversationTranscriptResult {
             cursor: None,
             code: Some(code),
             detail: Some(detail.into()),
+        }
+    }
+}
+
+/// The longest refusal detail one watch frame carries.
+const MAX_WATCH_DETAIL_BYTES: usize = 2 * 1024;
+
+/// One frame on a `ConversationWatchV1` stream. The stream ends when the
+/// transcript's follow ends or the phone closes it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubConversationWatchEvent {
+    pub hub_conversation_version: u16,
+    pub signal: WatchSignal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<ConversationRefusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl HubConversationWatchEvent {
+    #[must_use]
+    pub fn signal(signal: WatchSignal) -> Self {
+        Self {
+            hub_conversation_version: HUB_CONVERSATION_VERSION,
+            signal,
+            code: None,
+            detail: None,
+        }
+    }
+
+    #[must_use]
+    pub fn refused(code: ConversationRefusal, detail: impl Into<String>) -> Self {
+        let mut detail = detail.into();
+        truncate_on_char_boundary(&mut detail, MAX_WATCH_DETAIL_BYTES);
+        Self {
+            hub_conversation_version: HUB_CONVERSATION_VERSION,
+            signal: WatchSignal::Refused,
+            code: Some(code),
+            detail: Some(detail),
         }
     }
 }
@@ -687,6 +792,14 @@ pub fn encode_prompt(result: &HubAgentPromptResult) -> Result<Vec<u8>, FrameErro
     frame::encode(result, MAX_PROMPT_RESULT_BYTES)
 }
 
+/// Hub side: one watch event as a frame.
+///
+/// # Errors
+/// When serialization fails or the event exceeds the frame limit.
+pub fn encode_watch_event(event: &HubConversationWatchEvent) -> Result<Vec<u8>, FrameError> {
+    frame::encode(event, MAX_WATCH_EVENT_BYTES)
+}
+
 /// Hub side: one image answer as a frame.
 ///
 /// # Errors
@@ -721,6 +834,16 @@ pub fn read_transcript<R: Read>(
 /// When the frame is broken, the version differs or the document is unreadable.
 pub fn read_prompt<R: Read>(reader: &mut R) -> Result<HubAgentPromptResult, ConversationError> {
     read_versioned(reader, MAX_PROMPT_RESULT_BYTES)
+}
+
+/// Phone side: read the next watch event. Another version is refused.
+///
+/// # Errors
+/// When the frame is broken, the version differs or the document is unreadable.
+pub fn read_watch_event<R: Read>(
+    reader: &mut R,
+) -> Result<HubConversationWatchEvent, ConversationError> {
+    read_versioned(reader, MAX_WATCH_EVENT_BYTES)
 }
 
 pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
@@ -800,6 +923,7 @@ mod tests {
             turn_completed_count: 3,
             turn_open: false,
             runtime_revision: 17,
+            transcript: None,
         }
     }
 
@@ -1175,6 +1299,114 @@ mod tests {
         let mut replaced = cursor();
         replaced.terminal_epoch = "terminal-2".to_string();
         assert!(!cursor().same_turns_as(&replaced));
+    }
+
+    fn position(offset: u64) -> TranscriptPosition {
+        TranscriptPosition {
+            offset,
+            file: "file-1".to_string(),
+        }
+    }
+
+    /// Where a read ended moves with every append; it decides what is read,
+    /// not whether the turns moved.
+    #[test]
+    fn the_same_turns_ignore_the_transcript_position() {
+        let mut read = cursor();
+        read.transcript = Some(position(4096));
+        assert!(cursor().same_turns_as(&read));
+    }
+
+    /// An older desktop's cursor has no position, and an older phone drops
+    /// the one a later desktop sends, so neither ever asks for what was
+    /// appended.
+    #[test]
+    fn the_transcript_position_is_optional_both_ways() {
+        let older: ConversationCursor = serde_json::from_value(serde_json::json!({
+            "terminal_epoch": "terminal-1",
+            "conversation_id": "conversation-1",
+            "turn_completed_count": 3,
+            "turn_open": false,
+            "runtime_revision": 17,
+        }))
+        .expect("reads");
+        assert_eq!(older, cursor());
+        let mut read = cursor();
+        read.transcript = Some(position(4096));
+        assert_eq!(
+            serde_json::to_value(&read).expect("to value")["transcript"],
+            serde_json::json!({ "offset": 4096, "file": "file-1" })
+        );
+    }
+
+    #[test]
+    fn appended_carries_every_appended_entry() {
+        let mut parts = parts(vec![
+            entry(ConversationRole::Agent, "Reading the build log"),
+            entry(ConversationRole::Agent, "Found it"),
+        ]);
+        parts.cursor.transcript = Some(position(8192));
+        let sent = HubConversationTranscriptResult::appended(parts, Some(100)).expect("fits");
+        let framed = encode_transcript(&sent).expect("encode");
+        let read = read_transcript(&mut framed.as_slice()).expect("read");
+        assert_eq!(read.outcome, TranscriptOutcome::Appended);
+        assert_eq!(
+            serde_json::to_value(&read).expect("to value")["outcome"],
+            "appended"
+        );
+        let texts: Vec<_> = read
+            .entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(texts, ["Reading the build log", "Found it"]);
+        assert_eq!(read.final_response, None);
+        assert_eq!(
+            read.cursor.and_then(|cursor| cursor.transcript),
+            Some(position(8192))
+        );
+    }
+
+    /// More was appended than one answer holds: only a newest-entries answer
+    /// says where the phone's messages stop joining.
+    #[test]
+    fn appended_that_does_not_fit_is_no_answer() {
+        let entries = |count: usize| {
+            (0..count)
+                .map(|index| entry(ConversationRole::Agent, format!("step {index}")))
+                .collect::<Vec<_>>()
+        };
+        assert!(HubConversationTranscriptResult::appended(parts(entries(3)), Some(2)).is_none());
+        assert!(HubConversationTranscriptResult::appended(parts(entries(1)), Some(0)).is_none());
+        let long = (0..MAX_TRANSCRIPT_BYTES / MAX_ENTRY_TEXT_BYTES + 1)
+            .map(|_| entry(ConversationRole::Agent, "x".repeat(MAX_ENTRY_TEXT_BYTES)))
+            .collect();
+        assert!(HubConversationTranscriptResult::appended(parts(long), None).is_none());
+    }
+
+    #[test]
+    fn watch_events_follow_each_other_on_one_stream() {
+        let events = [
+            HubConversationWatchEvent::signal(WatchSignal::Watching),
+            HubConversationWatchEvent::signal(WatchSignal::Changed),
+            HubConversationWatchEvent::signal(WatchSignal::Quiet),
+            HubConversationWatchEvent::refused(
+                ConversationRefusal::ConversationUnknown,
+                "x".repeat(MAX_WATCH_EVENT_BYTES),
+            ),
+        ];
+        let mut stream = Vec::new();
+        for event in &events {
+            stream.extend(encode_watch_event(event).expect("encodes"));
+        }
+        let mut reader = stream.as_slice();
+        for event in &events {
+            assert_eq!(&read_watch_event(&mut reader).expect("reads"), event);
+        }
+        assert_eq!(
+            serde_json::to_value(&events[1]).expect("to value"),
+            serde_json::json!({ "hub_conversation_version": HUB_CONVERSATION_VERSION, "signal": "changed" })
+        );
     }
 
     /// A prompt starting a turn re-reads once, so the prompt shows before the

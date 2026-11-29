@@ -10,6 +10,9 @@ import { mountStructuredTerminal } from "../src/structuredTerminal";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import { RowTermination } from "@/contracts/terminalStateProtocol";
 import { publishTranscriptLift } from "../src/transcriptLift";
+import { createChatView } from "../src/chatView";
+import type { SessionView } from "../src/chat";
+import { createChatFixture } from "./chatFixture";
 
 const model = createHomeFixture();
 const options = loadHomeViewOptions();
@@ -44,10 +47,27 @@ const surface = mountStructuredTerminal(
 	},
 );
 let prompt = "";
-let panel: SessionPanel = new URLSearchParams(location.search).has("paste")
-	? "none"
-	: "sessions";
+const query = new URLSearchParams(location.search);
+// `?view=chat` opens the session on its Chat, where a scripted computer
+// streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it,
+// `&history=<n>` puts n earlier exchanges above it, `&read=<i>` scrolls the
+// log back to message i once it is drawn, as a person reading back, and
+// `&say=<text>` types and sends text after the agent's first message.
+let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
+let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
+const chatFixture = createChatFixture({
+	stepMs: Number(query.get("step") ?? 2_500),
+	history: Number(query.get("history") ?? 0),
+});
+const chat = createChatView({
+	queueKey: "session-qa",
+	terminalEpoch: "terminal-qa",
+	...chatFixture.options,
+	copyText: async () => true,
+	openTerminal: () => {},
+	fallBack: () => {},
+});
 const paint = () => {
 	const text = `Keyboard QA — synthetic terminal\n\n❯ ${prompt}\n        clipboard target\n${transcript.dataset.notice ?? ""}`;
 	const texts: string[] = [];
@@ -103,8 +123,14 @@ function draw() {
 				viewOptions: options,
 				nowMs: Date.now(),
 				haptics: false,
+				...(view === undefined ? {} : { view }),
 			},
 			{
+				chat: (container) => chat.mount(container),
+				switchView: (next) => {
+					view = next;
+					draw();
+				},
 				back: () => {
 					location.href = "/home.html";
 				},
@@ -160,8 +186,34 @@ function draw() {
 		),
 	);
 	paint();
+	chat.setVisible(view === "chat");
 }
 draw();
+if (view === "chat") chatFixture.start((runtime) => chat.observe(runtime));
+const read = query.get("read");
+if (view === "chat" && read !== null) {
+	const scrollBack = () => {
+		const row = document.querySelectorAll<HTMLElement>(".chat__messages .chat__row")[Number(read)];
+		const scroll = row?.closest<HTMLElement>(".chat__scroll");
+		if (!row || !scroll) {
+			setTimeout(scrollBack, 50);
+			return;
+		}
+		scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+		scroll.dispatchEvent(new Event("scroll"));
+	};
+	scrollBack();
+}
+const say = query.get("say");
+if (view === "chat" && say !== null) {
+	setTimeout(() => {
+		const input = document.querySelector<HTMLTextAreaElement>(".chat__input");
+		if (!input) return;
+		input.value = say;
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+		document.querySelector<HTMLButtonElement>(".chat__send")?.click();
+	}, Number(query.get("step") ?? 2_500) * 1.5);
+}
 
 // Match the app's keyboard layout in native WebView QA, including the input pad.
 document.documentElement.dataset.screen = "session";

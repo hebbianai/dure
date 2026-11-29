@@ -3,6 +3,7 @@ use crate::hub::layout::{ChatAgent, SessionPlacement, SidebarLayout};
 use dure_hub_protocol::agent_chat::{
     read_action, read_timeline, read_watch_event, AgentChatActionState, AgentChatTimelineOutcome,
 };
+use dure_hub_protocol::watch::WatchSignal;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -824,7 +825,7 @@ impl Phone {
         }
     }
 
-    fn signals(&self) -> Vec<AgentChatWatchSignal> {
+    fn signals(&self) -> Vec<WatchSignal> {
         let mut reader = self.received.as_slice();
         let mut signals = Vec::new();
         while !reader.is_empty() {
@@ -872,7 +873,7 @@ fn a_watch_subscribes_to_the_agents_conversation_and_says_it_is_watching() {
     drop(events);
     let mut phone = Phone::staying();
     watch(&backend, &mut phone, PACE);
-    assert_eq!(phone.signals(), [AgentChatWatchSignal::Watching]);
+    assert_eq!(phone.signals(), [WatchSignal::Watching]);
     assert_eq!(
         backend.body_of("agent_conversation.subscribe"),
         json!({
@@ -885,45 +886,6 @@ fn a_watch_subscribes_to_the_agents_conversation_and_says_it_is_watching() {
     );
     assert_eq!(backend.calls.lock().unwrap()[1].0, "local");
     assert!(released.load(Ordering::Acquire));
-}
-
-/// A burst of deltas is told at once and once more at the end of the
-/// window, never once per delta, and the last change is not left untold.
-#[test]
-fn a_burst_of_changes_is_told_twice() {
-    let backend = backend(false, |_, _| unreachable!());
-    let (events, _released) = subscribed(&backend);
-    for _ in 0..50 {
-        events.send(changed()).unwrap();
-    }
-    drop(events);
-    let mut phone = Phone::staying();
-    watch(&backend, &mut phone, PACE);
-    assert_eq!(
-        phone.signals(),
-        [
-            AgentChatWatchSignal::Watching,
-            AgentChatWatchSignal::Changed,
-            AgentChatWatchSignal::Changed,
-        ]
-    );
-}
-
-#[test]
-fn a_lone_change_is_told_once() {
-    let backend = backend(false, |_, _| unreachable!());
-    let (events, _released) = subscribed(&backend);
-    events.send(changed()).unwrap();
-    drop(events);
-    let mut phone = Phone::staying();
-    watch(&backend, &mut phone, PACE);
-    assert_eq!(
-        phone.signals(),
-        [
-            AgentChatWatchSignal::Watching,
-            AgentChatWatchSignal::Changed
-        ]
-    );
 }
 
 /// A quiet watch says so, and a phone that left is noticed on the next write,
@@ -944,9 +906,9 @@ fn a_quiet_watch_says_so_and_lets_go_when_the_phone_leaves() {
     assert_eq!(
         phone.signals(),
         [
-            AgentChatWatchSignal::Watching,
-            AgentChatWatchSignal::Quiet,
-            AgentChatWatchSignal::Quiet,
+            WatchSignal::Watching,
+            WatchSignal::Quiet,
+            WatchSignal::Quiet,
         ]
     );
     assert!(released.load(Ordering::Acquire));
@@ -963,7 +925,7 @@ fn a_watch_ends_with_its_subscription() {
         .unwrap();
     let mut phone = Phone::staying();
     watch(&backend, &mut phone, PACE);
-    assert_eq!(phone.signals(), [AgentChatWatchSignal::Watching]);
+    assert_eq!(phone.signals(), [WatchSignal::Watching]);
 }
 
 #[test]
@@ -980,7 +942,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
         let mut reader = phone.received.as_slice();
         let event = read_watch_event(&mut reader).expect("a frame");
         assert!(reader.is_empty(), "the refusal is the only frame");
-        assert_eq!(event.signal, AgentChatWatchSignal::Refused);
+        assert_eq!(event.signal, WatchSignal::Refused);
         event.code.expect("a reason")
     };
     let backend = backend(false, |_, _| unreachable!());
@@ -1016,87 +978,25 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
 /// subscription ends.
 #[test]
 fn a_paired_phone_watches_over_tls() {
-    use crate::hub::catalog::{HubCatalog, HUB_CATALOG_VERSION};
-    use crate::hub::devices::DeviceRegistry;
-    use crate::hub::identity;
-    use crate::hub::server::{CatalogSource, GatewayProcess, HubServer, HubServices};
-    use dure_hub_protocol::hello;
+    use crate::hub::test_hub::{TestHub, BOX_ID};
     use std::io::Read as _;
-    use std::net::TcpStream;
 
-    struct NoSessions;
-    impl CatalogSource for NoSessions {
-        fn catalog(&self) -> HubCatalog {
-            HubCatalog {
-                chat_sessions: Vec::new(),
-                hub_catalog_version: HUB_CATALOG_VERSION,
-                layout: None,
-                push_registration: None,
-                sessions: Vec::new(),
-                unreachable: Vec::new(),
-            }
-        }
-    }
-
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let root = tempfile::tempdir().unwrap();
-    let certificate = identity::load_or_create_certificate(root.path()).unwrap();
-    let registry = Arc::new(DeviceRegistry::new(root.path()));
-    let token = registry.register("test phone".into()).unwrap().token;
     let backend = backend(false, |_, _| unreachable!());
     let (events, released) = subscribed(&backend);
-    let server = HubServer::default();
-    let services = HubServices::with_gateway(
-        Arc::new(NoSessions),
-        GatewayProcess {
-            box_id: "this-laptop".to_string(),
-            binary: std::path::PathBuf::new(),
-            discovery_root: root.path().to_path_buf(),
-        },
-    )
-    .serving_agent_chats(Arc::new(chats(&backend)));
-    let port = server
-        .start_with_gateway("127.0.0.1", 0, &certificate, registry, services)
-        .unwrap()
-        .port
-        .unwrap();
-
-    let mut roots = rustls::RootCertStore::empty();
-    roots
-        .add(rustls::pki_types::CertificateDer::from(certificate.der))
-        .unwrap();
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let mut tls = rustls::StreamOwned::new(
-        rustls::ClientConnection::new(Arc::new(config), "hebbian-hub.local".try_into().unwrap())
-            .unwrap(),
-        socket,
-    );
-    let greeting = hello::encode_hello_for(
-        &token,
-        HubRequest::AgentChatWatchV1 {
-            box_id: "this-laptop".to_string(),
-            agent_id: "agent-1".to_string(),
-        },
-    )
-    .unwrap();
-    tls.write_all(&greeting).unwrap();
-    tls.flush().unwrap();
-    hello::read_ack(&mut tls).unwrap();
+    let hub = TestHub::start(|services| services.serving_agent_chats(Arc::new(chats(&backend))));
+    let mut tls = hub.ask(HubRequest::AgentChatWatchV1 {
+        box_id: BOX_ID.to_string(),
+        agent_id: "agent-1".to_string(),
+    });
 
     assert_eq!(
         read_watch_event(&mut tls).unwrap().signal,
-        AgentChatWatchSignal::Watching
+        WatchSignal::Watching
     );
     events.send(changed()).unwrap();
     assert_eq!(
         read_watch_event(&mut tls).unwrap().signal,
-        AgentChatWatchSignal::Changed
+        WatchSignal::Changed
     );
 
     drop(events);
@@ -1107,5 +1007,4 @@ fn a_paired_phone_watches_over_tls() {
         "nothing follows the end of the subscription"
     );
     assert!(released.load(Ordering::Acquire));
-    server.stop();
 }

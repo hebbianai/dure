@@ -141,7 +141,8 @@ export function promptAdmission(
  * A completed turn is the issue's trigger; a turn starting is added because it
  * is when the prompt that started it shows. Both are cheap: the computer
  * answers `unchanged` from its cursor when nothing it reads moved. Progress
- * inside a turn does not count.
+ * inside a turn does not count: where the computer can tell the chat that the
+ * transcript grew, its watch asks then (`chatView.ts`).
  */
 export function refreshMark(runtime: AgentRuntimeState | undefined): string | undefined {
   return runtime ? `${runtime.turnCompletedCount}|${runtime.activity}` : undefined;
@@ -206,7 +207,8 @@ const WAIT_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
 ]);
 
 /**
- * Fold one transcript answer into what the chat shows.
+ * Fold one transcript answer into what the chat shows. What was appended
+ * joins the messages shown, keeping the newest `CHAT_TRANSCRIPT_LIMIT`.
  *
  * `changed` is false when the messages are the ones already drawn — an
  * `unchanged` answer always, and a re-read that found nothing new — so the
@@ -231,6 +233,23 @@ export function applyTranscriptAnswer(
         previous.historyComplete !== transcript.historyComplete ||
         !sameEntries(previous.entries, transcript.entries);
       return { kind: "show", transcript, changed };
+    }
+    case "appended": {
+      // Only an answer to the cursor of what is shown: without it there is
+      // nothing to join, and the next ask reads whole.
+      if (!previous) return { kind: "wait", wait: "unknown" };
+      const joined = [...previous.entries, ...answer.entries];
+      const entries = joined.slice(-CHAT_TRANSCRIPT_LIMIT);
+      return {
+        kind: "show",
+        transcript: {
+          ...previous,
+          entries,
+          historyComplete: previous.historyComplete && entries.length === joined.length,
+          ...(answer.cursor ? { cursor: answer.cursor } : {}),
+        },
+        changed: answer.entries.length > 0,
+      };
     }
     case "unchanged":
       return {

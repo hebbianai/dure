@@ -281,6 +281,7 @@ impl CatalogSource for OneSession {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                conversation_watch: false,
                 prompt_while_working: false,
                 failure: None,
                 box_id: "this-laptop".into(),

@@ -286,11 +286,18 @@ export interface ConversationCursor {
   turn_completed_count: number;
   turn_open: boolean;
   runtime_revision: number;
+  /**
+   * Where the computer's read of the transcript ended, kept opaque. While the
+   * agent works, echoing it is answered with what was appended since
+   * (`appended`). Missing from older computers.
+   */
+  transcript?: { offset: number; file: string } | null;
 }
 
 /** Rust `HubConversationTranscriptResult`. A refusal is an answer, not an error. */
 export interface ConversationTranscriptAnswer {
-  outcome: "transcript" | "unchanged" | "refused";
+  /** `appended`: the entries follow the ones the echoed cursor's answer held. */
+  outcome: "transcript" | "unchanged" | "appended" | "refused";
   provider?: string | null;
   conversation_id?: string | null;
   /** Oldest first. Empty unless `outcome` is `transcript`. */
@@ -399,10 +406,11 @@ export interface AgentChatTarget {
 }
 
 /**
- * What a chat's watch tells it (`hub_agent_chat_watch`): read the newest page
- * again, or the watch is over. `ended` is always the last notice.
+ * What a chat's watch tells it (`hub_agent_chat_watch`,
+ * `hub_conversation_watch`): read again, or the watch is over. `ended` is
+ * always the last notice.
  */
-export type AgentChatWatchNotice = "changed" | "ended";
+export type WatchNotice = "changed" | "ended";
 
 /** One action on a chat-owned agent. `actionId` names the press. */
 export type AgentChatAction =
@@ -737,10 +745,12 @@ export interface HubProbeSession extends RemoteSession {
    */
   agent_chat?: boolean;
   /**
-   * The computer tells this chat-owned agent's chat when its conversation
-   * changes (`AgentChatWatchV1`). Missing from older computers.
+   * The computer tells this row's chat when what it shows changes: a
+   * chat-owned agent's conversation (`AgentChatWatchV1`), or a terminal
+   * agent's transcript while it works (`ConversationWatchV1`). Missing from
+   * older computers.
    */
-  agent_chat_watch?: boolean;
+  chat_watch?: boolean;
   /**
    * The computer answers this session's approvals from the chat card
    * (`AgentApprovalAnswerV1`). Missing from older computers.
@@ -815,6 +825,25 @@ export type DeviceIdentityStatus = {
 
 /** 어느 용도의 키인지. 서버가 강제 명령을 쓰면 둘을 따로 등록해야 한다. */
 export type KeyRole = "attach" | "list";
+
+/**
+ * Open one watch stream on the computer: resolves once the computer took the
+ * request, with the function that stops it; fails when the computer was not
+ * reached.
+ */
+async function hubWatch(
+  command: "hub_agent_chat_watch" | "hub_conversation_watch",
+  hubId: string,
+  input: AgentChatTarget | ConversationSession,
+  onNotice: (notice: WatchNotice) => void,
+): Promise<() => void> {
+  const channel = new Channel<WatchNotice>();
+  channel.onmessage = onNotice;
+  const watchId = await invoke<number>(command, { id: hubId, input, channel });
+  return () => {
+    void invoke<boolean>("hub_unwatch", { watchId }).catch(() => {});
+  };
+}
 
 export const ipc = {
   listServers: () => invoke<ServerListing>("list_servers"),
@@ -1086,21 +1115,23 @@ export const ipc = {
   /**
    * Be told when a chat-owned agent's conversation changes
    * (`AgentChatWatchV1`), while its chat is shown. Asked only where the row
-   * carries `agent_chat_watch`. Resolves once the computer took the watch,
+   * carries `chat_watch`. Resolves once the computer took the watch,
    * with the function that stops it; fails when the computer was not reached.
    */
-  hubAgentChatWatch: async (
+  hubAgentChatWatch: (hubId: string, target: AgentChatTarget, onNotice: (notice: WatchNotice) => void) =>
+    hubWatch("hub_agent_chat_watch", hubId, target, onNotice),
+
+  /**
+   * Be told when a terminal agent's transcript grows (`ConversationWatchV1`),
+   * while its chat is shown and it works; each notice reads what was
+   * appended. Asked only where the row carries `chat_watch`. Resolves and
+   * fails as `hubAgentChatWatch` does.
+   */
+  hubConversationWatch: (
     hubId: string,
-    target: AgentChatTarget,
-    onNotice: (notice: AgentChatWatchNotice) => void,
-  ): Promise<() => void> => {
-    const channel = new Channel<AgentChatWatchNotice>();
-    channel.onmessage = onNotice;
-    const watchId = await invoke<number>("hub_agent_chat_watch", { id: hubId, input: target, channel });
-    return () => {
-      void invoke<boolean>("hub_agent_chat_unwatch", { watchId }).catch(() => {});
-    };
-  },
+    session: ConversationSession,
+    onNotice: (notice: WatchNotice) => void,
+  ) => hubWatch("hub_conversation_watch", hubId, session, onNotice),
 
   /**
    * Send, interrupt or answer on a chat-owned agent. An error means nothing

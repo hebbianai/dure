@@ -116,6 +116,7 @@ impl ObservedAgent {
                 .map_or(0, |runtime| runtime.turn_completed_count),
             turn_open: self.runtime.is_some_and(|runtime| runtime.turn_open),
             runtime_revision: self.runtime.map_or(0, |runtime| runtime.revision),
+            transcript: None,
         }
     }
 }
@@ -437,6 +438,7 @@ mod tests {
                 turn_completed_count: 3,
                 turn_open: false,
                 runtime_revision: 12,
+                transcript: None,
             })
         );
     }
@@ -470,6 +472,7 @@ mod tests {
             turn_completed_count: 0,
             turn_open: false,
             runtime_revision: 0,
+            transcript: None,
         };
         let answer = transcript_answer(&observed, None, Some(&cursor), |_, _| {
             Ok(transcript(&["read again"]))
