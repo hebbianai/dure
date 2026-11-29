@@ -1,11 +1,13 @@
 import type * as React from "react"
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui"
 
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronRightIcon, CircleIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import {
+  MENU_ITEM_CHECKABLE_CLASS,
   MENU_ITEM_CLASS,
   MENU_ITEM_HOVER_CLASS,
+  MENU_ITEM_INDICATOR_CLASS,
   MENU_ITEM_PLAIN_CLASS,
   MENU_LABEL_CLASS,
   MENU_SURFACE_CLASS,
@@ -67,6 +69,54 @@ function ContextMenuItem({
       )}
       {...props}
     />
+  )
+}
+
+function ContextMenuRadioGroup({
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.RadioGroup>) {
+  return (
+    <ContextMenuPrimitive.RadioGroup
+      data-slot="context-menu-radio-group"
+      {...props}
+    />
+  )
+}
+
+// One-of-N choice, the dropdown twin's box and mark: a filled dot in the
+// indicator slot means "this one, instead of the others" (DropdownMenuRadioItem
+// holds the owner call behind the glyph).
+function ContextMenuRadioItem({
+  className,
+  children,
+  inset,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.RadioItem> & {
+  inset?: boolean
+}) {
+  return (
+    <ContextMenuPrimitive.RadioItem
+      data-slot="context-menu-radio-item"
+      data-inset={inset}
+      className={cn(
+        "relative flex cursor-default items-center outline-hidden select-none data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        MENU_ITEM_CLASS,
+        MENU_ITEM_HOVER_CLASS,
+        MENU_ITEM_CHECKABLE_CLASS,
+        className
+      )}
+      {...props}
+    >
+      <span
+        className={MENU_ITEM_INDICATOR_CLASS}
+        data-slot="context-menu-radio-item-indicator"
+      >
+        <ContextMenuPrimitive.ItemIndicator>
+          <CircleIcon className="size-2! fill-current stroke-none" />
+        </ContextMenuPrimitive.ItemIndicator>
+      </span>
+      {children}
+    </ContextMenuPrimitive.RadioItem>
   )
 }
 
@@ -163,6 +213,8 @@ export {
   ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
   ContextMenuLabel,
   ContextMenuSeparator,
   ContextMenuSub,

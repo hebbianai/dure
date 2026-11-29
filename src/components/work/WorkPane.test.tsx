@@ -215,7 +215,7 @@ describe("a person's manager choice", () => {
 		await screen.findByRole("menu", { name: t("agents.manager.moveUnder") });
 		const menus = screen.getAllByRole("menu");
 		return within(menus[menus.length - 1])
-			.getAllByRole("menuitem")
+			.getAllByRole("menuitemradio")
 			.map((item) => item.textContent ?? "");
 	}
 
@@ -229,15 +229,24 @@ describe("a person's manager choice", () => {
 		const list = app.parentElement as HTMLElement;
 		fireEvent.pointerEnter(list);
 
-		// Its project's agents, never one from another project.
+		// Its project's agents, never one from another project: the ones that
+		// manage others or work first, then a separator, then the rest.
 		expect(await moveUnder("imported")).toEqual([
 			"Agent coordinator",
 			"Agent worker",
 			"Agent helper",
 		]);
-		const coordinator = screen.getByRole("menuitem", {
+		const menus = screen.getAllByRole("menu");
+		const submenu = menus[menus.length - 1];
+		expect(
+			Array.from(
+				submenu.querySelectorAll('[role="menuitemradio"], [role="separator"]'),
+			).map((entry) => entry.getAttribute("role")),
+		).toEqual(["menuitemradio", "menuitemradio", "separator", "menuitemradio"]);
+		const coordinator = screen.getByRole("menuitemradio", {
 			name: "Agent coordinator",
 		});
+		expect(coordinator.getAttribute("aria-checked")).toBe("false");
 		fireEvent.pointerOver(coordinator);
 		fireEvent.click(coordinator);
 
@@ -263,6 +272,12 @@ describe("a person's manager choice", () => {
 			"Agent coordinator",
 			"Agent imported",
 		]);
+		// Its manager now carries the one-of-N mark.
+		expect(
+			screen
+				.getByRole("menuitemradio", { name: "Agent coordinator" })
+				.getAttribute("aria-checked"),
+		).toBe("true");
 		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
 		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
 
