@@ -88,10 +88,7 @@ pub(super) fn initial_removal(identity: &str, replace: bool) {
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_advanced_successor_close_releases_the_existing_root_claim() {
     let fixture = Fixture::new();
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "successor"))
-        .unwrap();
+    let source = create_current(&fixture, launch(&fixture, "successor"));
     let original = read_git_checkout_claims(&fixture.registration).unwrap();
     fixture
         .manager
@@ -119,10 +116,7 @@ fn native_advanced_successor_close_releases_the_existing_root_claim() {
 #[ignore = "requires isolated native app roots and staged Hmux binaries"]
 fn native_changed_source_policy_advances_without_replacing_its_checkout_claim() {
     let fixture = Fixture::new();
-    let source = fixture
-        .manager
-        .create_managed(fixture.app.handle(), launch(&fixture, "advance-policy"))
-        .unwrap();
+    let source = create_current(&fixture, launch(&fixture, "advance-policy"));
     let original = read_git_checkout_claims(&fixture.registration).unwrap();
     let mut changed = launch(&fixture, "advance-policy");
     changed.command = changed.command.replace("sleep 60", "sleep 61");

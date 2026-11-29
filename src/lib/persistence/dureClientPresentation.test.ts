@@ -3,6 +3,9 @@ import {
 	buildDureClientPresentation,
 	DURE_CLIENT_PRESENTATION_MAX_PANES_PER_SPACE,
 	DURE_CLIENT_PRESENTATION_MAX_SPACES,
+	dureClientPaneBinding,
+	parseDureClientRuntimeBinding,
+	sameDureClientRuntimeBinding,
 } from "@/lib/persistence/dureClientPresentation";
 
 describe("Dure client presentation projection", () => {
@@ -349,5 +352,62 @@ describe("saved pane titles", () => {
 			{ id: "term:large", title: null },
 		]);
 		expect(JSON.stringify(projection)).not.toContain("private");
+	});
+
+	it("reads one pane's published binding the way the projection publishes it", () => {
+		const binding = {
+			schemaVersion: 1,
+			runtime: "hmux_standalone_v1",
+			source: "local",
+			hostId: "local",
+			workspaceId: "workspace-1",
+			sessionId: "session-1",
+		};
+		const agentBinding = { ...binding, runtime: "hmux_managed_v1", sessionId: "agent-session" };
+		const lookup = (agentId: string) => (agentId === "agent-1" ? agentBinding : undefined);
+		const terminal = {
+			contentComponent: "terminal",
+			params: { binding: { ...binding, commandBridgeNonce: "private" } },
+		};
+		const agent = {
+			contentComponent: "agent",
+			params: { agentRef: { agentId: "agent-1" }, binding },
+		};
+		expect(dureClientPaneBinding("term:a", terminal, lookup)).toEqual(binding);
+		// An Agent pane names its Agent's registry binding, never a copied one.
+		expect(dureClientPaneBinding("agent:agent-1", agent, lookup)).toEqual(agentBinding);
+		expect(dureClientPaneBinding("browser:a", { contentComponent: "browser" }, lookup)).toBeNull();
+		expect(
+			buildDureClientPresentation({
+				spaces: [{ id: "space", name: "Work" }],
+				layouts: { space: { panels: { "term:a": terminal, "agent:agent-1": agent } } },
+				agents: [{ id: "agent-1", runtimeBinding: agentBinding }],
+			}).spaces[0].panes.map((pane) => pane.binding),
+		).toEqual([binding, agentBinding]);
+	});
+
+	it("matches projected bindings by exact session identity on the same Host", () => {
+		const binding = parseDureClientRuntimeBinding({
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
+			source: "ssh",
+			hostId: "build-host",
+			workspaceId: "workspace-1",
+			sessionId: "session-1",
+		});
+		expect(sameDureClientRuntimeBinding(binding, { ...binding! })).toBe(true);
+		for (const changed of [
+			{ sessionId: "session-2" },
+			{ workspaceId: "workspace-2" },
+			{ hostId: "other-host" },
+			{ source: "local" as const },
+			{ runtime: "hmux_standalone_v1" },
+		]) {
+			expect(sameDureClientRuntimeBinding(binding, { ...binding!, ...changed })).toBe(false);
+		}
+		expect(sameDureClientRuntimeBinding(binding, null)).toBe(false);
+		expect(sameDureClientRuntimeBinding(null, null)).toBe(false);
+		expect(parseDureClientRuntimeBinding({ ...binding, sessionId: "" })).toBeNull();
+		expect(parseDureClientRuntimeBinding({ ...binding, runtime: "tmux" })).toBeNull();
 	});
 });

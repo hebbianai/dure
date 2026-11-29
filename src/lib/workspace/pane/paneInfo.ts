@@ -155,23 +155,19 @@ function bindingStopFence(binding: TerminalPaneBindingV1 | undefined) {
 }
 
 /** Where Pane Info says the pane runs. An Agent's session kind decides
- *  first (an SSH Agent runs on its host whatever the shell reports), then a
- *  shell nested inside an SSH session, then an SSH pane or SSH-sourced binding
- *  names the best host it knows, and a local shell reports what the terminal
- *  observed. */
+ *  first (an SSH Agent runs on its host whatever the shell reports), then an
+ *  SSH pane or SSH-sourced binding names the best host it knows, and
+ *  anything else runs on this machine. */
 export function resolvePaneInfoExecutionLocation(input: {
 	agentProfile?: Pick<SessionKindExecutionProfile, "locationOverride">;
 	agentSshHostName?: string;
-	nestedSsh?: TerminalExecutionLocation;
 	component: string;
 	binding?: TerminalPaneBindingV1;
 	sshHostName?: string;
 	paramsHostId?: string;
-	observed: TerminalExecutionLocation;
 }): TerminalExecutionLocation {
 	return (
 		input.agentProfile?.locationOverride(input.agentSshHostName) ??
-		input.nestedSsh ??
 		(input.component === "ssh" || input.binding?.source === "ssh"
 			? {
 					kind: "ssh",
@@ -182,7 +178,7 @@ export function resolvePaneInfoExecutionLocation(input: {
 						input.paramsHostId ??
 						"ssh",
 				}
-			: input.observed)
+			: { kind: "local" })
 	);
 }
 

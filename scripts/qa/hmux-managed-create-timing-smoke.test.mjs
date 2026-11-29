@@ -23,7 +23,7 @@ describe.skipIf(process.platform === "win32")("managed-create smoke isolation", 
       for (const directory of [path.join(qa, "lib"), bin, guardian]) {
         fs.mkdirSync(directory, { recursive: true });
       }
-      const script = "hmux-managed-create-compatibility-smoke.sh";
+      const script = "hmux-managed-create-timing-smoke.sh";
       fs.copyFileSync(path.join(source, script), path.join(qa, script));
       fs.copyFileSync(
         path.join(source, "lib", "run-isolated-app.sh"),
@@ -83,7 +83,7 @@ fs.appendFileSync(process.env.FIXTURE_CAPTURE, JSON.stringify({
         {
           phase: "install",
           home: path.join(
-            repository, "artifacts", "qa", "managed-create-compatibility-cli",
+            repository, "artifacts", "qa", "managed-create-timing-cli",
           ),
           installRoot: path.join(qaHome, "hmux-install"),
         },

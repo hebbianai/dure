@@ -1,18 +1,16 @@
-//! Native legacy-create versus advance behavior with real disposable Hosts.
+//! Native managed-create broker timing with real disposable Hosts.
 
 use super::{HmuxManager, ManagedCreateLaunch, ManagedCreateSummary};
-use crate::managed_create_resolution::{
-    LegacyManagedCreateReceipt, ManagedCreateAdvanceCommandResolution,
-};
-use hmux_client::{LocalSessionCatalog, PermissionMode, SessionLifecycle, SessionSelector};
+use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
+use hmux_client::{LocalSessionCatalog, PermissionMode};
 use std::path::Path;
 
 fn launch(root: &Path, repetition: usize) -> ManagedCreateLaunch {
     ManagedCreateLaunch {
         replace_current: false,
-        idempotency_key: format!("compatibility-create-{repetition}"),
-        session_id: format!("compatibility-session-{repetition}"),
-        workspace_id: "compatibility-workspace".into(),
+        idempotency_key: format!("timing-create-{repetition}"),
+        session_id: format!("timing-session-{repetition}"),
+        workspace_id: "timing-workspace".into(),
         provider_id: "test-provider".into(),
         conversation_id: None,
         permission_mode: PermissionMode::Default,
@@ -49,7 +47,7 @@ fn timing_provider_command(marker: &Path, provider_command: &str) -> String {
 }
 
 #[test]
-#[ignore = "run pnpm test:hmux-managed-create-compatibility"]
+#[ignore = "run pnpm test:hmux-managed-create-timing"]
 fn native_timing_fixture_runs_provider_after_environment_probe() {
     let state = std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -81,7 +79,7 @@ fn native_timing_fixture_runs_provider_after_environment_probe() {
 }
 
 #[test]
-#[ignore = "run pnpm test:hmux-managed-create-compatibility"]
+#[ignore = "run pnpm test:hmux-managed-create-timing"]
 fn native_refresh_broker_timing_is_request_scoped_without_parent_environment() {
     let state = std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").unwrap();
     let home = std::env::var_os("HOME").unwrap();
@@ -99,7 +97,9 @@ fn native_refresh_broker_timing_is_request_scoped_without_parent_environment() {
     for (repetition, timing) in [(100, false), (101, true), (102, false)] {
         let mut request = launch(&root, repetition);
         request.conversation_id = Some(format!("private-conversation-{repetition}"));
-        let source = manager.create_managed(app.handle(), request).unwrap();
+        let source = manager
+            .create_current_managed(app.handle(), request)
+            .unwrap();
         let mut request = launch(&root, repetition);
         request.replace_current = true;
         request.conversation_id = Some(format!("private-conversation-{repetition}"));
@@ -189,108 +189,4 @@ fn native_refresh_broker_timing_is_request_scoped_without_parent_environment() {
         previous = after;
         assert!(std::env::var_os("HMUX_BROKER_TIMING_REQUEST").is_none());
     }
-}
-
-#[test]
-#[ignore = "run pnpm test:hmux-managed-create-compatibility"]
-fn native_legacy_create_preserves_identity_while_advance_replaces_exited() {
-    let state = std::env::var_os("DURE_HMUX_TEST_STATE_ROOT")
-        .expect("the Hmux guardian must own this fixture");
-    let home = std::env::var_os("HOME").expect("disposable HOME is required");
-    assert!(Path::new(&home).starts_with(&state));
-    let app_home = std::env::var_os("DURE_HOME").expect("disposable DURE_HOME is required");
-    assert!(Path::new(&app_home).starts_with(&home));
-    let discovery =
-        std::env::var_os("HMUX_DISCOVERY_ROOT").expect("isolated discovery is required");
-    assert!(Path::new(&discovery).starts_with(&state));
-    let root = tempfile::tempdir().unwrap().keep();
-    let app = tauri::test::mock_app();
-    let manager = HmuxManager::default();
-    let catalog = LocalSessionCatalog::new(discovery);
-
-    for repetition in 0..3 {
-        let before = catalog.list().unwrap().len();
-        let created = manager
-            .create_managed(app.handle(), launch(&root, repetition))
-            .unwrap();
-        let legacy =
-            serde_json::to_value(LegacyManagedCreateReceipt::new(created.clone())).unwrap();
-        assert!(legacy.get("state").is_none());
-        assert!(legacy.get("receipt").is_none());
-        assert_eq!(legacy["session"]["sessionId"], created.session.session_id);
-        assert_eq!(legacy["outcome"], "created");
-
-        let reused = manager
-            .create_managed(app.handle(), launch(&root, repetition))
-            .unwrap();
-        assert_eq!(reused.outcome, "reused");
-        assert_eq!(reused.session.stop_fence, created.session.stop_fence);
-        let current = manager
-            .advance_managed_create(app.handle(), launch(&root, repetition))
-            .unwrap();
-        let current = serde_json::to_value(current).unwrap();
-        assert_eq!(current["state"], "current");
-        assert_eq!(current["receipt"]["outcome"], "reused");
-        assert_eq!(current["receipt"]["session"], legacy["session"]);
-
-        let mut changed = launch(&root, repetition);
-        changed.command = "sleep 61".into();
-        assert!(manager.create_managed(app.handle(), changed).is_err());
-        assert_eq!(catalog.list().unwrap().len(), before + 1);
-
-        manager
-            .stop_managed_session(
-                app.handle(),
-                &format!("compatibility-stop-source-{repetition}"),
-                &created.session.session_id,
-                &created.session.workspace_id,
-                created.session.stop_fence.clone().unwrap(),
-            )
-            .unwrap();
-        assert!(manager
-            .create_managed(app.handle(), launch(&root, repetition))
-            .is_err());
-        assert_eq!(catalog.list().unwrap().len(), before + 1);
-
-        let successor = advanced(
-            manager
-                .advance_managed_create(app.handle(), launch(&root, repetition))
-                .unwrap(),
-        );
-        assert_ne!(successor.session.session_id, created.session.session_id);
-        assert_ne!(successor.idempotency_key, created.idempotency_key);
-        assert_eq!(successor.outcome, "created");
-        let replay = advanced(
-            manager
-                .advance_managed_create(app.handle(), launch(&root, repetition))
-                .unwrap(),
-        );
-        assert_eq!(replay.outcome, "reused");
-        assert_eq!(replay.session.stop_fence, successor.session.stop_fence);
-        assert_eq!(replay.session.session_id, successor.session.session_id);
-        assert_eq!(catalog.list().unwrap().len(), before + 2);
-
-        manager
-            .stop_managed_session(
-                app.handle(),
-                &format!("compatibility-stop-successor-{repetition}"),
-                &successor.session.session_id,
-                &successor.session.workspace_id,
-                successor.session.stop_fence.clone().unwrap(),
-            )
-            .unwrap();
-        let selector = SessionSelector::new(
-            &successor.session.session_id,
-            Some(successor.session.workspace_id.clone()),
-        );
-        assert_eq!(
-            catalog.open(&selector).unwrap().descriptor().lifecycle,
-            SessionLifecycle::Exited
-        );
-        println!(
-            "managed-create-compatibility repetition={repetition} legacy=raw live=reused changed=refused exited=refused advance=successor replay=reused generations=2 cleanup=stopped"
-        );
-    }
-    // The guardian checks every owned process before retiring the fixture root,
-    // including a panic before either explicit stop above.
 }

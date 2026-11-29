@@ -5,6 +5,10 @@ import { useSpaces } from "@/components/spaces/useSpaces";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
+import {
+	hmuxStandaloneBinding,
+	remoteHmuxStandaloneBinding,
+} from "@/lib/terminal/terminalBinding";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useStore } from "@/store";
 
@@ -293,5 +297,50 @@ describe("Spaces row runtime subscriptions", () => {
 			useStore.getState().setSessionTitle("agent-session", "Current task"),
 		);
 		expect(hook.result.current[0]?.title).toBe("Current task");
+	});
+
+	it("offers conversion for an idle standalone agent in one project only in Pro mode", () => {
+		seed();
+		const binding = hmuxStandaloneBinding("terminal-session", "workspace-1");
+		useStore.setState({
+			layouts: {
+				"desk-1": {
+					panels: {
+						"term:one": {
+							contentComponent: "terminal",
+							params: { sessionId: "terminal-session", cwd: "/repo/terminal", binding },
+						},
+						"term:remote": {
+							contentComponent: "terminal",
+							params: {
+								sessionId: "remote-session",
+								cwd: "/repo/terminal",
+								binding: remoteHmuxStandaloneBinding(
+									"remote-session",
+									"workspace-2",
+									"host-1",
+									"nonce-1",
+								),
+							},
+						},
+					},
+				},
+			},
+		});
+		for (const sessionId of ["terminal-session", "remote-session"]) {
+			useStore.getState().setSessionAgent(sessionId, "codex");
+			useStore.getState().setSessionCwd(sessionId, "/repo/terminal");
+			useStore.getState().setSessionAgentRuntimeState(sessionId, runtime("none"));
+		}
+		useStore.getState().setUiPrefs({ interfaceMode: "pro" });
+		const hook = renderHook(() => useSpaces());
+		const promotion = (key: string) =>
+			hook.result.current.find((row) => row.key === key)?.managedPromotion;
+		expect(promotion("term:one")).toBe("eligible");
+		// A remote standalone shell is never promoted to a local managed session.
+		expect(promotion("term:remote")).toBe("hidden");
+
+		act(() => useStore.getState().setUiPrefs({ interfaceMode: "basic" }));
+		expect(promotion("term:one")).toBe("hidden");
 	});
 });

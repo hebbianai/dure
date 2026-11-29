@@ -18,7 +18,6 @@ describe("frontend lazy import boundaries", () => {
 		);
 		for (const optional of [
 			"sessions/SessionsPane",
-			"search/SearchPane",
 			"sidebar/DurePluginsPane",
 			"plugins/PluginSidebarContent",
 			"ssh/SshPane",

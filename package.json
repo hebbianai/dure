@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.76",
+  "version": "0.2.77",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": "24.15.0"
@@ -131,7 +131,7 @@
     "test:hmux-managed-successor-adoption": "sh scripts/qa/managed-successor-adoption-smoke.sh",
     "test:hmux-retired-routing": "node scripts/run-with-build-storage.mjs qa -- node scripts/run-hmux-tests.mjs -- sh scripts/qa/hmux-retired-routing-smoke.sh",
     "test:hmux-create-runtime-compatibility": "node scripts/run-with-build-storage.mjs qa -- sh scripts/qa/hmux-create-runtime-compatibility-smoke.sh",
-    "test:hmux-managed-create-compatibility": "node scripts/run-with-build-storage.mjs qa -- node scripts/run-hmux-tests.mjs -- sh scripts/qa/hmux-managed-create-compatibility-smoke.sh",
+    "test:hmux-managed-create-timing": "node scripts/run-with-build-storage.mjs qa -- node scripts/run-hmux-tests.mjs -- sh scripts/qa/hmux-managed-create-timing-smoke.sh",
     "test:hmux-checkout-registration-ssh": "node scripts/run-with-build-storage.mjs qa -- sh -c 'pnpm git-checkout:remote:stage && node scripts/qa/checkout-registration-ssh-smoke.mjs'",
     "test:hmux-checkout-lifecycle-ssh": "node scripts/run-with-build-storage.mjs qa -- sh -c 'HMUX_DEV_CHANNEL= pnpm hmux:runtime:stage:dev && pnpm remote-tools:stage:dev && node scripts/run-hmux-tests.mjs -- node scripts/qa/checkout-lifecycle-ssh-smoke.mjs'",
     "test:hmux-managed-input": "node scripts/run-with-build-storage.mjs qa -- node scripts/run-hmux-tests.mjs -- sh scripts/qa/hmux-managed-input-smoke.sh",

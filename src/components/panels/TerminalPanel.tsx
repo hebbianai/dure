@@ -33,13 +33,6 @@ import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
 import { providerRunCmd, providerSupportsExplicitResume } from "@/lib/agents/providers";
 import { currentTerminalDefaultColors } from "@/lib/theme/themePreference";
-import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
-import { isHmuxProviderSessionSourceBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
-import { sameHmuxConversionBinding } from "@/lib/hmux/conversion/hmuxSessionConversionIdentity";
-import {
-  commitPreparedHmuxSessionConversion,
-  prepareHmuxSessionConversion,
-} from "@/lib/hmux/conversion/hmuxSessionConversionWorkflow";
 import {
   hmuxPaneConversationId,
   isHmuxPaneBinding,
@@ -47,12 +40,6 @@ import {
   remoteHmuxManagedBinding,
   type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
-import {
-  getTerminalExecutionLocation,
-  hasTerminalExecutionLocationObservation,
-  useTerminalExecutionLocation,
-  useTerminalExecutionLocationObservation,
-} from "@/lib/terminal/terminalExecutionLocationStore";
 import { dockPanelParameters } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
@@ -65,7 +52,6 @@ import {
 } from "@/lib/workspace/pane/paneTitle";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { useStore } from "@/store";
-import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 
 export interface TerminalPanelParams {
   sessionId: string;
@@ -87,16 +73,8 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
   const commitWorkspaceLayout = useWorkspaceDurableLayoutCommit();
   const liveCwd = useStore((state) => state.sessionCwd[sessionId]);
   const terminalTitle = useStore((state) => state.sessionTitle[sessionId]);
-  const detectedProvider = useStore(
-    (state) => state.sessionAgentPin[sessionId] ?? state.sessionAgent[sessionId],
-  );
-  const agentRuntimeState = useStore(
-    (state) => state.sessionAgentRuntimeState[sessionId],
-  );
-  const projects = useStore((state) => state.projects);
   // The pane's own Host, from its binding: a remote standalone shell is
-  // titled by the SSH host it runs on, a local one by "local". This is the
-  // pane's location, distinct from a nested `ssh` hop observed inside it.
+  // titled by the SSH host it runs on, a local one by "local".
   const paneHostId = binding?.source === "ssh" ? binding.hostId : undefined;
   const paneHostName = useStore((state) =>
     paneHostId
@@ -105,127 +83,20 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
   );
   const paneHostLabel =
     paneHostName ?? (paneHostId ? t("common.remote") : "local");
-  const executionLocation = useTerminalExecutionLocation(sessionId);
-  const executionLocationObserved =
-    useTerminalExecutionLocationObservation(sessionId);
   const effectiveCwd = liveCwd || cwd;
   const paramsRef = useRef(props.params);
   paramsRef.current = props.params;
   const remoteTransitionInFlight = useRef(false);
-  const promotionAttempt = useRef<string | undefined>(undefined);
   useEffect(() => {
     applyAutomaticPaneTitle(
       props.api,
-      executionLocation.kind === "ssh"
-        ? terminalPaneTitle(executionLocation.target)
-        : paneTitleFromObservedTitle(
-            terminalTitle,
-            terminalPaneTitle(paneHostLabel, effectiveCwd),
-            hmuxPaneConversationId(binding),
-          ),
+      paneTitleFromObservedTitle(
+        terminalTitle,
+        terminalPaneTitle(paneHostLabel, effectiveCwd),
+        hmuxPaneConversationId(binding),
+      ),
     );
-  }, [
-    binding,
-    effectiveCwd,
-    executionLocation,
-    paneHostLabel,
-    props.api,
-    terminalTitle,
-  ]);
-
-  useEffect(() => {
-    const availability = hmuxManagedPromotionAvailability(
-      {
-        kind: "term",
-        runtime: binding?.runtime,
-        workspaceId: binding?.workspaceId,
-        hostId: binding?.source === "ssh" ? binding.hostId : undefined,
-        provider: detectedProvider,
-        displayState: sessionRuntimeDisplayState(agentRuntimeState),
-        cwd: effectiveCwd,
-        executionLocationKnown:
-          executionLocationObserved && executionLocation.kind === "local",
-      },
-      projects,
-    );
-    if (
-      availability !== "eligible" ||
-      !isHmuxProviderSessionSourceBinding(binding, "terminal") ||
-      !detectedProvider
-    ) {
-      return;
-    }
-
-    const request = {
-      sourceSessionId: binding.sessionId,
-      sourceWorkspaceId: binding.workspaceId,
-      panelId: props.api.id,
-      target: "managed" as const,
-    };
-    const attempt = [
-      binding.workspaceId,
-      binding.sessionId,
-      detectedProvider,
-      agentRuntimeState?.terminalEpoch ?? "",
-      agentRuntimeState?.revision ?? "",
-      effectiveCwd,
-    ].join("\0");
-    if (promotionAttempt.current === attempt) return;
-    promotionAttempt.current = attempt;
-
-    void (async () => {
-      try {
-        const prepared = await prepareHmuxSessionConversion(request);
-        const currentPanel = props.containerApi.getPanel(props.api.id);
-        if (currentPanel?.api !== props.api) return;
-        const currentParams = dockPanelParameters(currentPanel);
-        const state = useStore.getState();
-        const currentBinding = currentParams.binding;
-        if (!isHmuxProviderSessionSourceBinding(currentBinding, "terminal")) return;
-        const currentProvider =
-          state.sessionAgentPin[binding.sessionId] ??
-          state.sessionAgent[binding.sessionId];
-        const currentRuntime = state.sessionAgentRuntimeState[binding.sessionId];
-        const currentLocation = getTerminalExecutionLocation(binding.sessionId);
-        const stillEligible = hmuxManagedPromotionAvailability(
-          {
-            kind: "term",
-            runtime: currentBinding.runtime,
-            workspaceId: currentBinding.workspaceId,
-            provider: currentProvider,
-            displayState: sessionRuntimeDisplayState(currentRuntime),
-            cwd:
-              state.sessionCwd[binding.sessionId] ||
-              (typeof currentParams.cwd === "string" ? currentParams.cwd : undefined),
-            executionLocationKnown:
-              hasTerminalExecutionLocationObservation(binding.sessionId) &&
-              currentLocation.kind === "local",
-          },
-          state.projects,
-        );
-        if (
-          stillEligible !== "eligible" ||
-          currentProvider !== detectedProvider ||
-          !sameHmuxConversionBinding(currentBinding, binding)
-        ) {
-          return;
-        }
-        await commitPreparedHmuxSessionConversion(prepared);
-      } catch (error) {
-        console.warn("Automatic agent pane promotion failed", error);
-      }
-    })();
-  }, [
-    agentRuntimeState,
-    binding,
-    detectedProvider,
-    effectiveCwd,
-    executionLocation,
-    executionLocationObserved,
-    projects,
-    props.api,
-    props.containerApi,
-  ]);
+  }, [binding, effectiveCwd, paneHostLabel, props.api, terminalTitle]);
 
   const commitRemoteParameters = useCallback(
     (next: TerminalPanelParams) => {
@@ -375,7 +246,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
     (receipt: HmuxSessionExitReceipt) => {
       // One-shot command panes close themselves on a clean exit — a finished
       // login/setup has nothing left to show. Any failure stays inspectable.
-      if (Boolean(paramsRef.current.closeOnSuccess) && receipt.exitCode === 0) {
+      if (paramsRef.current.closeOnSuccess && receipt.exitCode === 0) {
         props.api.close();
         return;
       }

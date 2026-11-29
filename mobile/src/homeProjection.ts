@@ -1,4 +1,5 @@
 import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import {
 	type PendingApproval,
@@ -38,6 +39,7 @@ import { homeRelations } from "./homeRelations";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
+import { lifecycleDisplayState } from "./sessionRows";
 
 export interface HomeRow extends SpacesFacetSource {
 	readonly row: UnifiedRow;
@@ -64,12 +66,22 @@ export interface HomeRow extends SpacesFacetSource {
 	 * what it manages. Every row `homeRows` returns has one.
 	 */
 	readonly agent?: AgentRowModel;
+	/**
+	 * Its whole tree ended and none of it needs a person: the shared fold
+	 * rule (`@/lib/agents/relations/endedFold`), decided over every row
+	 * before any filter, as who manages whom is.
+	 */
+	readonly foldsAsEnded?: boolean;
 }
 
 export interface HomeGroup {
 	readonly key: string;
 	readonly label: string;
+	/** The person's pins first, then every row still open. */
 	readonly rows: readonly HomeRow[];
+	/** The rows home folds under Ended at the bottom of the group. A pinned
+	 * row stays with the pins. */
+	readonly ended: readonly HomeRow[];
 }
 
 /** One agent only a person can move forward, in home's Needs you section. */
@@ -232,6 +244,23 @@ function currentFailure(session: HubProbeSession): NeedsPersonFailure | undefine
 	});
 }
 
+/**
+ * The state a row's mark shows. A session its computer lists as ended has
+ * ended, whatever was said of it before: that is the Host's own fact.
+ * Otherwise the desktop's word for the agent while its computer answers,
+ * else what the lifecycle alone can say, so a session that is starting or
+ * restoring shows that. A computer that went quiet no longer vouches for
+ * cached work.
+ */
+export function homeRowDisplayState(
+	view: Pick<HomeRow, "row" | "displayState">,
+): AgentDisplayState {
+	const source = view.row.source;
+	const lifecycle = lifecycleDisplayState(source.session.lifecycle);
+	if (lifecycle === "exited") return "exited";
+	return (source.reachable ? view.displayState : undefined) ?? lifecycle;
+}
+
 export function homeRows(
 	model: Pick<CensusModel, "census" | "hubs" | "layout">,
 ): { rows: HomeRow[]; hidden: number } {
@@ -300,8 +329,14 @@ export function homeRows(
 		};
 	});
 	// Over every row, before any filter: a filter changes what is shown, not
-	// who manages whom.
-	const relations = homeRelations(views);
+	// who manages whom, nor which trees ended. Only a computer that answers
+	// can say a row ended.
+	const relations = homeRelations(
+		views.map((view) => ({
+			...view,
+			ended: view.row.source.reachable && homeRowDisplayState(view) === "exited",
+		})),
+	);
 	return {
 		hidden: placed ? listing.hidden : 0,
 		rows: views.map((view) => ({
@@ -317,7 +352,20 @@ export function homeRows(
 				managed: relations.managed(view),
 				continuesAtMs: view.continuesAtMs,
 			}),
+			...(relations.foldsAsEnded(view) ? { foldsAsEnded: true } : {}),
 		})),
+	};
+}
+
+/** A group as home draws it: the pins, then the open rows, and the ended
+ * trees folded apart. */
+function foldEnded(group: Omit<HomeGroup, "ended">): HomeGroup {
+	const pins = group.rows.filter((row) => row.pinned === true);
+	const rest = group.rows.filter((row) => row.pinned !== true);
+	return {
+		...group,
+		rows: [...pins, ...rest.filter((row) => row.foldsAsEnded !== true)],
+		ended: rest.filter((row) => row.foldsAsEnded === true),
 	};
 }
 
@@ -328,7 +376,7 @@ export function projectHome(
 ) {
 	const universe = homeRows(model);
 	const rows = projectSpacesRows(universe.rows, options);
-	const groups: HomeGroup[] = [];
+	const groups: Omit<HomeGroup, "ended">[] = [];
 	if (options.groupBy === "space" || options.groupBy === "repository") {
 		const axis = options.groupBy;
 		const grouped = new Map<
@@ -362,13 +410,7 @@ export function projectHome(
 	return {
 		groups: (hasActiveSpacesFilters(options.filters)
 			? groups.filter((group) => group.rows.length > 0)
-			: groups).map(group => ({
-			...group,
-			rows: [
-				...group.rows.filter(row => row.pinned === true),
-				...group.rows.filter(row => row.pinned !== true),
-			],
-		})),
+			: groups).map(foldEnded),
 		choices: spacesFilterChoices(universe.rows, options.filters),
 		hidden: universe.hidden,
 		needsYou: needsYou(universe.rows),

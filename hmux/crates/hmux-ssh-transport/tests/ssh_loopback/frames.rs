@@ -1,29 +1,7 @@
 use super::*;
 
 #[test]
-fn unavailable_managed_commands_do_not_become_unknown_outcomes() {
-    let create = start(Behaviour::NotInstalled);
-    let create_error = create_managed_over_ssh(
-        config_for(&create, &create.host_fingerprint),
-        managed_create_request(),
-        Duration::from_secs(2),
-    )
-    .unwrap_err();
-    assert_eq!(create_error.code(), "hmux_remote_runtime_update_required");
-    assert!(create_error.to_string().contains("command not found"));
-
-    let reconcile = start(Behaviour::NotInstalled);
-    let reconcile_error = reconcile_managed_create_over_ssh(
-        config_for(&reconcile, &reconcile.host_fingerprint),
-        managed_create_chain_root(),
-        Duration::from_secs(2),
-    )
-    .unwrap_err();
-    assert_eq!(
-        reconcile_error.code(),
-        "hmux_remote_runtime_update_required"
-    );
-
+fn an_unavailable_managed_command_does_not_become_an_unknown_outcome() {
     let stop = start(Behaviour::NotInstalled);
     let stop_error = stop_managed_over_ssh(
         config_for(&stop, &stop.host_fingerprint),
@@ -32,6 +10,7 @@ fn unavailable_managed_commands_do_not_become_unknown_outcomes() {
     )
     .unwrap_err();
     assert_eq!(stop_error.code(), "hmux_remote_runtime_update_required");
+    assert!(stop_error.to_string().contains("command not found"));
 }
 
 /// Frames and diagnostics survive a real SSH exec channel without a PTY's line discipline.

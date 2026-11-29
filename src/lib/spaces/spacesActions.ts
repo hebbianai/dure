@@ -152,10 +152,7 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
     entries.push({
       kind: "item",
       id: "promote-managed",
-      label: hmuxManagedPromotionLabel(
-        context.managedPromotion,
-        context.provider,
-      ),
+      label: hmuxManagedPromotionLabel(context.managedPromotion),
       action: { type: "promote-managed" },
       disabled: context.managedPromotion !== "eligible",
     });

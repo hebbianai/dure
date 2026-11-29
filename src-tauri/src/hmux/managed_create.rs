@@ -1,12 +1,11 @@
-use super::{product_catalog, project_session, SessionSummary};
+use super::{project_session, SessionSummary};
 use crate::managed_create_resolution::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
-use crate::session_credentials::{ManagedCreateAdvanceCredentialIntent, PreparedCredentialLaunch};
+use crate::session_credentials::ManagedCreateAdvanceCredentialIntent;
 use hmux_client::{
-    CreatedManagedSession, ManagedCreateOutcome, ManagedCreateRequest,
-    PermissionMode, ProviderStateEnvironment, SessionClass, SessionSelector, TerminalDefaultColors,
-    TerminalEnvironment,
+    CreatedManagedSession, ManagedCreateOutcome, ManagedCreateRequest, PermissionMode,
+    ProviderStateEnvironment, SessionClass, TerminalDefaultColors, TerminalEnvironment,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -54,43 +53,6 @@ pub(super) struct ManagedCreateProjectionContext {
     pub(super) initial_prompt_accepted: bool,
 }
 
-fn managed_launch_preexisting_runtime(request: &ManagedCreateRequest) -> Result<bool, String> {
-    if !crate::session_credentials::provider_tracks_credential_conversations(request.provider_id())
-    {
-        return Ok(false);
-    }
-    let catalog = product_catalog().map_err(|error| error.to_string())?;
-    let selector = SessionSelector::new(
-        request.session_id(),
-        Some(request.workspace_id().to_string()),
-    );
-    match catalog.find(&selector) {
-        Ok(_) => Ok(true),
-        Err(error) if error.is_session_absent() => Ok(false),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-pub(super) fn prepare_credential_launch(
-    request: &ManagedCreateRequest,
-    launch_id: &str,
-    credential_id: Option<&str>,
-    conversation_id: Option<&str>,
-) -> Result<Option<PreparedCredentialLaunch>, String> {
-    let preexisting_runtime = managed_launch_preexisting_runtime(request)?;
-    crate::session_credentials::prepare_managed_launch(
-        crate::session_credentials::ManagedCredentialLaunch {
-            launch_id,
-            session_id: request.session_id(),
-            workspace_id: request.workspace_id(),
-            provider_id: request.provider_id(),
-            credential_id,
-            conversation_id,
-            preexisting_runtime,
-        },
-    )
-}
-
 fn create_advance_credential_intent(
     request: &ManagedCreateRequest,
     credential_id: Option<&str>,
@@ -116,22 +78,6 @@ fn create_advance_credential_intent_for_mode(
         return Ok(None);
     }
     create_advance_credential_intent(request, credential_id, conversation_id)
-}
-
-pub(super) fn project_direct_created(
-    created: CreatedManagedSession,
-    prepared: Option<&PreparedCredentialLaunch>,
-    context: ManagedCreateProjectionContext,
-) -> Result<ManagedCreateSummary, String> {
-    let created_generation = created.receipt().outcome() == ManagedCreateOutcome::Created;
-    let descriptor = created.session().descriptor().clone();
-    let summary = project_created(created, context)?;
-    crate::session_credentials::finish_direct_managed_launch(
-        prepared,
-        created_generation,
-        &descriptor,
-    )?;
-    Ok(summary)
 }
 
 pub(super) fn project_local_resolution(
@@ -189,7 +135,6 @@ pub(super) fn advance_managed_create<R: Runtime>(
         credential_generation,
         conversation_id,
         initial_prompt_accepted,
-        ..
     } = prepared;
     let request = super::require_conversation_fenced_managed_stop_lifecycle(request)?;
     timing.mark("fence.ready");
@@ -229,7 +174,7 @@ pub(super) fn advance_managed_create<R: Runtime>(
     result
 }
 
-fn project_created(
+pub(super) fn project_created(
     created: CreatedManagedSession,
     context: ManagedCreateProjectionContext,
 ) -> Result<ManagedCreateSummary, String> {

@@ -14,6 +14,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
@@ -74,6 +75,7 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	revealAgent: mocks.revealAgent,
 }));
 
+import { WorkList } from "@/components/work/WorkList";
 import { WorkMain } from "@/components/work/WorkMain";
 
 // app: a ── b ── c ── d (a chain four deep), and solo
@@ -403,26 +405,25 @@ describe("Work detail", () => {
 				.getAllByRole("button")
 				.map((row) => row.getAttribute("data-variant")),
 		).toEqual(["compact"]);
-		const heading = within(column("a")).getByRole("heading", {
-			name: t("work.conversation.label"),
-		});
 		const conversation = within(column("a")).getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		// Header, managed list, then the labelled conversation.
+		// Header, managed list, then the conversation, which carries its name
+		// for assistive technology but no visible heading.
 		expect(
-			managed.compareDocumentPosition(heading) &
+			managed.compareDocumentPosition(conversation) &
 				Node.DOCUMENT_POSITION_FOLLOWING,
 		).toBeTruthy();
 		expect(
-			heading.compareDocumentPosition(conversation) &
-				Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
+			within(column("a")).queryByRole("heading", {
+				name: t("work.conversation.label"),
+			}),
+		).toBeNull();
 
 		act(() => useWorkViewStore.getState().select("solo"));
 		expect(managedOf("solo")).toBeNull();
 		expect(
-			within(column("solo")).getByRole("heading", {
+			within(column("solo")).getByRole("region", {
 				name: t("work.conversation.label"),
 			}),
 		).toBeTruthy();
@@ -999,7 +1000,7 @@ describe("pinned columns", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
-	it("keeps a pinned agent that was removed until the person unpins it", () => {
+	it("keeps a pinned agent that was removed until the person closes it", () => {
 		useWorkViewStore.setState({ pinned: ["gone", "solo"] });
 		render(<WorkMain />);
 		const removed = column("gone");
@@ -1010,5 +1011,183 @@ describe("pinned columns", () => {
 		);
 		expect(useWorkViewStore.getState().pinned).toEqual(["solo"]);
 		expect(columnKeys()).toEqual(["solo"]);
+	});
+});
+
+describe("closing a column", () => {
+	/** The Work list beside the detail, as the sidebar shows it. */
+	const renderWork = () =>
+		render(
+			<>
+				<WorkList />
+				<WorkMain />
+			</>,
+		);
+	const listRow = (key: string) =>
+		document.querySelector<HTMLElement>(
+			`[data-slot="work-list"] [data-agent-row-key="${key}"]`,
+		);
+	const actionsOf = (key: string) =>
+		within(
+			column(key).querySelector<HTMLElement>(
+				'[data-slot="work-column-actions"]',
+			) as HTMLElement,
+		)
+			.getAllByRole("button")
+			.map((button) => button.getAttribute("aria-label"));
+
+	it("ends every column's actions with its close control", () => {
+		useWorkViewStore.setState({ pinned: ["a", "solo"], selected: "chatty" });
+		renderWork();
+		expect(actionsOf("a")).toEqual([
+			t("work.detail.moveLeft"),
+			t("work.detail.moveRight"),
+			t("work.detail.unpin"),
+		]);
+		expect(actionsOf("chatty")).toEqual([
+			t("work.detail.pin"),
+			t("common.close"),
+		]);
+	});
+
+	it("closes the selection's column and returns focus to its list row", () => {
+		useWorkViewStore.getState().select("solo");
+		renderWork();
+		fireEvent.click(
+			within(column("solo")).getByRole("button", { name: t("common.close") }),
+		);
+		expect(useWorkViewStore.getState().selected).toBeNull();
+		expect(columnKeys()).toEqual([]);
+		expect(screen.getByText(t("work.detail.empty"))).toBeTruthy();
+		expect(document.activeElement).toBe(listRow("solo"));
+	});
+
+	it("closes a pinned column by unpinning it, with no second unpin control", () => {
+		useWorkViewStore.setState({ pinned: ["a"], selected: "chatty" });
+		renderWork();
+		const pinned = within(column("a"));
+		expect(pinned.queryByRole("button", { name: t("work.detail.pin") })).toBeNull();
+		expect(
+			pinned.getAllByRole("button", { name: t("work.detail.unpin") }),
+		).toHaveLength(1);
+		fireEvent.click(pinned.getByRole("button", { name: t("work.detail.unpin") }));
+		expect(useWorkViewStore.getState()).toMatchObject({
+			pinned: [],
+			selected: "chatty",
+		});
+		expect(columnKeys()).toEqual(["chatty"]);
+		expect(document.activeElement).toBe(listRow("a"));
+	});
+
+	it("closes a pinned column that is also selected all the way", () => {
+		useWorkViewStore.setState({ pinned: ["a", "solo"], selected: "solo" });
+		renderWork();
+		fireEvent.click(
+			within(column("solo")).getByRole("button", {
+				name: t("work.detail.unpin"),
+			}),
+		);
+		expect(useWorkViewStore.getState()).toMatchObject({
+			pinned: ["a"],
+			selected: null,
+		});
+		expect(columnKeys()).toEqual(["a"]);
+	});
+
+	it("closes the focused column on Esc, but not while the person types in it", async () => {
+		useWorkViewStore.setState({ pinned: ["a"], selected: "d" });
+		renderWork();
+		const conversation = within(column("d")).getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		// Esc in the composer stays the composer's.
+		fireEvent.keyDown(composerOf(conversation), { key: "Escape" });
+		// Esc another handler already took, or with a modifier, is not a close.
+		const control = within(column("a")).getByRole("button", {
+			name: t("work.detail.showInSpace"),
+		});
+		control.addEventListener("keydown", (event) => event.preventDefault(), {
+			once: true,
+		});
+		fireEvent.keyDown(control, { key: "Escape" });
+		fireEvent.keyDown(control, { key: "Escape", shiftKey: true });
+		// Esc that ends an IME composition is the composition's.
+		fireEvent.keyDown(control, { key: "Escape", isComposing: true });
+		expect(columnKeys()).toEqual(["a", "d"]);
+
+		// Esc on a control in the pinned column closes that column only.
+		control.focus();
+		fireEvent.keyDown(control, { key: "Escape" });
+		expect(useWorkViewStore.getState().pinned).toEqual([]);
+		expect(columnKeys()).toEqual(["d"]);
+		expect(document.activeElement).toBe(listRow("a"));
+
+		// A click on the column's blank space focuses it, so Esc reaches it.
+		const selection = column("d");
+		selection.focus();
+		expect(document.activeElement).toBe(selection);
+		fireEvent.keyDown(selection, { key: "Escape" });
+		expect(columnKeys()).toEqual([]);
+		// d is folded under a at the top level.
+		expect(document.activeElement).toBe(listRow("a"));
+	});
+
+	it("takes the Esc it closes on, so a maximized pane behind the Work view stays maximized", () => {
+		// The pane shortcuts restore a maximized pane on an Esc still unclaimed
+		// when it reaches the window.
+		const atWindow = vi.fn((event: Event) =>
+			isUnclaimedEscape(event as globalThis.KeyboardEvent),
+		);
+		window.addEventListener("keydown", atWindow);
+		try {
+			useWorkViewStore.getState().select("solo");
+			renderWork();
+			fireEvent.keyDown(
+				within(column("solo")).getByRole("button", {
+					name: t("work.detail.showInSpace"),
+				}),
+				{ key: "Escape" },
+			);
+		} finally {
+			window.removeEventListener("keydown", atWindow);
+		}
+		expect(columnKeys()).toEqual([]);
+		expect(atWindow).toHaveBeenCalledOnce();
+		expect(atWindow).toHaveReturnedWith(false);
+	});
+
+	it("returns focus to the closed fold that holds an ended agent's row", () => {
+		useAgentAttention.setState({
+			displayStates: {
+				...useAgentAttention.getState().displayStates,
+				solo: "exited",
+			},
+		});
+		useWorkViewStore.getState().select("solo");
+		renderWork();
+		const fold = listRow("solo")?.closest("details");
+		expect(fold?.open).toBe(false);
+		fireEvent.click(
+			within(column("solo")).getByRole("button", { name: t("common.close") }),
+		);
+		expect(columnKeys()).toEqual([]);
+		expect(document.activeElement).toBe(fold?.querySelector("summary"));
+		expect(document.activeElement?.textContent).toBe(
+			`${t("work.list.ended")} · 1`,
+		);
+	});
+
+	it("returns focus to the nearest manager's row when the list folds the closed agent away", () => {
+		// The list shows top-level agents only, so c's row is folded under a.
+		useWorkViewStore.setState({ depth: "top", selected: "c" });
+		renderWork();
+		expect(listRow("c")).toBeNull();
+		fireEvent.keyDown(
+			within(column("c")).getByRole("button", { name: t("common.close") }),
+			{ key: "Escape" },
+		);
+		expect(columnKeys()).toEqual([]);
+		expect(document.activeElement).toBe(listRow("a"));
 	});
 });

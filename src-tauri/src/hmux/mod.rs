@@ -13,7 +13,7 @@ mod exact_termination;
 mod managed_create;
 pub(crate) mod managed_create_timing;
 #[cfg(test)]
-mod managed_create_compatibility_smoke;
+mod managed_create_timing_smoke;
 mod managed_launch;
 mod managed_recovery;
 pub(crate) mod managed_rehost_resolution;
@@ -70,7 +70,7 @@ use hmux_client::{
     ExitedSessionRetirementTarget,
     ExactDiscoveryWorker, ExactSessionProbeResult, LocalSession, LocalSessionCatalog,
     LocalSessionObserver, ManagedAgentStateReporter,
-    ManagedAttachRequest, ManagedCreateChainStopReceipt, ManagedCreateChainStopReceiptV2,
+    ManagedAttachRequest, ManagedCreateChainStopReceiptV2,
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt,
     ManagedRehostSource, ManagedSessionStopper, ManagedStopReceipt,
     ManagedStopRequest,
@@ -1368,24 +1368,6 @@ impl HmuxManager {
                     .map_err(|error| error.to_string())?,
             )
             .map_err(|error| format!("{}: {error}", error.code()))
-    }
-
-    pub fn stop_managed_create_chain<R: tauri::Runtime>(
-        &self,
-        app: &AppHandle<R>,
-        idempotency_key: &str,
-        session_id: &str,
-        workspace_id: &str,
-    ) -> Result<ManagedCreateChainStopReceipt, String> {
-        let root = ManagedCreateReconcileRequest::new(
-            idempotency_key,
-            session_id,
-            workspace_id,
-        )
-        .map_err(|error| error.to_string())?;
-        let _operation = self.operations.lock().expect("Hmux operations poisoned");
-        let current = runtime::ensure_current_build(app)?;
-        crate::session_checkout::close_legacy(current.runtime, None, root)
     }
 
     pub fn stop_managed_create_chain_v2<R: tauri::Runtime>(

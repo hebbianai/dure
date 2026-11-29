@@ -9,5 +9,5 @@ export DURE_QA_ARTIFACT_NAME="work-detail-layout"
 export DURE_QA_UNIQUE_APP_CHANNEL=1
 export DURE_QA_LAYER="background"
 export DURE_QA_WINDOW_URL="index.html?qaWorkDetailLayout=$DURE_QA_WORK_DETAIL_PROOF"
-export DURE_QA_WINDOW_PLAN_JSON="[{\"label\":\"main\",\"title\":\"Dure Work Detail QA\",\"url\":\"$DURE_QA_WINDOW_URL\",\"width\":1280,\"height\":820,\"x\":-4000,\"y\":-2000,\"visible\":true,\"focus\":false,\"focusable\":false}]"
+export DURE_QA_WINDOW_PLAN_JSON="[{\"label\":\"main\",\"title\":\"Dure Work Detail QA\",\"url\":\"$DURE_QA_WINDOW_URL\",\"width\":1440,\"height\":820,\"x\":-4000,\"y\":-2000,\"visible\":true,\"focus\":false,\"focusable\":false}]"
 exec node "$repo_root/scripts/run-with-build-storage.mjs" qa -- sh "$repo_root/scripts/qa/lib/tauri-app-runner.sh"

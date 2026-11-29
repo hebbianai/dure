@@ -45,11 +45,6 @@ import {
 	agentRowActivityAt,
 	agentRowPrompt,
 } from "@/lib/spaces/unopenedAgentPresentation";
-import {
-	getTerminalExecutionLocationRevision,
-	hasTerminalExecutionLocationObservation,
-	subscribeTerminalExecutionLocations,
-} from "@/lib/terminal/terminalExecutionLocationStore";
 import { reuseStableRows } from "@/lib/ui/stableRows";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -79,11 +74,6 @@ export function useSpaces() {
 	// 기본 모드 간소화(2026-08-31): managed 승격은 pro 표면 — 프로젝션에서
 	// hidden으로 강등해 행 방패·메뉴 항목이 한 권위로 함께 접힌다.
 	const interfaceMode = useInterfaceMode();
-	const executionLocationRevision = useSyncExternalStore(
-		subscribeTerminalExecutionLocations,
-		getTerminalExecutionLocationRevision,
-		getTerminalExecutionLocationRevision,
-	);
 	const titleRevision = useSyncExternalStore(
 		subscribeConversationPresentation,
 		conversationPresentationRevision,
@@ -248,17 +238,11 @@ export function useSpaces() {
 			const shell =
 				space.kind === "agent"
 					? undefined
-					: shellPaneSession(
-							{ ...space, kind: space.kind },
-							{ sessionCwd, sessionAgentPin, sessionAgent },
-						);
-			const executionLocation = shell?.executionLocation;
-			const nestedSsh = shell?.nestedSsh;
-			const executionLocationKnown =
-				!space.hmuxIdentity ||
-				(hasTerminalExecutionLocationObservation(sessionId) &&
-					executionLocation?.kind !== "unknown");
-			const effectiveKind = nestedSsh ? "ssh" : space.kind;
+					: shellPaneSession(space, {
+							sessionCwd,
+							sessionAgentPin,
+							sessionAgent,
+						});
 			const cwd = shell
 				? shell.cwd
 				: sessionCwd[sessionId] || space.cwd || agent?.worktreePath || "";
@@ -277,9 +261,7 @@ export function useSpaces() {
 					: undefined);
 			const host = hostId ? hostById.get(hostId) : undefined;
 			const hostLabel =
-				nestedSsh?.target ??
-				host?.name ??
-				(hostId ? t("common.remote") : t("common.local"));
+				host?.name ?? (hostId ? t("common.remote") : t("common.local"));
 			// Where the pane sits inside its repository. The repository heading
 			// already names the folder, so the root is "" (nothing to add), a
 			// worktree or subfolder is its path below the root, and a cwd outside
@@ -332,7 +314,6 @@ export function useSpaces() {
 			const detail = spaceRowDetail({
 				kind: space.kind,
 				cwd,
-				nestedSsh: Boolean(nestedSsh),
 				relativePath,
 				activityText: agent
 					? agentRowPrompt(
@@ -372,12 +353,11 @@ export function useSpaces() {
 					? ("hidden" as const)
 					: hmuxManagedPromotionAvailability(
 							{
-								kind: effectiveKind,
+								kind: space.kind,
 								hostId,
 								runtime: space.hmuxIdentity?.runtime,
 								workspaceId: space.hmuxIdentity?.workspaceId,
 								provider,
-								executionLocationKnown,
 								displayState,
 								cwd,
 							},
@@ -389,7 +369,7 @@ export function useSpaces() {
 				desktopId: space.desktopId,
 				desktopName: desktopById.get(space.desktopId)?.name ?? "",
 				sessionId,
-				kind: effectiveKind,
+				kind: space.kind,
 				agentId: space.agentId,
 				cwd,
 				title,
@@ -411,7 +391,6 @@ export function useSpaces() {
 				/** 원격 세션의 host id (로컬이면 undefined) — 추가 위치 목록용 */
 				hostId,
 				provider,
-				executionLocationKnown,
 				hmuxRuntime: space.hmuxIdentity?.runtime,
 				hmuxWorkspaceId: space.hmuxIdentity?.workspaceId,
 				/** 이 줄이 가리키는 hmux 세션 id — 폰이 세션을 알아보는 유일한
@@ -472,7 +451,6 @@ export function useSpaces() {
 		hiddenPanes,
 		openPanes,
 		desktopOrder,
-		executionLocationRevision,
 		titleRevision,
 		agentById,
 		agentStartOrder,

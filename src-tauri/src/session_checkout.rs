@@ -4,14 +4,14 @@ pub(crate) mod remote;
 
 use std::path::PathBuf;
 
+#[cfg(not(windows))]
 use dure_app::SessionCheckoutBindingV1;
 use dure_app_sqlite::SqliteDomainStore;
-use dure_session_runtime::host_command::{AgentCheckoutRegistrationRequestV1, CheckoutHostCommandV1};
-use dure_session_runtime::AgentCheckoutRegistrationV1;
+use dure_session_runtime::host_command::CheckoutHostCommandV1;
 use dure_session_runtime::{CheckoutSessionRuntime, SessionCheckoutError};
 use hmux_client::{
-    CreatedManagedSession, ManagedCreateChainStopReceipt, ManagedCreateChainStopReceiptV2,
-    ManagedCreateReconcileRequest, ManagedCreateRequest,
+    CreatedManagedSession, ManagedCreateChainStopReceiptV2, ManagedCreateReconcileRequest,
+    ManagedCreateRequest,
 };
 use tokio::sync::OnceCell;
 
@@ -60,64 +60,6 @@ fn runtime_executable<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Pa
         app.state::<std::sync::Arc<crate::windows_hmux::WindowsHmuxState>>()
             .runtime()
     }
-}
-
-#[tauri::command]
-pub(crate) async fn session_checkout_register_agent_v1<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    request: AgentCheckoutRegistrationRequestV1,
-    target: Option<crate::ssh::target::SshTargetRequest>,
-) -> Result<AgentCheckoutRegistrationV1, String> {
-    if let Some(target) = target {
-        let options = target.checkout_options()?;
-        return tauri::async_runtime::spawn_blocking(move || {
-            remote::RemoteCheckoutHost::prepare_registration(&app, options)?
-                .execute(
-                    CheckoutHostCommandV1::RegisterAgent { request },
-                    std::time::Duration::from_secs(30),
-                )
-                .map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    dure_session_runtime::register_agent_checkout(
-        store().await.map_err(|error| error.to_string())?,
-        hmux_client::LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?,
-        request.registration_id,
-        request.agent,
-    )
-    .await
-    .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub(crate) async fn session_checkout_close_agent_registration_v1<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    binding: SessionCheckoutBindingV1,
-    target: Option<crate::ssh::target::SshTargetRequest>,
-) -> Result<(), String> {
-    if let Some(target) = target {
-        let options = target.checkout_options()?;
-        return tauri::async_runtime::spawn_blocking(move || {
-            remote::RemoteCheckoutHost::prepare_registration(&app, options)?
-                .execute(
-                    CheckoutHostCommandV1::CloseAgentRegistration { binding },
-                    std::time::Duration::from_secs(30),
-                )
-                .map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    dure_session_runtime::close_agent_registration(
-        store().await.map_err(|error| error.to_string())?,
-        hmux_client::LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?,
-        binding,
-        move || runtime_executable(&app).map_err(|error| std::io::Error::other(error).into()),
-    )
-    .await
-    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -241,16 +183,6 @@ pub(crate) fn close(
         runtime(executable, discovery_root).await?.close(root).await
     })
     .map_err(|error| error.to_string())
-}
-
-pub(crate) fn close_legacy(
-    executable: PathBuf,
-    discovery_root: Option<PathBuf>,
-    requested: ManagedCreateReconcileRequest,
-) -> Result<ManagedCreateChainStopReceipt, String> {
-    close(executable, discovery_root, requested.clone())?
-        .legacy_projection(&requested)
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(windows))]
