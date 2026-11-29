@@ -35,9 +35,20 @@ export async function copyTextToClipboard(
 		else showToast(message);
 		return true;
 	} catch {
-		const message = options?.errorMessage ?? t("common.copyToClipboardFailed");
-		if (paneId) showErrorToast(message, { paneId });
-		else showErrorToast(message);
+		showCopyFailure(options);
 		return false;
 	}
+}
+
+/**
+ * Show the shared clipboard failure message. Copy controls that confirm a
+ * successful copy in place (`useCopyFeedback`'s check icon) call this alone,
+ * so the failure still reads the same as every other copy action.
+ */
+export function showCopyFailure(
+	options?: Pick<CopyTextToClipboardOptions, "errorMessage" | "paneId">,
+): void {
+	const message = options?.errorMessage ?? t("common.copyToClipboardFailed");
+	if (options?.paneId) showErrorToast(message, { paneId: options.paneId });
+	else showErrorToast(message);
 }

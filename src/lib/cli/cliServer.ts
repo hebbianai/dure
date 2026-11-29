@@ -238,11 +238,6 @@ export async function startCliServer(
         const result = await handleCliBrowserPresentation(params, reqId);
         if (!result) return;
         await completeCliRequest(reqId, result, "browser.present");
-      } else if (action === "comment") {
-        // Checkpoint feature retired 2026-08-27 (user: the line was never
-        // read; agent self-narration duplicates the attention authority).
-        // Accept-and-drop keeps older installed CLIs harmless; remove the
-        // action after 2026-09.
       } else if (action === "activity") handleActivity(params);
       else if (action === "hooks" || action === "hooks.claude")
         handleHookState(params);

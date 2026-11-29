@@ -5,6 +5,7 @@ import {
 	type ProgramStatusNoticeKind,
 	programStatusNotice,
 } from "@/lib/agents/programStatus";
+import { programStatusAppLabel } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 
@@ -24,8 +25,10 @@ function noticeLabel(kind: ProgramStatusNoticeKind): string {
 }
 
 /** Program text never appears without saying who wrote it, so a status a
- * program prints cannot pass for Dure's own guidance. */
-function noticeDescription({ app, message }: ProgramStatusNotice): string {
+ * program prints cannot pass for Dure's own guidance. The author reads by
+ * its provider's name when the provider table knows its token. */
+function noticeDescription({ app: token, message }: ProgramStatusNotice): string {
+	const app = token === undefined ? undefined : programStatusAppLabel(token);
 	if (message === undefined) {
 		return app
 			? t("agents.programStatus.reportedBy", { app })
@@ -55,11 +58,14 @@ export function ProgramStatusNoticeBadge({
 }
 
 /** What the program in this terminal says it needs, beside the Host-owned
- * agent glyph. It stays the program's own report: it never becomes Host
- * attention or a notification, and the next-up list repeats its words only on
- * a row Host attention already put there (NextUpChip). The Spaces row and
- * heading rollup repeat a waiting report, attributed, so a pane out of sight
- * can be noticed while the app is in use (#408). */
+ * agent glyph. The badge is the program's own report. The Host turns it into
+ * attention only for a dialog no provider report covers that outlasts its
+ * grace (`input_required` with the reason `terminal_dialog`), and that wait,
+ * not this badge, is what lists and notifications read. The next-up list
+ * repeats the program's words only on a row Host attention already put there
+ * (NextUpChip). The Spaces row and heading rollup repeat a waiting report,
+ * attributed, so a pane out of sight can be noticed while the app is in use
+ * (#408). */
 export function ProgramStatusBadge({
 	runtime,
 }: {

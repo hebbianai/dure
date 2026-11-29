@@ -567,6 +567,10 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 			: {}),
 		...(approvalRequest ? { approvalRequest } : {}),
 		...(heldPrompts ? { heldPrompts } : {}),
+		...(value.attention === "input_required" &&
+		value.inputReason === "terminal_dialog"
+			? { inputReason: "terminal_dialog" as const }
+			: {}),
 	};
 }
 

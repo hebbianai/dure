@@ -516,6 +516,7 @@ dure schedule set <schedule-id> --disabled --expected-revision <revision> \
   --idempotency-key <stable-key> --backend devbox --json
 dure schedule delete <schedule-id> --expected-revision <revision> \
   --idempotency-key <stable-key> --backend devbox --json
+dure schedule prune <schedule-id> --backend devbox [--yes] [--json]
 ```
 
 To pause a schedule, use `schedule set --disabled`, and resume it with
@@ -568,6 +569,15 @@ decision fails with `schedule_claude_project_trust_required`; bypass approvals
 does not grant folder trust. Never automatically answer a trust or arbitrary
 startup prompt. After the user resolves it, use a new run-once key or the next
 scheduled occurrence.
+
+`schedule prune` lists the schedule's idle Runs: started, no report yet, and no
+turn running, such as a Run stuck at a provider startup prompt, a sign-in or a
+usage limit, or one that finished without reporting. It changes nothing until
+`--yes`, which stops each listed Run the way `dure stop` does and keeps its
+workspace. Working, sleeping and unobserved Runs are left alone and counted; run
+it again for Runs whose status was not observed in time. Disable the schedule
+first if it should launch no more Runs. It needs
+`schedule.runtime_observation_v1`. Exit 0 means every listed stop succeeded.
 
 `schedule runs` and `schedule inspect` include current runtime attention and exact
 session/workspace IDs when the backend supports `schedule.runtime_observation_v1`.

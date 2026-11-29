@@ -147,6 +147,50 @@ describe("deriveAttentionResolution", () => {
     expect(r.consumedArms).toEqual(["sess-a"]);
   });
 
+  it("announces a provider approval that replaces the Host's wait for a terminal dialog", () => {
+    const running = { lifecycle: "running" as const, activity: "waiting" as const };
+    const dialog = {
+      ...running,
+      attention: "input_required" as const,
+      attentionId: "attention-5",
+      inputReason: "terminal_dialog" as const,
+    };
+    const asked = { ...running, attention: "input_required" as const, attentionId: "attention-5" };
+    const approval = {
+      ...running,
+      attention: "approval_required" as const,
+      attentionId: "attention-9",
+    };
+    const raised = deriveAttentionResolution(
+      prev({ a: "working" }),
+      [src("a", { heuristic: "waiting", hmux: dialog })],
+      {},
+    );
+    expect(raised.bumps).toEqual([{ agentId: "a", kind: "input" }]);
+    const replaced = deriveAttentionResolution(
+      prev({ a: "input" }),
+      [src("a", { heuristic: "waiting", hmux: approval })],
+      {},
+      { approvalSignatures: raised.approvalSignatures },
+    );
+    expect(replaced.displayStates.a).toBe("blocked");
+    expect(replaced.bumps).toEqual([{ agentId: "a", kind: "approval" }]);
+
+    // A question the provider asked and then an approval stay one episode.
+    const question = deriveAttentionResolution(
+      prev({ a: "working" }),
+      [src("a", { heuristic: "waiting", hmux: asked })],
+      {},
+    );
+    const followed = deriveAttentionResolution(
+      prev({ a: "input" }),
+      [src("a", { heuristic: "waiting", hmux: approval })],
+      {},
+      { approvalSignatures: question.approvalSignatures },
+    );
+    expect(followed.bumps).toEqual([]);
+  });
+
   it("provider 사건發 input_required는 그대로 알린다 (턴 사실)", () => {
     const r = deriveAttentionResolution(
       prev({ a: "working" }),

@@ -384,6 +384,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         }
     }
 
@@ -407,6 +408,7 @@ mod tests {
                 .map(|text| ProviderTranscriptEntry {
                     role: ConversationTurnRole::Agent,
                     text: (*text).to_string(),
+                    attachments: Vec::new(),
                 })
                 .collect(),
         }

@@ -43,7 +43,7 @@ impl TerminalReplay {
             working_directory: self.working_directory.as_ref(),
             execution_location: self.execution_location.as_ref(),
             agent_identity: self.agent_identity.as_ref(),
-            agent_runtime_state: self.agent_runtime_state.as_ref(),
+            agent_runtime_state: self.agent_runtime_state(),
             controller_input_pending: Some(self.has_pending_controller_input()),
             semantic_idle_ms: self.semantic_idle_ms_at(now),
             provider_conversation_identity: self.provider_conversation_identity.as_ref(),

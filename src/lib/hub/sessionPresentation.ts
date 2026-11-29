@@ -55,6 +55,11 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** The agent waits on a dialog its program shows in its terminal, which
+	 * its provider never asked about (the Host's `input_required` with the
+	 * reason `terminal_dialog`). It is answered in that terminal, not with a
+	 * reply. Absent otherwise and from older desktops. */
+	readonly terminalDialog?: true;
 }
 
 /** The Agent a row shows and who manages it, as the relation owner says. */
@@ -70,6 +75,7 @@ export function sessionPresentation(
 		readonly approval?: PendingApproval;
 		readonly notificationsMuted?: boolean;
 		readonly continuesAtMs?: number;
+		readonly terminalDialog?: boolean;
 	},
 	git?: {
 		readonly ahead: number;
@@ -113,5 +119,6 @@ export function sessionPresentation(
 			? { managerSessionId: relation.managerSessionId }
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
+		...(row.terminalDialog ? { terminalDialog: true as const } : {}),
 	};
 }

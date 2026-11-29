@@ -2959,18 +2959,36 @@ async function cmdWorkspace(opts) {
   );
 }
 
-/** Reports `dure stop` from the app's answer. An Agent the app does not
- * present, or any Agent on a host without the app, continues through its
- * backend Run record. */
-async function reportAgentStop(name, opts, receipt, httpOk) {
-  const { agentStopReport, collectRunRecordStop, formatAgentStopReport, stopsRunRecord } =
-    await import("./lib/agent-stop-command.mjs");
-  const report = stopsRunRecord(receipt, opts)
-    ? agentStopReport(await collectRunRecordStop({ selector: name, appReceipt: receipt,
-      resolveBackend: () => backendProfileQueryContext(
-        opts.backend === undefined ? {} : { backendSpecified: true, backend: opts.backend }) }), true)
-    : agentStopReport(receipt, httpOk);
-  const output = opts.json ? JSON.stringify(report) : formatAgentStopReport(report, name);
+/** The app refuses a stop without confirm, so a script passes --yes and an
+ * interactive terminal asks here first. */
+async function confirmAgentStop(selector) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    fail("dure stop is destructive. Non-interactive execution requires --yes.");
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  // Ctrl-D (close) never settles the question and readline swallows Ctrl-C
+  // without a listener, so both read as an empty answer, which cancels.
+  const answer = await new Promise((resolve) => {
+    rl.on("close", () => resolve(""));
+    rl.on("SIGINT", () => {
+      rl.close();
+      resolve("");
+    });
+    void rl.question(`Stop the provider for session '${selector}'? [y/N] `).then(resolve);
+  });
+  rl.close();
+  if (!/^y(es)?$/i.test(String(answer).trim())) fail("Stopping was cancelled.");
+}
+
+/** `dure stop` and its `dure hmux stop` alias. */
+async function cmdStop(opts) {
+  const { agentStopRequest, collectAgentStop, formatAgentStopReport } = await import("./lib/agent-stop-command.mjs");
+  const request = agentStopRequest(opts);
+  if (!opts.yes) await confirmAgentStop(request.selector);
+  const report = await collectAgentStop({ ...request, appServer: loadServer(),
+    resolveBackend: () => backendProfileQueryContext(
+      opts.backend === undefined ? {} : { backendSpecified: true, backend: opts.backend }) });
+  const output = opts.json ? JSON.stringify(report) : formatAgentStopReport(report, request.selector);
   (opts.json || report.ok ? process.stdout : process.stderr).write(`${output}\n`);
   if (!report.ok) process.exitCode = 1;
 }
@@ -3036,8 +3054,7 @@ async function cmdHmux(sub, opts) {
     action !== "attach" &&
     action !== "upgrade" &&
     action !== "rehost" &&
-    action !== "convert" &&
-    action !== "stop"
+    action !== "convert"
   ) {
     process.stdout.write(
       "dure hmux attach --name <exact-name> [--space-id ID] [--desktop-id ID (deprecated)] [--target-panel-id ID]\n" +
@@ -3081,35 +3098,7 @@ async function cmdHmux(sub, opts) {
   ) {
     fail("--permission-mode must be default or skip_permissions.");
   }
-  // A3: stop은 파괴적 라우트 — 서버가 confirm 없이는 428로 거절한다.
-  // 대화형이면 확인을 받고, 스크립트에서는 --yes 를 명시하게 한다.
-  if (action === "stop" && !opts.yes) {
-    if (process.stdin.isTTY && process.stdout.isTTY) {
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      // Ctrl-D(close)는 question promise가 영원히 안 풀리고, Ctrl-C(SIGINT)는
-      // 리스너가 없으면 readline이 삼킨다 — 둘 다 빈 답(=취소)으로 수렴시킨다.
-      const answer = await new Promise((resolve) => {
-        rl.on("close", () => resolve(""));
-        rl.on("SIGINT", () => {
-          rl.close();
-          resolve("");
-        });
-        void rl
-          .question(`Stop the provider for session '${name}'? [y/N] `)
-          .then(resolve);
-      });
-      rl.close();
-      if (!/^y(es)?$/i.test(String(answer).trim())) fail("Stopping was cancelled.");
-    } else {
-      fail("hmux stop is destructive. Non-interactive execution requires --yes.");
-    }
-  }
   const srv = loadServer();
-  if (!srv && action === "stop") {
-    // A headless host runs no app, so nothing there presents the Agent.
-    const { appServerMissingReceipt } = await import("./lib/agent-stop-command.mjs");
-    return await reportAgentStop(name, opts, appServerMissingReceipt(), false);
-  }
   if (!srv) {
     fail(`The app server was not found. Hmux pane ${action} requires the Dure app to be running.`);
   }
@@ -3131,8 +3120,6 @@ async function cmdHmux(sub, opts) {
   if (opts.agentName) body.agentName = opts.agentName;
   if (opts.confirmRestart) body.confirmRestart = true;
 
-  if (action === "stop") body.confirm = true;
-
   const res = await loopbackFetch(`http://127.0.0.1:${srv.port}/hmux/${action}`, {
     method: "POST",
     headers: {
@@ -3142,7 +3129,6 @@ async function cmdHmux(sub, opts) {
     body: JSON.stringify(body),
   }).catch((error) => fail(`App server request failed: ${error.message}`));
   const receipt = await res.json().catch(() => null);
-  if (action === "stop") return await reportAgentStop(name, opts, receipt, res.ok);
   const permissionRelaunch = receipt?.permissionModeRelaunch;
   if (permissionRelaunch?.outcome === "preview") {
     if (opts.json) {
@@ -3362,62 +3348,33 @@ function cmdOrch(sub) {
 
 async function cmdSchedule(sub, opts) {
   const { runScheduleCli } = await import("./lib/schedule-cli.mjs");
-  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail });
+  const stopAgent = async (selector, backend) => {
+    const { collectAgentStop } = await import("./lib/agent-stop-command.mjs");
+    return collectAgentStop({ selector, appServer: loadServer(), resolveBackend: async () => backend });
+  };
+  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, stopAgent });
 }
 
-// ---------- hooks (Claude Code SessionStart 훅 등록/해제) ----------
-// beads(bd prime)와 같은 메커니즘: settings.json의 SessionStart에
-// `dure checkpoint --hook-json`을 등록해, Dure pane 안에서 뜨는 에이전트가
-// 체크포인트 규율(현재 값 + 갱신 방법)을 세션 시작에 주입받게 한다.
-// 훅 커맨드 자체가 pane 밖에서는 침묵하므로 전역 등록이 안전하다.
-// 편집은 additive: 다른 훅(bd prime 등)은 절대 건드리지 않고, 제거는
-// 정확히 이 커맨드 항목만 걷어낸다(설치/삭제 대칭).
+// ---------- hooks (retired SessionStart hook removal) ----------
+// Before 2026-08-27, `dure hooks install` registered `dure checkpoint
+// --hook-json` as a SessionStart hook. The checkpoint feature is retired and
+// that command now prints `{}`, so registrations left behind stay quiet; this
+// only removes them. Removal is additive-safe: it drops exactly this command's
+// entries and never touches another tool's hooks.
 
 const DURE_HOOK_COMMAND = "dure checkpoint --hook-json";
 
-/** provider별 훅 파일 어댑터 — 실물로 검증된 형식만 담는다:
- *  claude(~/.claude/settings.json)와 codex 0.129+(~/.codex/hooks.json,
- *  matcher "startup|resume|clear", 출력 계약은 Claude와 동일 JSON — bd
- *  codex-hook 실물로 확인). gemini 등은 컨텍스트 주입 계약이 검증되는
- *  대로 항목 추가로 끝난다. 편집은 additive — 타 도구 훅 불가침. */
+/** Every provider hook file the retired installer wrote to. */
 const HOOK_PROVIDERS = [
-  {
-    id: "claude",
-    label: "Claude Code",
-    directory: ".claude",
-    file: "settings.json",
-    entry: {
-      matcher: "",
-      hooks: [{ type: "command", command: DURE_HOOK_COMMAND }],
-    },
-  },
-  {
-    id: "codex",
-    label: "Codex",
-    directory: ".codex",
-    file: "hooks.json",
-    entry: {
-      matcher: "startup|resume|clear",
-      hooks: [{ type: "command", command: DURE_HOOK_COMMAND }],
-    },
-  },
-  {
-    // Gemini CLI: 같은 중첩 스키마의 hooks.SessionStart. additionalContext
-    // 주입은 공식 훅 레퍼런스 + gemini-cli#15413(PR #15746로 수정)으로
-    // 확인. 파일이 훅 전용이 아니라 일반 settings.json이므로 additive
-    // 편집이 특히 중요하다(theme·계정 설정과 동거).
-    id: "gemini",
-    label: "Gemini",
-    directory: ".gemini",
-    file: "settings.json",
-    entry: {
-      hooks: [{ type: "command", command: DURE_HOOK_COMMAND }],
-    },
-  },
+  { id: "claude", label: "Claude Code", directory: ".claude", file: "settings.json" },
+  { id: "codex", label: "Codex", directory: ".codex", file: "hooks.json" },
+  // Gemini keeps hooks in its general settings.json beside theme and account
+  // settings, so only the hook entry itself may change.
+  { id: "gemini", label: "Gemini", directory: ".gemini", file: "settings.json" },
 ];
 
-/** claude는 이 앱의 1차 provider라 항상 대상. 그 외는 해당 CLI의 설정
- *  디렉터리가 있을 때만 — 없는 도구의 설정 트리를 만들어주지 않는다. */
+/** Claude was always a target. The others only when their settings directory
+ * exists, so removal never reports on a tool that is not installed. */
 function providerPresent(provider, opts) {
   if (provider.id === "claude") return true;
   const base = opts.global ? homedir() : process.cwd();
@@ -3446,18 +3403,6 @@ function dureHookRegistered(settings) {
   );
 }
 
-function installProviderHook(provider, opts) {
-  const target = providerHookPath(provider, opts);
-  const settings = readHookSettings(target);
-  if (dureHookRegistered(settings)) return { changed: false, target };
-  settings.hooks = settings.hooks ?? {};
-  settings.hooks.SessionStart = settings.hooks.SessionStart ?? [];
-  settings.hooks.SessionStart.push(provider.entry);
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, `${JSON.stringify(settings, null, 2)}\n`);
-  return { changed: true, target };
-}
-
 function uninstallProviderHook(provider, opts) {
   const target = providerHookPath(provider, opts);
   const settings = readHookSettings(target);
@@ -3477,38 +3422,6 @@ function uninstallProviderHook(provider, opts) {
 }
 
 function cmdHooks(sub, opts) {
-  if (sub === "status" || !sub) {
-    for (const provider of HOOK_PROVIDERS) {
-      if (!providerPresent(provider, opts)) {
-        process.stdout.write(`Skipped (not installed) ${provider.label}\n`);
-        continue;
-      }
-      const target = providerHookPath(provider, opts);
-      const registered = dureHookRegistered(readHookSettings(target));
-      process.stdout.write(
-        `${registered ? "\x1b[32m✓ Registered\x1b[0m" : "Not registered"} ${provider.label} — ${target}\n`,
-      );
-    }
-    return;
-  }
-  if (sub === "install") {
-    for (const provider of HOOK_PROVIDERS) {
-      if (!providerPresent(provider, opts)) {
-        process.stdout.write(`Skipped (not installed): ${provider.label}\n`);
-        continue;
-      }
-      const { changed, target } = installProviderHook(provider, opts);
-      process.stdout.write(
-        changed
-          ? `\x1b[32m✓\x1b[0m Registered ${provider.label} SessionStart hook: ${target}\n`
-          : `Already registered (${provider.label}): ${target}\n`,
-      );
-    }
-    process.stdout.write(
-      "  Sessions started inside Dure panes receive the SessionStart hook context.\n",
-    );
-    return;
-  }
   if (sub === "uninstall") {
     for (const provider of HOOK_PROVIDERS) {
       if (!providerPresent(provider, opts)) continue;
@@ -3521,7 +3434,9 @@ function cmdHooks(sub, opts) {
     }
     return;
   }
-  process.stdout.write("dure hooks <install|uninstall|status> [--global]\n");
+  process.stdout.write(
+    "dure hooks uninstall [--global]   Remove the checkpoint SessionStart hook older CLIs installed\n",
+  );
 }
 
 // ---------- doctor (에이전트 환경 의존성 상태) ----------
@@ -3575,9 +3490,6 @@ async function terminalLaunchIntegrationDependency() {
 }
 
 async function cmdEnvironmentDoctor(opts) {
-  // Checkpoint discipline hooks retired 2026-08-27 — the SessionStart hook
-  // now emits a no-op; doctor no longer nags anyone to install it.
-  const hookDependencies = [];
   // Every shipped skill (cli/skills/<name>) on every present provider, via
   // the same inspectSkills() cmdSkills' `status` uses. dure-orchestration is
   // deliberately excluded: inspectSkills reports it in `external`, but this
@@ -3650,7 +3562,6 @@ async function cmdEnvironmentDoctor(opts) {
               : null,
         })),
       },
-      ...hookDependencies,
       await terminalLaunchIntegrationDependency(),
       {
         id: "dure-skills",
@@ -4337,9 +4248,9 @@ Usage:
   dure wait <name> [--timeout S] [--json]   Observe the next Host-reported response end
   dure wait --operation-id ID [--json]    Wait for a run request, not its response
   dure wait --task ID --dispatch ID --generation N [--json]   Wait for delegated task completion
-  dure hooks install [--global]    Install SessionStart hooks (also: uninstall/status)
+  dure hooks uninstall [--global]  Remove the checkpoint SessionStart hook older CLIs installed
   dure install --global            Install this app channel's immutable CLI for login shells
-  dure doctor [--json]             Check agent dependencies, hooks and skills
+  dure doctor [--json]             Check agent integrations and skills
   dure feedback [text...] [--kind bug|idea|other] [--contact <value>] [--json] [--yes]
                                       Send a report the same way the in-app dialog does
                                       Text from arguments, else stdin, else $EDITOR when interactive
@@ -5106,7 +5017,7 @@ async function main() {
       process.stdout.write(`${AGENT_STOP_HELP}\n`);
       return;
     }
-    return await cmdHmux("stop", stopOptions);
+    return await cmdStop(stopOptions);
   }
   let opts;
   opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);
@@ -5226,8 +5137,9 @@ async function main() {
   if ((cmd === "checkpoint" || cmd === "comment") && opts.hookJson) {
     // Checkpoint feature retired 2026-08-27 — the line was never read, and
     // agent self-narration duplicates the attention authority. Registered
-    // SessionStart hooks keep calling this until uninstalled; a valid no-op
-    // JSON keeps every provider quiet (Gemini requires parseable stdout).
+    // SessionStart hooks keep calling this until `dure hooks uninstall`; a
+    // valid no-op JSON keeps every provider quiet (Gemini requires parseable
+    // stdout).
     process.stdout.write("{}\n");
     return;
   }

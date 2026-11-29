@@ -13,8 +13,8 @@ export DURE_QA_WORK_COMPOSER_QUEUE_API_PORT="$port"
 export DURE_QA_WORK_COMPOSER_QUEUE_PROOF=$(uuidgen | tr '[:upper:]' '[:lower:]')
 export DURE_QA_CLIENT="scripts/qa/work-composer-queue-client.mjs"
 export DURE_QA_HOME_SETUP="scripts/qa/work-composer-queue-home-setup.mjs"
-export DURE_QA_NAME="Work detail sends to a working terminal agent in WKWebView"
-export DURE_QA_ARTIFACT_NAME="work-composer-queue"
+export DURE_QA_NAME="${DURE_QA_NAME:-Work detail sends to a working terminal agent in WKWebView}"
+export DURE_QA_ARTIFACT_NAME="${DURE_QA_ARTIFACT_NAME:-work-composer-queue}"
 export DURE_QA_UNIQUE_APP_CHANNEL=1
 export DURE_QA_LAYER="background"
 export DURE_QA_WINDOW_URL="index.html?qaWorkComposerQueue=$DURE_QA_WORK_COMPOSER_QUEUE_PROOF"

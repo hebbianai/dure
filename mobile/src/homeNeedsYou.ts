@@ -93,7 +93,7 @@ function cardAction(
 		"needs-you__action",
 		exited
 			? t("sessionInfo.action")
-			: card.status === "input"
+			: card.status === "input" && !card.view.terminalDialog
 				? t("home.needsYou.reply")
 				: t("home.needsYou.open"),
 	);
@@ -121,7 +121,9 @@ function renderCard(
 	const ask = element("p", "needs-you__ask");
 	ask.textContent = approval
 		? t("chat.approval.title", { tool: approval.request.toolName })
-		: needsPersonText(card.status);
+		: card.status === "input" && view.terminalDialog
+			? t("home.needsYou.dialog")
+			: needsPersonText(card.status);
 	const open = cardAction(card, actions);
 
 	// A card the person answers elsewhere is one line: what it waits for, and

@@ -201,7 +201,7 @@ function parseBackendPayload(value, action, scheduleId) {
   return { schedule: value.schedule };
 }
 
-function errorReport(action, code, observedAtMs, durationMs, details = {}) {
+export function errorReport(action, code, observedAtMs, durationMs, details = {}) {
   const { deadlineMs = DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS, ...error } = details;
   return {
     schemaVersion: SCHEDULE_CLIENT_SCHEMA_VERSION,
@@ -574,7 +574,8 @@ const PROVIDER_LOGIN_UNAVAILABLE = new Set([
   "claude_conversation_credential_unavailable",
 ]);
 
-function occurrenceStatus(occurrence) {
+/** One line on where an occurrence's launch, runtime and report stand. */
+export function occurrenceStatus(occurrence) {
   if (occurrence.run?.completed) return "Report received";
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {
