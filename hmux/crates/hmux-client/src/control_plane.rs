@@ -1,6 +1,6 @@
 use crate::{
     AgentIdentityDescriptor, AgentRuntimeStateDescriptor, ClientError, ExecutionLocationDescriptor,
-    LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions,
+    LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions, ProcessLoadDescriptor,
     ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor, ScreenSnapshotProfile,
     SessionDescriptor, SessionLifecycle, SessionSelector, WorkingDirectoryDescriptor,
 };
@@ -70,6 +70,7 @@ pub struct SessionInspection {
     pub controller_input_pending: Option<bool>,
     pub semantic_idle_ms: Option<String>,
     pub provider_conversation_identity: Option<Box<ProviderConversationIdentityDescriptor>>,
+    pub process_load: Option<ProcessLoadDescriptor>,
     pub recovered_presentation: Option<Box<RecoveredPresentationDescriptor>>,
     #[serde(skip)]
     probe: Option<SessionProbeStatus>,
@@ -86,6 +87,7 @@ struct SessionProbeObservation {
     controller_input_pending: Option<bool>,
     semantic_idle_ms: Option<String>,
     provider_conversation_identity: Option<Box<ProviderConversationIdentityDescriptor>>,
+    process_load: Option<ProcessLoadDescriptor>,
     recovered_presentation: Option<Box<RecoveredPresentationDescriptor>>,
 }
 
@@ -101,6 +103,7 @@ impl From<SessionProbeStatus> for SessionProbeObservation {
             controller_input_pending: None,
             semantic_idle_ms: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
         }
     }
@@ -300,6 +303,7 @@ fn try_probe_local_session_observation_until(
                 .initial_snapshot
                 .provider_conversation_identity
                 .clone();
+            let process_load = attachment.initial_snapshot.process_load;
             let recovered_presentation = attachment.initial_snapshot.recovered_presentation.clone();
             let _ = observer.detach();
             let status = if !same_generation {
@@ -322,6 +326,7 @@ fn try_probe_local_session_observation_until(
                 controller_input_pending,
                 semantic_idle_ms,
                 provider_conversation_identity,
+                process_load,
                 recovered_presentation,
             })
         }
@@ -435,6 +440,9 @@ fn inspection_from_observation(
         provider_conversation_identity: observation
             .as_ref()
             .and_then(|observation| observation.provider_conversation_identity.clone()),
+        process_load: observation
+            .as_ref()
+            .and_then(|observation| observation.process_load),
         recovered_presentation: observation
             .and_then(|observation| observation.recovered_presentation),
         probe,

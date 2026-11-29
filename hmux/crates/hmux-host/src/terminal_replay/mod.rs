@@ -20,6 +20,7 @@ mod ghostty_state_projection;
 #[cfg(feature = "ghostty-core-proof")]
 mod history_find;
 mod osc_scanner;
+mod process_load;
 mod program_status;
 mod tab_stop_repaint;
 mod terminal_core;
@@ -51,6 +52,7 @@ pub use agent_runtime::{
 use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
 pub use execution_location::ExecutionLocationObservation;
+pub use process_load::ProcessLoadObservation;
 use std::time::{Duration, Instant};
 pub use tab_stop_repaint::home_column_after_tab_stops;
 use terminal_dialog::SignInConfirmation;
@@ -499,6 +501,7 @@ pub struct TerminalReplay {
     /// newer work is reported. See `completion_ends_submitted_over_turn`.
     submitted_over_work_id: Option<String>,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
+    process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
     #[cfg(feature = "ghostty-core-proof")]
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
@@ -855,6 +858,7 @@ impl TerminalReplay {
             report_causality: None,
             submitted_over_work_id: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
@@ -908,6 +912,7 @@ impl TerminalReplay {
             report_causality: None,
             submitted_over_work_id: None,
             provider_conversation_identity: None,
+            process_load: None,
             recovered_presentation: None,
             pending_controller_input: PendingControllerInput::None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
@@ -1186,6 +1191,13 @@ impl TerminalReplay {
         });
         self.execution_location = Some(projection);
         Ok(changed)
+    }
+
+    /// Keeps the latest load reading. Load is pulled with snapshots, never
+    /// broadcast, so a reading changing every window costs no subscriber
+    /// traffic.
+    pub fn observe_process_load(&mut self, observation: ProcessLoadObservation) {
+        self.process_load = Some(observation);
     }
 
     pub fn observe_agent_identity(

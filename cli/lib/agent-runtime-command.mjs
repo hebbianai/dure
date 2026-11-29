@@ -5,6 +5,7 @@ import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol
 import {
   agentRuntimeHibernateBody,
   agentRuntimeIdleConfigureBody,
+  agentRuntimeRepairTarget,
   agentRuntimeTransitionBody,
   agentRuntimeWakeBody,
   agentRuntimeWakeTarget,
@@ -252,6 +253,8 @@ export function formatAgentRuntimeCommand(report) {
   }
   const profile = report.result.receipt?.authority?.interactionProfile;
   const wakeTarget = agentRuntimeWakeTarget(report.result);
+  const repair = agentRuntimeRepairTarget(report.result);
+  const failure = repair && report.result.targetFailure;
   return [
     `${report.agentId}: ${wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
@@ -262,6 +265,8 @@ export function formatAgentRuntimeCommand(report) {
     ...(report.result.receipt?.selectionRevision ? [`Selection revision: ${report.result.receipt.selectionRevision}`] : []),
     ...(report.result.journalRevision ? [`Journal revision: ${report.result.journalRevision}`] : []),
     ...(wakeTarget ? [`Wake: dure runtime wake ${report.agentId} --operation-id ${wakeTarget.operationId} --expected-revision ${wakeTarget.expectedJournalRevision}${backendOption}`] : []),
+    ...(failure ? [`Target failed: ${failure.kind}${failure.providerCode ? ` (${failure.providerCode})` : ""}`] : []),
+    ...(repair ? [`Recover: dure runs resume ${report.agentId}${backendOption}`] : []),
     `Request: ${report.requestId}`,
   ].join("\n");
 }

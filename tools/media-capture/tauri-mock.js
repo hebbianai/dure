@@ -1184,10 +1184,6 @@
         return "";
       case "session_cwd":
         return terminalCwds.get(args?.id) ?? "";
-      case "session_execution_target":
-      case "session_hmux":
-      case "session_hmux_projection":
-        return null;
       case "session_output_resume":
         {
           const latestEndOffset = terminalSnapshotOffsets.get(args?.id) ?? 0;

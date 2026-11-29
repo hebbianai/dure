@@ -268,11 +268,12 @@ pub use observer::{
     AuthorizationProofReference, ExecutionLocation, ExecutionLocationDescriptor,
     ExecutionLocationSource, LocalSessionObserver, ObserverAttachOptions, ObserverAttachment,
     ObserverEvent, ObserverExit, ObserverInterrupt, ObserverLifecycle, ObserverMutationHandle,
-    ObserverNegotiation, OutputDeltaDescriptor, ProviderConversationIdentityDescriptor,
-    ProviderConversationIdentitySource, RecoveredPresentationDescriptor, ReplayGapDescriptor,
-    ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor, WorkingDirectoryDescriptor,
-    WorkingDirectorySource, project_agent_identity, project_agent_runtime_state,
-    project_provider_conversation_identity, project_working_directory_projection,
+    ObserverNegotiation, OutputDeltaDescriptor, ProcessLoadDescriptor,
+    ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource,
+    RecoveredPresentationDescriptor, ReplayGapDescriptor, ScreenSnapshotDescriptor,
+    ScreenSnapshotProfileDescriptor, WorkingDirectoryDescriptor, WorkingDirectorySource,
+    project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
+    project_working_directory_projection,
 };
 #[cfg(feature = "local-runtime")]
 pub use report_agent_state::ManagedAgentStateReporter;

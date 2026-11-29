@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 /// separately. A client then meets a daemon that answers the connect, cannot
 /// decode the frame, and closes — a version mismatch wearing the costume of a
 /// transport hiccup.
-const PROTOCOL_VERSION: u32 = 8;
+const PROTOCOL_VERSION: u32 = 9;
 const REQUEST_MAGIC: &[u8; 4] = b"HPSQ";
 const RESPONSE_MAGIC: &[u8; 4] = b"HPSP";
 /// Sent by the server the moment it accepts, before it reads anything.
@@ -48,13 +48,16 @@ const REQUEST_SNAPSHOT: u8 = 2;
 const REQUEST_FOREGROUND: u8 = 3;
 const REQUEST_FRESH_SNAPSHOT: u8 = 4;
 const REQUEST_COMPLETE_SNAPSHOT: u8 = 5;
+const REQUEST_TREE_USAGE: u8 = 6;
 const STATUS_NONE: u8 = 0;
 const STATUS_AGENT: u8 = 1;
 const STATUS_UNAVAILABLE: u8 = 2;
 const STATUS_SNAPSHOT: u8 = 3;
 const STATUS_FOREGROUND: u8 = 4;
+const STATUS_TREE_USAGE: u8 = 5;
 const AGENT_PAYLOAD_BYTES: usize = 16;
 const FOREGROUND_PAYLOAD_BYTES: usize = 16;
+const TREE_USAGE_PAYLOAD_BYTES: usize = 12;
 const MAX_PS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PROCESS_RECORDS: usize = 131_072;
 const MAX_COMMAND_BYTES: usize = 64 * 1024;
@@ -295,6 +298,17 @@ pub struct ForegroundProcess {
     pub start_time: u64,
 }
 
+/// What one process tree is using, read when it was asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessTreeUsage {
+    /// Live processes in the tree, its root included.
+    pub process_count: u32,
+    /// CPU time the live processes have used, plus what the descendants they
+    /// already reaped used. Reaping moves a child's time into its parent, so
+    /// the total only drops when a process leaves the tree some other way.
+    pub cpu_time: Duration,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessRecord {
     pub pid: u32,
@@ -437,6 +451,19 @@ impl SharedProcessSampler {
         match self.exchange(SamplerRequest::Foreground(root_pid))? {
             PeerOutcome::Answered(response) => self.validate_foreground_response(response),
             PeerOutcome::Unusable(state) => state.foreground_process(root_pid),
+        }
+    }
+
+    /// The size and CPU time of the process tree under `root_pid`, from the
+    /// shared census's parent links and each member's own counters. `None`
+    /// when the root is no longer running.
+    pub fn process_tree_usage(&self, root_pid: u32) -> io::Result<Option<ProcessTreeUsage>> {
+        if root_pid == 0 {
+            return Ok(None);
+        }
+        match self.exchange(SamplerRequest::TreeUsage(root_pid))? {
+            PeerOutcome::Answered(response) => Self::validate_tree_usage_response(response),
+            PeerOutcome::Unusable(state) => state.process_tree_usage(root_pid),
         }
     }
 
@@ -637,9 +664,9 @@ impl SharedProcessSampler {
                 io::ErrorKind::InvalidData,
                 "shared process sampler returned a snapshot for an agent request",
             )),
-            SamplerResponse::Foreground(_) => Err(io::Error::new(
+            SamplerResponse::Foreground(_) | SamplerResponse::TreeUsage(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "shared process sampler returned a foreground process for an agent request",
+                "shared process sampler returned the wrong result for an agent request",
             )),
         }
     }
@@ -651,12 +678,13 @@ impl SharedProcessSampler {
                 io::ErrorKind::WouldBlock,
                 "shared process sampler is temporarily unavailable",
             )),
-            SamplerResponse::None | SamplerResponse::Agent(_) | SamplerResponse::Foreground(_) => {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "shared process sampler returned an agent result for a snapshot request",
-                ))
-            }
+            SamplerResponse::None
+            | SamplerResponse::Agent(_)
+            | SamplerResponse::Foreground(_)
+            | SamplerResponse::TreeUsage(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "shared process sampler returned the wrong result for a snapshot request",
+            )),
         }
     }
 
@@ -679,9 +707,30 @@ impl SharedProcessSampler {
                 }
                 Ok(Some(process))
             }
-            SamplerResponse::Agent(_) | SamplerResponse::Snapshot(_) => Err(io::Error::new(
+            SamplerResponse::Agent(_)
+            | SamplerResponse::Snapshot(_)
+            | SamplerResponse::TreeUsage(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "shared process sampler returned the wrong result for a foreground request",
+            )),
+        }
+    }
+
+    fn validate_tree_usage_response(
+        response: SamplerResponse,
+    ) -> io::Result<Option<ProcessTreeUsage>> {
+        match response {
+            SamplerResponse::None => Ok(None),
+            SamplerResponse::TreeUsage(usage) => Ok(Some(usage)),
+            SamplerResponse::Unavailable => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "shared process sampler is temporarily unavailable",
+            )),
+            SamplerResponse::Agent(_)
+            | SamplerResponse::Foreground(_)
+            | SamplerResponse::Snapshot(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "shared process sampler returned the wrong result for a tree usage request",
             )),
         }
     }
@@ -1038,6 +1087,11 @@ fn handle_connection(mut stream: UnixStream, sampler: &SharedSamplerState) {
             Ok(None) => SamplerResponse::None,
             Err(_) => SamplerResponse::Unavailable,
         },
+        SamplerRequest::TreeUsage(root_pid) => match sampler.process_tree_usage(root_pid) {
+            Ok(Some(usage)) => SamplerResponse::TreeUsage(usage),
+            Ok(None) => SamplerResponse::None,
+            Err(_) => SamplerResponse::Unavailable,
+        },
         SamplerRequest::Snapshot => match sampler.process_snapshot() {
             Ok(snapshot) => SamplerResponse::Snapshot(snapshot),
             Err(_) => SamplerResponse::Unavailable,
@@ -1193,6 +1247,7 @@ fn peer_uid(_stream: &UnixStream) -> Option<u32> {
 enum SamplerRequest {
     Agent(u32),
     Foreground(u32),
+    TreeUsage(u32),
     Snapshot,
     FreshSnapshot,
     CompleteSnapshot { required_pid: u32, max_age_ms: u32 },
@@ -1206,7 +1261,7 @@ impl SamplerRequest {
     /// within `IO_TIMEOUT`.
     fn response_budget(self) -> Duration {
         match self {
-            Self::Agent(_) | Self::Foreground(_) | Self::Snapshot => {
+            Self::Agent(_) | Self::Foreground(_) | Self::TreeUsage(_) | Self::Snapshot => {
                 OBSERVATION_SAMPLE_TIMEOUT + IO_TIMEOUT
             }
             Self::FreshSnapshot | Self::CompleteSnapshot { .. } => IO_TIMEOUT,
@@ -1233,6 +1288,10 @@ fn encode_request(request: SamplerRequest) -> [u8; REQUEST_BYTES] {
             bytes[8] = REQUEST_FOREGROUND;
             bytes[12..16].copy_from_slice(&root_pid.to_be_bytes());
         }
+        SamplerRequest::TreeUsage(root_pid) => {
+            bytes[8] = REQUEST_TREE_USAGE;
+            bytes[12..16].copy_from_slice(&root_pid.to_be_bytes());
+        }
         SamplerRequest::Snapshot => bytes[8] = REQUEST_SNAPSHOT,
         SamplerRequest::FreshSnapshot => bytes[8] = REQUEST_FRESH_SNAPSHOT,
         SamplerRequest::CompleteSnapshot {
@@ -1257,7 +1316,7 @@ fn decode_request(bytes: [u8; REQUEST_BYTES]) -> io::Result<SamplerRequest> {
         ));
     }
     match bytes[8] {
-        REQUEST_AGENT | REQUEST_FOREGROUND => {
+        REQUEST_AGENT | REQUEST_FOREGROUND | REQUEST_TREE_USAGE => {
             let root_pid = u32::from_be_bytes(bytes[12..16].try_into().unwrap());
             if root_pid == 0 {
                 return Err(io::Error::new(
@@ -1265,10 +1324,10 @@ fn decode_request(bytes: [u8; REQUEST_BYTES]) -> io::Result<SamplerRequest> {
                     "invalid process sampler root pid",
                 ));
             }
-            Ok(if bytes[8] == REQUEST_AGENT {
-                SamplerRequest::Agent(root_pid)
-            } else {
-                SamplerRequest::Foreground(root_pid)
+            Ok(match bytes[8] {
+                REQUEST_AGENT => SamplerRequest::Agent(root_pid),
+                REQUEST_FOREGROUND => SamplerRequest::Foreground(root_pid),
+                _ => SamplerRequest::TreeUsage(root_pid),
             })
         }
         REQUEST_SNAPSHOT => Ok(SamplerRequest::Snapshot),
@@ -1300,6 +1359,7 @@ enum SamplerResponse {
     None,
     Agent(AgentProcess),
     Foreground(ForegroundProcess),
+    TreeUsage(ProcessTreeUsage),
     Snapshot(ProcessSnapshot),
     Unavailable,
 }
@@ -1320,6 +1380,13 @@ fn encode_response(response: SamplerResponse) -> io::Result<Vec<u8>> {
             payload[4..8].copy_from_slice(&process.pid.to_be_bytes());
             payload[8..16].copy_from_slice(&process.start_time.to_be_bytes());
             (STATUS_FOREGROUND, payload)
+        }
+        SamplerResponse::TreeUsage(usage) => {
+            let cpu_nanos = u64::try_from(usage.cpu_time.as_nanos()).unwrap_or(u64::MAX);
+            let mut payload = vec![0_u8; TREE_USAGE_PAYLOAD_BYTES];
+            payload[..4].copy_from_slice(&usage.process_count.to_be_bytes());
+            payload[4..12].copy_from_slice(&cpu_nanos.to_be_bytes());
+            (STATUS_TREE_USAGE, payload)
         }
         SamplerResponse::Snapshot(snapshot) => {
             if snapshot.processes.len() > MAX_PROCESS_RECORDS {
@@ -1462,6 +1529,26 @@ fn decode_response(
             Ok(SamplerResponse::Foreground(ForegroundProcess {
                 pid,
                 start_time,
+            }))
+        }
+        STATUS_TREE_USAGE => {
+            if payload.len() != TREE_USAGE_PAYLOAD_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid process sampler tree usage payload length",
+                ));
+            }
+            let process_count = u32::from_be_bytes(payload[..4].try_into().unwrap());
+            let cpu_nanos = u64::from_be_bytes(payload[4..12].try_into().unwrap());
+            if process_count == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid process sampler tree usage without its root",
+                ));
+            }
+            Ok(SamplerResponse::TreeUsage(ProcessTreeUsage {
+                process_count,
+                cpu_time: Duration::from_nanos(cpu_nanos),
             }))
         }
         STATUS_SNAPSHOT => decode_process_snapshot(payload).map(SamplerResponse::Snapshot),
@@ -1798,6 +1885,31 @@ impl SharedSamplerState {
         Ok(Some(ForegroundProcess { pid, start_time }))
     }
 
+    fn process_tree_usage(&self, root_pid: u32) -> io::Result<Option<ProcessTreeUsage>> {
+        self.refresh(RefreshKind::Cached)?;
+        let members = self
+            .lock()?
+            .table
+            .as_ref()
+            .map_or_else(|| vec![root_pid], |table| table.tree_members(root_pid));
+        // The census gives the shape; each member's counters are read now, so
+        // a process that exited since the census drops out instead of
+        // contributing a stale total. The root comes first.
+        let mut cpu_times = members.into_iter().map(process_cpu_time);
+        let Some(Some(root_cpu_time)) = cpu_times.next() else {
+            return Ok(None);
+        };
+        let mut usage = ProcessTreeUsage {
+            process_count: 1,
+            cpu_time: root_cpu_time,
+        };
+        for cpu_time in cpu_times.flatten() {
+            usage.process_count = usage.process_count.saturating_add(1);
+            usage.cpu_time = usage.cpu_time.saturating_add(cpu_time);
+        }
+        Ok(Some(usage))
+    }
+
     fn process_snapshot(&self) -> io::Result<ProcessSnapshot> {
         self.refresh(RefreshKind::Cached)?;
         self.snapshot(false)
@@ -2086,6 +2198,23 @@ impl ProcessTable {
         None
     }
 
+    /// `root_pid` and every process the census shows descending from it.
+    fn tree_members(&self, root_pid: u32) -> Vec<u32> {
+        let mut queue = VecDeque::from([root_pid]);
+        let mut seen = HashSet::new();
+        let mut members = Vec::new();
+        while let Some(pid) = queue.pop_front() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            members.push(pid);
+            if let Some(children) = self.children.get(&pid) {
+                queue.extend(children.iter().copied());
+            }
+        }
+        members
+    }
+
     fn nearest_foreground(&self, root_pid: u32) -> Option<u32> {
         let mut queue = VecDeque::from([root_pid]);
         let mut seen = HashSet::new();
@@ -2211,6 +2340,94 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[must_use]
 pub fn process_cwd(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+/// CPU time one live process has used, plus what its reaped descendants used.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn process_cpu_time(pid: u32) -> Option<Duration> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v1>::zeroed();
+    // SAFETY: proc_pid_rusage receives a V1-sized writable buffer and the
+    // record is read only after the kernel reports success.
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            libc::c_int::try_from(pid).ok()?,
+            libc::RUSAGE_INFO_V1,
+            usage.as_mut_ptr().cast::<libc::rusage_info_t>(),
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: the successful call above initialized the complete V1 record.
+    let usage = unsafe { usage.assume_init() };
+    let ticks = [
+        usage.ri_user_time,
+        usage.ri_system_time,
+        usage.ri_child_user_time,
+        usage.ri_child_system_time,
+    ]
+    .into_iter()
+    .fold(0_u128, |total, ticks| total + u128::from(ticks));
+    let (numerator, denominator) = mach_timebase()?;
+    // Rusage counters are Mach ticks; widen before scaling so a long-lived
+    // process cannot overflow mid-conversion.
+    let nanos = ticks * u128::from(numerator) / u128::from(denominator);
+    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
+}
+
+// libc deprecates its Mach bindings in favour of a separate crate; this is the
+// same system call, and its only use here.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn mach_timebase() -> Option<(u32, u32)> {
+    static TIMEBASE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: mach_timebase_info writes one correctly sized record.
+        let result = unsafe { libc::mach_timebase_info(&mut timebase) };
+        (result == 0 && timebase.numer != 0 && timebase.denom != 0)
+            .then_some((timebase.numer, timebase.denom))
+    })
+}
+
+/// CPU time one live process has used, plus what its reaped descendants used.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_cpu_time(pid: u32) -> Option<Duration> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let ticks = linux_stat_cpu_ticks(&stat)?;
+    // SAFETY: sysconf with _SC_CLK_TCK has no pointer arguments.
+    let ticks_per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|ticks| *ticks > 0)?;
+    let nanos = u128::from(ticks) * 1_000_000_000 / u128::from(ticks_per_second);
+    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
+}
+
+/// `utime + stime + cutime + cstime` from one `/proc/<pid>/stat` line.
+#[cfg(any(test, target_os = "linux"))]
+fn linux_stat_cpu_ticks(stat: &str) -> Option<u64> {
+    let fields = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .skip(11)
+        .take(4)
+        .map(|field| field.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if fields.len() != 4 {
+        return None;
+    }
+    fields
+        .into_iter()
+        .try_fold(0_u64, |total, ticks| total.checked_add(ticks))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[must_use]
+pub fn process_cpu_time(_pid: u32) -> Option<Duration> {
     None
 }
 
@@ -2910,6 +3127,153 @@ mod tests {
             decode_response(header, &encoded[RESPONSE_HEADER_BYTES..]).unwrap(),
             response
         );
+    }
+
+    #[test]
+    fn process_tree_usage_wire_round_trips() {
+        assert_eq!(
+            decode_request(encode_request(SamplerRequest::TreeUsage(4242))).unwrap(),
+            SamplerRequest::TreeUsage(4242),
+        );
+        let response = SamplerResponse::TreeUsage(ProcessTreeUsage {
+            process_count: 7,
+            cpu_time: Duration::from_nanos(12_345_678_901),
+        });
+        let encoded = encode_response(response.clone()).unwrap();
+        let header: [u8; RESPONSE_HEADER_BYTES] =
+            encoded[..RESPONSE_HEADER_BYTES].try_into().unwrap();
+        assert_eq!(
+            decode_response(header, &encoded[RESPONSE_HEADER_BYTES..]).unwrap(),
+            response,
+        );
+
+        // A tree always holds its root; an empty one is a corrupt answer.
+        let mut empty = encoded.clone();
+        empty[RESPONSE_HEADER_BYTES..RESPONSE_HEADER_BYTES + 4].fill(0);
+        assert!(decode_response(header, &empty[RESPONSE_HEADER_BYTES..]).is_err());
+    }
+
+    #[test]
+    fn process_tree_members_follow_parent_links_from_the_root() {
+        let table = ProcessTable::parse(
+            "\
+100 1 100 100 100 /bin/zsh -l
+110 100 100 110 110 /opt/agents/claude
+120 110 100 120 120 /bin/zsh -c cargo test
+130 120 100 120 120 cargo test
+200 1 200 200 200 /bin/zsh -l
+",
+        );
+        assert_eq!(table.tree_members(100), vec![100, 110, 120, 130]);
+        assert_eq!(table.tree_members(120), vec![120, 130]);
+        // A root the census has not seen yet is still its own tree.
+        assert_eq!(table.tree_members(300), vec![300]);
+    }
+
+    #[test]
+    fn linux_stat_cpu_ticks_add_own_and_reaped_child_time() {
+        // The command name may contain spaces and parentheses; fields are
+        // counted after its closing parenthesis.
+        let stat = "4242 (node (worker) x) S 1 4242 4242 0 -1 4194560 100 0 0 0 \
+                    250 50 1000 200 20 0 9 0 123456 1000000 100";
+        assert_eq!(linux_stat_cpu_ticks(stat), Some(1_500));
+        assert_eq!(linux_stat_cpu_ticks("4242 (sh) S 1 2 3"), None);
+        assert_eq!(
+            linux_stat_cpu_ticks("4242 (sh) S 1 2 3 0 -1 0 0 0 0 0 1 x 0 0 20"),
+            None
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn current_process_cpu_time_grows_with_work() {
+        let pid = std::process::id();
+        let before = process_cpu_time(pid).unwrap();
+        let started = Instant::now();
+        let mut spin = 0_u64;
+        while started.elapsed() < Duration::from_millis(200) {
+            spin = std::hint::black_box(spin.wrapping_add(1));
+        }
+        assert!(process_cpu_time(pid).unwrap() > before);
+        assert_eq!(process_cpu_time(0), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn process_cpu_time_agrees_with_the_kernel_rusage_of_this_process() {
+        fn rusage_time(who: libc::c_int) -> Duration {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: getrusage writes one rusage record for a valid `who`.
+            assert_eq!(unsafe { libc::getrusage(who, usage.as_mut_ptr()) }, 0);
+            // SAFETY: the successful call above initialized the record.
+            let usage = unsafe { usage.assume_init() };
+            [usage.ru_utime, usage.ru_stime]
+                .into_iter()
+                .map(|time| {
+                    Duration::from_secs(time.tv_sec as u64)
+                        + Duration::from_micros(time.tv_usec as u64)
+                })
+                .sum()
+        }
+        // An independent, microsecond-unit source read between two of ours.
+        // Native counters in the wrong unit (Mach ticks on Apple silicon are
+        // about 42 ns) would be off by an order of magnitude, which shows once
+        // the process has used well over the tolerance.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut spin = 0_u64;
+        while rusage_time(libc::RUSAGE_SELF) < Duration::from_millis(300)
+            && Instant::now() < deadline
+        {
+            spin = std::hint::black_box(spin.wrapping_add(1));
+        }
+        let pid = std::process::id();
+        let before = process_cpu_time(pid).unwrap();
+        let kernel = rusage_time(libc::RUSAGE_SELF) + rusage_time(libc::RUSAGE_CHILDREN);
+        let after = process_cpu_time(pid).unwrap();
+        let tolerance = Duration::from_millis(50);
+        assert!(before <= kernel + tolerance, "{before:?} > {kernel:?}");
+        assert!(kernel <= after + tolerance, "{kernel:?} > {after:?}");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn shared_sampler_reports_the_live_members_of_a_process_tree() {
+        let runtime = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        // The census also lists a member that has already exited; it must
+        // drop out rather than count.
+        let exited = std::process::Command::new("true")
+            .spawn()
+            .and_then(|mut process| {
+                let id = process.id();
+                process.wait().map(|_| id)
+            })
+            .unwrap();
+        let source = Arc::new(CountingSource {
+            samples: AtomicUsize::new(0),
+            table: ProcessTable {
+                children: HashMap::from([(pid, vec![child.id(), exited])]),
+                ..ProcessTable::default()
+            },
+        });
+        let sampler = SharedProcessSampler::with_source(
+            runtime.path().to_path_buf(),
+            Duration::from_secs(30),
+            source,
+        )
+        .unwrap();
+
+        let usage = sampler.process_tree_usage(pid).unwrap().unwrap();
+        assert_eq!(usage.process_count, 2);
+        assert!(usage.cpu_time >= process_cpu_time(child.id()).unwrap());
+        assert_eq!(sampler.process_tree_usage(exited).unwrap(), None);
+        assert_eq!(sampler.process_tree_usage(0).unwrap(), None);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
@@ -3683,6 +4047,7 @@ mod tests {
         for request in [
             SamplerRequest::Agent(pid),
             SamplerRequest::Foreground(pid),
+            SamplerRequest::TreeUsage(pid),
             SamplerRequest::Snapshot,
             SamplerRequest::FreshSnapshot,
             SamplerRequest::CompleteSnapshot {
@@ -3703,6 +4068,16 @@ mod tests {
                             pid,
                             start_time: process_start_time(pid).unwrap(),
                         })
+                    );
+                }
+                SamplerRequest::TreeUsage(pid) => {
+                    assert_eq!(
+                        sampler
+                            .process_tree_usage(pid)
+                            .unwrap()
+                            .unwrap()
+                            .process_count,
+                        1
                     );
                 }
                 SamplerRequest::Snapshot => {

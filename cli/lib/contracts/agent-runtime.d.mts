@@ -158,6 +158,15 @@ export function agentRuntimeWakeTarget(
   value: unknown,
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
+export function agentRuntimeRepairTarget(
+  value: unknown,
+): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
+
+export function parseAgentRuntimeRepairIntent(
+  value: unknown,
+  required: { readonly agentId: string; readonly operationId: string; readonly expectedJournalRevision: number },
+): { readonly sourceSelectionRevision: number; readonly sourceInteractionProfile: RuntimeInteractionProfile } | undefined;
+
 export function agentRuntimeRestartableClosedSource(
   value: unknown,
 ): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile } | undefined;

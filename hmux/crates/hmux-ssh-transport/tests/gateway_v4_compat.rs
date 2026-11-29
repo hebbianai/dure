@@ -161,6 +161,7 @@ impl ProviderState {
                 agent_identity: None,
                 agent_runtime_state: None,
                 provider_conversation_identity: None,
+                process_load: None,
                 recovered_presentation: None,
                 actual_profile: None,
                 in_reply_to_request_id: None,

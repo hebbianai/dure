@@ -37,11 +37,7 @@ export interface RetargetHmuxStandalonePaneReceipt {
   cwd?: string;
 }
 
-type StandaloneHmuxPaneConsumerState =
-  | "legacy_attached"
-  | "observer"
-  | "source"
-  | "target";
+type StandaloneHmuxPaneConsumerState = "observer" | "source" | "target";
 
 export interface StandaloneHmuxPaneConsumer {
   desktopId: string;
@@ -257,12 +253,6 @@ export function projectStandaloneHmuxConsumerParams(
     consumer.sourceTransportSessionId === source.sessionId
   ) {
     state = "observer";
-  } else if (
-    (isRetiredLegacyPaneBinding(params.binding) ||
-      (binding === undefined && params.binding === undefined)) &&
-    params.sessionId === consumer.sourceTransportSessionId
-  ) {
-    state = "legacy_attached";
   }
 
   if (state === "conflict") return { state, params };
@@ -351,18 +341,6 @@ export function projectStandaloneHmuxLayouts(
     nextLayouts[desktopId] = cloned;
   }
   return { layouts: nextLayouts, states, conflicts };
-}
-
-/** Raw persisted params carrying the retired local-legacy runtime. The typed
- * union no longer contains it, but pre-migration layouts still do — pane-set
- * recovery/retarget classifies them `legacy_attached` so the CLI retarget can
- * still revive their standalone Hosts under a proper binding. */
-export function isRetiredLegacyPaneBinding(value: unknown): boolean {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    (value as { runtime?: unknown }).runtime === "legacy_session_v1"
-  );
 }
 
 export function projectStandaloneHmuxRetargetLayouts(
@@ -487,9 +465,7 @@ export function validStandaloneHmuxRetargetSyncPayload(
       !nonEmptyString(consumer.desktopId) ||
       !nonEmptyString(consumer.panelId) ||
       !nonEmptyString(consumer.sourceTransportSessionId) ||
-      !["legacy_attached", "observer", "source", "target"].includes(
-        String(consumer.state),
-      )
+      !["observer", "source", "target"].includes(String(consumer.state))
     ) {
       return false;
     }

@@ -26,7 +26,7 @@ describe("product media architecture boundary", () => {
     const root = fixture({
       "docs/public/images/hero.png": "documentation asset\n",
       "tools/media-capture/capture.mjs": 'import "./runtime.mjs";\n',
-      "public/readme/hero.txt": "documentation asset\n",
+      "docs/readme/media/hero.txt": "documentation asset\n",
       "src/App.tsx": 'export const App = () => "Dure";\n',
     });
     expect(productMediaBoundaryViolations(root)).toEqual([]);
@@ -36,10 +36,10 @@ describe("product media architecture boundary", () => {
     const root = fixture({
       "src/App.tsx": 'import "../tools/media-capture/capture.mjs";\n',
       "src/docs.ts": 'export { default as docs } from "../docs/public/docs.json";\n',
-      "src-tauri/src/lib.rs": 'const HERO: &str = include_str!("../../public/readme/hero.png");\n',
+      "src-tauri/src/lib.rs": 'const HERO: &str = include_str!("../../docs/readme/media/hero.png");\n',
     });
     expect(productMediaBoundaryViolations(root)).toEqual([
-      "productMediaBoundary: src-tauri/src/lib.rs references public/readme",
+      "productMediaBoundary: src-tauri/src/lib.rs references docs/readme/media",
       "productMediaBoundary: src/App.tsx references tools/media-capture",
       "productMediaBoundary: src/docs.ts references docs/public/",
     ]);
@@ -57,14 +57,14 @@ describe("product media architecture boundary", () => {
 
   it.each([
     ["src/view.ts", "// docs/public/README.md\nexport const ready: boolean = true;"],
-    ["src/view.tsx", "export const View = () => <p>{/* public/readme examples */}Ready</p>;"],
+    ["src/view.tsx", "export const View = () => <p>{/* docs/readme/media examples */}Ready</p>;"],
     ["src/view.jsx", "/* tools/media-capture examples */ export const View = () => <p>Ready</p>;"],
     ["src/view.js", 'const root = "https://dureai.dev/"; // docs/public/README.md'],
     ["cli/view.mjs", 'export const path = `${root /* docs/public/README.md */}/help`;'],
-    ["src-tauri/src/lib.rs", "/// docs/public/README.md\nfn ready() {} // public/readme examples"],
+    ["src-tauri/src/lib.rs", "/// docs/public/README.md\nfn ready() {} // docs/readme/media examples"],
     ["crates/demo/src/lib.rs", "/* outer /* tools/media-capture */ docs/public/README.md */ fn ready() {}"],
     ["index.html", '<!-- docs/public/README.md --><a href="https://dureai.dev/">Help</a>'],
-    ["src/page.html", '<script>const path = "https://dureai.dev/"; // docs/public/README.md\n</script><style>/* public/readme examples */ p { color: red; }</style>'],
+    ["src/page.html", '<script>const path = "https://dureai.dev/"; // docs/public/README.md\n</script><style>/* docs/readme/media examples */ p { color: red; }</style>'],
     ["crates/demo/Cargo.toml", '# docs/public/README.md\nname = "demo" # tools/media-capture examples'],
     ["src/config.toml", String.raw`path = 'C:\' # docs/public/README.md`],
     ["src/config.toml", String.raw`path = '''C:\''' # docs/public/README.md`],

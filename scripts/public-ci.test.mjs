@@ -797,7 +797,7 @@ describe("public CI change planning", () => {
     fixture.write("README.md");
     fixture.write("docs/readme/README.ko.md");
     fixture.write("docs/public/en/privacy-and-telemetry.mdx");
-    fixture.write("public/readme/screenshot.png");
+    fixture.write("docs/readme/media/screenshot.png");
     fixture.write("docs/line\nbreak.md");
     const head = fixture.commit();
     const plan = planPublicCi({ ...fixture, head, eventName: "push" });

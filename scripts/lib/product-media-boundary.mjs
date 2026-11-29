@@ -35,7 +35,7 @@ const SOURCE_PARSERS = {
 const FORBIDDEN_REFERENCES = [
   "docs/public/",
   "tools/media-capture",
-  "public/readme",
+  "docs/readme/media",
 ];
 const COMMENT_NODES = new Set(["Comment", "LineComment", "BlockComment"]);
 const DEPENDENCY_DIRECTIVE = /<reference\s|@jsxImportSource\b|[#@]\s*source(?:Mapping)?URL=/;

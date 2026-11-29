@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::owner_write_access::{AccountDirectory, SystemAccounts, writable_only_by_owner};
+
 const CATALOG_SCHEMA_VERSION: u16 = 2;
 const LEGACY_CATALOG_SCHEMA_VERSION: u16 = 1;
 const CATALOG_KIND: &str = "dure.backend_projects";
@@ -174,7 +176,7 @@ fn owner_file_metadata(metadata: &fs::Metadata, owner_only: bool) -> bool {
         && if owner_only {
             metadata.mode() & 0o077 == 0
         } else {
-            metadata.mode() & 0o022 == 0
+            writable_only_by_owner(metadata, &SystemAccounts)
         }
 }
 
@@ -248,14 +250,26 @@ fn read_bounded_file(
     read_bounded_file_with_hook(path, maximum_bytes, owner_only, || {})
 }
 
+fn owner_directory(metadata: &fs::Metadata) -> bool {
+    metadata.is_dir()
+        && !metadata.file_type().is_symlink()
+        && metadata.uid() == unsafe { libc::geteuid() }
+}
+
 fn owner_directory_snapshot(path: &Path) -> Result<FileSnapshot, &'static str> {
+    owner_directory_snapshot_in(path, &SystemAccounts)
+}
+
+fn owner_directory_snapshot_in(
+    path: &Path,
+    accounts: &impl AccountDirectory,
+) -> Result<FileSnapshot, &'static str> {
     let metadata = fs::symlink_metadata(path).map_err(|_| "backend_project_root_unavailable")?;
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o022 != 0
-    {
+    if !owner_directory(&metadata) {
         return Err("backend_project_root_unsafe");
+    }
+    if !writable_only_by_owner(&metadata, accounts) {
+        return Err("backend_project_root_writable_by_others");
     }
     Ok(FileSnapshot::from(&metadata))
 }
@@ -265,11 +279,7 @@ fn stable_directory_identity(
     code: &'static str,
 ) -> Result<FileSnapshot, &'static str> {
     let before = fs::symlink_metadata(path).map_err(|_| code)?;
-    if !before.is_dir()
-        || before.file_type().is_symlink()
-        || before.uid() != unsafe { libc::geteuid() }
-        || before.mode() & 0o022 != 0
-    {
+    if !owner_directory(&before) || !writable_only_by_owner(&before, &SystemAccounts) {
         return Err(code);
     }
     let canonical = fs::canonicalize(path).map_err(|_| code)?;
@@ -469,7 +479,8 @@ fn project_entry_stored(source: ProjectSource) -> Result<ProjectEntry, &'static 
 }
 
 /// Point-of-use safety check for a resolved project root: it must still be
-/// an owner-held, non-symlinked directory whose path is canonical. Run this
+/// an owner-held, non-symlinked directory that only its owner can write
+/// (see `owner_write_access`) and whose path is canonical. Run this
 /// at destructive boundaries (agent spawn) instead of at catalog load, so a
 /// single broken entry cannot take every other project down with it.
 pub(crate) fn validate_project_root(project: &ProjectAuthority) -> Result<(), &'static str> {
@@ -856,6 +867,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::owner_write_access::tests::Accounts;
 
     fn owner_file(path: &Path, source: &[u8]) {
         fs::write(path, source).unwrap();
@@ -1157,6 +1169,45 @@ mod tests {
             );
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn accepts_group_write_only_from_the_owners_private_group() {
+        let fixture = tempdir().unwrap();
+        let root = fixture.path().join("folder");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+        let metadata = fs::metadata(&root).unwrap();
+        let (uid, gid) = (metadata.uid(), metadata.gid());
+        let private = Accounts::private_group(uid, gid);
+        assert_eq!(
+            owner_directory_snapshot_in(&root, &private).unwrap(),
+            FileSnapshot::from(&fs::symlink_metadata(&root).unwrap()),
+        );
+        assert_eq!(
+            owner_directory_snapshot_in(&root, &Accounts::shared_group(uid, gid)).unwrap_err(),
+            "backend_project_root_writable_by_others",
+        );
+    }
+
+    #[test]
+    fn refuses_folders_other_users_can_write() {
+        let fixture = tempdir().unwrap();
+        let path = fixture.path().join("backend-projects.json");
+        let root = fixture.path().join("folder");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            register_project(
+                &path,
+                "folder".into(),
+                "Folder".into(),
+                root.canonicalize().unwrap().to_string_lossy().into_owned(),
+            )
+            .unwrap_err(),
+            "backend_project_root_writable_by_others",
+        );
+        assert!(!path.exists());
     }
 
     #[test]
