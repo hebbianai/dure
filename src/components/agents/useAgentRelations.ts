@@ -10,7 +10,7 @@ import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import {
 	type AgentManagerOptions,
 	agentManagerOptions,
-} from "@/lib/agents/relations/agentManagerChoice";
+} from "@/lib/agents/relations/agentManagerOptions";
 import {
 	type AgentRelationFacts,
 	agentRelationFactsOf,
