@@ -47,8 +47,8 @@ import {
 	type WorkListFold,
 	type WorkListFoldKind,
 	type WorkListRow,
+	workListDrawnRows,
 	workListFoldKeys,
-	workListOrder,
 } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 
@@ -77,7 +77,7 @@ export function WorkList({ className }: { className?: string }) {
 	const selected = useWorkViewStore((state) => state.selected);
 	const picks = useWorkViewStore((state) => state.picks);
 	const select = useWorkViewStore((state) => state.select);
-	const pick = useWorkViewStore((state) => state.pick);
+	const clickRow = useWorkViewStore((state) => state.click);
 	const keepPicksWithin = useWorkViewStore((state) => state.keepPicksWithin);
 	const clearPicks = useWorkViewStore((state) => state.clearPicks);
 	const openFolds = useWorkViewStore((state) => state.openFolds);
@@ -85,21 +85,21 @@ export function WorkList({ className }: { className?: string }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const empty = list.groups.length === 0;
 	const listFolds = workListFoldKeys(list);
-	// The rows on screen, in the order drawn.
-	const order = useMemo(
-		() => workListOrder(list, openFolds),
+	// The rows on screen as drawn, a row shown twice at each place, and each
+	// row once for keyboard movement.
+	const drawnRows = useMemo(
+		() => workListDrawnRows(list, openFolds),
 		[list, openFolds],
 	);
+	const drawn = useMemo(() => drawnRows.map((row) => row.key), [drawnRows]);
+	const order = useMemo(() => [...new Set(drawn)], [drawn]);
 	useLayoutEffect(() => keepPicksWithin(order), [order, keepPicksWithin]);
 
-	const onClick = (key: string, event: MouseEvent) => {
-		const click = rowClickOf(event, picks.anchor, order);
-		if (click === "plain") {
-			select(key);
-			return;
-		}
-		event.preventDefault();
-		pick(key, click, order);
+	const onClick = (row: WorkListRow, event: MouseEvent) => {
+		const clicked = { key: row.key, at: drawnRows.indexOf(row) };
+		const click = rowClickOf(event, picks.anchor, drawn);
+		if (click !== "plain") event.preventDefault();
+		clickRow(clicked, click, drawn);
 	};
 	const selection: WorkRowSelection = {
 		selected,
@@ -170,9 +170,12 @@ export function WorkList({ className }: { className?: string }) {
 				>
 					{/* Arrow keys, Home and End move the selection between the rows;
 					    Esc lets the picks go. */}
+					{/* WebKit focuses no button on a click, so the list takes focus
+					    itself, and Esc after a mouse pick reaches it. */}
 					<div
 						ref={region}
-						className="px-1.5"
+						tabIndex={-1}
+						className="px-1.5 outline-none"
 						onKeyDown={onKeyDown}
 						{...presence}
 					>
@@ -313,7 +316,7 @@ function WorkFold({
 interface WorkRowSelection {
 	readonly selected: string | null;
 	readonly picked: ReadonlySet<string>;
-	readonly onClick: (key: string, event: MouseEvent) => void;
+	readonly onClick: (row: WorkListRow, event: MouseEvent) => void;
 	/** After a row's menu moved agents. */
 	readonly onMoved: () => void;
 }
@@ -359,6 +362,9 @@ function WorkRow({
 }) {
 	const shell = view.shells.get(row.key);
 	const selected = selection.selected === row.key;
+	// This copy of the row: a row drawn twice ranges from where it was clicked.
+	const onSelect = (_key: string, event: MouseEvent) =>
+		selection.onClick(row, event);
 	return (
 		<li style={row.level > 0 ? { paddingLeft: row.level * LEVEL_INDENT_PX } : undefined}>
 			{shell ? (
@@ -366,7 +372,7 @@ function WorkRow({
 					shell={shell}
 					selected={selected}
 					picked={pickedRun}
-					onSelect={selection.onClick}
+					onSelect={onSelect}
 				/>
 			) : (
 				<WorkAgentRow
@@ -377,7 +383,7 @@ function WorkRow({
 					selected={selected}
 					picks={selection.picked}
 					pickedRun={pickedRun}
-					onSelect={selection.onClick}
+					onSelect={onSelect}
 					onMoved={selection.onMoved}
 				/>
 			)}

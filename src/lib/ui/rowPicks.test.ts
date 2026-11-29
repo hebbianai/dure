@@ -3,6 +3,7 @@ import {
 	type PickRunLine,
 	pickedRowSurface,
 	pickedRuns,
+	type RowAt,
 	type RowPicks,
 	rowAnchorAfterClick,
 	rowClickOf,
@@ -14,9 +15,11 @@ import {
 
 const order = ["a", "b", "c", "d", "e"];
 const none = { metaKey: false, ctrlKey: false, shiftKey: false };
+const at = (key: string, place?: number): RowAt =>
+	place === undefined ? { key } : { key, at: place };
 const picks = (keys: string[], anchor: string | null): RowPicks => ({
 	keys: new Set(keys),
-	anchor,
+	anchor: anchor === null ? null : at(anchor),
 });
 const sorted = (keys: ReadonlySet<string>) => [...keys].sort();
 
@@ -33,13 +36,13 @@ describe("rowClickOf", () => {
 
 	it("ranges with Shift only from an anchor on screen", () => {
 		const shift = { ...none, shiftKey: true };
-		expect(rowClickOf(shift, "b", order)).toBe("range");
+		expect(rowClickOf(shift, at("b"), order)).toBe("range");
 		expect(rowClickOf(shift, null, order)).toBe("plain");
-		expect(rowClickOf(shift, "folded", order)).toBe("plain");
+		expect(rowClickOf(shift, at("folded"), order)).toBe("plain");
 	});
 
 	it("is plain without a modifier", () => {
-		expect(rowClickOf(none, "a", order)).toBe("plain");
+		expect(rowClickOf(none, at("a"), order)).toBe("plain");
 	});
 });
 
@@ -47,35 +50,69 @@ describe("rowPicksAfterClick", () => {
 	it("picks none on a plain click and anchors there", () => {
 		const next = rowPicksAfterClick(
 			picks(["a", "b"], "a"),
-			"d",
+			at("d"),
 			"plain",
 			order,
 		);
 		expect(sorted(next.keys)).toEqual([]);
-		expect(next.anchor).toBe("d");
+		expect(next.anchor).toEqual(at("d"));
 	});
 
 	it("adds or removes one row on a toggle and anchors there", () => {
-		const added = rowPicksAfterClick(picks(["a"], "a"), "c", "toggle", order);
+		const added = rowPicksAfterClick(
+			picks(["a"], "a"),
+			at("c"),
+			"toggle",
+			order,
+		);
 		expect(sorted(added.keys)).toEqual(["a", "c"]);
-		expect(added.anchor).toBe("c");
-		const removed = rowPicksAfterClick(added, "a", "toggle", order);
+		expect(added.anchor).toEqual(at("c"));
+		const removed = rowPicksAfterClick(added, at("a"), "toggle", order);
 		expect(sorted(removed.keys)).toEqual(["c"]);
-		expect(removed.anchor).toBe("a");
+		expect(removed.anchor).toEqual(at("a"));
 	});
 
 	it("takes every row from the anchor in either direction and keeps the anchor", () => {
-		const down = rowPicksAfterClick(picks(["e"], "b"), "d", "range", order);
+		const down = rowPicksAfterClick(picks(["e"], "b"), at("d"), "range", order);
 		expect(sorted(down.keys)).toEqual(["b", "c", "d"]);
-		expect(down.anchor).toBe("b");
-		const up = rowPicksAfterClick(down, "a", "range", order);
+		expect(down.anchor).toEqual(at("b"));
+		const up = rowPicksAfterClick(down, at("a"), "range", order);
 		expect(sorted(up.keys)).toEqual(["a", "b"]);
-		expect(up.anchor).toBe("b");
+		expect(up.anchor).toEqual(at("b"));
+	});
+
+	it("ranges between the places clicked when a row is drawn twice", () => {
+		// H waits, so it is drawn under Needs you and again in its group.
+		const drawn = ["H", "L", "A", "H", "B"];
+		const fromB = rowPicksAfterClick(
+			picks([], null),
+			at("B", 4),
+			"plain",
+			drawn,
+		);
+		const range = rowPicksAfterClick(fromB, at("H", 3), "range", drawn);
+		expect(sorted(range.keys)).toEqual(["B", "H"]);
+		// An anchor without a place, or whose place moved, starts at its first.
+		expect(
+			sorted(
+				rowPicksAfterClick(picks([], "B"), at("L", 1), "range", drawn).keys,
+			),
+		).toEqual(["A", "B", "H", "L"]);
+		expect(
+			sorted(
+				rowPicksAfterClick(
+					{ keys: new Set(), anchor: at("A", 0) },
+					at("L", 1),
+					"range",
+					drawn,
+				).keys,
+			),
+		).toEqual(["A", "L"]);
 	});
 
 	it("leaves the picks alone for a range to a row off screen", () => {
 		const before = picks(["a"], "b");
-		expect(rowPicksAfterClick(before, "gone", "range", order)).toBe(before);
+		expect(rowPicksAfterClick(before, at("gone"), "range", order)).toBe(before);
 	});
 });
 
@@ -156,12 +193,13 @@ describe("pickedRowSurface", () => {
 describe("rowKeysAfterClick and rowAnchorAfterClick", () => {
 	it("build the picks a click leaves, one step at a time", () => {
 		const keys = new Set(["a"]);
-		expect([...rowKeysAfterClick(keys, "a", "c", "toggle", order)]).toEqual([
-			"a",
-			"c",
-		]);
-		expect(rowAnchorAfterClick("a", "c", "toggle")).toBe("c");
-		expect(rowAnchorAfterClick("a", "c", "range")).toBe("a");
-		expect(rowKeysAfterClick(keys, "a", "gone", "range", order)).toBe(keys);
+		expect([
+			...rowKeysAfterClick(keys, at("a"), at("c"), "toggle", order),
+		]).toEqual(["a", "c"]);
+		expect(rowAnchorAfterClick(at("a"), at("c"), "toggle")).toEqual(at("c"));
+		expect(rowAnchorAfterClick(at("a"), at("c"), "range")).toEqual(at("a"));
+		expect(rowKeysAfterClick(keys, at("a"), at("gone"), "range", order)).toBe(
+			keys,
+		);
 	});
 });

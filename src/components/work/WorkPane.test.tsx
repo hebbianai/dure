@@ -368,14 +368,33 @@ describe("picking agents to move together", () => {
 		// Picking changes nothing the detail shows.
 		expect(useWorkViewStore.getState().selected).toBe("a1");
 
-		// Esc lets them go; a plain click goes to one row.
-		fireEvent.keyDown(rowOf("a1"), { key: "Escape" });
+		// Esc lets them go. WebKit focuses no button on a click, so the list
+		// itself takes focus and receives the key.
+		const list = rowOf("a1").closest<HTMLElement>('[tabindex="-1"]');
+		expect(list?.contains(rowOf("solo"))).toBe(true);
+		fireEvent.keyDown(list as HTMLElement, { key: "Escape" });
 		expect(picked()).toEqual([]);
 		fireEvent.click(rowOf("a2"), { metaKey: true });
 		expect(picked()).toEqual(["a2"]);
 		fireEvent.click(rowOf("a3"));
 		expect(picked()).toEqual([]);
 		expect(useWorkViewStore.getState().selected).toBe("a3");
+	});
+
+	it("ranges from the copy clicked when a row is drawn twice", () => {
+		// The blocked helper is drawn under Needs you and again in its group.
+		useWorkViewStore.setState({ depth: "all" });
+		render(<WorkPane />);
+		const copies = document.querySelectorAll<HTMLElement>(
+			'[data-agent-row-key="helper"]',
+		);
+		expect(copies).toHaveLength(2);
+		fireEvent.click(rowOf("solo"));
+		fireEvent.click(copies[1], { shiftKey: true });
+		expect([...useWorkViewStore.getState().picks.keys].sort()).toEqual([
+			"helper",
+			"solo",
+		]);
 	});
 
 	it("moves every picked agent under the agent a person picks, in one change", async () => {

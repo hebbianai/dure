@@ -37,6 +37,7 @@ import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxMana
 import { runHmuxSessionConversionBatch } from "@/lib/hmux/conversion/hmuxSessionConversionBatch";
 import { resolveSpacesDragItems } from "@/lib/spaces/spacesDrag";
 import {
+  type RowAt,
   rowAnchorAfterClick,
   rowClickOf,
   rowKeysAfterClick,
@@ -123,7 +124,7 @@ export function useSpacesSelection({
   } | null>(null);
   const conversionInFlight = useRef(new Set<string>());
   const forkInFlight = useRef(new Set<string>());
-  const lastClicked = useRef<string | null>(null);
+  const lastClicked = useRef<RowAt | null>(null);
   // Shift ranges walk the rows in the order they are drawn.
   const flatKeys = selectionOrder;
   const selectedPromotionSummary = useMemo(() => {
@@ -153,10 +154,14 @@ export function useSpacesSelection({
   const onSpaceClick = useCallback((event: MouseEvent, key: string, desktopId: string) => {
     const order = stateRef.current.flatKeys;
     const anchor = lastClicked.current;
+    // Spaces draws each row once, so its key finds its place.
+    const clicked = { key };
     const click = rowClickOf(event, anchor, order);
     // From the latest picks: two clicks can land before a render.
-    setSelected((keys) => rowKeysAfterClick(keys, anchor, key, click, order));
-    lastClicked.current = rowAnchorAfterClick(anchor, key, click);
+    setSelected((keys) =>
+      rowKeysAfterClick(keys, anchor, clicked, click, order),
+    );
+    lastClicked.current = rowAnchorAfterClick(anchor, clicked, click);
     // A plain click goes to its pane; a modified click only picks.
     if (click === "plain") navigateToPanel(desktopId, key);
     else event.preventDefault();

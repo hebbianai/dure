@@ -242,14 +242,48 @@ function listRow(key: string): HTMLElement {
 	return row;
 }
 
-/** A click as a person makes it, with the modifiers held. */
+/** A click as a person makes it, with the modifiers held: a press, then
+ * focus where a WebKit click puts it (the nearest element with a tabindex,
+ * never a button), then the click. Dispatched events move no focus. */
 function click(element: HTMLElement, modifiers: MouseEventInit = {}) {
+	press(element, 0);
+	const focusable = element.closest<HTMLElement>("[tabindex]");
+	if (focusable) focusable.focus();
+	else (document.activeElement as HTMLElement | null)?.blur();
 	element.dispatchEvent(
 		new MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers }),
 	);
 }
 
+/** The pointer press that starts a click: the app reads its input
+ * modality from it. */
+function press(element: HTMLElement, button: number) {
+	element.dispatchEvent(
+		new PointerEvent("pointerdown", {
+			bubbles: true,
+			cancelable: true,
+			pointerType: "mouse",
+			isPrimary: true,
+			button,
+		}),
+	);
+}
+
+/** Esc pressed wherever focus is. */
+function pressEscape() {
+	(document.activeElement ?? document.body).dispatchEvent(
+		new KeyboardEvent("keydown", {
+			key: "Escape",
+			code: "Escape",
+			keyCode: 27,
+			bubbles: true,
+			cancelable: true,
+		}),
+	);
+}
+
 function rightClick(element: HTMLElement) {
+	press(element, 2);
 	const box = element.getBoundingClientRect();
 	element.dispatchEvent(
 		new MouseEvent("contextmenu", {
@@ -414,10 +448,10 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useWindowSidebarStore.getState().setTab("work");
 	report("ready");
 
-	const show = async (phase: string) => {
+	const show = async (phase: string, extra: object = {}) => {
 		await frame();
 		dismissNotices();
-		report(phase, facts());
+		report(phase, { ...facts(), ...extra });
 		await captured(home, phase);
 	};
 
@@ -457,6 +491,11 @@ async function run(report: (phase: string, facts?: object) => void) {
 		click(listRow(BATCH[5].id), { metaKey: true });
 		await show(`few-${theme}`);
 
+		// Esc after mouse picks lets them go.
+		pressEscape();
+		await frame();
+		const escapeCleared = useWorkViewStore.getState().picks.keys.size === 0;
+
 		// The first row of the fold clicked, the last Shift-clicked: all of them.
 		const fold = idleSummary()?.parentElement;
 		check(fold, "The Idle fold closed");
@@ -465,7 +504,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		);
 		click(order[0]);
 		click(order[order.length - 1], { shiftKey: true });
-		await show(`many-${theme}`);
+		await show(`many-${theme}`, { escapeCleared });
 
 		// A picked row's menu names how many it moves; its submenu offers the leads.
 		rightClick(order[Math.floor(order.length / 2)]);

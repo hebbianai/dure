@@ -85,6 +85,10 @@ for (const theme of ["light", "dark"]) {
     assert.notEqual(pick.background, lead.background, "a picked row reads apart from the selection");
     assert.notEqual(pick.background, plain.background, "a picked row reads apart from a plain one");
   });
+  check("esc", () => {
+    // Esc after Cmd-clicks reaches the list, which takes focus because WebKit gives none to a button.
+    assert.equal(at("many").escapeCleared, true);
+  });
   check("many", () => {
     const facts = at("many");
     assert.deepEqual(facts.picks.sort(), [...BATCH].sort());

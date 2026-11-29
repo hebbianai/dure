@@ -6,11 +6,19 @@
 // picked rows the same way, adjacent ones as one surface. The module imports
 // no store or React.
 
+/** A row a click landed on: its key, and its place among the rows as drawn
+ * when the list draws a row more than once (Work shows a waiting agent under
+ * Needs you and again in its group). Without a place, it is the row's first. */
+export interface RowAt {
+	readonly key: string;
+	readonly at?: number;
+}
+
 export interface RowPicks {
 	readonly keys: ReadonlySet<string>;
 	/** The row a Shift-click ranges from: the last row clicked plainly or with
 	 * Cmd/Ctrl. */
-	readonly anchor: string | null;
+	readonly anchor: RowAt | null;
 }
 
 export const NO_ROW_PICKS: RowPicks = { keys: new Set(), anchor: null };
@@ -24,68 +32,82 @@ interface ClickModifiers {
 	readonly shiftKey: boolean;
 }
 
-/** A click's kind among the rows on screen (`order`, as drawn). A range needs
- * its anchor on screen; without one, a Shift-click is a plain click. */
+/** Where a row is among the rows as drawn (`drawn`, keys in order, a key
+ * once per place it is drawn): its own place while that still shows it,
+ * otherwise the key's first place; -1 when it is off screen. */
+function placeOf(row: RowAt | null, drawn: readonly string[]): number {
+	if (!row) return -1;
+	return row.at !== undefined && drawn[row.at] === row.key
+		? row.at
+		: drawn.indexOf(row.key);
+}
+
+/** A click's kind among the rows as drawn. A range needs its anchor on
+ * screen; without one, a Shift-click is a plain click. */
 export function rowClickOf(
 	event: ClickModifiers,
-	anchor: string | null,
-	order: readonly string[],
+	anchor: RowAt | null,
+	drawn: readonly string[],
 ): RowClick {
 	if (event.metaKey || event.ctrlKey) return "toggle";
-	if (event.shiftKey && anchor !== null && order.includes(anchor)) {
-		return "range";
-	}
+	if (event.shiftKey && placeOf(anchor, drawn) !== -1) return "range";
 	return "plain";
 }
 
-/** The picked keys after a click on `key` among the rows on screen
- * (`order`): none after a plain click, one more or one fewer after a toggle,
- * and every row from the anchor after a range. */
+/** The picked keys after a click on `clicked` among the rows as drawn: none
+ * after a plain click, one more or one fewer after a toggle, and every row
+ * drawn from the anchor's place to the clicked one after a range. */
 export function rowKeysAfterClick(
 	keys: ReadonlySet<string>,
-	anchor: string | null,
-	key: string,
+	anchor: RowAt | null,
+	clicked: RowAt,
 	click: RowClick,
-	order: readonly string[],
+	drawn: readonly string[],
 ): ReadonlySet<string> {
 	switch (click) {
 		case "plain":
 			return new Set();
 		case "toggle": {
 			const next = new Set(keys);
-			if (next.has(key)) next.delete(key);
-			else next.add(key);
+			if (next.has(clicked.key)) next.delete(clicked.key);
+			else next.add(clicked.key);
 			return next;
 		}
 		case "range": {
-			const from = order.indexOf(anchor ?? "");
-			const to = order.indexOf(key);
+			const from = placeOf(anchor, drawn);
+			const to = placeOf(clicked, drawn);
 			if (from === -1 || to === -1) return keys;
 			const [low, high] = from < to ? [from, to] : [to, from];
-			return new Set(order.slice(low, high + 1));
+			return new Set(drawn.slice(low, high + 1));
 		}
 	}
 }
 
-/** The anchor after a click on `key`: that row, except that a range keeps
- * the row it ranged from. */
+/** The anchor after a click: the row clicked, except that a range keeps the
+ * row it ranged from. */
 export function rowAnchorAfterClick(
-	anchor: string | null,
-	key: string,
+	anchor: RowAt | null,
+	clicked: RowAt,
 	click: RowClick,
-): string | null {
-	return click === "range" ? anchor : key;
+): RowAt | null {
+	return click === "range" ? anchor : clicked;
 }
 
-/** The picks after a click on `key` among the rows on screen (`order`). */
+/** The picks after a click on `clicked` among the rows as drawn. */
 export function rowPicksAfterClick(
 	picks: RowPicks,
-	key: string,
+	clicked: RowAt,
 	click: RowClick,
-	order: readonly string[],
+	drawn: readonly string[],
 ): RowPicks {
-	const keys = rowKeysAfterClick(picks.keys, picks.anchor, key, click, order);
-	const anchor = rowAnchorAfterClick(picks.anchor, key, click);
+	const keys = rowKeysAfterClick(
+		picks.keys,
+		picks.anchor,
+		clicked,
+		click,
+		drawn,
+	);
+	const anchor = rowAnchorAfterClick(picks.anchor, clicked, click);
 	return keys === picks.keys && anchor === picks.anchor
 		? picks
 		: { keys, anchor };

@@ -11,6 +11,7 @@ import { windowSidebarScope } from "@/lib/sidebar/windowSidebarState";
 import { withKey } from "@/lib/state/orderedKeys";
 import {
 	NO_ROW_PICKS,
+	type RowAt,
 	type RowClick,
 	type RowPicks,
 	rowPicksAfterClick,
@@ -36,13 +37,9 @@ export interface WorkViewStore extends WorkViewState {
 	 * mounts no terminal and acknowledges nothing. It is a plain click: the
 	 * picks clear and a range starts from it. */
 	select: (key: string | null) => void;
-	/** A Cmd/Ctrl- or Shift-click on `key` among the rows on screen
-	 * (`order`); the selection stays. */
-	pick: (
-		key: string,
-		click: Exclude<RowClick, "plain">,
-		order: readonly string[],
-	) => void;
+	/** A click on a list row among the rows as drawn (`drawn`): a plain one
+	 * selects it; a Cmd/Ctrl- or Shift-click picks and leaves the selection. */
+	click: (clicked: RowAt, click: RowClick, drawn: readonly string[]) => void;
 	/** Keep only the picks still on screen (`order`). */
 	keepPicksWithin: (order: readonly string[]) => void;
 	clearPicks: () => void;
@@ -71,10 +68,17 @@ export function createWorkViewStore(
 		...initial,
 		picks: NO_ROW_PICKS,
 		select: (selected) =>
-			set({ selected, picks: { keys: new Set(), anchor: selected } }),
-		pick: (key, click, order) =>
+			set({
+				selected,
+				picks: {
+					keys: new Set(),
+					anchor: selected === null ? null : { key: selected },
+				},
+			}),
+		click: (clicked, click, drawn) =>
 			set((current) => ({
-				picks: rowPicksAfterClick(current.picks, key, click, order),
+				...(click === "plain" ? { selected: clicked.key } : {}),
+				picks: rowPicksAfterClick(current.picks, clicked, click, drawn),
 			})),
 		keepPicksWithin: (order) =>
 			set((current) => {
