@@ -25,8 +25,8 @@ import {
 import { paneFromFocusHistory } from "@/lib/workspace/pane/paneFocusHistory";
 import { undoPaneMove } from "@/lib/workspace/pane/paneDragBehaviors";
 import { canUndoPaneMove } from "@/lib/workspace/pane/paneMoveUndo";
+import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import {
-	escapeRestoresMaximizedPane,
 	restoreMaximizedPane,
 	toggleMaximizedPane,
 } from "@/lib/workspace/pane/paneMaximize";
@@ -217,8 +217,8 @@ export function installPaneShortcuts(targetDesktopId?: string): () => void {
 			return;
 		}
 		// Esc is a fixed restore path beside the rebindable toggle. It is never
-		// taken from a terminal, TUI, editor or input (escapeRestoresMaximizedPane).
-		if (escapeRestoresMaximizedPane(event)) {
+		// taken from a terminal, TUI, editor or input (isUnclaimedEscape).
+		if (isUnclaimedEscape(event)) {
 			if (restoreMaximizedPane(paneDockview(targetDesktopId))) {
 				event.preventDefault();
 			}

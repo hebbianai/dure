@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { escapeRestoresMaximizedPane } from "@/lib/workspace/pane/paneMaximize";
+import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 
 afterEach(() => {
 	document.body.replaceChildren();
@@ -32,7 +32,7 @@ function mount(html: string, selector: string): Element {
 	return document.body.querySelector(selector)!;
 }
 
-describe("Esc restores a maximized pane", () => {
+describe("An unclaimed Esc", () => {
 	it.each([
 		["the document", () => document.body],
 		[
@@ -47,8 +47,8 @@ describe("Esc restores a maximized pane", () => {
 			"a pane's non-text content",
 			() => mount("<div tabindex='0'>image</div>", "div"),
 		],
-	])("from %s", (_, target) => {
-		expect(escapeRestoresMaximizedPane(escapeKey(target()))).toBe(true);
+	])("comes from %s", (_, target) => {
+		expect(isUnclaimedEscape(escapeKey(target()))).toBe(true);
 	});
 
 	it.each([
@@ -87,7 +87,7 @@ describe("Esc restores a maximized pane", () => {
 			"[role='menuitem']",
 		],
 	])("but leaves Esc to %s", (_, html, selector) => {
-		expect(escapeRestoresMaximizedPane(escapeKey(mount(html, selector)))).toBe(
+		expect(isUnclaimedEscape(escapeKey(mount(html, selector)))).toBe(
 			false,
 		);
 	});
@@ -98,7 +98,7 @@ describe("Esc restores a maximized pane", () => {
 		["a modifier is held", { shiftKey: true }],
 		["a different key", { key: "Enter" }],
 	] as const)("but not when %s", (_, init: EscapeInit) => {
-		expect(escapeRestoresMaximizedPane(escapeKey(document.body, init))).toBe(
+		expect(isUnclaimedEscape(escapeKey(document.body, init))).toBe(
 			false,
 		);
 	});

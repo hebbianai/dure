@@ -3,10 +3,11 @@ import {
 	ChevronRight,
 	Expand,
 	LayoutGrid,
+	type LucideIcon,
 	Pin,
-	PinOff,
+	X,
 } from "lucide-react";
-import { useMemo } from "react";
+import { type KeyboardEvent, useCallback, useMemo } from "react";
 import { AgentRow } from "@/components/agents/AgentRow";
 import {
 	useAgentRegistryHydrated,
@@ -31,11 +32,16 @@ import {
 	type WorkShellEntry,
 } from "@/components/work/useWorkView";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
-import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
-import type { WorkDetailColumn as WorkDetailColumnPlace } from "@/lib/work/workViewState";
+import { focusWorkListRow, workListIn } from "@/lib/work/workListFocus";
+import {
+	type WorkColumnActionKind,
+	type WorkDetailColumn as WorkDetailColumnPlace,
+	workColumnActions,
+} from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -46,7 +52,9 @@ import type { Agent } from "@/types";
  * that manage it, the agents it manages and its conversation with a
  * composer, each part below the header under a hairline and its own label.
  * Every column is this same view, the selection's and each pinned one's.
- * Selecting any agent in it drills in by selecting that agent. */
+ * Selecting any agent in it drills in by selecting that agent. Its action
+ * row ends with the control that closes it, and an Esc that nothing inside
+ * it claimed closes it the same way. */
 export function WorkDetailColumn({
 	column,
 	alone,
@@ -59,18 +67,29 @@ export function WorkDetailColumn({
 	dayStart: number;
 }) {
 	const marked = column.selected && !alone;
+	const close = useCloseWorkColumn();
+	// A composer, a menu or a terminal keeps its own Esc (isUnclaimedEscape).
+	// The native event carries isComposing, which React's does not.
+	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (!isUnclaimedEscape(event.nativeEvent)) return;
+		event.preventDefault();
+		close(column.key, event.currentTarget);
+	};
 	return (
+		// Focusable from a click anywhere in it, so its Esc reaches it.
 		<div
 			data-slot="work-column"
 			data-work-column={column.key}
 			aria-current={marked ? "true" : undefined}
+			tabIndex={-1}
 			className={cn(
-				"flex h-full min-w-[22rem] flex-1 flex-col overflow-hidden border-glass-hairline not-first:border-l",
+				"flex h-full min-w-[22rem] flex-1 flex-col overflow-hidden border-glass-hairline outline-none not-first:border-l",
 				marked && "bg-glass-tint",
 			)}
+			onKeyDown={onKeyDown}
 		>
-			{isShellNodeKey(column.key) ? (
-				<WorkShellColumn shellKey={column.key} dayStart={dayStart} />
+			{column.kind === "shell" ? (
+				<WorkShellColumn column={column} dayStart={dayStart} />
 			) : (
 				<WorkAgentColumn
 					agentId={column.key}
@@ -99,22 +118,10 @@ function WorkAgentColumn({
 		);
 	}
 	if (!hydrated) return null;
-	// A pin outlives its agent until the person removes it: it never
+	// A pin outlives its agent until the person closes it: it never
 	// disappears on its own.
 	return (
-		<div className="m-auto flex max-w-72 flex-col items-center gap-2 p-4 text-center">
-			<p className="text-xs text-muted-foreground">{t("work.detail.removed")}</p>
-			{column.pinned ? (
-				<Button
-					variant="ghost"
-					size="xs"
-					onClick={() => useWorkViewStore.getState().unpin(agentId)}
-				>
-					<PinOff />
-					{t("work.detail.unpin")}
-				</Button>
-			) : null}
-		</div>
+		<WorkColumnNotice column={column} message={t("work.detail.removed")} />
 	);
 }
 
@@ -173,7 +180,7 @@ function WorkAgentDetail({
 						<LayoutGrid />
 						{t("work.detail.showInSpace")}
 					</Button>
-					<WorkPinControls agentId={agent.id} pinned={column.pinned} />
+					<WorkColumnActions column={column} />
 				</div>
 			</header>
 			<WorkManagedList
@@ -188,68 +195,133 @@ function WorkAgentDetail({
 	);
 }
 
-/** Pin this agent beside the others, or unpin it; a pinned column moves
- * left or right among the pinned ones. */
-function WorkPinControls({
-	agentId,
-	pinned,
-}: {
-	agentId: string;
-	pinned: boolean;
-}) {
-	const order = useWorkViewStore((state) => state.pinned);
-	const index = order.indexOf(agentId);
-	const { pin, unpin, movePin } = useWorkViewStore.getState();
+/** What each column control shows and does. A pinned column closes by
+ * unpinning, and says so. */
+const COLUMN_ACTIONS: Readonly<
+	Record<
+		WorkColumnActionKind,
+		{
+			readonly icon: LucideIcon;
+			readonly labelKey: string;
+			readonly run: (key: string, close: () => void) => void;
+		}
+	>
+> = {
+	moveLeft: {
+		icon: ChevronLeft,
+		labelKey: "work.detail.moveLeft",
+		run: (key) => useWorkViewStore.getState().movePin(key, -1),
+	},
+	moveRight: {
+		icon: ChevronRight,
+		labelKey: "work.detail.moveRight",
+		run: (key) => useWorkViewStore.getState().movePin(key, 1),
+	},
+	pin: {
+		icon: Pin,
+		labelKey: "work.detail.pin",
+		run: (key) => useWorkViewStore.getState().pin(key),
+	},
+	unpin: {
+		icon: X,
+		labelKey: "work.detail.unpin",
+		run: (_, close) => close(),
+	},
+	close: { icon: X, labelKey: "common.close", run: (_, close) => close() },
+};
+
+/** A column's controls at the trailing edge of its action row, ending with
+ * the one that closes it (workColumnActions). */
+function WorkColumnActions({ column }: { column: WorkDetailColumnPlace }) {
+	const pinned = useWorkViewStore((state) => state.pinned);
+	const close = useCloseWorkColumn();
 	return (
-		<span className="ml-auto flex items-center gap-0.5">
-			{pinned && order.length > 1 && (
-				<>
+		<span
+			data-slot="work-column-actions"
+			className="ml-auto flex items-center gap-0.5"
+		>
+			{workColumnActions(column, pinned).map(({ kind, disabled }) => {
+				const { icon: Icon, labelKey, run } = COLUMN_ACTIONS[kind];
+				return (
 					<IconButton
-						title={t("work.detail.moveLeft")}
-						disabled={index <= 0}
-						onClick={() => movePin(agentId, -1)}
+						key={kind}
+						title={t(labelKey)}
+						disabled={disabled}
+						onClick={(event) => {
+							const from = event.currentTarget;
+							run(column.key, () => close(column.key, from));
+						}}
 					>
-						<ChevronLeft />
+						<Icon />
 					</IconButton>
-					<IconButton
-						title={t("work.detail.moveRight")}
-						disabled={index === -1 || index >= order.length - 1}
-						onClick={() => movePin(agentId, 1)}
-					>
-						<ChevronRight />
-					</IconButton>
-				</>
-			)}
-			<IconButton
-				title={pinned ? t("work.detail.unpin") : t("work.detail.pin")}
-				pressed={pinned}
-				onClick={() => (pinned ? unpin(agentId) : pin(agentId))}
-			>
-				{pinned ? <PinOff /> : <Pin />}
-			</IconButton>
+				);
+			})}
 		</span>
+	);
+}
+
+/** Close a column (the store's closeColumn) and hand focus back to the Work
+ * list: to the closed entry's row (or the closed fold that holds it), or to
+ * its nearest manager's while the list leaves it out at this depth, so focus
+ * does not drop with the column. */
+function useCloseWorkColumn(): (key: string, from: Element) => void {
+	const relations = useAgentRelations();
+	return useCallback(
+		(key, from) => {
+			useWorkViewStore.getState().closeColumn(key);
+			// The chain runs from the root down.
+			focusWorkListRow(workListIn(from.ownerDocument), [
+				key,
+				...[...relations.chain(key)].reverse(),
+			]);
+		},
+		[relations],
+	);
+}
+
+/** A column with nothing to show but a note, under its controls. */
+function WorkColumnNotice({
+	column,
+	message,
+}: {
+	column: WorkDetailColumnPlace;
+	message: string;
+}) {
+	return (
+		<>
+			<div className="flex shrink-0 p-3">
+				<WorkColumnActions column={column} />
+			</div>
+			<p className="m-auto max-w-72 p-4 text-center text-xs text-muted-foreground">
+				{message}
+			</p>
+		</>
 	);
 }
 
 /** A plain shell pane: its card, the way to its pane and the agents started
  * from it. It has no Agent record, so no conversation or pin. */
 function WorkShellColumn({
-	shellKey,
+	column,
 	dayStart,
 }: {
-	shellKey: string;
+	column: WorkDetailColumnPlace;
 	dayStart: number;
 }) {
-	const shell = useWorkShell(shellKey);
-	if (!shell) return <WorkDetailEmpty />;
-	return <WorkShellDetail shell={shell} dayStart={dayStart} />;
+	const shell = useWorkShell(column.key);
+	if (!shell) {
+		return <WorkColumnNotice column={column} message={t("work.detail.empty")} />;
+	}
+	return <WorkShellDetail shell={shell} column={column} dayStart={dayStart} />;
 }
 
 function WorkShellDetail({
 	shell,
+	column,
 	dayStart,
 }: {
 	shell: WorkShellEntry;
+	column: WorkDetailColumnPlace;
 	dayStart: number;
 }) {
 	const select = useWorkViewStore((state) => state.select);
@@ -269,6 +341,7 @@ function WorkShellDetail({
 						<LayoutGrid />
 						{t("work.detail.showInSpace")}
 					</Button>
+					<WorkColumnActions column={column} />
 				</div>
 			</header>
 			{/* Nothing stands below the agents it started, so their rows take

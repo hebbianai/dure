@@ -243,6 +243,66 @@ function facts(key: string, beside: string, expected?: readonly string[]) {
 	};
 }
 
+/** Every column's controls in its action row, the detail's empty note, and
+ * which Work list row, or which fold's summary, has focus. */
+function columnControls() {
+	const keys = Array.from(
+		document.querySelectorAll<HTMLElement>("[data-work-column]"),
+		(element) => element.dataset.workColumn as string,
+	);
+	const focused = document.activeElement;
+	return {
+		dark: document.documentElement.classList.contains("dark"),
+		columns: keys,
+		controls: Object.fromEntries(
+			keys.map((key) => {
+				const root = column(key) as HTMLElement;
+				const buttons = Array.from(
+					root.querySelectorAll<HTMLButtonElement>(
+						'[data-slot="work-column-actions"] button',
+					),
+				);
+				return [
+					key,
+					{
+						actions: buttons.map((button) => ({
+							label: button.getAttribute("aria-label"),
+							disabled: button.disabled,
+						})),
+						lastRight:
+							buttons[buttons.length - 1]?.getBoundingClientRect().right ??
+							null,
+						columnRight: root.getBoundingClientRect().right,
+					},
+				];
+			}),
+		),
+		focusedRow:
+			focused instanceof HTMLElement &&
+			focused.closest('[data-slot="work-list"]')
+				? (focused.dataset.agentRowKey ?? null)
+				: null,
+		focusedFold:
+			focused instanceof HTMLElement &&
+			focused.matches('[data-slot="work-list"] summary')
+				? focused.textContent
+				: null,
+		empty: Boolean(
+			document
+				.querySelector('[data-slot="work-detail"]')
+				?.textContent?.includes(t("work.detail.empty")),
+		),
+		labels: {
+			moveLeft: t("work.detail.moveLeft"),
+			moveRight: t("work.detail.moveRight"),
+			pin: t("work.detail.pin"),
+			unpin: t("work.detail.unpin"),
+			close: t("common.close"),
+			ended: t("work.list.ended"),
+		},
+	};
+}
+
 /** A fresh home raises the first-run tooling notice over the window a
  * minute in; the probe closes it the way a person would, so it covers no
  * capture. */
@@ -276,8 +336,9 @@ async function captured(home: string, phase: string) {
 
 /** Inside the real App in WKWebView: the Work view's detail for an agent
  * that manages a few, five and many agents and for one that manages nobody,
- * in light and dark, folded, and pinned beside another, and for ended agents
- * with a short and a long last conversation. */
+ * in light and dark, folded, and pinned beside another, for ended agents
+ * with a short and a long last conversation, and columns closed one by one
+ * down to the empty detail. */
 async function run(report: (phase: string, facts?: object) => void) {
 	const home = await homeDir();
 	check(
@@ -427,6 +488,81 @@ async function run(report: (phase: string, facts?: object) => void) {
 				: {}),
 			...facts(key, solo, transcript?.expected),
 		});
+		await captured(home, phase);
+	}
+
+	// Closing columns: three side by side, then the selection's closed with
+	// Esc from a control inside it (its ended row is in the closed Ended
+	// fold, so focus goes to the fold), then the fold opened and each pinned
+	// one closed with its close control, down to the empty detail.
+	const closeOf = (key: string) =>
+		column(key)?.querySelector<HTMLButtonElement>(
+			'[data-slot="work-column-actions"] button:last-of-type',
+		);
+	const columnPhases: [
+		string,
+		readonly string[],
+		() => void | Promise<void>,
+	][] = [
+		[
+			"columns-light",
+			[five, few, many],
+			() => useWorkViewStore.setState({ pinned: [five, few], selected: many }),
+		],
+		["columns-dark", [five, few, many], () => {}],
+		[
+			"closed-by-esc-dark",
+			[five, few],
+			() => {
+				const control = Array.from(
+					column(many)?.querySelectorAll<HTMLButtonElement>("header button") ??
+						[],
+				).find(
+					(button) => button.textContent === t("work.detail.showInSpace"),
+				);
+				check(control, "The selection's column has no control to focus");
+				control.focus();
+				control.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+				);
+			},
+		],
+		[
+			"empty-detail-light",
+			[],
+			async () => {
+				const fold = document.querySelector<HTMLDetailsElement>(
+					'[data-slot="work-list"] details:not([open])',
+				);
+				check(fold, "The Work list has no closed Ended fold");
+				fold.querySelector("summary")?.click();
+				await waitFor("The Ended fold did not open", () =>
+					Boolean(
+						fold.open &&
+							fold.querySelector(
+								`[data-agent-row-key="${CSS.escape(few)}"]`,
+							)?.getClientRects().length,
+					),
+				);
+				closeOf(five)?.click();
+				closeOf(few)?.click();
+			},
+		],
+		["empty-detail-dark", [], () => {}],
+	];
+	for (const [phase, expected, apply] of columnPhases) {
+		await apply();
+		await holdTheme(phase);
+		await waitFor(`The ${phase} columns did not settle`, () => {
+			const keys = Array.from(
+				document.querySelectorAll<HTMLElement>("[data-work-column]"),
+				(element) => element.dataset.workColumn,
+			);
+			return keys.join() === expected.join();
+		});
+		dismissNotices();
+		await painted();
+		report(phase, columnControls());
 		await captured(home, phase);
 	}
 	report("done");
