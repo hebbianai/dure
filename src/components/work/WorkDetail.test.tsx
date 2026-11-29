@@ -960,6 +960,41 @@ describe("Work detail", () => {
 		).toBeNull();
 	});
 
+	it("shows a signed-in agent's account switch while a switch it started is pending", async () => {
+		act(() =>
+			useStore.setState((state) => ({
+				accounts: [
+					{
+						id: "account-work",
+						provider: "codex" as const,
+						name: "Work",
+						dir: "/credentials/codex-work",
+					},
+				],
+				agents: state.agents.map((entry) =>
+					entry.id === "d"
+						? {
+								...entry,
+								pendingCredentialSwitch: {
+									schemaVersion: 1,
+									requestId: "switch-d",
+									targetCredentialId: "account-work",
+									sourceCredentialId: null,
+								} as Agent["pendingCredentialSwitch"],
+							}
+						: entry,
+				),
+			})),
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect(
+			await screen.findByRole("button", {
+				name: t("agents.account.switchAfterTurn", { name: "Work" }),
+			}),
+		).toBeTruthy();
+	});
+
 	it("leaves a signed-out SSH agent's account to its pane, which signs in on the host", async () => {
 		act(() =>
 			useStore.setState((state) => ({
