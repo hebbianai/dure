@@ -588,7 +588,9 @@ mod tests {
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
-            ("prompt_while_working", |entry| &mut entry.prompt_while_working),
+            ("prompt_while_working", |entry| {
+                &mut entry.prompt_while_working
+            }),
         ];
         for (name, flag) in flags {
             let mut served = catalog();
