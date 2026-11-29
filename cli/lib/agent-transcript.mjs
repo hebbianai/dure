@@ -425,6 +425,13 @@ function providerAttachments(value) {
             index: attachment.index,
             mediaType: attachment.mediaType,
             byteSize: attachment.byteSize,
+            // A size is kept only whole and named by the image's header.
+            ...(count(attachment.width) &&
+            count(attachment.height) &&
+            attachment.width > 0 &&
+            attachment.height > 0
+              ? { width: attachment.width, height: attachment.height }
+              : {}),
             ...(attachment.pasteId === undefined
               ? {}
               : { pasteId: attachment.pasteId }),

@@ -1,34 +1,19 @@
 import { ImageOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import type { MessageImageSourceV1 } from "@/lib/agents/chat/agentConversationTypes";
-import type { PresentedMessageImage } from "@/lib/agents/chat/messageImages";
-import { t } from "@/lib/i18n";
 import {
-	type InlineImage,
-	readChatAttachment,
-	readProviderTranscriptImage,
-} from "@/lib/ipc";
-
-/** How the bytes of each kind of source are read: by its owner's bounded
- * read, which refuses anything but an image of that message. */
-const READ_IMAGE: {
-	[Kind in MessageImageSourceV1["kind"]]: (
-		source: Extract<MessageImageSourceV1, { kind: Kind }>,
-	) => Promise<InlineImage>;
-} = {
-	provider_transcript: ({ provider, conversationId, record, index }) =>
-		readProviderTranscriptImage(provider, conversationId, record, index),
-	chat_attachment: ({ path }) => readChatAttachment(path),
-};
-
-function readImage(source: MessageImageSourceV1) {
-	const read = READ_IMAGE[source.kind] as (
-		source: MessageImageSourceV1,
-	) => Promise<InlineImage>;
-	return read(source);
-}
+	Dialog,
+	DialogContent,
+	DialogTitle,
+	DialogTrigger,
+} from "@/components/ui/dialog";
+import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
+import {
+	type PresentedMessageImage,
+	type ThumbnailLayout,
+	thumbnailBox,
+} from "@/lib/agents/chat/messageImages";
+import { t } from "@/lib/i18n";
 
 function imageLabel({ fileName, pasteId }: PresentedMessageImage) {
 	if (fileName) return fileName;
@@ -37,28 +22,14 @@ function imageLabel({ fileName, pasteId }: PresentedMessageImage) {
 		: t("agents.chat.image.pasted", { number: pasteId });
 }
 
-/** How a thumbnail sits: a message's only image keeps its own aspect within
- * 8rem by 16rem; several share one 8rem height, each as wide as its aspect
- * makes it within 4rem to 16rem, cropped only where that clamp cuts it, so
- * the row reads as one even strip. */
-const THUMBNAIL_LAYOUT = {
-	single: {
-		frame: "max-w-[min(100%,16rem)]",
-		image: "h-auto max-h-32 w-auto max-w-full",
-	},
-	row: {
-		frame: "max-w-full",
-		image: "h-32 w-auto min-w-16 max-w-64 object-cover",
-	},
-} as const;
+const rem = (pixels: number) => `${pixels / 16}rem`;
 
-type ThumbnailLayout = keyof typeof THUMBNAIL_LAYOUT;
-
-/** One image of a person's message. Its bytes are read when its place nears
- * the viewport, which until then holds the tallest a thumbnail grows, so a
- * stack of unread images never admits them all at once; they stay with this
- * mounted row. A click opens the image in the viewer the file pane uses. One
- * that cannot be shown tells the row, which says so once for all of them. */
+/** One image of a person's message, in the box it keeps from before its
+ * bytes arrive (`thumbnailBox`), so nothing moves when they do. Its bytes
+ * are read when the box nears the viewport (`readMessageImage`). A click
+ * opens it in the viewer the file pane uses, and closing the viewer gives
+ * focus back to the thumbnail. One that cannot be shown tells the row,
+ * which says so once for all of them. */
 function MessageImageThumbnail({
 	image,
 	layout,
@@ -70,7 +41,8 @@ function MessageImageThumbnail({
 }) {
 	const targetRef = useRef<HTMLSpanElement>(null);
 	const [source, setSource] = useState<string>();
-	const [viewing, setViewing] = useState(false);
+	// The size a file of unknown size turns out to have.
+	const [natural, setNatural] = useState<{ width: number; height: number }>();
 	const label = imageLabel(image);
 	const { key } = image;
 	useEffect(() => {
@@ -91,7 +63,7 @@ function MessageImageThumbnail({
 					return;
 				requested = true;
 				observer.disconnect();
-				void readImage(image.source).then(
+				void readMessageImage(image.source).then(
 					({ mime, dataB64 }) => {
 						if (!cancelled) setSource(`data:${mime};base64,${dataB64}`);
 					},
@@ -110,6 +82,8 @@ function MessageImageThumbnail({
 		// The key names the source exactly, and a re-projected row hands the
 		// same source over as a new object.
 	}, [key]);
+	const box = thumbnailBox(layout, image.size ?? natural);
+	const style = { width: rem(box.width), height: rem(box.height) };
 	if (source === undefined) {
 		return (
 			<span
@@ -117,37 +91,44 @@ function MessageImageThumbnail({
 				role="img"
 				aria-label={label}
 				aria-busy="true"
-				className="block size-32 rounded-md bg-glass-tint-hover"
+				style={style}
+				className="block max-w-full rounded-md bg-glass-tint-hover"
 			/>
 		);
 	}
-	const classes = THUMBNAIL_LAYOUT[layout];
 	return (
-		<>
-			<button
-				type="button"
-				aria-label={t("agents.chat.image.open", { name: label })}
-				onClick={() => setViewing(true)}
-				className={`block min-w-0 cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${classes.frame}`}
-			>
-				<img
-					src={source}
-					alt={label}
-					draggable={false}
-					onError={() => onUnavailable(key)}
-					className={`block ${classes.image}`}
-				/>
-			</button>
-			<Dialog open={viewing} onOpenChange={setViewing}>
-				<DialogContent
-					aria-describedby={undefined}
-					className="h-[85vh] w-[90vw] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
+		<Dialog>
+			<DialogTrigger asChild>
+				<button
+					type="button"
+					aria-label={t("agents.chat.image.open", { name: label })}
+					style={style}
+					className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 				>
-					<DialogTitle className="sr-only">{label}</DialogTitle>
-					<ImageViewerBody src={source} name={label} />
-				</DialogContent>
-			</Dialog>
-		</>
+					<img
+						src={source}
+						alt={label}
+						draggable={false}
+						onLoad={(event) => {
+							const { naturalWidth: width, naturalHeight: height } =
+								event.currentTarget;
+							if (!image.size && width > 0 && height > 0) {
+								setNatural({ width, height });
+							}
+						}}
+						onError={() => onUnavailable(key)}
+						className="block size-full object-cover"
+					/>
+				</button>
+			</DialogTrigger>
+			<DialogContent
+				aria-describedby={undefined}
+				className="h-[85vh] w-[90vw] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
+			>
+				<DialogTitle className="sr-only">{label}</DialogTitle>
+				<ImageViewerBody src={source} name={label} />
+			</DialogContent>
+		</Dialog>
 	);
 }
 
@@ -179,7 +160,7 @@ export function ChatMessageImages({
 		>
 			{shown.length > 0 && (
 				<span
-					className={`flex flex-wrap items-start gap-1.5 ${align === "end" ? "justify-end" : ""}`}
+					className={`flex max-w-full flex-wrap items-start gap-1.5 ${align === "end" ? "justify-end" : ""}`}
 				>
 					{shown.map((image) => (
 						<MessageImageThumbnail

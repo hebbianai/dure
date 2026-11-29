@@ -3,8 +3,18 @@ use crate::{ProviderTranscriptEntry, claude_turn, transcript_from_file, transcri
 use serde_json::json;
 use std::io::Write;
 
-/// Eight bytes, base64 with one byte of padding.
+/// Eight bytes, base64 with one byte of padding: a PNG signature alone,
+/// whose header names no size.
 const PNG: &str = "iVBORw0KGgo=";
+/// A PNG signature and the header of a 960 × 540 image.
+const PNG_960_540: &str = "iVBORw0KGgoAAAANSUhEUgAAA8AAAAIcCAYAAAA=";
+
+fn shown(mime: &str, data: &str) -> Option<TranscriptImage> {
+    Some(TranscriptImage {
+        mime: mime.into(),
+        data_b64: data.into(),
+    })
+}
 
 fn image(media_type: &str, data: &str) -> Value {
     json!({"type":"image","source":{"type":"base64","media_type":media_type,"data":data}})
@@ -43,6 +53,8 @@ fn reference(record: u64, index: u32, paste_id: Option<u32>) -> ProviderTranscri
         index,
         media_type: "image/png".into(),
         byte_size: 8,
+        width: None,
+        height: None,
         paste_id,
     })
 }
@@ -120,10 +132,9 @@ fn a_message_typed_while_a_turn_ran_keeps_its_images() {
     let entries = entries(&file);
     assert_eq!(entries[0].text, "[Image #2] and this");
     assert_eq!(entries[0].attachments, [reference(offsets[0], 0, Some(2))]);
-    let read = transcript_image(file.path(), "claude", offsets[0], 0).unwrap();
     assert_eq!(
-        (read.mime.as_str(), read.data_b64.as_str()),
-        ("image/png", PNG)
+        transcript_record_images(file.path(), "claude", offsets[0]),
+        Ok(vec![shown("image/png", PNG)])
     );
 }
 
@@ -143,7 +154,7 @@ fn records_that_are_not_the_persons_message_reference_nothing() {
 }
 
 #[test]
-fn an_image_is_read_back_from_the_record_it_was_referenced_in() {
+fn a_messages_images_are_read_back_in_one_read_of_their_record() {
     let jpeg = "/9j/4AAQ";
     let (file, offsets) = transcript(&[
         json!({"type":"user","message":{"content":"first"}}),
@@ -152,43 +163,67 @@ fn an_image_is_read_back_from_the_record_it_was_referenced_in() {
             vec![image("image/png", PNG), image("image/jpeg", jpeg)],
             json!([4, 5]),
         ),
+        json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":"made a chart"},image("image/png", PNG)]}}),
     ]);
-    let read = |record, index| transcript_image(file.path(), "claude", record, index);
-    let second = read(offsets[1], 1).unwrap();
+    let read = |record| transcript_record_images(file.path(), "claude", record);
     assert_eq!(
-        (second.mime.as_str(), second.data_b64.as_str()),
-        ("image/jpeg", jpeg)
+        read(offsets[1]),
+        Ok(vec![shown("image/png", PNG), shown("image/jpeg", jpeg)])
     );
-    assert_eq!(read(offsets[1], 0).unwrap().data_b64, PNG);
-    // Only a record start, only the person's message, only its images.
-    assert!(read(offsets[1] + 1, 0).is_err());
-    assert!(read(offsets[0], 0).is_err());
-    assert!(read(offsets[1], 2).is_err());
-    assert!(read(u64::MAX, 0).is_err());
-    assert!(transcript_image(file.path(), "codex", offsets[1], 0).is_err());
+    assert_eq!(read(offsets[0]), Ok(Vec::new()));
+    // Only a record start, and only the person's message.
+    assert!(read(offsets[1] + 1).is_err());
+    assert!(read(offsets[2]).is_err());
+    assert!(read(u64::MAX).is_err());
+    assert!(transcript_record_images(file.path(), "codex", offsets[1]).is_err());
 }
 
 #[test]
-fn an_image_a_view_cannot_show_is_refused() {
+fn an_image_a_view_cannot_show_is_left_out_of_its_place() {
     let url = json!({"type":"image","source":{"type":"url","url":"https://example.com/a.png"}});
     let (file, offsets) = transcript(&[pasted(
-        "[Image #1] [Image #2] [Image #3]",
-        vec![image("image/png", PNG), image("image/tiff", PNG), url],
-        json!([1, 2, 3]),
+        "[Image #1] [Image #2] [Image #3] [Image #4]",
+        vec![
+            image("image/png", PNG),
+            image("image/tiff", PNG),
+            url,
+            image("image/png", PNG),
+        ],
+        json!([1, 2, 3, 4]),
     )]);
     let attachments = &entries(&file)[0].attachments;
     // Each still stands where it was, so a view shows that it could not.
-    assert_eq!(attachments.len(), 3);
+    assert_eq!(attachments.len(), 4);
     let ProviderTranscriptAttachment::Image(held_elsewhere) = &attachments[2];
     assert_eq!(
         (held_elsewhere.media_type.as_str(), held_elsewhere.byte_size),
         ("", 0)
     );
-    assert!(transcript_image(file.path(), "claude", offsets[0], 1).is_err());
-    assert!(transcript_image(file.path(), "claude", offsets[0], 2).is_err());
-    // An oversized image is refused before its bytes are copied.
-    assert!(image_within(file.path(), "claude", offsets[0], 0, 7).is_err());
-    assert!(image_within(file.path(), "claude", offsets[0], 0, 8).is_ok());
+    let within = |image, total| images_within(file.path(), "claude", offsets[0], image, total);
+    let png = shown("image/png", PNG);
+    assert_eq!(
+        within(8, 64),
+        Ok(vec![png.clone(), None, None, png.clone()])
+    );
+    // An oversized image, or one past the read's bound, is left out before
+    // its bytes are copied.
+    assert_eq!(within(7, 64), Ok(vec![None, None, None, None]));
+    assert_eq!(within(8, 15), Ok(vec![png, None, None, None]));
+}
+
+#[test]
+fn a_reference_names_the_pixel_size_its_header_does() {
+    let (file, offsets) = transcript(&[pasted(
+        "[Image #1]",
+        vec![image("image/png", PNG_960_540)],
+        json!([1]),
+    )]);
+    assert_eq!(
+        serde_json::to_value(&entries(&file)[0].attachments).unwrap(),
+        json!([{"kind":"image","record":offsets[0],"index":0,"mediaType":"image/png",
+            "byteSize":29,"width":960,"height":540,"pasteId":1}])
+    );
 }
 
 #[test]

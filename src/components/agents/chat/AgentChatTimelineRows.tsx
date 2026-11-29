@@ -66,7 +66,13 @@ import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 /** Marks input that arrived through `dure send`, apart from what the person
  * typed. The header is in-band text, so this is a reading aid, not proof of
  * who sent it; text without a header stays unmarked either way. */
-function DureSendCaption({ header }: { header: DureSendHeader }) {
+function DureSendCaption({
+	header,
+	className = "",
+}: {
+	header: DureSendHeader;
+	className?: string;
+}) {
 	const sender = header.agentName
 		? t("agents.chat.dureSend.fromAgent", { name: header.agentName })
 		: t("agents.chat.dureSend.unregistered");
@@ -74,7 +80,7 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 		<span
 			data-dure-send
 			title={t("agents.chat.dureSend.hint")}
-			className="mb-1 block text-[0.85em] text-muted-foreground"
+			className={`mb-1 block text-[0.85em] text-muted-foreground ${className}`}
 		>
 			{header.label
 				? t("agents.chat.dureSend.label", { sender, label: header.label })
@@ -85,13 +91,26 @@ function DureSendCaption({ header }: { header: DureSendHeader }) {
 
 /** How a person's message sits: in a filled bubble, an outlined one while it
  * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
- * around a picture adds nothing. */
+ * around a picture adds nothing. An earlier message is quieter until the
+ * pointer is on it: its fill and words, never its pictures. */
 const USER_BUBBLE_FRAME = {
-	sent: "rounded-lg px-3 py-1.5 bg-glass-tint-selected text-foreground",
-	queued:
-		"rounded-lg px-3 py-1.5 border border-glass-hairline text-muted-foreground",
-	pictures: "text-foreground",
+	sent: {
+		shape: "rounded-lg px-3 py-1.5 text-foreground",
+		fill: "bg-glass-tint-selected",
+		quietFill:
+			"bg-glass-tint-selected/60 group-hover/bubble:bg-glass-tint-selected",
+	},
+	queued: {
+		shape:
+			"rounded-lg px-3 py-1.5 border border-glass-hairline text-muted-foreground",
+		fill: "",
+		quietFill: "",
+	},
+	pictures: { shape: "text-foreground", fill: "", quietFill: "" },
 } as const;
+
+const QUIET_WORDS =
+	"opacity-60 transition-opacity duration-150 group-hover/bubble:opacity-100";
 
 /** A person's message. A queued one is the same shape, quieter, and says it
  * waits for the agent to take it up. The images it holds show as thumbnails
@@ -120,32 +139,30 @@ function UserBubble({
 		: !sent && !message.text && message.images.length > 0
 			? "pictures"
 			: "sent";
+	const { shape, fill, quietFill } = USER_BUBBLE_FRAME[frame];
+	const words = dimmed ? QUIET_WORDS : "";
 	return (
 		<article
 			data-selectable
 			data-frame={frame}
-			className={`ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap ${USER_BUBBLE_FRAME[frame]} ${
-				dimmed
-					? "opacity-60 transition-opacity duration-150 hover:opacity-100"
-					: ""
-			}`}
+			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${dimmed ? quietFill : fill}`}
 		>
 			{queued && (
 				<span className="mb-1 block text-[0.85em] text-muted-foreground">
 					{t("agents.chat.queuedInput")}
 				</span>
 			)}
-			{sent && <DureSendCaption header={sent} />}
+			{sent && <DureSendCaption header={sent} className={words} />}
 			{message.images.length > 0 ? (
 				<span className="flex flex-col gap-1.5">
 					<ChatMessageImages
 						images={message.images}
 						align={frame === "pictures" ? "end" : "start"}
 					/>
-					{message.text && <span>{message.text}</span>}
+					{message.text && <span className={words}>{message.text}</span>}
 				</span>
 			) : (
-				message.text
+				<span className={words}>{message.text}</span>
 			)}
 		</article>
 	);

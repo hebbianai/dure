@@ -406,7 +406,7 @@ describe("native conversation timeline", () => {
 					role: "user",
 					text: "[Image #3] what is this?",
 					attachments: [
-						image(0, { pasteId: 3 }),
+						image(0, { pasteId: 3, width: 960, height: 540 }),
 						// A malformed reference and an unknown kind are left out.
 						image(-1),
 						{ kind: "file", record: 12, index: 0 } as never,
@@ -416,6 +416,7 @@ describe("native conversation timeline", () => {
 			]),
 			terminalEpoch: "epoch-one",
 			working: false,
+			readHere: true,
 		});
 		const bodies = page.rows.flatMap(({ item }) =>
 			item.body.type === "message" ? [item.body] : [],
@@ -436,6 +437,7 @@ describe("native conversation timeline", () => {
 							record: 12,
 							index: 0,
 						},
+						size: { width: 960, height: 540 },
 						pasteId: 3,
 					},
 				],

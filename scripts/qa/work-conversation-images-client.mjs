@@ -48,6 +48,7 @@ function verifyImages(phase, facts) {
     assert.notEqual(image.radius, "0px", `${name} has square corners`);
     assert.ok(image.withinBubble, `${name} spills out of its bubble`);
     assert.ok(image.opens, `${name} does not open`);
+    assert.equal(image.opacity, 1, `${name} is dimmed with its message`);
     if (image.siblings > 1) {
       assert.ok(near(image.height, THUMBNAIL_HEIGHT), `${name} is ${image.height}px tall in a row`);
       assert.ok(image.width >= THUMBNAIL_MIN_WIDTH - 0.5 && image.width <= THUMBNAIL_MAX_WIDTH + 0.5,

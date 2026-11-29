@@ -55,6 +55,9 @@ export interface ProviderTranscriptAttachmentV1 {
   mediaType: string;
   /** Decoded; 0 for an image the record does not hold inline. */
   byteSize: number;
+  /** The pixel size its header names; absent when it names none. */
+  width?: number;
+  height?: number;
   /** The number of the `[Image #N]` token for it in the message text. */
   pasteId?: number;
 }

@@ -85,9 +85,15 @@ function imageFacts(key: string) {
 		?.querySelector("header")?.textContent;
 	return {
 		thumbnails: thumbnails.map((image) => {
+			// The frame is the thumbnail a person sees: its box is the one the
+			// row held before the bytes arrived.
 			const frame = image.parentElement as HTMLElement;
-			const box = image.getBoundingClientRect();
+			const box = frame.getBoundingClientRect();
 			const style = getComputedStyle(frame);
+			let opacity = 1;
+			for (let node: Element | null = image; node; node = node.parentElement) {
+				opacity *= Number(getComputedStyle(node).opacity);
+			}
 			const bubble = image.closest("article")?.getBoundingClientRect();
 			return {
 				withinBubble: Boolean(
@@ -105,6 +111,7 @@ function imageFacts(key: string) {
 				border: style.borderTopWidth,
 				radius: style.borderTopLeftRadius,
 				fit: getComputedStyle(image).objectFit,
+				opacity,
 				opens: frame.tagName === "BUTTON",
 				/** The message's images, and how its bubble frames them. */
 				siblings:
@@ -352,6 +359,12 @@ async function run(
 			await waitFor(
 				"The image viewer did not close",
 				() => !document.querySelector('[role="dialog"]'),
+			);
+			// Focus goes back to the thumbnail, so Esc goes on to close the
+			// column that holds the conversation.
+			await waitFor(
+				"Closing the viewer did not give focus back to the thumbnail",
+				() => document.activeElement === open,
 			);
 		}
 	}

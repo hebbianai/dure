@@ -18,7 +18,7 @@ export function transcriptMessageImages(
 	{ provider, conversationId }: { provider: string; conversationId: string },
 	attachments: readonly ProviderTranscriptAttachmentV1[] = [],
 ): MessageImageV1[] {
-	return attachments.map(({ record, index, pasteId }) => ({
+	return attachments.map(({ record, index, pasteId, width, height }) => ({
 		source: {
 			kind: "provider_transcript",
 			provider,
@@ -26,6 +26,7 @@ export function transcriptMessageImages(
 			record,
 			index,
 		},
+		...(width && height ? { size: { width, height } } : {}),
 		...(pasteId === undefined ? {} : { pasteId }),
 	}));
 }
@@ -53,6 +54,43 @@ export function presentUserMessage(
 			...image,
 			key: `${position}:${JSON.stringify(image.source)}`,
 		})),
+	};
+}
+
+/** A thumbnail's caps, in CSS pixels: 8rem tall, 4rem to 16rem wide. */
+const THUMBNAIL = { height: 128, minWidth: 64, maxWidth: 256 } as const;
+
+/** How a message's thumbnails sit: its only image alone, several in a row. */
+export type ThumbnailLayout = "single" | "row";
+
+/** The box, in CSS pixels, a thumbnail takes from before its bytes arrive,
+ * so nothing moves when they do. In a row, every image has the same height
+ * and the width its aspect makes it within the caps, covering the box and
+ * cropped only where that clamp cuts it. Alone, an image keeps its own
+ * aspect within the caps and is never enlarged. One of unknown size takes
+ * the widest box, so learning its size can only shrink the row. */
+export function thumbnailBox(
+	layout: ThumbnailLayout,
+	size?: { width: number; height: number },
+): { width: number; height: number } {
+	if (!size) return { width: THUMBNAIL.maxWidth, height: THUMBNAIL.height };
+	if (layout === "row") {
+		const width = (THUMBNAIL.height * size.width) / size.height;
+		return {
+			width: Math.round(
+				Math.min(THUMBNAIL.maxWidth, Math.max(THUMBNAIL.minWidth, width)),
+			),
+			height: THUMBNAIL.height,
+		};
+	}
+	const scale = Math.min(
+		1,
+		THUMBNAIL.height / size.height,
+		THUMBNAIL.maxWidth / size.width,
+	);
+	return {
+		width: Math.round(size.width * scale),
+		height: Math.round(size.height * scale),
 	};
 }
 

@@ -15,6 +15,7 @@ use std::{
 mod accounts;
 mod backend_page;
 mod claude_local_command;
+mod image_size;
 mod images;
 mod pi;
 mod tools;
@@ -25,8 +26,9 @@ pub use accounts::{
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
 pub use images::{
-    MAX_MESSAGE_IMAGES, MAX_TRANSCRIPT_IMAGE_BYTES, ProviderTranscriptAttachment, TranscriptImage,
-    TranscriptImageReference, transcript_image,
+    MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
+    ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
+    transcript_record_images,
 };
 pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
@@ -70,7 +72,7 @@ pub struct ProviderTranscriptEntry {
     pub role: ConversationTurnRole,
     pub text: String,
     /// What the person attached to their message, by reference: a view
-    /// reads an image's bytes with [`transcript_image`].
+    /// reads a message's images with [`transcript_record_images`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ProviderTranscriptAttachment>,
 }

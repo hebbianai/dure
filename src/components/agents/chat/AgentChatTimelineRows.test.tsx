@@ -21,15 +21,15 @@ import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/termi
 const mocks = vi.hoisted(() => ({
 	renderMarkdown: vi.fn(),
 	readChatAttachment: vi.fn(),
-	readProviderTranscriptImage: vi.fn(),
+	readProviderTranscriptImages: vi.fn(),
 }));
 
 vi.mock("@/lib/agents/chat/chatFormat", { spy: true });
 
 vi.mock("@/lib/ipc", () => ({
 	readChatAttachment: (path: string) => mocks.readChatAttachment(path),
-	readProviderTranscriptImage: (...read: unknown[]) =>
-		mocks.readProviderTranscriptImage(...read),
+	readProviderTranscriptImages: (...read: unknown[]) =>
+		mocks.readProviderTranscriptImages(...read),
 }));
 
 const unavailableLine = () =>
@@ -785,7 +785,15 @@ describe("TranscriptContents", () => {
 		expect(view.container.querySelector("img, [aria-busy]")).toBeNull();
 	});
 
-	function pastedImagePage(markdown: string, pasteIds: number[]) {
+	/** A person's message holding pasted images from transcript record
+	 * `record`; the image reads keep a record they have read, so each test
+	 * names its own. */
+	function pastedImagePage(
+		markdown: string,
+		pasteIds: number[],
+		record: number,
+		size?: { width: number; height: number },
+	) {
 		const source = page();
 		source.rows[0]!.item.body = {
 			type: "message",
@@ -796,22 +804,27 @@ describe("TranscriptContents", () => {
 					kind: "provider_transcript",
 					provider: "claude",
 					conversationId: "conversation-1",
-					record: 40,
+					record,
 					index,
 				},
+				...(size ? { size } : {}),
 				pasteId,
 			})),
 		};
 		return source;
 	}
 
+	const pasted = (number: number) => t("agents.chat.image.pasted", { number });
+	const openLabel = (number: number) =>
+		t("agents.chat.image.open", { name: pasted(number) });
+
 	it("shows a pasted image in place of its token and opens it in the image viewer", async () => {
-		mocks.readProviderTranscriptImage
+		mocks.readProviderTranscriptImages
 			.mockReset()
-			.mockResolvedValue({ mime: "image/png", dataB64: "aGk=" });
+			.mockResolvedValue([{ mime: "image/png", dataB64: "aGk=" }]);
 		const view = render(
 			<TranscriptContents
-				page={pastedImagePage("[Image #1] [Image #2] what is this?", [1])}
+				page={pastedImagePage("[Image #1] [Image #2] what is this?", [1], 40)}
 				loadingOlder={false}
 				onLoadOlder={async () => {}}
 			/>,
@@ -819,25 +832,18 @@ describe("TranscriptContents", () => {
 		// The token of the shown image leaves; one with no image stays.
 		expect(view.getByText("[Image #2] what is this?")).toBeTruthy();
 		expect(view.queryByText(/\[Image #1\]/)).toBeNull();
-		expect(mocks.readProviderTranscriptImage).not.toHaveBeenCalled();
+		expect(mocks.readProviderTranscriptImages).not.toHaveBeenCalled();
 		revealAttachments();
-		const thumbnail = await view.findByAltText(
-			t("agents.chat.image.pasted", { number: 1 }),
-		);
+		const thumbnail = await view.findByAltText(pasted(1));
 		expect(thumbnail.getAttribute("src")).toBe("data:image/png;base64,aGk=");
-		expect(mocks.readProviderTranscriptImage).toHaveBeenCalledWith(
+		expect(mocks.readProviderTranscriptImages).toHaveBeenCalledWith(
 			"claude",
 			"conversation-1",
 			40,
-			0,
 		);
-		fireEvent.click(
-			view.getByRole("button", {
-				name: t("agents.chat.image.open", {
-					name: t("agents.chat.image.pasted", { number: 1 }),
-				}),
-			}),
-		);
+		const open = view.getByRole("button", { name: openLabel(1) });
+		open.focus();
+		fireEvent.click(open);
 		const viewer = await view.findByRole("dialog");
 		expect(viewer.querySelector("img")?.getAttribute("src")).toBe(
 			"data:image/png;base64,aGk=",
@@ -846,18 +852,33 @@ describe("TranscriptContents", () => {
 			view.getByRole("button", { name: t("panels.imageViewer.zoomIn") }),
 		).toBeTruthy();
 		// The viewer shows the bytes the thumbnail read.
-		expect(mocks.readProviderTranscriptImage).toHaveBeenCalledTimes(1);
+		expect(mocks.readProviderTranscriptImages).toHaveBeenCalledTimes(1);
+		// Closing it gives focus back to the thumbnail, so Esc goes on to
+		// close what holds the conversation.
+		fireEvent.keyDown(viewer, { key: "Escape" });
+		await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				view.getByRole("button", { name: openLabel(1) }),
+			),
+		);
 	});
 
 	it("wraps several pasted images as one row and counts those that cannot show in one line", async () => {
-		mocks.readProviderTranscriptImage
+		mocks.readProviderTranscriptImages
 			.mockReset()
-			.mockResolvedValueOnce({ mime: "image/png", dataB64: "aGk=" })
-			.mockRejectedValueOnce(new Error("the image exceeds the size limit"))
-			.mockResolvedValueOnce({ mime: "image/png", dataB64: "bm90IGFuIGltYWdl" });
+			.mockResolvedValue([
+				{ mime: "image/png", dataB64: "aGk=" },
+				null,
+				{ mime: "image/png", dataB64: "bm90IGFuIGltYWdl" },
+			]);
 		const view = render(
 			<TranscriptContents
-				page={pastedImagePage("[Image #1] [Image #2] [Image #3]", [1, 2, 3])}
+				page={pastedImagePage(
+					"[Image #1] [Image #2] [Image #3]",
+					[1, 2, 3],
+					41,
+				)}
 				loadingOlder={false}
 				onLoadOlder={async () => {}}
 			/>,
@@ -865,11 +886,11 @@ describe("TranscriptContents", () => {
 		const images = view.container.querySelector('[data-slot="message-images"]');
 		expect(images?.querySelectorAll("[aria-busy]")).toHaveLength(3);
 		revealAttachments();
-		const pasted = (number: number) =>
-			t("agents.chat.image.pasted", { number });
 		await waitFor(() =>
 			expect(unavailableLine()).toBe(t("agents.chat.image.unavailable")),
 		);
+		// One read for the whole message.
+		expect(mocks.readProviderTranscriptImages).toHaveBeenCalledTimes(1);
 		// Bytes the view cannot decode are no better than none.
 		fireEvent.error(await view.findByAltText(pasted(3)));
 		await waitFor(() =>
@@ -884,17 +905,75 @@ describe("TranscriptContents", () => {
 		expect(images?.closest("article")?.dataset.frame).toBe("pictures");
 	});
 
-	it("keeps the bubble around pictures that come with words", () => {
+	it("holds each image's final box before its bytes arrive", async () => {
+		mocks.readProviderTranscriptImages
+			.mockReset()
+			.mockResolvedValue([{ mime: "image/png", dataB64: "aGk=" }]);
 		const view = render(
 			<TranscriptContents
-				page={pastedImagePage("[Image #1] what is this?", [1])}
+				page={pastedImagePage("[Image #1] the chart", [1], 42, {
+					width: 960,
+					height: 540,
+				})}
 				loadingOlder={false}
 				onLoadOlder={async () => {}}
 			/>,
 		);
-		expect(view.getByText("what is this?").closest("article")?.dataset.frame).toBe(
-			"sent",
+		const placeholder = view.getByLabelText(pasted(1));
+		expect([placeholder.style.width, placeholder.style.height]).toEqual([
+			"14.25rem",
+			"8rem",
+		]);
+		revealAttachments();
+		const frame = await view.findByRole("button", { name: openLabel(1) });
+		expect([frame.style.width, frame.style.height]).toEqual([
+			"14.25rem",
+			"8rem",
+		]);
+	});
+
+	it("quiets an earlier message's words and fill but never its pictures", () => {
+		const source = pastedImagePage("[Image #1] earlier", [1], 43);
+		const earlier = source.rows[0]!;
+		source.rows = [
+			{ ...earlier, item: { ...earlier.item, turnId: "turn-1" } },
+			{
+				cursor: { epoch: "timeline-1", sequence: 2 },
+				item: {
+					...earlier.item,
+					itemId: "newest",
+					turnId: "turn-2",
+					body: { type: "message", role: "user", markdown: "newest" },
+				},
+			},
+		];
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
 		);
+		const words = view.getByText("earlier");
+		expect(words.className).toContain("opacity-60");
+		const bubble = words.closest("article") as HTMLElement;
+		expect(bubble.className).not.toContain("opacity-60");
+		const picture = view.getByLabelText(pasted(1));
+		expect(picture.closest(".opacity-60")).toBeNull();
+		expect(view.getByText("newest").className).not.toContain("opacity-60");
+	});
+
+	it("keeps the bubble around pictures that come with words", () => {
+		const view = render(
+			<TranscriptContents
+				page={pastedImagePage("[Image #1] what is this?", [1], 44)}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		expect(
+			view.getByText("what is this?").closest("article")?.dataset.frame,
+		).toBe("sent");
 	});
 
 	it("shows elapsed time since the live turn's user message while active", () => {

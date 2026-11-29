@@ -73,6 +73,9 @@ export type MessageImageSourceV1 =
 
 export interface MessageImageV1 {
 	source: MessageImageSourceV1;
+	/** The pixel size its header names, so its place is held before its
+	 * bytes arrive; unknown for a file the composer saved. */
+	size?: { width: number; height: number };
 	/** The number of the `[Image #N]` token that stands for it in the
 	 * message text. */
 	pasteId?: number;
