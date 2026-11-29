@@ -50,6 +50,9 @@ export interface HmuxStateInput {
   /** host 완료 카운터(u64 → 10진 문자열) — 증가가 곧 턴 완료 에피소드다.
    *  triple(활동/attention/lifecycle)이 그대로여도 완료를 잃지 않는다. */
   turnCompletedCount?: string;
+  /** Why the Host itself waits on the person: a dialog the program shows in
+   * its terminal, which no provider report covers. */
+  inputReason?: "terminal_dialog";
 }
 
 /** Legacy presentation fallback before a runtime observation lifetime exists.

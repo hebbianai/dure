@@ -300,6 +300,11 @@ pub struct AgentRuntimeStateDescriptor {
     /// attention episode; older Hosts never report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_gate: Option<hmux_session_protocol::AgentStartupGate>,
+    /// Why the Host reports `input_required` itself, such as a dialog the
+    /// program reports open that its provider did not report. Only beside
+    /// `input_required`; older Hosts never report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_reason: Option<hmux_session_protocol::AgentInputReason>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -850,6 +855,7 @@ pub fn project_agent_runtime_state(
         held_prompts: projection.held_prompts,
         turn_failure: projection.turn_failure,
         startup_gate: projection.startup_gate,
+        input_reason: projection.input_reason,
     })
 }
 
@@ -1479,6 +1485,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         });
         let hello = serve(
             fixture.socket_path.clone(),
@@ -1536,6 +1543,7 @@ mod tests {
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
+            input_reason: None,
         });
         let _hello = serve(
             fixture.socket_path.clone(),

@@ -23,6 +23,8 @@ interface Fixture {
 		answer: string;
 	};
 	approval: { prompt: string; typed: string };
+	/** `terminal-dialog` runs only the dialog check (#882). */
+	scenario?: string;
 }
 
 type Report = (phase: string, facts?: object) => void;
@@ -187,6 +189,101 @@ function runtimeOf(agentId: string) {
 
 const working = (agentId: string) => runtimeOf(agentId)?.activity === "working";
 
+/** Whether the Work list's Needs you section lists the scenario's one agent
+ * as awaiting input. Its row is titled by the conversation, not the name. */
+function inNeedsYou() {
+	const heading = t("agents.nextUp.needsYou");
+	const section = [...document.querySelectorAll("section")].find(
+		(candidate) =>
+			candidate.querySelector(":scope > h3")?.textContent === heading,
+	);
+	return Boolean(
+		section?.querySelector("li") &&
+			section.textContent?.includes(t("agents.status.awaitingInput")),
+	);
+}
+
+/** What the agent's row, header, Needs you and composer say about it. */
+function personWait(agentId: string) {
+	const runtime = runtimeOf(agentId);
+	return {
+		attention: runtime?.attention ?? null,
+		program: runtime?.programStatus ?? null,
+		display: useAgentAttention.getState().displayStates[agentId] ?? null,
+		needsYou: inNeedsYou(),
+		awaitingInputShown: (document.body.textContent ?? "").includes(
+			t("agents.status.awaitingInput"),
+		),
+		status: column(agentId).status ?? null,
+	};
+}
+
+/** A dialog Claude Code draws during a turn and reports only through its own
+ * status: with auto mode on and its classifier out of reach, a command opens
+ * "Auto mode can't check actions…". The Host raises it as the agent's wait
+ * for the person once its grace is up, every view reads that wait, and it
+ * ends when the person answers the dialog in the terminal (#882). */
+async function runTerminalDialog(
+	agentId: string,
+	step: (facts: object) => Promise<void>,
+) {
+	await waitFor(
+		"The program's dialog did not become the agent's wait for the person",
+		() =>
+			runtimeOf(agentId)?.attention === "input_required" &&
+			runtimeOf(agentId)?.programStatus?.state === "blocked" &&
+			useAgentAttention.getState().displayStates[agentId] === "input" &&
+			inNeedsYou() &&
+			column(agentId).status === t("agents.nativeChat.reason.attention"),
+		240_000,
+		() => ({ ...describe(agentId), wait: personWait(agentId) }),
+	);
+	const episodes = () => useAgentAttention.getState().episodes[agentId] ?? 0;
+	const dialogEpisodes = episodes();
+	await captureBoth(step, "dialog", () => personWait(agentId));
+	// What the app saw after the answer, change by change, for a failure.
+	const timeline: object[] = [];
+	const note = () => {
+		const runtime = runtimeOf(agentId);
+		const attention = useAgentAttention.getState();
+		const entry = {
+			revision: runtime?.revision ?? null,
+			activity: runtime?.activity ?? null,
+			attention: runtime?.attention ?? null,
+			inputReason: runtime?.inputReason ?? null,
+			display: attention.displayStates[agentId] ?? null,
+			episodes: episodes(),
+			kind: attention.episodeKinds[agentId] ?? null,
+		};
+		const last = JSON.stringify(timeline[timeline.length - 1]);
+		if (JSON.stringify(entry) !== last) timeline.push(entry);
+	};
+	const stopStore = useStore.subscribe(note);
+	const stopAttention = useAgentAttention.subscribe(note);
+	note();
+	await step({ answer: "dialog-default" });
+	// Claude asks to approve the command next, with no rest between. That
+	// prompt is another dialog: the provider's approval raises its own
+	// episode, announced as one, instead of joining the dialog's wait.
+	await waitFor(
+		"The approval after the dialog did not raise its own episode",
+		() =>
+			runtimeOf(agentId)?.attention === "approval_required" &&
+			useAgentAttention.getState().episodeKinds[agentId] === "approval" &&
+			episodes() > dialogEpisodes,
+		120_000,
+		() => ({ dialogEpisodes, timeline, wait: personWait(agentId) }),
+	);
+	stopStore();
+	stopAttention();
+	await captureBoth(step, "answered", () => ({
+		...personWait(agentId),
+		episode: useAgentAttention.getState().episodeKinds[agentId] ?? null,
+		newEpisode: episodes() > dialogEpisodes,
+	}));
+	await step({ done: true });
+}
+
 function describe(agentId: string) {
 	const { transcript, composer, status, send } = column(agentId);
 	const state = useStore.getState();
@@ -332,7 +429,10 @@ async function run(report: Report) {
 			useWorktree: false,
 			setupCommand: null,
 			interactionPreference: "native_cli",
-			prompt: fixture.working.prompt,
+			prompt:
+				fixture.scenario === "terminal-dialog"
+					? fixture.approval.prompt
+					: fixture.working.prompt,
 		},
 		{ spaceId: useStore.getState().activeSpaceId, windowLabel: "main" },
 	);
@@ -351,9 +451,17 @@ async function run(report: Report) {
 		"The agent is not managed",
 	);
 	report("started", {
-		session: { sessionId: binding.sessionId, workspaceId: binding.workspaceId },
+		session: {
+			sessionId: binding.sessionId,
+			workspaceId: binding.workspaceId,
+			generation: binding.stopFence,
+		},
 	});
 	const step = stepper(home, report);
+	if (fixture.scenario === "terminal-dialog") {
+		await runTerminalDialog(id, step);
+		return;
+	}
 	const queuedCaption = t("agents.chat.queuedInput");
 
 	// Working, with the composer open for a message. The stand-in API holds

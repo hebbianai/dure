@@ -84,3 +84,13 @@ export function waitingProgramStatusNotice(
 	const notice = programStatusNotice(runtime.programStatus);
 	return notice?.kind === "error" ? undefined : notice;
 }
+
+/** Whether a program's message reads as words for its person rather than a
+ * label for its state. Programs report both: "Which branch?" or "approve
+ * Bash: ./scripts/build.sh" say something, while "dialog open" only names
+ * the wait a surface already states in its own words. A label is lowercase
+ * words alone; a capital, a digit or punctuation makes words, and so does a
+ * script without letter case. */
+export function readableProgramMessage(message: string): boolean {
+	return !/^[\p{Ll}\s]+$/u.test(message);
+}

@@ -7,6 +7,7 @@ import type {
 	AgentRowManagedSummary,
 	AgentRowModel,
 	AgentRowStatus,
+	TerminalWaitReason,
 } from "@/lib/agents/agentRowModel";
 import { currentLang, t } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -33,26 +34,71 @@ export function agentContinuesText(atMs: number, nowMs?: number): string {
 	});
 }
 
-/** Program text never reads as Dure's: it is always attributed. A prompt is
- * labelled as what was asked, so it never reads as the agent's own words. */
-function activityText(activity: AgentRowActivity): string {
+/** What a program waits on in its terminal, in Dure's words, by the name
+ * its report reads by when it gives one. */
+const TERMINAL_WAIT_TEXT: Readonly<
+	Record<TerminalWaitReason, { readonly named: string; readonly unnamed: string }>
+> = {
+	dialog: {
+		named: "agents.row.terminalWait.dialog",
+		unnamed: "agents.row.terminalWait.dialogUnnamed",
+	},
+	permission: {
+		named: "agents.row.terminalWait.permission",
+		unnamed: "agents.row.terminalWait.permissionUnnamed",
+	},
+	question: {
+		named: "agents.row.terminalWait.question",
+		unnamed: "agents.row.terminalWait.questionUnnamed",
+	},
+	auth: {
+		named: "agents.row.terminalWait.auth",
+		unnamed: "agents.row.terminalWait.authUnnamed",
+	},
+};
+
+/** The activity in words, with a program's own words as a quiet second
+ * line. Program text never reads as Dure's: it is quoted under Dure's line,
+ * or attributed. A prompt is labelled as what was asked, so it never reads
+ * as the agent's own words. */
+function activityText(activity: AgentRowActivity): {
+	readonly text: string;
+	readonly quote?: string;
+} {
 	switch (activity.kind) {
 		case "approval":
-			return activity.summary
-				? t("agents.row.approvalWithSummary", {
-						tool: activity.toolName,
-						summary: activity.summary,
-					})
-				: t("agents.row.approval", { tool: activity.toolName });
-		case "program":
-			return activity.app
-				? t("agents.row.programMessageFromApp", {
-						app: activity.app,
-						message: activity.message,
-					})
-				: t("agents.row.programMessageFromProgram", { message: activity.message });
+			return {
+				text: activity.summary
+					? t("agents.row.approvalWithSummary", {
+							tool: activity.toolName,
+							summary: activity.summary,
+						})
+					: t("agents.row.approval", { tool: activity.toolName }),
+			};
+		case "terminal_wait": {
+			const copy = TERMINAL_WAIT_TEXT[activity.reason];
+			return {
+				text: activity.app
+					? t(copy.named, { app: activity.app })
+					: t(copy.unnamed),
+				...(activity.message
+					? { quote: t("agents.row.programQuote", { message: activity.message }) }
+					: {}),
+			};
+		}
+		case "program_failure":
+			return {
+				text: activity.app
+					? t("agents.row.programMessageFromApp", {
+							app: activity.app,
+							message: activity.message,
+						})
+					: t("agents.row.programMessageFromProgram", {
+							message: activity.message,
+						}),
+			};
 		case "asked":
-			return t("agents.row.asked", { prompt: activity.text });
+			return { text: t("agents.row.asked", { prompt: activity.text }) };
 	}
 }
 
@@ -204,7 +250,12 @@ export function AgentRow({
 							ACTIVITY_CLAMP[variant],
 						)}
 					>
-						{activity}
+						{activity.text}
+					</span>
+				)}
+				{activity?.quote && (
+					<span className="truncate text-meta leading-4 text-muted-foreground/70">
+						{activity.quote}
 					</span>
 				)}
 			</span>

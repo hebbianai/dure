@@ -165,6 +165,27 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(approval()).toBeUndefined();
 	});
 
+	/** #882: the phone says a dialog is open in the agent's terminal while
+	 * the Host waits on one, and drops it once the dialog is answered. */
+	it("publishes the Host's wait for a terminal dialog and drops it once answered", () => {
+		const dialog = {
+			terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
+			lifecycle: "running", activity: "waiting", attention: "input_required",
+			attentionId: "attention-4", source: "provider_event", inputReason: "terminal_dialog",
+		} as const;
+		useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: dialog } });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const terminalDialog = () => lastSent(send).placements["hmux-1"].presentation?.terminalDialog;
+		expect(terminalDialog()).toBe(true);
+		act(() => useStore.setState({
+			sessionAgentRuntimeState: {
+				[agent.sessionId]: { ...dialog, revision: "5", attention: "none", attentionId: undefined, inputReason: undefined },
+			},
+		}));
+		expect(terminalDialog()).toBeUndefined();
+	});
+
 	/** #729: the phone honours the computer's mute for its own alerts, so the
 	 * row carries it while muted and drops it once unmuted. */
 	it("publishes the agent's notification mute for open and unopened rows", () => {

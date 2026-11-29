@@ -153,11 +153,9 @@ impl<'a> PreparedInput<'a> {
                 DraftFold::Edit(edit) if start == 0 => host
                     .record_controller_draft_edit(fence, edit, read)
                     .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::InterruptRequest if start == 0 => {
-                    host.record_controller_interrupt_request(fence)
-                        .map_err(InputTransactionFailure::after_write)?;
-                    None
-                }
+                DraftFold::InterruptRequest if start == 0 => host
+                    .record_controller_interrupt_request(fence)
+                    .map_err(InputTransactionFailure::after_write)?,
                 DraftFold::Edit(_) | DraftFold::InterruptRequest | DraftFold::WriteOnly => {
                     host.record_controller_write(fence)
                         .map_err(InputTransactionFailure::after_write)?;

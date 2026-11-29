@@ -289,6 +289,15 @@ describe("the Needs you section on home", () => {
 		expect(open.mock.calls[0][0].session.session_id).toBe("ask-me");
 	});
 
+	it("says a dialog is open in the agent's terminal and opens it instead of replying", () => {
+		draw([session("dialog", "input", { presentation: { terminalDialog: true } })]);
+		const card = document.querySelector(".needs-you__card")!;
+		expect(card.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.dialog"));
+		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+			t("home.needsYou.open"),
+		]);
+	});
+
 	it("says the agent waits without inventing a request it was not given", () => {
 		draw([session("plan", "blocked")]);
 		const card = document.querySelector(".needs-you__card")!;

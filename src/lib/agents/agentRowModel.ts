@@ -5,6 +5,10 @@
 // imports no store, i18n or React, so the phone's build can share it.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
+import {
+	type ProgramStatusNoticeKind,
+	readableProgramMessage,
+} from "@/lib/agents/programStatus";
 import type { AgentRelationSummary } from "@/lib/agents/relations/agentRelations";
 
 /** Why the row is in a list that sorts by attention, as one semantic value. */
@@ -31,13 +35,34 @@ export function agentRowManagedState(
 	return undefined;
 }
 
-/** The row's one-line activity. It comes only from structured facts: a
- * pending approval the Host projected, a program's own attributed report,
- * or the last prompt from hooks or the Chat timeline. Never terminal text. */
+/** What a program waits on its person for in its terminal: a dialog of its
+ * own, a permission, an answer or a sign-in. */
+export type TerminalWaitReason = "dialog" | "permission" | "question" | "auth";
+
+/** The row's activity. It comes only from structured facts: a pending
+ * approval the Host projected, a program reporting that it waits on its
+ * person (with its own words when they read as words) or that it failed, or
+ * the last prompt from hooks or the Chat timeline. Never terminal text.
+ * `app` is the name the program's report reads by. */
 export type AgentRowActivity =
 	| { readonly kind: "approval"; readonly toolName: string; readonly summary?: string }
-	| { readonly kind: "program"; readonly app?: string; readonly message: string }
+	| {
+			readonly kind: "terminal_wait";
+			readonly reason: TerminalWaitReason;
+			readonly app?: string;
+			readonly message?: string;
+	  }
+	| { readonly kind: "program_failure"; readonly app?: string; readonly message: string }
 	| { readonly kind: "asked"; readonly text: string };
+
+const WAIT_REASON: Readonly<
+	Record<Exclude<ProgramStatusNoticeKind, "error">, TerminalWaitReason>
+> = {
+	blocked: "dialog",
+	permission: "permission",
+	question: "question",
+	auth: "auth",
+};
 
 export interface AgentRowFacts {
 	readonly agentId: string;
@@ -61,9 +86,17 @@ export interface AgentRowFacts {
 	readonly managed?: AgentRowManagedSummary;
 	/** What the pending approval asks, as the Host projected it. */
 	readonly approval?: { readonly toolName: string; readonly summary?: string };
-	/** The program's own waiting report, for a row the needs-person
-	 * authority put here. */
-	readonly programNotice?: { readonly app?: string; readonly message?: string };
+	/** The program's own report that it waits on its person or failed, for
+	 * a row the needs-person authority put here. `app` is the name the
+	 * report reads by: its provider's, else the program's own token. */
+	readonly programNotice?: {
+		readonly kind: ProgramStatusNoticeKind;
+		readonly app?: string;
+		readonly message?: string;
+	};
+	/** Why the Host itself waits on the person: a dialog the program shows
+	 * in its terminal. */
+	readonly inputReason?: "terminal_dialog";
 	/** The last prompt the agent was given. */
 	readonly prompt?: string;
 	/** When its backend's recovery continues it by itself after its usage
@@ -150,14 +183,26 @@ function agentRowActivity(
 			...(facts.approval.summary ? { summary: facts.approval.summary } : {}),
 		};
 	}
-	// A program's words only ever add to a wait the authority already found;
-	// on a result they are history.
-	const message = facts.programNotice?.message;
-	if (facts.needsPerson && message) {
+	// A program's report only ever adds to a wait the authority already
+	// found; on a result it is history. A wait reads in Dure's words with the
+	// provider's name, and the program's own words follow only when they read
+	// as words, not as a label for its state.
+	const notice = facts.needsPerson ? facts.programNotice : undefined;
+	const app = notice?.app ? { app: notice.app } : {};
+	if (notice?.kind === "error") {
+		if (notice.message) {
+			return { kind: "program_failure", message: notice.message, ...app };
+		}
+	} else if (notice || (facts.needsPerson && facts.inputReason === "terminal_dialog")) {
+		const message =
+			notice?.message && readableProgramMessage(notice.message)
+				? { message: notice.message }
+				: {};
 		return {
-			kind: "program",
-			message,
-			...(facts.programNotice?.app ? { app: facts.programNotice.app } : {}),
+			kind: "terminal_wait",
+			reason: notice ? WAIT_REASON[notice.kind] : "dialog",
+			...app,
+			...message,
 		};
 	}
 	// One line: a multi-line prompt reads as its words, not its layout.

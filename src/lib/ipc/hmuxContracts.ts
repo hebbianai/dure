@@ -82,7 +82,14 @@ export interface HmuxAgentRuntimeState {
 	 * holds back. Only beside a running agent and while it holds any; older
 	 * Hosts omit it. */
 	heldPrompts?: HmuxHeldPrompts;
+	/** Why the Host reports `input_required` itself: a dialog the program
+	 * shows in its terminal that its provider never asked about. Only beside
+	 * `input_required`; a reason this client does not know is omitted, a
+	 * plain input wait. Older Hosts omit it. */
+	inputReason?: HmuxAgentInputReason;
 }
+
+export type HmuxAgentInputReason = "terminal_dialog";
 
 /** How many agent prompts the Host refused because unsent input stands at
  * the prompt, each counted once however often it is retried, and when the

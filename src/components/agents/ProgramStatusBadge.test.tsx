@@ -94,7 +94,7 @@ describe("ProgramStatusBadge", () => {
 					message: "Allow Bash(cargo test)?",
 				},
 				t("agents.programStatus.messageFromApp", {
-					app: "claude-code",
+					app: "Claude Code",
 					message: "Allow Bash(cargo test)?",
 				}),
 			],
@@ -110,7 +110,12 @@ describe("ProgramStatusBadge", () => {
 			],
 			[
 				{ state: "blocked", blocked_kind: "permission", app: "claude-code" },
-				t("agents.programStatus.reportedBy", { app: "claude-code" }),
+				t("agents.programStatus.reportedBy", { app: "Claude Code" }),
+			],
+			// A token the provider table does not know reads as itself.
+			[
+				{ state: "blocked", blocked_kind: "permission", app: "deploy-tool" },
+				t("agents.programStatus.reportedBy", { app: "deploy-tool" }),
 			],
 			[
 				{ state: "blocked", blocked_kind: "permission" },
