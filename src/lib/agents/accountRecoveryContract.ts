@@ -1,5 +1,10 @@
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
-import { asRecord, hasOnlyKeys, nonNegativeInteger } from "@/lib/payloadGuards";
+import {
+	asRecord,
+	hasOnlyKeys,
+	nonEmptyString,
+	nonNegativeInteger,
+} from "@/lib/payloadGuards";
 
 export interface RecoveryProfile {
 	schemaVersion: 1;
@@ -182,6 +187,52 @@ export interface RecoveryWait {
 	attemptId: string;
 	/** When the same account continues it (Unix ms). */
 	resumeAtMs: number;
+}
+
+/** A native terminal Agent the backend's recovery moves to another account
+ * if its sign-in expires in `terminalEpoch`, the Host generation recovery
+ * watches. `stoppedAttentionId` is the sign-in episode there that its last
+ * attempt stopped on without moving it: that one waits for a person. */
+export interface SignedOutSwitch {
+	agentId: string;
+	terminalEpoch: string;
+	stoppedAttentionId?: string;
+}
+
+/** What one backend's recovery does for its Agents without a person. */
+export interface RecoveryWaits {
+	waits: RecoveryWait[];
+	signedOutSwitches: SignedOutSwitch[];
+}
+
+/** A backend's `signedOutSwitches`: empty when a backend that predates the
+ * list omits it, `undefined` when any entry does not have its shape. */
+export function parseSignedOutSwitches(
+	value: unknown,
+): SignedOutSwitch[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	const switches: SignedOutSwitch[] = [];
+	for (const entry of value) {
+		const move = asRecord(entry);
+		if (
+			!move ||
+			!hasOnlyKeys(move, ["agentId", "terminalEpoch", "stoppedAttentionId"]) ||
+			!isDureDomainIdV1(move.agentId) ||
+			!nonEmptyString(move.terminalEpoch) ||
+			(move.stoppedAttentionId !== undefined &&
+				!nonEmptyString(move.stoppedAttentionId))
+		)
+			return;
+		switches.push({
+			agentId: move.agentId,
+			terminalEpoch: move.terminalEpoch,
+			...(move.stoppedAttentionId === undefined
+				? {}
+				: { stoppedAttentionId: move.stoppedAttentionId }),
+		});
+	}
+	return switches;
 }
 
 /** A backend's `agent_recovery.waits` list, or `undefined` when any entry

@@ -8,6 +8,16 @@ import {
   resolveAgentState,
 } from "@/lib/agents/agentStateModel";
 
+/** A Host stopped at its expired sign-in in terminal epoch-1. */
+const SIGNED_OUT = {
+  terminalEpoch: "epoch-1",
+  lifecycle: "running",
+  activity: "waiting",
+  attention: "input_required",
+  attentionId: "attention-7",
+  startupGate: "login",
+} as const;
+
 describe("resolveAgentState — 결정표", () => {
   // [heuristic, Host projection, expected]
   const table: [
@@ -85,6 +95,34 @@ describe("resolveAgentState — 결정표", () => {
         },
       },
       "signedOut",
+    ],
+    [
+      "a sign-out that account recovery moves → connecting",
+      { heuristic: "waiting", hmux: SIGNED_OUT, signedOutSwitch: { terminalEpoch: "epoch-1" } },
+      "connecting",
+    ],
+    [
+      "a sign-out in the episode recovery's last attempt stopped on → signedOut",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1", stoppedAttentionId: "attention-7" },
+      },
+      "signedOut",
+    ],
+    [
+      "a sign-out in a terminal recovery does not watch → signedOut",
+      { heuristic: "waiting", hmux: SIGNED_OUT, signedOutSwitch: { terminalEpoch: "epoch-0" } },
+      "signedOut",
+    ],
+    [
+      "a question is a person's, whatever recovery would move",
+      {
+        heuristic: "waiting",
+        hmux: { ...SIGNED_OUT, startupGate: undefined, attentionId: "question-1" },
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+      },
+      "input",
     ],
     [
       // 표시 상태는 error로 분리한다(blocked=승인 필요, error=고장 — 대응이

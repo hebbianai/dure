@@ -6,6 +6,7 @@
 // - agentActivity is presentation-only lifecycle evidence while an exact Host
 //   projection is unavailable; it never invents semantic attention or done.
 
+import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
 import type { AgentActivity } from "@/types";
 
@@ -94,7 +95,7 @@ export interface HmuxStateInput {
  * Managed streams explicitly withdraw unavailable observations as unknown. */
 export const UNOBSERVED_AGENT_ACTIVITY: AgentActivity = "exited";
 
-export function resolveAgentState(input: {
+export interface AgentTierInputs {
   /** Presentation lifecycle while the Host projection is unavailable; absent
    * when nothing in this window recorded one. */
   heuristic?: AgentActivity;
@@ -104,7 +105,31 @@ export function resolveAgentState(input: {
   /** Whether a current stream substantiates the retained Host snapshot. */
   hmuxObserved?: boolean;
   hmux?: HmuxStateInput;
-}): AgentDisplayState {
+  /** Where the agent's backend recovery moves an expired sign-in to another
+   * account, as that backend last reported it. */
+  signedOutSwitch?: Pick<SignedOutSwitch, "terminalEpoch" | "stoppedAttentionId">;
+}
+
+/** Whether the backend's account recovery moves this signed-out Host to
+ * another account: the sign-out is in the terminal recovery watches, and is
+ * not the episode its last attempt there stopped on. */
+function recoveryMovesSignOut(
+  hmux: HmuxStateInput,
+  move: AgentTierInputs["signedOutSwitch"],
+): boolean {
+  return (
+    move !== undefined &&
+    hmux.terminalEpoch === move.terminalEpoch &&
+    hmux.attentionId !== undefined &&
+    hmux.attentionId !== move.stoppedAttentionId
+  );
+}
+
+/** 스토어 원료 → 표시 상태 해석의 단일 어댑터. The attention watcher resolves
+ *  every Agent through it, and every surface presents what the watcher
+ *  resolved — 사본이 갈라지면 dot과 알림이 같은 세션을 다르게 읽는
+ *  split-brain이 된다. */
+export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
   const { heuristic, hmuxLiveness, hmux } = input;
   if (hmuxLiveness === "exited") return "exited";
   if (hmux?.lifecycle === "exited") return "exited";
@@ -118,7 +143,13 @@ export function resolveAgentState(input: {
   }
   if (hmux) {
     if (hmux.lifecycle === "starting") return "connecting";
-    return hostActivityDisplayState(hmux);
+    const state = hostActivityDisplayState(hmux);
+    // Recovery is about to start the conversation again on another account:
+    // it reads as starting, and nobody is called for it. Once recovery cannot
+    // move it, the sign-out is a wait for a person.
+    return state === "signedOut" && recoveryMovesSignOut(hmux, input.signedOutSwitch)
+      ? "connecting"
+      : state;
   }
   const presented = heuristic ?? UNOBSERVED_AGENT_ACTIVITY;
   const fencedHeuristic =
@@ -129,15 +160,6 @@ export function resolveAgentState(input: {
   if (fencedHeuristic === "exited") return "exited";
   if (fencedHeuristic === "connecting") return "connecting";
   return fencedHeuristic;
-}
-
-export interface AgentTierInputs {
-  /** The presentation lifecycle the store holds; absent when none. */
-  heuristic?: AgentActivity;
-  hmuxLiveness?: "alive" | "exited" | "unknown";
-  /** Whether a current stream substantiates the retained Host snapshot. */
-  hmuxObserved?: boolean;
-  hmux?: HmuxStateInput;
 }
 
 /** The state a surface presents for an agent: the attention watcher's
@@ -152,18 +174,6 @@ export function presentedAgentDisplayState(
   activity: AgentActivity | undefined,
 ): AgentDisplayState {
   return resolved ?? activity ?? UNOBSERVED_AGENT_ACTIVITY;
-}
-
-/** 스토어 원료 → 표시 상태 해석의 단일 어댑터. useAgentDisplayState·Spaces·
- *  attention watcher가 전부 이걸 쓴다 — 어댑터 사본이 갈라지면 dot과 알림이
- *  같은 세션을 다르게 읽는 split-brain이 된다. */
-export function resolveAgentDisplayFromTiers(input: AgentTierInputs): AgentDisplayState {
-  return resolveAgentState({
-    heuristic: input.heuristic,
-    hmuxLiveness: input.hmuxLiveness,
-    hmuxObserved: input.hmuxObserved,
-    hmux: input.hmux,
-  });
 }
 
 /**

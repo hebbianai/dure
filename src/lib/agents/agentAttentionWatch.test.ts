@@ -192,6 +192,49 @@ describe("deriveAttentionResolution", () => {
     }
   });
 
+  it("calls nobody for sign-outs recovery moves, however many share the login", () => {
+    const signedOut = (agentId: string) =>
+      src(agentId, {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "input_required",
+          attentionId: `sign-in-${agentId}`,
+          startupGate: "login",
+        },
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+      });
+    const agents = ["a", "b", "c"];
+    const moving = deriveAttentionResolution(
+      prev({ a: "working", b: "working", c: "working" }),
+      agents.map(signedOut),
+      {},
+      { nowMs: 1_000 },
+    );
+    expect(moving.bumps).toEqual([]);
+    expect(moving.displayStates).toEqual({ a: "connecting", b: "connecting", c: "connecting" });
+    expect(moving.waitingSince.size).toBe(0);
+    // Recovery gives up on one of them: that one becomes the person's, now.
+    const gaveUp = {
+      ...signedOut("b"),
+      tiers: {
+        ...signedOut("b").tiers,
+        signedOutSwitch: { terminalEpoch: "epoch-1", stoppedAttentionId: "sign-in-b" },
+      },
+    };
+    const r = deriveAttentionResolution(
+      new Map(Object.entries(moving.displayStates)),
+      [signedOut("a"), gaveUp, signedOut("c")],
+      {},
+      { nowMs: 2_000, waitingSince: moving.waitingSince },
+    );
+    expect(r.bumps).toEqual([
+      expect.objectContaining({ agentId: "b", kind: "signIn", observedAtMs: 2_000 }),
+    ]);
+    expect(r.waitingSince).toEqual(new Map([["b", 2_000]]));
+  });
+
   it("announces a provider approval that replaces the Host's wait for a terminal dialog", () => {
     const running = { lifecycle: "running" as const, activity: "waiting" as const };
     const dialog = {

@@ -238,10 +238,14 @@ describe("the window's needs-person map", () => {
 		seed({});
 		useAgentAttention.setState({ displayStates: { managed: "error", other: "input" } });
 		expect(readNeedsPerson().get("managed")).toEqual({ reason: "error" });
-		useAgentAttention.getState().setRecoveryWaits({ managed: 9_000 });
+		useAgentAttention
+			.getState()
+			.setRecoveryFacts({ waits: { managed: 9_000 }, signedOutSwitches: {} });
 		expect([...readNeedsPerson().keys()]).toEqual(["other"]);
 		// Recovery stopped, so the error is the person's again.
-		useAgentAttention.getState().setRecoveryWaits({});
+		useAgentAttention
+			.getState()
+			.setRecoveryFacts({ waits: {}, signedOutSwitches: {} });
 		expect(readNeedsPerson().get("managed")).toEqual({ reason: "error" });
 	});
 

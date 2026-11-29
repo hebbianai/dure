@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RecoveryWait } from "@/lib/agents/accountRecoveryContract";
+import type {
+	RecoveryWait,
+	RecoveryWaits,
+	SignedOutSwitch,
+} from "@/lib/agents/accountRecoveryContract";
+import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentRecoveryWaitRuntimeDependencies,
 	installAgentRecoveryWaitRuntime,
@@ -51,6 +56,17 @@ function wait(agentId: string, resumeAtMs: number): RecoveryWait {
 	return { agentId, attemptId: `recovery-${agentId}`, resumeAtMs };
 }
 
+function move(agentId: string): SignedOutSwitch {
+	return { agentId, terminalEpoch: `terminal-${agentId}` };
+}
+
+function lists(
+	waits: RecoveryWait[],
+	signedOutSwitches: SignedOutSwitch[] = [],
+): RecoveryWaits {
+	return { waits, signedOutSwitches };
+}
+
 function last<T>(values: readonly T[]): T | undefined {
 	return values[values.length - 1];
 }
@@ -78,20 +94,26 @@ describe("recovery waits", () => {
 		expect(recoveryWaitProfiles(state)).toEqual(["local", "team"]);
 	});
 
-	it("takes a wait only from the backend that owns its Agent", () => {
+	it("takes a wait or a sign-out move only from the backend that owns its Agent", () => {
 		const state = {
-			agents: [terminal("a"), chat("c", "team")],
+			agents: [terminal("a"), terminal("b", "team"), chat("c", "team")],
 			projects: [project],
 		};
 		expect(
 			mergeRecoveryWaits(
 				state,
 				new Map([
-					["local", [wait("a", 10), wait("c", 20)]],
-					["team", [wait("c", 30), wait("unknown", 40)]],
+					[
+						"local",
+						lists([wait("a", 10), wait("c", 20)], [move("a"), move("b")]),
+					],
+					["team", lists([wait("c", 30), wait("unknown", 40)], [move("b")])],
 				]),
 			),
-		).toEqual({ a: 10, c: 30 });
+		).toEqual({
+			waits: { a: 10, c: 30 },
+			signedOutSwitches: { a: move("a"), b: move("b") },
+		});
 	});
 });
 
@@ -99,8 +121,8 @@ describe("installAgentRecoveryWaitRuntime", () => {
 	function harness(initial: { agents: Agent[]; projects: Project[] }) {
 		let state = initial;
 		const listeners = new Set<() => void>();
-		const published: Record<string, number>[] = [];
-		const readWaits = vi.fn<(profileId: string) => Promise<RecoveryWait[]>>();
+		const published: AgentRecoveryFacts[] = [];
+		const readWaits = vi.fn<(profileId: string) => Promise<RecoveryWaits>>();
 		const deps: AgentRecoveryWaitRuntimeDependencies = {
 			readState: () => state,
 			subscribe: (listener) => {
@@ -108,7 +130,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 				return () => listeners.delete(listener);
 			},
 			readWaits,
-			publish: (waits) => published.push(waits),
+			publish: (facts) => published.push(facts),
 			setInterval: (listener, ms) => setInterval(listener, ms),
 			clearInterval: (timer) => clearInterval(timer),
 		};
@@ -130,19 +152,28 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			projects: [project],
 		});
 		run.readWaits.mockImplementation(async (profileId) =>
-			profileId === "local" ? [wait("a", 10)] : [wait("c", 30)],
+			profileId === "local"
+				? lists([wait("a", 10)], [move("a")])
+				: lists([wait("c", 30)]),
 		);
 		const stop = installAgentRecoveryWaitRuntime(run.deps);
 		await settle();
-		expect(last(run.published)).toEqual({ a: 10, c: 30 });
-		// The local wait ended (continued, or a person answered first).
+		expect(last(run.published)).toEqual({
+			waits: { a: 10, c: 30 },
+			signedOutSwitches: { a: move("a") },
+		});
+		// The local wait ended (continued, or a person answered first), and
+		// its backend no longer moves the Agent's sign-out (no usable login).
 		run.readWaits.mockImplementation(async (profileId) =>
-			profileId === "local" ? [] : [wait("c", 30)],
+			profileId === "local" ? lists([]) : lists([wait("c", 30)]),
 		);
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
-		expect(last(run.published)).toEqual({ c: 30 });
+		expect(last(run.published)).toEqual({
+			waits: { c: 30 },
+			signedOutSwitches: {},
+		});
 		stop();
-		expect(last(run.published)).toEqual({});
+		expect(last(run.published)).toEqual({ waits: {}, signedOutSwitches: {} });
 		run.readWaits.mockClear();
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
 		expect(run.readWaits).not.toHaveBeenCalled();
@@ -150,10 +181,13 @@ describe("installAgentRecoveryWaitRuntime", () => {
 
 	it("shows no wait from a backend it cannot read", async () => {
 		const run = harness({ agents: [terminal("a")], projects: [project] });
-		run.readWaits.mockResolvedValueOnce([wait("a", 10)]);
+		run.readWaits.mockResolvedValueOnce(lists([wait("a", 10)], [move("a")]));
 		const stop = installAgentRecoveryWaitRuntime(run.deps);
 		await settle();
-		expect(last(run.published)).toEqual({ a: 10 });
+		expect(last(run.published)).toEqual({
+			waits: { a: 10 },
+			signedOutSwitches: { a: move("a") },
+		});
 		// The local backend becomes unreachable; a second backend predates
 		// the list and fails with its capability.
 		run.readWaits.mockImplementation(async (profileId) => {
@@ -166,14 +200,14 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			projects: [project],
 		});
 		await settle();
-		expect(last(run.published)).toEqual({});
+		expect(last(run.published)).toEqual({ waits: {}, signedOutSwitches: {} });
 		expect(run.readWaits).toHaveBeenCalledTimes(3);
 		stop();
 	});
 
 	it("reads again only when an Agent brings a backend it has not read", async () => {
 		const run = harness({ agents: [terminal("a")], projects: [project] });
-		run.readWaits.mockResolvedValue([wait("a", 10), wait("b", 20)]);
+		run.readWaits.mockResolvedValue(lists([wait("a", 10), wait("b", 20)]));
 		const stop = installAgentRecoveryWaitRuntime(run.deps);
 		await settle();
 		expect(run.readWaits).toHaveBeenCalledTimes(1);
@@ -181,7 +215,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		run.change({ agents: [terminal("a"), terminal("b")], projects: [project] });
 		await settle();
 		expect(run.readWaits).toHaveBeenCalledTimes(1);
-		expect(last(run.published)).toEqual({ a: 10, b: 20 });
+		expect(last(run.published)?.waits).toEqual({ a: 10, b: 20 });
 		run.change({
 			agents: [terminal("a"), terminal("b"), chat("c", "team")],
 			projects: [project],

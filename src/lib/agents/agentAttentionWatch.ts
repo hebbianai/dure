@@ -21,7 +21,7 @@ import {
   attentionEquivalentState,
   isAttentionTransition,
   PERSON_WAIT_EPISODES,
-  resolveAgentDisplayFromTiers,
+  resolveAgentState,
 } from "@/lib/agents/agentStateModel";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
@@ -110,7 +110,7 @@ export function deriveAttentionResolution(
   const waitingSince = new Map(options?.waitingSince ?? []);
   const nowMs = options?.nowMs;
   for (const source of sources) {
-    const next = resolveAgentDisplayFromTiers(source.tiers);
+    const next = resolveAgentState(source.tiers);
     displayStates[source.agentId] = next;
     // 에피소드/서명/알림 로직은 error를 blocked와 동일 취급한다 — 표시(dot)만
     // 다르고 사건 의미는 같아, 정책 분기가 두 배로 갈라지는 것을 막는다.
@@ -314,7 +314,9 @@ function hostObservation(
 
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
+  const { signedOutSwitches } = useAgentAttention.getState();
   return st.agents.map((agent) => {
+    const signedOutSwitch = signedOutSwitches[agent.id];
     const heuristic = st.agentActivity[agent.id];
     // A chat Agent has no Host: its backend's chat runtime tier stands in for
     // one, and every later rule treats both alike.
@@ -340,6 +342,7 @@ function collectSources(): AgentAttentionSource[] {
           st.hmuxSessionMetadata,
         ),
         ...semantic,
+        ...(signedOutSwitch ? { signedOutSwitch } : {}),
       },
     };
   });
@@ -409,7 +412,10 @@ export function installAgentAttentionWatch(): () => void {
     }
   });
   const unsubAttention = useAgentAttention.subscribe((state, previous) => {
-    if (state.armedCompletions !== previous.armedCompletions) {
+    if (
+      state.armedCompletions !== previous.armedCompletions ||
+      state.signedOutSwitches !== previous.signedOutSwitches
+    ) {
       recompute();
     }
   });

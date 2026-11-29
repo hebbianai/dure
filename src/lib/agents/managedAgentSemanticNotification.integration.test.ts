@@ -39,10 +39,12 @@ import type {
 	ManagedAgentSemanticObserverConnection,
 } from "@/lib/agents/managedAgentSemanticObserverClient";
 import { installManagedAgentSemanticObserverRuntime } from "@/lib/agents/managedAgentSemanticObserverRuntime";
+import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { HmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
 import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { publishHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { t } from "@/lib/i18n";
 import type {
 	HmuxAgentRuntimeState,
 	HmuxControlPlaneCensus,
@@ -138,6 +140,8 @@ function resetAttentionStore(): void {
 		episodeIds: {},
 		displayStates: {},
 		armedCompletions: {},
+		recoveryWaits: {},
+		signedOutSwitches: {},
 	});
 }
 
@@ -240,6 +244,91 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 	stopRuntime();
 	stopNotifier();
 	stopWatch();
+});
+
+/** The Host stopped at its expired sign-in. */
+const signedOut: HmuxAgentRuntimeState = {
+	...working,
+	revision: "2",
+	activity: "waiting",
+	attention: "input_required",
+	attentionId: "sign-in-1",
+	startupGate: "login",
+	source: "provider_event",
+};
+
+it("calls the person for a sign-out only once account recovery cannot move it", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	try {
+		await flushMicrotasks();
+		// The backend's recovery moves a sign-out in this terminal.
+		useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {
+				[agent.id]: { agentId: agent.id, terminalEpoch: "terminal-a" },
+			},
+		});
+		connections[0].emit(signedOut);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"connecting",
+		);
+		expect(readNeedsPerson().has(agent.id)).toBe(false);
+		expect(useAgentAttention.getState().episodes[agent.id]).toBeUndefined();
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+
+		// Its attempt stopped: no account was usable, or the move failed.
+		useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {
+				[agent.id]: {
+					agentId: agent.id,
+					terminalEpoch: "terminal-a",
+					stoppedAttentionId: "sign-in-1",
+				},
+			},
+		});
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"signedOut",
+		);
+		expect(readNeedsPerson().get(agent.id)?.reason).toBe("sign_in");
+		expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+		expect(mocks.systemNotify).toHaveBeenCalledWith(
+			"background · Background Project",
+			t("agents.status.signedOutGuidance"),
+			expect.objectContaining({
+				eventId: "hmux:session-background:terminal-a:attention:sign-in-1",
+			}),
+		);
+	} finally {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	}
+});
+
+it("calls the person for a sign-out at once when recovery does not move it", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	try {
+		await flushMicrotasks();
+		// Recovery is off, or the pool has no other usable login: the backend
+		// lists no move for the Agent.
+		connections[0].emit(signedOut);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"signedOut",
+		);
+		expect(readNeedsPerson().get(agent.id)?.reason).toBe("sign_in");
+		expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	} finally {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	}
 });
 
 it("withdraws a disconnected working observation until the same Host delivers its current state", async () => {

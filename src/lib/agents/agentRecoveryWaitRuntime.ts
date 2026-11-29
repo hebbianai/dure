@@ -1,18 +1,24 @@
-// When each Agent continues by itself after its usage limit resets, as its
-// backend's recovery reports it. The backend's recovery record owns the wait;
-// this window keeps the latest list of every backend that owns an Agent and
-// publishes the merged waits to the attention store, where the needs-person
-// authority and the Agent rows read them. Panes never poll, and nothing here
-// starts, stops or answers a recovery.
-import type { RecoveryWait } from "@/lib/agents/accountRecoveryContract";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+// What each Agent's backend recovery does without a person, as it reports it:
+// when an Agent continues by itself after its usage limit resets, and in which
+// terminal it moves an Agent's expired sign-in to another account. The
+// backend's recovery owns both; this window keeps the latest list of every
+// backend that owns an Agent and publishes the merged facts to the attention
+// store, where the state model, the needs-person authority and the Agent rows
+// read them. Panes never poll, and nothing here starts, stops or answers a
+// recovery.
+import type { RecoveryWaits } from "@/lib/agents/accountRecoveryContract";
+import {
+	type AgentRecoveryFacts,
+	useAgentAttention,
+} from "@/lib/agents/agentAttentionStore";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { type AppState, useStore } from "@/store";
 
 /** A wait begins when a limit stops a turn and ends when recovery moves on,
- * neither of which any client is told about, so a slow backstop reads every
- * backend's list. It is one small read per backend. */
+ * and a sign-out move follows the pool and its attempt, none of which any
+ * client is told about, so a slow backstop reads every backend's list. It is
+ * one small read per backend. */
 export const RECOVERY_WAIT_REFRESH_MS = 15_000;
 
 type RecoveryWaitState = Pick<AppState, "agents" | "projects">;
@@ -21,8 +27,8 @@ export interface AgentRecoveryWaitRuntimeDependencies {
 	readState: () => RecoveryWaitState;
 	/** Called when the Agents or the projects they belong to change. */
 	subscribe: (listener: () => void) => () => void;
-	readWaits: (backendProfileId: string) => Promise<RecoveryWait[]>;
-	publish: (waits: Record<string, number>) => void;
+	readWaits: (backendProfileId: string) => Promise<RecoveryWaits>;
+	publish: (facts: AgentRecoveryFacts) => void;
 	setInterval: (
 		listener: () => void,
 		intervalMs: number,
@@ -43,7 +49,7 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 		}),
 	readWaits: (backendProfileId) =>
 		createAccountRecoveryClient(backendProfileId).waits(),
-	publish: (waits) => useAgentAttention.getState().setRecoveryWaits(waits),
+	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
 };
@@ -67,27 +73,30 @@ export function recoveryWaitProfiles(state: RecoveryWaitState): string[] {
 	return [...new Set(agentProfiles(state).values())].sort();
 }
 
-/** Agent id → when it continues. A wait counts only from the backend that
+/** Each Agent's facts, by Agent id. A fact counts only from the backend that
  * owns the Agent, so a list never speaks for another backend's Agents. */
 export function mergeRecoveryWaits(
 	state: RecoveryWaitState,
-	reported: ReadonlyMap<string, readonly RecoveryWait[]>,
-): Record<string, number> {
-	const waits: Record<string, number> = {};
+	reported: ReadonlyMap<string, RecoveryWaits>,
+): AgentRecoveryFacts {
+	const facts: AgentRecoveryFacts = { waits: {}, signedOutSwitches: {} };
 	for (const [agentId, profileId] of agentProfiles(state)) {
-		const wait = reported
-			.get(profileId)
-			?.find((entry) => entry.agentId === agentId);
-		if (wait) waits[agentId] = wait.resumeAtMs;
+		const lists = reported.get(profileId);
+		const wait = lists?.waits.find((entry) => entry.agentId === agentId);
+		if (wait) facts.waits[agentId] = wait.resumeAtMs;
+		const move = lists?.signedOutSwitches.find(
+			(entry) => entry.agentId === agentId,
+		);
+		if (move) facts.signedOutSwitches[agentId] = move;
 	}
-	return waits;
+	return facts;
 }
 
 export function installAgentRecoveryWaitRuntime(
 	deps: AgentRecoveryWaitRuntimeDependencies = defaultDependencies,
 ): () => void {
 	let disposed = false;
-	const reported = new Map<string, readonly RecoveryWait[]>();
+	const reported = new Map<string, RecoveryWaits>();
 	const inflight = new Set<string>();
 
 	const publish = () => {
@@ -101,11 +110,12 @@ export function installAgentRecoveryWaitRuntime(
 		void Promise.resolve()
 			.then(() => deps.readWaits(profileId))
 			.then(
-				(waits) => {
-					reported.set(profileId, waits);
+				(lists) => {
+					reported.set(profileId, lists);
 				},
 				// A backend that cannot be reached, or that predates the list,
-				// reports no wait: its Agents read as their Hosts show them.
+				// reports no wait and no move: its Agents read as their Hosts
+				// show them.
 				() => {
 					reported.delete(profileId);
 				},
@@ -144,7 +154,7 @@ export function installAgentRecoveryWaitRuntime(
 		if (disposed) return;
 		unsubscribe();
 		deps.clearInterval(timer);
-		deps.publish({});
+		deps.publish({ waits: {}, signedOutSwitches: {} });
 		disposed = true;
 	};
 }

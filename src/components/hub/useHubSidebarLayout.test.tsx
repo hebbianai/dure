@@ -215,7 +215,12 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		renderHook(() => useHubSidebarLayout(send));
 		const wait = (key: string) => lastSent(send).placements[key].presentation?.continuesAtMs;
 		expect(wait("hmux-1")).toBeUndefined();
-		act(() => useAgentAttention.getState().setRecoveryWaits({ [agent.id]: 1_700_000_600_000 }));
+		act(() =>
+			useAgentAttention.getState().setRecoveryFacts({
+				waits: { [agent.id]: 1_700_000_600_000 },
+				signedOutSwitches: {},
+			}),
+		);
 		expect(wait("hmux-1")).toBe(1_700_000_600_000);
 
 		// An open pane carries the backend's wait, not the row's words for it.
@@ -225,7 +230,11 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		} as (typeof mocks.spaces)[number]];
 		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
 		expect(wait("hmux-1")).toBe(1_700_000_600_000);
-		act(() => useAgentAttention.getState().setRecoveryWaits({}));
+		act(() =>
+			useAgentAttention
+				.getState()
+				.setRecoveryFacts({ waits: {}, signedOutSwitches: {} }),
+		);
 		expect(wait("hmux-1")).toBeUndefined();
 	});
 

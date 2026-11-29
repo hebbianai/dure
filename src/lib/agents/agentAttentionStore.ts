@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
@@ -17,6 +18,17 @@ export interface AttentionBump {
   /** Wall-clock time the watcher saw it happen; absent when it happened
    *  while the agent was unobserved. */
   observedAtMs?: number;
+}
+
+/** What each Agent's backend recovery does without a person, as the Agent's
+ * own backend last reported it. */
+export interface AgentRecoveryFacts {
+  /** agentId → when the same account continues it after its usage limit
+   *  resets (Unix ms). */
+  readonly waits: Record<string, number>;
+  /** agentId → the terminal in which recovery moves its expired sign-in to
+   *  another account. */
+  readonly signedOutSwitches: Record<string, SignedOutSwitch>;
 }
 
 interface AgentAttentionStore {
@@ -40,10 +52,13 @@ interface AgentAttentionStore {
   armedCompletions: Record<string, true>;
   /** agentId → when the backend continues it on its own after its usage
    *  limit resets (Unix ms), as its backend's recovery last reported. */
-  recoveryWaits: Record<string, number>;
-  /** Recovery wait runtime only — the merged waits of every backend. Equal
-   *  content keeps the previous record, so readers keyed on it hold. */
-  setRecoveryWaits: (waits: Record<string, number>) => void;
+  recoveryWaits: AgentRecoveryFacts["waits"];
+  /** agentId → the terminal in which its backend's recovery moves its
+   *  expired sign-in; the state model reads it. */
+  signedOutSwitches: AgentRecoveryFacts["signedOutSwitches"];
+  /** Recovery wait runtime only — the merged facts of every backend. Equal
+   *  content keeps the previous records, so readers keyed on them hold. */
+  setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
   /** watcher 전용 — 해석 결과를 한 번의 set으로 반영한다. */
   applyAttentionResolution: (update: {
     displayStates: Record<string, AgentDisplayState>;
@@ -68,6 +83,21 @@ function sameRecord(
   );
 }
 
+function sameSignedOutSwitches(
+  left: AgentRecoveryFacts["signedOutSwitches"],
+  right: AgentRecoveryFacts["signedOutSwitches"],
+): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        left[key].terminalEpoch === right[key]?.terminalEpoch &&
+        left[key].stoppedAttentionId === right[key]?.stoppedAttentionId,
+    )
+  );
+}
+
 function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
   return Object.fromEntries(Object.entries(record).filter(([id]) => alive.has(id)));
 }
@@ -86,8 +116,16 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   displayStates: {},
   armedCompletions: {},
   recoveryWaits: {},
-  setRecoveryWaits: (waits) =>
-    set((s) => (sameRecord(s.recoveryWaits, waits) ? s : { recoveryWaits: waits })),
+  signedOutSwitches: {},
+  setRecoveryFacts: ({ waits, signedOutSwitches }) =>
+    set((s) => {
+      const next: Partial<AgentAttentionStore> = {};
+      if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
+      if (!sameSignedOutSwitches(s.signedOutSwitches, signedOutSwitches)) {
+        next.signedOutSwitches = signedOutSwitches;
+      }
+      return Object.keys(next).length === 0 ? s : next;
+    }),
   applyAttentionResolution: ({ displayStates, bumps, consumedArms, waitingSince }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = { displayStates };
@@ -142,6 +180,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         waitingSince: filterKeys(s.waitingSince, aliveAgentIds),
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
+        signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,

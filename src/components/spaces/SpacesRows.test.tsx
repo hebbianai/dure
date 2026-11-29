@@ -652,7 +652,9 @@ describe("UnopenedAgentRow diff badge", () => {
 
   it("leads the info line with when its backend continues the agent", () => {
     const atMs = Date.now() + 60 * 60_000;
-    useAgentAttention.getState().setRecoveryWaits({ [agent.id]: atMs });
+    useAgentAttention
+      .getState()
+      .setRecoveryFacts({ waits: { [agent.id]: atMs }, signedOutSwitches: {} });
     try {
       const { container, rerender } = render(
         <UnopenedAgentRow
@@ -692,7 +694,9 @@ describe("UnopenedAgentRow diff badge", () => {
       );
       expect(button()?.textContent).not.toContain(agentContinuesText(atMs));
     } finally {
-      useAgentAttention.getState().setRecoveryWaits({});
+      useAgentAttention
+        .getState()
+        .setRecoveryFacts({ waits: {}, signedOutSwitches: {} });
     }
   });
 
