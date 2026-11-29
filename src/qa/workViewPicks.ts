@@ -1,3 +1,4 @@
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
@@ -26,6 +27,9 @@ interface SeededAgent {
 	readonly activity: AgentActivity;
 	readonly askedMinutesAgo: number;
 	readonly manager?: string;
+	/** Whether the Host reports its activity. The batch has no report, as an
+	 * agent imported from provider history: its status is unavailable. */
+	readonly reported?: boolean;
 }
 
 const HOUR = 60;
@@ -36,12 +40,14 @@ const AGENTS: readonly SeededAgent[] = [
 		title: "Lead the Catchtype batch",
 		activity: "working",
 		askedMinutesAgo: 2,
+		reported: true,
 	},
 	{
 		id: IOS_LEAD,
 		title: "Lead the iOS pass",
 		activity: "waiting",
 		askedMinutesAgo: 9,
+		reported: true,
 	},
 	...["Read iOS UI task brief", "Read iOS UX brief"].map((title, index) => ({
 		id: `qa-picks-ios-${index}`,
@@ -49,6 +55,7 @@ const AGENTS: readonly SeededAgent[] = [
 		activity: "waiting" as const,
 		askedMinutesAgo: 12 + index,
 		manager: IOS_LEAD,
+		reported: true,
 	})),
 	...[
 		"Read signing brief",
@@ -160,6 +167,31 @@ function seed(home: string) {
 		sessionActivity: sessionActivity(),
 	});
 	useWorkViewStore.setState({ ...WORK_VIEW_DEFAULT, picks: NO_ROW_PICKS });
+}
+
+/** Writes the Host's report for the agents it reports on, again whenever a
+ * projection drops one, and says whether every one is in place. */
+function seedHostStates(): boolean {
+	const store = useStore.getState();
+	let reported = true;
+	for (const entry of AGENTS) {
+		if (!entry.reported) continue;
+		const sessionId = sessionIdOf(entry.id);
+		const current = store.sessionAgentRuntimeState[sessionId];
+		if (current?.lifecycle === "running" && current.activity === entry.activity)
+			continue;
+		reported = false;
+		store.setSessionAgentRuntimeState(sessionId, {
+			terminalEpoch: `qa-picks-terminal-${entry.id}`,
+			revision: "1",
+			observedThroughOutputSeq: "0",
+			source: "provider_event",
+			lifecycle: "running",
+			activity: entry.activity === "working" ? "working" : "waiting",
+			attention: "none",
+		});
+	}
+	return reported;
 }
 
 const seeded = () => {
@@ -329,6 +361,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 			// The app's own projections may drop what the probe seeded.
 			if (!seeded()) useStore.setState({ sessionActivity: sessionActivity() });
 			return (
+				seedHostStates() &&
+				useAgentAttention.getState().displayStates[LEAD] === "working" &&
 				seeded() &&
 				Boolean(idleSummary()) &&
 				document.documentElement.classList.contains("dark") ===
