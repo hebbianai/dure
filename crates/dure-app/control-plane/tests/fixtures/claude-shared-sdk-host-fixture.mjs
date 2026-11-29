@@ -33,7 +33,6 @@ function relayQueryFactory() {
 			signal: abort.signal,
 		});
 		child.stdin.on("error", () => {});
-		child.stdout.on("error", () => {});
 
 		let pendingTurn;
 		let terminalResult;
