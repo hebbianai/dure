@@ -153,6 +153,28 @@ export function agentRuntimeWakeTarget(value) {
     : undefined;
 }
 
+/** A runtime change whose target did not start parks as repair_required. Its
+ * exact operation and journal revision fence the repair intent read. */
+export function agentRuntimeRepairTarget(value) {
+  return record(value) && value.schemaVersion === 1 && value.state === "transitioning" &&
+    value.stage === "repair_required" && isDureDomainIdV1(value.agentId) && isDureDomainIdV1(value.operationId) &&
+    Number.isSafeInteger(value.journalRevision) && value.journalRevision > 0
+    ? { operationId: value.operationId, expectedJournalRevision: value.journalRevision }
+    : undefined;
+}
+
+/** The source a parked change stopped, from the backend's repair intent. Only
+ * the fields a repair to that source needs; the backend owns the rest. */
+export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, expectedJournalRevision }) {
+  return record(value) && value.schemaVersion === 1 && value.state === "repair_required" &&
+    value.agentId === agentId && value.operationId === operationId &&
+    value.journalRevision === expectedJournalRevision &&
+    Number.isSafeInteger(value.sourceSelectionRevision) && value.sourceSelectionRevision > 0 &&
+    ["native_cli", "structured_protocol"].includes(value.sourceInteractionProfile)
+    ? { sourceSelectionRevision: value.sourceSelectionRevision, sourceInteractionProfile: value.sourceInteractionProfile }
+    : undefined;
+}
+
 /** A stopped close retains its source selection. The backend admits it as the
  * source of an explicit successor transition, as the app's restart does,
  * unless Agent removal owns the close: `dure stop` and Agent removal keep it
@@ -202,6 +224,9 @@ export function agentRuntimeSourceUnavailableReason(value) {
       if (value.closedBy === "agent_removal") return removedSourceReason(value);
       return "This backend did not return the stopped source selection; update the backend to restart a closed Agent.";
     case "transitioning":
+      if (agentRuntimeRepairTarget(value)) {
+        return `A runtime change, such as an account switch, did not start its provider (operation ${value.operationId}), so nothing is running. Preview restarting this Agent as it was before that change with dure runs resume ${value.agentId}.`;
+      }
       return `A runtime transition is in progress (operation ${value.operationId}, stage ${value.stage}). Inspect it with dure runtime get ${value.agentId} before another action.`;
     default:
       return "Inspect the Agent's current runtime with dure runtime get before choosing recovery.";
