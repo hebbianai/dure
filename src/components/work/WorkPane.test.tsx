@@ -872,6 +872,47 @@ describe("a lead in a plain shell pane", () => {
 			["neutral", "hollow"],
 		]);
 	});
+
+	it("folds under Idle an hour after the Host lists its session ended, though its provider last read working", () => {
+		vi.useFakeTimers();
+		try {
+			const hoursAgo = (hours: number) => Date.now() - hours * IDLE_AFTER_MS;
+			useStore.setState({
+				sessionAgent: { "shell-lead": "claude" },
+				sessionAgentRuntimeState: shellRuntime("shell-lead", "working"),
+				sessionActivity: {
+					"s-solo": { text: "Check the API", at: Date.now() },
+					"shell-lead": { text: "Run the batch", at: hoursAgo(3) },
+					"s-started": { text: "Read the brief", at: hoursAgo(3) },
+				},
+			});
+			// What it started has rested for hours.
+			useAgentAttention.setState({
+				displayStates: {
+					...useAgentAttention.getState().displayStates,
+					started: "waiting",
+				},
+			});
+			// The session ends; the provider's last report still reads working.
+			useStore.setState({
+				hmuxSessionMetadata: hmuxSessionMetadataFixture({
+					sessionId: "hmux-shell",
+					workspaceId: "workspace-1",
+					sessionClass: "standalone",
+					lifecycle: "exited",
+				}),
+			});
+			render(<WorkPane />);
+			expect(foldOfRow(shellKey)).toBeUndefined();
+			act(() => {
+				vi.advanceTimersByTime(IDLE_AFTER_MS + 60_000);
+			});
+			expect(foldOfRow(shellKey)).toBe(`${t("work.list.idle")} · 1`);
+		} finally {
+			cleanup();
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe("Work main area", () => {

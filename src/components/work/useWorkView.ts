@@ -30,7 +30,6 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
-import { shellRowState } from "@/lib/spaces/shellRow";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -48,7 +47,7 @@ export interface WorkShellEntry {
 	readonly panelId: string;
 	readonly sessionId: string;
 	readonly title: string;
-	/** Its mark's state, which every shell row has (shellRowState). */
+	/** Its mark's state, which every shell row has (shellPaneState). */
 	readonly state: AgentDisplayState;
 	/** Whether a provider runs in it. A shell without one is listed only for
 	 * the agents it started, so it has no state of its own to end with. */
@@ -78,7 +77,13 @@ function shellEntries(
 	for (const row of rows) {
 		const key = row.relationKey;
 		// Two panes can show one shell; its first pane stands for it.
-		if (!key || !isShellNodeKey(key) || row.hidden || entries.has(key)) {
+		if (
+			!key ||
+			!isShellNodeKey(key) ||
+			!row.shellState ||
+			row.hidden ||
+			entries.has(key)
+		) {
 			continue;
 		}
 		const runsProvider = Boolean(row.provider);
@@ -89,10 +94,7 @@ function shellEntries(
 			panelId: row.key,
 			sessionId: row.sessionId,
 			title: row.title,
-			state: shellRowState({
-				displayState: row.displayState as AgentDisplayState | undefined,
-				sessionEnded: row.hmuxSessionEnded,
-			}),
+			state: row.shellState,
 			runsProvider,
 			...(row.activityAt === undefined ? {} : { activityAt: row.activityAt }),
 			...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
