@@ -86,7 +86,7 @@ const CATCHTYPE: readonly SeededAgent[] = [
 		"Read signing brief",
 		"Read Catchtype task brief",
 		"Read engine grammar brief",
-		"Follow Grammarly brief",
+		"Follow grammar brief",
 	].map((title, index) => unavailable(`ct-brief-${index}`, title, "catchtype")),
 	...["video", "biz", "android", "linux-3", "engine-2", "screen-check", "corpus", "hanyeong"].map(
 		(title) =>
