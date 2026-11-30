@@ -58,7 +58,6 @@ async fn independent_acquirers_converge_on_the_same_owned_worktree() {
     assert_eq!(list_worktrees(root.path()).await.unwrap().len(), 2);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn resolve_refuses_a_checkout_replaced_by_a_symlink() {
     use std::os::unix::fs::symlink;

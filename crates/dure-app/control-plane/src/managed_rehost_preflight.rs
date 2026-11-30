@@ -48,7 +48,7 @@ fn command_preflight(command: &[String]) -> Value {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use dure_provider_adapter::managed_environment::unix_managed_launch_prefix;

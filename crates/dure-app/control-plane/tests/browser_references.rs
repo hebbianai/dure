@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use dure_control_plane::browser_engine::{
     NativeBrowserEngineConfig,
     runtime::{BrowserRuntime, BrowserSnapshot},

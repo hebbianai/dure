@@ -478,7 +478,6 @@ pub(crate) mod tests {
     pub(crate) mod existing_checkout_tests;
     mod lifecycle_tests;
     mod membership_tests;
-    #[cfg(unix)]
     mod process_lifetime_tests;
 
     pub(crate) async fn repository() -> tempfile::TempDir {
