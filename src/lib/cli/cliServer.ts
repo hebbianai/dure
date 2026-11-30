@@ -49,7 +49,6 @@ import {
   type HmuxSessionConversionTarget,
 } from "@/lib/hmux/conversion/hmuxSessionConversion";
 import { handleActivity } from "@/lib/agents/hookActivity";
-import { handleHookState } from "@/lib/agents/hookReportHandler";
 import { handleStandaloneHmuxUpgrade } from "@/lib/hmux/standalone/standaloneHmuxUpgradeCli";
 import { handleCliDiagnostics } from "@/lib/cli/cliDiagnostics";
 import { handleCliPerformanceReport } from "@/lib/cli/cliPerformanceReport";
@@ -246,8 +245,6 @@ export async function startCliServer(
         if (!result) return;
         await completeCliRequest(reqId, result, "browser.present");
       } else if (action === "activity") handleActivity(params);
-      else if (action === "hooks" || action === "hooks.claude")
-        handleHookState(params);
       else if (action === "pane.create") {
         const result = await handlePaneCreate(params, reqId);
         if (!result) return;

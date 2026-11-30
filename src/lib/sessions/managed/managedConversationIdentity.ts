@@ -1,8 +1,4 @@
-import {
-	type HmuxManagedGenerationV1,
-	parseHmuxManagedGenerationV1,
-	sameHmuxManagedGeneration,
-} from "@/lib/hmux/identity/hmuxManagedGeneration";
+import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import {
 	type ConversationIdentityReadiness,
 	readinessFromEvidence,
@@ -21,16 +17,6 @@ export interface ManagedConversationIdentityEvidence {
 	providerId: Provider;
 	conversationId: string;
 }
-
-export interface HookSessionFence extends HmuxManagedGenerationV1 {
-	sessionId: string;
-	workspaceId: string;
-}
-
-export type HookSessionFenceEvidence =
-	| { kind: "legacy" }
-	| { kind: "malformed" }
-	| { kind: "fenced"; fence: HookSessionFence };
 
 const SAFE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 const DECIMAL_U64 = /^(0|[1-9][0-9]*)$/;
@@ -56,58 +42,6 @@ export function conversationIdentityFromHook(
 	if (typeof candidate !== "string") return undefined;
 	const conversationId = candidate.trim();
 	return SAFE_ID.test(conversationId) ? conversationId : undefined;
-}
-
-/** Current Hosts send one complete generation fence. A present-but-invalid
- * field is never treated as legacy evidence because that would let a partial
- * current report silently downgrade to the unfenced path. */
-export function hookSessionFenceEvidence(
-	value: Record<string, unknown>,
-): HookSessionFenceEvidence {
-	if (!Object.keys(value).includes("sessionFence")) {
-		return { kind: "legacy" };
-	}
-	const candidate = value.sessionFence;
-	if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-		return { kind: "malformed" };
-	}
-	const fence = candidate as Record<string, unknown>;
-	const actualKeys = Object.keys(fence);
-	const expectedKeys = [
-		"sessionId",
-		"workspaceId",
-		"runnerPrincipal",
-		"runnerInstance",
-		"channelEpoch",
-		"hostInstanceId",
-		"terminalEpoch",
-	];
-	const generation = parseHmuxManagedGenerationV1({
-		runnerPrincipal: fence.runnerPrincipal,
-		runnerInstance: fence.runnerInstance,
-		channelEpoch: fence.channelEpoch,
-		hostInstanceId: fence.hostInstanceId,
-		terminalEpoch: fence.terminalEpoch,
-	});
-	if (
-		actualKeys.length !== expectedKeys.length ||
-		expectedKeys.some((key) => !actualKeys.includes(key)) ||
-		typeof fence.sessionId !== "string" ||
-		!SAFE_ID.test(fence.sessionId) ||
-		typeof fence.workspaceId !== "string" ||
-		!SAFE_ID.test(fence.workspaceId) ||
-		!generation
-	) {
-		return { kind: "malformed" };
-	}
-	return {
-		kind: "fenced",
-		fence: {
-			sessionId: fence.sessionId as string,
-			workspaceId: fence.workspaceId as string,
-			...generation,
-		},
-	};
 }
 
 /**

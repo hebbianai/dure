@@ -409,9 +409,6 @@ async function runDiffPaneProbe() {
         ? "OK"
         : "FAIL";
 
-    const { runDiffPaneHookProbe } = await import("@/qa/diffPaneHookProbe");
-    Object.assign(r, await runDiffPaneHookProbe(agentId, wait));
-
     const statusAfter = (await sh(`cd ${repo} && git status --porcelain`)).stdout;
     r.indexUnchanged =
       statusBefore === statusAfter && statusAfter.includes("?? new.txt")
