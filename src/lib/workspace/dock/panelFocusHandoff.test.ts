@@ -4,7 +4,6 @@ import { registerDockview, unregisterDockview } from "@/lib/workspace/dock/dockR
 import {
   applyPendingPanelFocus,
   navigateToPanel,
-  peekPendingPanelFocus,
 } from "@/lib/workspace/dock/panelFocusHandoff";
 import { currentPaneContentFocus } from "@/lib/workspace/pane/paneContentFocusHandoff";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -86,7 +85,8 @@ describe("navigateToPanel", () => {
     expect(setActive.mock.invocationCallOrder[0]).toBeLessThan(
       focus.mock.invocationCallOrder[0],
     );
-    expect(peekPendingPanelFocus(here)).toBeUndefined();
+    expect(applyPendingPanelFocus(here)).toBe(false);
+    expect(setActive).toHaveBeenCalledTimes(1);
   });
 
   // Next up, a notification click, the team line and Show in Space all
@@ -112,14 +112,15 @@ describe("navigateToPanel", () => {
 
   it("다른 데스크탑이면 전환하고 대기표를 남긴다", () => {
     const target = nextDesktopId();
-    const { focus } = register(target, ["pane-1"]);
+    const { focus, setActive } = register(target, ["pane-1"]);
     useStore.setState({ activeSpaceId: nextDesktopId() });
 
     navigateToPanel(target, "pane-1");
 
     expect(useStore.getState().activeSpaceId).toBe(target);
-    expect(peekPendingPanelFocus(target)).toBe("pane-1");
     expect(focus).not.toHaveBeenCalled();
+    expect(applyPendingPanelFocus(target)).toBe(true);
+    expect(setActive).toHaveBeenCalledOnce();
   });
 
   it("focus dispatch가 실패하면 exact pending capability를 rollback한다", () => {
@@ -157,7 +158,6 @@ describe("navigateToPanel", () => {
     navigateToPanel(target, "pane-1");
     vi.advanceTimersByTime(5000);
 
-    expect(peekPendingPanelFocus(target)).toBeUndefined();
     expect(applyPendingPanelFocus(target)).toBe(false);
     expect(setActive).not.toHaveBeenCalled();
   });

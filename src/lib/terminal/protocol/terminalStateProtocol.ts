@@ -15,14 +15,9 @@ import {
 	TerminalStateProtocolError,
 } from "./terminalStateLimits";
 import { validateUint32 } from "./terminalStateNumericValidation";
-import {
-	type TerminalInputIngressAuthority,
-	validateTerminalInputIngress,
-	validateTerminalSurfaceRecord,
-} from "./terminalStateSemanticValidation";
+import { validateTerminalSurfaceRecord } from "./terminalStateSemanticValidation";
 
 export * from "./terminalStateLimits";
-export { validateTerminalInputIngress } from "./terminalStateSemanticValidation";
 export type { TerminalStateRecord };
 
 const MAGIC = Uint8Array.of(0x54, 0x53, 0x50, 0x42);
@@ -63,24 +58,9 @@ export function encodeTerminalStateRecord(
 	recordId: bigint,
 	record: TerminalStateRecord,
 ): Uint8Array {
-	return encodeTerminalStateRecordForMinor(
-		record.schemaMinor,
-		recordId,
-		record,
-	);
-}
-
-function encodeTerminalStateRecordForMinor(
-	negotiatedMinor: number,
-	recordId: bigint,
-	record: TerminalStateRecord,
-): Uint8Array {
-	validateUint32(negotiatedMinor, "negotiated minor is not a uint32");
-	if (negotiatedMinor > TERMINAL_STATE_PROTOCOL_MINOR) {
-		fail("invalid_envelope", "negotiated minor is unsupported");
-	}
-	if (record.schemaMinor > negotiatedMinor) {
-		fail("invalid_envelope", "schema minor exceeds negotiated minor");
+	validateUint32(record.schemaMinor, "schema minor is not a uint32");
+	if (record.schemaMinor > TERMINAL_STATE_PROTOCOL_MINOR) {
+		fail("invalid_envelope", "schema minor is unsupported");
 	}
 	if (recordId <= 0n || recordId > 0xffff_ffff_ffff_ffffn) {
 		fail("invalid_envelope", "record id must be a nonzero uint64");
@@ -95,7 +75,7 @@ function encodeTerminalStateRecordForMinor(
 	);
 	output.set(MAGIC);
 	output[4] = TERMINAL_STATE_PROTOCOL_MAJOR;
-	output[5] = negotiatedMinor;
+	output[5] = record.schemaMinor;
 	output[6] = recordKindByte(record);
 	output[7] = 0;
 	const view = new DataView(output.buffer);
@@ -103,17 +83,6 @@ function encodeTerminalStateRecordForMinor(
 	view.setBigUint64(12, recordId, true);
 	output.set(payload, TERMINAL_STATE_ENVELOPE_HEADER_BYTES);
 	return output;
-}
-
-/** Rechecks controller and resize authority at the serialized writer edge. */
-export function encodeTerminalInputAtWriter(
-	negotiatedMinor: number,
-	recordId: bigint,
-	record: TerminalStateRecord,
-	authority: TerminalInputIngressAuthority,
-): Uint8Array {
-	validateTerminalInputIngress(record, authority);
-	return encodeTerminalStateRecordForMinor(negotiatedMinor, recordId, record);
 }
 
 export function decodeTerminalStateRecord(

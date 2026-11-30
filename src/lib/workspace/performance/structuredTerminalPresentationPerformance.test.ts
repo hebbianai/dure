@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	aggregateStructuredTerminalPresentationSnapshots,
-	emptyStructuredTerminalPresentationSnapshot,
 	StructuredTerminalPresentationPerformanceTracker,
 } from "./structuredTerminalPresentationPerformance";
 
@@ -101,10 +100,12 @@ describe("StructuredTerminalPresentationPerformanceTracker", () => {
 	});
 
 	it("sums multi-window work while retaining the longest commit", () => {
-		const first = emptyStructuredTerminalPresentationSnapshot();
+		const first =
+			new StructuredTerminalPresentationPerformanceTracker().snapshot();
 		first.total = { commits: 2, totalMs: 9, maxMs: 6 };
 		first.byRole.foreground = { commits: 2, totalMs: 9, maxMs: 6 };
-		const second = emptyStructuredTerminalPresentationSnapshot();
+		const second =
+			new StructuredTerminalPresentationPerformanceTracker().snapshot();
 		second.total = { commits: 3, totalMs: 8, maxMs: 4 };
 		second.byRole.background = { commits: 2, totalMs: 7, maxMs: 4 };
 		second.byRole.ungated = { commits: 1, totalMs: 1, maxMs: 1 };

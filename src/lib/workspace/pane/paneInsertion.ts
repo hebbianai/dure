@@ -193,12 +193,6 @@ export function interiorInsertionTarget(
 	return best;
 }
 
-/** 이 삽입이 실제로 '전체 폭/높이를 가르는' 것인지 — 루트 branch의 경계만
- *  그렇다. 오버레이 문구·강조를 다르게 줄 때 쓴다. */
-export function isFullSpanInsertion(target: InsertionTarget): boolean {
-	return target.depth === 0;
-}
-
 /**
  * target이 끌던 pane 자신의 양옆 경계인지 — 삽입 후 빈 원래 그룹이 제거되면
  * 순서가 그대로인 무의미 이동이라 제안하지 않는다(자기 그룹 위 드롭 억제와

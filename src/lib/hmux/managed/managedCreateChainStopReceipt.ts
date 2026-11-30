@@ -12,13 +12,6 @@ const IDENTITY_KEYS = new Set([
 	"sessionId",
 	"workspaceId",
 ]);
-const RECEIPT_V1_KEYS = new Set([
-	"schema",
-	"schemaVersion",
-	"root",
-	"effective",
-	"stopReceipt",
-]);
 const ORDERED_RECEIPT_KEYS = new Set([
 	"schema",
 	"schemaVersion",
@@ -55,8 +48,8 @@ export interface ManagedCreateChainStopReceiptV2 {
 
 /**
  * A short-lived WebView event projection used the ordered fields with the v1
- * tag. It was never a supported runtime wire shape, but an already-open
- * WebView can still emit it while frontend generations roll across windows.
+ * tag. It was never a supported runtime wire shape. Current windows only emit
+ * it, for an already-open older WebView while frontend generations roll.
  */
 export interface LegacyOrderedManagedCreateChainStopEventReceiptV1 {
 	schema: "hmux-managed-create-chain-stop-v1";
@@ -101,35 +94,6 @@ function isReconcileIdentity(
 	);
 }
 
-export function isManagedCreateChainStopReceiptV1(
-	value: unknown,
-	expectedRoot?: {
-		idempotencyKey: string;
-		sessionId: string;
-		workspaceId: string;
-	},
-): value is ManagedCreateChainStopReceiptV1 {
-	if (!value || typeof value !== "object") return false;
-	const receipt = value as Record<string, unknown>;
-	if (
-		receipt.schema !== "hmux-managed-create-chain-stop-v1" ||
-		receipt.schemaVersion !== 1 ||
-		!isReconcileIdentity(receipt.root, expectedRoot) ||
-		!isReconcileIdentity(receipt.effective) ||
-		(receipt.effective as ManagedCreateReconcileIdentityV1).workspaceId !==
-			(receipt.root as ManagedCreateReconcileIdentityV1).workspaceId ||
-		!Object.keys(receipt).every((key) => RECEIPT_V1_KEYS.has(key))
-	) {
-		return false;
-	}
-	if (!("stopReceipt" in receipt)) return true;
-	const effective = receipt.effective as ManagedCreateReconcileIdentityV1;
-	return isManagedStopReceiptV2(receipt.stopReceipt, {
-		sessionId: effective.sessionId,
-		workspaceId: effective.workspaceId,
-	});
-}
-
 export function isManagedCreateChainStopReceiptV2(
 	value: unknown,
 	expectedIdentity?: {
@@ -138,49 +102,11 @@ export function isManagedCreateChainStopReceiptV2(
 		workspaceId: string;
 	},
 ): value is ManagedCreateChainStopReceiptV2 {
-	return isOrderedManagedCreateChainStopReceipt(
-		value,
-		"hmux-managed-create-chain-stop-v2",
-		2,
-		expectedIdentity,
-	);
-}
-
-export function isLegacyOrderedManagedCreateChainStopEventReceiptV1(
-	value: unknown,
-	expectedIdentity?: {
-		idempotencyKey: string;
-		sessionId: string;
-		workspaceId: string;
-	},
-): value is LegacyOrderedManagedCreateChainStopEventReceiptV1 {
-	return isOrderedManagedCreateChainStopReceipt(
-		value,
-		"hmux-managed-create-chain-stop-v1",
-		1,
-		expectedIdentity,
-	);
-}
-
-function isOrderedManagedCreateChainStopReceipt(
-	value: unknown,
-	schema:
-		| ManagedCreateChainStopReceiptV2["schema"]
-		| LegacyOrderedManagedCreateChainStopEventReceiptV1["schema"],
-	schemaVersion: 1 | 2,
-	expectedIdentity?: {
-		idempotencyKey: string;
-		sessionId: string;
-		workspaceId: string;
-	},
-): value is
-	| ManagedCreateChainStopReceiptV2
-	| LegacyOrderedManagedCreateChainStopEventReceiptV1 {
 	if (!value || typeof value !== "object") return false;
 	const receipt = value as Record<string, unknown>;
 	if (
-		receipt.schema !== schema ||
-		receipt.schemaVersion !== schemaVersion ||
+		receipt.schema !== "hmux-managed-create-chain-stop-v2" ||
+		receipt.schemaVersion !== 2 ||
 		!Array.isArray(receipt.chain) ||
 		receipt.chain.length === 0 ||
 		receipt.chain.length > MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES ||
@@ -245,9 +171,7 @@ export function managedCreateChainStopEffective(
 }
 
 export function managedCreateChainStopIncludesIdentity(
-	receipt:
-		| ManagedCreateChainStopReceiptV2
-		| LegacyOrderedManagedCreateChainStopEventReceiptV1,
+	receipt: ManagedCreateChainStopReceiptV2,
 	expected: {
 		idempotencyKey: string;
 		sessionId: string;
