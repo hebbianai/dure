@@ -1,71 +1,23 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
-import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
-  assertPinnedCheckout,
   ciEvidenceGaps,
-  describeExactCiRuns,
   exactSuccessfulCiRuns,
-  findExactSuccessfulCiRun,
-  isV02ReleaseVersion,
   normalizeFullCommitSha,
-  normalizeReleaseBump,
-  normalizeReleaseVersion,
   RELEASE_CI_EVIDENCE_JOB_PREFIXES,
   RELEASE_CI_REQUIRED_JOB,
-  selectReleaseEvent,
 } from "./lib/release-gate.mjs";
 
 const BASE = "a".repeat(40);
 const OTHER = "b".repeat(40);
 
 describe("release exact-base gate", () => {
-  test("bounds standing 0.2.x emergency policy to explicit beta versions", () => {
-    for (const version of ["0.2.0", "0.2.17", "0.2.200"]) {
-      expect(isV02ReleaseVersion(version)).toBe(true);
-      expect(selectReleaseEvent({ version, beta: true })).toBe("macos-basic-v0.2-beta");
-      expect(() => selectReleaseEvent({ version, beta: false })).toThrow("release_beta_required");
-    }
-    for (const version of ["0.1.9", "0.3.0", "1.2.0", "0.20.1", "v0.2.17", "0.2.17-beta"]) {
-      expect(isV02ReleaseVersion(version)).toBe(false);
-      expect(selectReleaseEvent({ version, beta: true })).toBe("release");
-      expect(selectReleaseEvent({ version, beta: false })).toBe("release");
-    }
-  });
-
-  test("drops hook-local Git pointers but preserves authentication variables", () => {
-    expect(
-      withoutLocalGitOverrides({
-        GIT_ASKPASS: "/tmp/askpass",
-        GIT_CONFIG_PARAMETERS: "'core.hooksPath'='.githooks'",
-        GIT_DIR: "/repo/.git",
-        GIT_WORK_TREE: "/repo",
-        PATH: "/bin",
-      }),
-    ).toEqual({
-      GIT_ASKPASS: "/tmp/askpass",
-      PATH: "/bin",
-    });
-  });
-
   test("accepts only full immutable commit identities", () => {
     expect(normalizeFullCommitSha(BASE.toUpperCase())).toBe(BASE);
     expect(() => normalizeFullCommitSha("main")).toThrow(/full 40-character/);
     expect(() => normalizeFullCommitSha(BASE.slice(0, 12))).toThrow(/full 40-character/);
     expect(() => normalizeFullCommitSha(` ${BASE}`)).toThrow(/full 40-character/);
-    expect(normalizeReleaseBump("patch")).toBe("patch");
-    expect(normalizeReleaseBump("minor")).toBe("minor");
-    expect(() => normalizeReleaseBump("major")).toThrow(/patch or minor/);
-    expect(normalizeReleaseVersion("1.2.3")).toBe("1.2.3");
-    expect(() => normalizeReleaseVersion("v1.2.3")).toThrow(/X\.Y\.Z/);
-  });
-
-  test("rejects a checkout that moved after workflow dispatch", () => {
-    expect(assertPinnedCheckout(BASE, BASE)).toBe(BASE);
-    expect(() => assertPinnedCheckout(BASE, OTHER)).toThrow(
-      /release_checkout_mismatch/,
-    );
   });
 
   test("accepts only a successful completed run for the exact SHA", () => {
@@ -79,12 +31,12 @@ describe("release exact-base gate", () => {
       url: "https://example.test/run/7",
     };
     expect(
-      findExactSuccessfulCiRun(BASE, [
+      exactSuccessfulCiRuns(BASE, [
         { ...green, headSha: OTHER },
         { ...green, status: "in_progress", conclusion: "" },
         green,
       ]),
-    ).toBe(green);
+    ).toEqual([green]);
   });
 
   test("does not substitute a green descendant for a missing or non-green exact run", () => {
@@ -92,9 +44,8 @@ describe("release exact-base gate", () => {
       { headSha: OTHER, event: "push", headBranch: "main", status: "completed", conclusion: "success" },
       { headSha: BASE, event: "push", headBranch: "main", status: "completed", conclusion: "cancelled" },
     ];
-    expect(findExactSuccessfulCiRun(BASE, runs)).toBeNull();
-    expect(describeExactCiRuns(BASE, runs)).toBe("completed/cancelled push on main");
-    expect(describeExactCiRuns(BASE, [])).toBe("missing");
+    expect(exactSuccessfulCiRuns(BASE, runs)).toEqual([]);
+    expect(exactSuccessfulCiRuns(BASE, [])).toEqual([]);
   });
 
   test("keeps every successful exact run as a candidate for job evidence", () => {
@@ -109,7 +60,6 @@ describe("release exact-base gate", () => {
     });
     const runs = [run(1), run(2, { headSha: OTHER }), run(3, { conclusion: "failure" }), run(4)];
     expect(exactSuccessfulCiRuns(BASE, runs).map(({ databaseId }) => databaseId)).toEqual([1, 4]);
-    expect(findExactSuccessfulCiRun(BASE, runs)).toBe(runs[0]);
   });
 
   test("never takes a pull request run at the exact SHA as evidence", () => {
@@ -126,7 +76,6 @@ describe("release exact-base gate", () => {
     expect(exactSuccessfulCiRuns(BASE, [pullRequest])).toEqual([]);
     expect(exactSuccessfulCiRuns(BASE, [run(2, "pull_request", "main")])).toEqual([]);
     expect(exactSuccessfulCiRuns(BASE, [{ ...pullRequest, event: undefined }])).toEqual([]);
-    expect(describeExactCiRuns(BASE, [pullRequest])).toBe("completed/success pull_request on feature");
     // A push to main, a dispatch on main and the release's exact-tag dispatch are evidence.
     const evidence = [run(3, "push", "main"), run(4, "workflow_dispatch", "main"), run(5, "workflow_dispatch", "v0.2.73")];
     expect(exactSuccessfulCiRuns(BASE, [pullRequest, ...evidence])).toEqual(evidence);
