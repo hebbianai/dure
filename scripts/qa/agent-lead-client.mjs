@@ -154,6 +154,7 @@ function publishedSession(result) {
 // window moves the lead's own binding to the new Session is #1097's, so the
 // window's view is recorded, not required.
 const rehosts = [];
+const leadSessions = [session];
 async function rehost(step) {
   assert.equal(hostConversation(session), conversationId, `before rehost ${step}: the lead's Host runs its conversation`);
   const result = json("hmux", "rehost", "--name", `${projectName}/lead`, "--confirm-restart");
@@ -164,16 +165,22 @@ async function rehost(step) {
   mark(`rehosted-${step}`);
   const after = await receipt(`rehosted-${step}`);
   rehosts.push({ step, from: session, to, window: after.leadSession, managers: after.managers, sources: after.sources });
+  leadSessions.push(to);
   session = to;
   return after;
 }
 await rehost(1);
 
-// The workers record the lead's rehosted Session as their parent.
+// The workers record one of the lead's Sessions as their parent. `--parent`
+// reads the lead's binding from the app's Agent list, which can still name the
+// Session the lead was just moved off (#1097); then the workers' parent is a
+// Session the lead already left, which is the case the history serves.
 const workerNames = ["login-fix", "search-index", "release-notes"];
 const workers = workerNames.map((name) => run(name, "--parent", lead.agentId));
+const sameSession = (a, b) => a?.sessionId === b.sessionId && a?.workspaceId === b.workspaceId;
 for (const worker of workers) {
-  assert.deepEqual(worker.parent, session, `${worker.agentId}: the Run records the Session the backend published for the lead`);
+  assert.ok(leadSessions.some((known) => sameSession(worker.parent, known)),
+    `${worker.agentId}: the Run records one of the lead's Sessions: ${JSON.stringify({ parent: worker.parent, leadSessions })}`);
 }
 const agentIds = workers.map((worker) => worker.agentId);
 mark("runs-started.json", JSON.stringify({ leadAgentId: lead.agentId, agentIds }));
@@ -209,7 +216,8 @@ for (const id of agentIds) {
   }
 }
 
-const results = { stage, lead: lead.agentId, workers: agentIds, rehosts, nested, forgotten, settled };
+const parents = Object.fromEntries(workers.map((worker) => [worker.agentId, worker.parent]));
+const results = { stage, lead: lead.agentId, workers: agentIds, parents, leadSessions, rehosts, nested, forgotten, settled };
 const images = [];
 for (const theme of ["light", "dark"]) {
   const work = await receipt(`work-${theme}`);
