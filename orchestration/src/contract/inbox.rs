@@ -1,7 +1,8 @@
-//! Reading a worker's inbox other than oldest first.
+//! Reading a worker's inbox other than oldest first, and the backlog a wake
+//! reports.
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{SenderSelector, ValidationError};
+use crate::domain::{EventCursor, SenderSelector, ValidationError};
 
 /// Which Events after the cursor a read returns, and in what order. Without
 /// one, a read returns every Event oldest first, the order an acknowledgement
@@ -30,4 +31,23 @@ pub enum EventOrder {
     #[default]
     OldestFirst,
     NewestFirst,
+}
+
+/// The Messages and Decisions one worker endpoint has not acknowledged, as
+/// the store counted them when a wake was claimed: how many, since when,
+/// through which cursor and from whom, most first.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InboxBacklog {
+    pub messages: usize,
+    pub oldest_recorded_at_ms: i64,
+    pub through: EventCursor,
+    pub senders: Vec<SenderBacklog>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SenderBacklog {
+    pub sender: SenderSelector,
+    pub messages: usize,
 }

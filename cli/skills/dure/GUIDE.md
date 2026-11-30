@@ -1048,7 +1048,10 @@ from it. Like the header, neither is an authenticated identity. When that Agent 
 target reads the first, the older copy stays in the inbox and the newest takes
 over its held wake; `dure wait --message` on the older one reports its wake as
 `superseded_by_repeat`. A label alone, or a send from outside an Agent's
-Session, never collapses messages.
+Session, never collapses messages. When the target finally takes a wake with
+five or more unread messages waiting, it gets one digest of them (how many,
+since when, from whom) instead of one wake per message; the messages stay in
+its inbox, and their held wakes count as written by that digest.
 
 The header marks input from an agent or a script. It is not a security control:
 a missing header does not prove that a person typed the text. Approvals for

@@ -16,12 +16,15 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   `interactions` entries are read with this Session's own context, so no
   capability is copied; an entry with `error` could not be read. A later
   Message can correct an earlier one, so handle the backlog as a whole.
-- To triage a large backlog, `orchestration_events_read` takes
-  `order: "newest_first"`, or a `sender`: `{"agent": id}` for the Agent Dure
-  resolved, `{"label": text}` for a label alone, or `"unknown"`. Such a read
-  never acknowledges. An acknowledgement marks every Event through its cursor
-  read, including those a selected read skipped, so acknowledge with an
-  in-order read once you have handled what you need.
+- A backlog of five or more unacknowledged Messages and Decisions gets one
+  digest wake instead (`Dure inbox: N unread messages since …`) that names the
+  senders. Nothing in it was dropped or marked read. To triage,
+  `orchestration_events_read` takes `order: "newest_first"`, or a `sender` as
+  the digest names it:
+  `{"agent": id}`, `{"label": text}` or `"unknown"`. Such a read never
+  acknowledges. An acknowledgement marks every Event through its cursor read,
+  including those a selected read skipped, so acknowledge with an in-order read
+  once you have handled what you need.
 - A Message is informational. A Decision blocks the exact dispatch generation
   until one Text or Select response is accepted.
 - Reuse the operation idempotency key after an uncertain result. Do not invent a
