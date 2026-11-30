@@ -117,9 +117,24 @@ mark("lead-started.json", JSON.stringify({ leadAgentId: lead.agentId }));
 const leadShown = await receipt("lead");
 let session = leadShown.session;
 
+/** A rehost carries the lead's conversation over, so wait until the Host
+ * knows it: the provider reports it through its hook after it boots. */
+async function conversationKnown(current) {
+  const deadline = Date.now() + 120_000;
+  for (;;) {
+    const listed = JSON.parse(cli(["ls", "--json"]));
+    const row = (listed.sessions ?? []).find((entry) =>
+      entry.sessionId === current.sessionId && entry.workspaceId === current.workspaceId);
+    if (row?.conversationId) return row.conversationId;
+    assert.ok(Date.now() < deadline, `the lead's conversation never reached its Host: ${JSON.stringify(row)?.slice(0, 2000)}`);
+    await delay(1_000);
+  }
+}
+
 // The backend rehosts the lead: a new Session runs the same conversation.
 const rehosts = [];
 async function rehost(step) {
+  await conversationKnown(session);
   const result = json("hmux", "rehost", "--name", `${projectName}/lead`, "--confirm-restart");
   mark(`rehosted-${step}`);
   const after = await receipt(`rehosted-${step}`);
