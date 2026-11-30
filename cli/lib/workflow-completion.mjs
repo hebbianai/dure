@@ -3,6 +3,7 @@ import {
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 export const WORKFLOW_COMPLETION_SCHEMA_VERSION = 1;
 export const WORKFLOW_COMPLETION_API_VERSION = "dure.workflow/v1";
@@ -97,10 +98,6 @@ export class WorkflowCompletionError extends Error {
 
 function fail(code, details) {
   throw new WorkflowCompletionError(code, { details });
-}
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function domainId(value) {

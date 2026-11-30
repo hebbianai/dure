@@ -1,3 +1,4 @@
+import { isDecimalU64 } from "@/lib/decimalString";
 import { asRecord } from "@/lib/payloadGuards";
 import type { BrowserResourceIdentity } from "../../../cli/lib/contracts/browser-workspace-target.mjs";
 
@@ -114,14 +115,6 @@ function identifier(value: unknown): value is string {
 	);
 }
 
-function counter(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		/^[1-9][0-9]{0,19}$/.test(value) &&
-		BigInt(value) <= 18446744073709551615n
-	);
-}
-
 export function sameBrowserResource(
 	a: BrowserResourceIdentity,
 	b: BrowserResourceIdentity,
@@ -171,7 +164,7 @@ export function parseBrowserPage(
 		!raw ||
 		!resource ||
 		!identifier(raw.page_id) ||
-		!counter(raw.document_revision)
+		!isDecimalU64(raw.document_revision, { nonZero: true })
 	)
 		return undefined;
 	return {
@@ -188,7 +181,7 @@ function parseLease(value: unknown): BrowserControllerLease | undefined {
 		!raw ||
 		!resource ||
 		!identifier(raw.controller_id) ||
-		!counter(raw.epoch)
+		!isDecimalU64(raw.epoch, { nonZero: true })
 	)
 		return undefined;
 	return { resource, controller_id: raw.controller_id, epoch: raw.epoch };
@@ -202,8 +195,8 @@ export function parseBrowserControl(
 	if (
 		!raw ||
 		!resource ||
-		!counter(raw.revision) ||
-		!counter(raw.next_command_sequence)
+		!isDecimalU64(raw.revision, { nonZero: true }) ||
+		!isDecimalU64(raw.next_command_sequence, { nonZero: true })
 	)
 		return undefined;
 	const phase = raw.phase;

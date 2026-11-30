@@ -27,6 +27,7 @@ mod agent_runtime_session_lookup;
 mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
+mod agent_spawn_children;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
@@ -3891,6 +3892,9 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_spawn_api::list(&state.store, body))
                 .await
                 .map_err(Into::into)
+        }
+        agent_spawn_children::OPERATION => {
+            boxed_operation(|| agent_spawn_children::list(state, &request.body)).await
         }
         "agent_spawn.status" => {
             let body: agent_spawn_api::AgentSpawnStatusBody =

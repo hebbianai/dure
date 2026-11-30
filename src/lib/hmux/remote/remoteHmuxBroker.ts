@@ -1,3 +1,4 @@
+import { isDecimalU64 } from "@/lib/decimalString";
 import {
 	type ManagedCreateAdvanceResolution,
 	parseManagedCreateAdvanceResolution,
@@ -8,7 +9,7 @@ import {
 	type ManagedRehostTargetReceiptV1,
 	type ManagedStopReceiptV2,
 } from "@/lib/hmux/managed/managedRehostTargetReceipt";
-import { hasOnlyKeys } from "@/lib/payloadGuards";
+import { hasOnlyKeys, safeOpaqueId } from "@/lib/payloadGuards";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 import type { SshHostConfig } from "@/types";
@@ -207,22 +208,7 @@ export interface RemoteHmuxManagedCreateChainStopRequestV2 {
 
 export type RemoteHmuxManagedStopReceiptV1 = ManagedStopReceiptV2;
 
-const SAFE_OPAQUE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 const SHA256_HOST_KEY = /^SHA256:[A-Za-z0-9+/_=-]{16,128}$/;
-const DECIMAL_U64 = /^(0|[1-9][0-9]*)$/;
-const MAX_U64 = 18_446_744_073_709_551_615n;
-
-function safeOpaqueId(value: unknown): value is string {
-	return typeof value === "string" && SAFE_OPAQUE_ID.test(value);
-}
-
-function decimalU64(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		DECIMAL_U64.test(value) &&
-		BigInt(value) <= MAX_U64
-	);
-}
 
 function protocolVersion(value: unknown): value is RemoteHmuxProtocolVersionV1 {
 	if (!value || typeof value !== "object") return false;
@@ -280,7 +266,7 @@ function isRemoteHmuxCatalogSessionV1(
 		safeOpaqueId(session.providerId) &&
 		safeOpaqueId(session.runnerPrincipal) &&
 		safeOpaqueId(session.runnerInstance) &&
-		decimalU64(session.channelEpoch) &&
+		isDecimalU64(session.channelEpoch) &&
 		safeOpaqueId(session.hostInstanceId) &&
 		safeOpaqueId(session.terminalEpoch) &&
 		supportedProtocol(session.supportedProtocol) &&
@@ -523,7 +509,7 @@ function parseRemoteManagedCreateSession(
 		!safeOpaqueId(session.providerId) ||
 		!safeOpaqueId(session.runnerPrincipal) ||
 		!safeOpaqueId(session.runnerInstance) ||
-		!decimalU64(session.channelEpoch) ||
+		!isDecimalU64(session.channelEpoch) ||
 		!safeOpaqueId(session.hostInstanceId) ||
 		!safeOpaqueId(session.terminalEpoch)
 	) {
@@ -611,7 +597,7 @@ export function isRemoteHmuxManagedRehostReceiptV1(
 		source.workspaceId === expected.sourceWorkspaceId &&
 		safeOpaqueId(source.runnerPrincipal) &&
 		safeOpaqueId(source.runnerInstance) &&
-		decimalU64(source.channelEpoch) &&
+		isDecimalU64(source.channelEpoch) &&
 		safeOpaqueId(source.hostInstanceId) &&
 		safeOpaqueId(source.terminalEpoch) &&
 		(source.outcome === "stopped" || source.outcome === "already_exited") &&

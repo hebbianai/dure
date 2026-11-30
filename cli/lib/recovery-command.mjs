@@ -5,9 +5,9 @@ import {
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 import {
-  claudeAuthStatus,
-  findKeychainItem,
   formatRegisteredAccounts,
+  observesLogins,
+  registeredAccountsBody,
   summarizeRegisteredAccounts,
 } from "./recovery-accounts.mjs";
 import {
@@ -27,14 +27,16 @@ const RECOVERY_HELP = `dure recovery — automatic account recovery on the ownin
   dure recovery observe --observations JSON [--backend ID]
 
 get lists each registered login once with its account IDs, its policy name,
-and, for the local backend, its profile directory, "signed out" when that
-directory holds no usable Claude login (none stored, or claude auth status
-reports it logged out or past its time limit) with the command that signs it
-in again, "signed out" on any backend when an agent's provider found the
-login's sign-in missing or expired and no usage reading since shows it signed
-in again, and the usage the app last observed: each limit window the provider
-reports, with its reset time (unknown until observed), and a failed latest
-check. For Claude that includes each model's own weekly window (such as
+for the local backend its profile directory, and what the backend observes on
+its host, on any backend: "signed out" when a launch there finds no usable
+login (for Claude, none stored or claude auth status reports it logged out or
+past its time limit; for Codex, the app's latest check found it not signed
+in) or when an agent's provider found the login's sign-in missing or expired
+and no usage reading since shows it signed in again, with the command that
+signs a local profile in again; and the usage the app there last observed:
+each limit window the provider reports, with its reset time (unknown until
+observed), and a failed latest check. A backend that predates this reports
+neither. For Claude that includes each model's own weekly window (such as
 "weekly Fable"); for Codex it adds the credit balance and available usage
 resets. A 5h or weekly window also shows its pace once a tenth of it has
 passed: the average rate since it began ("43%/day") and, when that rate fills
@@ -50,7 +52,8 @@ registeredAccounts, where signedIn is true, false (signed out) or null (not
 known), and usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
 resetsAtMs, pace}) and otherWindows ({name, usedPercent, resetsAtMs, pace}),
 where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when the window
-resets first) or null.
+resets first) or null. It also carries the backend's own logins list, each
+window with the capturedAtMs of the reading it came from.
 Other results are JSON. accounts is an ordered array of {profile, name}; copy
 exact profiles from get --json.
 Use revision 0 for a new policy. Only explicitly allowed accounts are used.
@@ -162,9 +165,6 @@ export async function runRecoveryCommand(args, {
   environment = process.env,
   homeDirectory = homedir(),
   now = Date.now,
-  platform = process.platform,
-  keychainLookup = findKeychainItem,
-  authStatus = claudeAuthStatus,
 }) {
   const command = parseRecoveryCommand(args);
   if (command.action === "help") {
@@ -176,23 +176,22 @@ export async function runRecoveryCommand(args, {
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
     const response = await requestBackend(backend.profile, {
-      operation: command.operation, body: command.body,
+      operation: command.operation,
+      body: command.action === "get" ? registeredAccountsBody(command.body, backend.profile) : command.body,
       requiredCapabilities: command.requiredCapabilities,
     }, backend.transportOptions);
     if (command.action !== "get") {
       output(JSON.stringify(response.result));
       return true;
     }
-    const nowMs = now();
     const local = backend.profile.transport?.kind === "local";
-    const accounts = await summarizeRegisteredAccounts({ providerId: command.body.providerId,
-      result: response.result, local, environment, homeDirectory, nowMs, platform, keychainLookup,
-      authStatus });
+    const accounts = summarizeRegisteredAccounts({ providerId: command.body.providerId,
+      result: response.result, local, environment, homeDirectory });
     if (!accounts) output(JSON.stringify(response.result));
     else if (command.json) output(JSON.stringify({ ...response.result, registeredAccounts: accounts }));
     else output(formatRegisteredAccounts({ providerId: command.body.providerId,
-      backend: backend.profile.id, policy: response.result.policy, accounts, local, nowMs,
-      environment, homeDirectory }));
+      backend: backend.profile.id, policy: response.result.policy, accounts, local,
+      observed: observesLogins(response.result), nowMs: now(), environment, homeDirectory }));
     return true;
   } catch (error) {
     output(JSON.stringify({ ...backendTransportErrorReport(error),

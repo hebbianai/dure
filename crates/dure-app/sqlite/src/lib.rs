@@ -72,6 +72,7 @@ mod workflow_graph;
 mod workspace_catalog;
 
 pub use agent_recovery::NativeRecoveryCandidateV1;
+pub use agent_spawn::AgentSpawnListing;
 pub use session_checkout::SessionCheckoutAdmission;
 
 pub use orchestration::{
@@ -159,9 +160,9 @@ impl SqliteDomainStore {
     pub async fn list_agent_spawn_receipts(
         &self,
         after: Option<&OperationIdV1>,
-        selector: Option<&str>,
+        listing: AgentSpawnListing<'_>,
     ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
-        agent_spawn::list_receipts(&self.pool, after, selector).await
+        agent_spawn::list_receipts(&self.pool, after, listing).await
     }
 
     /// Succeeded Runs with a recorded parent Session or parent Agent, paged

@@ -1,5 +1,5 @@
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import { asRecord as record } from "@/lib/payloadGuards";
+import { asRecord as record, nonBlankString } from "@/lib/payloadGuards";
 import { paneContentComponent } from "@/lib/workspace/layout/persistedPaneLayout";
 import {
   attachPaneBinding,
@@ -88,10 +88,6 @@ export type StandaloneHmuxConsumerProjectionState =
   | "missing"
   | "conflict";
 
-export function nonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
 export function sameStandaloneHmuxIdentity(
   binding: { sessionId: string; workspaceId: string } | undefined,
   identity: { sessionId: string; workspaceId: string },
@@ -154,12 +150,12 @@ function handoffFromParams(
   if (
     value?.schemaVersion !== 1 ||
     (value.operation !== "recovery" && value.operation !== "upgrade") ||
-    !nonEmptyString(value.operationId) ||
-    !nonEmptyString(value.sourceSessionId) ||
-    !nonEmptyString(value.sourceWorkspaceId) ||
-    !nonEmptyString(value.sourceTransportSessionId) ||
-    !nonEmptyString(value.targetSessionId) ||
-    !nonEmptyString(value.targetWorkspaceId) ||
+    !nonBlankString(value.operationId) ||
+    !nonBlankString(value.sourceSessionId) ||
+    !nonBlankString(value.sourceWorkspaceId) ||
+    !nonBlankString(value.sourceTransportSessionId) ||
+    !nonBlankString(value.targetSessionId) ||
+    !nonBlankString(value.targetWorkspaceId) ||
     value.sourceSessionId === value.targetSessionId ||
     value.sourceWorkspaceId !== value.targetWorkspaceId
   ) {
@@ -427,7 +423,7 @@ export function durableStandaloneHmuxRetargets(
         panelId,
         sourceTransportSessionId: handoff.sourceTransportSessionId,
         state: "target",
-        ...(nonEmptyString(cwd) ? { cwd } : {}),
+        ...(nonBlankString(cwd) ? { cwd } : {}),
       };
       const current = operations.get(handoff.operationId);
       if (!current) {
@@ -473,7 +469,7 @@ export function validStandaloneHmuxRetargetSyncPayload(
   if (
     payload?.schemaVersion !== 1 ||
     (payload.operation !== "recovery" && payload.operation !== "upgrade") ||
-    !nonEmptyString(payload.operationId) ||
+    !nonBlankString(payload.operationId) ||
     source?.runtime !== "hmux_standalone_v1" ||
     target?.runtime !== "hmux_standalone_v1" ||
     source.workspaceId !== target.workspaceId ||
@@ -488,9 +484,9 @@ export function validStandaloneHmuxRetargetSyncPayload(
     const consumer = record(value);
     if (
       !consumer ||
-      !nonEmptyString(consumer.desktopId) ||
-      !nonEmptyString(consumer.panelId) ||
-      !nonEmptyString(consumer.sourceTransportSessionId) ||
+      !nonBlankString(consumer.desktopId) ||
+      !nonBlankString(consumer.panelId) ||
+      !nonBlankString(consumer.sourceTransportSessionId) ||
       !["observer", "source", "target"].includes(String(consumer.state))
     ) {
       return false;

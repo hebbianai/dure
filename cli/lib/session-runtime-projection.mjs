@@ -1,20 +1,13 @@
 import { agentProgress } from "./agent-progress.mjs";
+import { boundedText, record } from "./contracts/wire-validation.mjs";
 export const SESSION_QUERY_SCHEMA_VERSION = 1;
-export const MAX_ID_BYTES = 512;
+const MAX_ID_BYTES = 512;
 const MAX_PATH_BYTES = 4_096;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
 
-export function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
+/** Wire identity text, bounded in UTF-16 code units. */
 export function boundedString(value, maximum = MAX_ID_BYTES) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= maximum &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  );
+  return boundedText(value, maximum, { unit: "utf16" });
 }
 
 export function decimal(value) {

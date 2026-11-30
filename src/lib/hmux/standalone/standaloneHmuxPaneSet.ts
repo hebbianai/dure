@@ -14,9 +14,9 @@ import {
   hmuxStandaloneBinding,
   type HmuxStandalonePaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
+import { nonBlankString } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
 import {
-  nonEmptyString,
   durableStandaloneHmuxRetargets,
   projectStandaloneHmuxAttachParams,
   projectStandaloneHmuxConsumerParams,
@@ -396,7 +396,7 @@ export async function retargetStandaloneHmuxPaneSet(
 ): Promise<StandaloneHmuxPaneSetReceipt> {
   const replacement = operation.replacement;
   if (
-    !nonEmptyString(operation.operationId) ||
+    !nonBlankString(operation.operationId) ||
     !isWritableHealthyStandaloneReplacement(replacement) ||
     replacement.workspaceId !== inspection.source.workspaceId ||
     replacement.sessionId === inspection.source.sessionId

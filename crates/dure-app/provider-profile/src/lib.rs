@@ -6,6 +6,7 @@
 //! remains private to each profile. See the credential-only switching design.
 
 pub mod claude_account_settings;
+pub mod claude_login;
 pub mod claude_memory;
 mod claude_permission_mode;
 pub mod claude_settings;
@@ -129,7 +130,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     canonical_directory_name: ".claude",
-    credential_file_name: ".credentials.json",
+    credential_file_name: claude_login::CLAUDE_CREDENTIAL_FILE,
     credential_label: "Claude",
     shared_directories: CLAUDE_SHARED_DIRECTORIES,
     shared_tooling_directories: &[],

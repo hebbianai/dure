@@ -1,4 +1,6 @@
-const SAFE_OPAQUE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
+import { isDecimalU64 } from "@/lib/decimalString";
+import { safeOpaqueId } from "@/lib/payloadGuards";
+
 const CONTROL_CHARACTER = /\p{Cc}/u;
 const identifierEncoder = new TextEncoder();
 
@@ -45,10 +47,6 @@ const SOURCE_STOP_RECEIPT_KEYS = new Set([
 	"exitReason",
 ]);
 
-function safeOpaqueId(value: unknown): value is string {
-	return typeof value === "string" && SAFE_OPAQUE_ID.test(value);
-}
-
 function validIdentifier(value: unknown): value is string {
 	return (
 		typeof value === "string" &&
@@ -65,17 +63,6 @@ function validStopReason(value: unknown): value is string {
 		identifierEncoder.encode(value).byteLength <= 4_096 &&
 		!CONTROL_CHARACTER.test(value)
 	);
-}
-
-function decimalU64(value: unknown): value is string {
-	if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) {
-		return false;
-	}
-	try {
-		return BigInt(value) <= 18_446_744_073_709_551_615n;
-	} catch {
-		return false;
-	}
 }
 
 export function isManagedRehostTargetReceiptV1(
@@ -97,7 +84,7 @@ export function isManagedRehostTargetReceiptV1(
 			target.permissionMode === "bypass_approvals") &&
 		safeOpaqueId(target.runnerPrincipal) &&
 		safeOpaqueId(target.runnerInstance) &&
-		decimalU64(target.channelEpoch) &&
+		isDecimalU64(target.channelEpoch) &&
 		safeOpaqueId(target.hostInstanceId) &&
 		safeOpaqueId(target.terminalEpoch) &&
 		(expected?.sourceSessionId === undefined ||

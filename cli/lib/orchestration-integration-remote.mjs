@@ -5,6 +5,7 @@ import {
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
+import { exactKeys } from "./contracts/wire-validation.mjs";
 import {
   BackendTransportError,
   buildSshStdinShellArgv,
@@ -191,16 +192,6 @@ async function negotiateWorkerProfile(
     throw new BackendTransportError("backend_transport_malformed_response");
   }
   return response.backend;
-}
-
-function exactKeys(value, keys) {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.keys(value).length === keys.size &&
-    Object.keys(value).every((key) => keys.has(key))
-  );
 }
 
 function matchesCurrentReceipt(receipt, expected) {

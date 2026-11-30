@@ -1,7 +1,9 @@
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendCommandErrorReports } from "./backend-request-failure.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { validProjectId, validProjectPath } from "./project-contract.mjs";
+import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
+import { validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 
 const PROJECT_CLIENT_SCHEMA_VERSION = 1;
@@ -13,30 +15,10 @@ const MAX_PROJECT_COMMAND_OUTPUT_BYTES = 256 * 1024;
 const ROOT_IDENTITY = /^root_[a-f0-9]{32}$/;
 const REPOSITORY_IDENTITY = /^repo_[a-f0-9]{32}$/;
 
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function onlyKeys(value, keys) {
-  return (
-    record(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort())
-  );
-}
-
-function boundedText(value, maximumBytes) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    Buffer.byteLength(value, "utf8") <= maximumBytes &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  );
-}
-
 function project(value) {
   if (
-    !onlyKeys(value, ["id", "displayName", "rootId", "repositoryId"]) ||
-    !validProjectId(value.id) ||
+    !exactKeys(value, ["id", "displayName", "rootId", "repositoryId"]) ||
+    !isDureSlugV1(value.id) ||
     !boundedText(value.displayName, 256) ||
     !ROOT_IDENTITY.test(value.rootId) ||
     !REPOSITORY_IDENTITY.test(value.repositoryId)
@@ -57,7 +39,7 @@ function backendPayload(value, action, projectId) {
   }
   if (action === "list") {
     if (
-      !onlyKeys(value, ["schemaVersion", "complete", "projects"]) ||
+      !exactKeys(value, ["schemaVersion", "complete", "projects"]) ||
       value.complete !== true ||
       !Array.isArray(value.projects) ||
       value.projects.length > MAX_PROJECT_COMMAND_ITEMS
@@ -73,7 +55,7 @@ function backendPayload(value, action, projectId) {
     }
     return { projects };
   }
-  if (!onlyKeys(value, ["schemaVersion", "project"])) {
+  if (!exactKeys(value, ["schemaVersion", "project"])) {
     return { error: "backend_projects_payload_invalid" };
   }
   const selected = project(value.project);
@@ -83,41 +65,19 @@ function backendPayload(value, action, projectId) {
   return { projects: [selected] };
 }
 
-function errorReport(action, code, observedAtMs, durationMs, details = {}) {
-  const { deadlineMs = DEFAULT_PROJECT_COMMAND_DEADLINE_MS, ...error } = details;
-  return {
-    schemaVersion: PROJECT_CLIENT_SCHEMA_VERSION,
-    apiVersion: "dure.projects/v1",
-    kind: "dure.projects.error",
-    action,
-    complete: false,
-    observedAtMs,
-    durationMs,
-    source: { kind: "backend_profile", appDaemonRequired: false },
-    limits: {
-      deadlineMs,
-      maxItems: MAX_PROJECT_COMMAND_ITEMS,
-      maxOutputBytes: MAX_PROJECT_COMMAND_OUTPUT_BYTES,
-    },
-    error: { code, ...error },
-  };
-}
+const { errorReport, backendErrorReport } = backendCommandErrorReports({
+  schemaVersion: PROJECT_CLIENT_SCHEMA_VERSION,
+  apiVersion: "dure.projects/v1",
+  kind: "dure.projects.error",
+  defaultDeadlineMs: DEFAULT_PROJECT_COMMAND_DEADLINE_MS,
+  limits: {
+    maxItems: MAX_PROJECT_COMMAND_ITEMS,
+    maxOutputBytes: MAX_PROJECT_COMMAND_OUTPUT_BYTES,
+  },
+});
 
-function backendErrorReport(action, error, profile, startedAt, deadlineMs) {
-  const observedAtMs = Date.now();
-  const { code, ...detail } = backendRequestFailure(error, profile);
-  return errorReport(
-    action,
-    code,
-    observedAtMs,
-    Math.max(0, observedAtMs - startedAt),
-    {
-      deadlineMs,
-      ...(profile ? { profileId: profile.id } : {}),
-      ...detail,
-      ...projectRootRefusal(detail.remoteCode),
-    },
-  );
+function withRootRefusal(detail) {
+  return { ...detail, ...projectRootRefusal(detail.remoteCode) };
 }
 
 export async function collectProjectCommand({
@@ -133,7 +93,7 @@ export async function collectProjectCommand({
   const startedAt = Date.now();
   const invalid =
     !["list", "register", "show"].includes(action) ||
-    (["register", "show"].includes(action) && !validProjectId(projectId)) ||
+    (["register", "show"].includes(action) && !isDureSlugV1(projectId)) ||
     (action === "register" &&
       (!validProjectPath(projectPath) || !boundedText(displayName, 256))) ||
     !Number.isSafeInteger(deadlineMs) ||
@@ -150,13 +110,7 @@ export async function collectProjectCommand({
   }
   const profile = backend?.profile;
   if (backend?.error || !profile) {
-    return backendErrorReport(
-      action,
-      backend?.error,
-      profile,
-      startedAt,
-      deadlineMs,
-    );
+    return backendErrorReport(action, backend?.error, profile, startedAt, deadlineMs, withRootRefusal);
   }
   let response;
   try {
@@ -190,7 +144,7 @@ export async function collectProjectCommand({
       },
     );
   } catch (error) {
-    return backendErrorReport(action, error, profile, startedAt, deadlineMs);
+    return backendErrorReport(action, error, profile, startedAt, deadlineMs, withRootRefusal);
   }
   const parsed = backendPayload(response.result, action, projectId);
   const observedAtMs = Date.now();

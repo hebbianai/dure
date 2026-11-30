@@ -1,7 +1,10 @@
 const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const PROVIDER_CONVERSATION_REF = /^[A-Za-z0-9._:/-]{1,160}$/;
 const WIRE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/;
-const BACKEND_PROFILE_ID = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+// Lower-case names people choose: agent, worktree and project names.
+const SLUG = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+// Backend profile IDs use the slug grammar today but are their own identity.
+const BACKEND_PROFILE_ID = SLUG;
 
 export function isDureDomainIdV1(value) {
   return typeof value === "string" && DOMAIN_ID.test(value);
@@ -14,6 +17,10 @@ export function isDureProviderConversationRefV1(value) {
 
 export function isDureWireTokenV1(value) {
   return typeof value === "string" && WIRE_TOKEN.test(value);
+}
+
+export function isDureSlugV1(value) {
+  return typeof value === "string" && SLUG.test(value);
 }
 
 export function isDureBackendProfileIdV1(value) {

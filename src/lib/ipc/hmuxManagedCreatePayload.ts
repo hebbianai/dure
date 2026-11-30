@@ -1,3 +1,4 @@
+import { isDecimalU64 } from "@/lib/decimalString";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { parseManagedCreateAdvanceResolution } from "@/lib/hmux/managed/managedCreateResolution";
 import { asRecord, nonEmptyString } from "@/lib/payloadGuards";
@@ -5,17 +6,6 @@ import type {
 	HmuxExactManagedCreateReceipt,
 	HmuxManagedCreateAdvanceResolution,
 } from "./hmuxContracts";
-
-const DECIMAL_U64 = /^(0|[1-9][0-9]*)$/;
-const MAX_U64 = 18_446_744_073_709_551_615n;
-
-function decimalU64(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		DECIMAL_U64.test(value) &&
-		BigInt(value) <= MAX_U64
-	);
-}
 
 function parseManagedCreateReceipt(
 	value: unknown,
@@ -115,7 +105,7 @@ function parseManagedCreateSession(
 		lifecycle: "ready",
 		terminalEpoch: session.terminalEpoch,
 		stopFence,
-		outputSeq: decimalU64(session.outputSeq) ? session.outputSeq : "0",
+		outputSeq: isDecimalU64(session.outputSeq) ? session.outputSeq : "0",
 		capabilities,
 	};
 }

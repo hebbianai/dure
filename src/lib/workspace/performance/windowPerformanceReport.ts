@@ -12,6 +12,7 @@ import type {
 	HmuxControlPlaneCensusPerformanceObservation,
 	HmuxControlPlaneCensusRequestReason,
 } from "@/lib/hmux/identity/hmuxControlPlaneCensusObservation";
+import { isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import {
 	MAX_PANE_DRAG_SAMPLES,
@@ -31,6 +32,7 @@ import {
 	WINDOW_REPORT_REQUEST_EVENT,
 	WINDOW_REPORT_RESPONSE_EVENT,
 	type WindowReportCollectorBackend,
+	windowReportId,
 } from "./windowReportCollection";
 import {
 	aggregateWindowTerminalInputDiagnostics,
@@ -87,10 +89,6 @@ const terminalInputCollectorBackend: WindowReportCollectorBackend<WindowTerminal
 		readLocal: readWindowTerminalInputDiagnostics,
 	};
 
-function nonEmptyString(value: unknown): value is string {
-	return typeof value === "string" && value.length > 0 && value.length <= 256;
-}
-
 function finiteNonNegative(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
@@ -105,10 +103,6 @@ function optionalFiniteNonNegative(value: unknown): boolean {
 
 function safeNonNegativeInteger(value: unknown): value is number {
 	return Number.isSafeInteger(value) && finiteNonNegative(value);
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 const INVALID_TELEMETRY = Symbol("invalid-telemetry");
@@ -162,8 +156,8 @@ function nullableBoolean(value: unknown): boolean {
 	return value === null || typeof value === "boolean";
 }
 
-function nullableNonEmptyString(value: unknown): boolean {
-	return value === null || nonEmptyString(value);
+function nullableWindowReportId(value: unknown): boolean {
+	return value === null || windowReportId(value);
 }
 
 function schemaFields(
@@ -206,7 +200,7 @@ function projectTelemetry(
 			? projected
 			: INVALID_TELEMETRY;
 	}
-	if (!record(value)) return INVALID_TELEMETRY;
+	if (!isRecord(value)) return INVALID_TELEMETRY;
 	const projected: Record<string, unknown> = {};
 	for (const [key, childSchema] of Object.entries(schema)) {
 		const child = projectTelemetry(value[key], childSchema);
@@ -224,7 +218,7 @@ const LATENCY_STATS_SCHEMA = refined(
 		max: nullableFiniteNonNegative,
 	},
 	(value) => {
-		if (!record(value)) return false;
+		if (!isRecord(value)) return false;
 		const values = [value.median, value.p95, value.max];
 		if (value.count === 0) return values.every((entry) => entry === null);
 		if (!values.every(finiteNonNegative)) return false;
@@ -242,8 +236,8 @@ const INPUT_SCHEDULER_ACTIVITY_SCHEMA = {
 
 const TERMINAL_INPUT_SAMPLE_SCHEMA = {
 	sequence: safeNonNegativeInteger,
-	terminalId: nonEmptyString,
-	desktopId: nullableNonEmptyString,
+	terminalId: windowReportId,
+	desktopId: nullableWindowReportId,
 	source: literal("keydown", "input"),
 	startedAt: finiteNonNegative,
 	dispatchMs: finiteNonNegative,
@@ -400,8 +394,8 @@ const PANE_FOCUS_SCHEDULER_LANE_SCHEMA = {
 
 const PANE_FOCUS_SAMPLE_SCHEMA = {
 	sequence: safeNonNegativeInteger,
-	desktopId: nonEmptyString,
-	panelId: nonEmptyString,
+	desktopId: windowReportId,
+	panelId: windowReportId,
 	terminal: (value: unknown) => typeof value === "boolean",
 	startedAt: finiteNonNegative,
 	...schemaFields(
@@ -491,7 +485,7 @@ function parsePaneDragDiagnostics(
 ): PaneDragPerformanceSnapshot | undefined | typeof INVALID_TELEMETRY {
 	if (value === undefined) return undefined;
 	if (
-		!record(value) ||
+		!isRecord(value) ||
 		!finiteNonNegative(value.timeOriginMs) ||
 		!nullableFiniteNonNegative(value.startedAt) ||
 		!Array.isArray(value.recent) ||
@@ -715,7 +709,7 @@ function terminalPresentationSnapshot(value: unknown): boolean {
 			byRole?: Record<string, unknown>;
 		};
 		if (
-			!nonEmptyString(surface.id) ||
+			!windowReportId(surface.id) ||
 			ids.has(surface.id) ||
 			!presentationBreakdown(surface.total, surface.byRole)
 		) {
@@ -729,7 +723,7 @@ function terminalPresentationSnapshot(value: unknown): boolean {
 function parseResponse(value: unknown): ResponsePayload | undefined {
 	if (!value || typeof value !== "object") return undefined;
 	const payload = value as Record<string, unknown>;
-	if (!nonEmptyString(payload.requestId) || payload.projection !== undefined) {
+	if (!windowReportId(payload.requestId) || payload.projection !== undefined) {
 		return undefined;
 	}
 	const sample = payload.sample as
@@ -759,7 +753,7 @@ function parseResponse(value: unknown): ResponsePayload | undefined {
 	if (
 		!sample ||
 		sample.schemaVersion !== WINDOW_PERFORMANCE_SCHEMA_VERSION ||
-		!nonEmptyString(sample.windowLabel) ||
+		!windowReportId(sample.windowLabel) ||
 		!finiteNonNegative(sample.generatedAtMs) ||
 		!finiteNonNegative(sample.totals?.mountedWorkspaces) ||
 		!finiteNonNegative(sample.totals?.terminalSurfaces) ||

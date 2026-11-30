@@ -1,11 +1,15 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { isRecord } from "@/lib/payloadGuards";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
 import { summarizeTerminalInputPerformance } from "./terminalInputPerformanceReport";
 import {
 	readWindowEventLoopLag,
 	type WindowEventLoopLagSnapshot,
 } from "./windowEventLoopLag";
-import type { ParsedWindowReportResponse } from "./windowReportCollection";
+import {
+	type ParsedWindowReportResponse,
+	windowReportId,
+} from "./windowReportCollection";
 import type { WorkspacePerformanceReport } from "./workspacePerformanceReportTypes";
 
 const SCHEMA_VERSION = 1 as const;
@@ -33,14 +37,6 @@ type ParseTerminalInputReport = (
 	value: unknown,
 ) => TerminalInputReport | null | undefined;
 
-function record(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): value is string {
-	return typeof value === "string" && value.length > 0 && value.length <= 256;
-}
-
 function finiteNonNegative(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
@@ -54,23 +50,23 @@ export function parseWindowTerminalInputResponse(
 	value: unknown,
 	parseTerminalInput: ParseTerminalInputReport,
 ): ParsedWindowReportResponse<WindowTerminalInputDiagnostics> | undefined {
-	if (!record(value)) return undefined;
+	if (!isRecord(value)) return undefined;
 	if (
-		!nonEmptyString(value.requestId) ||
+		!windowReportId(value.requestId) ||
 		value.projection !== "terminal-input"
 	) {
 		return undefined;
 	}
-	const sample = record(value.sample) ? value.sample : undefined;
+	const sample = isRecord(value.sample) ? value.sample : undefined;
 	const eventLoopLag =
-		sample && record(sample.eventLoopLag) ? sample.eventLoopLag : undefined;
+		sample && isRecord(sample.eventLoopLag) ? sample.eventLoopLag : undefined;
 	const terminalInput = sample
 		? parseTerminalInput(sample.terminalInput)
 		: undefined;
 	if (
 		!sample ||
 		sample.schemaVersion !== SCHEMA_VERSION ||
-		!nonEmptyString(sample.windowLabel) ||
+		!windowReportId(sample.windowLabel) ||
 		!finiteNonNegative(sample.generatedAtMs) ||
 		!nullableFiniteNonNegative(sample.latestSampleAgeMs) ||
 		!eventLoopLag ||

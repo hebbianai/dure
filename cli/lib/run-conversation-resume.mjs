@@ -2,14 +2,13 @@ import { randomUUID } from "node:crypto";
 import { collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { defaultAgentRunName, resolveAgentRunAccount } from "./agent-run.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
+import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { rehostCommandLine } from "./managed-rehost-preview.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
 
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 
 /** Start a new Agent on an exact provider conversation that no Agent the
  * backend holds can resume. This composes the backend's existing Run creation
@@ -26,7 +25,7 @@ export async function collectRunConversationResume({
   const name = agentName ?? defaultAgentRunName(`${providerId}-resume`, requestId);
   const base = { providerId, conversationId, agentName: name, execution: "not_requested" };
   const failure = (error, details = {}) => ({ ...base, ok: false, state: "unavailable", ...details, error });
-  if (!isDureProviderConversationRefV1(conversationId) || !TOKEN.test(requestId)) {
+  if (!isDureProviderConversationRefV1(conversationId) || !isDureDomainIdV1(requestId)) {
     return failure({ code: "runs_request_invalid", message: "The conversation ID or retry key is not a valid identifier." });
   }
   let executionProfile;

@@ -1,3 +1,4 @@
+import { safeOpaqueId } from "@/lib/payloadGuards";
 import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
 import type { SshHostConfig } from "@/types";
 import {
@@ -7,7 +8,6 @@ import {
 
 export type { PlainInteractiveSshDestination } from "../../../../cli/lib/ssh-command.mjs";
 
-const SAFE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 const MAX_SSH_ARGV = 128;
 const MAX_SSH_ARG = 4_096;
 
@@ -53,8 +53,8 @@ export function parseRemoteHmuxShellRequest(
 		destination?.port === undefined ? undefined : Number(destination.port);
 	const argv = Array.isArray(params.argv) ? params.argv : [];
 	if (
-		!SAFE_ID.test(sourceSessionId) ||
-		!SAFE_ID.test(sourceWorkspaceId) ||
+		!safeOpaqueId(sourceSessionId) ||
+		!safeOpaqueId(sourceWorkspaceId) ||
 		host.length === 0 ||
 		host.length > 255 ||
 		/\s|\0|\//.test(host) ||
