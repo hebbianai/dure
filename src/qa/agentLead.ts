@@ -1,0 +1,357 @@
+import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
+import { t } from "@/lib/i18n";
+import { homeDir, readFile } from "@/lib/ipc";
+import { qaLog } from "@/lib/qa/qaLog";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
+import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { durableAppStorage, useStore } from "@/store";
+
+/** Inside the real App in WKWebView (#1054): the client starts a lead Agent
+ * with `dure run` and rehosts it once. It then starts workers whose Runs
+ * record the lead's rehosted Session as their parent, and rehosts the lead
+ * twice more. The workers must stay under the lead throughout.
+ * The probe then forgets the workers' Run parents, the way Agents presented
+ * before the client kept parents never had one, and reloads the window. The
+ * Run parent sync must bring them back under the lead from the backend's
+ * Run registry; at `stage=before` nothing does, and they stay at the top
+ * level. Captures show the Work view in both themes. */
+
+const THEMES = ["light", "dark"] as const;
+/** Rehosts after the workers started: their parent Session is replaced
+ * twice. */
+const LATER_REHOSTS = [2, 3] as const;
+
+function check(condition: unknown, message: string): asserts condition {
+	if (!condition) throw new Error(message);
+}
+
+async function waitFor(message: string, ready: () => boolean, timeoutMs = 60_000) {
+	const deadline = performance.now() + timeoutMs;
+	while (!ready()) {
+		check(performance.now() < deadline, message);
+		await new Promise((done) => setTimeout(done, 100));
+	}
+}
+
+/** What the last settle saw, for the failure report. */
+let lastFacts: unknown;
+
+/** A condition that keeps holding: a durable rehydration or a late effect
+ * can still undo what the probe just set. */
+async function settle(message: string, ready: () => boolean, timeoutMs = 120_000) {
+	const deadline = performance.now() + timeoutMs;
+	let since: number | undefined;
+	for (;;) {
+		const now = performance.now();
+		check(now < deadline, message);
+		dismissNotices();
+		if (!ready()) since = undefined;
+		else if (since === undefined) since = now;
+		else if (now - since >= 800) return;
+		await new Promise((done) => setTimeout(done, 50));
+	}
+}
+
+/** A fresh home raises a first-run notice and the getting-started guide,
+ * which would cover the captures. */
+function dismissNotices() {
+	for (const button of document.querySelectorAll<HTMLButtonElement>(
+		`section > div > button[aria-label="${t("common.close")}"]`,
+	)) {
+		button.click();
+	}
+	for (const [, api] of mountedDockviewEntries()) {
+		for (const panel of api.panels) {
+			if (panel.api.component === "onboarding") panel.api.close();
+		}
+	}
+}
+
+async function readText(path: string): Promise<string | undefined> {
+	try {
+		return (await readFile(path)).content;
+	} catch {
+		return undefined;
+	}
+}
+
+async function waitForFile(path: string, message: string, timeoutMs = 600_000) {
+	const deadline = performance.now() + timeoutMs;
+	for (;;) {
+		const text = await readText(path);
+		if (text !== undefined) return text;
+		check(performance.now() < deadline, message);
+		dismissNotices();
+		await new Promise((done) => setTimeout(done, 200));
+	}
+}
+
+function leadSession(leadAgentId: string) {
+	const binding = useStore
+		.getState()
+		.agents.find((agent) => agent.id === leadAgentId)?.runtimeBinding;
+	return binding?.sessionId && binding.workspaceId
+		? { sessionId: binding.sessionId, workspaceId: binding.workspaceId }
+		: undefined;
+}
+
+interface Started {
+	readonly leadAgentId: string;
+	readonly agentIds: readonly string[];
+}
+
+/** What the relation owner says about the workers the lead started. */
+function relationFacts(started: Started) {
+	const state = useStore.getState();
+	const relations = agentRelationsOfState(state);
+	return {
+		leadSession: leadSession(started.leadAgentId),
+		managers: Object.fromEntries(
+			started.agentIds.map((id) => [id, relations.managerOf(id) ?? null]),
+		),
+		sources: Object.fromEntries(
+			started.agentIds.map((id) => [
+				id,
+				relations.managersOf(id).map((edge) => edge.source),
+			]),
+		),
+		runParents: Object.fromEntries(
+			started.agentIds.map((id) => [
+				id,
+				state.agents.find((agent) => agent.id === id)?.runParent ?? null,
+			]),
+		),
+	};
+}
+
+function nestedUnderLead(started: Started) {
+	const facts = relationFacts(started);
+	lastFacts = facts;
+	return Object.values(facts.managers).every(
+		(manager) => manager === started.leadAgentId,
+	);
+}
+
+function atTopLevel(started: Started) {
+	const facts = relationFacts(started);
+	lastFacts = facts;
+	return Object.values(facts.managers).every((manager) => manager === null);
+}
+
+function workFacts(leadAgentId: string) {
+	const list = document.querySelector('[data-slot="work-list"]');
+	const rows = Array.from(
+		list?.querySelectorAll<HTMLElement>("[data-agent-row-key]") ?? [],
+	).map((row) => ({
+		key: row.dataset.agentRowKey,
+		// Needs you, a project group, or a fold within one.
+		section: row.closest("section")?.querySelector("h3")?.textContent?.trim(),
+		folded: Boolean(row.closest("details")),
+		text: row.textContent?.trim(),
+	}));
+	const detail = document.querySelector<HTMLElement>(
+		`[aria-label="${t("work.detail.label")}"]`,
+	);
+	return {
+		selected: useWorkViewStore.getState().selected,
+		needsYouHeading: t("agents.nextUp.needsYou"),
+		rows,
+		detail: {
+			text: detail?.querySelector("header")?.textContent?.trim(),
+			// The card above is the lead's own row; the rows below it are the
+			// agents it manages.
+			managed: Array.from(
+				detail?.querySelectorAll<HTMLElement>("[data-agent-row-key]") ?? [],
+			)
+				.map((row) => row.dataset.agentRowKey)
+				.filter((key) => key !== leadAgentId),
+		},
+	};
+}
+
+async function prepare(report: (phase: string, facts?: object) => void) {
+	await waitFor("The store did not hydrate", () => useStore.persist.hasHydrated());
+	await waitFor("The workspace did not mount", () =>
+		Boolean(getDockview(useStore.getState().activeSpaceId)),
+	);
+	// The agents' turns are the probe's, not the person's: no desktop
+	// notification or Dock badge leaves the disposable app.
+	useStore.setState((state) => ({
+		notifyPrefs: { ...state.notifyPrefs, enabled: false, appIconBadge: false },
+	}));
+	// The person already knows Dure: no getting-started guide in new Spaces.
+	useStore.getState().setUiPrefs({ onboardingDismissed: true });
+	await durableAppStorage.flush();
+	report("ready");
+}
+
+/** The client rehosts the lead; wait for the app to show it on a new
+ * Session with the workers, if any, still under it. */
+async function rehosted(
+	home: string,
+	step: number,
+	started: Started,
+	report: (phase: string, facts?: object) => void,
+) {
+	const before = leadSession(started.leadAgentId);
+	await waitForFile(`${home}/rehosted-${step}`, `Rehost ${step} was not run`);
+	await settle(
+		`The lead did not move to a new Session, or its workers left it, after rehost ${step}`,
+		() => {
+			const session = leadSession(started.leadAgentId);
+			return (
+				Boolean(session && before && session.sessionId !== before.sessionId) &&
+				nestedUnderLead(started)
+			);
+		},
+		240_000,
+	);
+	report(`rehosted-${step}`, relationFacts(started));
+}
+
+async function startAndReplace(
+	home: string,
+	report: (phase: string, facts?: object) => void,
+) {
+	const lead = JSON.parse(
+		await waitForFile(`${home}/lead-started.json`, "The lead was not started"),
+	) as { leadAgentId: string };
+	const leadOnly: Started = { leadAgentId: lead.leadAgentId, agentIds: [] };
+	await waitFor(
+		"The lead never bound its Hmux Session",
+		() => Boolean(leadSession(lead.leadAgentId)),
+		180_000,
+	);
+	report("lead", { session: leadSession(lead.leadAgentId) });
+	await rehosted(home, 1, leadOnly, report);
+
+	const started = JSON.parse(
+		await waitForFile(`${home}/runs-started.json`, "The workers were not started"),
+	) as Started;
+	await settle(
+		"The workers never nested under the lead",
+		() => nestedUnderLead(started),
+		300_000,
+	);
+	report("nested", relationFacts(started));
+	for (const step of LATER_REHOSTS) await rehosted(home, step, started, report);
+
+	// Forget the workers' Run parents, as an Agent presented before the
+	// client kept parents never recorded one.
+	await waitForFile(`${home}/forget`, "Forgetting was not requested");
+	const workers = new Set(started.agentIds);
+	useStore.setState((state) => ({
+		agents: state.agents.map((agent) => {
+			if (!workers.has(agent.id)) return agent;
+			const { runParent: _forgotten, ...rest } = agent;
+			return rest;
+		}),
+	}));
+	await durableAppStorage.flush();
+	await settle("The workers did not leave the lead", () => atTopLevel(started));
+	report("forgotten", relationFacts(started));
+	await waitForFile(`${home}/reload`, "The reload was not requested");
+	location.reload();
+}
+
+async function afterReload(
+	home: string,
+	stage: string | null,
+	report: (phase: string, facts?: object) => void,
+) {
+	const started = JSON.parse(
+		await waitForFile(`${home}/runs-started.json`, "The workers were not started"),
+	) as Started;
+	if (stage === "before") {
+		// Long enough for a sync that would run at startup to have answered.
+		await new Promise((done) => setTimeout(done, 30_000));
+		await settle("The workers did not stay at the top level", () =>
+			atTopLevel(started),
+		);
+		report("roots", relationFacts(started));
+	} else {
+		await settle(
+			"The Run parent sync did not bring the workers back under the lead",
+			() => nestedUnderLead(started),
+			180_000,
+		);
+		report("restored", relationFacts(started));
+	}
+
+	for (const theme of THEMES) {
+		useStore.getState().setUiPrefs({ theme });
+		await durableAppStorage.flush();
+		const themed = () =>
+			document.documentElement.classList.contains("dark") === (theme === "dark");
+		useWorkViewStore.setState({
+			...WORK_VIEW_DEFAULT,
+			selected: started.leadAgentId,
+		});
+		useWindowSidebarStore.setState({ open: true });
+		useWindowSidebarStore.getState().setTab("work");
+		await settle(`The ${theme} Work view did not settle`, () => {
+			const facts = workFacts(started.leadAgentId);
+			lastFacts = facts;
+			return (
+				themed() &&
+				facts.rows.some((row) => row.key === started.leadAgentId) &&
+				facts.detail.managed.length ===
+					(stage === "before" ? 0 : started.agentIds.length)
+			);
+		});
+		await capture(home, report, `work-${theme}`, () => ({
+			dark: themed() && theme === "dark",
+			...workFacts(started.leadAgentId),
+		}));
+	}
+	report("done", relationFacts(started));
+}
+
+/** Report a phase and wait for the client to capture the window. */
+async function capture(
+	home: string,
+	report: (phase: string, facts?: object) => void,
+	phase: string,
+	facts: () => object,
+) {
+	dismissNotices();
+	report(phase, facts());
+	await waitForFile(
+		`${home}/captured-${phase}`,
+		`The ${phase} capture was not acknowledged`,
+		180_000,
+	);
+}
+
+async function run(
+	stage: string | null,
+	report: (phase: string, facts?: object) => void,
+) {
+	const home = await homeDir();
+	check(
+		home.includes("/dure-agent-lead.") && home.endsWith("/home"),
+		"Agent lead QA escaped its disposable HOME",
+	);
+	await prepare(report);
+	if (await readText(`${home}/reload`)) await afterReload(home, stage, report);
+	else await startAndReplace(home, report);
+}
+
+export async function runAgentLeadProbe() {
+	const params = new URLSearchParams(location.search);
+	const proof = params.get("qaAgentLead");
+	if (!import.meta.env.DEV || !proof) return;
+	const report = (phase: string, facts: object = {}) =>
+		qaLog(`agent-lead-${phase}`, { proof, ...facts });
+	try {
+		report("started");
+		await run(params.get("stage"), report);
+	} catch (error) {
+		report("failed", {
+			error: error instanceof Error ? error.message : String(error),
+			lastFacts,
+		});
+	}
+}

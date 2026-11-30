@@ -2124,6 +2124,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_PENDING_ANSWER_EFFECTS,
     CREATE_AGENT_RUNTIME_SELECTIONS,
     CREATE_AGENT_RUNTIME_NATIVE_REHOST_RECEIPTS,
+    crate::session_agents::CREATE_SESSION_HISTORY,
     CREATE_AGENT_RUNTIME_TRANSITIONS,
     CREATE_AGENT_RUNTIME_TRANSITIONS_ACTIVE_INDEX,
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
@@ -3202,6 +3203,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     57,
                     &statements,
                     "migrate_v56_to_v57",
+                )
+                .await?;
+            }
+            57 => {
+                // Each Session an Agent's binding names stays recorded after
+                // the Agent moves on, so a Run parent keeps naming its lead.
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    57,
+                    58,
+                    &[crate::session_agents::CREATE_SESSION_HISTORY],
+                    "migrate_v57_to_v58",
                 )
                 .await?;
             }

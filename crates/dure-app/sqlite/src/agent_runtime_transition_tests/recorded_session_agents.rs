@@ -136,12 +136,12 @@ async fn recorded(store: &SqliteDomainStore, sessions: &[&str]) -> Vec<(String, 
         .collect()
 }
 
-/// Issue #1054: a lead's Session is replaced by an account switch and then
-/// two restarts. Each Session it ran in still names the same Agent: the
-/// transition journal keeps the switch's two ends, and the rehost receipt
-/// the latest restart's.
+/// Issue #1054: a lead's Session is replaced by two restarts in a row, an
+/// account switch and another restart. Each Session it ran in still names
+/// the same Agent. The latest rehost receipt keeps only the last restart's
+/// two ends, so the first Session stays named through the Session history.
 #[tokio::test]
-async fn sessions_a_switch_and_restarts_replaced_still_name_their_agent() {
+async fn every_session_a_lead_was_moved_through_still_names_it() {
     let root = TempDir::new().unwrap();
     let store = initialized_store(&database_path(&root)).await;
     let first = store
@@ -154,30 +154,34 @@ async fn sessions_a_switch_and_restarts_replaced_still_name_their_agent() {
         [("session-1".into(), "agent-1".into())]
     );
 
-    let (switched, switched_authority) = switch_account(&store, &first, &first_authority).await;
-    let (rehosted, rehosted_authority) =
-        rehost(&store, "rehost-1", &switched, &switched_authority, 150).await;
-    rehost(&store, "rehost-2", &rehosted, &rehosted_authority, 160).await;
+    let (restarted, restarted_authority) =
+        rehost(&store, "rehost-1", &first, &first_authority, 102).await;
+    let (restarted, restarted_authority) =
+        rehost(&store, "rehost-2", &restarted, &restarted_authority, 105).await;
+    let receipt = store
+        .agent_runtime_native_rehost_receipt(&first.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.source.session_id, "rehost-1");
+    let (switched, switched_authority) =
+        switch_account(&store, &restarted, &restarted_authority).await;
+    rehost(&store, "rehost-3", &switched, &switched_authority, 160).await;
 
     let switched_session = switched_authority.binding.session_id.clone();
-    let mut expected: Vec<(String, String)> = [
+    let sessions = [
+        "session-1",
         "rehost-1",
         "rehost-2",
-        "session-1",
         switched_session.as_str(),
-    ]
-    .into_iter()
-    .map(|session| (session.to_owned(), "agent-1".to_owned()))
-    .collect();
+        "rehost-3",
+    ];
+    let mut expected: Vec<(String, String)> = sessions
+        .iter()
+        .map(|session| ((*session).to_owned(), "agent-1".to_owned()))
+        .collect();
     expected.sort();
-    assert_eq!(
-        recorded(
-            &store,
-            &["session-1", &switched_session, "rehost-1", "rehost-2"]
-        )
-        .await,
-        expected
-    );
+    assert_eq!(recorded(&store, &sessions).await, expected);
 
     // A Session is exact within its runtime workspace, and an unknown one
     // names nobody.

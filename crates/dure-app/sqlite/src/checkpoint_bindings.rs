@@ -87,7 +87,7 @@ async fn insert_authority(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("upsert_checkpoint_binding_authority", error))?;
-    Ok(())
+    crate::session_agents::record_on(connection, authority).await
 }
 
 pub(crate) async fn update_binding_on(
@@ -167,7 +167,7 @@ pub(crate) async fn update_authority(
             "the current authority disappeared before update",
         ));
     }
-    Ok(())
+    crate::session_agents::record_on(connection, authority).await
 }
 
 pub(crate) async fn get(

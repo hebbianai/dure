@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
+import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
+import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
+
+// #1054: a lead Agent starts workers with `dure run`, and its Session is then
+// replaced again and again. Its workers must stay under it in the Work view,
+// also when their Agent records lost the Run parent the app copied when it
+// presented them, as records from before the app kept parents did.
+
+const proof = process.env.DURE_QA_AGENT_LEAD_PROOF;
+const stage = process.env.DURE_QA_AGENT_LEAD_STAGE === "before" ? "before" : "after";
+const evidence = process.env.DURE_QA_EVIDENCE_DIR;
+const stateRoot = process.env.DURE_QA_STATE_ROOT;
+const home = process.env.HOME;
+assert.ok(proof && evidence && stateRoot && home, "Run through agent-lead-smoke.sh");
+assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
+
+const cliPath = resolve("cli/dure.mjs");
+const environment = { ...process.env };
+// The client is not a pane: a Run it starts records only the parent it names.
+delete environment.HMUX_SESSION_ID;
+delete environment.HMUX_WORKSPACE_ID;
+const transcript = [];
+function record(entry) {
+  transcript.push(entry);
+  writeFileSync(join(evidence, "agent-lead-transcript.json"), JSON.stringify(transcript, null, 2));
+}
+function cli(args, timeout = 240_000) {
+  const result = spawnSync(process.execPath, [cliPath, ...args], {
+    cwd: home, env: environment, encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  record({ args, code: result.status, stdout: result.stdout.slice(0, 6000), stderr: result.stderr.slice(0, 2000) });
+  assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}\n${result.stdout}`);
+  return result.stdout;
+}
+const json = (...args) => JSON.parse(cli([...args, "--json"]));
+const mark = (name, text = "") => writeFileSync(join(home, name), text);
+
+function receipt(phase, timeoutMs = 300_000) {
+  return waitForQaLogReceipt(`agent-lead-${phase}`, proof, {
+    timeoutMs, failedName: "agent-lead-failed",
+  });
+}
+
+let windowId;
+function capture(name) {
+  windowId ??= appWindowId();
+  captureAppWindow(windowId, join(evidence, name));
+  return name;
+}
+
+// A cold worktree spends minutes in Vite dependency reloads before the probe runs.
+await receipt("ready", 900_000);
+
+const repo = join(home, "projects", "app");
+mkdirSync(repo, { recursive: true });
+const git = (...args) => execFileSync("git", args, { cwd: repo, env: withoutLocalGitOverrides(), encoding: "utf8" });
+git("init", "--initial-branch=main");
+git("-c", "user.name=QA", "-c", "user.email=qa@example.test", "commit", "--allow-empty", "-m", "Fixture");
+
+const space = json("client", "space", "create", "--name", "Agent lead", "--select").space.spaceId;
+const project = json("client", "project", "add", repo, "--space-id", space, "--register-backend");
+record({ project });
+
+function run(name, ...options) {
+  const started = json("run", "--path", repo, "--space", space, "--name", name,
+    "--provider", "claude", "--runtime", "terminal", ...options, "ok");
+  assert.ok(started.summary?.agentId, `dure run ${name} printed no Agent: ${JSON.stringify(started).slice(0, 2000)}`);
+  return started.summary;
+}
+
+const lead = run("lead", "--no-parent");
+mark("lead-started.json", JSON.stringify({ leadAgentId: lead.agentId }));
+const leadShown = await receipt("lead");
+let session = leadShown.session;
+
+// The backend rehosts the lead: a new Session runs the same conversation.
+const rehosts = [];
+async function rehost(step) {
+  const result = json("hmux", "rehost", "--name", lead.agentId, "--confirm-restart");
+  mark(`rehosted-${step}`);
+  const after = await receipt(`rehosted-${step}`);
+  assert.notEqual(after.leadSession.sessionId, session.sessionId, `rehost ${step} gives the lead a new Session`);
+  rehosts.push({ step, result, from: session, to: after.leadSession, managers: after.managers, sources: after.sources });
+  session = after.leadSession;
+  return after;
+}
+await rehost(1);
+
+// The workers record the lead's rehosted Session as their parent.
+const workerNames = ["login-fix", "search-index", "release-notes"];
+const workers = workerNames.map((name) => run(name, "--parent", lead.agentId));
+for (const worker of workers) {
+  assert.deepEqual(worker.parent, session, `${worker.agentId}: the Run records the lead's current Session`);
+}
+const agentIds = workers.map((worker) => worker.agentId);
+mark("runs-started.json", JSON.stringify({ leadAgentId: lead.agentId, agentIds }));
+const nested = await receipt("nested", 360_000);
+for (const id of agentIds) assert.equal(nested.managers[id], lead.agentId, `${id} nests under the lead`);
+
+// The workers' parent Session is replaced twice, so the backend's latest
+// rehost receipt no longer names it.
+for (const step of [2, 3]) {
+  const after = await rehost(step);
+  for (const id of agentIds) assert.equal(after.managers[id], lead.agentId, `rehost ${step}: ${id} stays under the lead`);
+}
+
+mark("forget");
+const forgotten = await receipt("forgotten");
+for (const id of agentIds) {
+  assert.equal(forgotten.runParents[id], null, `${id} lost its Run parent`);
+  assert.equal(forgotten.managers[id], null, `${id} left the lead`);
+}
+mark("reload");
+const settled = await receipt(stage === "before" ? "roots" : "restored", 360_000);
+for (const id of agentIds) {
+  if (stage === "before") {
+    assert.equal(settled.managers[id], null, `before: ${id} stays at the top level`);
+  } else {
+    assert.equal(settled.managers[id], lead.agentId, `${id} is back under the lead`);
+    assert.equal(settled.runParents[id]?.leadAgentId, lead.agentId, `${id} records the lead the backend named`);
+    assert.deepEqual(
+      { sessionId: settled.runParents[id].sessionId, workspaceId: settled.runParents[id].workspaceId },
+      workers.find((worker) => worker.agentId === id).parent,
+      `${id} records the Run's own parent Session`,
+    );
+  }
+}
+
+const results = { stage, lead: lead.agentId, workers: agentIds, rehosts, nested, forgotten, settled };
+const images = [];
+for (const theme of ["light", "dark"]) {
+  const work = await receipt(`work-${theme}`);
+  assert.equal(work.dark, theme === "dark", `work-${theme}: theme`);
+  assert.equal(work.selected, lead.agentId);
+  const listed = work.rows.filter((row) => row.section !== work.needsYouHeading && !row.folded).map((row) => row.key);
+  assert.ok(listed.includes(lead.agentId), "Work lists the lead");
+  if (stage === "before") {
+    for (const id of agentIds) assert.ok(listed.includes(id), `before: ${id} is its own top-level row`);
+  } else {
+    for (const id of agentIds) assert.ok(!listed.includes(id), `${id} sits under the lead, not beside it`);
+    assert.deepEqual([...work.detail.managed].sort(), [...agentIds].sort(), "the lead's detail lists its workers");
+  }
+  results[`work-${theme}`] = work;
+  images.push(capture(`agent-lead-${stage}-${theme}.png`));
+  mark(`captured-work-${theme}`);
+}
+
+await receipt("done");
+writeFileSync(join(evidence, "agent-lead.json"), JSON.stringify({ result: "passed", results, images }, null, 2));
+console.log(`PASS (${stage}): a lead's workers ${stage === "before" ? "stay at the top level without the Run parent sync" : "return under the lead from the Run registry"} after three rehosts`, images);
