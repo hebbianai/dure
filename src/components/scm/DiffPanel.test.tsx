@@ -150,7 +150,7 @@ describe("DiffPanel durable target", () => {
     fireEvent.click(await screen.findByRole("button", { name: /b\/new\.ts/ }));
     expect(screen.getByTestId("diff-editor").textContent).toContain("rename to b/new.ts");
   });
-  it("keeps one complete latest snapshot across overlapping refreshes and a read failure", async () => {
+  it("keeps one complete latest snapshot across overlapping refreshes, and never a stale one", async () => {
     const snapshot = (name: string): ReviewSnapshotV1 => ({
       target: { ...target, worktreePath: `/repo/${name}`, headCommitSha: name.repeat(40) },
       review: { worktreePath: `/repo/${name}`, baseRef: name, mergeBase: name.repeat(40),
@@ -171,11 +171,30 @@ describe("DiffPanel durable target", () => {
     expect(screen.getByTestId("diff-editor").dataset.fileName).toBe("review.diff");
     expect(screen.getByTestId("diff-editor").textContent).toContain("+b");
     expect(screen.queryByRole("button", { name: /old\.ts/ })).toBeNull();
+    // A read that failed is not answered by the last one that worked: the
+    // reason takes the diff's place until a read succeeds again.
     diffReviewSnapshot.mockRejectedValueOnce(new Error("read denied"));
-    fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
-    await screen.findByText("Error: read denied");
+    fireEvent.click(screen.getAllByRole("button", { name: t("common.refresh") })[0]);
+    expect((await screen.findByRole("alert")).textContent).toContain("read denied");
     expect(screen.getByLabelText("/repo/b")).toBeTruthy();
-    expect(screen.getByTestId("diff-editor").textContent).toContain("+b");
+    expect(screen.queryByTestId("diff-editor")).toBeNull();
+    expect(screen.queryByRole("button", { name: /b\.ts/ })).toBeNull();
+    diffReviewSnapshot.mockResolvedValueOnce(snapshot("c"));
+    fireEvent.click(screen.getAllByRole("button", { name: t("common.refresh") })[0]);
+    expect((await screen.findByTestId("diff-editor")).textContent).toContain("+c");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says in place that a diff is too large rather than showing an empty or cut one", async () => {
+    diffReviewSnapshot.mockRejectedValueOnce("git_read:output_too_large");
+    render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(t("scm.gitRead.outputTooLarge"));
+    expect(screen.queryByTestId("diff-editor")).toBeNull();
+    // No totals and no file list: "+0 −0" and an empty list read as "no changes".
+    expect(screen.queryByText("+0")).toBeNull();
+    expect(screen.queryByRole("button", { name: t("panels.diff.allFiles", { n: 0 }) })).toBeNull();
   });
   it("keeps a standalone legacy pane usable when its host cannot persist parameters", async () => {
     render(
@@ -283,7 +302,7 @@ describe("DiffPanel durable target", () => {
       />,
     );
 
-    const editor = view.getByTestId("diff-editor");
+    const editor = await view.findByTestId("diff-editor");
     expect(editor.dataset.fileName).toBe("review.diff");
 
     fireEvent.click(await view.findByRole("button", { name: /src\/example\.ts/ }));
