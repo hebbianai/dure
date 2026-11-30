@@ -5,6 +5,7 @@ import {
   API_RESERVE,
   MAX_WAIT_MS,
   nextHold,
+  RECHECK_MS,
   turnSummary,
   turnWarning,
   waitForHostedMacosTurn,
@@ -66,7 +67,6 @@ describe("which push and dispatch runs a pull request's hosted macOS jobs yield 
       const { hold, listed, read } = holdFor({ dispatches: [release(1, { status })] });
       expect(hold.run.id, status).toBe(1);
       expect(hold.reason).toBe("starts its hosted macOS jobs in stages and has not finished");
-      expect(hold.recheckMs).toBe(5 * MINUTE);
       expect(listed).toEqual(["workflow_dispatch"]);
       expect(read).toEqual([]);
     }
@@ -84,7 +84,7 @@ describe("which push and dispatch runs a pull request's hosted macOS jobs yield 
 
   it("holds for a main push run whose plan job has not queued its hosted macOS jobs yet", () => {
     const { hold } = holdFor({ pushes: [run(5)], jobs: { 5: [plan("in_progress")] } });
-    expect(hold).toMatchObject({ reason: "has not started its hosted macOS jobs yet", recheckMs: MINUTE });
+    expect(hold.reason).toBe("has not started its hosted macOS jobs yet");
     expect(hold.run.id).toBe(5);
   });
 
@@ -170,7 +170,7 @@ describe("waiting for the hosted macOS turn", () => {
     );
   });
 
-  it("waits at each rule's pace until the release finishes and main CI has its runners", async () => {
+  it("waits until the release finishes and main CI has its runners", async () => {
     const github = fakeGitHub({ dispatches: [release(10)], pushes: [run(11)], jobs: { 11: [plan("in_progress")] } });
     const clock = fakeClock((sleeps) => {
       if (sleeps === 1) github.state.dispatches = [release(10, { status: "completed" })];
@@ -178,11 +178,12 @@ describe("waiting for the hosted macOS turn", () => {
     });
     const result = await waitForHostedMacosTurn({ api: github.api, repository, ...clock });
     expect(result.outcome).toBe("turn");
-    expect(result.waitedMs).toBe(6 * MINUTE);
-    expect(clock.clock.sleeps).toEqual([5 * MINUTE, MINUTE]);
+    expect(RECHECK_MS).toBe(5 * MINUTE);
+    expect(result.waitedMs).toBe(2 * RECHECK_MS);
+    expect(clock.clock.sleeps).toEqual([RECHECK_MS, RECHECK_MS]);
     expect(clock.clock.logs).toEqual([
-      "Waiting for Release run 10 (workflow_dispatch on main), which starts its hosted macOS jobs in stages and has not finished; checking again in 5m 00s.",
-      "Waiting for Public repository run 11 (push on main), which has not started its hosted macOS jobs yet; checking again in 1m 00s.",
+      "Waiting for Release run 10 (workflow_dispatch on main), which starts its hosted macOS jobs in stages and has not finished; checking again in 5m 00s (1000 API requests left this hour).",
+      "Waiting for Public repository run 11 (push on main), which has not started its hosted macOS jobs yet; checking again in 5m 00s (1000 API requests left this hour).",
     ]);
     // While the release held, no push run was listed and no jobs were read.
     expect(github.requested.slice(0, 2)).toEqual(["rate_limit", github.listing("workflow_dispatch")]);
@@ -190,7 +191,7 @@ describe("waiting for the hosted macOS turn", () => {
       [
         "### Hosted macOS turn",
         "",
-        "Waited 6m 00s while these runs went first:",
+        "Waited 10m 00s while these runs went first:",
         "",
         `- Release run [10](https://github.com/${repository}/actions/runs/10) (workflow_dispatch on \`main\`), which starts its hosted macOS jobs in stages and has not finished`,
         `- Public repository run [11](https://github.com/${repository}/actions/runs/11) (push on \`main\`), which has not started its hosted macOS jobs yet`,
@@ -205,7 +206,7 @@ describe("waiting for the hosted macOS turn", () => {
     const result = await waitForHostedMacosTurn({ api: github.api, repository, ...clock });
     expect(result.outcome).toBe("timeout");
     expect(result.waitedMs).toBe(MAX_WAIT_MS);
-    expect(clock.clock.sleeps.every((pause) => pause <= 5 * MINUTE)).toBe(true);
+    expect(clock.clock.sleeps).toEqual(Array(MAX_WAIT_MS / RECHECK_MS).fill(RECHECK_MS));
     expect(turnWarning(result)).toBe(
       "Stopped waiting after 1h 30m. This pull request's hosted macOS jobs start now.",
     );
@@ -229,7 +230,7 @@ describe("waiting for the hosted macOS turn", () => {
       failing.state.fail = new Error("HTTP 502");
     });
     const failed = await waitForHostedMacosTurn({ api: failing.api, repository, ...clock });
-    expect(failed).toMatchObject({ outcome: "error", detail: "HTTP 502", waitedMs: 5 * MINUTE });
+    expect(failed).toMatchObject({ outcome: "error", detail: "HTTP 502", waitedMs: RECHECK_MS });
     expect(failed.heldBy.map((hold) => hold.run.id)).toEqual([14]);
     expect(turnWarning(failed)).toBe(
       "Stopped waiting early: HTTP 502. This pull request's hosted macOS jobs start now.",

@@ -24,6 +24,9 @@ const ACTIVE_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progr
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 // About the length of a healthy release, which is the longest hold.
 export const MAX_WAIT_MS = 90 * 60_000;
+// Holds last tens of minutes on a busy day, and each waiting job spends up to
+// three requests per check, so it checks rarely.
+export const RECHECK_MS = 5 * 60_000;
 // GITHUB_TOKEN has 1,000 requests per hour for the whole repository. Below this
 // many, pull requests stop waiting and leave the rest to push and release runs.
 export const API_RESERVE = 300;
@@ -44,7 +47,6 @@ export const YIELD_RULES = Object.freeze([
     // only once they are queued, so pull requests yield until it finishes.
     matches: (run) => run.path === RELEASE_WORKFLOW,
     hold: () => "starts its hosted macOS jobs in stages and has not finished",
-    recheckMs: 5 * 60_000,
   }),
   Object.freeze({
     // Every other workflow queues all its hosted macOS jobs at once (the wiring
@@ -56,15 +58,13 @@ export const YIELD_RULES = Object.freeze([
       if (!macos.some(reachedRunner)) return "has not started its hosted macOS jobs yet";
       return null;
     },
-    recheckMs: 60_000,
   }),
 ]);
 
 /**
  * The first unfinished push or dispatch run that a pull request's hosted
- * macOS jobs still yield to, with the reason and when to look again, or null.
- * Runs listed in `settled` are skipped; each run found to no longer hold is
- * added to it.
+ * macOS jobs still yield to, with the reason, or null. Runs listed in
+ * `settled` are skipped; each run found to no longer hold is added to it.
  */
 export function nextHold({ listRuns, jobsOf, settled }) {
   for (const event of PRIORITY_EVENTS) {
@@ -74,7 +74,7 @@ export function nextHold({ listRuns, jobsOf, settled }) {
       if (settled.has(key)) continue;
       const rule = YIELD_RULES.find((candidate) => candidate.matches(run));
       const reason = rule.hold(() => jobsOf(run));
-      if (reason) return { run, reason, recheckMs: rule.recheckMs };
+      if (reason) return { run, reason };
       settled.add(key);
     }
   }
@@ -116,8 +116,9 @@ export async function waitForHostedMacosTurn({
   });
   for (;;) {
     let hold;
+    let remaining;
     try {
-      const remaining = api("rate_limit")?.resources?.core?.remaining;
+      remaining = api("rate_limit")?.resources?.core?.remaining;
       if (!Number.isFinite(remaining)) throw new Error("the API budget is unreadable");
       if (remaining < API_RESERVE) return result("budget", `${remaining} API requests remain this hour`);
       hold = nextHold({
@@ -132,8 +133,11 @@ export async function waitForHostedMacosTurn({
     heldBy.set(hold.run.id, hold);
     const left = MAX_WAIT_MS - (now() - started);
     if (left <= 0) return result("timeout");
-    const pause = Math.min(hold.recheckMs, left);
-    log(`Waiting for ${describeRun(hold.run)}, which ${hold.reason}; checking again in ${formatDuration(pause)}.`);
+    const pause = Math.min(RECHECK_MS, left);
+    log(
+      `Waiting for ${describeRun(hold.run)}, which ${hold.reason}; checking again in ` +
+        `${formatDuration(pause)} (${remaining} API requests left this hour).`,
+    );
     await sleep(pause);
   }
 }
