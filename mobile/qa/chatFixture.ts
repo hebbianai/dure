@@ -26,6 +26,9 @@ export interface ChatFixtureOptions {
 	readonly stepMs?: number;
 	/** Earlier exchanges before this turn, for a conversation long enough to scroll. */
 	readonly history?: number;
+	/** Messages unsent text at the prompt holds once the turn ends, as the
+	 * Host reports them past its grace (#1036). */
+	readonly held?: number;
 }
 
 export interface ChatFixture {
@@ -34,7 +37,7 @@ export interface ChatFixture {
 	start(observe: (runtime: AgentRuntimeState) => void): void;
 }
 
-export function createChatFixture({ stepMs = 2_500, history = 0 }: ChatFixtureOptions = {}): ChatFixture {
+export function createChatFixture({ stepMs = 2_500, history = 0, held = 0 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
 		{ role: "agent", text: `Step ${index + 1} is done: the checks pass and nothing needs a change.` },
@@ -111,7 +114,17 @@ export function createChatFixture({ stepMs = 2_500, history = 0 }: ChatFixtureOp
 						setTimeout(() => {
 							turnOpen = false;
 							completed = 1;
-							observe(runtime("waiting"));
+							observe(
+								held > 0
+									? {
+											...runtime("waiting"),
+											attention: "input_required",
+											attentionId: "attention-held",
+											inputReason: "held_prompts",
+											heldPrompts: { count: held },
+										}
+									: runtime("waiting"),
+							);
 						}, stepMs);
 					}
 				}, stepMs * (index + 1));

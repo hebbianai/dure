@@ -52,13 +52,15 @@ const query = new URLSearchParams(location.search);
 // streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it,
 // `&history=<n>` puts n earlier exchanges above it, `&read=<i>` scrolls the
 // log back to message i once it is drawn, as a person reading back, and
-// `&say=<text>` types and sends text after the agent's first message.
+// `&say=<text>` types and sends text after the agent's first message, and
+// `&held=<n>` ends the turn with unsent text holding n messages.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
 const chatFixture = createChatFixture({
 	stepMs: Number(query.get("step") ?? 2_500),
 	history: Number(query.get("history") ?? 0),
+	held: Number(query.get("held") ?? 0),
 });
 const chat = createChatView({
 	queueKey: "session-qa",
