@@ -22,7 +22,14 @@ import {
   useBroadcastFocusCtx,
   type FocusCtxSnapshot,
 } from "@/lib/scm/focusCtxBroadcast";
-import { gitExec } from "@/lib/scm/history/git";
+import {
+  readCommitMeta,
+  readCommitPatch,
+  readFileDiff,
+  runGitVerb,
+  type CommitMeta,
+} from "@/lib/scm/desktopGit";
+import { projectForFocus, repositoryProject } from "@/lib/scm/repositoryProject";
 import {
   consumeFreshScmDetail,
   onScmDetail,
@@ -93,24 +100,6 @@ function HighlightedDiffBlock({ text, fileName }: { text: string; fileName: stri
       </Suspense>
     </div>
   );
-}
-
-interface CommitMeta {
-  hash: string;
-  author: string;
-  email: string;
-  date: string;
-  relDate: string;
-  subject: string;
-  body: string;
-}
-
-/** `%H%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%s%x1f%b` 출력 파싱. */
-function parseCommitMeta(out: string): CommitMeta | null {
-  const parts = out.replace(/\n+$/, "").split("\x1f");
-  if (parts.length < 6) return null;
-  const [hash, author, email, date, relDate, subject, ...rest] = parts;
-  return { hash, author, email, date, relDate, subject, body: rest.join("\x1f").trim() };
 }
 
 /** 커밋 메타데이터 카드 — 제목·본문·작성자·날짜·해시를 구조화해 보여준다. */
@@ -198,7 +187,11 @@ function SectionedDiff({ text, fallbackFile }: { text: string; fallbackFile?: st
   );
 }
 
-/** 상세 영역 — 선택된 파일 diff 또는 커밋 상세를 gitExec로 가져와 표시. */
+/** The patch each detail kind shows: a file's working-tree change, or a
+ *  commit's stat and patch. */
+const DETAIL_PATCH = { file: readFileDiff, commit: readCommitPatch } as const;
+
+/** 상세 영역 — 선택된 파일 diff 또는 커밋 상세를 가져와 표시. */
 function DetailArea({ target, onClose }: { target: DetailTarget; onClose: () => void }) {
   const [text, setText] = useState<string | null>(null);
   const [meta, setMeta] = useState<CommitMeta | null>(null);
@@ -208,36 +201,12 @@ function DetailArea({ target, onClose }: { target: DetailTarget; onClose: () => 
     setMeta(null);
     if (target.kind === "commit") {
       // 메타(작성자·날짜·메시지)는 구조화 카드로, 패치는 stat+diff만 받는다.
-      void gitExec(target.project, [
-        "show",
-        "--no-patch",
-        "--date=format:%Y-%m-%d %H:%M",
-        "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%s%x1f%b",
-        target.ref,
-      ]).then((r) => {
-        if (!cancelled && r.code === 0) setMeta(parseCommitMeta(r.stdout));
+      void readCommitMeta(target.project, target.ref).then((next) => {
+        if (!cancelled) setMeta(next);
       });
     }
-    const args =
-      target.kind === "file"
-        ? ["diff", "HEAD", "--", target.ref]
-        : ["show", "--format=", "--stat", "--patch", target.ref];
-    void gitExec(target.project, args).then(async (r) => {
-      if (cancelled) return;
-      let out = r.code === 0 ? r.stdout : r.stderr || r.stdout;
-      if (target.kind === "file" && r.code === 0 && !out.trim()) {
-        // 추적 전(untracked) 파일 — HEAD와의 diff가 비므로 no-index로 내용 표시
-        const untracked = await gitExec(target.project, [
-          "diff",
-          "--no-index",
-          "--",
-          "/dev/null",
-          target.ref,
-        ]);
-        if (cancelled) return;
-        out = untracked.stdout.trim() ? untracked.stdout : t("scm.status.noChanges");
-      }
-      setText(out || t("scm.status.noChanges"));
+    void DETAIL_PATCH[target.kind](target.project, target.ref).then((out) => {
+      if (!cancelled) setText(out || t("scm.status.noChanges"));
     });
     return () => {
       cancelled = true;
@@ -324,35 +293,23 @@ export function SourceControlWindowRoot() {
       setDetail({
         kind: request.kind,
         ref: request.ref,
-        project: {
-          id: `relay:${request.project.path}`,
-          name: request.project.name,
-          path: request.project.path,
-          kind: request.project.kind as Project["kind"],
-          sshHostId: request.project.sshHostId,
-          isRepo: true,
-        },
+        project: repositoryProject(request.project),
       });
     const initial = consumeFreshScmDetail();
     if (initial) apply(initial);
     return onScmDetail(apply);
   }, []);
+  // One repository object per followed or pinned context: the branch feed
+  // rereads git whenever its project changes identity.
+  const ctxProject = useMemo(() => (ctx ? projectForFocus(ctx) : null), [ctx]);
   // 별도 창이 열려 있는 동안 60초 주기 fetch — --all 그래프에 remote 브랜치
   // 활동이 실시간 반영된다(사용자 요청). refs만 갱신하는 안전한 작업.
   const [fetchTick, setFetchTick] = useState(0);
   useEffect(() => {
-    if (!ctx) return;
-    const probe: Project = {
-      id: `fetch:${ctx.cwd}`,
-      name: "",
-      path: ctx.cwd,
-      kind: ctx.source,
-      sshHostId: ctx.hostId,
-      isRepo: true,
-    };
+    if (!ctxProject) return;
     let cancelled = false;
     const run = () => {
-      void gitExec(probe, ["fetch", "--quiet", "--prune"]).then((r) => {
+      void runGitVerb(ctxProject, "backgroundFetch").then((r) => {
         if (!cancelled && r.code === 0) setFetchTick((tick) => tick + 1);
       });
     };
@@ -362,7 +319,7 @@ export function SourceControlWindowRoot() {
       cancelled = true;
       clearMaintenanceLaneInterval(timer);
     };
-  }, [ctx]);
+  }, [ctxProject]);
 
   return (
     <SecondaryWindowShell key={lang} className="bg-glass-pane">
@@ -396,16 +353,9 @@ export function SourceControlWindowRoot() {
           style={detail ? { width: paneWidth } : undefined}
         >
           {/* 가장 활발한 브랜치 요약/피드 (l36t) — 커밋 클릭은 상세 재사용 */}
-          {ctx && (
+          {ctxProject && (
             <ActiveBranchFeed
-              project={{
-                id: `feed:${ctx.cwd}`,
-                name: "",
-                path: ctx.cwd,
-                kind: ctx.source,
-                sshHostId: ctx.hostId,
-                isRepo: true,
-              }}
+              project={ctxProject}
               refreshSignal={fetchTick}
               onSelectCommit={(project, hash) =>
                 toggleDetail({ kind: "commit", project, ref: hash })

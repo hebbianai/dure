@@ -8,11 +8,16 @@ import { useStore } from "@/store";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
+import { gitInfo, type GitInfo } from "@/lib/scm/history/git";
 import {
-  gitExec,
-  gitInfo,
-  type GitInfo,
-} from "@/lib/scm/history/git";
+  commitChanges,
+  gitFailure,
+  readRepositoryRoot,
+  runGitVerb,
+  syncBranch,
+  type CommitRequest,
+} from "@/lib/scm/desktopGit";
+import { projectForFocus } from "@/lib/scm/repositoryProject";
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
@@ -79,11 +84,12 @@ function RepoCard({
     void refresh();
   }, [refresh, refreshSignal]);
 
-  const run = async (key: string, fn: () => Promise<void>) => {
+  /** Runs one git step; what it reports as failed shows under the card. */
+  const run = async (key: string, step: () => Promise<string | null>) => {
     setBusy(key);
     setErr(null);
     try {
-      await fn();
+      setErr(await step());
       await refresh();
     } catch (e) {
       setErr(String(e));
@@ -92,33 +98,26 @@ function RepoCard({
     }
   };
 
-  /** 커밋 변형들 (Figma 378-18804). stage=add -A 여부, extra=commit 추가 인자 */
-  const doCommit = (opts?: { stage?: boolean; extra?: string[]; needMsg?: boolean }) =>
+  const draft = msg.trim();
+  /** 커밋 변형들 (Figma 378-18804). 성공하면 초안을 비운다. */
+  const commitWith = (request: CommitRequest) =>
     run("commit", async () => {
-      const { stage = true, extra = [], needMsg = true } = opts ?? {};
-      if (needMsg && !msg.trim()) return;
-      if (stage) await gitExec(project, ["add", "-A"]);
-      const args = ["commit", ...extra];
-      if (needMsg) args.push("-m", msg.trim());
-      const c = await gitExec(project, args);
-      if (c.code !== 0) {
-        setErr((c.stderr || c.stdout).trim());
-        return;
-      }
-      setMsg("");
+      const failure = gitFailure(await commitChanges(project, request));
+      if (!failure) setMsg("");
+      return failure;
     });
-  const commit = () => doCommit();
+  /** The plain commit needs a message; Enter on an empty draft does nothing. */
+  const commit = () => {
+    if (draft) void commitWith({ message: draft });
+  };
+  // The card reports neither a failed undo nor a refused push yet (#1087).
   const undoLast = () =>
     run("commit", async () => {
-      await gitExec(project, ["reset", "--soft", "HEAD~1"]);
+      await runGitVerb(project, "undoLastCommit");
+      return null;
     });
 
-  const sync = () =>
-    run("sync", async () => {
-      const pull = await gitExec(project, ["pull", "--ff-only"]);
-      if (pull.code !== 0 && pull.stderr.trim()) setErr(pull.stderr.trim());
-      await gitExec(project, ["push"]);
-    });
+  const sync = () => run("sync", async () => (await syncBranch(project)).pull);
 
   const dirty = (info?.files.length ?? 0) > 0;
   const ahead = info?.ahead ?? 0;
@@ -197,16 +196,16 @@ function RepoCard({
                     <span className="text-xs">{t("common.commit")}</span>
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent>
-                    <DropdownMenuItem disabled={!!busy || !msg.trim()} onClick={commit}>
+                    <DropdownMenuItem disabled={!!busy || !draft} onClick={commit}>
                       <span className="text-xs">{t("common.commit")}</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      disabled={!!busy || !msg.trim()}
-                      onClick={() => void doCommit({ stage: false })}
+                      disabled={!!busy || !draft}
+                      onClick={() => void commitWith({ message: draft, stageAll: false })}
                     >
                       <span className="text-xs">{t("scm.commit.staged")}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!!busy || !msg.trim()} onClick={commit}>
+                    <DropdownMenuItem disabled={!!busy || !draft} onClick={commit}>
                       <span className="text-xs">{t("scm.commit.all")}</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem disabled={!!busy} onClick={undoLast}>
@@ -215,20 +214,20 @@ function RepoCard({
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       disabled={!!busy}
-                      onClick={() => void doCommit({ extra: ["--amend"], needMsg: false })}
+                      onClick={() => void commitWith({ amend: true })}
                     >
                       <span className="text-xs">{t("scm.commit.amend")}</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       disabled={!!busy}
-                      onClick={() => void doCommit({ extra: ["--amend"], needMsg: !!msg.trim() })}
+                      onClick={() => void commitWith({ amend: true, message: draft || undefined })}
                     >
                       <span className="text-xs">{t("scm.commit.allAmend")}</span>
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
-                      disabled={!!busy || !msg.trim()}
-                      onClick={() => void doCommit({ extra: ["--signoff"] })}
+                      disabled={!!busy || !draft}
+                      onClick={() => void commitWith({ message: draft, signoff: true })}
                     >
                       <span className="text-xs">{t("scm.commit.signedOff")}</span>
                     </DropdownMenuItem>
@@ -283,7 +282,7 @@ function RepoCard({
         <Button
           variant="glass"
           className="w-full gap-2 px-3 text-xs"
-          disabled={!!busy || (canSync ? false : !msg.trim())}
+          disabled={!!busy || (canSync ? false : !draft)}
           onClick={canSync ? sync : commit}
         >
           {busy === "sync" || busy === "commit" ? (
@@ -387,18 +386,11 @@ export function SourceControlPane({
   // 포커스 cwd가 속한 실제 repo 루트: null=조회 전, ""=repo 아님
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
 
-  // gitExec에 넘길 합성 프로젝트 (cwd 기준 — git이 상위 repo 루트를 자동으로 찾음)
-  const focusProject = useMemo<Project | null>(() => {
-    if (!focus) return null;
-    return {
-      id: `focus:${focus.cwd}`,
-      name: (repoRoot || focus.cwd).replace(/\/+$/, "").split("/").filter(Boolean).pop() || focus.cwd,
-      path: repoRoot || focus.cwd,
-      kind: focus.source,
-      sshHostId: focus.hostId,
-      isRepo: true,
-    };
-  }, [focus, repoRoot]);
+  // gitExec에 넘길 합성 프로젝트 (루트를 읽기 전에는 cwd — git이 상위 repo 루트를 자동으로 찾음)
+  const focusProject = useMemo(
+    () => (focus ? projectForFocus(focus, repoRoot || undefined) : null),
+    [focus, repoRoot],
+  );
 
   // 포커스가 바뀌면 이전 저장소의 카드를 즉시 내린다 — 다음 rev-parse가 끝날
   // 때까지 남겨두면 새 패널 밑에 옛 저장소의 변경 내용이 잠깐 붙어 보인다.
@@ -414,17 +406,8 @@ export function SourceControlPane({
   useEffect(() => {
     let cancelled = false;
     if (!focus || git.state.status !== "available") return;
-    const probe: Project = {
-      id: "probe",
-      name: "",
-      path: focus.cwd,
-      kind: focus.source,
-      sshHostId: focus.hostId,
-      isRepo: true,
-    };
-    void gitExec(probe, ["rev-parse", "--show-toplevel"]).then((r) => {
-      if (cancelled) return;
-      setRepoRoot(r.code === 0 ? r.stdout.trim() : "");
+    void readRepositoryRoot(projectForFocus(focus)).then((root) => {
+      if (!cancelled) setRepoRoot(root ?? "");
     });
     return () => {
       cancelled = true;
