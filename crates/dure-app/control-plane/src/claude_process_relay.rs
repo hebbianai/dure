@@ -28,6 +28,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// stdin EOF or on a host signal, so a clean exit with its input still open is
 /// not a normal end of the session.
 const UNREQUESTED_CLEAN_EXIT_STATUS: i32 = 69;
+/// The relay's exit status when its host ended Claude on its own failure, for
+/// example when its Claude driver failed on Claude's stream (EX_PROTOCOL). The
+/// host asked for that stop but did not plan it, so Hmux records it as the
+/// session's provider failure, and the completion line names the failure.
+const HOST_FAILURE_EXIT_STATUS: i32 = 76;
+const MAX_HOST_FAILURE_BYTES: usize = 128;
 
 #[derive(Debug)]
 pub struct RelayError {
@@ -64,25 +70,40 @@ enum StopRequest {
     Abort,
 }
 
+/// How the host asked the relayed child to end while it still ran: its first
+/// request, and the host failure that made it end the session, when one did.
+/// Any stop frame may name the failure, since the host can learn of it after
+/// it already asked.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct HostStop {
+    request: StopRequest,
+    failure: Option<String>,
+}
+
 /// How the relayed Claude process ended. The relay is the provider process its
 /// Hmux session supervises, so the relay's own exit status is all Hmux records
 /// of that end.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RelayCompletion {
     status: ExitStatus,
-    stop_request: Option<StopRequest>,
+    stop: Option<HostStop>,
 }
 
 impl RelayCompletion {
-    /// A stop the host asked for is a normal end: the host receives Claude's
-    /// exact status in the Exit frame and owns why it stopped the session. An
-    /// end nobody asked for carries Claude's own status (128 + signal when a
-    /// signal ended it), so Hmux records it as a provider failure rather than a
-    /// normal exit with code 0.
+    /// A stop the host planned is a normal end: the host receives Claude's
+    /// exact status in the Exit frame and owns why it stopped the session. A
+    /// stop on a host failure, and an end nobody asked for, leave a failing
+    /// status, so Hmux records a provider failure rather than a normal exit
+    /// with code 0. An unrequested end carries Claude's own status (128 +
+    /// signal when a signal ended it).
     #[must_use]
     pub fn exit_code(&self) -> i32 {
-        if self.stop_request.is_some() {
-            return 0;
+        match &self.stop {
+            Some(HostStop {
+                failure: Some(_), ..
+            }) => return HOST_FAILURE_EXIT_STATUS,
+            Some(_) => return 0,
+            None => {}
         }
         match (self.status.code(), self.status.signal()) {
             (Some(code), _) if code != 0 => code,
@@ -101,15 +122,19 @@ impl std::fmt::Display for RelayCompletion {
             }
             (None, None) => formatter.write_str("Claude ended")?,
         }
-        match self.stop_request {
-            Some(StopRequest::InputClosed) => {
-                formatter.write_str(" after its host closed its input")
+        let Some(stop) = &self.stop else {
+            return formatter.write_str(" without a stop request from its host");
+        };
+        match stop.request {
+            StopRequest::InputClosed => formatter.write_str(" after its host closed its input")?,
+            StopRequest::Signal(signal) => {
+                write!(formatter, " after its host sent {}", signal_label(signal))?
             }
-            Some(StopRequest::Signal(signal)) => {
-                write!(formatter, " after its host sent {}", signal_label(signal))
-            }
-            Some(StopRequest::Abort) => formatter.write_str(" after its host aborted the session"),
-            None => formatter.write_str(" without a stop request from its host"),
+            StopRequest::Abort => formatter.write_str(" after its host aborted the session")?,
+        }
+        match &stop.failure {
+            Some(failure) => write!(formatter, " on a host failure: {failure}"),
+            None => Ok(()),
         }
     }
 }
@@ -704,6 +729,27 @@ fn metadata_string<'a>(metadata: &'a Map<String, Value>, key: &str) -> Result<&'
         .ok_or_else(|| RelayError::contract(format!("metadata_{key}_invalid")))
 }
 
+/// The host failure a stop frame names, if it names one.
+fn metadata_host_failure(metadata: &Map<String, Value>) -> Result<Option<String>, RelayError> {
+    let Some(value) = metadata.get("failure") else {
+        return Ok(None);
+    };
+    let failure = value
+        .as_str()
+        .filter(|failure| {
+            let mut characters = failure.chars();
+            failure.len() <= MAX_HOST_FAILURE_BYTES
+                && characters
+                    .next()
+                    .is_some_and(|first| first.is_ascii_alphanumeric())
+                && characters.all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '-')
+                })
+        })
+        .ok_or_else(|| RelayError::contract("metadata_failure_invalid"))?;
+    Ok(Some(failure.to_owned()))
+}
+
 fn metadata_sequence(metadata: &Map<String, Value>, key: &str) -> Result<u64, RelayError> {
     metadata
         .get(key)
@@ -817,14 +863,23 @@ struct RelaySessionState {
     child_stdin: Option<ChildStdin>,
     pending_stdout: Option<(u64, SyncSender<()>)>,
     child_exited: bool,
-    stop_request: Option<StopRequest>,
+    stop: Option<HostStop>,
 }
 
 impl RelaySessionState {
     /// A request that reaches a child which already exited did not end it.
-    fn record_stop_request(&mut self, request: StopRequest) {
-        if !self.child_exited {
-            self.stop_request.get_or_insert(request);
+    /// The first request stays, and the first host failure a stop frame names
+    /// is added to it.
+    fn record_stop_request(&mut self, request: StopRequest, failure: Option<String>) {
+        if self.child_exited {
+            return;
+        }
+        let stop = self.stop.get_or_insert(HostStop {
+            request,
+            failure: None,
+        });
+        if stop.failure.is_none() {
+            stop.failure = failure;
         }
     }
 }
@@ -864,7 +919,8 @@ fn process_host_frame(
             if !frame.payload.is_empty() || state.child_stdin.take().is_none() {
                 return Err(RelayError::contract("stdin_eof_invalid"));
             }
-            state.record_stop_request(StopRequest::InputClosed);
+            let failure = metadata_host_failure(&frame.metadata)?;
+            state.record_stop_request(StopRequest::InputClosed, failure);
             write_frame(
                 writer,
                 FrameKind::StdinEofAck,
@@ -894,9 +950,10 @@ fn process_host_frame(
             let signal_name = metadata_string(&frame.metadata, "signal")?;
             let signal =
                 unix_signal(signal_name).ok_or_else(|| RelayError::contract("signal_invalid"))?;
+            let failure = metadata_host_failure(&frame.metadata)?;
             if !state.child_exited {
                 send_signal(process_id, signal)?;
-                state.record_stop_request(StopRequest::Signal(signal));
+                state.record_stop_request(StopRequest::Signal(signal), failure);
             }
             write_frame(
                 writer,
@@ -911,9 +968,10 @@ fn process_host_frame(
             if !frame.payload.is_empty() {
                 return Err(RelayError::contract("abort_payload_invalid"));
             }
+            let failure = metadata_host_failure(&frame.metadata)?;
             if !state.child_exited {
                 send_signal(process_id, libc::SIGTERM)?;
-                state.record_stop_request(StopRequest::Abort);
+                state.record_stop_request(StopRequest::Abort, failure);
             }
             write_frame(
                 writer,
@@ -980,7 +1038,7 @@ fn run_session(
         child_stdin,
         pending_stdout: None,
         child_exited: false,
-        stop_request: None,
+        stop: None,
     };
     write_frame(
         &mut stream,
@@ -1067,7 +1125,7 @@ fn run_session(
             )?;
             return Ok(RelayCompletion {
                 status,
-                stop_request: state.stop_request,
+                stop: state.stop,
             });
         }
 
@@ -1194,7 +1252,7 @@ mod tests {
             child_stdin: None,
             pending_stdout: None,
             child_exited: true,
-            stop_request: None,
+            stop: None,
         };
         let frame = Frame {
             kind: FrameKind::Signal,
@@ -1212,9 +1270,77 @@ mod tests {
         assert_eq!(ack.kind, FrameKind::SignalAck);
         assert_eq!(metadata_sequence(&ack.metadata, "ackSequence").unwrap(), 2);
         assert_eq!(
-            state.stop_request, None,
+            state.stop, None,
             "a signal that reaches an exited child did not end it"
         );
+    }
+
+    fn live_session_state() -> RelaySessionState {
+        RelaySessionState {
+            expected_host_sequence: 1,
+            relay_sequence: 1,
+            child_stdin: None,
+            pending_stdout: None,
+            child_exited: false,
+            stop: None,
+        }
+    }
+
+    #[test]
+    fn a_later_stop_frame_can_name_the_host_failure_while_the_child_runs() {
+        let mut state = live_session_state();
+        state.record_stop_request(StopRequest::InputClosed, None);
+        state.record_stop_request(StopRequest::Abort, Some("host_server_closed".into()));
+        assert_eq!(
+            state.stop,
+            failed(StopRequest::InputClosed, "host_server_closed"),
+            "the first request stays; the failure is added"
+        );
+        state.record_stop_request(StopRequest::Abort, Some("sdk_stream_failed:other".into()));
+        assert_eq!(
+            state.stop,
+            failed(StopRequest::InputClosed, "host_server_closed"),
+            "the first failure named stays"
+        );
+
+        let mut exited = live_session_state();
+        exited.record_stop_request(StopRequest::InputClosed, None);
+        exited.child_exited = true;
+        exited.record_stop_request(StopRequest::Abort, Some("host_server_closed".into()));
+        assert_eq!(
+            exited.stop,
+            requested(StopRequest::InputClosed),
+            "a failure named after the child exited did not end it"
+        );
+    }
+
+    #[test]
+    fn a_stop_frame_naming_a_malformed_host_failure_is_refused() {
+        for failure in [
+            json!(""),
+            json!("has space"),
+            json!(7),
+            json!("x".repeat(129)),
+        ] {
+            let (_reader, mut writer) = UnixStream::pair().unwrap();
+            let identity = identity();
+            let mut state = live_session_state();
+            let frame = Frame {
+                kind: FrameKind::Abort,
+                sequence: 2,
+                identity: identity.clone(),
+                metadata: metadata_map(json!({ "failure": failure })),
+                payload: Vec::new(),
+            };
+            let error =
+                process_host_frame(frame, &mut state, &identity, &mut writer, 1_000_000_000)
+                    .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "dure_claude_process_relay_metadata_failure_invalid"
+            );
+            assert_eq!(state.stop, None);
+        }
     }
 
     fn exited(code: i32) -> ExitStatus {
@@ -1225,39 +1351,57 @@ mod tests {
         ExitStatus::from_raw(signal)
     }
 
+    fn requested(request: StopRequest) -> Option<HostStop> {
+        Some(HostStop {
+            request,
+            failure: None,
+        })
+    }
+
+    fn failed(request: StopRequest, failure: &str) -> Option<HostStop> {
+        Some(HostStop {
+            request,
+            failure: Some(failure.into()),
+        })
+    }
+
     #[test]
-    fn only_an_end_the_host_did_not_ask_for_leaves_a_failing_relay_status() {
-        for (status, stop_request, exit_code) in [
-            (exited(0), Some(StopRequest::InputClosed), 0),
-            (exited(23), Some(StopRequest::InputClosed), 0),
-            (signaled(libc::SIGTERM), Some(StopRequest::Abort), 0),
+    fn only_a_stop_the_host_planned_leaves_a_normal_relay_status() {
+        for (status, stop, exit_code) in [
+            (exited(0), requested(StopRequest::InputClosed), 0),
+            (exited(23), requested(StopRequest::InputClosed), 0),
+            (signaled(libc::SIGTERM), requested(StopRequest::Abort), 0),
             (
                 signaled(libc::SIGINT),
-                Some(StopRequest::Signal(libc::SIGINT)),
+                requested(StopRequest::Signal(libc::SIGINT)),
                 0,
+            ),
+            (
+                exited(0),
+                failed(
+                    StopRequest::InputClosed,
+                    "sdk_stream_failed:result_without_turn",
+                ),
+                HOST_FAILURE_EXIT_STATUS,
+            ),
+            (
+                signaled(libc::SIGTERM),
+                failed(StopRequest::Abort, "host_server_closed"),
+                HOST_FAILURE_EXIT_STATUS,
             ),
             (exited(0), None, UNREQUESTED_CLEAN_EXIT_STATUS),
             (exited(23), None, 23),
             (signaled(libc::SIGKILL), None, 128 + libc::SIGKILL),
             (signaled(libc::SIGHUP), None, 128 + libc::SIGHUP),
         ] {
-            let completion = RelayCompletion {
-                status,
-                stop_request,
-            };
+            let completion = RelayCompletion { status, stop };
             assert_eq!(completion.exit_code(), exit_code, "{completion}");
         }
     }
 
     #[test]
     fn the_completion_line_names_how_claude_ended_and_who_asked() {
-        let line = |status, stop_request| {
-            RelayCompletion {
-                status,
-                stop_request,
-            }
-            .to_string()
-        };
+        let line = |status, stop| RelayCompletion { status, stop }.to_string();
         assert_eq!(
             line(exited(0), None),
             "Claude exited with code 0 without a stop request from its host"
@@ -1267,19 +1411,30 @@ mod tests {
             "Claude was ended by SIGKILL without a stop request from its host"
         );
         assert_eq!(
-            line(exited(0), Some(StopRequest::InputClosed)),
+            line(exited(0), requested(StopRequest::InputClosed)),
             "Claude exited with code 0 after its host closed its input"
         );
         assert_eq!(
-            line(signaled(libc::SIGTERM), Some(StopRequest::Abort)),
+            line(signaled(libc::SIGTERM), requested(StopRequest::Abort)),
             "Claude was ended by SIGTERM after its host aborted the session"
         );
         assert_eq!(
             line(
                 signaled(libc::SIGTERM),
-                Some(StopRequest::Signal(libc::SIGTERM))
+                requested(StopRequest::Signal(libc::SIGTERM))
             ),
             "Claude was ended by SIGTERM after its host sent SIGTERM"
+        );
+        assert_eq!(
+            line(
+                exited(0),
+                failed(
+                    StopRequest::InputClosed,
+                    "sdk_stream_failed:result_without_turn"
+                )
+            ),
+            "Claude exited with code 0 after its host closed its input on a host failure: \
+             sdk_stream_failed:result_without_turn"
         );
     }
 
@@ -1349,14 +1504,14 @@ mod tests {
     #[test]
     fn a_child_that_exits_cleanly_on_its_own_is_not_a_normal_relay_end() {
         let completion = relay_session("exit 0", |_| {});
-        assert_eq!(completion.stop_request, None);
+        assert_eq!(completion.stop, None);
         assert_eq!(completion.exit_code(), UNREQUESTED_CLEAN_EXIT_STATUS);
     }
 
     #[test]
     fn a_child_killed_outside_the_host_reports_its_signal() {
         let completion = relay_session("kill -9 $$", |_| {});
-        assert_eq!(completion.stop_request, None);
+        assert_eq!(completion.stop, None);
         assert_eq!(completion.exit_code(), 128 + libc::SIGKILL);
     }
 
@@ -1368,8 +1523,34 @@ mod tests {
             )
             .unwrap();
         });
-        assert_eq!(completion.stop_request, Some(StopRequest::InputClosed));
+        assert_eq!(completion.stop, requested(StopRequest::InputClosed));
         assert_eq!(completion.status.code(), Some(3));
         assert_eq!(completion.exit_code(), 0);
+    }
+
+    #[test]
+    fn a_child_its_host_stops_on_a_host_failure_leaves_the_failure_status() {
+        let completion = relay_session("read line\nexit 0", |host| {
+            host.write_all(
+                &Frame::encode(
+                    FrameKind::StdinEof,
+                    2,
+                    &identity(),
+                    metadata_map(json!({ "failure": "sdk_stream_failed:result_without_turn" })),
+                    &[],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            completion.stop,
+            failed(
+                StopRequest::InputClosed,
+                "sdk_stream_failed:result_without_turn"
+            )
+        );
+        assert_eq!(completion.status.code(), Some(0));
+        assert_eq!(completion.exit_code(), HOST_FAILURE_EXIT_STATUS);
     }
 }

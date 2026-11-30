@@ -4432,7 +4432,9 @@ Options:
   --backend ID      Use a specific backend profile
   --json            Output structured JSON instead of formatted text
 
-The transcript includes conversation turns, agent responses, and tool calls.
+The transcript includes conversation turns, agent responses, and tool calls. A chat
+session that did not end cleanly shows as "Session ended" with its exit status or the
+reason Dure ended it.
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
 Backend transcripts use the agent's backend profile unless --backend is specified.`;
 

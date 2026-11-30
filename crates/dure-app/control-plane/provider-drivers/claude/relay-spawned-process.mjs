@@ -8,6 +8,7 @@ import { Readable, Writable } from "node:stream";
 import {
 	MAX_RELAY_STREAM_BYTES,
 	MAX_RELAY_STDERR_BYTES,
+	RELAY_HOST_FAILURE,
 	RELAY_SUPPORTED_SIGNALS,
 	RelayFrameDecoder,
 	RelayFrameKind,
@@ -157,6 +158,7 @@ class RelaySpawnedProcess {
 	#terminalEventDelivered = false;
 	#abortHandler;
 	#abortSignal;
+	#hostFailure = null;
 	#killed = false;
 	#exitCode = null;
 	#signalCode = null;
@@ -293,6 +295,16 @@ class RelaySpawnedProcess {
 		return true;
 	}
 
+	/** Names the failure that makes the host end this session. Every stop
+	 * frame sent from now on carries it, so the relay ends with its failure
+	 * status and says why instead of reading as a stop the host asked for. */
+	recordHostFailure(reason) {
+		if (typeof reason !== "string" || !RELAY_HOST_FAILURE.test(reason)) {
+			throw relayProtocolError("host_failure_invalid");
+		}
+		this.#hostFailure ??= reason;
+	}
+
 	on(event, listener) {
 		this.#events.on(event, listener);
 		return this;
@@ -358,7 +370,7 @@ class RelaySpawnedProcess {
 
 	#sendStdinEof() {
 		if (this.#state !== "ready" || !this.#pendingFinal || this.#pendingEofSequence) return;
-		this.#pendingEofSequence = this.#send(RelayFrameKind.stdinEof);
+		this.#pendingEofSequence = this.#send(RelayFrameKind.stdinEof, this.#stopMetadata());
 	}
 
 	#requestControl(kind, metadata) {
@@ -374,7 +386,13 @@ class RelaySpawnedProcess {
 	#sendControl(kind, metadata) {
 		if (this.#pendingControlSequence) return;
 		this.#pendingControlKind = kind;
-		this.#pendingControlSequence = this.#send(kind, metadata);
+		this.#pendingControlSequence = this.#send(kind, this.#stopMetadata(metadata));
+	}
+
+	// Read when the stop frame is sent, so a failure recorded after the stop
+	// was requested but before it reached the relay still travels with it.
+	#stopMetadata(metadata = {}) {
+		return this.#hostFailure === null ? metadata : { ...metadata, failure: this.#hostFailure };
 	}
 
 	#resumeStdout() {

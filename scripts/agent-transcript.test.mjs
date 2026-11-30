@@ -248,6 +248,36 @@ describe("agent transcript policy", () => {
     expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].attachments).toEqual([image]);
   });
 
+  it("prints a session that did not end cleanly with its reason, as the desktop chat does", async () => {
+    const exited = (sequence, detail) =>
+      row(sequence, { type: "lifecycle", state: "session_exited", detail });
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () =>
+        page([
+          row(1, { type: "message", role: "assistant", markdown: "done" }),
+          exited(2, '{"code":0,"signal":null}'),
+          exited(3, '{"code":null,"signal":"SIGKILL"}'),
+          exited(4, '{"code":143,"signal":null}'),
+          exited(5, '{"reason":"sdk_stream_failed:result_without_turn"}'),
+          row(6, { type: "lifecycle", state: "session_ready", detail: null }),
+        ]),
+    });
+
+    expect(transcript.entries.map(({ kind, text }) => [kind, text])).toEqual([
+      ["message", "done"],
+      ["session_exited", "signal SIGKILL"],
+      ["session_exited", "exit 143"],
+      ["session_exited", "sdk_stream_failed:result_without_turn"],
+    ]);
+    expect(formatAgentTranscript(transcript)).toContain(
+      "## Session ended\n\nsdk_stream_failed:result_without_turn",
+    );
+  });
+
   it("pages backward until it has the requested transcript entries", async () => {
     const readPage = vi
       .fn()
