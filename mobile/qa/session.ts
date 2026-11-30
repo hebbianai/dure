@@ -51,14 +51,17 @@ const query = new URLSearchParams(location.search);
 // `?view=chat` opens the session on its Chat, where a scripted computer
 // streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it,
 // `&history=<n>` puts n earlier exchanges above it, `&read=<i>` scrolls the
-// log back to message i once it is drawn, as a person reading back, and
-// `&say=<text>` types and sends text after the agent's first message.
+// log back to message i once it is drawn, as a person reading back,
+// `&end=failed` ends the turn on an API error after its second message, and
+// `&say=<text>` types and sends text after the agent's first message, or
+// after the error when the turn fails.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
 const chatFixture = createChatFixture({
 	stepMs: Number(query.get("step") ?? 2_500),
 	history: Number(query.get("history") ?? 0),
+	end: query.get("end") === "failed" ? "failed" : "done",
 });
 const chat = createChatView({
 	queueKey: "session-qa",
@@ -212,7 +215,7 @@ if (view === "chat" && say !== null) {
 		input.value = say;
 		input.dispatchEvent(new Event("input", { bubbles: true }));
 		document.querySelector<HTMLButtonElement>(".chat__send")?.click();
-	}, Number(query.get("step") ?? 2_500) * 1.5);
+	}, Number(query.get("step") ?? 2_500) * (query.get("end") === "failed" ? 4 : 1.5));
 }
 
 // Match the app's keyboard layout in native WebView QA, including the input pad.

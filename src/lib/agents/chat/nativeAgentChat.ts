@@ -5,6 +5,7 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { transcriptMessageImages } from "@/lib/agents/chat/messageImages";
+import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import {
 	compareDecimalStrings,
@@ -285,16 +286,34 @@ const WORKING_TURN_REASON: Record<
 	accepted: null,
 };
 
-/** Input is offered while the Host reports a prompt that takes it with no
- * attention and no dialog the program reports open: an idle prompt, or a
+/** What the composer makes of each display state: the provider's prompt,
+ * which takes a message once nothing else holds it (an idle prompt, a
+ * working turn, a turn that ended on a provider error), a wait for the
+ * person that the Host shows, or no prompt to send to. */
+const COMPOSER_BY_DISPLAY_STATE: Readonly<
+	Record<AgentDisplayState, "prompt" | "attention" | "unavailable">
+> = {
+	waiting: "prompt",
+	working: "prompt",
+	error: "prompt",
+	blocked: "attention",
+	input: "attention",
+	signedOut: "unavailable",
+	connecting: "unavailable",
+	unknown: "unavailable",
+	exited: "unavailable",
+};
+
+/** Input is offered while the Host reports a prompt that takes it
+ * (`hostPromptTakesMessage`): an idle prompt or one a failed turn left, or a
  * working turn the program itself reports as working when the provider's
  * prompt takes typed input during a turn and its Host negotiates that
  * (`agentInputWhileWorking`). The Host still decides admission; this only
  * explains why the composer is closed: an approval the chat shows is
- * answered there and any other attention in the terminal; during a turn it
- * names what keeps the message out (the provider, a Host older than the
- * capability, or the program not saying it works); and one sent prompt
- * waits to be seen before the next. */
+ * answered there and any other wait for the person in the terminal; during
+ * a turn it names what keeps the message out (the provider, a Host older
+ * than the capability, or the program not saying it works); and one sent
+ * prompt waits to be seen before the next. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
@@ -319,14 +338,10 @@ export function nativeAgentChatComposerState({
 		return { kind: "disabled", reason: "unavailable" };
 	}
 	if (sending) return { kind: "disabled", reason: "sending" };
-	// A dialog the program itself reports open would take typed text as its
-	// answer, whether or not its provider reported it.
+	const shown = COMPOSER_BY_DISPLAY_STATE[state];
 	if (
-		runtime.attention !== "none" ||
-		runtime.programStatus?.state === "blocked" ||
-		state === "blocked" ||
-		state === "input" ||
-		state === "error"
+		shown === "attention" ||
+		!hostPromptTakesMessage(runtime.attention, runtime.programStatus?.state)
 	) {
 		return {
 			kind: "disabled",
@@ -347,14 +362,14 @@ export function nativeAgentChatComposerState({
 			reason: nativeAgentChatPendingQueued(pending) ? "queued" : "pending",
 		};
 	}
-	return state === "waiting" || state === "working"
+	return shown === "prompt"
 		? { kind: "ready" }
 		: { kind: "disabled", reason: "unavailable" };
 }
 
-/** The Host reports an idle prompt with no attention: the composer would be
- * ready with nothing sent or in flight, whatever the provider does with input
- * during a turn. */
+/** The Host reports an idle prompt that takes a message: the composer would
+ * be ready with nothing sent or in flight, whatever the provider does with
+ * input during a turn. */
 export function nativeAgentChatIdle({
 	runtime,
 	state,

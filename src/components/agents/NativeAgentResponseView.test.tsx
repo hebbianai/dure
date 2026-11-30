@@ -496,6 +496,27 @@ describe("Pro conversation view", () => {
 		expect(mocks.send).toHaveBeenCalledTimes(1);
 	});
 
+	it("sends after a turn that ended on a provider error, as typing in the terminal would", async () => {
+		runtime("error", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		expect(
+			screen.queryByText(t("agents.nativeChat.reason.attention")),
+		).toBeNull();
+		fireEvent.change(composer(), { target: { value: "retry" } });
+		await waitFor(() => expect(send().disabled).toBe(false));
+		fireEvent.click(send());
+
+		await waitFor(() =>
+			expect(mocks.send).toHaveBeenCalledWith(
+				expect.objectContaining({ agentId: "agent-one" }),
+				"retry",
+			),
+		);
+		await screen.findByText(t("agents.nativeChat.reason.pending"));
+	});
+
 	it("explains a closed composer and shows a Host refusal inline", async () => {
 		runtime("working", "1");
 		render(view());

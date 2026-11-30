@@ -83,6 +83,15 @@ function reply({ turn, step, queued }) {
   return { content, stop: next.tool ? "tool_use" : "end_turn", gate: step === 1 };
 }
 
+/** In the turn-failure scenario the first turn's request gets no answer: its
+ * connection drops, as when the network or DNS fails, and Claude Code, which
+ * retries nothing here, ends the turn on the API error. The message the
+ * person sends from the composer after it gets the answer. */
+function failureReply(messages) {
+  const retried = messages.some((message) => userTexts(message).some((text) => text.includes(fixture.failure.retry)));
+  return retried ? { content: [{ type: "text", text: fixture.failure.answer }], stop: "end_turn" } : undefined;
+}
+
 const server = createServer((request, response) => {
   let raw = "";
   request.on("data", (bytes) => { raw += bytes; if (raw.length > 8 * 1024 * 1024) request.destroy(); });
@@ -96,6 +105,14 @@ const server = createServer((request, response) => {
       assert.equal(request.headers["x-api-key"], "qa-no-real-provider-access");
       const body = JSON.parse(raw);
       const main = body.tools?.some((tool) => tool.name === "Read") === true;
+      if (main && fixture.scenario === "turn-failure") {
+        const next = failureReply(body.messages ?? []);
+        requests.push({ at: Date.now(), retried: next !== undefined });
+        if (!next) { request.socket.destroy(); return; }
+        await delay(STEP_MS);
+        if (!response.destroyed) answer(response, body, next.content, next.stop);
+        return;
+      }
       const at = position(body.messages ?? []);
       if (!main || at.turn < 0) {
         // Side requests (a title, a topic check) answer at once.
@@ -201,6 +218,38 @@ function terminalDialogFailures(captures) {
   return failures;
 }
 
+/** The turn ended on the dropped connection as the agent's error, the Work
+ * detail's composer stayed open and took a message, and that message started
+ * the turn that answered (#1035). */
+function turnFailureFailures(captures) {
+  const failures = [];
+  const dropped = requests.findIndex((entry) => !entry.retried);
+  const retried = requests.findIndex((entry) => entry.retried);
+  if (dropped < 0) failures.push("the stand-in API never dropped the first turn");
+  if (retried < dropped) failures.push(`the retry did not follow the failed turn: ${JSON.stringify(requests)}`);
+  for (const theme of ["light", "dark"]) {
+    const failed = captures[`failed-${theme}`];
+    const answered = captures[`retried-${theme}`];
+    if (!failed || !answered) { failures.push(`a turn-failure capture is missing in ${theme}`); continue; }
+    if (failed.attention !== "error" || failed.display !== "error") failures.push(`the failed turn read ${failed.attention}/${failed.display} in ${theme}`);
+    if (failed.status !== null || failed.sendDisabled !== false) failures.push(`the composer was closed after the failed turn in ${theme}: ${failed.status}`);
+    if (answered.attention !== "none" || !answered.answered) failures.push(`the retry was not answered in ${theme}`);
+  }
+  return failures;
+}
+
+/** The checks and the pass line of a scenario that runs on its own. */
+const SCENARIOS = {
+  "terminal-dialog": {
+    failures: terminalDialogFailures,
+    passed: "PASS: a dialog only Claude Code reports reads as the agent's wait for the person, ends when answered, and the approval after it is its own episode",
+  },
+  "turn-failure": {
+    failures: turnFailureFailures,
+    passed: "PASS: a Claude Code turn that ended on a dropped API connection reads as the agent's error, the Work detail's composer stays open, and the message sent from it is answered",
+  },
+};
+
 let started;
 try {
   started = await receipt("started", 480_000);
@@ -225,17 +274,17 @@ try {
     if (facts.done) break;
   }
 
-  const dialogScenario = fixture.scenario === "terminal-dialog";
+  const scenario = SCENARIOS[fixture.scenario];
   // A Host from before the update offered its rehost; the real transaction,
   // on a Host already at the current build, left the turn running.
-  const rehost = dialogScenario ? undefined : captures["working-light"]?.rehost;
-  const failures = [...errors, ...(dialogScenario ? terminalDialogFailures(captures) : queueFailures(captures, rehost))];
+  const rehost = scenario ? undefined : captures["working-light"]?.rehost;
+  const failures = [...errors, ...(scenario ? scenario.failures(captures) : queueFailures(captures, rehost))];
   const report = { result: failures.length === 0 ? "passed" : "failed", failures, rehost, requests, captures };
   writeFileSync(join(evidence, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   writeFileSync(join(imageDir, "work-composer-queue.json"), JSON.stringify(report, null, 2));
   assert.deepEqual(failures, [], JSON.stringify(failures));
-  console.log(dialogScenario
-    ? "PASS: a dialog only Claude Code reports reads as the agent's wait for the person, ends when answered, and the approval after it is its own episode"
+  console.log(scenario
+    ? scenario.passed
     : "PASS: the Work detail names a Host from before the update and offers its rehost, queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
 } catch (error) {
   // What the agent's terminal showed when the probe stopped.
