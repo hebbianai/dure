@@ -192,11 +192,24 @@ function isAgentRegistrationSuccessor(
 	);
 }
 
-function agentDisplayName(
+/** What this client records about an Agent itself, not about its runtime
+ * registration: its display name, its Run parent, where a person put it, and
+ * whether its name was given. A registration is selected whole, but a
+ * successor registration (a rehost, an account switch) is the same Agent, so
+ * each of these converges on its own and neither side's record is lost. */
+const AGENT_CLIENT_FACTS = [
+	"displayName",
+	"runParent",
+	"managerChoice",
+	"nameSupplied",
+] as const satisfies readonly (keyof Agent)[];
+
+function agentClientFact<K extends (typeof AGENT_CLIENT_FACTS)[number]>(
 	agent: Agent | undefined,
-): DurableFieldValue<Agent["displayName"]> {
-	return agent && Object.getOwnPropertyDescriptor(agent, "displayName") !== undefined
-		? agent.displayName
+	key: K,
+): DurableFieldValue<Agent[K]> {
+	return agent && Object.getOwnPropertyDescriptor(agent, key) !== undefined
+		? agent[key]
 		: DURABLE_FIELD_MISSING;
 }
 
@@ -206,15 +219,17 @@ function withConvergedAgentPresentation(
 	remote: Agent,
 	selected: Agent,
 ): Agent {
-	const displayName = convergeDurableCas(
-		agentDisplayName(base),
-		agentDisplayName(local),
-		agentDisplayName(remote),
-	);
-	const merged = { ...selected };
-	if (displayName === DURABLE_FIELD_MISSING) delete merged.displayName;
-	else merged.displayName = displayName;
-	return merged;
+	const merged: Record<string, unknown> = { ...selected };
+	for (const key of AGENT_CLIENT_FACTS) {
+		const value = convergeDurableCas(
+			agentClientFact(base, key),
+			agentClientFact(local, key),
+			agentClientFact(remote, key),
+		);
+		if (value === DURABLE_FIELD_MISSING) delete merged[key];
+		else merged[key] = value;
+	}
+	return merged as unknown as Agent;
 }
 
 interface PersistedAgentConvergence {

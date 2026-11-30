@@ -56,6 +56,17 @@ function agent(id: string, projectId: string, sessionId: string): Agent {
 	});
 }
 
+/** The same Agent on a new Session, as a rehost registers it. */
+function rehosted(agent: Agent): Agent {
+	return {
+		...agent,
+		sessionId: "session-b",
+		...(agent.runtimeBinding
+			? { runtimeBinding: { ...agent.runtimeBinding, sessionId: "session-b" } }
+			: {}),
+	};
+}
+
 function withSshRuntime(agent: Agent, hostId: string): Agent {
 	return {
 		...agent,
@@ -348,6 +359,55 @@ describe("persisted app field convergence policies", () => {
 		);
 
 		expect(merged.agents).toEqual([remote]);
+	});
+
+	// #1054: a rehost or account switch writes a successor registration of
+	// the same Agent. It is selected whole, but what this client recorded
+	// about the Agent on the other side must survive it.
+	it.each(["local", "remote"] as const)(
+		"keeps the Agent facts the %s side recorded across a successor registration",
+		(recordingSide) => {
+			const before = agent("agent-w", "project-a", "session-a");
+			const facts = {
+				runParent: {
+					sessionId: "session-lead",
+					workspaceId: "workspace-lead",
+					leadAgentId: "agent-lead",
+				},
+				managerChoice: { agentId: "agent-lead" },
+				nameSupplied: true,
+			} satisfies Partial<Agent>;
+			const recorded: Agent = { ...before, ...facts };
+			const successor = rehosted(before);
+			const base = appState({ agents: [before] });
+
+			const merged = convergePersistedAppState(
+				base,
+				{ ...base, agents: [recordingSide === "local" ? recorded : successor] },
+				{ ...base, agents: [recordingSide === "local" ? successor : recorded] },
+			);
+
+			expect(merged.agents).toEqual([{ ...successor, ...facts }]);
+		},
+	);
+
+	it("keeps an Agent fact one side removed across a successor registration", () => {
+		const before: Agent = {
+			...agent("agent-w", "project-a", "session-a"),
+			managerChoice: { agentId: "agent-lead" },
+		};
+		const { managerChoice: _cleared, ...cleared } = before;
+		const successor = rehosted(before);
+		const base = appState({ agents: [before] });
+
+		const merged = convergePersistedAppState(
+			base,
+			{ ...base, agents: [cleared] },
+			{ ...base, agents: [successor] },
+		);
+
+		const { managerChoice: _kept, ...expected } = successor;
+		expect(merged.agents).toEqual([expected]);
 	});
 });
 
