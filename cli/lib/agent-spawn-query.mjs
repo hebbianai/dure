@@ -18,16 +18,16 @@ import {
   worktreeDirectoryName,
 } from "./contracts/agent-spawn-worktree.mjs";
 
-export const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
-export const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
+const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
+const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
 export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = 185_000;
 // Preview and status are reads; apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
-export const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
+const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
 export const MAX_AGENT_SPAWN_APPLY_DEADLINE_MS = 300_000;
-export const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
-export const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
+const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
+const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
   "agent_spawn.presentation_project.v1";
 export const AGENT_SPAWN_PARENT_LINK_CAPABILITY = "agent_spawn.parent_link.v1";
 export const AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY =
@@ -902,10 +902,6 @@ function workspaceProjection(plan, evidence) {
         directoryName: evidence.lease.directory_name,
       }
     : null;
-}
-
-export function agentSpawnWorkspaceProjection(plan, evidence) {
-  return agentSpawnLaunchProjection(plan, evidence)?.workspace ?? null;
 }
 
 export function agentSpawnLaunchProjection(plan, evidence) {

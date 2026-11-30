@@ -14,7 +14,7 @@ import { ManagedRuntimeRecoveryIncompleteError, wakeManagedRuntime } from "./man
 export const MANAGED_REHOST_RUNNING_GUIDANCE =
   "Hmux is still applying this rehost; nothing new was submitted. Run Finish to wait for it again and publish it once, or check Status until it reports completed, then run Publish once. Do not start another operation.";
 
-export const REHOST_FINISH_HELP =
+const REHOST_FINISH_HELP =
   "dure hmux rehost finish <agent-id> --from-session <original-session-id> --workspace ID --operation-id ID --confirm-restart [--backend ID] [--json]";
 
 /** Still applying is neither finished nor failed (sysexits EX_TEMPFAIL), so a

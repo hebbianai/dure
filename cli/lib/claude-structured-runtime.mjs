@@ -230,12 +230,6 @@ export function resolveBundledClaudeStructuredRuntime({
   });
 }
 
-export function sameClaudeStructuredRuntimePayload(left, right) {
-  return left === null || right === null
-    ? left === right
-    : left.payloadDigest === right.payloadDigest;
-}
-
 export function claudeStructuredRuntimeArguments(runtime) {
   if (!runtime) return [];
   return [

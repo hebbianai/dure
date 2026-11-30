@@ -3,10 +3,10 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sameAgentRuntimeFence } from "./contracts/agent-runtime.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
-export const AGENT_CONVERSATION_RECOVER = "agent_conversation.recover";
+const AGENT_CONVERSATION_RECOVER = "agent_conversation.recover";
 /** The backend's recover relaunches a provider whose process ended. Before it
  * did, recover answered with the same runtime, as for a running provider. */
-export const AGENT_CONVERSATION_RECOVER_PROVIDER_EXIT = "agent_conversation.recover.provider_exit.v1";
+const AGENT_CONVERSATION_RECOVER_PROVIDER_EXIT = "agent_conversation.recover.provider_exit.v1";
 
 
 /** The backend's refusal codes carry no guidance; this command owns it. */

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 
-export const ENVIRONMENT_HELP = `dure environment — provision worktree compute from a repository recipe (Beta)
+const ENVIRONMENT_HELP = `dure environment — provision worktree compute from a repository recipe (Beta)
 
   dure environment list
   dure environment recipes --project PATH

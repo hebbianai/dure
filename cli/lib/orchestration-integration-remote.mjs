@@ -39,7 +39,7 @@ const MESSAGES = Object.freeze({
     "the selected integration profile is not an SSH transport",
 });
 
-export class RemoteOrchestrationIntegrationError extends Error {
+class RemoteOrchestrationIntegrationError extends Error {
   constructor(code, options = {}) {
     super(
       options.message ?? MESSAGES[code] ?? "SSH worker integration failed",

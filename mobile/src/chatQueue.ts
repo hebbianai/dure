@@ -39,7 +39,7 @@ import type { AgentPromptAnswer, ConversationRefusal } from "./ipc";
 export const MAX_AGENT_PROMPT_BYTES = 3 * 1024;
 
 /** How two prompts are joined when a second send adds to the queued one. */
-export const QUEUE_JOINER = "\n\n";
+const QUEUE_JOINER = "\n\n";
 
 export type PromptProblem =
   | { readonly kind: "empty" }
@@ -77,7 +77,7 @@ export interface PromptTarget {
 }
 
 /** Why the last attempt left the prompt queued. */
-export type QueueWait = "not_idle" | "attention_pending" | "probe_timeout" | "unreachable";
+type QueueWait = "not_idle" | "attention_pending" | "probe_timeout" | "unreachable";
 
 export interface QueuedPrompt {
   readonly text: string;
@@ -161,7 +161,7 @@ export function deliveryDue(
 }
 
 /** The refusals that mean "not now" (founder decision on #361). */
-export const RETRYABLE_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
+const RETRYABLE_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
   "not_idle",
   "attention_pending",
   "probe_timeout",

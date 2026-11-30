@@ -12,7 +12,7 @@ export const RECOVERY_WAITS_BODY = Object.freeze({ schemaVersion: 1 });
 const WAIT_KEYS = ["agentId", "attemptId", "resumeAtMs"];
 
 /** A backend's list, or null when any entry is not exactly a wait. */
-export function parseRecoveryWaits(value) {
+function parseRecoveryWaits(value) {
   if (!Array.isArray(value)) return null;
   const waits = [];
   for (const wait of value) {

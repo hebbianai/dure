@@ -1,7 +1,7 @@
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { MANAGED_REHOST_SOURCE_GUIDANCE, managedRehostIdentity, matchesManagedRehostSource } from "./managed-rehost-identity.mjs";
 
-export const REHOST_STATUS_HELP =
+const REHOST_STATUS_HELP =
   "dure hmux rehost status [<original-session-id> --workspace ID] --operation-id ID [--json]";
 
 /** Observe an exact local operation. Reconciliation and pane repair are commands, not reads. */

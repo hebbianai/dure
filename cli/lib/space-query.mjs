@@ -1,5 +1,4 @@
 import { parseClientPresentation, boundedString, MAX_SPACE_QUERY_SPACES, MAX_SPACE_QUERY_PANES_PER_SPACE, MAX_SPACE_QUERY_TOTAL_PANES } from "./client-presentation-state.mjs";
-export { parseClientPresentation, MAX_SPACE_QUERY_SPACES, MAX_SPACE_QUERY_PANES_PER_SPACE, MAX_SPACE_QUERY_TOTAL_PANES } from "./client-presentation-state.mjs";
 import {
   collectSessionQuery,
   MAX_SESSION_QUERY_OUTPUT_BYTES,
@@ -8,7 +7,7 @@ import {
 import { selectSpace } from "./space-selection.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 
-export const SPACE_QUERY_SCHEMA_VERSION = 1;
+const SPACE_QUERY_SCHEMA_VERSION = 1;
 function sessionKey(workspaceId, sessionId) {
   return `${workspaceId}\u0000${sessionId}`;
 }

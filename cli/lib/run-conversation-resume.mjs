@@ -7,7 +7,7 @@ import { rehostCommandLine } from "./managed-rehost-preview.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
-export const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
+const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
 
 
 /** Start a new Agent on an exact provider conversation that no Agent the

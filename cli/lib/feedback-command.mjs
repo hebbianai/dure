@@ -327,7 +327,7 @@ export function resolveFeedbackText({
 	);
 }
 
-export function readFeedbackStdin() {
+function readFeedbackStdin() {
 	return readUtf8Stdin(STDIN_MAX_BYTES);
 }
 
@@ -474,7 +474,7 @@ export function renderFeedbackPreview(envelope) {
 	].join("\n");
 }
 
-export async function promptFeedbackConfirmation(
+async function promptFeedbackConfirmation(
 	input,
 	output,
 	question = "Send this feedback? [y/N] ",

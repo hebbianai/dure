@@ -6,11 +6,11 @@ import {
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 
-export const CLAIM_CAPABILITY = "work_claim.v1";
+const CLAIM_CAPABILITY = "work_claim.v1";
 export const CLAIM_OVERLAP_EXIT_CODE = 3;
 const MAX_PATHS = 32;
 
-export const CLAIM_HELP = `dure claim — say what you are working on so others see overlaps (Beta)
+const CLAIM_HELP = `dure claim — say what you are working on so others see overlaps (Beta)
 
   dure claim [HOLDER] [--issue N] [--branch NAME] [--worktree PATH]
              [--paths PATTERN...] [--note TEXT] [--check] [--repo PATH]
@@ -137,7 +137,7 @@ export function inspectRepository(directory, { git = defaultGit, realpath = real
   };
 }
 
-export function repositoryDisplay(repository) {
+function repositoryDisplay(repository) {
   return basename(repository) === ".git" ? dirname(repository) : repository;
 }
 
@@ -188,7 +188,7 @@ const REASONS = Object.freeze({
   worktree: "same worktree",
 });
 
-export function formatOverlaps(overlaps) {
+function formatOverlaps(overlaps) {
   const lines = [];
   for (const overlap of overlaps) {
     const shared = overlap.reasons.filter((reason) => reason !== "paths").map((reason) => REASONS[reason]);
@@ -201,7 +201,7 @@ export function formatOverlaps(overlaps) {
   return lines;
 }
 
-export function formatClaimReceipt(receipt, nowMs = Date.now()) {
+function formatClaimReceipt(receipt, nowMs = Date.now()) {
   const claim = receipt.claim.claim;
   const lines = [
     `${receipt.recorded ? "Claimed" : "Checked (not recorded)"} for ${claim.holder} in ${repositoryDisplay(claim.repository)}.`,

@@ -51,7 +51,7 @@ const CLEAR_ATTACHED_MODES =
   "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l" +
   "\x1b[?1004l\x1b[?2004l\x1b[<u";
 
-export class SessionTuiError extends Error {
+class SessionTuiError extends Error {
   constructor(code, message) {
     super(message);
     this.code = code;
