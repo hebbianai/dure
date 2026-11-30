@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;

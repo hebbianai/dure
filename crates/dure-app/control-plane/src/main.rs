@@ -8,7 +8,6 @@ use dure_control_plane::{
 };
 
 enum Command {
-    #[cfg(unix)]
     ManagedClaudeHook,
     McpStdioRelay(Vec<String>),
     McpMemoryRelay(Vec<String>),
@@ -48,7 +47,6 @@ fn usage() -> ! {
 fn parse_args() -> Command {
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next().unwrap_or_else(|| usage());
-    #[cfg(unix)]
     if command == "managed-claude-hook" {
         if arguments.next().is_some() {
             usage();
@@ -238,7 +236,6 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
                 .await
                 .map_err(|error| dure_control_plane::ControlPlaneError::Message(error.to_string()))
         }
-        #[cfg(unix)]
         Command::ManagedClaudeHook => dure_control_plane::managed_claude_hook::run()
             .await
             .map_err(|error| dure_control_plane::ControlPlaneError::Message(error.code().into())),
@@ -316,7 +313,6 @@ fn main() {
     // Hooks and MCP endpoints forward serial I/O, not service work. Each owns
     // its completed input reader and does not need a resident worker pool.
     let (mut builder, owns_stdin) = match &command {
-        #[cfg(unix)]
         Command::ManagedClaudeHook => (tokio::runtime::Builder::new_current_thread(), true),
         Command::McpStdioRelay(_) | Command::McpMemoryRelay(_) => {
             (tokio::runtime::Builder::new_current_thread(), true)

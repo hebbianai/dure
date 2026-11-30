@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 // Shared with the library's tests; this binary only writes scripts.
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]

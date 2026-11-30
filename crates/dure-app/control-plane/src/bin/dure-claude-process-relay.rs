@@ -1,4 +1,3 @@
-#[cfg(unix)]
 fn main() {
     match dure_control_plane::claude_process_relay::run_from_arguments(std::env::args_os().skip(1))
     {
@@ -14,10 +13,4 @@ fn main() {
             std::process::exit(70);
         }
     }
-}
-
-#[cfg(not(unix))]
-fn main() {
-    eprintln!("dure-claude-process-relay: unsupported_platform");
-    std::process::exit(78);
 }
