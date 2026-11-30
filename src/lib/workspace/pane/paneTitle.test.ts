@@ -83,6 +83,62 @@ describe("pane title policy", () => {
     ).toBe("sidebar fix");
   });
 
+  it("names a Run by the name it was given, wherever its runtime or folder says otherwise", () => {
+    const evidence = {
+      runtimeTitle: "Claude Code",
+      directoryCandidates: ["/repo/dure"],
+    };
+    // A top-level Run started with `dure run --name`.
+    expect(
+      resolveAgentPaneTitle({
+        agent: { name: "lead-auth", nameSupplied: true },
+        ...evidence,
+      }),
+    ).toBe("lead-auth");
+    expect(
+      resolveAgentPaneTitle({
+        agent: { name: "lead-auth", nameSupplied: true },
+        directoryCandidates: ["/repo/dure"],
+      }),
+    ).toBe("lead-auth");
+    // A person's rename still wins.
+    expect(
+      resolveAgentPaneTitle({
+        agent: {
+          name: "lead-auth",
+          displayName: "Auth lead",
+          nameSupplied: true,
+        },
+        ...evidence,
+      }),
+    ).toBe("Auth lead");
+    // A name Dure made up leaves the title to the runtime, then the folder.
+    expect(
+      resolveAgentPaneTitle({
+        agent: { name: "claude-04e78883141c", nameSupplied: false },
+        ...evidence,
+      }),
+    ).toBe("Claude Code");
+    expect(
+      resolveAgentPaneTitle({
+        agent: { name: "claude-04e78883141c", nameSupplied: false },
+        directoryCandidates: ["/repo/dure"],
+      }),
+    ).toBe("dure");
+    // An imported Agent, which no Run started, and one not read yet.
+    expect(
+      resolveAgentPaneTitle({ agent: { name: "claude-2" }, ...evidence }),
+    ).toBe("Claude Code");
+    // A worker keeps its Run name even when Dure made it up.
+    expect(
+      chosenAgentTitle({
+        name: "claude-04e78883141c",
+        nameSupplied: false,
+        runParent: { sessionId: "s-lead", workspaceId: "ws" },
+      }),
+    ).toBe("claude-04e78883141c");
+  });
+
   it("includes a differing effective title in pane diagnostics without duplication", () => {
     expect(paneTitleTooltip("Review auth", "fix-live · local · /repo")).toBe(
       "Review auth — fix-live · local · /repo",

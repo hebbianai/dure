@@ -238,6 +238,11 @@ export interface Agent {
   name: string;
   /** IDE-owned label only; never changes worktree, branch, or runtime identity. */
   displayName?: string;
+  /** Whether the Run that started this Agent was given `name` (`dure run
+   * --name`, a lead naming its worker), as its backend's Run catalog says
+   * (`agentRunNameRuntime.ts`). A given name titles the Agent ahead of its
+   * runtime's title. Absent until read, and for Agents no Run started. */
+  nameSupplied?: boolean;
   /** The person muted this agent's notifications on the desktop and paired
    * phones (`agentNotificationMute.ts`). Absent means not muted. */
   notificationsMuted?: true;

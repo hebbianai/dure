@@ -68,6 +68,7 @@ export function normalizePersistedAgents(
 			runParent: rawRunParent,
 			managerChoice: rawManagerChoice,
 			notificationsMuted: rawNotificationsMuted,
+			nameSupplied: rawNameSupplied,
 			...persistedAgent
 		} = agent;
 		const canonicalSpawn = parseAgentCanonicalSpawnV1(rawCanonicalSpawn);
@@ -146,6 +147,10 @@ export function normalizePersistedAgents(
 			...(runParent ? { runParent } : {}),
 			...(managerChoice ? { managerChoice } : {}),
 			displayName: normalizeAgentDisplayName(agent.name, agent.displayName),
+			// Anything but a boolean is a fact not read yet.
+			...(typeof rawNameSupplied === "boolean"
+				? { nameSupplied: rawNameSupplied }
+				: {}),
 			// Only an explicit true mutes; anything else reads as never muted.
 			...(rawNotificationsMuted === true
 				? { notificationsMuted: true as const }

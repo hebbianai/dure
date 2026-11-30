@@ -47,6 +47,7 @@
       "agent_runtime.project_move.apply.v1",
       "agent_runtime.transition",
       "agent_runtime.wake",
+      "agent_spawn.agent_name_supplied.v1",
       "agent_spawn.apply",
       "agent_spawn.child_result_delivery.v1",
       "agent_spawn.child_result_delivery.parent_agent.v1",

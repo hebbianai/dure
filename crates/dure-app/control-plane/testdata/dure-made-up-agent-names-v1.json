@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "madeUpAgentNames": [
+    {
+      "providerId": "claude",
+      "idempotencyKey": "run-0a1b2c3d4e5f",
+      "agentName": "claude-f02f7327753c"
+    },
+    {
+      "providerId": "codex",
+      "idempotencyKey": "run-9f8e7d6c5b4a",
+      "agentName": "codex-af9cec785adf"
+    },
+    {
+      "providerId": "Claude.Code:Beta",
+      "idempotencyKey": "ops-lead-cl-20261128",
+      "agentName": "claude-code-beta-2094f619c976"
+    },
+    {
+      "providerId": "claude-resume",
+      "idempotencyKey": "resume-0a1b2c3d4e5f",
+      "agentName": "claude-resume-0ae8c4acabed"
+    },
+    {
+      "providerId": "codex",
+      "idempotencyKey": "slack-e2504ec487c44254ea9942fadbfd9d223c9f4857360219cc101ace",
+      "agentName": "codex-b0bedddfa6c0"
+    }
+  ]
+}

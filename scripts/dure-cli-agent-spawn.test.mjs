@@ -631,6 +631,39 @@ describe("agent spawn query contract", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("records that the caller gave the Run's name only on a backend that records it", async () => {
+    const calls = [];
+    const recording = profile();
+    recording.expected.capabilities.push("agent_spawn.agent_name_supplied.v1");
+    const options = {
+      action: "preview",
+      projectId: "dure",
+      providerId: "codex",
+      agentName: "lead-auth",
+      agentNameSupplied: true,
+      worktree: worktree(),
+      idempotencyKey: "spawn-request-1",
+      prompt,
+      backend: { profile: recording },
+      requestBackend: async (_profile, backendRequest) => {
+        calls.push(backendRequest);
+        return backendResult({ schemaVersion: 1, receipt: receipt(backendRequest.body) });
+      },
+    };
+    const report = await collectAgentSpawnQuery(options);
+    expect(calls[0].body).toMatchObject({ agentName: "lead-auth", agentNameSupplied: true });
+    expect(calls[0].requiredCapabilities).toContain("agent_spawn.agent_name_supplied.v1");
+    expect(report.receipt.plan.request.agentNameSupplied).toBe(true);
+
+    // An older backend starts the Run all the same, without the fact; a
+    // made-up name sends none.
+    for (const overrides of [{ backend: { profile: profile() } }, { agentNameSupplied: false }]) {
+      await collectAgentSpawnQuery({ ...options, ...overrides });
+      expect(calls.at(-1).body).not.toHaveProperty("agentNameSupplied");
+      expect(calls.at(-1).requiredCapabilities).not.toContain("agent_spawn.agent_name_supplied.v1");
+    }
+  });
+
   it.each(["codex", "claude"])(
     "%s inherits the backend provider permission default when the one-run override is omitted",
     async (providerId) => {
@@ -2267,6 +2300,41 @@ describe("dure run and spawn CLI", () => {
       expect(refused.stderr).toContain("dure run — backend-owned Run");
     }
     expect(existsSync(remote.log)).toBe(false);
+  });
+
+  it("records a Run's name as given only when the caller gave one", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const profilesPath = join(root, "backend-profiles.json");
+    const profiles = JSON.parse(readFileSync(profilesPath, "utf8"));
+    profiles.profiles[0].expected.capabilities.push("agent_spawn.agent_name_supplied.v1");
+    writeFileSync(profilesPath, JSON.stringify(profiles), { mode: 0o600 });
+    const ssh = join(remote.bin, "ssh");
+    writeFileSync(ssh, readFileSync(ssh, "utf8").replace(
+      '"agent_spawn.send_delivery.v1",',
+      '"agent_spawn.send_delivery.v1",\n      "agent_spawn.agent_name_supplied.v1",',
+    ));
+    const run = (extra, key) => {
+      rmSync(remote.log, { force: true });
+      const result = runCli(
+        root,
+        ["run", prompt, "--project", "dure", "--provider", "codex", ...extra,
+          "--idempotency-key", key, "--backend", "remote-a", "--json"],
+        { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
+      );
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      return JSON.parse(readFileSync(remote.log, "utf8"))[0].request;
+    };
+
+    for (const [extra, agentName] of [[["--name", "lead-auth"], "lead-auth"],
+      [["--worktree", "lead-auth"], "lead-auth"]]) {
+      const preview = run(extra, "run-named-1");
+      expect(preview.body).toMatchObject({ agentName, agentNameSupplied: true });
+      expect(preview.expected.requiredCapabilities).toContain("agent_spawn.agent_name_supplied.v1");
+    }
+    const madeUp = run([], "run-made-up-1");
+    expect(madeUp.body.agentName).toMatch(/^codex-[0-9a-f]{12}$/);
+    expect(madeUp.body).not.toHaveProperty("agentNameSupplied");
   });
 
   it("leaves the send delivery to dure run, never a lower-level spawn command", () => {

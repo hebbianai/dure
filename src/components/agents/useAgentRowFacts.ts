@@ -12,11 +12,11 @@ import {
 } from "@/components/agents/useAgentRelations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
+import { agentTitle } from "@/lib/agents/agentTitle";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import {
 	conversationPresentationRevision,
 	conversationPrompt,
-	conversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { programStatusNotice } from "@/lib/agents/programStatus";
@@ -25,9 +25,7 @@ import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNo
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
-import { observedTitle, resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
-import { type AppState, useStore } from "@/store";
-import type { Agent } from "@/types";
+import { useStore } from "@/store";
 
 /** What the list knows about the row's place in it. */
 export type AgentRowPlacement = Pick<
@@ -45,21 +43,6 @@ export type AgentRowPlacement = Pick<
 	readonly below?: string;
 };
 
-/** The same title authority as the pane header and the Spaces row. */
-function agentRowTitle(
-	agent: Agent,
-	state: Pick<AppState, "sessionTitle" | "sessionCwd">,
-): string {
-	return resolveAgentPaneTitle({
-		agent,
-		runtimeTitle:
-			conversationTitle(agent.id) ??
-			observedTitle(state.sessionTitle[agent.sessionId], agent.conversationId),
-		opaqueConversationId: agent.conversationId,
-		directoryCandidates: [state.sessionCwd[agent.sessionId], agent.worktreePath],
-	});
-}
-
 /** The title every row shows for each relation node in `keys` — an Agent,
  * or a plain shell, named by its first pane as its Spaces row is — in the
  * same order; undefined for a key that names neither. */
@@ -72,7 +55,7 @@ export function useAgentRowTitles(
 			const shells = shellRelationNodeIndexOf(state).byKey;
 			return keys.map((key) => {
 				const agent = agents.get(key);
-				if (agent) return agentRowTitle(agent, state);
+				if (agent) return agentTitle(agent, state);
 				const pane = shells.get(key)?.panes[0];
 				return pane ? shellPaneTitle(shellPaneSession(pane, state)) : undefined;
 			});
@@ -104,7 +87,7 @@ export function useAgentRowFacts(
 		conversationPresentationRevision,
 	);
 	const title = useStore((state) =>
-		agent ? agentRowTitle(agent, state) : undefined,
+		agent ? agentTitle(agent, state) : undefined,
 	);
 	const relations = useAgentRelations();
 	const managerIds = useMemo(

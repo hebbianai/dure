@@ -27,6 +27,9 @@ export const AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY =
   "agent_spawn.conversation_observation.v1";
 export const AGENT_SPAWN_PARENT_AGENT_CAPABILITY = "agent_spawn.parent_agent.v1";
 export const AGENT_SPAWN_SEND_DELIVERY_CAPABILITY = "agent_spawn.send_delivery.v1";
+/** The backend records `agentNameSupplied`: the caller gave the Run's Agent
+ * name, so clients title the Agent with it ahead of its runtime's title. */
+export const AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY = "agent_spawn.agent_name_supplied.v1";
 /** How dure send may reach a Run's Agent (send-delivery.mjs). */
 export const AGENT_SPAWN_SEND_DELIVERIES = Object.freeze(["inbox"]);
 
@@ -279,6 +282,11 @@ function validSendDelivery(value) {
     (AGENT_SPAWN_SEND_DELIVERIES.includes(value.sendDelivery) && value.interactionPreference === "native_cli");
 }
 
+/** Recorded only when true, so a plan without it keeps its token. */
+function validAgentNameSupplied(value) {
+  return value.agentNameSupplied === undefined || value.agentNameSupplied === true;
+}
+
 function validNormalizedRequest(value) {
   const setupKeys = value?.setupCommand === undefined ? [] : ["setupCommand"];
   const executionProfileKeys = value?.executionProfile === undefined
@@ -292,7 +300,8 @@ function validNormalizedRequest(value) {
   const interactionKeys = value?.interactionPreference === undefined
     ? []
     : ["interactionPreference"];
-  const recordedKeys = ["parent", "parentAgent", "sendDelivery"].filter((key) => value?.[key] !== undefined);
+  const recordedKeys = ["parent", "parentAgent", "sendDelivery", "agentNameSupplied"]
+    .filter((key) => value?.[key] !== undefined);
   return (
     onlyKeys(value, [
       "schemaVersion",
@@ -315,6 +324,7 @@ function validNormalizedRequest(value) {
     (value.parent === undefined || validSpawnParent(value.parent)) &&
     (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
     validSendDelivery(value) &&
+    validAgentNameSupplied(value) &&
     (value.interactionPreference === undefined ||
       value.interactionPreference === "native_cli") &&
     (value.providerConversationRef === undefined ||
@@ -354,7 +364,7 @@ function validPreviewRequest(value) {
       ...conversationKeys,
       "promptDigest",
       ...setupKeys,
-      ...["model", "effort", "executionProfile", "parent", "parentAgent", "sendDelivery"]
+      ...["model", "effort", "executionProfile", "parent", "parentAgent", "sendDelivery", "agentNameSupplied"]
         .filter((key) => value[key] !== undefined),
     ]) &&
     (value.providerConversationRef === undefined ||
@@ -363,6 +373,7 @@ function validPreviewRequest(value) {
     (value.parent === undefined || validSpawnParent(value.parent)) &&
     (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
     validSendDelivery(value) &&
+    validAgentNameSupplied(value) &&
     value.schemaVersion === AGENT_SPAWN_QUERY_SCHEMA_VERSION &&
     validExecutionProfile(value.executionProfile, { allowMissing: true }) &&
     (value.model === undefined || isProviderModelSelection(value.model)) &&
@@ -1408,6 +1419,7 @@ function previewRequest(options) {
     ...spawnParentFields(options.parent),
     ...(options.sendDelivery === undefined ? {} : { sendDelivery: options.sendDelivery }),
     agentName: options.agentName,
+    ...(options.agentNameSupplied ? { agentNameSupplied: true } : {}),
     worktree: options.worktree,
     ...(options.permissionOverride === undefined
       ? {}
@@ -1428,6 +1440,7 @@ export async function collectAgentSpawnQuery({
   projectPath,
   providerId,
   agentName,
+  agentNameSupplied = false,
   worktree,
   permissionOverride,
   model,
@@ -1455,6 +1468,11 @@ export async function collectAgentSpawnQuery({
     backend?.profile?.expected?.capabilities?.includes(
       AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY,
     );
+  // A backend that can't record that the name was given starts the Run all
+  // the same; its Agent is then titled as one with a made-up name is.
+  const nameSuppliedRecorded =
+    agentNameSupplied === true &&
+    backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY) === true;
   const request =
     action === "preview"
       ? previewRequest({
@@ -1462,6 +1480,7 @@ export async function collectAgentSpawnQuery({
           projectPath,
           providerId,
           agentName,
+          agentNameSupplied: nameSuppliedRecorded,
           worktree,
           permissionOverride,
           model,
@@ -1541,6 +1560,7 @@ export async function collectAgentSpawnQuery({
               ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
               ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
               ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
+              ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
             ]
           : [`agent_spawn.${action}`],
         body: action === "preview"

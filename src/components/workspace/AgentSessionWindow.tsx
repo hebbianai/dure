@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import { PanelStatus } from "@/components/common/PanelStatus";
@@ -26,6 +27,11 @@ import {
 } from "@/components/workspace/SecondaryWindowShell";
 import { WindowKeepOnTopToggle } from "@/components/workspace/WindowKeepOnTopToggle";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { agentTitle } from "@/lib/agents/agentTitle";
+import {
+  conversationPresentationRevision,
+  subscribeConversationPresentation,
+} from "@/lib/agents/chat/conversationPresentationState";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { t } from "@/lib/i18n";
 import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload";
@@ -46,7 +52,6 @@ import {
   agentSessionWindowTarget,
   agentSessionWindowTargetKey,
 } from "@/lib/workspace/window/agentSessionWindowTarget";
-import { agentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { useTerminalFontShortcut } from "@/lib/workspace/window/windowShortcutHooks";
 import {
   restoreWindowAfterSecondaryClose,
@@ -115,8 +120,15 @@ export function AgentSessionWindowRoot({
   const lang = useSecondaryWindowBoot(
     agent ? `Dure — ${agentDisplayName(agent)}` : "Dure",
   );
-  const agentCwd = useStore((state) =>
-    agent ? state.sessionCwd[agent.sessionId] : undefined,
+  // The pane header's title authority; provider conversation titles live
+  // outside the store, so a new one re-renders the heading.
+  useSyncExternalStore(
+    subscribeConversationPresentation,
+    conversationPresentationRevision,
+    conversationPresentationRevision,
+  );
+  const title = useStore((state) =>
+    agent ? agentTitle(agent, state) : undefined,
   );
   const target = agent ? agentSessionWindowTarget(agent) : undefined;
   const targetKey = agentSessionWindowTargetKey(target);
@@ -346,9 +358,7 @@ export function AgentSessionWindowRoot({
     },
   });
 
-  const heading = agent
-    ? agentPaneTitle(agentDisplayName(agent), agentCwd, agent.worktreePath)
-    : t("common.agentDeleted");
+  const heading = title ?? t("common.agentDeleted");
 
   // Double-click maximize wraps the native toggle in a terminal document
   // resize transaction — this stays here, never inside the shared shell.

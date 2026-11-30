@@ -403,7 +403,10 @@ pub(super) async fn execute_occurrence(
         generation: state.descriptor.generation.clone(),
     };
     let digest = Sha256::digest(occurrence.idempotency_key.as_bytes());
-    let agent_name = format!("scheduled-{digest:x}");
+    let agent_name = crate::agent_spawn_api::agent_name::made_up_agent_name(
+        "scheduled",
+        &occurrence.idempotency_key,
+    );
     let permission_override = template
         .permission_mode
         .as_ref()
@@ -426,7 +429,7 @@ pub(super) async fn execute_occurrence(
         "providerId": template.provider_id,
         "model": template.model,
         "effort": template.effort,
-        "agentName": &agent_name[..22],
+        "agentName": agent_name,
         "worktree": worktree,
         "executionProfile": template.execution_profile,
         // A schedule created under the app's Terminal pane setting records

@@ -2174,6 +2174,7 @@ async function cmdAgentSpawn(sub, opts) {
     projectPath: backendProjectPathSelector(opts, backend),
     providerId: opts.provider,
     agentName: opts.name,
+    agentNameSupplied: true,
     worktree: dedicatedWorktree,
     executionProfile,
     permissionOverride: opts.skipPermissions
@@ -2242,6 +2243,9 @@ Register explicitly with dure projects register <project-id> --path PATH first,
 keeping the same --backend selection. Use dure projects register --help for flags.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
+--name NAME names the agent, and the app titles its pane and rows with that name ahead of the
+provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
+name up, and the title follows the provider's title, then the folder.
 When --space is omitted inside an exact Hmux pane, the new pane opens in the same Space.
 In a terminal or CI environment without a verified calling pane, the Run executes headlessly.
 A pane follows the connected app's Default agent pane setting. A headless Run uses the provider's
@@ -2563,10 +2567,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const explicitWorktreeName =
     typeof opts.worktree === "string" ? opts.worktree : undefined;
-  const agentName =
-    opts.name ||
-    explicitWorktreeName ||
-    defaultAgentRunName(providerId, idempotencyKey);
+  // A name the caller gave, directly or as the worktree's, titles the
+  // Agent; one made up here leaves the title to its runtime.
+  const suppliedName = opts.name || explicitWorktreeName;
+  const agentName = suppliedName || defaultAgentRunName(providerId, idempotencyKey);
   const worktreeName =
     explicitWorktreeName
       ? explicitWorktreeName
@@ -2613,6 +2617,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     projectPath,
     providerId,
     agentName,
+    agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
     idempotencyKey,
     worktree,
