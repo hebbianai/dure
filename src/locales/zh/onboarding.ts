@@ -1,5 +1,4 @@
 export const onboarding: Record<string, string> = {
-	"폴더 추가": "添加文件夹",
 	"onboarding.install.nodeSetup": "设置 Node.js",
 	"onboarding.install.npmRequired": "安装 {providers} 需要 Node.js 和 npm。",
 	"onboarding.install.npmUnavailable": "此终端中找不到 Node.js 或 npm。请按照 {url} 安装或启用两者，然后再次选择安装。如果安装时 Dure 正在运行，请重启 Dure 以更新 PATH。",

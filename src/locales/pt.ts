@@ -1,10 +1,6 @@
 import { automations } from "./pt/automations";
-import { onboardingImportEnglishFallback } from "./onboardingImportEnglishFallback";
-import { notificationDeliveryTranslations } from "./notificationDeliveryTranslations";
-import { agentsSessions } from "./pt/agentsSessions";
 import { common } from "./pt/common";
 import { interactions } from "./pt/interactions";
-import { legacy } from "./pt/legacy";
 import { onboarding } from "./pt/onboarding";
 import { settings } from "./pt/settings";
 import { sourceControl } from "./pt/sourceControl";
@@ -14,6 +10,7 @@ import { work } from "./pt/work";
 import { agents } from "./pt/agents";
 import { sessions } from "./pt/sessions";
 import { plugins } from "./pt/plugins";
+import { bundledPluginKeys } from "./pt/bundledPluginKeys";
 import { panels } from "./pt/panels";
 import { usage } from "./pt/usage";
 import { spaces } from "./pt/spaces";
@@ -36,12 +33,8 @@ import { cli } from "./pt/cli";
 
 // pt 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const pt: Record<string, string> = {
-	...onboardingImportEnglishFallback,
-	...notificationDeliveryTranslations.pt,
-	...agentsSessions,
 	...common,
 	...interactions,
-	...legacy,
 	...onboarding,
 	...settings,
 	...sourceControl,
@@ -51,6 +44,7 @@ export const pt: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
+	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

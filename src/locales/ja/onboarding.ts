@@ -1,5 +1,4 @@
 export const onboarding: Record<string, string> = {
-	"폴더 추가": "フォルダを追加",
 	"onboarding.install.nodeSetup": "Node.js のセットアップ",
 	"onboarding.install.npmRequired": "{providers} のインストールには Node.js と npm が必要です。",
 	"onboarding.install.npmUnavailable": "このターミナルで Node.js または npm が見つかりません。{url} の手順で両方をインストールまたは有効にしてから、もう一度インストールを選択してください。インストール中に Dure が起動していた場合は、PATH を反映するために Dure を再起動してください。",
