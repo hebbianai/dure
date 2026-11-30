@@ -226,7 +226,7 @@ function ShowcaseOverlay() {
 					label="SidebarSessionRow"
 					choice={{
 						defaultId: "showcase",
-						reason: "last_input",
+						reason: "only_candidate",
 						candidates: [
 							{ id: "showcase", name: "Claude", provider: "claude-code" },
 						],
