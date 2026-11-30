@@ -171,10 +171,6 @@ const SHARED_OR_GATE_PREFIXES = [
 // gate after changing their own authority, even though ordinary tested Node
 // tooling below uses the runtime-free script-tests scope.
 const VERIFICATION_AUTHORITY_PATHS = new Set([
-  "scripts/ci-verification-receipt.mjs",
-  "scripts/lib/ci-verification-receipt.mjs",
-  "scripts/lib/hmux-artifact-impact.mjs",
-  "scripts/lib/hmux-background-smoke-scope.mjs",
   "scripts/lib/package-manifest-script-impact.mjs",
   "scripts/lib/push-gate-contract.mjs",
   "scripts/lib/push-gate-scope.mjs",

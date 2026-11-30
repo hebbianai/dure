@@ -8,8 +8,8 @@
 //   node scripts/provision-hmux-remote.mjs --prebuilt-root <dir> <host> [<host>...]
 //
 //   <dir> holds one unpacked tree per target triple, named by the triple —
-//   exactly what the `Hmux Linux artifacts` archives extract to, and exactly
-//   what scripts/package-hmux-prebuilt.sh writes.
+//   exactly what scripts/package-hmux-prebuilt.sh writes, and the layout of
+//   src-tauri/resources/hmux-remote after scripts/stage-hmux-remote-resources.sh.
 //
 // options:
 //   --json      machine-readable report on stdout instead of lines
