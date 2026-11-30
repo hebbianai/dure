@@ -42,6 +42,7 @@ pub(super) async fn inspect_exact_session(
         after: request.after,
         acknowledgement: None,
         limit: request.limit,
+        selection: None,
     })
     .map_err(|error| orchestration_service_error(error.into()))?;
     let receipt = state

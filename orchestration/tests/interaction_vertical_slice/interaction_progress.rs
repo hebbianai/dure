@@ -43,6 +43,7 @@ async fn progress_is_authorized_read_only_and_keeps_acknowledgement_separate_fro
         after: EventCursor::BEGINNING,
         acknowledgement: None,
         limit: 128,
+        selection: None,
     };
     let (observed, _) = state.read_events(read.clone(), None).unwrap();
     let observed_progress = state.interaction_progress(&query).unwrap();
