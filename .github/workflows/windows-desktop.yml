@@ -40,8 +40,18 @@ env:
   BUILD_REF: ${{ inputs.ref || github.sha }}
 
 jobs:
+  # On a pull request the macOS supply waits here while push and dispatch runs
+  # need hosted macOS runners first (#836).
+  macos-turn:
+    name: Hosted macOS turn
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
   supply:
     name: Prepare reviewed Windows build inputs
+    needs: macos-turn
     # This job only builds inputs, yet it needs macOS ARM64. The Ghostty VT
     # proof builder and the Linux checkout helper build hash-check their
     # reviewed toolchain, a pinned Zig that is a macOS ARM64 executable, and the

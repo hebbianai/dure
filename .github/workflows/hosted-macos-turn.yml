@@ -1,0 +1,38 @@
+name: Hosted macOS turn
+
+# Every pull request job on a hosted macOS runner needs a job that calls this
+# workflow. On a pull request it waits, on a Linux runner, while push and
+# dispatch runs (main CI, releases and their exact-tag CI) still need hosted
+# macOS runners; see scripts/hosted-macos-turn.mjs. On any other event it ends
+# at once, so main and release work never waits here.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  wait:
+    name: Wait for main and release runs
+    runs-on: ubuntu-24.04
+    # The script stops waiting after 90 minutes.
+    timeout-minutes: 100
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: github.event_name == 'pull_request'
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Wait while push and dispatch runs need hosted macOS runners
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/hosted-macos-turn.mjs
