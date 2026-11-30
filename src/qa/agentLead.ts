@@ -4,6 +4,7 @@ import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControl
 import { t } from "@/lib/i18n";
 import { type HmuxControlPlaneCensus, homeDir, readFile } from "@/lib/ipc";
 import { readAgentRunParents } from "@/lib/ipc/dureAgentRunParents";
+import { DURABLE_STORE_REHYDRATED_EVENT } from "@/lib/persistence/durableStoreRehydration";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
@@ -13,6 +14,7 @@ import {
 	mountedDockviewEntries,
 } from "@/lib/workspace/dock/dockRegistry";
 import { durableAppStorage, useStore } from "@/store";
+import type { Agent } from "@/types";
 
 /** Inside the real App in WKWebView (#1054): the client starts a lead Agent
  * on a recorded conversation and rehosts it once through the backend. It then
@@ -126,6 +128,43 @@ function watchRuntime() {
 		if (runtimeWarnings.length > 12) runtimeWarnings.shift();
 		warn(...args);
 	};
+	traceRunParents();
+}
+
+/** Each change of an Agent's Run parent in this window, and each durable
+ * rehydration, since the probe started: shows whether the sync recorded a
+ * parent and what replaced it. */
+const runParentTrace: object[] = [];
+
+function traceRunParents() {
+	const started = performance.now();
+	const at = () => Math.round(performance.now() - started);
+	const push = (entry: object) => {
+		runParentTrace.push({ at: at(), ...entry });
+		if (runParentTrace.length > 60) runParentTrace.shift();
+	};
+	const parents = (agents: readonly Agent[]) =>
+		new Map(agents.map((agent) => [agent.id, agent.runParent]));
+	let previous = parents(useStore.getState().agents);
+	push({
+		event: "start",
+		hydrated: useStore.persist.hasHydrated(),
+		withParent: [...previous].filter(([, parent]) => parent).length,
+		agents: previous.size,
+	});
+	useStore.persist.onFinishHydration(() => push({ event: "hydrated" }));
+	window.addEventListener(DURABLE_STORE_REHYDRATED_EVENT, () =>
+		push({ event: "rehydrated" }),
+	);
+	useStore.subscribe((state, before) => {
+		if (state.agents === before.agents) return;
+		const next = parents(state.agents);
+		for (const [id, parent] of next) {
+			if (parent === previous.get(id)) continue;
+			push({ event: "runParent", id, set: Boolean(parent) });
+		}
+		previous = next;
+	});
 }
 
 /** What this window knows about the lead's runtime: when it does not follow
@@ -391,12 +430,14 @@ async function afterReload(
 			lastFacts = {
 				...relationFacts(started),
 				backend: await backendRunParents(started),
+				trace: runParentTrace,
 			};
 			throw error;
 		}
 		report("restored", {
 			...relationFacts(started),
 			backend: await backendRunParents(started),
+			trace: runParentTrace,
 		});
 	}
 
