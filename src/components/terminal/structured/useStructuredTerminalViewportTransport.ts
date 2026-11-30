@@ -68,7 +68,6 @@ export function useStructuredTerminalViewportTransport({
 	presentationRole,
 	hasRetainedInteraction,
 	recoveryAdmission,
-	prepareAttach,
 	onAttachPhase,
 	onAttached,
 	onEvent,
@@ -152,7 +151,6 @@ export function useStructuredTerminalViewportTransport({
 	const onPaneConnectionStateRef = useRef(onPaneConnectionState);
 	const onAttachmentRetiredRef = useRef(onAttachmentRetired);
 	const onSurfaceRetirementRef = useRef(onSurfaceRetirement);
-	const prepareAttachRef = useRef(prepareAttach);
 	const onAttachPhaseRef = useRef(onAttachPhase);
 	onAttachedRef.current = onAttached;
 	onEventRef.current = onEvent;
@@ -168,7 +166,6 @@ export function useStructuredTerminalViewportTransport({
 	onPaneConnectionStateRef.current = onPaneConnectionState;
 	onAttachmentRetiredRef.current = onAttachmentRetired;
 	onSurfaceRetirementRef.current = onSurfaceRetirement;
-	prepareAttachRef.current = prepareAttach;
 	onAttachPhaseRef.current = onAttachPhase;
 	const isCurrentAttachment = useCallback(
 		(
@@ -728,7 +725,6 @@ export function useStructuredTerminalViewportTransport({
 				access,
 				binding,
 				sshHosts: useStore.getState().sshHosts,
-				prepareAttach: prepareAttachRef.current,
 				onNativeAttachStarted: recovering
 					? () =>
 							reportAttachPhase?.({

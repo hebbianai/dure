@@ -1,6 +1,6 @@
 /**
- * Whether this window's content has painted for the first time — the moment
- * its boot is over.
+ * The announcement that this window's content has painted for the first
+ * time — the moment its boot is over.
  *
  * Every window loads the same entry, so every window starts the boot splash.
  * One authority ends it per window, at the post-paint moment of what that
@@ -15,26 +15,14 @@
 export const WINDOW_CONTENT_PAINTED_EVENT = "dure:window-content-painted";
 
 let painted = false;
-const listeners = new Set<() => void>();
 
-export function windowContentPainted(): boolean {
-	return painted;
-}
-
+/** Announces this window's first content paint once; later calls are no-ops. */
 export function markWindowContentPainted(): void {
 	if (painted) return;
 	painted = true;
-	for (const listener of listeners) listener();
 	if (typeof document !== "undefined") {
 		document.dispatchEvent(new Event(WINDOW_CONTENT_PAINTED_EVENT));
 	}
-}
-
-export function subscribeWindowBoot(listener: () => void): () => void {
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-	};
 }
 
 /** Tests boot the window more than once. */

@@ -8,13 +8,13 @@ import {
 } from "react";
 import {
 	hmuxStructuredTerminalAttachError,
+	isStructuredTerminalAttachRetiredError,
 	waitForStructuredTerminalAttachReconnect,
 } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	TERMINAL_CONNECTION_FAILURE_MESSAGE_ID,
 	type TerminalFailureMessageId,
 } from "@/lib/terminal/state/terminalFailurePresentation";
-import { isStructuredTerminalAttachRetiredError } from "@/lib/terminal/structuredTerminalAttachPreparation";
 import type {
 	AttachmentRecoveryDisposition,
 	LastGoodTerminalPresentation,

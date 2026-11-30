@@ -21,6 +21,29 @@ export class HmuxStructuredTerminalAttachError extends Error {
 	}
 }
 
+/** The attachment's presentation generation retired before its attach
+ * finished. The attempt is dropped rather than reported as a failure. */
+export class StructuredTerminalAttachRetiredError extends Error {
+	readonly code = "structured_terminal_attach_retired";
+
+	constructor() {
+		super("structured_terminal_attach_retired");
+		this.name = "StructuredTerminalAttachRetiredError";
+	}
+}
+
+export function isStructuredTerminalAttachRetiredError(
+	value: unknown,
+): value is StructuredTerminalAttachRetiredError {
+	return (
+		value instanceof StructuredTerminalAttachRetiredError ||
+		(typeof value === "object" &&
+			value !== null &&
+			"code" in value &&
+			value.code === "structured_terminal_attach_retired")
+	);
+}
+
 export const isRetryDirective = (
 	value: unknown,
 ): value is HmuxStructuredTerminalRetryDirective =>
