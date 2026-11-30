@@ -4,7 +4,6 @@ import {
   UNOBSERVED_AGENT_ACTIVITY,
   type AgentDisplayState,
   isAttentionTransition,
-  parseHookEvent,
   resolveAgentState,
   SIGN_OUT_RECOVERY_GRACE_MS,
 } from "@/lib/agents/agentStateModel";
@@ -247,58 +246,6 @@ describe("isAttentionTransition — unread 에피소드 결정표", () => {
       expect(isAttentionTransition(prev, next)).toBe(expected);
     });
   }
-});
-
-describe("parseHookEvent — 페이로드 검증", () => {
-  it("accepts a valid payload", () => {
-    expect(
-      parseHookEvent({
-        sessionId: "agent-1.2:x_y",
-        state: "done",
-        provider: "claude",
-        event: "Stop",
-        terminalEvents: true,
-      }),
-    ).toEqual({
-      sessionId: "agent-1.2:x_y",
-      state: "done",
-      provider: "claude",
-      event: "Stop",
-      terminalEvents: true,
-    });
-  });
-
-  it("rejects non-object payloads (server forwards any valid JSON verbatim)", () => {
-    expect(parseHookEvent(null)).toBeNull();
-    expect(parseHookEvent("done")).toBeNull();
-    expect(parseHookEvent([{ sessionId: "s", state: "done" }])).toBeNull();
-    expect(parseHookEvent(42)).toBeNull();
-  });
-
-  it("rejects bad states, ids, and types", () => {
-    expect(parseHookEvent({ sessionId: "s", state: "exploded" })).toBeNull();
-    expect(parseHookEvent({ sessionId: "", state: "done" })).toBeNull();
-    expect(parseHookEvent({ sessionId: "has space", state: "done" })).toBeNull();
-    expect(parseHookEvent({ sessionId: "x".repeat(129), state: "done" })).toBeNull();
-    expect(parseHookEvent({ sessionId: "s", state: 3 })).toBeNull();
-    expect(parseHookEvent({ state: "done" })).toBeNull();
-  });
-
-  it("truncates oversized optional fields", () => {
-    const parsed = parseHookEvent({
-      sessionId: "s1",
-      state: "working",
-      provider: "p".repeat(100),
-      event: "e".repeat(100),
-    });
-    expect(parsed?.provider).toHaveLength(32);
-    expect(parsed?.event).toHaveLength(64);
-    // terminalEvents는 boolean true만 참 — 문자열/숫자 truthy는 거부
-    expect(parsed?.terminalEvents).toBe(false);
-    expect(
-      parseHookEvent({ sessionId: "s1", state: "working", terminalEvents: "yes" })?.terminalEvents,
-    ).toBe(false);
-  });
 });
 
 describe("presentedAgentDisplayState", () => {

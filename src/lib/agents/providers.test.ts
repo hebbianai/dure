@@ -4,27 +4,20 @@ import {
   agentAccount,
 	loginCmd,
 	providerLoginCmd,
-  providerCmd,
 	providerCredentialCapability,
-	providerCredentialMigrationCmd,
 	providerFreshManagedCmd,
-  providerForkIdCmd,
   providerFromCommand,
 	providerFromLegacyLaunchCommand,
 	providerConversationForkStrategy,
-	providerRecoveryResumeCmd,
-	providerResumeIdCmd,
 	providerRunCmd,
-	providerSupportsConversationFork,
 	providerSupportsConversationListing,
 	providerSupportsExplicitResume,
   remoteAccountDir,
   remoteLoginCmd,
 } from "@/lib/agents/providers";
 import { useStore } from "@/store";
-import { ConversationIdentityRequiredError } from "@/lib/agents/providerCredentials";
 import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { agentFixture } from "@/test/agentFixtures";
 import type { AccountProfile, Agent, Provider } from "@/types";
 
 const work: AccountProfile = {
@@ -164,12 +157,8 @@ describe("providerRunCmd — 원격(SSH)", () => {
   });
 });
 
-describe.each(["local", "ssh", "recovery"] as const)("exact resume: %s", (route) => {
+describe("exact resume", () => {
 	function resume(provider: Provider, conversationId: string): string {
-		if (route === "local") return providerResumeIdCmd(provider, conversationId);
-		if (route === "recovery") {
-			return providerRecoveryResumeCmd(provider, conversationId);
-		}
 		return providerRunCmd(provider, { convId: conversationId, resume: true });
 	}
 
@@ -280,7 +269,7 @@ describe("명령을 다 모르는 에이전트", () => {
       dir: "/Users/me/.dure/accounts/gemini-work",
     };
     expect(providerRunCmd("gemini", { account })).toBe("gemini");
-    expect(providerCmd("gemini", false, account)).toBe("gemini");
+    expect(providerLoginCmd("gemini", account)).toBe("gemini");
   });
 
   it("계정 UI에는 per-process adapter(alias/overlay) 프로바이더만 올린다", () => {
@@ -289,33 +278,7 @@ describe("명령을 다 모르는 에이전트", () => {
 });
 
 describe("로컬 명령과 원격 디렉터리", () => {
-	it("Codex overlay 계정은 per-process CODEX_HOME으로 주입되고, 기본 계정은 canonical을 쓴다", () => {
-		// 전역 활성 계정(work)이 있으면 overlay dir가 process env로 붙는다.
-		const prefix = `env CODEX_HOME='${work.dir}' CODEX_SQLITE_HOME="$HOME/.codex" `;
-		expect(providerCmd("codex", false)).toBe(
-			`${prefix}codex -c check_for_update_on_startup=false`,
-		);
-		expect(providerResumeIdCmd("codex", "conv-1")).toBe(
-			`${prefix}codex -c check_for_update_on_startup=false resume conv-1`,
-		);
-		// 기본 계정(null) 명시는 canonical CODEX_HOME 그대로.
-		useStore.setState({ activeAccounts: {} });
-		expect(providerCmd("codex", false)).toBe(
-			"codex -c check_for_update_on_startup=false",
-		);
-		expect(providerResumeIdCmd("codex", "conv-1")).toBe(
-			"codex -c check_for_update_on_startup=false resume conv-1",
-		);
-		expect(providerRunCmd("codex", { convId: "conv-1", fork: true })).toBe(
-			"codex -c check_for_update_on_startup=false -C . fork conv-1",
-		);
-		expect(providerForkIdCmd("codex", "conv-1")).toBe(
-			"codex -c check_for_update_on_startup=false -C . fork conv-1",
-		);
-	});
-
-	it("복구 adapter는 explicit resume만 지원하고 latest 추론을 만들지 않는다", () => {
-		useStore.setState({ activeAccounts: {} });
+	it("reports which providers can resume one exact conversation", () => {
 		expect(providerSupportsExplicitResume("codex")).toBe(true);
 		expect(providerSupportsExplicitResume("gemini")).toBe(true);
 		expect(providerSupportsExplicitResume("opencode")).toBe(true);
@@ -323,28 +286,6 @@ describe("로컬 명령과 원격 디렉터리", () => {
 		expect(providerSupportsExplicitResume("grok")).toBe(true);
 		expect(providerSupportsExplicitResume("copilot")).toBe(true);
 		expect(providerSupportsExplicitResume("cursor")).toBe(true);
-		expect(providerRecoveryResumeCmd("codex", "conv-1")).toBe(
-			"codex -c check_for_update_on_startup=false resume conv-1",
-		);
-		expect(providerRecoveryResumeCmd("codex", "conv-1")).not.toContain("--last");
-		expect(providerRecoveryResumeCmd("gemini", "conv-1")).toBe(
-			"gemini --resume conv-1",
-		);
-		expect(providerRecoveryResumeCmd("opencode", "conv-1")).toBe(
-			"opencode --session conv-1",
-		);
-		expect(providerRecoveryResumeCmd("pi", "conv-1")).toBe(
-			"pi --session conv-1",
-		);
-		expect(providerRecoveryResumeCmd("grok", "conv-1")).toBe(
-			"grok --resume conv-1",
-		);
-		expect(providerRecoveryResumeCmd("copilot", "conv-1")).toBe(
-			"copilot --resume=conv-1",
-		);
-		expect(providerRecoveryResumeCmd("cursor", "conv-1")).toBe(
-			"cursor-agent --resume=conv-1",
-		);
 	});
 
 	it("대화 picker는 reviewed listing adapter가 있는 provider만 연다", () => {
@@ -363,26 +304,25 @@ describe("로컬 명령과 원격 디렉터리", () => {
 		expect(providerConversationForkStrategy("codex")).toBe(
 			"native_fork_generated",
 		);
-		expect(providerSupportsConversationFork("claude")).toBe(true);
-		expect(providerSupportsConversationFork("codex")).toBe(true);
-		expect(providerSupportsConversationFork("gemini")).toBe(false);
-		expect(providerSupportsConversationFork("opencode")).toBe(false);
+		expect(providerConversationForkStrategy("gemini")).toBeUndefined();
+		expect(providerConversationForkStrategy("opencode")).toBeUndefined();
 		expect(providerConversationForkStrategy("pi")).toBe("native_fork");
 		expect(providerConversationForkStrategy("grok")).toBe("native_fork");
-		expect(providerSupportsConversationFork("pi")).toBe(true);
-		expect(providerSupportsConversationFork("grok")).toBe(true);
-		expect(providerForkIdCmd("pi", "conv-1", "fork-1")).toBe(
-			"pi --fork conv-1 --session-id fork-1",
+		expect(providerRunCmd("codex", { convId: "conv-1", fork: true })).toBe(
+			"codex -c check_for_update_on_startup=false -C . fork conv-1",
 		);
-		expect(providerForkIdCmd("grok", "conv-1", "fork-1")).toBe(
+		const fork = (provider: Provider, forkConversationId?: string) =>
+			providerRunCmd(provider, {
+				convId: "conv-1",
+				fork: true,
+				forkConversationId,
+			});
+		expect(fork("pi", "fork-1")).toBe("pi --fork conv-1 --session-id fork-1");
+		expect(fork("grok", "fork-1")).toBe(
 			"grok --resume conv-1 --fork-session --session-id fork-1",
 		);
-		expect(() => providerForkIdCmd("pi", "conv-1")).toThrow(
-			/fork_conversation_identity_required/,
-		);
-		expect(() => providerForkIdCmd("gemini", "conv-1")).toThrow(
-			/no reviewed conversation fork adapter/,
-		);
+		expect(() => fork("pi")).toThrow(/fork_conversation_identity_required/);
+		expect(() => fork("gemini")).toThrow(/no reviewed conversation fork adapter/);
 	});
 
 	it("Codex 계정 로그인은 overlay dir를 CODEX_HOME으로 지정한다", () => {
@@ -395,60 +335,7 @@ describe("로컬 명령과 원격 디렉터리", () => {
 		expect(providerLoginCmd("codex")).toBe("codex login");
 	});
 
-	it("crispy 전환은 overlay 계정으로 explicit-id 재개 명령을 만든다", () => {
-		const original = agent({
-			sessionKind: "pty",
-			worktreePath: "/repo/worktree",
-			credentialId: work.id,
-			conversationId: "conversation-stable",
-			runtimeBinding: managedBindingFixture({
-				workspaceId: "project-1",
-				createIdempotencyKey: "session-1",
-				credentialId: work.id,
-			}),
-		});
-		useStore.setState({ agents: [original] });
-
-		// overlay는 세션을 canonical에 공유하므로 explicit id 재개로 계정을 옮긴다.
-		expect(
-			providerCredentialMigrationCmd(
-				"codex",
-				original.conversationId,
-				personal,
-				"local",
-			),
-		).toBe(
-			`env CODEX_HOME='${personal.dir}' CODEX_SQLITE_HOME="$HOME/.codex" codex -c check_for_update_on_startup=false resume conversation-stable`,
-		);
-		// --last 추론은 여전히 금지 — conversation id가 없으면 거절.
-		expect(() =>
-			providerCredentialMigrationCmd("codex", null, personal, "local"),
-		).toThrow(ConversationIdentityRequiredError);
-	});
-
-	it("credential migration은 explicit conversation id만 사용하고 --last로 추론하지 않는다", () => {
-		const claude: AccountProfile = {
-			id: "claude-crispy",
-			provider: "claude",
-			name: "crispy",
-			dir: "/tmp/claude-crispy",
-		};
-		expect(
-			providerCredentialMigrationCmd(
-				"claude",
-				"conversation-stable",
-				claude,
-				"local",
-			),
-		).toBe(
-			"env CLAUDE_CONFIG_DIR='/tmp/claude-crispy' claude --resume conversation-stable",
-		);
-		expect(() =>
-			providerCredentialMigrationCmd("claude", null, claude, "local"),
-		).toThrow(ConversationIdentityRequiredError);
-	});
-
-	it("Claude/Kimi local aliases remain executable by the managed login shell", () => {
+	it("Claude/Kimi local login aliases keep the executable after the env prefix", () => {
 		const claude: AccountProfile = {
 			id: "claude-work",
 			provider: "claude",
@@ -461,11 +348,11 @@ describe("로컬 명령과 원격 디렉터리", () => {
 			name: "work",
 			dir: "/tmp/kimi-work",
 		};
-		expect(providerCmd("claude", false, claude)).toBe(
-			"env CLAUDE_CONFIG_DIR='/tmp/claude-work' claude",
+		expect(providerLoginCmd("claude", claude)).toBe(
+			"env CLAUDE_CONFIG_DIR='/tmp/claude-work' claude auth login",
 		);
-		expect(providerCmd("kimi", true, kimi)).toBe(
-			"env KIMI_CODE_HOME='/tmp/kimi-work' kimi --continue",
+		expect(providerLoginCmd("kimi", kimi)).toBe(
+			"env KIMI_CODE_HOME='/tmp/kimi-work' kimi login",
 		);
   });
 

@@ -30,7 +30,6 @@ export * from "./hmuxContracts";
 
 import { backendSupports } from "./core";
 import type {
-	HmuxAgentStateReportReceipt,
 	HmuxConnectionDiagnosticEvent,
 	HmuxControlPlaneCensus,
 	HmuxCurrentBuildChangeReceipt,
@@ -685,44 +684,6 @@ export const hmux = {
 				credentialId: request.credentialId ?? null,
 				credentialDirectory: request.credentialDirectory ?? null,
 				credentialGeneration: request.credentialGeneration ?? null,
-			},
-		}),
-	/** 훅 4-state 보고를 hmux Host의 AgentStateReport 관측으로 전달한다.
-	 *  실패(capability 없음·세션 없음·구식 백엔드)는 reject된다. */
-	reportAgentState: (request: {
-		sessionId: string;
-		workspaceId?: string;
-		activity: "working" | "waiting";
-		attention: "none" | "input_required" | "approval_required" | "error";
-		turnCompleted: boolean;
-		turnCompletionId?: string;
-		workingTtlMs?: number;
-		expectedObservation?: {
-			terminalEpoch: string;
-			runtimeRevision: string;
-			outputSequence: string;
-		};
-		conversationIdentity?: {
-			providerId: Provider;
-			conversationId: string;
-			expectedFence?: {
-				sessionId: string;
-				workspaceId: string;
-				runnerPrincipal: string;
-				runnerInstance: string;
-				channelEpoch: string;
-				hostInstanceId: string;
-				terminalEpoch: string;
-			};
-		};
-	}) =>
-		invoke<HmuxAgentStateReportReceipt>("hmux_report_agent_state", {
-			request: {
-				...request,
-				workspaceId: request.workspaceId ?? null,
-				turnCompletionId: request.turnCompletionId ?? null,
-				workingTtlMs: request.workingTtlMs ?? null,
-				conversationIdentity: request.conversationIdentity ?? null,
 			},
 		}),
 	departPaneGracefully: (

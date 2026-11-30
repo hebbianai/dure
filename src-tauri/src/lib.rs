@@ -864,23 +864,6 @@ async fn hmux_convert_session(
         .map_err(|error| format!("convert Hmux session task failed: {error}"))?
 }
 
-/// 훅 4-state 보고를 hmux Host로 전달한다 — 얇은 어댑터 래퍼. 판단 로직은
-/// 전부 hmux 모듈(report_agent_state)에 있고, 실패는 타입드 payload로 reject된다.
-#[tauri::command]
-async fn hmux_report_agent_state(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    request: hmux::AgentStateReportRequest,
-) -> Result<hmux::AgentStateReportReceiptSummary, hmux::AgentStateReportFailure> {
-    let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || hmux.report_agent_state(&app, request))
-        .await
-        .map_err(|error| hmux::AgentStateReportFailure {
-            code: "hmux_report_task_failed".to_string(),
-            message: format!("agent state report task failed: {error}"),
-        })?
-}
-
 // ---------- ssh ----------
 
 #[tauri::command(async)]
@@ -2244,7 +2227,6 @@ pub fn run() {
             hmux_exact_termination::hmux_managed_session_retirement,
             hmux_managed_create_chain_stop_v2,
             hmux_convert_session,
-            hmux_report_agent_state,
             app_caps,
             webview_storage::webview_storage_options,
             dure_backend_transport::dure_backend_profiles,

@@ -5,17 +5,37 @@ import {
 	type CensusActions,
 	type CensusModel,
 } from "../src/censusView";
+import { nextHomeRests } from "../src/homeProjection";
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
-import { createHomeFixture, type EndedScenario } from "./homeFixture";
+import {
+	createCatchtypeFixture,
+	createHomeFixture,
+	type EndedScenario,
+	type IdleScenario,
+} from "./homeFixture";
 
-// `?ended=none|few|many` picks how many agents ended; `&open` opens the fold,
-// and `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture.
+// `?ended=none|few|many` picks how many agents ended and `&idle=none|few|many`
+// how many rest for over an hour (many is the founder's catchtype case).
+// `&open` opens every fold of the first group and `&open=idle` one of them;
+// `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture.
 const query = new URLSearchParams(location.search);
+const idle = (query.get("idle") ?? "none") as IdleScenario;
+const listing =
+	idle === "many"
+		? createCatchtypeFixture()
+		: createHomeFixture((query.get("ended") ?? "few") as EndedScenario, idle);
+const group = listing.layout.desktop_order[0];
+const opened = query.get("open");
 let model: CensusModel = {
-	...createHomeFixture((query.get("ended") ?? "few") as EndedScenario),
-	endedOpen: query.has("open") ? ["Dure"] : [],
+	...listing,
+	// As a phone that has just read this listing once.
+	rests: nextHomeRests(new Map(), listing, Date.now()),
+	foldsOpen:
+		opened === null
+			? []
+			: (opened ? opened.split(",") : ["idle", "ended"]).map((kind) => `${kind}:${group}`),
 };
 const root = document.getElementById("home-qa")!;
 function draw(): void {
@@ -33,8 +53,8 @@ const actions: CensusActions = {
 		model = { ...model, opening: source.session.session_id };
 		preserveHomeScroll(root, draw);
 	},
-	setEndedOpen: (group, open) => {
-		model = { ...model, endedOpen: (open ? withKey : withoutKey)(model.endedOpen ?? [], group) };
+	setFoldOpen: (fold, open) => {
+		model = { ...model, foldsOpen: (open ? withKey : withoutKey)(model.foldsOpen ?? [], fold) };
 		preserveHomeScroll(root, draw);
 	},
 	selectDesktop: (desktop) => {

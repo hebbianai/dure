@@ -115,12 +115,6 @@ export interface HmuxProviderConversationIdentity
 	source: "launch_request" | "provider_event";
 }
 
-/** hmux Host가 에이전트 상태 보고를 접수한 결과. dropped_exited도 성공 모양이다
- *  — Host가 이미 종료된 epoch임을 증명하고 보고를 폐기했다는 뜻. */
-export interface HmuxAgentStateReportReceipt {
-	outcome: "applied" | "dropped_exited" | "no_op";
-}
-
 /** One connection observation for the Rust journal, which bounds, coalesces
  *  and classifies incidents (`src-tauri/src/hmux_diagnostics.rs`). */
 export interface HmuxConnectionDiagnosticEvent {
