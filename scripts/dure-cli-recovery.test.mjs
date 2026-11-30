@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { test } from "vitest";
-import {
-  CLAUDE_LAUNCH_ENVIRONMENT_REMOVALS,
-  CLAUDE_LAUNCH_STATE_ROOTS,
-  claudeAuthStatus,
-  claudeKeychainService,
-} from "../cli/lib/recovery-accounts.mjs";
+import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 import { parseRecoveryCommand, runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
 
 const profile = { schemaVersion: 1, providerId: "codex", referenceId: "team",
@@ -123,15 +118,19 @@ test("policy edits require an explicit revision, setting and account pool", () =
 const NOW = Date.UTC(2026, 9, 29, 12, 0, 0);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 function claudeProfile(referenceId, credentialGeneration) {
   return { schemaVersion: 1, providerId: "claude", referenceId, credentialGeneration };
 }
 
-/** One disposable HOME with the default Dure home, provider profile
- * directories, their credential files and the collector's per-profile usage
- * cache. */
-function localAccountsFixture({ profiles = {}, usage = {}, extraDirectories = [], credentials = {} } = {}) {
+function codexProfile(referenceId, credentialGeneration) {
+  return { schemaVersion: 1, providerId: "codex", referenceId, credentialGeneration };
+}
+
+/** One disposable HOME with the default Dure home and provider profile
+ * directories, each carrying its generation marker. */
+function localAccountsFixture({ profiles = {}, extraDirectories = [] } = {}) {
   const home = mkdtempSync(join(tmpdir(), "dure-recovery-accounts-"));
   const dureHome = join(home, ".dure");
   for (const [directory, generation] of Object.entries(profiles)) {
@@ -142,62 +141,57 @@ function localAccountsFixture({ profiles = {}, usage = {}, extraDirectories = []
   for (const directory of extraDirectories) {
     mkdirSync(join(dureHome, "accounts", directory), { recursive: true, mode: 0o700 });
   }
-  for (const [directory, content] of Object.entries(credentials)) {
-    writeFileSync(join(dureHome, "accounts", directory, ".credentials.json"), content, { mode: 0o600 });
-  }
-  const usageRoot = join(dureHome, "usage", "claude-rate-limits");
-  mkdirSync(usageRoot, { recursive: true });
-  for (const [directory, payload] of Object.entries(usage)) {
-    writeFileSync(join(usageRoot, `${directory}.json`),
-      typeof payload === "string" ? payload : JSON.stringify(payload));
-  }
   return { home, environment: { HOME: home } };
 }
 
-const noKeychain = async () => { throw new Error("only macOS keeps Claude logins in the Keychain"); };
-// Claude Code gives no answer, so the stored credential decides.
-const noAuthStatus = async () => undefined;
+/** A limit window as the backend serves it: with the capture time of the
+ * reading that reported it. */
+const served = (usedPercent, resetsAtMs, capturedAtMs) => ({ usedPercent, resetsAtMs, capturedAtMs });
 
-function accountsCommand({ result, kind = "local", home, environment, args = [],
-  platform = "linux", keychainLookup = noKeychain, authStatus = noAuthStatus }) {
-  const output = [];
-  const requests = [];
-  return { output, requests, run: () => runRecoveryCommand(["get", "claude", ...args], {
-    resolveBackend: async () => ({ profile: { id: kind === "local" ? "local" : "shared",
-      transport: { kind } }, transportOptions: {} }),
-    requestBackend: async (_, request) => { requests.push(request); return { result }; },
-    output: (text) => output.push(text),
-    environment, homeDirectory: home, now: () => NOW, platform, keychainLookup, authStatus,
-  }) };
+/** One login's usage as the backend serves it. */
+function servedUsage({ capturedAtMs = null, fiveHour = null, weekly = null, modelWeekly = [],
+  otherWindows = [], credits = null, usageResetsAvailable = null, lastCheck = null }) {
+  return { capturedAtMs, fiveHour, weekly, modelWeekly, otherWindows, credits, usageResetsAvailable,
+    lastCheck };
 }
 
-const seconds = (ms) => Math.floor(ms / 1000);
+function accountsCommand({ result, kind = "local", home, environment, args = [], provider = "claude",
+  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY] }) {
+  const output = [];
+  const requests = [];
+  return { output, requests, run: () => runRecoveryCommand(["get", provider, ...args], {
+    resolveBackend: async () => ({ profile: { id: kind === "local" ? "local" : "shared",
+      transport: { kind }, expected: { capabilities } }, transportOptions: {} }),
+    requestBackend: async (_, request) => { requests.push(request); return { result }; },
+    output: (text) => output.push(text),
+    environment, homeDirectory: home, now: () => NOW,
+  }) };
+}
 
 test("get lists each login once with its local profile name, usage windows and reset times", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-work": "credential-v2-work", "claude-personal": "credential-v2-personal",
       "claude-retired": "credential-v2-retired" },
     extraDirectories: ["claude-work.lock"],
-    credentials: { "claude-work": "{}", "claude-personal": "{}" },
-    usage: {
-      "claude-work": { captured_at: seconds(NOW - 12 * MINUTE), rate_limits: {
-        five_hour: { used_percentage: 42, resets_at: seconds(NOW + 2 * HOUR + 10 * MINUTE) },
-        seven_day: { used_percentage: 61.4, resets_at: seconds(NOW + 99 * HOUR) } } },
-      // Both windows reset after the capture: the snapshot no longer describes them.
-      "claude-personal": { captured_at: seconds(NOW - 9 * HOUR), rate_limits: {
-        five_hour: { used_percentage: 97, resets_at: seconds(NOW - 4 * HOUR) } } },
-    },
   });
   const result = { schemaVersion: 1, policy: null, profiles: [
     claudeProfile("acc-personal", "credential-v2-personal"),
     claudeProfile("acc-work-a", "credential-v2-work"),
     claudeProfile("acc-work-b", "credential-v2-work"),
     claudeProfile("acc-unmatched", "credential-v2-elsewhere"),
+  ], logins: [
+    // Its windows all reset after the capture: the backend knows nothing current.
+    { credentialGeneration: "credential-v2-personal", signedIn: true, usage: null },
+    { credentialGeneration: "credential-v2-work", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW - 12 * MINUTE,
+      fiveHour: served(42, NOW + 2 * HOUR + 10 * MINUTE, NOW - 12 * MINUTE),
+      weekly: served(61.4, NOW + 99 * HOUR, NOW - 12 * MINUTE) }) },
   ] };
   const human = accountsCommand({ result, home, environment });
   assert.equal(await human.run(), true);
   assert.deepEqual(human.requests, [{ operation: "provider_recovery.get",
-    requiredCapabilities: ["account_recovery.v1"], body: { schemaVersion: 1, providerId: "claude" } }]);
+    requiredCapabilities: ["account_recovery.v1"],
+    body: { schemaVersion: 1, providerId: "claude", observeLogins: true } }]);
   assert.equal(human.output.join("\n"), [
     "claude accounts on backend local (automatic recovery: not configured)",
     "  acc-personal   claude-personal  usage unknown",
@@ -232,45 +226,33 @@ test("get lists each login once with its local profile name, usage windows and r
   ]);
 });
 
-test("claude usage lists each model's weekly window from the app's account check, statusLine as fallback", async () => {
+test("each window's pace is measured from the reading that reported it", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-fable": "credential-v2-fable", "claude-busy": "credential-v2-busy",
       "claude-line": "credential-v2-line" },
-    credentials: { "claude-fable": "{}", "claude-busy": "{}", "claude-line": "{}" },
-    usage: {
-      // Older than the check: the check's windows describe this login.
-      "claude-fable": { captured_at: seconds(NOW - 3 * HOUR), rate_limits: {
-        seven_day: { used_percentage: 5, resets_at: seconds(NOW + 99 * HOUR) } } },
-      // An active session's newer statusLine reading gives the 5h and weekly windows.
-      "claude-busy": { captured_at: seconds(NOW - MINUTE), rate_limits: {
-        five_hour: { used_percentage: 64, resets_at: seconds(NOW + HOUR) },
-        seven_day: { used_percentage: 33, resets_at: seconds(NOW + 99 * HOUR) } } },
-      "claude-line": { captured_at: seconds(NOW - 2 * MINUTE), rate_limits: {
-        seven_day: { used_percentage: 12, resets_at: seconds(NOW + 30 * HOUR) } } },
-    },
   });
-  const window = (kind, used, resetsAt, extra = {}) => ({ id: "w", kind, model: null, usedPercent: used,
-    resetsAt: resetsAt === null ? null : seconds(resetsAt), ...extra });
-  writeFileSync(join(home, ".dure", "claude-usage-snapshots.json"), JSON.stringify({ schemaVersion: 1, snapshots: [
-    { credentialId: "acc-fable", capturedAt: seconds(NOW - 20 * MINUTE), attemptedAt: seconds(NOW - 5 * MINUTE),
-      error: "claude_usage_login_expired", windows: [
-        window("fiveHour", 99, NOW - MINUTE),
-        window("weekly", 41, NOW + 50 * HOUR),
-        window("modelWeekly", 100, NOW + 26 * HOUR, { model: "Fable 5.1" }),
-        window("modelWeekly", 7, null, { model: "Opus" }),
-        window("modelWeekly", 90, NOW - HOUR, { model: "Sonnet" }),
-        window("modelWeekly", 50, NOW + HOUR, { model: "\u001b[31mred" }),
-        window("other", 3, NOW + 2 * HOUR, { id: "seven_day_lantern" }),
-        window("other", 3, NOW + 2 * HOUR, { id: "Not A Name" }),
-      ] },
-    { credentialId: "acc-busy", capturedAt: seconds(NOW - 10 * MINUTE), attemptedAt: seconds(NOW - 10 * MINUTE),
-      error: null, windows: [window("weekly", 30, NOW + 99 * HOUR),
-        window("modelWeekly", 80, NOW + 99 * HOUR, { model: "Fable" })] },
-  ] }));
+  const checked = NOW - 20 * MINUTE;
+  const busyCheck = NOW - 10 * MINUTE;
   const result = { schemaVersion: 1, policy: null, profiles: [
     claudeProfile("acc-fable", "credential-v2-fable"),
     claudeProfile("acc-busy", "credential-v2-busy"),
     claudeProfile("acc-line", "credential-v2-line"),
+  ], logins: [
+    { credentialGeneration: "credential-v2-fable", signedIn: true, usage: servedUsage({
+      capturedAtMs: checked, weekly: served(41, NOW + 50 * HOUR, checked),
+      modelWeekly: [{ model: "Fable 5.1", ...served(100, NOW + 26 * HOUR, checked) },
+        { model: "Opus", ...served(7, null, checked) }],
+      otherWindows: [{ name: "seven_day_lantern", ...served(3, NOW + 2 * HOUR, checked) }],
+      lastCheck: { checkedAtMs: NOW - 5 * MINUTE, error: "claude_usage_login_expired" } }) },
+    // An active session's newer statusLine reading gave the 5h and weekly
+    // windows; Fable's own window comes from the check ten minutes ago.
+    { credentialGeneration: "credential-v2-busy", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW - MINUTE, fiveHour: served(64, NOW + HOUR, NOW - MINUTE),
+      weekly: served(33, NOW + 99 * HOUR, NOW - MINUTE),
+      modelWeekly: [{ model: "Fable", ...served(80, NOW + 99 * HOUR, busyCheck) }],
+      lastCheck: { checkedAtMs: busyCheck, error: null } }) },
+    { credentialGeneration: "credential-v2-line", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW - 2 * MINUTE, weekly: served(12, NOW + 30 * HOUR, NOW - 2 * MINUTE) }) },
   ] };
   const human = accountsCommand({ result, home, environment });
   assert.equal(await human.run(), true);
@@ -278,8 +260,6 @@ test("claude usage lists each model's weekly window from the app's account check
     "  acc-fable  claude-fable  weekly 41% (resets in 2d 2h, 8.4%/day) · weekly Fable 5.1 100% (resets in 1d 2h) · " +
       "weekly Opus 7% (reset time unknown) · seven_day_lantern 3% (resets in 2h) · observed 20m ago · " +
       "check failed 5m ago (login expired)",
-    // Each window's pace is measured from its own reading: Fable's from the
-    // check ten minutes ago, the 5h and weekly windows from the newer statusLine.
     "  acc-busy   claude-busy   5h 64% (resets in 1h, 16%/h) · weekly 33% (resets in 4d 3h, 11%/day) · " +
       "weekly Fable 80% (resets in 4d 3h, 28%/day, full in 17h 2m) · observed 1m ago",
     "  acc-line   claude-line   weekly 12% (resets in 1d 6h, 2.1%/day) · observed 2m ago",
@@ -288,41 +268,36 @@ test("claude usage lists each model's weekly window from the app's account check
   assert.equal(await json.run(), true);
   assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts[0].usage, {
     fiveHour: null,
-    weekly: { usedPercent: 41, resetsAtMs: seconds(NOW + 50 * HOUR) * 1000,
+    weekly: { usedPercent: 41, resetsAtMs: NOW + 50 * HOUR,
       pace: { percentPerHour: (41 * HOUR) / (7060 * MINUTE), fillsAtMs: null } },
     modelWeekly: [
-      { model: "Fable 5.1", usedPercent: 100, resetsAtMs: seconds(NOW + 26 * HOUR) * 1000, pace: null },
+      { model: "Fable 5.1", usedPercent: 100, resetsAtMs: NOW + 26 * HOUR, pace: null },
       { model: "Opus", usedPercent: 7, resetsAtMs: null, pace: null },
     ],
-    otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: seconds(NOW + 2 * HOUR) * 1000,
-      pace: null }],
-    observedAtMs: seconds(NOW - 20 * MINUTE) * 1000, credits: null, usageResetsAvailable: null,
-    lastCheck: { checkedAtMs: seconds(NOW - 5 * MINUTE) * 1000, error: "claude_usage_login_expired" },
+    otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: NOW + 2 * HOUR, pace: null }],
+    observedAtMs: checked, credits: null, usageResetsAvailable: null,
+    lastCheck: { checkedAtMs: NOW - 5 * MINUTE, error: "claude_usage_login_expired" },
   });
 });
 
 test("get shows how fast each window fills and when it fills before it resets", async () => {
-  const DAY = 24 * HOUR;
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-busy": "credential-v2-busy", "claude-stale": "credential-v2-stale" },
-    credentials: { "claude-busy": "{}", "claude-stale": "{}" },
   });
-  const window = (kind, used, resetsAt, extra = {}) => ({ id: "w", kind, model: null, usedPercent: used,
-    resetsAt: seconds(resetsAt), ...extra });
-  writeFileSync(join(home, ".dure", "claude-usage-snapshots.json"), JSON.stringify({ schemaVersion: 1, snapshots: [
-    // 43% one day into the week: at that rate the week fills in about a day and a third.
-    { credentialId: "acc-busy", capturedAt: seconds(NOW), attemptedAt: seconds(NOW), error: null, windows: [
-      window("fiveHour", 10, NOW + 4 * HOUR),
-      window("weekly", 43, NOW + 6 * DAY),
-      window("modelWeekly", 90, NOW + 5 * DAY, { model: "Fable" }),
-      window("other", 3, NOW + 2 * HOUR, { id: "seven_day_lantern" }),
-    ] },
-    // Three days ago this login was on pace to fill within the hour.
-    { credentialId: "acc-stale", capturedAt: seconds(NOW - 3 * DAY), attemptedAt: seconds(NOW - 3 * DAY),
-      error: null, windows: [window("weekly", 99, NOW + DAY)] },
-  ] }));
   const result = { schemaVersion: 1, policy: null, profiles: [
-    claudeProfile("acc-busy", "credential-v2-busy"), claudeProfile("acc-stale", "credential-v2-stale")] };
+    claudeProfile("acc-busy", "credential-v2-busy"), claudeProfile("acc-stale", "credential-v2-stale"),
+  ], logins: [
+    // 43% one day into the week: at that rate the week fills in about a day and a third.
+    { credentialGeneration: "credential-v2-busy", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW, fiveHour: served(10, NOW + 4 * HOUR, NOW), weekly: served(43, NOW + 6 * DAY, NOW),
+      modelWeekly: [{ model: "Fable", ...served(90, NOW + 5 * DAY, NOW) }],
+      otherWindows: [{ name: "seven_day_lantern", ...served(3, NOW + 2 * HOUR, NOW) }],
+      lastCheck: { checkedAtMs: NOW, error: null } }) },
+    // Three days ago this login was on pace to fill within the hour.
+    { credentialGeneration: "credential-v2-stale", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW - 3 * DAY, weekly: served(99, NOW + DAY, NOW - 3 * DAY),
+      lastCheck: { checkedAtMs: NOW - 3 * DAY, error: null } }) },
+  ] };
   const human = accountsCommand({ result, home, environment });
   assert.equal(await human.run(), true);
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 3), [
@@ -342,12 +317,11 @@ test("get shows how fast each window fills and when it fills before it resets", 
 });
 
 test("a policy name labels its login and its ID is offered first", async () => {
-  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" },
-    credentials: { "claude-work": "{}" } });
+  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" } });
   const named = claudeProfile("acc-work-b", "credential-v2-work");
   const result = { schemaVersion: 1, profiles: [claudeProfile("acc-work-a", "credential-v2-work"), named],
     policy: { schemaVersion: 1, providerId: "claude", revision: 3, enabled: true,
-      accounts: [{ profile: named, name: "Work" }], activatedAtMs: 1, updatedAtMs: 2 } };
+      accounts: [{ profile: named, name: "Work" }], activatedAtMs: 1, updatedAtMs: 2 }, logins: [] };
   const command = accountsCommand({ result, home, environment });
   assert.equal(await command.run(), true);
   assert.deepEqual(command.output.join("\n").split("\n").slice(0, 3), [
@@ -357,90 +331,118 @@ test("a policy name labels its login and its ID is offered first", async () => {
   ]);
 });
 
-test("a remote backend's accounts are not matched against this computer's profiles", async () => {
-  const { home, environment } = localAccountsFixture({
-    profiles: { "claude-work": "credential-v2-work" },
-    usage: { "claude-work": { captured_at: seconds(NOW), rate_limits: {
-      five_hour: { used_percentage: 5, resets_at: seconds(NOW + HOUR) } } } },
-  });
-  const result = { schemaVersion: 1, policy: null, profiles: [claudeProfile("acc-work-a", "credential-v2-work")] };
+test("a remote backend's usage and sign-in come from its host without this computer's profile names", async () => {
+  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" } });
+  const result = { schemaVersion: 1, policy: null, profiles: [claudeProfile("acc-work-a", "credential-v2-work")],
+    logins: [{ credentialGeneration: "credential-v2-work", signedIn: false, usage: servedUsage({
+      capturedAtMs: NOW, fiveHour: served(5, NOW + 5 * HOUR - 10 * MINUTE, NOW) }) }] };
   const command = accountsCommand({ result, kind: "ssh", home, environment, args: ["--json"] });
   assert.equal(await command.run(), true);
   assert.deepEqual(JSON.parse(command.output[0]).registeredAccounts, [
     { referenceId: "acc-work-a", aliasReferenceIds: [], credentialGeneration: "credential-v2-work",
-      name: null, profileName: null, signedIn: null, usage: null },
+      name: null, profileName: null, signedIn: false, usage: {
+        fiveHour: { usedPercent: 5, resetsAtMs: NOW + 5 * HOUR - 10 * MINUTE, pace: null }, weekly: null,
+        modelWeekly: [],
+        otherWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null } },
   ]);
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
-  assert.match(human.output.join("\n"),
-    /Profile names, usage and local sign-in checks are read from this computer, so they are unknown for remote backend shared\./);
+  const lines = human.output.join("\n").split("\n");
+  assert.equal(lines[1], "  acc-work-a  name unknown  signed out · 5h 5% (resets in 4h 50m) · observed <1m ago");
+  // A remote profile directory is not on this computer, so no sign-in command is offered.
+  assert.equal(lines[2],
+    "Profile directory names are read from this computer, so they are unknown for remote backend shared.");
+  assert.ok(!lines.some((line) => line.includes("Sign it in")));
+});
+
+test("a backend that does not observe logins is not asked to and reports neither usage nor sign-in", async () => {
+  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" } });
+  const result = { schemaVersion: 1, policy: null, profiles: [claudeProfile("acc-work-a", "credential-v2-work")] };
+  const command = accountsCommand({ result, kind: "ssh", home, environment,
+    capabilities: ["account_recovery.v1"] });
+  assert.equal(await command.run(), true);
+  assert.deepEqual(command.requests.map(({ body }) => body), [{ schemaVersion: 1, providerId: "claude" }]);
+  assert.deepEqual(command.output.join("\n").split("\n").slice(1, 4), [
+    "  acc-work-a  name unknown  usage unknown",
+    "Usage and sign-in checks are unknown because backend shared does not report them; update Dure on its host.",
+    "Profile directory names are read from this computer, so they are unknown for remote backend shared.",
+  ]);
 });
 
 test("a login an agent found signed out reads as signed out on any backend", async () => {
-  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" },
-    credentials: { "claude-work": "{}" } });
+  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" } });
   const result = { schemaVersion: 1, policy: null,
     profiles: [claudeProfile("acc-work-a", "credential-v2-work"), claudeProfile("acc-other", "credential-v2-other")],
     signedOut: [{ profile: claudeProfile("acc-work-a", "credential-v2-work"), signedOutAtMs: NOW - HOUR },
-      { profile: { providerId: "codex", credentialGeneration: "credential-v2-other" }, signedOutAtMs: NOW }] };
+      { profile: { providerId: "codex", credentialGeneration: "credential-v2-other" }, signedOutAtMs: NOW }],
+    // The backend's host still holds a login that looks valid.
+    logins: [{ credentialGeneration: "credential-v2-work", signedIn: true, usage: null }] };
   for (const kind of ["local", "ssh"]) {
-    const command = accountsCommand({ result, kind, home, environment, args: ["--json"] });
-    assert.equal(await command.run(), true);
-    assert.deepEqual(JSON.parse(command.output[0]).registeredAccounts.map(({ referenceId, signedIn }) =>
-      ({ referenceId, signedIn })), [
-      { referenceId: "acc-work-a", signedIn: false },
-      { referenceId: "acc-other", signedIn: null },
-    ], kind);
+    for (const capabilities of [["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY], ["account_recovery.v1"]]) {
+      const command = accountsCommand({ result: capabilities.length === 2 ? result
+        : { ...result, logins: undefined }, kind, home, environment, args: ["--json"], capabilities });
+      assert.equal(await command.run(), true);
+      assert.deepEqual(JSON.parse(command.output[0]).registeredAccounts.map(({ referenceId, signedIn }) =>
+        ({ referenceId, signedIn })), [
+        { referenceId: "acc-work-a", signedIn: false },
+        { referenceId: "acc-other", signedIn: null },
+      ], kind);
+    }
   }
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
   assert.match(human.output.join("\n"), /acc-work-a {2}name unknown {2}signed out · usage unknown/);
 });
 
-test("unreadable markers or usage caches leave the name or usage unknown", async () => {
+test("unreadable or ambiguous markers and malformed observations leave the name or usage unknown", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-work": "credential-v2-work", "claude-copy": "credential-v2-work" },
-    usage: { "claude-solo": "{not json" },
   });
   mkdirSync(join(home, ".dure", "accounts", "claude-solo"), { mode: 0o700 });
   writeFileSync(join(home, ".dure", "accounts", "claude-solo", ".dure-profile-generation-v1"),
     "credential-v2-solo");
   const result = { schemaVersion: 1, policy: null, profiles: [
-    claudeProfile("acc-solo", "credential-v2-solo"), claudeProfile("acc-work", "credential-v2-work")] };
+    claudeProfile("acc-solo", "credential-v2-solo"), claudeProfile("acc-work", "credential-v2-work")],
+  logins: [
+    { credentialGeneration: "credential-v2-solo", signedIn: "yes", usage: "full" },
+    { credentialGeneration: "credential-v2-work", signedIn: true, usage: servedUsage({
+      capturedAtMs: "now", fiveHour: { usedPercent: "42" }, weekly: served(30, "soon", NOW),
+      modelWeekly: [{ model: 7, ...served(100, NOW + HOUR, NOW) }, null],
+      otherWindows: "none", credits: "lots", usageResetsAvailable: -1.5,
+      lastCheck: { checkedAtMs: null, error: "x" } }) },
+  ] };
   const command = accountsCommand({ result, home, environment, args: ["--json"] });
   assert.equal(await command.run(), true);
-  assert.deepEqual(JSON.parse(command.output[0]).registeredAccounts.map(({ referenceId, profileName, usage }) =>
-    ({ referenceId, profileName, usage })), [
+  assert.deepEqual(JSON.parse(command.output[0]).registeredAccounts.map(({ referenceId, profileName, signedIn,
+    usage }) => ({ referenceId, profileName, signedIn, usage })), [
     // A marker without its terminating newline is incomplete.
-    { referenceId: "acc-solo", profileName: null, usage: null },
+    { referenceId: "acc-solo", profileName: null, signedIn: null, usage: null },
     // Two directories claiming one generation are ambiguous.
-    { referenceId: "acc-work", profileName: null, usage: null },
+    { referenceId: "acc-work", profileName: null, signedIn: true, usage: { fiveHour: null,
+      weekly: { usedPercent: 30, resetsAtMs: null, pace: null }, modelWeekly: [], otherWindows: [],
+      observedAtMs: null, credits: null, usageResetsAvailable: null, lastCheck: null } },
   ]);
 });
 
-test("a Claude login without credentials is listed as signed out with how to sign in again", async () => {
+test("a signed-out local login is shown with how to sign its profile directory in again", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-file": "credential-v2-file", "claude-keychain": "credential-v2-keychain",
-      "claude-out": "credential-v2-out", "claude-locked": "credential-v2-locked",
-      "claude-empty": "credential-v2-empty" },
-    credentials: { "claude-file": "{}", "claude-empty": "" },
-    // The cache outlives the sign-out; it must not read as quota to spend.
-    usage: { "claude-out": { captured_at: seconds(NOW - 3 * HOUR), rate_limits: {
-      seven_day: { used_percentage: 12, resets_at: seconds(NOW + 30 * HOUR) } } } },
+      "claude-out": "credential-v2-out", "claude-locked": "credential-v2-locked" },
   });
-  const accountsRoot = join(home, ".dure", "accounts");
-  // The backend launches Claude with the profile's real path, so Claude Code
-  // keys that run's Keychain item by it.
-  const service = (directory) => claudeKeychainService(realpathSync(join(accountsRoot, directory)));
-  const keychain = new Map([[service("claude-keychain"), "present"], [service("claude-locked"), "unknown"]]);
-  const lookups = [];
-  const keychainLookup = async (name) => { lookups.push(name); return keychain.get(name) ?? "absent"; };
   const result = { schemaVersion: 1, policy: null, profiles: [
     claudeProfile("acc-file", "credential-v2-file"), claudeProfile("acc-keychain", "credential-v2-keychain"),
     claudeProfile("acc-out", "credential-v2-out"), claudeProfile("acc-locked", "credential-v2-locked"),
-    claudeProfile("acc-empty", "credential-v2-empty"), claudeProfile("acc-unmatched", "credential-v2-elsewhere"),
+    claudeProfile("acc-unmatched", "credential-v2-elsewhere"),
+  ], logins: [
+    { credentialGeneration: "credential-v2-file", signedIn: true, usage: null },
+    { credentialGeneration: "credential-v2-keychain", signedIn: true, usage: null },
+    // The cache outlives the sign-out; it must not read as quota to spend.
+    { credentialGeneration: "credential-v2-out", signedIn: false, usage: servedUsage({
+      capturedAtMs: NOW - 3 * HOUR, weekly: served(12, NOW + 30 * HOUR, NOW - 3 * HOUR) }) },
+    // Only a confirmed absence is signed out.
+    { credentialGeneration: "credential-v2-locked", signedIn: null, usage: null },
   ] };
-  const human = accountsCommand({ result, home, environment, platform: "darwin", keychainLookup });
+  const human = accountsCommand({ result, home, environment });
   assert.equal(await human.run(), true);
   assert.equal(human.output.join("\n"), [
     "claude accounts on backend local (automatic recovery: not configured)",
@@ -448,7 +450,6 @@ test("a Claude login without credentials is listed as signed out with how to sig
     "  acc-keychain   claude-keychain  usage unknown",
     "  acc-out        claude-out       signed out · weekly 12% (resets in 1d 6h, 2.1%/day) · observed 3h ago",
     "  acc-locked     claude-locked    usage unknown",
-    "  acc-empty      claude-empty     usage unknown",
     "  acc-unmatched  name unknown     usage unknown",
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-out claude auth login",
@@ -456,38 +457,15 @@ test("a Claude login without credentials is listed as signed out with how to sig
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
     "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
   ].join("\n"));
-  // A credential file answers without reading the Keychain.
-  assert.deepEqual(lookups.sort(), ["claude-keychain", "claude-out", "claude-locked", "claude-empty"]
-    .map(service).sort());
-
-  const json = accountsCommand({ result, home, environment, args: ["--json"], platform: "darwin", keychainLookup });
+  const json = accountsCommand({ result, home, environment, args: ["--json"] });
   assert.equal(await json.run(), true);
   assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts.map(({ referenceId, signedIn }) =>
     ({ referenceId, signedIn })), [
     { referenceId: "acc-file", signedIn: true },
     { referenceId: "acc-keychain", signedIn: true },
     { referenceId: "acc-out", signedIn: false },
-    // Only a confirmed absence is signed out.
     { referenceId: "acc-locked", signedIn: null },
-    { referenceId: "acc-empty", signedIn: null },
     { referenceId: "acc-unmatched", signedIn: null },
-  ]);
-});
-
-test("outside macOS a Claude login is its profile's credential file", async () => {
-  const { home, environment } = localAccountsFixture({
-    profiles: { "claude-work": "credential-v2-work", "claude-out": "credential-v2-out" },
-    credentials: { "claude-work": "{}" },
-  });
-  const result = { schemaVersion: 1, policy: null, profiles: [
-    claudeProfile("acc-work", "credential-v2-work"), claudeProfile("acc-out", "credential-v2-out")] };
-  const command = accountsCommand({ result, home, environment });
-  assert.equal(await command.run(), true);
-  assert.deepEqual(command.output.join("\n").split("\n").slice(1, 5), [
-    "  acc-work  claude-work  usage unknown",
-    "  acc-out   claude-out   signed out · usage unknown",
-    "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
-    "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-out claude auth login",
   ]);
   // A Dure home outside HOME is named by its full path.
   const moved = localAccountsFixture({ profiles: { "claude-out": "credential-v2-out" } });
@@ -498,151 +476,31 @@ test("outside macOS a Claude login is its profile's credential file", async () =
     `  CLAUDE_CONFIG_DIR=${join(moved.home, ".dure", "accounts", "claude-out")} claude auth login`));
 });
 
-test("the Keychain item is named by the config directory's hash as Claude Code names it", () => {
-  // The same vector the app's native login check pins.
-  assert.equal(claudeKeychainService("/tmp/claude-work"), "Claude Code-credentials-bfc1769a");
-});
-
-test("a stored Claude credential that Claude Code does not log in with is signed out", async () => {
-  const { home, environment } = localAccountsFixture({
-    profiles: { "claude-stale": "credential-v2-stale", "claude-good": "credential-v2-good",
-      "claude-silent": "credential-v2-silent", "claude-locked": "credential-v2-locked",
-      "claude-unlocked": "credential-v2-unlocked", "claude-out": "credential-v2-out" },
-    credentials: { "claude-good": "{}", "claude-silent": "{}" },
-  });
-  const accountsRoot = join(home, ".dure", "accounts");
-  const launch = (directory) => realpathSync(join(accountsRoot, directory));
-  // The reported account: its Keychain item outlived its login.
-  const keychain = new Map([[claudeKeychainService(launch("claude-stale")), "present"],
-    [claudeKeychainService(launch("claude-locked")), "unknown"],
-    [claudeKeychainService(launch("claude-unlocked")), "unknown"]]);
-  const keychainLookup = async (name) => keychain.get(name) ?? "absent";
-  const answers = new Map([[launch("claude-stale"), false], [launch("claude-good"), true],
-    [launch("claude-locked"), false], [launch("claude-unlocked"), true]]);
-  const asked = [];
-  const authStatus = async (request) => {
-    asked.push(request);
-    if (request.configDirectory === launch("claude-silent")) throw new Error("no answer");
-    return answers.get(request.configDirectory);
+test("the login the backend serves is presented as the control plane's test table pins it", async () => {
+  const login = JSON.parse(readFileSync(new URL(
+    "../crates/dure-app/control-plane/testdata/registered-login-observation-v1.json", import.meta.url), "utf8"));
+  const result = { schemaVersion: 1, policy: null, profiles: [claudeProfile("acc-work", login.credentialGeneration)],
+    logins: [login] };
+  const now = 2_000_000_000_000;
+  const run = async (args) => {
+    const output = [];
+    assert.equal(await runRecoveryCommand(["get", "claude", ...args], {
+      resolveBackend: async () => ({ profile: { id: "shared", transport: { kind: "ssh" },
+        expected: { capabilities: [LOGIN_OBSERVATION_CAPABILITY] } }, transportOptions: {} }),
+      requestBackend: async () => ({ result }), output: (text) => output.push(text),
+      environment: {}, homeDirectory: "/nonexistent", now: () => now,
+    }), true);
+    return output.join("\n");
   };
-  const result = { schemaVersion: 1, policy: null, profiles: [
-    claudeProfile("acc-stale", "credential-v2-stale"), claudeProfile("acc-good", "credential-v2-good"),
-    claudeProfile("acc-silent", "credential-v2-silent"), claudeProfile("acc-locked", "credential-v2-locked"),
-    claudeProfile("acc-unlocked", "credential-v2-unlocked"), claudeProfile("acc-out", "credential-v2-out"),
-  ] };
-  const json = accountsCommand({ result, home, environment, args: ["--json"], platform: "darwin",
-    keychainLookup, authStatus });
-  assert.equal(await json.run(), true);
-  assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts.map(({ referenceId, signedIn }) =>
-    ({ referenceId, signedIn })), [
-    { referenceId: "acc-stale", signedIn: false },
-    { referenceId: "acc-good", signedIn: true },
-    // Without an answer the stored credential decides.
-    { referenceId: "acc-silent", signedIn: true },
-    // An unreadable store can be why Claude Code finds no login; only its
-    // "logged in" settles an unknown store.
-    { referenceId: "acc-locked", signedIn: null },
-    { referenceId: "acc-unlocked", signedIn: true },
-    { referenceId: "acc-out", signedIn: false },
-  ]);
-  // Claude Code is asked about the directory the backend launches with, in
-  // this command's environment and at its clock; a confirmed absence needs
-  // no question.
-  assert.deepEqual(asked.map(({ configDirectory }) => configDirectory).sort(),
-    ["claude-good", "claude-locked", "claude-silent", "claude-stale", "claude-unlocked"].map(launch).sort());
-  assert.ok(asked.every((request) => request.environment === environment && request.nowMs === NOW));
-
-  const human = accountsCommand({ result, home, environment, platform: "darwin", keychainLookup, authStatus });
-  assert.equal(await human.run(), true);
-  const lines = human.output.join("\n").split("\n");
-  assert.equal(lines[1], "  acc-stale     claude-stale     signed out · usage unknown");
-  assert.deepEqual(lines.slice(7, 10), [
-    "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
-    "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-stale claude auth login",
-    "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-out claude auth login",
-  ]);
-});
-
-/** A runner that answers `claude auth status --json` with one fixed result. */
-function authStatusRun(result) {
-  const calls = [];
-  return { calls, run: async (argv, options) => { calls.push({ argv, options }); return result; } };
-}
-
-test("Claude Code's auth status is read with the environment a launch on the profile gets", async () => {
-  const environment = { HOME: "/home/person", PATH: "/usr/bin", CLAUDE_CONFIG_DIR: "/elsewhere",
-    ANTHROPIC_CONFIG_DIR: "/elsewhere", CLAUDE_CODE_OAUTH_TOKEN: "ambient-token",
-    ANTHROPIC_API_KEY: "ambient-key", CLAUDE_CODE_USE_BEDROCK: "1" };
-  const { calls, run } = authStatusRun({ kind: "success", stdout: '{"loggedIn":true}', stderr: "" });
-  assert.equal(await claudeAuthStatus({ configDirectory: "/accounts/claude-work", environment,
-    nowMs: NOW, run }), true);
-  assert.deepEqual(calls[0].argv, ["claude", "auth", "status", "--json"]);
-  assert.deepEqual(calls[0].options.env, { HOME: "/home/person", PATH: "/usr/bin",
-    CLAUDE_CONFIG_DIR: "/accounts/claude-work", ANTHROPIC_CONFIG_DIR: "/accounts/claude-work" });
-  assert.ok(Number.isFinite(calls[0].options.timeoutMs));
-  // The caller's environment is not changed.
-  assert.equal(environment.CLAUDE_CODE_OAUTH_TOKEN, "ambient-token");
-});
-
-test("Claude Code's auth status reads a missing or timed-out login as signed out", async () => {
-  const status = (result) => claudeAuthStatus({ configDirectory: "/accounts/claude-work",
-    environment: {}, nowMs: NOW, run: authStatusRun(result).run });
-  const answer = (value, code) => code === undefined
-    ? { kind: "success", stdout: JSON.stringify(value), stderr: "" }
-    : { kind: "nonzero", code, stdout: JSON.stringify(value), stderr: "" };
-  // Claude Code exits 1 when it is not logged in.
-  assert.equal(await status(answer({ loggedIn: false, authMethod: "none" }, 1)), false);
-  assert.equal(await status(answer({ loggedIn: true, loginExpiresAt: null })), true);
-  assert.equal(await status(answer({ loggedIn: true,
-    loginExpiresAt: new Date(NOW + 2 * HOUR).toISOString() })), true);
-  // Past its refresh token's end the login cannot be renewed.
-  assert.equal(await status(answer({ loggedIn: true,
-    loginExpiresAt: new Date(NOW - MINUTE).toISOString() })), false);
-  assert.equal(await status(answer({ loggedIn: true, loginExpiresAt: "not a date" })), true);
-  // Anything else is no answer.
-  for (const result of [
-    answer({ loggedIn: false }, 2),
-    answer({ authMethod: "none" }),
-    answer(null),
-    { kind: "success", stdout: "Not logged in. Run claude auth login to authenticate.", stderr: "" },
-    { kind: "timeout", stdout: "", stderr: "" },
-    { kind: "unavailable", stdout: "", stderr: "" },
-    { kind: "nonzero", signal: "SIGKILL", stdout: "", stderr: "" },
-  ]) assert.equal(await status(result), undefined);
-});
-
-test.skipIf(process.platform === "win32")("the Claude Code on PATH answers for the profile directory", async () => {
-  const root = mkdtempSync(join(tmpdir(), "dure-claude-auth-status-"));
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  // Logged in only for claude-in, and only when the ambient selectors were removed.
-  writeFileSync(join(bin, "claude"), [
-    "#!/bin/sh",
-    '[ "$*" = "auth status --json" ] || exit 9',
-    'if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ "$ANTHROPIC_CONFIG_DIR" != "$CLAUDE_CONFIG_DIR" ]; then',
-    "  echo '{\"loggedIn\":true}'; exit 0",
-    "fi",
-    'case "$CLAUDE_CONFIG_DIR" in */claude-in) echo \'{"loggedIn":true}\'; exit 0;; esac',
-    "echo '{\"loggedIn\":false,\"authMethod\":\"none\"}'",
-    "exit 1",
-    "",
-  ].join("\n"), { mode: 0o755 });
-  const environment = { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`,
-    CLAUDE_CODE_OAUTH_TOKEN: "ambient-token", CLAUDE_CONFIG_DIR: join(root, "claude-in") };
-  assert.equal(await claudeAuthStatus({ configDirectory: join(root, "claude-in"), environment,
-    nowMs: NOW }), true);
-  assert.equal(await claudeAuthStatus({ configDirectory: join(root, "claude-out"), environment,
-    nowMs: NOW }), false);
-  assert.equal(await claudeAuthStatus({ configDirectory: join(root, "claude-out"),
-    environment: { PATH: join(root, "empty") }, nowMs: NOW }), undefined);
-});
-
-test("the status check removes the same Claude selectors a launch removes", () => {
-  const source = readFileSync("crates/dure-app/src/provider_credential_profile.rs", "utf8");
-  const list = (name) => [...source.match(new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`, "u"))[1]
-    .matchAll(/"([A-Z0-9_]+)"/gu)].map((match) => match[1]);
-  assert.deepEqual(CLAUDE_LAUNCH_STATE_ROOTS, list("CLAUDE_STATE_ROOTS"));
-  assert.deepEqual(CLAUDE_LAUNCH_ENVIRONMENT_REMOVALS, list("CLAUDE_SELECTED_ENVIRONMENT_REMOVALS"));
+  assert.equal((await run([])).split("\n")[1], "  acc-work  name unknown  signed out · weekly 40% " +
+    "(reset time unknown) · weekly Fable 100% (resets in 1m) · seven_day_lantern 3% (resets in 1m) · " +
+    "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)");
+  assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].usage, {
+    fiveHour: null, weekly: { usedPercent: 40, resetsAtMs: null, pace: null },
+    modelWeekly: [{ model: "Fable", usedPercent: 100, resetsAtMs: now + MINUTE, pace: null }],
+    otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: now + MINUTE, pace: null }],
+    observedAtMs: now - MINUTE, credits: { unlimited: true, balance: null }, usageResetsAvailable: 1,
+    lastCheck: { checkedAtMs: now, error: "claude_usage_rate_limited" } });
 });
 
 test("an invalid backend result is printed unchanged instead of summarized", async () => {
@@ -652,91 +510,71 @@ test("an invalid backend result is printed unchanged instead of summarized", asy
   assert.deepEqual(command.output.map((text) => JSON.parse(text)), [result]);
 });
 
-test("codex usage comes from the app's snapshot for any of the login's account IDs", async () => {
+test("codex usage is the backend's reading for any of the login's account IDs", async () => {
   const { home, environment } = localAccountsFixture({ profiles: { "codex-work": "credential-v2-codex" } });
-  writeFileSync(join(home, ".dure", "codex-usage-snapshots.json"), JSON.stringify({ schemaVersion: 1, snapshots: [
-    { credentialId: "acc-codex-old", capturedAt: seconds(NOW - 3 * HOUR), attemptedAt: seconds(NOW - 3 * HOUR),
-      error: null, rateLimits: [{ limitId: "codex", limitName: null, usedPercent: 80, usedPercentWeekly: 90,
-        resetsAt: seconds(NOW + HOUR), weeklyResetsAt: seconds(NOW + 50 * HOUR) }] },
-    // The latest successful snapshot is retained when a later probe fails.
-    { credentialId: "acc-codex-new", capturedAt: seconds(NOW - 5 * MINUTE), attemptedAt: seconds(NOW),
-      error: "codex_usage_probe_failed", rateLimits: [
-        { limitId: "codex-model", limitName: "Model", usedPercent: 99, usedPercentWeekly: null,
-          resetsAt: null, weeklyResetsAt: null },
-        { limitId: "codex", limitName: null, usedPercent: null, usedPercentWeekly: 27.5,
-          resetsAt: null, weeklyResetsAt: seconds(NOW + 26 * HOUR) }] },
-  ] }));
+  // The latest successful snapshot is retained when a later probe fails.
+  const captured = NOW - 5 * MINUTE;
   const result = { schemaVersion: 1, policy: null, profiles: [
-    { schemaVersion: 1, providerId: "codex", referenceId: "acc-codex-new", credentialGeneration: "credential-v2-codex" },
-    { schemaVersion: 1, providerId: "codex", referenceId: "acc-codex-old", credentialGeneration: "credential-v2-codex" },
-  ] };
-  const output = [];
-  assert.equal(await runRecoveryCommand(["get", "codex"], {
-    resolveBackend: async () => ({ profile: { id: "local", transport: { kind: "local" } }, transportOptions: {} }),
-    requestBackend: async () => ({ result }), output: (text) => output.push(text),
-    environment, homeDirectory: home, now: () => NOW,
-  }), true);
-  assert.equal(output.join("\n").split("\n")[1],
+    codexProfile("acc-codex-new", "credential-v2-codex"), codexProfile("acc-codex-old", "credential-v2-codex"),
+  ], logins: [{ credentialGeneration: "credential-v2-codex", signedIn: null, usage: servedUsage({
+    capturedAtMs: captured, weekly: served(27.5, NOW + 26 * HOUR, captured),
+    lastCheck: { checkedAtMs: NOW, error: "codex_usage_probe_failed" } }) }] };
+  const command = accountsCommand({ result, home, environment, provider: "codex" });
+  assert.equal(await command.run(), true);
+  assert.equal(command.output.join("\n").split("\n")[1],
     "  acc-codex-new  codex-work  weekly 28% (resets in 1d 2h, 4.7%/day) · observed 5m ago · " +
     "check failed <1m ago (codex_usage_probe_failed)");
 });
-
-function codexProfile(referenceId, credentialGeneration) {
-  return { schemaVersion: 1, providerId: "codex", referenceId, credentialGeneration };
-}
-
-function codexWeekly(usedPercentWeekly, weeklyResetsAt, credits) {
-  return [{ limitId: "codex", limitName: null, usedPercent: null, usedPercentWeekly,
-    resetsAt: null, weeklyResetsAt, credits }];
-}
 
 test("codex usage explains a full weekly window that keeps working and a failed account check", async () => {
   const { home, environment } = localAccountsFixture({ profiles: {
     "codex-full": "credential-v2-full", "codex-fresh": "credential-v2-fresh",
     "codex-signed-out": "credential-v2-signed-out", "codex-failing": "credential-v2-failing" } });
-  writeFileSync(join(home, ".dure", "codex-usage-snapshots.json"), JSON.stringify({ schemaVersion: 1, snapshots: [
-    // Codex reports only a weekly window; purchased credits continue past it.
-    { credentialId: "acc-full", capturedAt: seconds(NOW - 3 * MINUTE), attemptedAt: seconds(NOW - 3 * MINUTE),
-      error: null, rateLimitResetsAvailable: 2, rateLimits: codexWeekly(100, seconds(NOW + 110 * HOUR),
-        { hasCredits: true, unlimited: false, balance: "40147.9436810000" }) },
-    { credentialId: "acc-fresh", capturedAt: seconds(NOW - 3 * MINUTE), attemptedAt: seconds(NOW - 3 * MINUTE),
-      error: null, rateLimitResetsAvailable: 0, rateLimits: codexWeekly(1, seconds(NOW + 167 * HOUR),
-        { hasCredits: false, unlimited: false, balance: "0" }) },
-    // A profile that never produced a reading still reports why.
-    { credentialId: "acc-signed-out", capturedAt: null, attemptedAt: seconds(NOW - 2 * MINUTE),
-      error: "codex_usage_not_signed_in", rateLimits: [] },
-    // A later failure keeps the last reading and says the check failed.
-    { credentialId: "acc-failing", capturedAt: seconds(NOW - 3 * 24 * HOUR), attemptedAt: seconds(NOW - 2 * MINUTE),
-      error: "codex_usage_unavailable", rateLimitResetsAvailable: 1,
-      rateLimits: codexWeekly(0, seconds(NOW + 4 * 24 * HOUR), { hasCredits: true, unlimited: true, balance: null }) },
-  ] }));
+  const read = NOW - 3 * MINUTE;
+  const old = NOW - 3 * DAY;
   const result = { schemaVersion: 1, policy: null, profiles: [
     codexProfile("acc-full", "credential-v2-full"), codexProfile("acc-fresh", "credential-v2-fresh"),
     codexProfile("acc-signed-out", "credential-v2-signed-out"), codexProfile("acc-failing", "credential-v2-failing"),
+  ], logins: [
+    // Codex reports only a weekly window; purchased credits continue past it.
+    { credentialGeneration: "credential-v2-full", signedIn: null, usage: servedUsage({
+      capturedAtMs: read, weekly: served(100, NOW + 110 * HOUR, read),
+      credits: { unlimited: false, balance: 40147.943681 }, usageResetsAvailable: 2,
+      lastCheck: { checkedAtMs: read, error: null } }) },
+    { credentialGeneration: "credential-v2-fresh", signedIn: null, usage: servedUsage({
+      capturedAtMs: read, weekly: served(1, NOW + 167 * HOUR, read),
+      credits: { unlimited: false, balance: 0 }, usageResetsAvailable: 0,
+      lastCheck: { checkedAtMs: read, error: null } }) },
+    // A profile that never produced a reading still reports why, and the
+    // backend reads that check as signed out.
+    { credentialGeneration: "credential-v2-signed-out", signedIn: false, usage: servedUsage({
+      lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_not_signed_in" } }) },
+    // A later failure keeps the last reading and says the check failed.
+    { credentialGeneration: "credential-v2-failing", signedIn: null, usage: servedUsage({
+      capturedAtMs: old, weekly: served(0, NOW + 4 * DAY, old), credits: { unlimited: true, balance: null },
+      usageResetsAvailable: 1, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_unavailable" } }) },
   ] };
-  const run = (args) => {
-    const output = [];
-    return runRecoveryCommand(["get", "codex", ...args], {
-      resolveBackend: async () => ({ profile: { id: "local", transport: { kind: "local" } }, transportOptions: {} }),
-      requestBackend: async () => ({ result }), output: (text) => output.push(text),
-      environment, homeDirectory: home, now: () => NOW,
-    }).then((ok) => { assert.equal(ok, true); return output.join("\n"); });
+  const run = async (args) => {
+    const command = accountsCommand({ result, home, environment, args, provider: "codex" });
+    assert.equal(await command.run(), true);
+    return command.output.join("\n");
   };
-  assert.deepEqual((await run([])).split("\n").slice(1, 5), [
+  assert.deepEqual((await run([])).split("\n").slice(1, 7), [
     "  acc-full        codex-full        weekly 100% (resets in 4d 14h) · credits 40,147.94 · usage resets 2 · observed 3m ago",
     "  acc-fresh       codex-fresh       weekly 1% (resets in 6d 23h) · observed 3m ago",
-    "  acc-signed-out  codex-signed-out  usage unknown · check failed 2m ago (not signed in)",
+    "  acc-signed-out  codex-signed-out  signed out · usage unknown · check failed 2m ago (not signed in)",
     "  acc-failing     codex-failing     weekly 0% (resets in 4d) · unlimited credits · usage resets 1 · observed 3d ago · " +
       "check failed 2m ago (codex_usage_unavailable)",
+    "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
+    "  CODEX_HOME=~/.dure/accounts/codex-signed-out codex login",
   ]);
   const usage = JSON.parse(await run(["--json"])).registeredAccounts.map((account) => account.usage);
   assert.deepEqual(usage[0], { fiveHour: null,
-    weekly: { usedPercent: 100, resetsAtMs: seconds(NOW + 110 * HOUR) * 1000, pace: null },
+    weekly: { usedPercent: 100, resetsAtMs: NOW + 110 * HOUR, pace: null },
     modelWeekly: [], otherWindows: [],
-    observedAtMs: seconds(NOW - 3 * MINUTE) * 1000, credits: { unlimited: false, balance: 40147.943681 },
-    usageResetsAvailable: 2, lastCheck: { checkedAtMs: seconds(NOW - 3 * MINUTE) * 1000, error: null } });
+    observedAtMs: read, credits: { unlimited: false, balance: 40147.943681 },
+    usageResetsAvailable: 2, lastCheck: { checkedAtMs: read, error: null } });
   assert.deepEqual(usage[2], { fiveHour: null, weekly: null, modelWeekly: [], otherWindows: [],
     observedAtMs: null, credits: null,
-    usageResetsAvailable: null, lastCheck: { checkedAtMs: seconds(NOW - 2 * MINUTE) * 1000,
-      error: "codex_usage_not_signed_in" } });
+    usageResetsAvailable: null, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_not_signed_in" } });
 });
