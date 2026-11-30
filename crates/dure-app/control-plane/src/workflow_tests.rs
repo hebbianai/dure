@@ -71,6 +71,7 @@ mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
 mod managed_create_reconcile_tests;
+mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_session_lookup_tests;
 mod orchestration_completion_tests;

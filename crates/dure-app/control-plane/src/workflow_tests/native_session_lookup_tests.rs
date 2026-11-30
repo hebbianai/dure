@@ -2,7 +2,13 @@ use super::*;
 
 const OPERATION: &str = "agent_runtime.native_session.resolve.v1";
 
-async fn seed_native_owner(state: &ServiceState, agent: &str, session: &str, workspace: &str) {
+/// Binds `agent` to the Hmux Session `session` in `workspace`.
+pub(super) async fn seed_native_owner(
+    state: &ServiceState,
+    agent: &str,
+    session: &str,
+    workspace: &str,
+) {
     let project_id = ProjectIdV1::new("lookup-project").unwrap();
     let workspace_id = WorkspaceIdV1::new("lookup-workspace").unwrap();
     state

@@ -49,8 +49,19 @@ export function readMessageTracking(file) {
   return value;
 }
 
+const MESSAGE_SENDER_CAPABILITY = "orchestration.interaction.sender_v1";
+
+/** Who the message is sent for, as this CLI knows it: the exact Session it
+ * runs in and the --from label. A backend that records senders resolves the
+ * Session to its Agent itself; an older one is sent neither. */
+function senderClaim(backend, { session, label } = {}) {
+  if (backend?.profile?.expected?.capabilities?.includes(MESSAGE_SENDER_CAPABILITY) !== true) return undefined;
+  const claim = { ...(session ? { session } : {}), ...(label !== undefined ? { label } : {}) };
+  return Object.keys(claim).length ? claim : undefined;
+}
+
 /** The file retains only the exact read authority, never a second delivery state machine. */
-export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
+export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
   const report = await querySession({ action: "show", ...target, backend, hmuxCommand });
   const live = report.session;
   // An exited Session keeps its exact generation but can no longer resolve a message context.
@@ -78,11 +89,13 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   fs.writeFileSync(receiptPath, JSON.stringify({ apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query }), { flag: "wx", mode: 0o600 });
   const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId,
     receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries } });
+  const claim = senderClaim(backend, sender);
   let failure;
   try {
     const receipt = await request(backend, "interaction.message.open.exact-session", {
       schemaVersion: 1, session, expectedEndpointRef: context.endpointFence.endpointRef,
       idempotencyKey: interactionId, interactionId, title, descriptionMarkdown: text, openedAtMs: Date.now(),
+      ...(claim ? { sender: claim } : {}),
     });
     return accepted(receipt.deliveries);
   } catch (error) {
