@@ -14,7 +14,6 @@ export const design: Record<string, string> = {
 	"design.pinpoint.openMyApp": "Ouvrir mon app et pointer…",
 	"design.browser.title": "Sélectionner un élément dans mon app",
 	"design.capture.target.noRecentConversation": "Vérifiez la cible — aucune conversation récente",
-	"design.capture.target.lastAgent": "Envoi à l'agent avec lequel vous avez parlé en dernier",
 	"design.capture.redesignAsMockup": "Redessiner en maquette",
 	"design.mockupReview.title": "Revue de maquette",
 	"design.prompt.viewport": "viewport",
