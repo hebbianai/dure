@@ -5,18 +5,55 @@
 //! (GIT_INDEX_FILE)에만 적용한다.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use dure_source_control::{
-    is_argv_safe_sha, log_arguments, parse_log, parse_raw_numstat, Commit, FileChange,
+    is_argv_safe_sha, log_arguments, parse_log, parse_raw_numstat, Budget, Commit, FileChange,
+    GitReader,
 };
 use serde::Serialize;
-
-use crate::gitx::run_git;
 
 #[path = "diff_index.rs"]
 mod index;
 use index::DiffIndex;
+
+/// 진단 한 번(공개 함수 하나)이 쓸 수 있는 전체 시간. 멈춘 git 이 스레드를
+/// 영원히 붙잡지 않게 하는 상한이지, 큰 저장소를 자르려는 값이 아니다.
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// git 명령 하나가 내놓을 수 있는 바이트. 리뷰 패널은 패치 전체를 한 번에
+/// 그리므로, 이보다 큰 diff 는 어차피 사람이 읽을 수 없다.
+const READ_OUTPUT_LIMIT: usize = 128 * 1024 * 1024;
+
+/// 이 모듈의 모든 git 은 게이트웨이와 같은 강화된 reader 로 돈다. 저장소의
+/// 설정(fsmonitor·hooks·외부 diff·서명 표시)이 읽기 한 번에 프로그램을 띄우지
+/// 못한다 — 폰이 이 읽기를 부탁하기 때문이다.
+fn reader(directory: &str) -> GitReader {
+    GitReader::new(directory, Budget::new(READ_TIMEOUT, READ_OUTPUT_LIMIT))
+}
+
+/// git 의 답, 아니면 실패. reader 자신의 한계(시간·크기·git 없음)는
+/// `git_read:<code>` 로 가서 diff 패널과 폰이 각자의 말로 옮기고
+/// (`src/lib/scm/diff/gitReadFailure.ts`), git 이 거절한 경우는 git 의 말이
+/// 그대로 간다.
+fn read(git: &GitReader, arguments: &[&str]) -> Result<String, String> {
+    git.read(arguments).map_err(|failure| failure.to_string())
+}
+
+/// `path` 를 실제 worktree root 로 정규화하고, 그 root 에서 도는 reader 를
+/// 돌려준다. 한 진단의 모든 명령이 같은 시간 예산을 나눠 쓴다. 저장소가 아닌
+/// 폴더와 사라진 폴더는 git 의 말이 아니라 `git_read:not_versioned` /
+/// `git_read:directory_missing` 으로 가서, 화면과 폰이 번역된 한 문장으로 말한다.
+fn rooted(path: &str) -> Result<(GitReader, String), String> {
+    if path.trim().is_empty() {
+        return Err("No working directory is available for the diff".to_string());
+    }
+    let git = reader(path).root().map_err(|failure| failure.to_string())?;
+    let root = git.directory().to_string_lossy().into_owned();
+    Ok((git, root))
+}
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -60,19 +97,11 @@ pub struct CapturedReviewTarget {
 /// 정규화한다. 이후 diff 명령은 모두 root에서 실행되어 cwd가 하위 디렉터리여도
 /// 저장소 전체의 tracked/untracked 변경을 빠뜨리지 않는다.
 pub(crate) fn resolve_worktree_root(path: &str) -> Result<String, String> {
-    if path.trim().is_empty() {
-        return Err("No working directory is available for the diff".to_string());
-    }
-    let root = run_git(path, &["rev-parse", "--path-format=absolute", "--show-toplevel"])?;
-    let root = root.trim_end_matches(['\r', '\n']);
-    if root.is_empty() {
-        return Err("Could not find the Git worktree root".to_string());
-    }
-    Ok(root.to_string())
+    rooted(path).map(|(_, root)| root)
 }
 
-fn resolve_worktree_git_dir(worktree: &str) -> Result<String, String> {
-    let git_dir = run_git(worktree, &["rev-parse", "--absolute-git-dir"])?;
+fn resolve_worktree_git_dir(git: &GitReader) -> Result<String, String> {
+    let git_dir = read(git, &["rev-parse", "--absolute-git-dir"])?;
     let git_dir = git_dir.trim_end_matches(['\r', '\n']);
     if git_dir.is_empty() {
         return Err("Could not find the Git worktree identity".to_string());
@@ -83,10 +112,10 @@ fn resolve_worktree_git_dir(worktree: &str) -> Result<String, String> {
 /// 리뷰를 처음 열 때만 움직이는 ref를 해석한다. 이후 조회는 저장된
 /// `base_commit_sha`를 직접 사용하므로 main/origin/main 이동을 따라가지 않는다.
 pub fn capture_review_target(path: &str) -> Result<CapturedReviewTarget, String> {
-    let worktree_path = resolve_worktree_root(path)?;
-    let worktree_git_dir = resolve_worktree_git_dir(&worktree_path)?;
-    let (base_ref, base_commit_sha) = resolve_base(&worktree_path, None)?;
-    let head_commit_sha = run_git(&worktree_path, &["rev-parse", "--verify", "HEAD^{commit}"])?
+    let (git, worktree_path) = rooted(path)?;
+    let worktree_git_dir = resolve_worktree_git_dir(&git)?;
+    let (base_ref, base_commit_sha) = resolve_base(&git, None)?;
+    let head_commit_sha = read(&git, &["rev-parse", "--verify", "HEAD^{commit}"])?
         .trim()
         .to_string();
     if head_commit_sha.is_empty() {
@@ -104,25 +133,28 @@ pub fn capture_review_target(path: &str) -> Result<CapturedReviewTarget, String>
 fn validate_captured_worktree(
     worktree_path: &str,
     worktree_git_dir: &str,
-) -> Result<(), String> {
-    let current_root = resolve_worktree_root(worktree_path)
+) -> Result<GitReader, String> {
+    let (git, current_root) = rooted(worktree_path)
         .map_err(|error| format!("The review worktree is unavailable: {error}"))?;
     if current_root != worktree_path {
         return Err(format!(
             "The review worktree path changed: {worktree_path} → {current_root}"
         ));
     }
-    let current_git_dir = resolve_worktree_git_dir(&current_root)
+    let current_git_dir = resolve_worktree_git_dir(&git)
         .map_err(|error| format!("The review worktree is unavailable: {error}"))?;
     if current_git_dir != worktree_git_dir {
         return Err("The review worktree identity no longer matches".to_string());
     }
-    Ok(())
+    Ok(git)
 }
 
 /// 워크트리 브랜치의 diff 기준선이 될 기본 브랜치를 찾는다.
-fn detect_base_ref(worktree: &str) -> Result<String, String> {
-    if let Ok(head) = run_git(worktree, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
+fn detect_base_ref(git: &GitReader) -> Result<String, String> {
+    if let Ok(head) = read(
+        git,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) {
         let head = head.trim();
         if let Some(short) = head.strip_prefix("refs/remotes/") {
             if !short.is_empty() {
@@ -132,7 +164,7 @@ fn detect_base_ref(worktree: &str) -> Result<String, String> {
     }
     for cand in ["origin/main", "origin/master", "main", "master"] {
         let spec = format!("{cand}^{{commit}}");
-        if run_git(worktree, &["rev-parse", "--verify", "--quiet", &spec]).is_ok() {
+        if read(git, &["rev-parse", "--verify", "--quiet", &spec]).is_ok() {
             return Ok(cand.to_string());
         }
     }
@@ -150,28 +182,30 @@ struct BaseCache {
 /// worktree별 base 탐지·merge-base 캐시. HEAD/base sha가 그대로면 재계산하지
 /// 않는다 — 폴링 tier(A2)가 워크트리마다 주기 호출해도 스폰 수가 상수로
 /// 남게. 락은 캐시 조회/갱신 동안만 잡고 git 스폰 중엔 풀어 둔다.
-static BASE_CACHE: LazyLock<Mutex<HashMap<String, BaseCache>>> =
+static BASE_CACHE: LazyLock<Mutex<HashMap<PathBuf, BaseCache>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// candidate base ref로 HEAD·base sha를 한 번의 스폰으로 읽고, 캐시가
 /// 유효하면 merge-base 재계산을 건너뛴다.
-fn resolve_with_ref(worktree: &str, base_ref: &str) -> Result<(String, String), String> {
+fn resolve_with_ref(git: &GitReader, base_ref: &str) -> Result<(String, String), String> {
     let spec = format!("{base_ref}^{{commit}}");
-    let out = run_git(worktree, &["rev-parse", "HEAD", &spec])?;
+    let out = read(git, &["rev-parse", "HEAD", &spec])?;
     let mut lines = out.lines();
     let head_sha = lines.next().unwrap_or("").trim().to_string();
     let base_sha = lines.next().unwrap_or("").trim().to_string();
     if head_sha.is_empty() || base_sha.is_empty() {
         return Err(format!("rev-parse HEAD/{base_ref} returned an empty result"));
     }
-    if let Some(e) = BASE_CACHE.lock().unwrap().get(worktree) {
+    if let Some(e) = BASE_CACHE.lock().unwrap().get(git.directory()) {
         if e.base_ref == base_ref && e.head_sha == head_sha && e.base_sha == base_sha {
             return Ok((e.base_ref.clone(), e.merge_base.clone()));
         }
     }
-    let merge_base = run_git(worktree, &["merge-base", &base_sha, &head_sha])?.trim().to_string();
+    let merge_base = read(git, &["merge-base", &base_sha, &head_sha])?
+        .trim()
+        .to_string();
     BASE_CACHE.lock().unwrap().insert(
-        worktree.to_string(),
+        git.directory().to_path_buf(),
         BaseCache {
             base_ref: base_ref.to_string(),
             base_sha,
@@ -182,51 +216,55 @@ fn resolve_with_ref(worktree: &str, base_ref: &str) -> Result<(String, String), 
     Ok((base_ref.to_string(), merge_base))
 }
 
-fn resolve_base(worktree: &str, base_ref: Option<&str>) -> Result<(String, String), String> {
+fn resolve_base(git: &GitReader, base_ref: Option<&str>) -> Result<(String, String), String> {
     let explicit = base_ref.filter(|b| !b.trim().is_empty()).map(|b| b.trim().to_string());
-    let candidate = match &explicit {
-        Some(b) => b.clone(),
-        None => match BASE_CACHE.lock().unwrap().get(worktree) {
-            Some(e) => e.base_ref.clone(),
-            None => detect_base_ref(worktree)?,
-        },
+    let cached = BASE_CACHE
+        .lock()
+        .unwrap()
+        .get(git.directory())
+        .map(|e| e.base_ref.clone());
+    let candidate = match (&explicit, cached) {
+        (Some(b), _) => b.clone(),
+        (None, Some(cached)) => cached,
+        (None, None) => detect_base_ref(git)?,
     };
-    match resolve_with_ref(worktree, &candidate) {
+    match resolve_with_ref(git, &candidate) {
         Ok(v) => Ok(v),
         // 캐시된 ref가 사라졌을 수 있다(리모트 변경 등) — 한 번 재탐지.
         Err(e) if explicit.is_none() => {
-            BASE_CACHE.lock().unwrap().remove(worktree);
-            let fresh = detect_base_ref(worktree)?;
+            BASE_CACHE.lock().unwrap().remove(git.directory());
+            let fresh = detect_base_ref(git)?;
             if fresh == candidate {
                 return Err(e);
             }
-            resolve_with_ref(worktree, &fresh)
+            resolve_with_ref(git, &fresh)
         }
         Err(e) => Err(e),
     }
 }
 
-fn stat_files(idx: &DiffIndex, worktree: &str, merge_base: &str) -> Result<Vec<FileChange>, String> {
-    let out = idx.git(worktree, &["diff", "--raw", "--numstat", "-z", "-M", merge_base])?;
+fn stat_files(
+    idx: &DiffIndex,
+    git: &GitReader,
+    merge_base: &str,
+) -> Result<Vec<FileChange>, String> {
+    let out = idx.read(git, &["diff", "--raw", "--numstat", "-z", "-M", merge_base])?;
     Ok(parse_raw_numstat(&out))
 }
 
 fn stat_files_between(
     idx: &DiffIndex,
-    worktree: &str,
+    git: &GitReader,
     base: &str,
     head: &str,
 ) -> Result<Vec<FileChange>, String> {
-    let out = idx.git(
-        worktree,
-        &["diff", "--raw", "--numstat", "-z", "-M", base, head],
-    )?;
+    let out = idx.read(git, &["diff", "--raw", "--numstat", "-z", "-M", base, head])?;
     Ok(parse_raw_numstat(&out))
 }
 
-fn branch_divergence(worktree: &str, base_ref: &str) -> Result<(u32, u32), String> {
+fn branch_divergence(git: &GitReader, base_ref: &str) -> Result<(u32, u32), String> {
     let range = format!("HEAD...{base_ref}");
-    let out = run_git(worktree, &["rev-list", "--left-right", "--count", &range])?;
+    let out = read(git, &["rev-list", "--left-right", "--count", &range])?;
     let mut counts = out.split_whitespace();
     let ahead = counts
         .next()
@@ -242,19 +280,23 @@ fn branch_divergence(worktree: &str, base_ref: &str) -> Result<(u32, u32), Strin
     Ok((ahead, behind))
 }
 
-fn full_diff(idx: &DiffIndex, worktree: &str, merge_base: &str) -> Result<String, String> {
-    idx.git(worktree, &["diff", "--no-color", "--no-ext-diff", "-M", merge_base])
+fn full_diff(idx: &DiffIndex, git: &GitReader, merge_base: &str) -> Result<String, String> {
+    idx.read(
+        git,
+        &["diff", "--no-color", "--no-ext-diff", "-M", merge_base],
+    )
 }
 
 /// Advisory fork-point statistics. Only untracked files need a private index;
 /// every read observes current Git state rather than caching worktree results.
 pub fn agent_diff_stat(worktree: &str, base_ref: Option<&str>) -> Result<AgentDiffStat, String> {
-    let (base_ref, merge_base) = resolve_base(worktree, base_ref)?;
-    let idx = DiffIndex::observe(worktree)?;
-    let files = stat_files(&idx, worktree, &merge_base)?;
-    let committed_files = stat_files_between(&idx, worktree, &merge_base, "HEAD")?;
-    let worktree_files = stat_files(&idx, worktree, "HEAD")?;
-    let (ahead, behind) = branch_divergence(worktree, &base_ref)?;
+    let (git, _) = rooted(worktree)?;
+    let (base_ref, merge_base) = resolve_base(&git, base_ref)?;
+    let idx = DiffIndex::observe(&git)?;
+    let files = stat_files(&idx, &git, &merge_base)?;
+    let committed_files = stat_files_between(&idx, &git, &merge_base, "HEAD")?;
+    let worktree_files = stat_files(&idx, &git, "HEAD")?;
+    let (ahead, behind) = branch_divergence(&git, &base_ref)?;
     Ok(AgentDiffStat {
         base_ref,
         merge_base,
@@ -273,18 +315,20 @@ pub fn agent_diff_stat(worktree: &str, base_ref: Option<&str>) -> Result<AgentDi
 /// 화면에서 그 둘이 나란히 서 있다. argv 와 해석은 게이트웨이와 같은
 /// `dure_source_control` 의 것이다.
 pub fn agent_commits(worktree: &str, base_ref: Option<&str>) -> Result<Vec<Commit>, String> {
-    let (_, merge_base) = resolve_base(worktree, base_ref)?;
+    let (git, _) = rooted(worktree)?;
+    let (_, merge_base) = resolve_base(&git, base_ref)?;
     let range = format!("{merge_base}..HEAD");
-    let out = run_git(worktree, &log_arguments(&range))?;
+    let out = read(&git, &log_arguments(&range))?;
     Ok(parse_log(&out).commits)
 }
 
 /// full unified diff (파일별 표시는 프론트의 splitUnifiedDiff가 담당한다 —
 /// 한 스냅샷에서 나온 diff를 쪼개야 파일 목록과 내용이 항상 일치한다).
 pub fn agent_diff(worktree: &str, base_ref: Option<&str>) -> Result<String, String> {
-    let (_, merge_base) = resolve_base(worktree, base_ref)?;
-    let idx = DiffIndex::create(worktree)?;
-    full_diff(&idx, worktree, &merge_base)
+    let (git, _) = rooted(worktree)?;
+    let (_, merge_base) = resolve_base(&git, base_ref)?;
+    let idx = DiffIndex::create(&git)?;
+    full_diff(&idx, &git, &merge_base)
 }
 
 /// 패널 새로고침용: 같은 DiffIndex에서 stat과 full diff를 함께 얻는다.
@@ -295,11 +339,11 @@ pub fn agent_diff_review(
     worktree: &str,
     base_ref: Option<&str>,
 ) -> Result<AgentDiffReview, String> {
-    let worktree_path = resolve_worktree_root(worktree)?;
-    let (base_ref, merge_base) = resolve_base(&worktree_path, base_ref)?;
-    let idx = DiffIndex::create(&worktree_path)?;
-    let files = stat_files(&idx, &worktree_path, &merge_base)?;
-    let diff = full_diff(&idx, &worktree_path, &merge_base)?;
+    let (git, worktree_path) = rooted(worktree)?;
+    let (base_ref, merge_base) = resolve_base(&git, base_ref)?;
+    let idx = DiffIndex::create(&git)?;
+    let files = stat_files(&idx, &git, &merge_base)?;
+    let diff = full_diff(&idx, &git, &merge_base)?;
     Ok(AgentDiffReview { worktree_path, base_ref, merge_base, files, diff })
 }
 
@@ -325,24 +369,27 @@ pub struct AgentCommitDetail {
 /// `commit` 은 커밋 목록이 내놓은 짧은 sha 다. [`is_argv_safe_sha`] 가 16진수인
 /// 것을 증명한 뒤에야 argv 가 된다 — 16진수는 플래그도 경로도 범위도 될 수 없다.
 pub fn agent_commit_detail(worktree: &str, commit: &str) -> Result<AgentCommitDetail, String> {
-    let worktree_path = resolve_worktree_root(worktree)?;
+    let (git, _) = rooted(worktree)?;
     if !is_argv_safe_sha(commit) {
         return Err("Invalid commit identifier".to_string());
     }
     // 이 저장소에 정말 있는 커밋인지 git 이 판정한다. 없으면 아래 두 읽기가
     // 각각 다른 실패를 내는데, 사람에게는 한 사실("그 커밋이 없다")이다.
-    let short_sha = run_git(
-        &worktree_path,
+    let short_sha = read(
+        &git,
         &["rev-parse", "--short", "--verify", "--quiet", &format!("{commit}^{{commit}}")],
     )
     .map_err(|_| "Could not find that commit".to_string())?
     .trim()
     .to_string();
 
-    let body = run_git(&worktree_path, &["log", "-1", "--no-color", "--format=%b", &short_sha])?;
+    let body = read(
+        &git,
+        &["log", "-1", "--no-color", "--format=%b", &short_sha],
+    )?;
     let body = body.trim_end();
-    let files = parse_raw_numstat(&run_git(
-        &worktree_path,
+    let files = parse_raw_numstat(&read(
+        &git,
         &[
             "show",
             "--format=",
@@ -398,13 +445,13 @@ pub fn agent_file_diff(
     path: &str,
     commit: Option<&str>,
 ) -> Result<AgentFileDiff, String> {
-    let worktree_path = resolve_worktree_root(worktree)?;
+    let (git, _) = rooted(worktree)?;
     let Some(commit) = commit else {
-        let (_, merge_base) = resolve_base(&worktree_path, base_ref)?;
+        let (_, merge_base) = resolve_base(&git, base_ref)?;
         // 목록과 본문이 같은 임시 index 에서 나온다. 두 번 만들면 그 사이에
         // 저장된 파일이 목록에는 없고 본문에는 있는 상태가 만들어진다.
-        let idx = DiffIndex::create(&worktree_path)?;
-        let file = pick_listed(stat_files(&idx, &worktree_path, &merge_base)?, path)?;
+        let idx = DiffIndex::create(&git)?;
+        let file = pick_listed(stat_files(&idx, &git, &merge_base)?, path)?;
         let Some(file) = file else {
             return Ok(binary_file_diff(path));
         };
@@ -422,7 +469,7 @@ pub fn agent_file_diff(
         if let Some(old) = file.old_path.as_deref() {
             args.push(old);
         }
-        let patch = idx.git(&worktree_path, &args)?;
+        let patch = idx.read(&git, &args)?;
         return Ok(AgentFileDiff {
             path: file.path,
             patch: Some(patch),
@@ -436,8 +483,8 @@ pub fn agent_file_diff(
     // 커밋 하나 안의 변경. `--format=` 은 메시지를 본문 밖에 둔다 — 화면은
     // 이미 목록에서 그것을 받았고, 여기 실으면 코드로 그려지는 자리 맨 위에
     // 저장소의 산문이 놓인다.
-    let listed = parse_raw_numstat(&run_git(
-        &worktree_path,
+    let listed = parse_raw_numstat(&read(
+        &git,
         &[
             "show",
             "--format=",
@@ -465,7 +512,7 @@ pub fn agent_file_diff(
     if let Some(old) = file.old_path.as_deref() {
         args.push(old);
     }
-    let patch = run_git(&worktree_path, &args)?;
+    let patch = read(&git, &args)?;
     Ok(AgentFileDiff {
         path: file.path,
         patch: Some(patch),
@@ -504,22 +551,19 @@ pub fn agent_diff_review_at_target(
     base_ref: &str,
     base_commit_sha: &str,
 ) -> Result<AgentDiffReview, String> {
-    validate_captured_worktree(worktree_path, worktree_git_dir)?;
+    let git = validate_captured_worktree(worktree_path, worktree_git_dir)?;
     let base_spec = format!("{base_commit_sha}^{{commit}}");
-    let resolved_base = run_git(
-        worktree_path,
-        &["rev-parse", "--verify", "--quiet", &base_spec],
-    )
-    .map_err(|_| "Could no longer find the review base commit".to_string())?
-    .trim()
-    .to_string();
+    let resolved_base = read(&git, &["rev-parse", "--verify", "--quiet", &base_spec])
+        .map_err(|_| "Could no longer find the review base commit".to_string())?
+        .trim()
+        .to_string();
     if resolved_base != base_commit_sha {
         return Err("The review base commit identity does not match".to_string());
     }
 
-    let idx = DiffIndex::create(worktree_path)?;
-    let files = stat_files(&idx, worktree_path, base_commit_sha)?;
-    let diff = full_diff(&idx, worktree_path, base_commit_sha)?;
+    let idx = DiffIndex::create(&git)?;
+    let files = stat_files(&idx, &git, base_commit_sha)?;
+    let diff = full_diff(&idx, &git, base_commit_sha)?;
     Ok(AgentDiffReview {
         worktree_path: worktree_path.to_string(),
         base_ref: base_ref.to_string(),
@@ -536,6 +580,7 @@ mod observation_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gitx::run_git;
     use std::fs;
     use std::path::Path;
     use std::process::Command;
@@ -948,11 +993,64 @@ mod tests {
         .is_err());
     }
 
+    /// 저장소가 아닌 폴더와 사라진 폴더는 git 의 말이 아니라 화면과 폰이
+    /// 번역하는 이름으로 간다 — git 은 자기 문장을 로케일마다 다르게 쓴다.
     #[test]
     fn review_rejects_non_git_and_empty_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(agent_diff_review(dir.path().to_str().unwrap(), None).is_err());
+        let plain = dir.path().to_str().unwrap();
+        assert_eq!(
+            agent_diff_review(plain, None).unwrap_err(),
+            "git_read:not_versioned"
+        );
+        assert_eq!(
+            agent_diff_stat(plain, None).unwrap_err(),
+            "git_read:not_versioned"
+        );
+        let gone = dir.path().join("gone");
+        assert_eq!(
+            agent_diff_review(gone.to_str().unwrap(), None).unwrap_err(),
+            "git_read:directory_missing"
+        );
         assert!(agent_diff_review("  ", None).is_err());
+    }
+
+    /// A repository can name a program in its own config and have a mere read
+    /// run it. `core.fsmonitor` is consulted whenever the index carries its
+    /// extension, which any ordinary `git status` by the owner leaves behind.
+    /// The phone asks the desktop for these reads, so they must not run it.
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_cannot_make_a_diff_read_run_its_own_program() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let repo = test_repo();
+        let p = repo.path();
+        let outside = tempfile::tempdir().expect("tempdir");
+        let sentinel = outside.path().join("fsmonitor-ran");
+        let hook = outside.path().join("hook.sh");
+        fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch {}\nexit 1\n", sentinel.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        git(p, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        git(p, &["status", "--porcelain"]);
+        assert!(
+            sentinel.exists(),
+            "precondition: an ordinary read runs the hook"
+        );
+        fs::remove_file(&sentinel).unwrap();
+
+        agent_diff_stat(wt(&repo), None).expect("stat");
+        agent_diff_review(wt(&repo), None).expect("review");
+        agent_file_diff(wt(&repo), None, "a.txt", None).expect("file diff");
+
+        assert!(
+            !sentinel.exists(),
+            "the repository's own program ran during a diff read"
+        );
     }
 
     #[test]

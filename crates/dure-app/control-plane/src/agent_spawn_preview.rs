@@ -37,6 +37,8 @@ struct AgentSpawnPreviewBody {
     parent_agent: Option<AgentSpawnParentAgentV1>,
     #[serde(default)]
     send_delivery: Option<AgentSpawnSendDeliveryV1>,
+    #[serde(default)]
+    agent_name_supplied: bool,
 }
 
 /// The interface a workflow agent step asks for, where no app states a
@@ -158,6 +160,7 @@ pub(super) async fn preview_agent_spawn(
         parent: incoming.parent,
         parent_agent: incoming.parent_agent,
         send_delivery: incoming.send_delivery,
+        agent_name_supplied: incoming.agent_name_supplied,
     };
     state
         .credential_profiles

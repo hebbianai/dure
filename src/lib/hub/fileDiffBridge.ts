@@ -21,6 +21,7 @@
 
 import { t } from "@/lib/i18n";
 import type { SessionLocation } from "@/lib/hub/gitStatusBridge";
+import { gitReadErrorMessage } from "@/lib/scm/diff/gitReadFailure";
 
 /** What the host hands over when a phone taps a row. */
 export interface HubFileDiffDispatch {
@@ -170,7 +171,7 @@ async function replyFor(
 		// The backend's own sentence, not a rewrite of it: "no such path in this
 		// comparison" and "this is not a repository" send somebody to different
 		// places, and the reader is the only side that knows which one it was.
-		return { path: dispatch.path, detail: reasonOf(error) };
+		return { path: dispatch.path, detail: gitReadErrorMessage(error) };
 	}
 	if (answer.patch === null) return { path: dispatch.path, binary: true };
 	return {
@@ -179,10 +180,6 @@ async function replyFor(
 		...(answer.added === null ? {} : { added: answer.added }),
 		...(answer.deleted === null ? {} : { deleted: answer.deleted }),
 	};
-}
-
-function reasonOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /**

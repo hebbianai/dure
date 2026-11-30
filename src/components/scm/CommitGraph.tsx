@@ -22,7 +22,13 @@ import {
   type GitBranches,
   type GitCommit,
 } from "@/lib/scm/history/git";
-import { checkoutBranch, gitFailure, syncBranch } from "@/lib/scm/desktopGit";
+import {
+  actionFailure,
+  checkoutBranch,
+  syncBranch,
+  type GitActionFailure,
+} from "@/lib/scm/desktopGit";
+import { GitFailureNote } from "@/components/scm/GitFailureNote";
 import { computeGraph, LANE_COLORS, type GraphRow } from "@/lib/scm/history/gitGraph";
 import { groupGitRefBadges } from "@/lib/scm/history/gitRefs";
 import {
@@ -169,7 +175,7 @@ export function CommitGraph({
 }) {
   const [commits, setCommits] = useState<GitCommit[] | null>(null);
   const [loading, setLoading] = useState(false);
-  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<GitActionFailure | null>(null);
 
   const [branches, setBranches] = useState<GitBranches | null>(null);
 
@@ -225,12 +231,11 @@ export function CommitGraph({
 
   /** 브랜치 체크아웃 (원격이면 로컬 트래킹 브랜치로) */
   const checkout = async (name: string) => {
-    setActionErr(gitFailure(await checkoutBranch(project, name)));
+    setActionErr(actionFailure("checkout", await checkoutBranch(project, name)));
     await load();
   };
   const sync = async () => {
-    const failures = await syncBranch(project);
-    setActionErr(failures.push ?? failures.pull);
+    setActionErr(await syncBranch(project));
     await load();
   };
   /** HEAD(그래프 최상단) 커밋으로 스크롤 */
@@ -368,8 +373,8 @@ export function CommitGraph({
             <DropdownMenuContent align="end" className="w-52">
               {actionErr && (
                 <>
-                  <DropdownMenuLabel className="text-meta break-all text-destructive">
-                    {actionErr}
+                  <DropdownMenuLabel className="font-normal">
+                    <GitFailureNote failure={actionErr} />
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />
                 </>

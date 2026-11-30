@@ -25,9 +25,9 @@ pub(super) fn resolve(specification: &CommandSpec) -> Result<Vec<u16>, CommandFa
                 .then(|| std::env::var_os("PATH"))
                 .flatten()
         })
-        .ok_or(CommandFailure::Spawn)?;
+        .ok_or(CommandFailure::ProgramNotFound)?;
     if search_path.is_empty() {
-        return Err(CommandFailure::Spawn);
+        return Err(CommandFailure::ProgramNotFound);
     }
     let search_path = wide_null(&search_path)?;
     let extension = wide_null(OsStr::new(".exe"))?;
@@ -49,7 +49,7 @@ pub(super) fn resolve(specification: &CommandSpec) -> Result<Vec<u16>, CommandFa
             )
         };
         if length == 0 {
-            return Err(CommandFailure::Spawn);
+            return Err(CommandFailure::ProgramNotFound);
         }
         if length < capacity {
             resolved.truncate(length as usize + 1);

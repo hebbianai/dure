@@ -135,7 +135,7 @@ fn cleared_environment_uses_the_last_case_insensitive_path_override() {
         .input(b"command-local PATH".as_slice());
     assert_eq!(
         run(&command, Duration::from_secs(5), 32).unwrap_err(),
-        CommandFailure::Spawn
+        CommandFailure::ProgramNotFound
     );
     command
         .env("PATH", "")

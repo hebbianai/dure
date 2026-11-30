@@ -30,6 +30,10 @@ dure-provider-transcript = { path = "../../../crates/dure-app/provider-transcrip
 # guard), so one screen reads the same whichever side answered.
 dure-source-control = { path = "../../../crates/dure-app/source-control" }
 ed25519-dalek.workspace = true
+# Runs `gh` for the phone's review tab under one deadline and output ceiling,
+# owning its process tree; git reads get the same runner through
+# `dure-source-control`.
+hebbian-bounded-process = { path = "../../../crates/hebbian-bounded-process" }
 fs2.workspace = true
 getrandom.workspace = true
 hmux-client = { path = "../hmux-client", features = ["offline-pairing", "terminal-state-stream"] }
