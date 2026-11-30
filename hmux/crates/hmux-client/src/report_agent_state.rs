@@ -1,20 +1,18 @@
-#[cfg(feature = "local-runtime")]
-use crate::ManagedAttachRequest;
 use crate::connection::{ConnectionOptions, LocalAttachRole};
 use crate::error::host_refused;
 #[cfg(feature = "local-runtime")]
 use crate::managed_attach::ManagedSessionAttacher;
-use crate::observer::{AgentRuntimeActivity, AgentRuntimeAttention};
 use crate::{ClientError, LocalSession, SessionFence};
+#[cfg(feature = "local-runtime")]
+use crate::{ManagedAttachRequest, SessionDescriptor};
 use hmux_session_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY;
 use hmux_session_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY;
 use hmux_session_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY;
 use hmux_session_protocol::{AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AgentApprovalRequest};
 use hmux_session_protocol::{
     AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
-    AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
-    AgentRuntimeActivity as HostAgentRuntimeActivity,
-    AgentRuntimeAttention as HostAgentRuntimeAttention, AgentStateReport as AgentStateReportFrame,
+    AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentStateReport as AgentStateReportFrame,
     AgentStateReportObservationFence as HostAgentStateReportObservationFence,
     AgentStateReportOutcome as HostAgentStateReportOutcome,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody,
@@ -86,6 +84,30 @@ pub struct AgentStateReport {
 }
 
 impl AgentStateReport {
+    /// Establish only this provider conversation identity. The Host keeps
+    /// the runtime state it owns; a Host that negotiated identity-only
+    /// reports ignores the activity and attention given here.
+    #[must_use]
+    pub fn identity_only(identity: ProviderConversationIdentity) -> Self {
+        Self {
+            progress: None,
+            identity_only: true,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: Some(identity),
+            expected_observation: None,
+            background_work: false,
+            startup_gate: None,
+            approval_request: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        }
+    }
+
     /// The report a Host that predates background work has always received:
     /// background work keeps the session working, so idle-time operations
     /// cannot stop it.
@@ -234,6 +256,39 @@ impl ManagedAgentStateReporter {
         expected_fence: SessionFence,
     ) -> Result<AgentStateReportOutcome, ClientError> {
         self.report_agent_state_inner(request, report, Some(expected_fence))
+    }
+
+    /// Tell this exact managed session generation which provider conversation
+    /// its provider runs, keeping the runtime state the Host owns. Until it
+    /// knows, the Host files a provider exit as one before conversation
+    /// identity. A Host that predates identity-only reports refuses with
+    /// [`ClientError::MissingCapability`] before any broker runs.
+    pub fn establish_conversation_identity(
+        &self,
+        session: &SessionDescriptor,
+        conversation_id: &str,
+    ) -> Result<AgentStateReportOutcome, ClientError> {
+        if !session
+            .capabilities
+            .iter()
+            .any(|capability| capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY)
+        {
+            return Err(ClientError::MissingCapability {
+                capability: PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
+            });
+        }
+        let fence = session.fence()?;
+        let request = ManagedAttachRequest::new(&session.session_id, &session.workspace_id)
+            .map_err(|error| {
+                ClientError::transport("hmux_managed_attach_request_invalid", error.to_string())
+            })?;
+        let identity = ProviderConversationIdentity {
+            provider_id: session.provider_id.clone(),
+            conversation_id: conversation_id.to_owned(),
+            previous_conversation_id: None,
+            expected_fence: Some(fence.clone()),
+        };
+        self.report_agent_state_for_fence(request, AgentStateReport::identity_only(identity), fence)
     }
 
     fn report_agent_state_inner(
@@ -593,20 +648,8 @@ impl LocalSession {
                 progress,
                 request_id: request_id.clone(),
                 identity_only,
-                activity: match report.activity {
-                    AgentRuntimeActivity::Working => HostAgentRuntimeActivity::Working,
-                    AgentRuntimeActivity::Waiting => HostAgentRuntimeActivity::Waiting,
-                },
-                attention: match report.attention {
-                    AgentRuntimeAttention::None => HostAgentRuntimeAttention::None,
-                    AgentRuntimeAttention::InputRequired => {
-                        HostAgentRuntimeAttention::InputRequired
-                    }
-                    AgentRuntimeAttention::ApprovalRequired => {
-                        HostAgentRuntimeAttention::ApprovalRequired
-                    }
-                    AgentRuntimeAttention::Error => HostAgentRuntimeAttention::Error,
-                },
+                activity: report.activity,
+                attention: report.attention,
                 turn_completed: report.turn_completed,
                 turn_completion_id: report.turn_completion_id,
                 causality: report.causality,
@@ -1184,30 +1227,53 @@ mod tests {
         ]);
 
         let result = session.report_agent_state(
-            AgentStateReport {
-                approval_request: None,
-                progress: None,
-                identity_only: true,
-                activity: AgentRuntimeActivity::Waiting,
-                attention: AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: Some(ProviderConversationIdentity {
-                    provider_id: "codex".into(),
-                    conversation_id: "conversation-1".into(),
-                    previous_conversation_id: None,
-                    expected_fence: None,
-                }),
-                expected_observation: None,
-                background_work: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
+            AgentStateReport::identity_only(ProviderConversationIdentity {
+                provider_id: "codex".into(),
+                conversation_id: "conversation-1".into(),
+                previous_conversation_id: None,
+                expected_fence: None,
+            }),
             None,
         );
+
+        assert!(matches!(
+            result,
+            Err(ClientError::MissingCapability {
+                capability: PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
+            })
+        ));
+    }
+
+    #[test]
+    fn a_descriptor_fences_only_its_exact_generation() {
+        let descriptor = session_with_capabilities(Vec::new()).descriptor().clone();
+        let fence = descriptor.fence().unwrap();
+        assert!(descriptor.matches_fence(&fence));
+        for channel_epoch in ["0", "", "epoch"] {
+            let invalid = crate::SessionDescriptor {
+                channel_epoch: channel_epoch.into(),
+                ..descriptor.clone()
+            };
+            assert_eq!(
+                invalid.fence().unwrap_err().code(),
+                "hmux_manifest_identity_invalid"
+            );
+        }
+    }
+
+    #[cfg(feature = "local-runtime")]
+    #[test]
+    fn establishing_identity_on_an_old_host_refuses_before_any_broker_runs() {
+        let descriptor = session_with_capabilities(vec![
+            AGENT_STATE_REPORT_CAPABILITY.to_string(),
+            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY.to_string(),
+        ])
+        .descriptor()
+        .clone();
+        // This runtime would fail any broker run; the refusal comes first.
+        let reporter = ManagedAgentStateReporter::new("/usr/bin/false", "/");
+
+        let result = reporter.establish_conversation_identity(&descriptor, "conversation-1");
 
         assert!(matches!(
             result,

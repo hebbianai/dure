@@ -27,6 +27,7 @@ use crate::claude_sdk_host_supervisor::{
 };
 use crate::claude_timeline_bridge::{ClaudeTimelineBridge, ClaudeTimelineBridgeError};
 use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::managed_conversation_identity::ProviderConversationObserver;
 
 #[derive(Clone)]
 pub struct ClaudeConversationProcessBindingV1 {
@@ -55,6 +56,8 @@ pub struct ClaudeConversationAttachmentV1 {
     pub process: Option<ClaudeConversationProcessBindingV1>,
     pub relay_id: String,
     pub replacement_authority: Option<ClaudeDch1ProviderRetirementAuthority>,
+    /// Told each Claude conversation the Query's timeline records.
+    pub conversation_observer: Option<Arc<dyn ProviderConversationObserver>>,
 }
 
 impl fmt::Debug for ClaudeConversationAttachmentV1 {
@@ -73,6 +76,10 @@ impl fmt::Debug for ClaudeConversationAttachmentV1 {
             .field("process", &self.process)
             .field("relay_id", &self.relay_id)
             .field("replacement_authority", &self.replacement_authority)
+            .field(
+                "conversation_observer",
+                &self.conversation_observer.is_some(),
+            )
             .finish()
     }
 }
@@ -569,7 +576,8 @@ where
                 identity.clone(),
             )
             .map_err(bridge_error)?
-            .with_transcript_home(claude_state_directory(&attachment.environment)),
+            .with_transcript_home(claude_state_directory(&attachment.environment))
+            .with_conversation_observer(attachment.conversation_observer.clone()),
         );
         let route = Arc::new(ConversationRoute {
             bridge: Arc::clone(&bridge),

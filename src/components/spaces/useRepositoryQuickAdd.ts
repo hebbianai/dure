@@ -38,12 +38,8 @@ import {
 } from "@/lib/spaces/repositoryQuickAdd";
 import { repositoryQuickAgentPolicy } from "@/lib/spaces/repositoryQuickAgentLaunch";
 import { showErrorToast } from "@/lib/toast";
-import {
-	openAgentPanel,
-	openLocalTerminalOn,
-	openRemoteSshTerminalOn,
-	withDesktopDockview,
-} from "@/lib/workspace/dock";
+import { openAgentPanel, withDesktopDockview } from "@/lib/workspace/dock";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
@@ -105,11 +101,12 @@ export function useRepositoryQuickAdd(
 				// A remote repository opens on its own host — a local terminal
 				// pointed at a remote path lands in a directory that is not there.
 				const host = targetHost(target);
-				if (host) {
-					openRemoteSshTerminalOn(api, host.id, host.name, target.path);
-					return;
-				}
-				openLocalTerminalOn(api, target.path);
+				void openTerminal(
+					api,
+					host
+						? { kind: "ssh", hostId: host.id, hostName: host.name, cwd: target.path }
+						: { kind: "local", cwd: target.path },
+				);
 			});
 		},
 		[],

@@ -12,6 +12,7 @@ use dure_app::{
 use dure_app_sqlite::{AgentSpawnListing, SqliteDomainStore};
 use serde::Deserialize;
 
+pub(crate) mod agent_name;
 mod replay;
 use replay::reconcile_existing;
 
@@ -91,6 +92,8 @@ pub(crate) fn run_entry(receipt: &AgentSpawnJournalReceiptV1) -> serde_json::Val
         "operationId": receipt.operation_id,
         "agentId": receipt.plan.agent_id,
         "name": receipt.plan.request.agent_name,
+        // Whether clients title the Agent by that name.
+        "agentNameSupplied": agent_name::agent_name_supplied(&receipt.plan.request),
         "providerId": receipt.plan.request.provider_id,
         "workspaceId": receipt.plan.workspace_id,
         "projectId": receipt.plan.authority.project_id,
@@ -528,6 +531,7 @@ mod tests {
             parent: None,
             parent_agent: None,
             send_delivery: None,
+            agent_name_supplied: false,
         }
     }
 
@@ -1219,6 +1223,147 @@ mod tests {
             .await
             .unwrap_err(),
             "agent_spawn_plan_invalid"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_name_supplied_is_recorded_listed_and_fenced_by_the_idempotency_key() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let (store, providers) = (&store, &providers);
+        let preview_with = move |request, sequence| {
+            preview(
+                store,
+                providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                request,
+                sequence,
+            )
+        };
+        let listed_supplied = move |agent_id: String| async move {
+            list(
+                store,
+                AgentSpawnListBody {
+                    schema_version: 1,
+                    after: None,
+                    selector: Some(agent_id),
+                },
+            )
+            .await
+            .unwrap()["runs"][0]["agentNameSupplied"]
+                .clone()
+        };
+
+        let mut named = request("lead-auth");
+        named.idempotency_key = "lead-auth-request".into();
+        named.agent_name_supplied = true;
+        let receipt = preview_with(named.clone(), 1).await.unwrap();
+        assert!(receipt.plan.request.agent_name_supplied);
+        assert_eq!(
+            listed_supplied(receipt.plan.agent_id.as_str().into()).await,
+            serde_json::json!(true)
+        );
+        assert!(
+            crate::control_plane_build_identity::capabilities()
+                .iter()
+                .any(|capability| capability == "agent_spawn.agent_name_supplied.v1")
+        );
+
+        // A retry that doesn't record it, as an older CLI's, replays the
+        // recorded plan, so the fact stays.
+        let mut unrecorded = named;
+        unrecorded.agent_name_supplied = false;
+        assert_eq!(preview_with(unrecorded, 2).await.unwrap(), receipt);
+
+        // A Run without the fact, as every Run started before it: a name
+        // Dure made up ends in its key's digest, and the app's Add Agent names
+        // its Runs itself. Any other name was given, whatever the key.
+        let scheduled = agent_name::made_up_agent_name("scheduled", "schedule-run-0123");
+        for (sequence, (key, name, supplied)) in [
+            ("run-0a1b2c3d4e5f", "lead-billing", true),
+            ("lead-search-request-1", "lead-search", true),
+            ("run-9f8e7d6c5b4a", "codex-af9cec785adf", false),
+            ("schedule-run-0123", scheduled.as_str(), false),
+            ("add-agent:action-1", "research", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut older = request(name);
+            older.idempotency_key = key.into();
+            let older = preview_with(older, 3 + sequence as i64).await.unwrap();
+            assert_eq!(
+                listed_supplied(older.plan.agent_id.as_str().into()).await,
+                serde_json::json!(supplied),
+                "{name} under {key}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plan_recorded_before_the_name_fact_replays_for_a_retry_that_records_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let (store, providers) = (&store, &providers);
+        let preview_with = move |request, sequence| {
+            preview(
+                store,
+                providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                request,
+                sequence,
+            )
+        };
+
+        // A named Run planned before this build, retried with the same
+        // --name, and an older `dure runs resume` whose Apply line passes its
+        // made-up name on as --name.
+        let resume_key = "resume-0a1b2c3d4e5f";
+        for (sequence, (key, name)) in [
+            ("lead-auth-request", "lead-auth".to_owned()),
+            (
+                resume_key,
+                agent_name::made_up_agent_name("codex-resume", resume_key),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sequence = 1 + 2 * sequence as i64;
+            let mut legacy = request(&name);
+            legacy.idempotency_key = key.into();
+            let receipt = preview_with(legacy.clone(), sequence).await.unwrap();
+            assert!(!receipt.plan.request.agent_name_supplied);
+            let mut retry = legacy;
+            retry.agent_name_supplied = true;
+            assert_eq!(
+                preview_with(retry, sequence + 1).await.unwrap(),
+                receipt,
+                "{name}"
+            );
+        }
+
+        // A plan that records the fact still refuses a retry whose made-up
+        // name shows it wasn't given.
+        let key = "run-0a1b2c3d4e5f";
+        let mut recorded = request(&agent_name::made_up_agent_name("codex", key));
+        recorded.idempotency_key = key.into();
+        recorded.agent_name_supplied = true;
+        preview_with(recorded.clone(), 5).await.unwrap();
+        recorded.agent_name_supplied = false;
+        assert_eq!(
+            preview_with(recorded, 6).await.unwrap_err(),
+            "agent_spawn_idempotency_conflict"
         );
     }
 

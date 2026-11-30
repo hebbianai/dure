@@ -758,7 +758,9 @@ describe("AgentSessionWindowRoot", () => {
 			{ windowLabel: "main", paneOwnerId: undefined },
 			true,
 		);
-		expect(screen.getByText("src")).toBeTruthy();
+		// The pane header's title authority: a person's rename wins over
+		// the directory.
+		expect(within(screen.getByRole("banner")).getByText("UI polish")).toBeTruthy();
 		expect(
 			within(screen.getByRole("banner")).getByRole("button", {
 				name: "keep-on-top",
@@ -767,6 +769,26 @@ describe("AgentSessionWindowRoot", () => {
 		expect(mocks.startWebviewKeyboardFocus).toHaveBeenCalledOnce();
 		expect(mocks.startWindowSync).toHaveBeenCalledOnce();
 		expect(mocks.setTitle).toHaveBeenCalledWith("Dure — UI polish");
+	});
+
+	it("titles a Run by the name it was given, and a made-up one by its folder", () => {
+		const named = {
+			...target,
+			displayName: undefined,
+			name: "lead-auth",
+			nameSupplied: true,
+		};
+		useStore.setState({ agents: [named] });
+		const rendered = render(<AgentSessionWindowRoot agentId="agent-1" />);
+		expect(within(screen.getByRole("banner")).getByText("lead-auth")).toBeTruthy();
+		expect(mocks.setTitle).toHaveBeenCalledWith("Dure — lead-auth");
+		rendered.unmount();
+
+		useStore.setState({
+			agents: [{ ...named, name: "claude-f02f7327753c", nameSupplied: false }],
+		});
+		render(<AgentSessionWindowRoot agentId="agent-1" />);
+		expect(within(screen.getByRole("banner")).getByText("src")).toBeTruthy();
 	});
 
 	it("projects large-view Agent activity back to its source window", async () => {

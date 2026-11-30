@@ -118,6 +118,19 @@ describe("normalizePersistedAgents", () => {
 		expect("runParent" in plain).toBe(false);
 	});
 
+	it("keeps whether a Run was given its name and drops anything else", () => {
+		const [given, madeUp, malformed, unread] = normalizePersistedAgents([
+			{ ...agent, nameSupplied: true },
+			{ ...agent, id: "agent-2", nameSupplied: false },
+			{ ...agent, id: "agent-3", nameSupplied: "yes" },
+			{ ...agent, id: "agent-4" },
+		]);
+		expect(given.nameSupplied).toBe(true);
+		expect(madeUp.nameSupplied).toBe(false);
+		expect("nameSupplied" in malformed).toBe(false);
+		expect("nameSupplied" in unread).toBe(false);
+	});
+
 	it("keeps a person's manager choice across restart and drops a malformed one", () => {
 		const [under, topLevel, malformed, plain] = normalizePersistedAgents([
 			{ ...agent, managerChoice: { agentId: "agent-lead" } },

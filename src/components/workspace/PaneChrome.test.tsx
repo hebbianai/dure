@@ -69,7 +69,7 @@ const workspaceRuntimeMocks = vi.hoisted(() => ({
   desktopId: undefined as string | undefined,
 }));
 const paneSplitMocks = vi.hoisted(() => ({
-  openSplitTerminalPanel: vi.fn(),
+  openTerminalPanel: vi.fn(),
   openSplitLauncherPanel: vi.fn(),
 }));
 vi.mock("@/lib/workspace/window/windows", () => windowMocks);
@@ -107,8 +107,11 @@ vi.mock("@/components/workspace/WorkspaceRuntimeContext", async (importOriginal)
 }));
 vi.mock("@/lib/workspace/pane/paneSplit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace/pane/paneSplit")>()),
-  openSplitTerminalPanel: paneSplitMocks.openSplitTerminalPanel,
   openSplitLauncherPanel: paneSplitMocks.openSplitLauncherPanel,
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/workspace/dock/terminalOpen")>()),
+  openTerminalPanel: paneSplitMocks.openTerminalPanel,
 }));
 
 import { PaneChrome } from "@/components/workspace/PaneChrome";
@@ -319,7 +322,7 @@ beforeEach(() => {
     uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
   }));
   workspaceRuntimeMocks.desktopId = undefined;
-  paneSplitMocks.openSplitTerminalPanel.mockClear();
+  paneSplitMocks.openTerminalPanel.mockClear();
   paneSplitMocks.openSplitLauncherPanel.mockClear();
   clipboardMocks.writeText.mockResolvedValue(undefined);
   dialogMocks.ask.mockResolvedValue(true);
@@ -1017,7 +1020,7 @@ describe("PaneChrome", () => {
       },
       { referencePanel: `agent:${agent.id}`, direction: "right" },
     );
-    expect(paneSplitMocks.openSplitTerminalPanel).not.toHaveBeenCalled();
+    expect(paneSplitMocks.openTerminalPanel).not.toHaveBeenCalled();
   });
 
   it("closes a canonical Agent pane with empty params", async () => {

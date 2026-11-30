@@ -30,9 +30,9 @@ const mocks = vi.hoisted(() => ({
 	agent: vi.fn(),
 	folder: vi.fn(),
 }));
-vi.mock("@/lib/workspace/dock", async (original) => ({
-	...(await original<typeof import("@/lib/workspace/dock")>()),
-	createLocalTerminalOn: mocks.terminal,
+vi.mock("@/lib/workspace/dock/terminalOpen", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/dock/terminalOpen")>()),
+	openTerminalPanel: mocks.terminal,
 }));
 vi.mock("@/components/spaces/useRepositoryQuickAdd", () => ({
 	useRepositoryQuickAdd: () => ({ onAddRepositoryAgent: mocks.agent }),
@@ -92,7 +92,7 @@ it.each([false, true])(
 			name: t("common.terminal"),
 		});
 		await act(async () => fireEvent.click(terminal));
-		expect(mocks.terminal).toHaveBeenCalledWith(api, "/chosen folder", {
+		expect(mocks.terminal).toHaveBeenCalledWith("desk-launcher", { kind: "local", cwd: "/chosen folder" }, {
 			replacement: panel.api,
 		});
 		fireEvent.click(screen.getByRole("button", { name: /^codex/ }));
@@ -172,7 +172,7 @@ it("reconnects the retained grid after Fast Refresh without restoring its panes"
 		"codex",
 	);
 	fireEvent.click(target.getByRole("button", { name: t("common.terminal") }));
-	expect(mocks.terminal).toHaveBeenCalledWith(api, "/chosen after refresh", {
+	expect(mocks.terminal).toHaveBeenCalledWith("desk-launcher", { kind: "local", cwd: "/chosen after refresh" }, {
 		replacement: panel.api,
 	});
 	fireEvent.click(target.getByRole("button", { name: t("common.close") }));

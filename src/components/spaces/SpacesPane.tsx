@@ -18,9 +18,9 @@ import { HiddenFilePaneRows } from "@/components/spaces/HiddenFilePaneRows";
 import {
   movePanelsToDesktop,
   openAgentPanel,
-  openInheritedTerminalOn,
   withDesktopDockview,
 } from "@/lib/workspace/dock";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
 import { useLocationAdd } from "@/components/spaces/useLocationAdd";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -437,7 +437,9 @@ export function SpacesPane() {
     setWorktreeAgentTarget({ desktopId });
   }, []);
   const onAddTerminal = useCallback((desktopId: string) => {
-    withDesktopDockview(desktopId, (api) => openInheritedTerminalOn(api));
+    withDesktopDockview(desktopId, (api) => {
+      void openTerminal(api, { kind: "inherited" });
+    });
   }, []);
 
   // Repository head-row quick add — the cluster hook owns the wiring; the

@@ -1,44 +1,14 @@
 import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc";
-import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
 
-/** 새 로컬 터미널을 legacy로 되돌리는 비상 스위치. 켜면(=1) 예전 PTY 경로를 쓴다. */
-export const HMUX_STANDALONE_OPT_OUT_KEY = "dure.hmuxStandaloneOptOut.v1";
-
-/** 이미 떠 있는 세션은 자기 런타임으로 계속 산다 — 이 스위치는 "새로 만드는" 것만 가른다. */
-export function hmuxStandaloneOptedOut(): boolean {
-  const canonicalEnvironment = import.meta.env.VITE_DURE_HMUX_STANDALONE;
-  const legacyEnvironment = (
-    import.meta.env as unknown as Record<string, string | undefined>
-  )[LEGACY_PRODUCT_COMPATIBILITY.hmuxStandaloneEnvironmentKey];
-  if (
-    canonicalEnvironment !== undefined
-      ? canonicalEnvironment === "0"
-      : legacyEnvironment === "0"
-  ) return true;
-  try {
-    const canonicalStorage = localStorage.getItem(HMUX_STANDALONE_OPT_OUT_KEY);
-    return canonicalStorage !== null
-      ? canonicalStorage === "1"
-      : localStorage.getItem(
-          LEGACY_PRODUCT_COMPATIBILITY.hmuxStandaloneOptOutStorageKey,
-        ) === "1";
-  } catch {
-    return false;
-  }
-}
-
-/** 새 로컬 터미널을 Hmux로 띄울 수 있는지 — 비상 스위치 + 백엔드 지원 확인.
- *  false면 호출부가 legacy PTY로 만든다(구버전 백엔드에서도 터미널은 열려야 하므로). */
+/** Whether this backend can create an ordinary standalone Hmux shell. A new
+ *  local terminal is always Hmux-backed; there is no PTY path to fall back to. */
 export async function hmuxStandaloneReady(): Promise<boolean> {
-  if (hmuxStandaloneOptedOut()) return false;
   return backendSupports(BACKEND_FEATURES.hmuxStandaloneTerminalSurface);
 }
 
-/** Current Dure backends can create an ordinary shell directly in the managed
- * controller posture. The existing emergency opt-out still disables every
- * Hmux-backed default shell and falls back to the legacy PTY path. */
+/** Whether this backend can create an ordinary shell directly in the managed
+ *  controller posture, the first choice for a new local terminal. */
 export async function hmuxManagedShellReady(): Promise<boolean> {
-  if (hmuxStandaloneOptedOut()) return false;
   return backendSupports(BACKEND_FEATURES.hmuxManagedShell);
 }
 

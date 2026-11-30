@@ -11,6 +11,7 @@
 // boundary: fixed argv, snapshot-validated paths, the commit message on stdin,
 // and no reset, merge, rebase or force (see lib/ipc/diffReview.ts).
 
+import { t } from "@/lib/i18n";
 import type { ExecResult } from "@/lib/ipc";
 import { gitExec } from "@/lib/scm/history/git";
 import type { Project } from "@/types";
@@ -34,6 +35,9 @@ const VERB_ARGS = {
 	undoLastCommit: ["reset", "--soft", "HEAD~1"],
 } as const satisfies Record<string, readonly string[]>;
 
+/** The commit Undo Last Commit goes back to. */
+const UNDO_TARGET = VERB_ARGS.undoLastCommit[2];
+
 export type GitVerb = keyof typeof VERB_ARGS;
 
 export function runGitVerb(
@@ -43,10 +47,50 @@ export function runGitVerb(
 	return gitExec(project, [...VERB_ARGS[verb]]);
 }
 
-/** What a failed git command said, or null when it succeeded. */
+/** What a failed git command said, as one line, or null when it succeeded.
+ *  These are git's own words, which git translates and rewords between
+ *  versions: a screen shows them as the detail under a sentence of its own
+ *  (GitActionFailure) and never decides anything from them. */
 export function gitFailure(result: ExecResult): string | null {
 	if (result.code === 0) return null;
-	return (result.stderr || result.stdout).trim() || `exit ${result.code}`;
+	const said = (result.stderr || result.stdout).replace(/\s+/g, " ").trim();
+	return said || `exit ${result.code}`;
+}
+
+/** A failed source-control action as the pane shows it: a sentence a person
+ *  understands first, then what git said, one line per command that failed. */
+export interface GitActionFailure {
+	message: string;
+	detail: string;
+}
+
+/** The sentence each action's failure leads with when nothing more specific
+ *  is known about it. */
+const ACTION_FAILED = {
+	commit: "scm.commit.failed",
+	undo: "scm.commit.undoFailed",
+	sync: "scm.sync.failed",
+	checkout: "scm.graph.checkoutFailed",
+} as const;
+
+export type GitAction = keyof typeof ACTION_FAILED;
+
+/** A one-command action's failure, or null when the command succeeded. */
+export function actionFailure(
+	action: GitAction,
+	result: ExecResult,
+): GitActionFailure | null {
+	const detail = gitFailure(result);
+	return detail === null ? null : actionError(action, detail);
+}
+
+/** An action that failed before git could answer, such as an SSH host that
+ *  dropped the connection. */
+export function actionError(
+	action: GitAction,
+	error: unknown,
+): GitActionFailure {
+	return { message: t(ACTION_FAILED[action]), detail: String(error) };
 }
 
 export type CommitRequest = {
@@ -77,17 +121,84 @@ export async function commitChanges(
 	return gitExec(project, args);
 }
 
-/** What each step of a sync reported as failed (null when it succeeded). */
-export interface SyncFailures {
-	pull: string | null;
-	push: string | null;
+interface SyncStep {
+	args: readonly string[];
+	/** The sentence for a failure this step can name, from git's exit status
+	 *  or machine-readable output, never from its wording. */
+	explain(project: Project, result: ExecResult): Promise<string | null>;
 }
 
-/** Fast-forward pull, then push. The push runs even when the pull fails. */
-export async function syncBranch(project: Project): Promise<SyncFailures> {
-	const pull = gitFailure(await runGitVerb(project, "pullFastForward"));
-	const push = gitFailure(await runGitVerb(project, "push"));
-	return { pull, push };
+/** A sync's steps in run order. Git's advice is switched off for both: it
+ *  tells a terminal user what to type, and the failures it covers are the ones
+ *  the pane names in its own words. */
+const SYNC_STEPS: readonly SyncStep[] = [
+	{
+		// A pull that never creates a merge: it fast-forwards or fails.
+		args: ["-c", "advice.diverging=false", "pull", "--ff-only"],
+		explain: async (project) =>
+			(await hasDiverged(project)) ? "scm.sync.diverged" : null,
+	},
+	{
+		// --porcelain reports each ref's outcome in a fixed, untranslated form.
+		args: ["-c", "advice.pushUpdateRejected=false", "push", "--porcelain"],
+		explain: async (_project, result) =>
+			refusedForMissingCommits(result.stdout) ? "scm.sync.remoteAhead" : null,
+	},
+];
+
+/** Fast-forward pull, then push. The push runs even when the pull fails. The
+ *  first failed step decides the sentence (a push refused after a failed pull
+ *  follows from the pull); every failed step's words are the detail. */
+export async function syncBranch(
+	project: Project,
+): Promise<GitActionFailure | null> {
+	let message: string | null = null;
+	const said: string[] = [];
+	for (const step of SYNC_STEPS) {
+		const result = await gitExec(project, [...step.args]);
+		const detail = gitFailure(result);
+		if (detail === null) continue;
+		message ??= (await step.explain(project, result)) ?? ACTION_FAILED.sync;
+		said.push(detail);
+	}
+	return message === null
+		? null
+		: { message: t(message), detail: said.join("\n") };
+}
+
+/** The branch and its upstream each have commits the other lacks. */
+async function hasDiverged(project: Project): Promise<boolean> {
+	const counts = await gitExec(project, [
+		"rev-list",
+		"--left-right",
+		"--count",
+		"HEAD...@{upstream}",
+	]);
+	if (counts.code !== 0) return false;
+	const [ahead = 0, behind = 0] = counts.stdout.trim().split(/\s+/).map(Number);
+	return ahead > 0 && behind > 0;
+}
+
+/** `push --porcelain` refused a ref (`!`) because the remote has commits the
+ *  branch lacks: `fetch first`, or `non-fast-forward` once they are fetched. */
+function refusedForMissingCommits(porcelain: string): boolean {
+	return porcelain
+		.split("\n")
+		.some((line) =>
+			/^!\t.*\((?:fetch first|non-fast-forward)\)$/.test(line.trimEnd()),
+		);
+}
+
+/** Whether HEAD has a parent for Undo Last Commit to go back to. A
+ *  repository's first commit has none. */
+export async function canUndoLastCommit(project: Project): Promise<boolean> {
+	const parent = await gitExec(project, [
+		"rev-parse",
+		"--verify",
+		"--quiet",
+		UNDO_TARGET,
+	]);
+	return parent.code === 0;
 }
 
 /** Check out a branch. A remote branch (`origin/x`) becomes local `x`

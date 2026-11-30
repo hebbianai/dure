@@ -1,6 +1,9 @@
 pub use hmux_session_protocol::{
-    AgentInputReason, AgentMessageTurn, AgentProgressPhase, AgentProgressProjection,
-    AgentProgressReport, ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
+    AgentIdentitySource, AgentInputReason, AgentMessageTurn, AgentProgressPhase,
+    AgentProgressProjection, AgentProgressReport, AgentProvider, AgentRuntimeActivity,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, ExecutionLocation, ExecutionLocationSource,
+    ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
+    ProviderConversationIdentitySource, WorkingDirectorySource,
 };
 mod catalog;
 #[cfg(feature = "local-runtime")]
@@ -260,16 +263,13 @@ pub use managed_stop::{
     MANAGED_STOP_OUTCOME_UNKNOWN_CODE, MANAGED_STOP_REFUSED_CODE, ManagedSessionStopper,
 };
 pub use observer::{
-    AgentIdentityDescriptor, AgentIdentitySource, AgentProvider, AgentRuntimeActivity,
-    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateDescriptor,
-    AgentRuntimeStateSource, AttachedObserverAttachment, AttachedSessionObserver,
-    AuthorizationProofReference, ExecutionLocation, ExecutionLocationDescriptor,
-    ExecutionLocationSource, LocalSessionObserver, ObserverAttachOptions, ObserverAttachment,
+    AgentIdentityDescriptor, AgentRuntimeStateDescriptor, AgentRuntimeStateSource,
+    AttachedObserverAttachment, AttachedSessionObserver, AuthorizationProofReference,
+    ExecutionLocationDescriptor, LocalSessionObserver, ObserverAttachOptions, ObserverAttachment,
     ObserverEvent, ObserverExit, ObserverInterrupt, ObserverLifecycle, ObserverMutationHandle,
     ObserverNegotiation, OutputDeltaDescriptor, ProcessLoadDescriptor,
-    ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource,
-    RecoveredPresentationDescriptor, ReplayGapDescriptor, ScreenSnapshotDescriptor,
-    ScreenSnapshotProfileDescriptor, WorkingDirectoryDescriptor, WorkingDirectorySource,
+    ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor, ReplayGapDescriptor,
+    ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor, WorkingDirectoryDescriptor,
     project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
     project_working_directory_projection,
 };

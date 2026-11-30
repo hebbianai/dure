@@ -63,7 +63,7 @@ fn spawn_failure_is_classified() {
 
     assert_eq!(
         run(&command, Duration::from_secs(1), 16).unwrap_err(),
-        CommandFailure::Spawn
+        CommandFailure::ProgramNotFound
     );
 }
 

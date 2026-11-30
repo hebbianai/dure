@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   gitLog: vi.fn(),
   gitBranches: vi.fn(),
   openSourceControlWindow: vi.fn(),
+  openGitPanel: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -35,7 +36,7 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 }));
 vi.mock("@/lib/scm/scmDetailRelay", () => ({ openScmDetailInWindow: vi.fn() }));
 vi.mock("@/lib/workspace/dock/openScmPanel", () => ({
-  openGitPanel: vi.fn(),
+  openGitPanel: mocks.openGitPanel,
 }));
 
 import { SourceControlPane } from "@/components/scm/SourceControlPane";
@@ -58,6 +59,54 @@ function repoOverflow(): HTMLElement {
   return screen.getByLabelText("Git 액션");
 }
 
+/** The graph toolbar's ⋯ — the last of the two named "More". */
+function graphOverflow(): HTMLElement {
+  const more = screen.getAllByLabelText(t("scm.pane.more"));
+  return more[more.length - 1];
+}
+
+type Reply = { stdout?: string; stderr?: string; code?: number };
+
+/** git answers a command, named by its whole argv or by its subcommand, as
+ *  given; everything else, the repository lookup included, succeeds. */
+function answer(replies: Record<string, Reply>) {
+  mocks.gitExec.mockImplementation(async (_project, args: string[]) => {
+    const subcommand = args.find((arg) => !arg.startsWith("-") && !arg.includes("=")) ?? "";
+    return { stdout: "/repo\n", stderr: "", code: 0, ...(replies[args.join(" ")] ?? replies[subcommand]) };
+  });
+}
+
+const refused = (stderr: string, stdout = ""): Reply => ({ stdout, stderr, code: 1 });
+
+/** `push --porcelain` refusing main for the given reason. */
+const pushRefused = (reason: string): Reply =>
+  refused(
+    "error: failed to push some refs to 'origin'\n",
+    `To origin\n!\trefs/heads/main:refs/heads/main\t[rejected] (${reason})\nDone\n`,
+  );
+
+/** What each failure note says: its sentence, then git's words. */
+async function failureNotes(count = 1): Promise<string[][]> {
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(count));
+  return screen
+    .getAllByRole("alert")
+    .map((note) => [...note.querySelectorAll("p")].map((line) => line.textContent ?? ""));
+}
+
+/** The card's primary button, which syncs while the branch is ahead or behind. */
+async function cardSyncButton(): Promise<HTMLElement> {
+  const button = (await screen.findByText("변경 내용 동기화")).closest("button");
+  if (!button) throw new Error("기본 버튼을 찾지 못했습니다");
+  return button;
+}
+
+/** Opens ⋯ → Commit on the repository row. */
+async function openCommitMenu() {
+  openMenu(repoOverflow());
+  fireEvent.click(await screen.findByRole("menuitem", { name: "커밋" }));
+  return screen.findByRole("menuitem", { name: "마지막 커밋 취소" });
+}
+
 beforeEach(() => {
   mocks.gitAvailability.mockReset().mockResolvedValue({ status: "available" });
   mocks.gitExec.mockReset();
@@ -65,6 +114,7 @@ beforeEach(() => {
   mocks.gitLog.mockReset();
   mocks.gitBranches.mockReset();
   mocks.openSourceControlWindow.mockReset();
+  mocks.openGitPanel.mockReset();
   // rev-parse --show-toplevel(리포 판정)과 이후 커밋 명령이 모두 여기로 온다.
   mocks.gitExec.mockResolvedValue({ stdout: "/repo\n", stderr: "", code: 0 });
   mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 0, behind: 0, files: [] });
@@ -74,7 +124,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useStore.setState({ focusCtx: null });
+  useStore.setState({ focusCtx: null, projects: [] });
 });
 
 describe("SourceControlPane — 시안 2391:49612", () => {
@@ -204,26 +254,88 @@ describe("SourceControlPane — 시안 2391:49612", () => {
     );
   });
 
-  it("syncs by a fast-forward pull, then a push, and says under the card why the pull was refused", async () => {
+  it("syncs by a fast-forward pull, then a push, and says what a diverged branch needs", async () => {
     mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 1, files: [] });
-    mocks.gitExec.mockImplementation(async (_project, args: string[]) =>
-      args[0] === "pull"
-        ? { stdout: "", stderr: "fatal: Not possible to fast-forward, aborting.\n", code: 128 }
-        : args[0] === "push"
-          ? { stdout: "", stderr: " ! [rejected] main -> main (non-fast-forward)\n", code: 1 }
-          : { stdout: "/repo\n", stderr: "", code: 0 },
-    );
+    answer({
+      pull: refused("fatal: Not possible to fast-forward, aborting.\n"),
+      "rev-list": { stdout: "1\t1\n" },
+      push: pushRefused("non-fast-forward"),
+    });
     render(<SourceControlPane ctxOverride={focus} />);
-    const sync = (await screen.findByText("변경 내용 동기화")).closest("button");
-    if (!sync) throw new Error("기본 버튼을 찾지 못했습니다");
 
-    fireEvent.click(sync);
+    fireEvent.click(await cardSyncButton());
 
-    // Only the pull's failure, as on main: the refused push is #1087.
-    const failure = await screen.findByText(/Not possible to fast-forward/);
-    expect(failure.textContent).toBe("fatal: Not possible to fast-forward, aborting.");
+    expect(await failureNotes()).toEqual([
+      [
+        t("scm.sync.diverged"),
+        "fatal: Not possible to fast-forward, aborting.\nerror: failed to push some refs to 'origin'",
+      ],
+    ]);
     const runs = mocks.gitExec.mock.calls.map(([, args]) => args.join(" "));
-    expect(runs.slice(runs.indexOf("pull --ff-only"))).toEqual(["pull --ff-only", "push"]);
+    const pull = runs.indexOf("-c advice.diverging=false pull --ff-only");
+    expect(runs.slice(pull, pull + 3)).toEqual([
+      "-c advice.diverging=false pull --ff-only",
+      "rev-list --left-right --count HEAD...@{upstream}",
+      "-c advice.pushUpdateRejected=false push --porcelain",
+    ]);
+  });
+
+  it("says the remote has new commits when the push is refused after a pull that went through, in the card and the graph alike", async () => {
+    mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 0, files: [] });
+    answer({ push: pushRefused("fetch first") });
+    const said = [t("scm.sync.remoteAhead"), "error: failed to push some refs to 'origin'"];
+    render(<SourceControlPane ctxOverride={focus} />);
+
+    fireEvent.click(await cardSyncButton());
+    expect(await failureNotes()).toEqual([said]);
+
+    fireEvent.click(screen.getByRole("button", { name: "변경 내용 동기화" }));
+    await waitFor(() =>
+      expect(mocks.gitExec.mock.calls.filter(([, args]) => args.includes("push"))).toHaveLength(2),
+    );
+    // The graph toolbar's ⋯ is the last of the pane's "더보기" buttons.
+    const graphMenus = screen.getAllByLabelText("더보기");
+    openMenu(graphMenus[graphMenus.length - 1]);
+    expect(await failureNotes(2)).toEqual([said, said]);
+  });
+
+  it("leads a failure it cannot name with Sync failed and keeps git's words below", async () => {
+    mocks.gitInfo.mockResolvedValue({ branch: "topic", ahead: 1, behind: 0, files: [] });
+    answer({ push: refused("fatal: The current branch topic has no upstream branch.\n") });
+    render(<SourceControlPane ctxOverride={focus} />);
+
+    fireEvent.click(await cardSyncButton());
+
+    expect(await failureNotes()).toEqual([
+      [t("scm.sync.failed"), "fatal: The current branch topic has no upstream branch."],
+    ]);
+  });
+
+  it("says under the card why Undo Last Commit failed", async () => {
+    answer({ reset: refused("fatal: cannot lock ref 'HEAD': Unable to create 'HEAD.lock': File exists.\n") });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+
+    fireEvent.click(await openCommitMenu());
+
+    expect(await failureNotes()).toEqual([
+      [t("scm.commit.undoFailed"), "fatal: cannot lock ref 'HEAD': Unable to create 'HEAD.lock': File exists."],
+    ]);
+    expect(mocks.gitExec).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo" }), [
+      "reset",
+      "--soft",
+      "HEAD~1",
+    ]);
+  });
+
+  it("offers no Undo Last Commit on a repository's first commit", async () => {
+    answer({ "rev-parse --verify --quiet HEAD~1": { code: 1, stdout: "" } });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+
+    const undo = await openCommitMenu();
+
+    await waitFor(() => expect(undo.getAttribute("aria-disabled")).toBe("true"));
   });
 
   it("분할선을 콘텐츠보다 크게 끌 수 없고, 더블클릭이 자동 높이로 되돌린다", async () => {
@@ -283,5 +395,71 @@ describe("SourceControlPane — 시안 2391:49612", () => {
     expect(sync.textContent).toContain("2↑");
     // 메시지가 비어 있어도 동기화는 눌린다 — 커밋과 달리 초안이 필요 없다.
     expect(sync.disabled).toBe(false);
+  });
+});
+
+describe("Show Git Output (#1086)", () => {
+  const registered = {
+    id: "proj-repo",
+    name: "Dure",
+    path: "/repo",
+    kind: "local" as const,
+    isRepo: true,
+  };
+
+  /** Both ⋯ menus that carry the item — the repository row's and the graph
+   *  toolbar's — each with an entry that shows the menu has opened. */
+  const menus = [
+    { open: repoOverflow, opened: () => t("scm.actions.fetch") },
+    { open: graphOverflow, opened: () => t("scm.view.asList") },
+  ];
+
+  async function showGitOutputItems(): Promise<(HTMLElement | null)[]> {
+    const items: (HTMLElement | null)[] = [];
+    for (const menu of menus) {
+      openMenu(menu.open());
+      await screen.findByText(menu.opened());
+      items.push(screen.queryByText(t("scm.actions.showGitOutput")));
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+    return items;
+  }
+
+  it("opens the Git panel of the registered project the sidebar is showing", async () => {
+    useStore.setState({ focusCtx: focus, projects: [registered], activeSpaceId: "space-1" });
+    render(<SourceControlPane />);
+    await screen.findByText("변경 내용");
+
+    for (const menu of menus) {
+      mocks.openGitPanel.mockClear();
+      openMenu(menu.open());
+      fireEvent.click(await screen.findByText(t("scm.actions.showGitOutput")));
+      expect(mocks.openGitPanel).toHaveBeenCalledExactlyOnceWith("space-1", "proj-repo", "Dure");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+  });
+
+  it("is not offered for a linked worktree or a folder that is not a registered project", async () => {
+    // A linked worktree of the registered repository: its own checkout, so the
+    // project's Git panel would show a different branch than the sidebar.
+    mocks.gitExec.mockResolvedValue({ stdout: "/repo/.worktrees/fix\n", stderr: "", code: 0 });
+    useStore.setState({
+      focusCtx: { ...focus, cwd: "/repo/.worktrees/fix" },
+      projects: [registered],
+    });
+    render(<SourceControlPane />);
+    await screen.findByText("변경 내용");
+
+    expect(await showGitOutputItems()).toEqual([null, null]);
+    expect(mocks.openGitPanel).not.toHaveBeenCalled();
+  });
+
+  it("is not offered in the separate source-control window, which has no Workspace", async () => {
+    useStore.setState({ projects: [registered] });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+
+    expect(await showGitOutputItems()).toEqual([null, null]);
   });
 });

@@ -39,7 +39,7 @@ import {
 	type LocalFolderSuggestion,
 	localFolderSuggestions,
 } from "@/lib/spaces/localFolderSuggestions";
-import { openLocalTerminalPanel } from "@/lib/workspace/dock";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import {
 	agentLaunchPlan,
 	defaultLaunchDirectory,
@@ -121,7 +121,7 @@ export function DesktopWatermark() {
 			});
 			return;
 		}
-		openLocalTerminalPanel(desktopId);
+		void openTerminalPanel(desktopId, { kind: "local" });
 	};
 
 	const openAgent = (provider: Provider) => {
