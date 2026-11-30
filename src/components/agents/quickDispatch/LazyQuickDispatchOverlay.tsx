@@ -1,15 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { LazyOverlayFallback } from "@/components/common/LazyOverlayFallback";
 import { Alert } from "@/components/ui/alert";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { readShortcutOverrides } from "@/components/agents/quickDispatch/useQuickDispatch";
 import {
 	onQuickDispatchRequest,
 	type QuickDispatchPrefill,
 } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { onQuickDispatchProgress } from "@/lib/agents/quickDispatch/quickDispatchProgress";
 import { t } from "@/lib/i18n";
-import { matchesChord, shortcutChord } from "@/lib/settings/shortcutBindings";
-import { shouldYieldToTerminal } from "@/lib/settings/shortcutPriority";
+import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
+import { useOverlayActivation } from "@/lib/ui/overlayActivation";
 
 const QuickDispatchOverlay = lazy(() =>
 	import("@/components/agents/quickDispatch/QuickDispatchOverlay").then(
@@ -43,29 +43,19 @@ const NOTICE_SAFETY_MS = 60_000;
  *  (naming → spawning → done/failed) and this always-mounted component
  *  renders it, so the gap between Enter and the pane opening is narrated. */
 export function LazyQuickDispatchOverlay() {
-	const [activation, setActivation] = useState<{
-		key: number;
+	const { activation, open, close } = useOverlayActivation<{
 		prefill?: QuickDispatchPrefill;
-	} | null>(null);
-	const activationSequence = useRef(0);
+	}>();
 	const [notice, setNotice] = useState<NoticeKind | null>(null);
-	const activate = useCallback((prefill?: QuickDispatchPrefill) => {
-		activationSequence.current += 1;
-		setActivation({ key: activationSequence.current, prefill });
-	}, []);
-	const close = useCallback(() => setActivation(null), []);
+	const activate = useCallback(
+		(prefill?: QuickDispatchPrefill) => open({ prefill }),
+		[open],
+	);
 	const showDispatchedNotice = useCallback(() => setNotice("sent"), []);
 
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			const chord = shortcutChord("quick-dispatch", readShortcutOverrides());
-			if (!matchesChord(chord, event) || shouldYieldToTerminal()) return;
-			event.preventDefault();
-			activate();
-		};
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [activate]);
+	useCatalogShortcuts("capture", [
+		{ id: "quick-dispatch", yieldTo: ["terminal-first"], run: () => activate() },
+	]);
 
 	// Menus reach the same surface through the request bus rather than
 	// mounting the overlay themselves — one owner of `open`, one lazy chunk.
@@ -109,18 +99,9 @@ export function LazyQuickDispatchOverlay() {
 				</Alert>
 			)}
 			{activation && (
-				<Suspense
-					fallback={
-						<div
-							role="status"
-							className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] text-xs text-muted-foreground"
-						>
-							{t("common.loading")}
-						</div>
-					}
-				>
+				<Suspense fallback={<LazyOverlayFallback />}>
 					<QuickDispatchOverlay
-						key={activation.key}
+						key={activation.revision}
 						open
 						prefill={activation.prefill}
 						onClose={close}

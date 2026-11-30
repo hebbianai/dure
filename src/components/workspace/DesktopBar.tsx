@@ -17,7 +17,6 @@ import {
 } from "@/components/ui/context-menu";
 import {
   readDesktopTabOrderState,
-  readShortcutOverrides,
   useDesktopBarState,
   useFontSizeControlState,
 } from "@/components/workspace/useDesktopBarState";
@@ -27,7 +26,10 @@ import { setDragState } from "@/lib/workspace/pane/paneDragState";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
 import { onNewDesktopRequest } from "@/lib/workspace/desktop/newDesktopActivation";
 import { allowsManualReorder, desktopStripTabs } from "@/lib/workspace/desktop/desktopTabOrder";
-import { matchesChord, shortcutChord } from "@/lib/settings/shortcutBindings";
+import {
+  type CatalogShortcut,
+  dispatchCatalogShortcut,
+} from "@/lib/settings/catalogShortcuts";
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { armDesktopTearOut } from "@/lib/workspace/desktop/desktopTearOut";
 import {
@@ -278,24 +280,19 @@ export function DesktopBar() {
 
   // tmux-style Cmd+1..9 switching
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // 새 데스크탑은 재지정 가능하므로 수정 키 사전 필터보다 먼저 본다 —
-      // ⌘를 안 쓰는 조합으로 바꿔도 여기서 걸러지지 않게.
-      if (matchesChord(shortcutChord("new-desktop", readShortcutOverrides()), e)) {
-        e.preventDefault();
-        // The shortcut the '+' advertises in its own label must do what the
-        // '+' does — name first, then an empty desktop.
-        beginNewDesktop();
-        return;
-      }
+    const shortcuts: readonly CatalogShortcut[] = [
+      // The shortcut the '+' advertises in its own label must do what the
+      // '+' does — name first, then an empty desktop.
+      { id: "new-desktop", yieldTo: [], run: () => beginNewDesktop() },
       // Balancing is a Space-wide verb with one visible home, the Space
       // tab's menu; the chord and the ⌘P command are its two other doors
       // (owner request 2026-09-14).
-      if (matchesChord(shortcutChord("balance-panes", readShortcutOverrides()), e)) {
-        e.preventDefault();
-        balanceActiveSpacePanes();
-        return;
-      }
+      { id: "balance-panes", yieldTo: [], run: () => balanceActiveSpacePanes() },
+    ];
+    const onKey = (e: KeyboardEvent) => {
+      // The two rebindable chords go before the modifier pre-filter below, so
+      // one reassigned to a chord without ⌘ still reaches them.
+      if (dispatchCatalogShortcut(e, shortcuts)) return;
       // ⌘1..9는 범위 표기라 재지정 대상이 아니다 — 기존 판정을 그대로 쓴다.
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.altKey) return;

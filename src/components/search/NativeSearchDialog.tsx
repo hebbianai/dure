@@ -122,7 +122,7 @@ const NO_APP_COMMAND_CONTEXT: AppCommandContext = {
 	proInterface: false,
 };
 
-export interface NativeSearchDialogRequest {
+interface NativeSearchDialogRequest {
 	revision: number;
 	initialQuery: string;
 }

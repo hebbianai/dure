@@ -1,19 +1,11 @@
-import {
-	lazy,
-	Suspense,
-	useCallback,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
-import { readShortcutOverrides } from "@/components/agents/quickDispatch/useQuickDispatch";
+import { lazy, Suspense, useCallback, useEffect, useRef } from "react";
+import { LazyOverlayFallback } from "@/components/common/LazyOverlayFallback";
 import type { FeedbackCaptureResult } from "@/components/feedback/FeedbackDialog";
 import { onFeedbackRequest } from "@/lib/feedback/feedbackActivation";
-import { t } from "@/lib/i18n";
 import { feedbackCaptureMainWindow } from "@/lib/ipc/feedback";
 import { errorMessage } from "@/lib/payloadGuards";
-import { matchesChord, shortcutChord } from "@/lib/settings/shortcutBindings";
-import { shouldYieldToTerminal } from "@/lib/settings/shortcutPriority";
+import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
+import { useOverlayActivation } from "@/lib/ui/overlayActivation";
 
 /** How long the launcher waits for `feedback_capture_main_window` before
  *  opening the dialog without a screenshot.
@@ -37,11 +29,6 @@ const FeedbackDialog = lazy(() =>
 	})),
 );
 
-interface FeedbackActivation {
-	revision: number;
-	capture: FeedbackCaptureResult;
-}
-
 /** Keep the feedback dialog's form, preview and submit code out of cold
  * startup, mirroring LazyQuickDispatchOverlay/LazyNativeSearchDialog. This
  * tiny launcher owns every activation path — the ⌘⇧/ chord and the search
@@ -51,19 +38,18 @@ interface FeedbackActivation {
  * instead of the app underneath it. Nothing renders here until the capture
  * (success or failure) has already resolved. */
 export function LazyFeedbackDialog() {
-	const revision = useRef(0);
-	const [activation, setActivation] = useState<FeedbackActivation>();
+	const { activation, open, close } = useOverlayActivation<{
+		capture: FeedbackCaptureResult;
+	}>();
 	// True from the moment a capture starts until the dialog closes — guards
 	// against a second ⌘⇧/ press re-capturing (photographing the open
-	// feedback form) or bumping `revision` and remounting the dialog, which
+	// feedback form) or opening again and remounting the dialog, which
 	// would discard whatever the user had already typed (review finding).
 	const busyRef = useRef(false);
 
 	const activate = useCallback(async () => {
 		if (busyRef.current) return;
 		busyRef.current = true;
-		revision.current += 1;
-		const thisRevision = revision.current;
 		let deadline: ReturnType<typeof setTimeout> | undefined;
 		let capture: FeedbackCaptureResult;
 		try {
@@ -82,8 +68,8 @@ export function LazyFeedbackDialog() {
 		} finally {
 			clearTimeout(deadline);
 		}
-		setActivation({ revision: thisRevision, capture });
-	}, []);
+		open({ capture });
+	}, [open]);
 
 	// requestFeedback() itself is only dispatched once its caller's own UI is
 	// already gone (NativeSearchDialog fires it from Radix's
@@ -91,39 +77,29 @@ export function LazyFeedbackDialog() {
 	// so this listener needs no delay of its own: by the time the bus event
 	// arrives, whatever was on screen before is already off it.
 	useEffect(() => onFeedbackRequest(() => void activate()), [activate]);
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			const chord = shortcutChord("send-feedback", readShortcutOverrides());
-			if (!matchesChord(chord, event) || shouldYieldToTerminal()) return;
-			event.preventDefault();
-			void activate();
-		};
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [activate]);
+	useCatalogShortcuts("capture", [
+		{
+			id: "send-feedback",
+			yieldTo: ["terminal-first"],
+			run: () => {
+				void activate();
+			},
+		},
+	]);
 
-	const close = useCallback(() => {
+	const dismiss = useCallback(() => {
 		busyRef.current = false;
-		setActivation(undefined);
-	}, []);
+		close();
+	}, [close]);
 
 	if (!activation) return null;
 	return (
-		<Suspense
-			fallback={
-				<div
-					role="status"
-					className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] text-xs text-muted-foreground"
-				>
-					{t("common.loading")}
-				</div>
-			}
-		>
+		<Suspense fallback={<LazyOverlayFallback />}>
 			<FeedbackDialog
 				key={activation.revision}
 				open
-				onOpenChange={(open) => {
-					if (!open) close();
+				onOpenChange={(isOpen) => {
+					if (!isOpen) dismiss();
 				}}
 				capture={activation.capture}
 			/>
