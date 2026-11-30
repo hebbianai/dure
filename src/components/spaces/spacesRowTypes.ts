@@ -36,6 +36,7 @@ export type SpaceRowView = Pick<
 			| "programStatusApp"
 			| "programStatusMessage"
 			| "continuesAtMs"
+			| "switchingAccount"
 		>
 	>;
 

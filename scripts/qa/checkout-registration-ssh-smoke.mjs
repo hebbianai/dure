@@ -96,7 +96,7 @@ async function smoke(root) {
     assert.equal(await ok(["list", "-q"]), "");
     started = true;
     await ok(["start", "--tty=false", "--name", vm, "--cpus", "2", "--memory", "2",
-      "--timeout", "10m", path.join(repository, "scripts/qa/hmux-linux-artifact-lima.yaml")]);
+      "--timeout", "10m", path.join(repository, "scripts/qa/checkout-registration-lima.yaml")]);
     await shell(`set -eu\nmkdir -m 700 ${quote(guest)}\ncommand -v git\n`);
 
     for (const target of targets) {

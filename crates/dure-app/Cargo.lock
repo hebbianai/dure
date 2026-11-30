@@ -677,6 +677,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-hub-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
@@ -706,6 +716,7 @@ dependencies = [
 name = "dure-provider-transcript"
 version = "0.1.0"
 dependencies = [
+ "dure-hub-protocol",
  "ruzstd",
  "same-file",
  "serde",

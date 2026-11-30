@@ -414,31 +414,6 @@ body {
   border-radius: 8px;
 }
 
-.blockers {
-  margin-top: 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-  font-size: 13px;
-}
-
-.blockers h2 {
-  margin: 0 0 6px;
-  font-size: 15px;
-}
-
-.blockers ul {
-  margin: 6px 0 0;
-  padding-left: 18px;
-  color: var(--muted-foreground);
-}
-
-.section-title {
-  font-size: 15px;
-  margin: 20px 0 0;
-}
-
 .endpoint {
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, monospace;
@@ -717,57 +692,6 @@ body {
   background: var(--muted);
 }
 
-.section {
-  margin: 18px 0 0;
-}
-
-.section__label {
-  margin: 0 0 8px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-/* 카드 안에 행이 여러 개 들어가는 묶음. 행 사이만 선을 긋고 바깥 테두리는
-   카드가 갖는다 — 행마다 테두리를 주면 선이 두 겹으로 보인다. */
-.card {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
-.card__row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 56px;
-  padding: 10px 14px;
-  border: 0;
-  border-top: 1px solid var(--row-line);
-  background: none;
-  color: inherit;
-  font-family: var(--font-ui);
-  font-size: 15px;
-  text-align: left;
-}
-
-.card__row:first-child {
-  border-top: 0;
-}
-
-.card__row:active {
-  background: var(--muted);
-}
-
-.card__row-body {
-  flex: 1;
-  min-width: 0;
-}
-
 .card__row-title {
   display: block;
   font-weight: 600;
@@ -793,25 +717,6 @@ body {
 .card__row-mono {
   font-family: var(--font-mono);
   font-size: 12px;
-}
-
-.card__row-chevron {
-  color: var(--muted-foreground);
-  font-size: 18px;
-}
-
-/* Whether an SSH server answers: the transport's own dot (serverDot in
-   dom.ts), kept apart from the agent status marks. */
-.connection-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted-foreground);
-}
-
-.connection-dot[data-tone="run"] {
-  background: var(--status-run);
 }
 
 /* 제공자 뱃지. 알려진 에이전트만 색을 갖고, 나머지는 회색으로 남는다. */
@@ -890,142 +795,6 @@ body {
 .group-heading__count {
   color: var(--muted-foreground);
   font-weight: 400;
-}
-
-/* 두 칸짜리 빠른 작업. */
-.quick-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.quick-tile {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 52px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--card);
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: 14px;
-  font-weight: 600;
-  text-align: left;
-}
-
-.quick-tile:active {
-  background: var(--muted);
-}
-
-/* 첫 실행 화면. 버튼이 화면 가운데 하나뿐인 상태를 의도한다. */
-.hero {
-  padding: 56px 24px 24px;
-  text-align: center;
-}
-
-/* 앱 로고.
- *
- * 어두운 배경 위의 밝은 정사각형이라 모서리를 깎는다. 원본 PNG 는 iOS 홈
- * 화면이 알아서 마스크하는 것을 전제로 사각으로 그려져 있어서, 그대로 두면
- * 이 화면에서만 각진 흰 타일로 보인다. 22.37% 는 애플의 squircle 이 실제로
- * 쓰는 비율이다.
- *
- * 그림자를 얹지 않는다. 로고 자체가 이미 자기 그림자를 그려 넣은 이미지다. */
-.app-logo {
-  border-radius: 22.37%;
-}
-
-/* 로고 + 앱 이름. 스캔 화면 상단. */
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.brand__name {
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.hero .app-logo {
-  margin-bottom: 20px;
-}
-
-.hero__title {
-  margin: 0 0 10px;
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.hero__body {
-  margin: 0 auto 28px;
-  max-width: 30ch;
-  color: var(--muted-foreground);
-  font-size: 15px;
-  line-height: 1.55;
-}
-
-.hero__action {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 50px;
-  padding: 0 24px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-family: var(--font-ui);
-  font-size: 16px;
-  font-weight: 700;
-}
-
-/* 번호가 붙은 안내. 페어링 화면과 첫 실행 화면이 같은 모양을 쓴다. */
-.steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.steps__item {
-  display: flex;
-  gap: 12px;
-  padding: 14px 0;
-  border-top: 1px solid var(--row-line);
-  text-align: left;
-}
-
-.steps__item:first-child {
-  border-top: 0;
-}
-
-.steps__index {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
-.steps__title {
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.steps__body {
-  margin-top: 2px;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 1.5;
 }
 
 /* 아래에서 올라오는 시트. 붙여넣기 입력이 여기 들어간다. */

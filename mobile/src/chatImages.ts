@@ -5,7 +5,9 @@
  * transcript (`ConversationImage`), never by its bytes, so the chat's polls
  * stay small however many screenshots the conversation holds. The chat asks
  * for one image's bytes (`ConversationImageV1`) when its thumbnail comes into
- * view and keeps what it read while it stays open. Which tokens leave the
+ * view and keeps what it read while it stays open; a server answers a
+ * message's images together, so its thumbnails share one ask
+ * ([`askByRecord`]). Which tokens leave the
  * text and how big a thumbnail is are the desktop's rules
  * (`@/lib/agents/chat/imagePresentation`), so a message looks alike on both.
  */
@@ -95,14 +97,52 @@ export interface ImageReadOptions {
 /** How the chat asks the computer for one image's bytes. */
 export type AskImage = (conversationId: string, image: ConversationImage) => Promise<ConversationImageAnswer>;
 
+/** How the chat asks for every image of one message's record, in order. */
+export type AskRecordImages = (
+  conversationId: string,
+  record: number,
+) => Promise<readonly ConversationImageAnswer[]>;
+
+const NOT_THERE: ConversationImageAnswer = { outcome: "unavailable" };
+
+/** The refusal a record's answer is, if it is one. */
+const refusal = (record: readonly ConversationImageAnswer[]) =>
+  record[0]?.outcome === "refused" ? record[0] : undefined;
+
+/**
+ * Ask a side that answers a message's images together (a server, which
+ * reads the record once per request) one image at a time, as the chat does:
+ * the thumbnails of one message share one read of its record. What was read
+ * is kept for `keptMs`, long enough for the rest of the message's thumbnails
+ * to take theirs. A refusal answers for every image of the record; neither it
+ * nor a read that failed is kept, so the next ask reads again.
+ */
+export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): AskImage {
+  const reads = new Map<string, Promise<readonly ConversationImageAnswer[]>>();
+  return (conversationId, image) => {
+    const key = JSON.stringify([conversationId, image.record]);
+    let answers = reads.get(key);
+    if (!answers) {
+      const reading = read(conversationId, image.record);
+      answers = reading;
+      reads.set(key, reading);
+      const forget = () => {
+        if (reads.get(key) === reading) reads.delete(key);
+      };
+      reading.then((record) => (refusal(record) ? forget() : setTimeout(forget, keptMs)), forget);
+    }
+    return answers.then((record) => refusal(record) ?? record[image.index] ?? NOT_THERE);
+  };
+}
+
 /**
  * One chat's image reads. A read in flight is shared by every thumbnail of
  * that image; what was read, or found unavailable, is kept for the next
  * paint, the most recently used first, within `keptChars`. An ask that
  * failed is not kept, so the next one asks again.
  *
- * A chat whose other side answers no image reads (a server) has no `ask`:
- * its messages name no images, and one that did would read as unavailable.
+ * A chat whose other side answers no image reads has no `ask`: its messages
+ * name no images, and one that did would read as unavailable.
  */
 export function createImageReads(
   ask: AskImage | undefined,

@@ -6,8 +6,8 @@
  *
  * Which keys are worth a thumb is a property of *this device and this person*,
  * not of the session: the same session driven from a laptop needs no strip at
- * all. It is kept beside `recents.ts` and `commandHistory.ts` for the same
- * reason those are — presentation state stays in the client (AGENTS.md).
+ * all. It is kept beside `commandHistory.ts` for the same reason that is —
+ * presentation state stays in the client (AGENTS.md).
  *
  * The saved shape is deliberately small and self-describing, so moving it onto
  * the wire later is a migration of this file, not of every screen that reads

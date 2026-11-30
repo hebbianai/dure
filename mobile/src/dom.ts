@@ -76,25 +76,6 @@ export function lifecycleDot(lifecycle: string): HTMLElement {
   return agentDot(lifecycleDisplayState(lifecycle));
 }
 
-/** A server's dot and its words, by whether it answers. */
-const SERVER_DOT_MARK = {
-  reachable: { tone: "run", labelKey: "common.connected" },
-  unreachable: { tone: "muted", labelKey: "common.disconnected" },
-} as const;
-
-/**
- * Whether an SSH server answers: the transport's own small dot, never an agent
- * status mark.
- */
-export function serverDot(reachable: boolean): HTMLElement {
-  const mark = SERVER_DOT_MARK[reachable ? "reachable" : "unreachable"];
-  const dot = element("span", "connection-dot");
-  dot.dataset.tone = mark.tone;
-  dot.setAttribute("role", "img");
-  dot.setAttribute("aria-label", t(mark.labelKey));
-  return dot;
-}
-
 /**
  * Desktop and mobile share the loader's geometry and animation stylesheet.
  * This DOM adapter keeps the mobile connection announcement.
@@ -158,68 +139,6 @@ export function agentBadge(agent: AgentKind, providerName: string): HTMLElement 
   return badge;
 }
 
-/** 섹션 하나. 제목은 대문자 작은 라벨, 내용은 카드. */
-export function section(label: string, ...children: readonly Node[]): HTMLElement {
-  const host = element("section", "section");
-  host.append(element("h2", "section__label", label));
-  host.append(...children);
-  return host;
-}
-
-/**
- * 누를 수 있는 카드 행.
- *
- * `<button>`인 이유: `<div onclick>`은 키보드로 닿지 않고 스크린리더가 읽지
- * 않는다. 폰이라 키보드가 없다는 건 지금 이 기기 얘기이고, 접근성 도구는
- * 그것과 별개로 버튼을 찾는다.
- */
-export interface CardRowOptions {
-  title: string;
-  /** 제목 앞. 상태 점이나 아이콘. */
-  lead?: Node;
-  /** 제목 아래 회색 줄. 문자열이면 그대로, 노드면 그 노드를 넣는다. */
-  meta?: string | readonly Node[];
-  /** 오른쪽 끝. 기본은 셰브런. */
-  trailing?: Node;
-  onOpen?: () => void;
-}
-
-export function cardRow(options: CardRowOptions): HTMLElement {
-  const row = element("button", "card__row");
-  row.type = "button";
-  if (options.lead) row.append(options.lead);
-
-  const body = element("div", "card__row-body");
-  body.append(element("span", "card__row-title", options.title));
-  if (options.meta !== undefined) {
-    const meta = element("span", "card__row-meta");
-    if (typeof options.meta === "string") {
-      meta.textContent = options.meta;
-    } else {
-      meta.append(...options.meta);
-    }
-    body.append(meta);
-  }
-  row.append(body);
-
-  row.append(options.trailing ?? element("span", "card__row-chevron", "›"));
-  if (options.onOpen) {
-    row.addEventListener("click", options.onOpen);
-  } else {
-    // 누를 데가 없는 행은 버튼처럼 보이지 않아야 한다. 눌러도 아무 일이 없는
-    // 버튼은 앱이 멈춘 것처럼 읽힌다.
-    row.disabled = true;
-  }
-  return row;
-}
-
-/** 행들을 담는 카드. 행 사이 선은 CSS가 긋고 바깥 테두리는 카드가 갖는다. */
-export function card(...rows: readonly Node[]): HTMLElement {
-  const host = element("div", "card");
-  host.append(...rows);
-  return host;
-}
-
 /** 필터 칩 하나. 눌린 상태는 `aria-pressed`로, CSS가 그걸 보고 칠한다. */
 export function chip(label: string, pressed: boolean, onPress: () => void): HTMLElement {
   const button = element("button", "chip", label);
@@ -227,28 +146,6 @@ export function chip(label: string, pressed: boolean, onPress: () => void): HTML
   button.setAttribute("aria-pressed", String(pressed));
   button.addEventListener("click", onPress);
   return button;
-}
-
-/** 번호 붙은 안내 단계. 첫 실행 화면과 페어링 화면이 같은 모양을 쓴다. */
-export interface Step {
-  title: string;
-  body: string;
-}
-
-export function steps(items: readonly Step[]): HTMLElement {
-  const list = element("ol", "steps");
-  items.forEach((step, index) => {
-    const item = element("li", "steps__item");
-    item.append(element("span", "steps__index", String(index + 1)));
-    const body = element("div");
-    body.append(
-      element("div", "steps__title", step.title),
-      element("div", "steps__body", step.body),
-    );
-    item.append(body);
-    list.append(item);
-  });
-  return list;
 }
 
 /**

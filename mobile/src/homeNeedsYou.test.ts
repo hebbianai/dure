@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 
 import { startApp } from "./app";
 import { renderHomeScreen, type CensusModel } from "./censusView";
-import { continuesText } from "./agentRowText";
+import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import type { PushActivation } from "./pushActivation";
@@ -249,10 +249,21 @@ describe("the Needs you section on home", () => {
 		draw([session("limited", "error", { presentation: { continuesAtMs: at } })]);
 		expect(section()).toBeNull();
 		const meta = document.querySelector(".session-row .session-row__meta");
-		expect(meta?.firstElementChild?.textContent).toBe(continuesText(at, Date.now()));
+		expect(meta?.firstElementChild?.textContent).toBe(
+			recoveryText({ continuesAtMs: at }, Date.now()),
+		);
 
 		draw([session("limited", "error")]);
 		expect(section()).not.toBeNull();
+	});
+
+	it("says on the agent's row when recovery is switching its account", () => {
+		draw([
+			session("moving", "connecting", { presentation: { switchingAccount: true } }),
+		]);
+		expect(section()).toBeNull();
+		const meta = document.querySelector(".session-row .session-row__meta");
+		expect(meta?.firstElementChild?.textContent).toBe(t("home.row.switchingAccount"));
 	});
 
 	it("shows the agent, its project and the approval it asks, with Allow once and Deny", () => {

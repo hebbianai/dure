@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-pub mod conversation_transcript;
+pub mod conversation;
 mod response;
 pub mod session_resolution;
 pub(crate) use response::{finish_answer, read_answer};

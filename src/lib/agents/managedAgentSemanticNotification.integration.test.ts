@@ -34,15 +34,18 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifier";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
+import { SIGN_OUT_RECOVERY_GRACE_MS } from "@/lib/agents/agentStateModel";
 import type {
 	ManagedAgentSemanticObserverClient,
 	ManagedAgentSemanticObserverConnection,
 } from "@/lib/agents/managedAgentSemanticObserverClient";
 import { installManagedAgentSemanticObserverRuntime } from "@/lib/agents/managedAgentSemanticObserverRuntime";
+import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { HmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
 import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { publishHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { t } from "@/lib/i18n";
 import type {
 	HmuxAgentRuntimeState,
 	HmuxControlPlaneCensus,
@@ -138,6 +141,10 @@ function resetAttentionStore(): void {
 		episodeIds: {},
 		displayStates: {},
 		armedCompletions: {},
+		recoveryWaits: {},
+		signedOutSwitches: {},
+		recoveryUnknown: {},
+		switchingAccount: {},
 	});
 }
 
@@ -240,6 +247,217 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 	stopRuntime();
 	stopNotifier();
 	stopWatch();
+});
+
+/** The Host stopped at its expired sign-in. */
+const signedOut: HmuxAgentRuntimeState = {
+	...working,
+	revision: "2",
+	activity: "waiting",
+	attention: "input_required",
+	attentionId: "sign-in-1",
+	startupGate: "login",
+	source: "provider_event",
+};
+
+it("calls the person for a sign-out only once account recovery cannot move it", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	try {
+		await flushMicrotasks();
+		// The backend's recovery moves a sign-out in this terminal, and its
+		// attempt took this one.
+		useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {
+				[agent.id]: {
+					agentId: agent.id,
+					terminalEpoch: "terminal-a",
+					movingAttentionId: "sign-in-1",
+				},
+			},
+			unknown: {},
+		});
+		connections[0].emit(signedOut);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"connecting",
+		);
+		expect(readNeedsPerson().has(agent.id)).toBe(false);
+		expect(useAgentAttention.getState().episodes[agent.id]).toBeUndefined();
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+		// A move under way takes as long as it takes.
+		await vi.advanceTimersByTimeAsync(SIGN_OUT_RECOVERY_GRACE_MS * 2);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"connecting",
+		);
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+
+		// Its attempt stopped: no account was usable, or the move failed.
+		useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {
+				[agent.id]: {
+					agentId: agent.id,
+					terminalEpoch: "terminal-a",
+					stoppedAttentionId: "sign-in-1",
+				},
+			},
+			unknown: {},
+		});
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"signedOut",
+		);
+		expect(readNeedsPerson().get(agent.id)?.reason).toBe("sign_in");
+		expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+		expect(mocks.systemNotify).toHaveBeenCalledWith(
+			"background · Background Project",
+			t("agents.status.signedOutGuidance"),
+			expect.objectContaining({
+				eventId: "hmux:session-background:terminal-a:attention:sign-in-1",
+			}),
+		);
+	} finally {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	}
+});
+
+/** #976 review: a listing is a promise until recovery's owner takes the
+ * episode. One it never takes (the Host could not be inspected, typing was
+ * pending in the terminal, or the scan never saw it) calls the person once
+ * the grace ends instead of reading connecting for ever. */
+it("calls the person once a sign-out recovery promised is not taken within its grace", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	try {
+		await flushMicrotasks();
+		useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {
+				[agent.id]: { agentId: agent.id, terminalEpoch: "terminal-a" },
+			},
+			unknown: {},
+		});
+		connections[0].emit(signedOut);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"connecting",
+		);
+		expect(useAgentAttention.getState().switchingAccount[agent.id]).toBe(true);
+		await vi.advanceTimersByTimeAsync(SIGN_OUT_RECOVERY_GRACE_MS - 1);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"connecting",
+		);
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+
+		// Nothing else changes: the grace ending alone reads the agent again.
+		await vi.advanceTimersByTimeAsync(1);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"signedOut",
+		);
+		expect(
+			useAgentAttention.getState().switchingAccount[agent.id],
+		).toBeUndefined();
+		expect(readNeedsPerson().get(agent.id)?.reason).toBe("sign_in");
+		expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	} finally {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	}
+});
+
+/** #976 review: until this window hears from the agent's backend, whether
+ * recovery moves its sign-out is not known. The episode waits for the facts,
+ * so a move they show calls nobody, and no move calls the person once. */
+it("holds a sign-out's call until the agent's recovery facts are known", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	const unknown = {
+		waits: {},
+		signedOutSwitches: {},
+		unknown: { [agent.id]: true as const },
+	};
+	try {
+		await flushMicrotasks();
+		useAgentAttention.getState().setRecoveryFacts(unknown);
+		connections[0].emit(signedOut);
+		// The display reads the Host; only the episode waits.
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"signedOut",
+		);
+		expect(useAgentAttention.getState().episodes[agent.id]).toBeUndefined();
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+
+		// The backend's first answer: recovery moves it. Nobody was called.
+		useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {
+				[agent.id]: {
+					agentId: agent.id,
+					terminalEpoch: "terminal-a",
+					movingAttentionId: "sign-in-1",
+				},
+			},
+			unknown: {},
+		});
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"connecting",
+		);
+		expect(useAgentAttention.getState().episodes[agent.id]).toBeUndefined();
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+
+		// Another sign-out while the facts are not known again, then known:
+		// no move, so the person is called once.
+		connections[0].emit({ ...working, revision: "3" });
+		useAgentAttention.getState().setRecoveryFacts(unknown);
+		connections[0].emit({
+			...signedOut,
+			revision: "4",
+			attentionId: "sign-in-2",
+		});
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+		useAgentAttention
+			.getState()
+			.setRecoveryFacts({ waits: {}, signedOutSwitches: {}, unknown: {} });
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"signedOut",
+		);
+		expect(readNeedsPerson().get(agent.id)?.reason).toBe("sign_in");
+		expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	} finally {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	}
+});
+
+it("calls the person for a sign-out at once when recovery does not move it", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	try {
+		await flushMicrotasks();
+		// Recovery is off, or the pool has no other usable login: the backend
+		// lists no move for the Agent.
+		connections[0].emit(signedOut);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe(
+			"signedOut",
+		);
+		expect(readNeedsPerson().get(agent.id)?.reason).toBe("sign_in");
+		expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	} finally {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	}
 });
 
 it("withdraws a disconnected working observation until the same Host delivers its current state", async () => {

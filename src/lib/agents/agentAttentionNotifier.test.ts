@@ -27,7 +27,10 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: mocks.getCurrentWebviewWindow,
 }));
 vi.mock("@/lib/agents/agentAttentionStore", () => ({
-  useAgentAttention: { subscribe: mocks.attentionSubscribe },
+  useAgentAttention: {
+    subscribe: mocks.attentionSubscribe,
+    getState: () => ({ episodes: {} }),
+  },
 }));
 vi.mock("@/lib/agents/agentDisplayName", () => ({
   agentDisplayName: (agent: { name: string }) => agent.name,
@@ -315,14 +318,18 @@ describe("desktop notification policy", () => {
       },
       { episodes: {} },
     );
-    subscription?.(
-      {
-        episodes,
-        episodeKinds: { "agent-a": "done" },
-        episodeIds: { "agent-a": "hmux:session-a:terminal-a:turn:1" },
-      },
-      { episodes },
-    );
+    // The same episodes again: a refresh, and the outer dispatch of a change
+    // during which the watcher recorded the episode, whose `previous` is older.
+    for (const previous of [episodes, {}]) {
+      subscription?.(
+        {
+          episodes,
+          episodeKinds: { "agent-a": "done" },
+          episodeIds: { "agent-a": "hmux:session-a:terminal-a:turn:1" },
+        },
+        { episodes: previous },
+      );
+    }
 
     expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
     expect(mocks.systemNotify).toHaveBeenCalledWith(

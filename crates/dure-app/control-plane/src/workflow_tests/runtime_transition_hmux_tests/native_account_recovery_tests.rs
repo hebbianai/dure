@@ -210,6 +210,18 @@ async fn host(
     .unwrap()
 }
 
+/// The sign-out moves the backend's recovery read lists.
+async fn signed_out_switches(state: &ServiceState) -> serde_json::Value {
+    crate::provider_recovery_api::invoke(
+        state,
+        "agent_recovery.waits",
+        &json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap()["signedOutSwitches"]
+        .clone()
+}
+
 async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
     state
         .store
@@ -427,6 +439,13 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
     );
     assert!(hmux.session(&source).same_generation(&original));
 
+    // Clients learn before any sign-out that recovery would move one in
+    // this terminal, so they need not call a person for it.
+    assert_eq!(
+        signed_out_switches(&state).await,
+        json!([{ "agentId": agent_id, "terminalEpoch": source.terminal_epoch }])
+    );
+
     // The sign-in expired: the same conversation moves to the next account,
     // and the login it left is set aside as signed out for every Agent.
     state_reporter::report(
@@ -473,6 +492,11 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
 
     // Once the resumed conversation waits, it gets one prompt naming why.
     let target = current_generation(&state, &agent_id).await;
+    assert_eq!(
+        signed_out_switches(&state).await,
+        json!([{ "agentId": agent_id, "terminalEpoch": target.terminal_epoch }]),
+        "the move stays listed in the terminal it continues in"
+    );
     state_reporter::report_conversation(
         &hmux,
         &target,

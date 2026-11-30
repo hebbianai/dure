@@ -3,7 +3,7 @@ import {
 	type AgentAttentionSource,
 	deriveAttentionResolution,
 } from "@/lib/agents/agentAttentionWatch";
-import { resolveAgentDisplayFromTiers } from "@/lib/agents/agentStateModel";
+import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import {
 	applyStructuredAgentRuntimeUpdate,
 	structuredAgentBackendProfiles,
@@ -58,7 +58,7 @@ describe("structuredAgentHmuxState", () => {
 
 	it("resolves approval, input, error, work and exit like a Host's state", () => {
 		const resolve = (patch: Partial<DureAgentActivityV1>) =>
-			resolveAgentDisplayFromTiers({
+			resolveAgentState({
 				heuristic: "exited",
 				hmux: structuredAgentHmuxState(activity(patch)),
 				hmuxObserved: true,
@@ -110,12 +110,12 @@ describe("structuredAgentTierInputs", () => {
 		expect(unobserved).toEqual({ hmuxObserved: false });
 		// The watch passes the lifecycle the store holds: none here.
 		expect(
-			resolveAgentDisplayFromTiers({ heuristic: undefined, ...unobserved }),
+			resolveAgentState({ heuristic: undefined, ...unobserved }),
 		).toBe("unknown");
 		// An older backend with a pane open: the pane's lifecycle shows as today.
 		const paned = structuredAgentTierInputs(chatAgent, {}, "working");
 		expect(paned).toEqual({ hmuxObserved: undefined });
-		expect(resolveAgentDisplayFromTiers({ heuristic: "working", ...paned })).toBe(
+		expect(resolveAgentState({ heuristic: "working", ...paned })).toBe(
 			"working",
 		);
 	});
