@@ -13,6 +13,7 @@ import {
 } from "@/lib/workspace/dock/dockRegistry";
 import { waitForSecondaryWindowCreation } from "@/lib/workspace/window/secondaryWindowOperation";
 import { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
+import { GLASS_WINDOW_NATIVE_OPTIONS } from "@/lib/workspace/window/windows";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
@@ -191,18 +192,25 @@ function titled(
 	});
 }
 
-/** Open one lead's large window as a person does from the Work view, but
+/** Open one lead's large window with the app's window chrome, but
  * off-screen and unfocusable, larger than the main window so the client
- * finds it by size. Its theme follows the app's. */
-async function openLargeWindow(agentId: string) {
+ * finds it by size. Its theme follows the app's. It opens under the bare
+ * app name, as when its source pane brings it back without a title, so the
+ * OS title it reports is the one the window sets itself. */
+async function openLargeWindow(agentId: string, title: string) {
 	const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
 	const opened = new WebviewWindow(label, {
 		...(await webviewStorageOptions()),
 		url: `index.html?sessionWindow=${encodeURIComponent(agentId)}&sourceWindow=main`,
+		title: "Dure",
 		width: 1440,
 		height: 900,
 		x: -4000,
 		y: -2000,
+		titleBarStyle: "overlay",
+		hiddenTitle: true,
+		dragDropEnabled: false,
+		...GLASS_WINDOW_NATIVE_OPTIONS,
 		visible: true,
 		focus: false,
 		focusable: false,
@@ -210,9 +218,19 @@ async function openLargeWindow(agentId: string) {
 	const large = await waitForSecondaryWindowCreation(opened, () =>
 		WebviewWindow.getByLabel(label),
 	);
+	const nativeTitle = `Dure — ${title}`;
+	const deadline = performance.now() + 60_000;
+	while ((await large.title()) !== nativeTitle) {
+		check(
+			performance.now() < deadline,
+			`The large window never titled itself ${nativeTitle}: ${await large.title()}`,
+		);
+		await new Promise((done) => setTimeout(done, 100));
+	}
 	// The window paints its heading from the synced store.
 	await new Promise((done) => setTimeout(done, 4_000));
 	return {
+		nativeTitle: await large.title(),
 		async close() {
 			await large.close();
 			const deadline = performance.now() + 30_000;
@@ -309,10 +327,14 @@ async function run(report: (phase: string, facts?: object) => void) {
 		}));
 
 		for (const lead of LARGE_WINDOWS) {
-			const large = await openLargeWindow(started.agentIds[lead]);
+			const large = await openLargeWindow(
+				started.agentIds[lead],
+				lead === RENAMED ? RENAME : lead,
+			);
 			await capture(home, report, `large-${lead}-${theme}`, () => ({
 				dark: theme === "dark",
 				lead,
+				nativeTitle: large.nativeTitle,
 				titles: titleFacts(started),
 			}));
 			await large.close();

@@ -54,6 +54,10 @@ describe("secondary window capability", () => {
     expect(permissionIds).toContain("core:webview:allow-set-webview-focus");
   });
 
+  it("grants the native title each secondary window sets from what it shows", () => {
+    expect(permissionIds).toContain("core:window:allow-set-title");
+  });
+
   it("grants the local directory context-menu actions", () => {
     expect(permissionIds).toContain("opener:default");
     expect(permissionIds).toContain("opener:allow-open-path");

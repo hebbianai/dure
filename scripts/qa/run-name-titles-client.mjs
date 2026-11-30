@@ -9,8 +9,9 @@ import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 // Three leads started with `dure run --name` and one Run started without a
 // name, all top-level in one project. The leads must read as their names in
 // the pane headers, the Work and Spaces rows and the large window, not as
-// the project folder; the lead a person renames reads as the new name; the
-// Run with a made-up name reads as it did before.
+// the project folder, and the large window titles itself so in the OS too;
+// the lead a person renames reads as the new name; the Run with a made-up
+// name reads as it did before.
 
 const RENAMED = "lead-search";
 const RENAME = "Search lead";
@@ -103,6 +104,10 @@ for (const theme of ["light", "dark"]) {
     const facts = await receipt(phase);
     assert.equal(facts.dark, theme === "dark", `${phase}: theme`);
     assertTitles(phase, facts.titles, surfaces);
+    if (surface.startsWith("large-")) {
+      const lead = surface.slice("large-".length);
+      assert.equal(facts.nativeTitle, `Dure — ${lead === RENAMED ? RENAME : lead}`, `${phase}: the large window's OS title`);
+    }
     results[phase] = facts;
     // The main window is the largest until a large window opens, larger;
     // each large window is closed before the next opens.
