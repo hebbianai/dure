@@ -106,14 +106,12 @@ pub use connection::{
     TerminalProjectionHandle, TerminalSurfaceDetachHandle, TerminalUpstreamHandles,
 };
 pub use control_plane::{
-    ExactSessionProbeBatchError, ExactSessionProbeResult, LegacyAdoptionDecision,
-    LegacyAdoptionPolicyInput, MAX_EXACT_SESSION_PROBE_TARGETS, RecoveryDecision,
-    RecoveryPolicyInput, SESSION_PROBE_QUANTUM, SessionEffectiveLifecycle, SessionHealth,
-    SessionInspection, SessionProbeStatus, StandaloneUpgradeDecision, StandaloneUpgradePolicyInput,
-    evaluate_legacy_adoption_policy, evaluate_recovery_policy, evaluate_standalone_upgrade_policy,
+    ExactSessionProbeBatchError, ExactSessionProbeResult, MAX_EXACT_SESSION_PROBE_TARGETS,
+    RecoveryDecision, RecoveryPolicyInput, SESSION_PROBE_QUANTUM, SessionEffectiveLifecycle,
+    SessionHealth, SessionInspection, SessionProbeStatus, StandaloneUpgradeDecision,
+    StandaloneUpgradePolicyInput, evaluate_recovery_policy, evaluate_standalone_upgrade_policy,
     inspect_local_session, inspect_local_sessions, inspect_local_sessions_exact,
     probe_local_session, probe_local_session_exact, probe_local_session_exact_until,
-    probe_local_session_with_timeout,
 };
 pub use controller::{
     AttachedControllerAttachment, AttachedSessionController, ControllerAttachOptions,

@@ -33,7 +33,6 @@ pub(super) fn classify_execution(
                 }
                 CommandFailure::StdoutUnavailable
                 | CommandFailure::StdoutConfigure
-                | CommandFailure::StdoutReaderSpawn
                 | CommandFailure::StdoutRead
                 | CommandFailure::StderrUnavailable
                 | CommandFailure::StderrConfigure

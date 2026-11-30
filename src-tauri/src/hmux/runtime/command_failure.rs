@@ -14,9 +14,9 @@ pub(super) fn external_cli_failure(failure: CommandFailure) -> String {
         CommandFailure::StdoutUnavailable | CommandFailure::StderrUnavailable => {
             "CLI output is unavailable"
         }
-        CommandFailure::StdoutConfigure
-        | CommandFailure::StderrConfigure
-        | CommandFailure::StdoutReaderSpawn => "CLI output reader failed",
+        CommandFailure::StdoutConfigure | CommandFailure::StderrConfigure => {
+            "CLI output reader failed"
+        }
         CommandFailure::ProcessWait => "version-matched CLI failed",
         CommandFailure::Cleanup => "version-matched CLI cleanup failed",
         CommandFailure::StdoutRead | CommandFailure::StderrRead => "CLI output is unreadable",
@@ -41,9 +41,9 @@ pub(super) fn bundled_runtime_failure(failure: CommandFailure) -> String {
         CommandFailure::StdoutUnavailable | CommandFailure::StderrUnavailable => {
             "build info output is unavailable"
         }
-        CommandFailure::StdoutConfigure
-        | CommandFailure::StderrConfigure
-        | CommandFailure::StdoutReaderSpawn => "build info output reader failed",
+        CommandFailure::StdoutConfigure | CommandFailure::StderrConfigure => {
+            "build info output reader failed"
+        }
         CommandFailure::ProcessWait => "build info probe failed",
         CommandFailure::Cleanup => "build info cleanup failed",
         CommandFailure::StdoutRead | CommandFailure::StderrRead => {

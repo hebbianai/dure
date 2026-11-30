@@ -225,21 +225,6 @@ pub fn probe_local_session(
     probe_local_session_exact(catalog, &descriptor)
 }
 
-pub fn probe_local_session_with_timeout(
-    catalog: &LocalSessionCatalog,
-    selector: &SessionSelector,
-    timeout: Duration,
-) -> SessionProbeStatus {
-    let descriptor = match catalog.find(selector) {
-        Ok(descriptor) => descriptor,
-        Err(_) => return SessionProbeStatus::StaleTransport,
-    };
-    let Some(deadline) = Instant::now().checked_add(timeout) else {
-        return probe_local_session_exact(catalog, &descriptor);
-    };
-    probe_local_session_exact_until(catalog, &descriptor, deadline)
-}
-
 pub fn probe_local_session_exact(
     catalog: &LocalSessionCatalog,
     descriptor: &SessionDescriptor,
@@ -820,62 +805,6 @@ pub enum StandaloneUpgradeDecision {
         reason: &'static str,
         requires_confirmation: bool,
     },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LegacyAdoptionPolicyInput {
-    pub source_binding_exact: bool,
-    pub source_process_verified: bool,
-    pub resume_identity_exact: bool,
-    pub adapter_supports_exact_resume: bool,
-    pub confirmed: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LegacyAdoptionDecision {
-    Adopt,
-    Refused {
-        reason: &'static str,
-        requires_confirmation: bool,
-    },
-}
-
-/// Decide whether a legacy provider may be stopped and resumed under a
-/// managed Host. Provider adapters own the evidence; this policy only accepts
-/// exact, process-fenced facts and never infers a "latest" conversation.
-#[must_use]
-pub fn evaluate_legacy_adoption_policy(input: LegacyAdoptionPolicyInput) -> LegacyAdoptionDecision {
-    if !input.source_binding_exact {
-        return LegacyAdoptionDecision::Refused {
-            reason: "legacy_adoption_source_mismatch",
-            requires_confirmation: false,
-        };
-    }
-    if !input.source_process_verified {
-        return LegacyAdoptionDecision::Refused {
-            reason: "legacy_adoption_process_unverified",
-            requires_confirmation: false,
-        };
-    }
-    if !input.resume_identity_exact {
-        return LegacyAdoptionDecision::Refused {
-            reason: "conversation_identity_required",
-            requires_confirmation: false,
-        };
-    }
-    if !input.adapter_supports_exact_resume {
-        return LegacyAdoptionDecision::Refused {
-            reason: "explicit_resume_unsupported",
-            requires_confirmation: false,
-        };
-    }
-    if !input.confirmed {
-        return LegacyAdoptionDecision::Refused {
-            reason: "legacy_adoption_requires_confirmation",
-            requires_confirmation: true,
-        };
-    }
-    LegacyAdoptionDecision::Adopt
 }
 
 /// Decide whether a live standalone session may be rehosted.
@@ -1607,12 +1536,14 @@ mod tests {
             }
         });
         let catalog = LocalSessionCatalog::new(discovery_path);
+        let selector = SessionSelector::new("session-1", Some("workspace-1".into()));
+        let descriptor = catalog.find(&selector).unwrap();
         let started = std::time::Instant::now();
 
-        let status = probe_local_session_with_timeout(
+        let status = probe_local_session_exact_until(
             &catalog,
-            &SessionSelector::new("session-1", Some("workspace-1".into())),
-            Duration::from_millis(40),
+            &descriptor,
+            started + Duration::from_millis(40),
         );
 
         assert_eq!(status, SessionProbeStatus::StaleTransport);
@@ -1713,41 +1644,6 @@ mod tests {
                 confirmed: true,
             }),
             StandaloneUpgradeDecision::Rehost
-        );
-    }
-
-    #[test]
-    fn legacy_adoption_requires_exact_process_bound_resume_and_confirmation() {
-        let allowed = LegacyAdoptionPolicyInput {
-            source_binding_exact: true,
-            source_process_verified: true,
-            resume_identity_exact: true,
-            adapter_supports_exact_resume: true,
-            confirmed: true,
-        };
-        assert_eq!(
-            evaluate_legacy_adoption_policy(LegacyAdoptionPolicyInput {
-                resume_identity_exact: false,
-                ..allowed
-            }),
-            LegacyAdoptionDecision::Refused {
-                reason: "conversation_identity_required",
-                requires_confirmation: false,
-            }
-        );
-        assert_eq!(
-            evaluate_legacy_adoption_policy(LegacyAdoptionPolicyInput {
-                confirmed: false,
-                ..allowed
-            }),
-            LegacyAdoptionDecision::Refused {
-                reason: "legacy_adoption_requires_confirmation",
-                requires_confirmation: true,
-            }
-        );
-        assert_eq!(
-            evaluate_legacy_adoption_policy(allowed),
-            LegacyAdoptionDecision::Adopt
         );
     }
 }

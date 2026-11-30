@@ -2606,12 +2606,19 @@ fn orphan_gc_bounds_lock_and_temporary_retention_without_touching_busy_entries()
 #[test]
 fn recovery_source_busy_inspection_does_not_publish_and_fails_closed() {
     let empty = tempfile::tempdir().unwrap();
-    assert!(!recovery_sources_busy(empty.path()).unwrap());
+    assert_eq!(
+        inspect_recovery_source_locks(empty.path()).unwrap(),
+        RecoverySourceLockInspection {
+            schema_version: 1,
+            present_source_locks: 0,
+            busy_source_locks: 0,
+            idle_source_locks: 0,
+        }
+    );
     assert!(!empty.path().join(".recovery").exists());
 
     let temp = tempfile::tempdir().unwrap();
     let held = lock_source(temp.path(), "workspace-1", "source-1").unwrap();
-    assert!(recovery_sources_busy(temp.path()).unwrap());
     assert_eq!(
         inspect_recovery_source_locks(temp.path()).unwrap(),
         RecoverySourceLockInspection {
@@ -2622,7 +2629,6 @@ fn recovery_source_busy_inspection_does_not_publish_and_fails_closed() {
         }
     );
     drop(held);
-    assert!(!recovery_sources_busy(temp.path()).unwrap());
     assert_eq!(
         inspect_recovery_source_locks(temp.path()).unwrap(),
         RecoverySourceLockInspection {
@@ -2636,7 +2642,7 @@ fn recovery_source_busy_inspection_does_not_publish_and_fails_closed() {
     let unknown = temp.path().join(".recovery").join("unexpected");
     drop(open_private_new(&unknown).unwrap());
     assert_eq!(
-        recovery_sources_busy(temp.path()).unwrap_err(),
+        inspect_recovery_source_locks(temp.path()).unwrap_err(),
         "hmux_recovery_journal_invalid: unexpected journal entry unexpected"
     );
 }
