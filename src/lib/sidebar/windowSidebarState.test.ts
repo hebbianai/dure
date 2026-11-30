@@ -110,9 +110,18 @@ describe("window sidebar state", () => {
 			pluginSelection: null,
 		});
 	});
-	it("classifies a Desktop URL as an independent auxiliary window", () => {
-		expect(windowSidebarScope("?desktop=desk-2")).toBe("auxiliary");
-		expect(windowSidebarScope("")).toBe("main");
+	it("keeps the saved sidebar for the main window only", () => {
+		expect(windowSidebarScope({ kind: "main" })).toBe("main");
+		expect(
+			windowSidebarScope({ kind: "desktop", desktopId: "desk-2" }),
+		).toBe("auxiliary");
+		expect(
+			windowSidebarScope({
+				kind: "sessionWindow",
+				agentId: "agent-1",
+				source: { windowLabel: "main" },
+			}),
+		).toBe("auxiliary");
 	});
 
 	it("starts a newly created Desktop window with only the activity rail visible", () => {

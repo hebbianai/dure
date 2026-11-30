@@ -133,9 +133,7 @@ export function createWorkViewStore(
 	return store;
 }
 
-const mainWindow =
-	windowSidebarScope(typeof location === "undefined" ? "" : location.search) ===
-	"main";
+const mainWindow = windowSidebarScope() === "main";
 const storage = mainWindow ? browserLocalStorage() : undefined;
 
 export const useWorkViewStore = createWorkViewStore(

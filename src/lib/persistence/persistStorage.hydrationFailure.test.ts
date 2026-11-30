@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand";
 import { persist } from "zustand/middleware";
 import {
@@ -249,5 +250,55 @@ describe("rejected empty writes", () => {
 				.map((key) => JSON.parse(storage.values.get(key) ?? "null").index)
 				.sort(),
 		).toEqual([6, 7, 8, 9]);
+	});
+});
+
+describe("empty-over-populated guard", () => {
+	const POPULATED_LAYOUTS = { "space-a": { grid: {} } };
+
+	afterEach(() => {
+		window.history.replaceState(null, "", "/");
+		Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+		vi.restoreAllMocks();
+	});
+
+	/** The layouts left in storage after this window writes an empty
+	 * projection over a populated one. */
+	async function layoutsAfterEmptyWrite(url: string, tauri: boolean) {
+		window.history.replaceState(null, "", url);
+		if (tauri) Object.assign(window, { __TAURI_INTERNALS__: {} });
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const storage = new MemoryStorage();
+		storage.values.set(
+			"agent-ide",
+			JSON.stringify({
+				version: 2,
+				state: {
+					spaces: [{ id: "space-a", name: "Saved" }],
+					layouts: POPULATED_LAYOUTS,
+				},
+			}),
+		);
+		const { store, durable } = createHydratingStore(storage, (value) => value);
+		store.setState({ layouts: {} });
+		await durable.flush();
+		return JSON.parse(storage.values.get("agent-ide") ?? "null").state.layouts;
+	}
+
+	it.each(["/?popout=desk-1", "/?sessionWindow=agent-1", "/?desktop=desk-2"])(
+		"refuses it from the secondary window %s",
+		async (url) => {
+			expect(await layoutsAfterEmptyWrite(url, true)).toEqual(
+				POPULATED_LAYOUTS,
+			);
+		},
+	);
+
+	it("lets the main window write it", async () => {
+		expect(await layoutsAfterEmptyWrite("/", true)).toEqual({});
+	});
+
+	it("counts a writer outside Tauri as the main window", async () => {
+		expect(await layoutsAfterEmptyWrite("/?popout=desk-1", false)).toEqual({});
 	});
 });
