@@ -5,11 +5,9 @@
 // 실패). 실패는 네이티브 다이얼로그, 성공은 토스트로 알린다.
 import type { ReactNode } from "react";
 import { confirm as confirmDialog, message as messageDialog } from "@tauri-apps/plugin-dialog";
-import { useStore } from "@/store";
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
 import { gitFailure, runGitVerb, type GitVerb } from "@/lib/scm/desktopGit";
-import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import { showToast } from "@/lib/toast";
 import {
   DropdownMenuContent,
@@ -29,11 +27,15 @@ import {
 export function GitActionsMenu({
   project,
   onDone,
+  onShowGitOutput,
   align = "end",
   children,
 }: {
   project: Project;
   onDone?: () => void;
+  /** Opens this repository's Git panel. The item is offered only when the
+   *  host surface can open one. */
+  onShowGitOutput?: () => void;
   align?: "start" | "end";
   children?: ReactNode;
 }) {
@@ -127,14 +129,14 @@ export function GitActionsMenu({
           </DropdownMenuItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        onClick={() =>
-          openGitPanel(useStore.getState().activeSpaceId, project.id, project.name)
-        }
-      >
-        <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
-      </DropdownMenuItem>
+      {onShowGitOutput && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={onShowGitOutput}>
+            <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
+          </DropdownMenuItem>
+        </>
+      )}
     </DropdownMenuContent>
   );
 }

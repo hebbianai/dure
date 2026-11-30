@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { projectForFocus, repositoryProject } from "./repositoryProject";
+import type { Project } from "@/types";
+import {
+	projectForFocus,
+	registeredRepositoryProject,
+	repositoryProject,
+} from "./repositoryProject";
 
 describe("projectForFocus", () => {
 	const focus = {
@@ -42,5 +47,70 @@ describe("repositoryProject", () => {
 			sshHostId: undefined,
 			isRepo: true,
 		});
+	});
+});
+
+describe("registeredRepositoryProject", () => {
+	const local: Project = {
+		id: "proj-local",
+		name: "Local",
+		path: "/work/repo",
+		kind: "local",
+		isRepo: true,
+	};
+	const remote: Project = {
+		id: "proj-remote",
+		name: "Remote",
+		path: "/work/repo",
+		kind: "ssh",
+		sshHostId: "host-a",
+		isRepo: true,
+	};
+	const projects = [local, remote];
+
+	it("finds the project registered at the repository's root on its host", () => {
+		expect(
+			registeredRepositoryProject(projects, {
+				path: "/work/repo/",
+				kind: "local",
+			}),
+		).toBe(local);
+		expect(
+			registeredRepositoryProject(projects, {
+				path: "/work/repo",
+				kind: "ssh",
+				sshHostId: "host-a",
+			}),
+		).toBe(remote);
+	});
+
+	it("does not take another host's checkout at the same path", () => {
+		expect(
+			registeredRepositoryProject(projects, {
+				path: "/work/repo",
+				kind: "ssh",
+				sshHostId: "host-b",
+			}),
+		).toBeUndefined();
+		expect(
+			registeredRepositoryProject([remote], {
+				path: "/work/repo",
+				kind: "local",
+			}),
+		).toBeUndefined();
+		expect(
+			registeredRepositoryProject(projects, {
+				path: "/work/repo",
+				kind: "ssh",
+			}),
+		).toBeUndefined();
+	});
+
+	it("has none for a linked worktree or a folder inside the checkout", () => {
+		for (const path of ["/work/repo/.worktrees/fix", "/work/repo/src"]) {
+			expect(
+				registeredRepositoryProject(projects, { path, kind: "local" }),
+			).toBeUndefined();
+		}
 	});
 });
