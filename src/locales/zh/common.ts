@@ -303,6 +303,5 @@ export const common: Record<string, string> = {
 	"common.worktree": "工作树",
 	"common.removeAgent": "移除代理",
 	"common.restarting": "正在重新启动…",
-	"common.cleanup.summary": "可清理 {n} 个 · 受保护 {m} 个",
 	"common.on": "开启",
 };

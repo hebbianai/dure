@@ -23,6 +23,19 @@ const GraphEditor = lazy(() =>
 	})),
 );
 
+/** The open editor: a saved schedule, or a graph (a new one has no id). */
+type AutomationEditing =
+	| {
+			kind: "schedule";
+			schedule: AutomationSchedule;
+			authority: DureBackendRouteAuthorityV1;
+	  }
+	| {
+			kind: "graph";
+			workflowId?: string;
+			authority: DureBackendRouteAuthorityV1;
+	  };
+
 export function AutomationsPane() {
 	const {
 		client,
@@ -35,23 +48,13 @@ export function AutomationsPane() {
 		pro,
 		refresh,
 	} = useAutomations();
-	const [editing, setEditing] = useState<{
-		kind: "schedule" | "graph";
-		schedule?: AutomationSchedule;
-		workflowId?: string;
-		authority: DureBackendRouteAuthorityV1;
-	}>();
+	const [editing, setEditing] = useState<AutomationEditing>();
 	const editable =
 		pro && !!snapshot && !!graphs && !loading && !error && !graphError;
 	const count =
 		(snapshot?.schedules.length ?? 0) + (graphs?.workflows.length ?? 0);
-	function openEditor(schedule?: AutomationSchedule) {
-		if (snapshot)
-			setEditing({
-				kind: schedule ? "schedule" : "graph",
-				schedule,
-				authority: snapshot.authority,
-			});
+	function openNewGraph() {
+		if (snapshot) setEditing({ kind: "graph", authority: snapshot.authority });
 	}
 	return (
 		<section
@@ -72,7 +75,7 @@ export function AutomationsPane() {
 							<IconButton
 								title={t("automations.new")}
 								disabled={!editable}
-								onClick={() => openEditor()}
+								onClick={openNewGraph}
 							>
 								<Plus />
 							</IconButton>
@@ -102,7 +105,7 @@ export function AutomationsPane() {
 								variant="glass"
 								className="w-full"
 								disabled={!editable}
-								onClick={() => openEditor()}
+								onClick={openNewGraph}
 							>
 								<Plus aria-hidden />
 								{t("automations.new")}
@@ -155,7 +158,13 @@ export function AutomationsPane() {
 								schedule.enabled ? "automations.active" : "automations.paused",
 							)}
 							disabled={loading || !!error}
-							onOpen={() => openEditor(schedule)}
+							onOpen={() =>
+								setEditing({
+									kind: "schedule",
+									schedule,
+									authority: snapshot.authority,
+								})
+							}
 						/>
 					))}
 					{snapshot && !snapshot.complete && (

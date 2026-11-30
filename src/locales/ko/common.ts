@@ -144,6 +144,5 @@ export const common: Record<string, string> = {
 	"common.worktree": "워크트리",
 	"common.removeAgent": "에이전트 제거",
 	"common.restarting": "다시 시작 중…",
-	"common.cleanup.summary": "정리 가능 {n}개 · 보호됨 {m}개",
 	"common.on": "켜짐",
 };

@@ -303,6 +303,5 @@ export const common: Record<string, string> = {
 	"common.worktree": "Worktree",
 	"common.removeAgent": "Remover agente",
 	"common.restarting": "Reiniciando…",
-	"common.cleanup.summary": "{n} limpáveis · {m} protegidas",
 	"common.on": "Ativado",
 };

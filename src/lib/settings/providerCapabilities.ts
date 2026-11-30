@@ -77,14 +77,3 @@ export function providerCapabilitiesFor(spec: ProviderSpec): ProviderCapability[
 export function providerCapabilities(provider: Provider): ProviderCapability[] {
 	return providerCapabilitiesFor(PROVIDERS[provider]);
 }
-
-/** 확인된 능력 수 / 물어본 능력 수. 헤더에 그대로 붙는다 — "무엇을 할 수
- *  있나"의 답이 0/9인 provider와 7/9인 provider는 같은 화면에서 다르게
- *  읽혀야 한다. */
-export function providerCapabilityScore(provider: Provider): {
-	supported: number;
-	total: number;
-} {
-	const rows = providerCapabilities(provider);
-	return { supported: rows.filter((row) => row.supported).length, total: rows.length };
-}

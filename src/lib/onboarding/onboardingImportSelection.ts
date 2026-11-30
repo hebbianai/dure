@@ -6,7 +6,7 @@ import {
 	type OnboardingImportPaneDraft,
 } from "@/lib/onboarding/onboardingImportDraft";
 
-export type OnboardingImportRecency = "recent" | "older";
+type OnboardingImportRecency = "recent" | "older";
 
 /** 목록이 보여 주는 기간 범위 — "recent"는 7일 이내만, "all"은 30일 전부. */
 export type OnboardingImportScope = "recent" | "all";
@@ -27,19 +27,18 @@ function matchesRecency(
 	return bucket === recency;
 }
 
+/** Selects or clears the matching panes of every included desktop, or changes
+ *  nothing when selecting would push one of them past the pane limit. */
 function updateMatchingPanes(
 	draft: OnboardingImportDraft,
-	desktopMatches: (desktop: OnboardingImportDesktopDraft) => boolean,
 	paneMatches: (pane: OnboardingImportPaneDraft) => boolean,
 	selected: boolean,
 ): OnboardingImportDraftMutation {
-	const affected = draft.desktops.filter(
-		(desktop) => desktop.included && desktopMatches(desktop),
-	);
 	if (
 		selected &&
-		affected.some(
+		draft.desktops.some(
 			(desktop) =>
+				desktop.included &&
 				desktop.panes.filter((pane) => pane.selected || paneMatches(pane))
 					.length > ONBOARDING_IMPORT_DESKTOP_PANE_LIMIT,
 		)
@@ -51,7 +50,7 @@ function updateMatchingPanes(
 		draft: {
 			...draft,
 			desktops: draft.desktops.map((desktop) => {
-				if (!desktop.included || !desktopMatches(desktop)) return desktop;
+				if (!desktop.included) return desktop;
 				return {
 					...desktop,
 					panes: desktop.panes.map((pane) =>
@@ -113,7 +112,6 @@ export function setOnboardingImportScopeSelected(
 ): OnboardingImportDraftMutation {
 	return updateMatchingPanes(
 		draft,
-		() => true,
 		(pane) => scope === "all" || matchesRecency(pane, "recent"),
 		selected,
 	);
@@ -144,80 +142,4 @@ export function narrowOnboardingImportScope(
 		};
 	});
 	return changed ? { ...draft, desktops } : draft;
-}
-
-export function onboardingImportRecencySelectionCount(
-	draft: OnboardingImportDraft,
-	recency: OnboardingImportRecency,
-): OnboardingImportSelectionCount {
-	let total = 0;
-	let selected = 0;
-	for (const desktop of draft.desktops) {
-		if (!desktop.included) continue;
-		for (const pane of desktop.panes) {
-			if (!matchesRecency(pane, recency)) continue;
-			total += 1;
-			if (pane.selected) selected += 1;
-		}
-	}
-	return { total, selected };
-}
-
-export function onboardingImportSourceGroupSelectionCount(
-	draft: OnboardingImportDraft,
-	sourceGroupIdentity: string,
-): OnboardingImportSelectionCount {
-	let total = 0;
-	let selected = 0;
-	for (const desktop of draft.desktops) {
-		if (!desktop.included) continue;
-		for (const pane of desktop.panes) {
-			if (pane.groupIdentity !== sourceGroupIdentity) continue;
-			total += 1;
-			if (pane.selected) selected += 1;
-		}
-	}
-	return { total, selected };
-}
-
-export function setOnboardingImportRecencySelected(
-	draft: OnboardingImportDraft,
-	recency: OnboardingImportRecency,
-	selected: boolean,
-): OnboardingImportDraftMutation {
-	return updateMatchingPanes(
-		draft,
-		() => true,
-		(pane) => matchesRecency(pane, recency),
-		selected,
-	);
-}
-
-export function setOnboardingImportDesktopPanesSelected(
-	draft: OnboardingImportDraft,
-	desktopId: string,
-	selected: boolean,
-): OnboardingImportDraftMutation {
-	if (!draft.desktops.some((desktop) => desktop.id === desktopId)) {
-		return { draft, error: "desktop_not_found" };
-	}
-	return updateMatchingPanes(
-		draft,
-		(desktop) => desktop.id === desktopId,
-		() => true,
-		selected,
-	);
-}
-
-export function setOnboardingImportSourceGroupSelected(
-	draft: OnboardingImportDraft,
-	sourceGroupIdentity: string,
-	selected: boolean,
-): OnboardingImportDraftMutation {
-	return updateMatchingPanes(
-		draft,
-		() => true,
-		(pane) => pane.groupIdentity === sourceGroupIdentity,
-		selected,
-	);
 }

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	type OnboardingStepId,
 	type OnboardingStepState,
-	onboardingComplete,
 	onboardingSteps,
 	shouldAutoOpenOnboarding,
 } from "@/lib/onboarding/onboardingSteps";
@@ -109,32 +108,21 @@ describe("shouldAutoOpenOnboarding", () => {
 	});
 });
 
-describe("onboardingComplete", () => {
-	it("확인 못 한 단계(unknown)를 완료로 세지 않는다", () => {
+describe("onboardingSteps 로그인 증거", () => {
+	it("로그인이 확인되면 모든 단계가 done이다", () => {
 		expect(
-			onboardingComplete(
-				onboardingSteps({
-					projectCount: 1,
-					installedProviders: ["claude"],
-					detectionPending: false,
-					paneCount: 1,
-				}),
-			),
-		).toBe(false);
-	});
-
-	it("전부 done이면 완료다", () => {
-		expect(
-			onboardingComplete(
-				onboardingSteps({
-					projectCount: 1,
-					installedProviders: ["claude"],
-					detectionPending: false,
-					loggedIn: true,
-					paneCount: 1,
-				}),
-			),
-		).toBe(true);
+			states({
+				projectCount: 1,
+				installedProviders: ["claude"],
+				loggedIn: true,
+				paneCount: 1,
+			}),
+		).toEqual({
+			folder: "done",
+			cli: "done",
+			login: "done",
+			firstPane: "done",
+		});
 	});
 
 	it("감지된 CLI에 계정 프로필이 있으면 로그인은 done — 라이브 프로브 없이", () => {

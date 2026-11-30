@@ -310,6 +310,5 @@ export const commonEnglishTranslations = {
 	"common.worktree": "Worktree",
 	"common.removeAgent": "Remove agent",
 	"common.restarting": "Relaunching…",
-	"common.cleanup.summary": "{n} cleanable · {m} protected",
 	"common.on": "On",
 } satisfies EnglishTranslationDictionary;
