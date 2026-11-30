@@ -24,12 +24,6 @@ vi.mock("@/lib/platform/staleModuleReload", () => ({
 vi.mock("@/lib/workspace/performance/windowPerformanceReporter", () => ({
 	installWindowPerformanceReporter: vi.fn(() => Promise.resolve(vi.fn())),
 }));
-vi.mock("@/lib/workspace/window/agentSessionWindowSource", () => ({
-	agentSessionSourceFromSearch: vi.fn(() => ({
-		windowLabel: "main",
-		paneOwnerId: undefined,
-	})),
-}));
 vi.mock("./qa", () => ({ installQa: vi.fn() }));
 vi.mock("./qa/hmuxWindowFocusRoots", () => ({
 	HmuxWindowFocusQaRoot: () => null,

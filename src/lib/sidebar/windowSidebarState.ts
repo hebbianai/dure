@@ -4,6 +4,10 @@ import {
 	normalizeSidebarTab,
 	type SidebarTab,
 } from "@/lib/sidebar/sidebarTabs";
+import {
+	currentWindowRole,
+	type WindowRole,
+} from "@/lib/workspace/window/windowRole";
 
 export type WindowSidebarScope = "main" | "auxiliary";
 
@@ -43,14 +47,12 @@ const MAX_SIDEBAR_WIDTH = 560;
  */
 export const SIDEBAR_RAIL_WIDTH = 52;
 
-export function windowSidebarScope(search: string): WindowSidebarScope {
-	const params = new URLSearchParams(search);
-	return params.has("desktop") ||
-		params.has("diff") ||
-		params.has("popout") ||
-		params.has("panel")
-		? "auxiliary"
-		: "main";
+/** Only the main window keeps the saved sidebar; every other window starts
+ *  from the auxiliary default and keeps its changes to itself. */
+export function windowSidebarScope(
+	role: WindowRole = currentWindowRole(),
+): WindowSidebarScope {
+	return role.kind === "main" ? "main" : "auxiliary";
 }
 
 export function normalizeWindowSidebarWidth(value: unknown): number {

@@ -13,6 +13,7 @@ import {
 } from "@/lib/persistence/emptyStateGuard";
 import type { PersistedAppState } from "@/lib/persistence/persistedAppState";
 import { reportPersistenceStatus } from "@/lib/persistence/persistenceStatus";
+import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 
 const RETIRED_INTERACTION_INBOX_PROJECTION_KEY =
 	"dure-interaction-inbox-projection-v1";
@@ -130,6 +131,20 @@ function recoverCorruptStoredValue(
 			t("persistence.recovery.failed", { error: String(error) }),
 		);
 		throw error;
+	}
+}
+
+/** A Tauri window whose URL names a secondary role. Outside Tauri, or when
+ *  the URL cannot be read, the writer counts as the main window. */
+function isSecondaryTauriWindow(): boolean {
+	try {
+		return (
+			typeof window !== "undefined" &&
+			"__TAURI_INTERNALS__" in window &&
+			currentWindowRole().kind !== "main"
+		);
+	} catch {
+		return false;
 	}
 }
 
@@ -282,35 +297,9 @@ export function createReferenceAwareLocalStorage<
 				isEmptyPersistedState(candidateState) && hasUserData(remoteState);
 
 			if (wouldOverwriteUserData) {
-				// Check if this is a secondary window
-				const isSecondary = (() => {
-					try {
-						// Safely check if we're in a browser environment with Tauri
-						if (
-							typeof window === "undefined" ||
-							typeof location === "undefined" ||
-							!("__TAURI_INTERNALS__" in window)
-						) {
-							return false;
-						}
-						// Check if this is a secondary window by URL params
-						// Secondary windows have ?desktop / ?diff / ?popout / ?panel / ?sessionWindow
-						const search = new URLSearchParams(location.search);
-						return !!(
-							search.get("desktop") ||
-							search.get("diff") ||
-							search.get("popout") ||
-							search.get("panel") ||
-							search.get("sessionWindow")
-						);
-					} catch {
-						return false;
-					}
-				})();
-
 				// For secondary windows, BLOCK the write - they cannot be the authority
 				// For main windows, ALLOW the write but log a warning (could be legitimate rollback)
-				if (isSecondary) {
+				if (isSecondaryTauriWindow()) {
 					reportPersistenceStatus(
 						"error",
 						t("persistence.guard.emptyOverNonEmpty", {
