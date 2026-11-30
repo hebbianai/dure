@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { join, resolve } from "node:path";
@@ -112,7 +113,14 @@ function run(name, ...options) {
   return started.summary;
 }
 
-const lead = run("lead", "--no-parent");
+// The lead resumes a known conversation, so its Host records one at launch
+// and a rehost can carry it over (a plain `dure run` of the fake provider
+// records none).
+const resumed = json("runs", "resume", "--conversation", randomUUID(), "--provider", "claude",
+  "--path", repo, "--name", "lead", "--confirm-restart");
+assert.equal(resumed.conversationResume?.state, "completed", `the lead resumed: ${JSON.stringify(resumed).slice(0, 2000)}`);
+const lead = { agentId: resumed.conversationResume.agentId };
+json("runs", "open", lead.agentId, "--space", space);
 mark("lead-started.json", JSON.stringify({ leadAgentId: lead.agentId }));
 const leadShown = await receipt("lead");
 let session = leadShown.session;
