@@ -1,9 +1,12 @@
-//! The agent's running background work, read from the provider's own records.
+//! The agent's running background work, and the prompts it scheduled to run
+//! later, read from the provider's own records.
 //!
 //! Claude Code records background shells, monitors, subagents and workflows in
 //! its session files: the call and its result in `<conversation>.jsonl`, and
 //! per-agent transcripts, metadata and workflow journals beside it in
-//! `<conversation>/`. These are internal provider formats, so an item is
+//! `<conversation>/`. Its session cron jobs are recorded the same way: the
+//! call that creates or deletes one, each firing, and the jobs a compaction
+//! carries forward. These are internal provider formats, so an item is
 //! listed only when every field it needs is present, and an item is never
 //! inferred from file activity. Whether the provider process is alive at all
 //! is the Host's fact, not this reader's: callers gate the list with it.
@@ -58,6 +61,26 @@ pub struct BackgroundWorkCounts {
     pub monitors: u32,
 }
 
+/// A prompt the session scheduled to run later: a Claude Code session cron
+/// job. It runs nothing until it fires, so it is not running work, but it
+/// keeps the session from being done and ends with the provider process.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledPrompt {
+    /// The provider's job id, which its own tools take to delete the job.
+    pub id: String,
+    /// When it fires, as the provider shows it (a cron expression); never
+    /// the prompt it submits.
+    pub schedule: Option<String>,
+    /// False for a job that fires once and is then deleted.
+    pub recurring: bool,
+    pub created_unix_ms: u64,
+}
+
+/// Claude Code deletes a recurring session cron job seven days after it was
+/// created, once it has fired one final time.
+pub const RECURRING_SCHEDULED_PROMPT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundWorkList {
@@ -90,10 +113,34 @@ pub fn read_claude_background_work(
     conversation_file: &Path,
     since_unix_ms: Option<u64>,
 ) -> BackgroundWorkList {
-    let now = SystemTime::now()
+    read_claude_background_work_at(
+        conversation_file,
+        since_unix_ms,
+        now_unix_ms(),
+        &Limits::default(),
+    )
+}
+
+/// The session cron jobs still pending in `conversation_file`, newest first,
+/// at most [`MAX_BACKGROUND_WORK_ITEMS`]. Jobs created before
+/// `since_unix_ms` (the current provider process's start) ended with the
+/// process that created them and are dropped.
+pub fn read_claude_scheduled_prompts(
+    conversation_file: &Path,
+    since_unix_ms: Option<u64>,
+) -> Vec<ScheduledPrompt> {
+    read_claude_scheduled_prompts_at(
+        conversation_file,
+        since_unix_ms,
+        now_unix_ms(),
+        &Limits::default(),
+    )
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64);
-    read_claude_background_work_at(conversation_file, since_unix_ms, now, &Limits::default())
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 #[derive(Clone)]
@@ -117,6 +164,7 @@ struct Scan {
     offset: u64,
     calls: HashMap<String, Call>,
     tracked: Vec<Tracked>,
+    scheduled: Vec<ScheduledPrompt>,
     ended: HashSet<String>,
 }
 
@@ -170,6 +218,7 @@ impl Scan {
         let ended = &self.ended;
         self.tracked
             .retain(|entry| !entry.aliases.iter().any(|alias| ended.contains(alias)));
+        self.scheduled.retain(|prompt| !ended.contains(&prompt.id));
         if self.ended.len() > MAX_ENDED_IDS {
             self.ended.clear();
         }
@@ -178,10 +227,12 @@ impl Scan {
 
     fn line(&mut self, line: &str) {
         // Most lines are messages and tool output; parse only those that can
-        // start or end background work.
+        // start or end background work or a scheduled prompt.
         if !(line.contains("\"tool_use\"")
             || line.contains("\"tool_result\"")
-            || line.contains("task-notification"))
+            || line.contains("task-notification")
+            || line.contains("scheduled_task_fire")
+            || line.contains("session_cron_carry"))
         {
             return;
         }
@@ -191,7 +242,12 @@ impl Scan {
         match record.get("type").and_then(Value::as_str) {
             Some("assistant") => collect_calls(&record, &mut self.calls, &mut self.ended),
             Some("user") => {
-                resolve_results(&record, &mut self.calls, &mut self.tracked);
+                resolve_results(
+                    &record,
+                    &mut self.calls,
+                    &mut self.tracked,
+                    &mut self.scheduled,
+                );
                 if let Some(text) = record.pointer("/message/content").and_then(Value::as_str) {
                     collect_notifications(text, &mut self.ended);
                 }
@@ -201,9 +257,93 @@ impl Scan {
                     collect_notifications(text, &mut self.ended);
                 }
             }
+            // A one-shot job is deleted once it fires; a recurring one stays.
+            Some("system")
+                if record.get("subtype").and_then(Value::as_str) == Some("scheduled_task_fire") =>
+            {
+                if let Some(job) = record.get("taskId").and_then(Value::as_str) {
+                    self.scheduled
+                        .retain(|prompt| prompt.recurring || prompt.id != job);
+                }
+            }
+            // The jobs still pending when the conversation was compacted,
+            // which may have been created before the part this scan read.
+            Some("attachment")
+                if record.pointer("/attachment/type").and_then(Value::as_str)
+                    == Some("session_cron_carry") =>
+            {
+                let tasks = record
+                    .pointer("/attachment/tasks")
+                    .and_then(Value::as_array);
+                for task in tasks.into_iter().flatten() {
+                    schedule(&mut self.scheduled, carried_prompt(task));
+                }
+            }
             _ => {}
         }
     }
+}
+
+fn carried_prompt(task: &Value) -> Option<ScheduledPrompt> {
+    Some(ScheduledPrompt {
+        id: task.get("id").and_then(Value::as_str)?.to_string(),
+        schedule: task.get("cron").and_then(Value::as_str).and_then(label),
+        recurring: task.get("recurring").and_then(Value::as_bool)?,
+        created_unix_ms: task.get("createdAt").and_then(Value::as_u64)?,
+    })
+}
+
+/// Adds a job the scan has not seen yet.
+fn schedule(scheduled: &mut Vec<ScheduledPrompt>, prompt: Option<ScheduledPrompt>) {
+    if let Some(prompt) = prompt {
+        if !scheduled.iter().any(|known| known.id == prompt.id) {
+            scheduled.push(prompt);
+        }
+    }
+}
+
+/// Runs `read` on the scan of `conversation_file` brought up to date, or
+/// `None` when the file cannot be read.
+fn with_scan<T>(
+    conversation_file: &Path,
+    limits: &Limits,
+    read: impl FnOnce(&Scan) -> T,
+) -> Option<T> {
+    let mut scans = scans().lock().ok()?;
+    if scans.len() >= MAX_SCANS && !scans.contains_key(conversation_file) {
+        scans.clear();
+    }
+    let scan = scans.entry(conversation_file.to_path_buf()).or_default();
+    if scan.advance(conversation_file, limits.main_bytes).is_none() {
+        scans.remove(conversation_file);
+        return None;
+    }
+    Some(read(scan))
+}
+
+pub(crate) fn read_claude_scheduled_prompts_at(
+    conversation_file: &Path,
+    since_unix_ms: Option<u64>,
+    now_unix_ms: u64,
+    limits: &Limits,
+) -> Vec<ScheduledPrompt> {
+    let mut pending =
+        with_scan(conversation_file, limits, |scan| scan.scheduled.clone()).unwrap_or_default();
+    pending.retain(|prompt| {
+        since_unix_ms.is_none_or(|since| prompt.created_unix_ms >= since)
+            && (!prompt.recurring
+                || now_unix_ms
+                    < prompt
+                        .created_unix_ms
+                        .saturating_add(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS))
+    });
+    pending.sort_by(|a, b| {
+        b.created_unix_ms
+            .cmp(&a.created_unix_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    pending.truncate(MAX_BACKGROUND_WORK_ITEMS);
+    pending
 }
 
 pub(crate) fn read_claude_background_work_at(
@@ -212,18 +352,7 @@ pub(crate) fn read_claude_background_work_at(
     now_unix_ms: u64,
     limits: &Limits,
 ) -> BackgroundWorkList {
-    let (mut tracked, ended) = {
-        let Ok(mut scans) = scans().lock() else {
-            return BackgroundWorkList::default();
-        };
-        if scans.len() >= MAX_SCANS && !scans.contains_key(conversation_file) {
-            scans.clear();
-        }
-        let scan = scans.entry(conversation_file.to_path_buf()).or_default();
-        if scan.advance(conversation_file, limits.main_bytes).is_none() {
-            scans.remove(conversation_file);
-            return BackgroundWorkList::default();
-        }
+    let Some((mut tracked, ended)) = with_scan(conversation_file, limits, |scan| {
         let mut tracked = scan.tracked.clone();
         // A subagent the turn is still waiting on has no result yet.
         for (tool_use_id, call) in &scan.calls {
@@ -241,6 +370,8 @@ pub(crate) fn read_claude_background_work_at(
             }
         }
         (tracked, scan.ended.clone())
+    }) else {
+        return BackgroundWorkList::default();
     };
     let side = conversation_file.with_extension("");
     tracked.retain(|entry| !entry.aliases.iter().any(|alias| ended.contains(alias)));
@@ -315,8 +446,13 @@ fn collect_calls(record: &Value, calls: &mut HashMap<String, Call>, ended: &mut 
                     ended.insert(task.to_string());
                 }
             }
+            "CronDelete" => {
+                if let Some(job) = input.get("id").and_then(Value::as_str) {
+                    ended.insert(job.to_string());
+                }
+            }
             "Bash" if !is_true(input.get("run_in_background")) => {}
-            "Bash" | "Monitor" | "Agent" | "Workflow" => {
+            "Bash" | "Monitor" | "Agent" | "Workflow" | "CronCreate" => {
                 let Some(started) = started else { continue };
                 calls.insert(
                     id.to_string(),
@@ -335,7 +471,12 @@ fn collect_calls(record: &Value, calls: &mut HashMap<String, Call>, ended: &mut 
     }
 }
 
-fn resolve_results(record: &Value, calls: &mut HashMap<String, Call>, tracked: &mut Vec<Tracked>) {
+fn resolve_results(
+    record: &Value,
+    calls: &mut HashMap<String, Call>,
+    tracked: &mut Vec<Tracked>,
+    scheduled: &mut Vec<ScheduledPrompt>,
+) {
     let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array) else {
         return;
     };
@@ -351,6 +492,19 @@ fn resolve_results(record: &Value, calls: &mut HashMap<String, Call>, tracked: &
         let Some(call) = calls.remove(tool_use_id) else {
             continue;
         };
+        if call.name == "CronCreate" {
+            let prompt = text("id").zip(result.get("recurring").and_then(Value::as_bool));
+            schedule(
+                scheduled,
+                prompt.map(|(id, recurring)| ScheduledPrompt {
+                    id,
+                    schedule: text("humanSchedule").as_deref().and_then(label),
+                    recurring,
+                    created_unix_ms: call.started,
+                }),
+            );
+            continue;
+        }
         let launched = text("status").as_deref() == Some("async_launched");
         let entry = match call.name.as_str() {
             "Bash" => text("backgroundTaskId").map(|task| {

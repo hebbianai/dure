@@ -8,19 +8,38 @@
 //! can see what stopping the session would interrupt. The list is advisory and
 //! never persisted: an unreadable or unfamiliar record lists nothing, and only
 //! the model-written descriptions are named, never commands or tool input.
+//! The prompts the session scheduled to run later (its cron jobs) are named
+//! too, by id and schedule: they also keep the Host from reporting the
+//! session done, and a recurring one never finishes on its own, so the
+//! person has to know which one to delete.
 
 use std::path::Path;
 
 use dure_app::{AgentInteractionBindingV1, AgentRuntimeSelectionV1};
-use dure_provider_profile::background_work::{BackgroundWorkList, read_claude_background_work};
+use dure_provider_profile::background_work::{
+    BackgroundWorkList, ScheduledPrompt, read_claude_background_work, read_claude_scheduled_prompts,
+};
 use dure_provider_profile::transcript::{find_claude_conversation, safe_id};
+use serde::Serialize;
 
 use super::{ServiceState, source_busy};
 use crate::hmux_session_inspection::{AgentBusyReason, HmuxSessionInspection};
 use crate::provider_credential_profile::provider_state_directory;
 
-/// Items one refusal names; its counts still cover every running item.
+/// Items of each list one refusal names; its counts still cover every
+/// running item.
 pub(super) const MAX_REFUSAL_BACKGROUND_ITEMS: usize = 16;
+
+/// What a busy refusal names. It serializes as the running list with the
+/// scheduled prompts beside it, so a client that predates them still reads
+/// the running list.
+#[derive(Debug, PartialEq, Serialize)]
+pub(super) struct SourceBackgroundWork {
+    #[serde(flatten)]
+    pub(super) running: BackgroundWorkList,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) scheduled: Vec<ScheduledPrompt>,
+}
 
 /// The `agent_runtime_source_busy` refusal for this exact observation.
 /// `bound_conversation` is the conversation the Agent's binding names; the
@@ -90,19 +109,19 @@ async fn busy_refusal(
 ) -> crate::BackendDispatchError {
     let work = match (reason, conversation) {
         (AgentBusyReason::BackgroundWork | AgentBusyReason::Working, Some(conversation)) => {
-            running_background_work(state, source, conversation, since_unix_ms).await
+            refusal_background_work(state, source, conversation, since_unix_ms).await
         }
         _ => None,
     };
     source_busy(reason, work.as_ref())
 }
 
-async fn running_background_work(
+async fn refusal_background_work(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: &str,
     since_unix_ms: Option<u64>,
-) -> Option<BackgroundWorkList> {
+) -> Option<SourceBackgroundWork> {
     if source.provider_id.as_str() != "claude" {
         return None;
     }
@@ -116,33 +135,36 @@ async fn running_background_work(
         .ok()?;
     let home = provider_state_directory(&source.provider_id, resolved.as_ref())?;
     tokio::task::spawn_blocking(move || {
-        running_in_projects(&home.join("projects"), &conversation, since_unix_ms)
+        background_work_in_projects(&home.join("projects"), &conversation, since_unix_ms)
     })
     .await
     .ok()
     .flatten()
 }
 
-/// The running background work of one Claude conversation under `projects`,
-/// bounded for a refusal, or `None` when there is nothing to name.
-pub(super) fn running_in_projects(
+/// The running background work and pending scheduled prompts of one Claude
+/// conversation under `projects`, bounded for a refusal, or `None` when
+/// there is nothing to name.
+pub(super) fn background_work_in_projects(
     projects: &Path,
     conversation_id: &str,
     since_unix_ms: Option<u64>,
-) -> Option<BackgroundWorkList> {
+) -> Option<SourceBackgroundWork> {
     if !safe_id(conversation_id) {
         return None;
     }
     let (_, file) = find_claude_conversation(projects, conversation_id)?;
-    let mut list = read_claude_background_work(&file, since_unix_ms);
-    if list.items.is_empty() {
+    let mut running = read_claude_background_work(&file, since_unix_ms);
+    let mut scheduled = read_claude_scheduled_prompts(&file, since_unix_ms);
+    if running.items.is_empty() && scheduled.is_empty() {
         return None;
     }
-    if list.items.len() > MAX_REFUSAL_BACKGROUND_ITEMS {
-        list.items.truncate(MAX_REFUSAL_BACKGROUND_ITEMS);
-        list.truncated = true;
+    if running.items.len() > MAX_REFUSAL_BACKGROUND_ITEMS {
+        running.items.truncate(MAX_REFUSAL_BACKGROUND_ITEMS);
+        running.truncated = true;
     }
-    Some(list)
+    scheduled.truncate(MAX_REFUSAL_BACKGROUND_ITEMS);
+    Some(SourceBackgroundWork { running, scheduled })
 }
 
 #[cfg(test)]
@@ -185,6 +207,27 @@ mod tests {
         );
     }
 
+    /// A one-time job: a recurring one expires seven days after this
+    /// fixture's fixed date, by the reader's clock.
+    fn cron_job(lines: &mut Vec<String>, at: u64, job: &str, schedule: &str) {
+        let call = format!("tool-{job}");
+        lines.push(
+            json!({"type": "assistant", "timestamp": iso(at), "message": {
+                "id": format!("message-{job}"), "role": "assistant", "content": [{
+                    "type": "tool_use", "id": call, "name": "CronCreate",
+                    "input": {"cron": schedule, "prompt": "Check the inbox secret-prompt",
+                        "recurring": false}}]}})
+            .to_string(),
+        );
+        lines.push(
+            json!({"type": "user", "timestamp": iso(at + 10), "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]},
+                "toolUseResult": {"id": job, "humanSchedule": schedule, "recurring": false,
+                    "durable": false, "nextFireAt": at + 60_000}})
+            .to_string(),
+        );
+    }
+
     fn write_conversation(projects: &Path, lines: &[String]) {
         let project = projects.join("-work-project");
         std::fs::create_dir_all(&project).unwrap();
@@ -203,7 +246,9 @@ mod tests {
         background_shell(&mut lines, STARTED, 1, "Run the release checks");
         write_conversation(&projects, &lines);
 
-        let list = running_in_projects(&projects, CONVERSATION, Some(STARTED)).unwrap();
+        let work = background_work_in_projects(&projects, CONVERSATION, Some(STARTED)).unwrap();
+        assert_eq!(work.scheduled, []);
+        let list = work.running;
 
         assert_eq!(list.items.len(), 1);
         assert_eq!(list.items[0].id, "shell-1");
@@ -224,6 +269,32 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_names_a_session_cron_job_by_id_and_schedule_only() {
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join("projects");
+        let mut lines = Vec::new();
+        cron_job(&mut lines, STARTED, "e5a8992b", "41 12 2 11 *");
+        write_conversation(&projects, &lines);
+
+        let work = background_work_in_projects(&projects, CONVERSATION, Some(STARTED)).unwrap();
+        let details = source_busy(AgentBusyReason::BackgroundWork, Some(&work))
+            .details
+            .unwrap();
+
+        assert_eq!(
+            details["backgroundWork"],
+            json!({
+                "items": [],
+                "counts": {"subagents": 0, "workflows": 0, "shells": 0, "monitors": 0},
+                "truncated": false,
+                "scheduled": [{"id": "e5a8992b", "schedule": "41 12 2 11 *", "recurring": false,
+                    "createdUnixMs": STARTED}],
+            })
+        );
+        assert!(!details.to_string().contains("secret-prompt"), "{details}");
+    }
+
+    #[test]
     fn work_from_before_the_session_and_finished_work_are_not_named() {
         let home = tempfile::tempdir().unwrap();
         let projects = home.path().join("projects");
@@ -240,7 +311,7 @@ mod tests {
         write_conversation(&projects, &lines);
 
         assert_eq!(
-            running_in_projects(&projects, CONVERSATION, Some(STARTED + 30_000)),
+            background_work_in_projects(&projects, CONVERSATION, Some(STARTED + 30_000)),
             None
         );
     }
@@ -261,7 +332,9 @@ mod tests {
         }
         write_conversation(&projects, &lines);
 
-        let list = running_in_projects(&projects, CONVERSATION, None).unwrap();
+        let list = background_work_in_projects(&projects, CONVERSATION, None)
+            .unwrap()
+            .running;
 
         assert_eq!(list.items.len(), MAX_REFUSAL_BACKGROUND_ITEMS);
         assert!(list.truncated);
@@ -276,13 +349,13 @@ mod tests {
         background_shell(&mut lines, STARTED, 1, "Running");
         write_conversation(&projects, &lines);
 
-        assert_eq!(running_in_projects(&projects, "other", None), None);
+        assert_eq!(background_work_in_projects(&projects, "other", None), None);
         assert_eq!(
-            running_in_projects(&projects, "../-work-project/conversation-1", None),
+            background_work_in_projects(&projects, "../-work-project/conversation-1", None),
             None
         );
         assert_eq!(
-            running_in_projects(&home.path().join("absent"), CONVERSATION, None),
+            background_work_in_projects(&home.path().join("absent"), CONVERSATION, None),
             None
         );
     }
