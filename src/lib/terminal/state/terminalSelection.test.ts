@@ -6,14 +6,15 @@ import {
 	RowTermination,
 	TerminalCellSchema,
 	TerminalRowSchema,
+	type TerminalRow,
 	TerminalTablesSchema,
 } from "@/contracts/terminalStateProtocol";
 import {
 	hitTerminalSelectionPoint,
 	mergeTerminalSelectionDocumentRows,
+	type TerminalSelection,
 	terminalSelectionDocumentRows,
 	terminalSelectionDocumentText,
-	terminalSelectionText,
 } from "./terminalSelection";
 
 const tables = create(TerminalTablesSchema, {
@@ -30,6 +31,16 @@ const tables = create(TerminalTablesSchema, {
 
 const cell = (graphemeIndex: number) =>
 	create(TerminalCellSchema, { graphemeIndex, styleIndex: 0 });
+
+/** Copies through the same document projection the selection drag uses. */
+const selectedText = (
+	source: readonly TerminalRow[],
+	selection: TerminalSelection,
+) =>
+	terminalSelectionDocumentText(
+		terminalSelectionDocumentRows(source, tables),
+		selection,
+	);
 
 const rows = [
 	create(TerminalRowSchema, {
@@ -66,7 +77,7 @@ describe("structured terminal selection", () => {
 		expect(anchor).not.toBeNull();
 		expect(focus).not.toBeNull();
 		expect(
-			terminalSelectionText(rows, tables, {
+			selectedText(rows, {
 				anchor: anchor!,
 				focus: focus!,
 			}),
@@ -89,12 +100,12 @@ describe("structured terminal selection", () => {
 			}),
 			rows[2]!,
 		];
-		expect(terminalSelectionText(reflowed, tables, selection)).toBe("b界cd");
+		expect(selectedText(reflowed, selection)).toBe("b界cd");
 	});
 
 	it("preserves hard line breaks across logical lines", () => {
 		expect(
-			terminalSelectionText(rows, tables, {
+			selectedText(rows, {
 				anchor: { logicalLineId: 10n, logicalCellOffset: 4 },
 				focus: { logicalLineId: 11n, logicalCellOffset: 1 },
 			}),

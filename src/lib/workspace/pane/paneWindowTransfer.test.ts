@@ -117,6 +117,18 @@ describe("pane drag release routing", () => {
 		).toEqual({ kind: "blocked" });
 	});
 
+	it("treats a release exactly on a window edge as inside that window", () => {
+		expect(paneDragReleaseTarget({ x: 100, y: 100 }, "main", windows)).toEqual({
+			kind: "blocked",
+		});
+		expect(paneDragReleaseTarget({ x: 1000, y: 800 }, "main", windows)).toEqual(
+			{ kind: "blocked" },
+		);
+		expect(paneDragReleaseTarget({ x: 1001, y: 800 }, "main", windows)).toEqual(
+			{ kind: "outside" },
+		);
+	});
+
 	it("distinguishes outside-all-windows from an unavailable window census", () => {
 		expect(paneDragReleaseTarget({ x: 50, y: 50 }, "main", windows)).toEqual({
 			kind: "outside",

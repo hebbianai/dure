@@ -95,32 +95,6 @@ export function validateTerminalSurfaceRecord(
 	}
 }
 
-export interface TerminalInputIngressAuthority {
-	readonly terminalEpoch: string;
-	readonly geometryGeneration: bigint;
-}
-
-/** Pure fence invoked again at the future Host's serialized PTY writer. */
-export function validateTerminalInputIngress(
-	record: TerminalStateRecord,
-	authority: TerminalInputIngressAuthority,
-): void {
-	validateTerminalSurfaceRecord(record);
-	if (record.terminalEpoch !== authority.terminalEpoch) {
-		fail("input terminal epoch is not current");
-	}
-	if (record.body.case !== "inputIntent") {
-		fail("input ingress requires an input intent record");
-	}
-	if (
-		record.body.value.intent.case === "resize" &&
-		record.body.value.intent.value.geometryGeneration !==
-			authority.geometryGeneration
-	) {
-		fail("resize geometry generation is not current");
-	}
-}
-
 function fail(message: string): never {
 	throw new TerminalStateProtocolError("invalid_record", message);
 }

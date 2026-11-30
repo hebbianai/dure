@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	DEFAULT_BOUNDARY_BAND_PX,
 	interiorInsertionTarget,
-	isFullSpanInsertion,
 	isNoopSelfInsertion,
 	type SerializedGrid,
 	type SerializedGridNode,
@@ -86,7 +85,6 @@ describe("interiorInsertionTarget", () => {
 		const target = interiorInsertionTarget(splitLeftColumn, { x: 400, y: 500 });
 		expect(target?.location).toEqual([1]);
 		expect(target?.depth).toBe(0);
-		expect(isFullSpanInsertion(target!)).toBe(true);
 		expect(target?.rect.height).toBe(600);
 	});
 
@@ -95,7 +93,6 @@ describe("interiorInsertionTarget", () => {
 		expect(target?.location).toEqual([0, 1]);
 		expect(target?.orientation).toBe("VERTICAL");
 		expect(target?.depth).toBe(1);
-		expect(isFullSpanInsertion(target!)).toBe(false);
 		// 안쪽 로우는 그 컬럼(400px) 폭만 덮는다 — 전폭이 아니다.
 		expect(target?.rect.width).toBe(400);
 	});

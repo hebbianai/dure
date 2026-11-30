@@ -19,9 +19,10 @@ import { hmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import type {
 	LargeViewReturnIdentity,
 	LargeViewReturnLifecycleRequestBackend,
-	LargeViewReturnSourceBackend,
+	LargeViewReturnLifecycleSourceBackend,
 	PreparedLargeViewReturn,
 } from "@/lib/workspace/window/largeViewReturnHandoff";
+import { LargeViewReturnSourceCoordinator } from "@/lib/workspace/window/largeViewReturnSourceCoordinator";
 import { LargeViewReturnSourceTransaction } from "@/lib/workspace/window/largeViewReturnTransaction";
 import { createPendingChatHandover } from "@/lib/agents/chatHandover";
 import {
@@ -1891,7 +1892,7 @@ describe("AgentSessionWindowRoot", () => {
 			},
 			emitRetired: vi.fn(async () => {}),
 		};
-		const sourceBackend: LargeViewReturnSourceBackend = {
+		const sourceBackend: LargeViewReturnLifecycleSourceBackend = {
 			listenPrepare: async (listener) => {
 				prepareListener = listener;
 				return () => {};
@@ -1899,18 +1900,30 @@ describe("AgentSessionWindowRoot", () => {
 			emitReady: vi.fn(async (_windowLabel, payload) => {
 				readyListener?.(payload);
 			}),
+			listenRetired: async () => () => {},
 		};
 		const visibility = { conceal: vi.fn(), reveal: vi.fn() };
 		const transaction = new LargeViewReturnSourceTransaction(visibility);
-		const stopSource = actual.subscribeLargeViewReturnPreparation(
-			{
-				workspaceId: "workspace-1",
-				sessionId: "session-1",
-				sourcePaneOwnerId: "desktop-2:agent:1",
-			},
-			(generation) => {
+		// The clock reads Date.now lazily: the close below runs under fake timers.
+		const coordinator = new LargeViewReturnSourceCoordinator(() => true, {
+			now: () => Date.now(),
+			setTimer: (callback, delayMs) => setTimeout(callback, delayMs),
+			clearTimer: (timer) => clearTimeout(timer),
+		});
+		coordinator.register({
+			workspaceId: "workspace-1",
+			sessionId: "session-1",
+			sourcePaneOwnerId: "desktop-2:agent:1",
+			legacyEligible: () => false,
+			prepare: (generation) => {
 				if (!transaction.prepare(generation)) return false;
 				return () => transaction.complete(generation);
+			},
+		});
+		const stopSource = actual.subscribeLargeViewReturnLifecycleRequests(
+			{
+				prepare: (request) => coordinator.prepare(request),
+				retired: (request) => coordinator.retired(request),
 			},
 			sourceBackend,
 			() => Date.now(),
@@ -1948,6 +1961,7 @@ describe("AgentSessionWindowRoot", () => {
 		} finally {
 			vi.useRealTimers();
 			stopSource();
+			coordinator.dispose();
 			transaction.dispose();
 		}
 	});

@@ -14,7 +14,6 @@ export const design: Record<string, string> = {
 	"design.pinpoint.openMyApp": "打开我的应用并定位…",
 	"design.browser.title": "在我的应用中选取元素",
 	"design.capture.target.noRecentConversation": "请确认目标 — 没有最近的对话",
-	"design.capture.target.lastAgent": "发送到你最近对话的智能体",
 	"design.capture.redesignAsMockup": "重设计为设计稿",
 	"design.mockupReview.title": "样机评审",
 	"design.prompt.viewport": "视口",

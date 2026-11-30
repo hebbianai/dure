@@ -8,14 +8,9 @@ const MAX_BATCH_EVENTS: usize = 64;
 const MAX_JOURNAL_BYTES: u64 = ((MAX_EVENTS + MAX_INCIDENTS) * MAX_EVENT_BYTES + 256 * 1024) as u64;
 static PROCESS_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
-/// Persist one bounded Hmux connection event. A process mutex serializes
-/// WebViews, while the owner-only file lock also serializes separate app
-/// processes before the journal is atomically replaced.
-#[tauri::command(async)]
-pub(crate) fn append_hmux_connection_diagnostic(event: serde_json::Value) -> Result<(), String> {
-    append_diagnostics(vec![event])
-}
-
+/// Persist a bounded batch of Hmux connection events. A process mutex
+/// serializes WebViews, while the owner-only file lock also serializes separate
+/// app processes before the journal is atomically replaced.
 #[tauri::command(async)]
 pub(crate) fn append_hmux_connection_diagnostics(
     events: Vec<serde_json::Value>,

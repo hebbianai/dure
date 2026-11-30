@@ -2,19 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
 	hmuxManagedBinding,
 	hmuxStandaloneBinding,
+	remoteHmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
 import {
 	acceptRemoteHmuxAttachReceipt,
-	activeRemoteHmuxPaneBinding,
 	beginRemoteHmuxPaneTransition,
-	cancelPreparingRemoteHmuxTransition,
-	completeRemoteHmuxExit,
 	isRemoteHmuxPaneTransitionV1,
-	isRemoteHmuxStandalonePaneBindingV1,
-	markRemoteHmuxTransportDisconnected,
-	markRemoteHmuxTransportReattached,
-	normalizeRemoteHmuxStandalonePaneBindingV1,
-	remoteHmuxStandaloneBinding,
 } from "@/lib/hmux/remote/remoteHmuxPaneTransition";
 
 describe("remote Hmux pane transition", () => {
@@ -35,7 +28,6 @@ describe("remote Hmux pane transition", () => {
 			sessionId: "local-session",
 			workspaceId: "local-workspace",
 		});
-		expect(isRemoteHmuxStandalonePaneBindingV1(target)).toBe(true);
 		expect(target).toEqual({
 			schemaVersion: 1,
 			runtime: "hmux_standalone_v1",
@@ -47,23 +39,24 @@ describe("remote Hmux pane transition", () => {
 		});
 	});
 
-	it("strips unknown transport material while rejecting incomplete identity", () => {
+	it("rejects transport material and incomplete identity in an attach receipt", () => {
+		const preparing = beginRemoteHmuxPaneTransition(
+			source,
+			"ssh-host-1",
+			"create-1",
+		);
+		const secretBearing = { ...target, authToken: "must-never-persist" };
+
 		expect(
-			isRemoteHmuxStandalonePaneBindingV1({
-				...target,
-				authToken: "must-never-persist",
+			acceptRemoteHmuxAttachReceipt(preparing, {
+				createIdempotencyKey: "create-1",
+				targetBinding: secretBearing,
 			}),
-		).toBe(false);
+		).toBeUndefined();
 		expect(
-			normalizeRemoteHmuxStandalonePaneBindingV1({
-				...target,
-				authToken: "must-never-persist",
-			}),
-		).toEqual(target);
-		expect(
-			normalizeRemoteHmuxStandalonePaneBindingV1({
-				...target,
-				workspaceId: "",
+			acceptRemoteHmuxAttachReceipt(preparing, {
+				createIdempotencyKey: "create-1",
+				targetBinding: { ...target, workspaceId: "" },
 			}),
 		).toBeUndefined();
 		expect(() =>
@@ -83,8 +76,10 @@ describe("remote Hmux pane transition", () => {
 			"create-1",
 		);
 
-		expect(activeRemoteHmuxPaneBinding(preparing)).toEqual(source);
-		expect(cancelPreparingRemoteHmuxTransition(preparing)).toEqual(source);
+		expect(preparing).toMatchObject({
+			phase: "preparing",
+			sourceBinding: source,
+		});
 		expect(
 			acceptRemoteHmuxAttachReceipt(preparing, {
 				createIdempotencyKey: "stale-create",
@@ -97,32 +92,25 @@ describe("remote Hmux pane transition", () => {
 				targetBinding: { ...target, hostId: "different-host" },
 			}),
 		).toBeUndefined();
-		expect(activeRemoteHmuxPaneBinding(preparing)).toEqual(source);
 	});
 
-	it("keeps the remote binding across disconnect and returns only on remote exit", () => {
-		const preparing = beginRemoteHmuxPaneTransition(
-			source,
-			"ssh-host-1",
-			"create-1",
+	it("attaches the exact remote binding and keeps the local source for remote exit", () => {
+		const attached = acceptRemoteHmuxAttachReceipt(
+			beginRemoteHmuxPaneTransition(source, "ssh-host-1", "create-1"),
+			{ createIdempotencyKey: "create-1", targetBinding: target },
 		);
-		const attached = acceptRemoteHmuxAttachReceipt(preparing, {
-			createIdempotencyKey: "create-1",
+
+		expect(attached).toEqual({
+			schemaVersion: 1,
+			phase: "attached",
+			sourceBinding: source,
 			targetBinding: target,
+			createIdempotencyKey: "create-1",
 		});
-
-		expect(attached).toBeDefined();
-		if (!attached) throw new Error("expected exact attach receipt");
-		expect(activeRemoteHmuxPaneBinding(attached)).toEqual(target);
-
-		const reconnecting = markRemoteHmuxTransportDisconnected(attached);
-		expect(reconnecting.phase).toBe("reconnecting");
-		expect(activeRemoteHmuxPaneBinding(reconnecting)).toEqual(target);
-		expect(isRemoteHmuxPaneTransitionV1(reconnecting)).toBe(true);
-
-		const reattached = markRemoteHmuxTransportReattached(reconnecting);
-		expect(activeRemoteHmuxPaneBinding(reattached)).toEqual(target);
-		expect(completeRemoteHmuxExit(reattached)).toEqual(source);
+		expect(isRemoteHmuxPaneTransitionV1(attached)).toBe(true);
+		expect(
+			isRemoteHmuxPaneTransitionV1({ ...attached, phase: "reconnecting" }),
+		).toBe(false);
 	});
 
 	it("persists a managed shell as the exact source restored after remote exit", () => {
@@ -146,8 +134,7 @@ describe("remote Hmux pane transition", () => {
 
 		expect(attached).toBeDefined();
 		expect(isRemoteHmuxPaneTransitionV1(attached)).toBe(true);
-		if (!attached) throw new Error("expected exact attach receipt");
-		expect(completeRemoteHmuxExit(attached)).toEqual(managedSource);
+		expect(attached?.sourceBinding).toEqual(managedSource);
 	});
 
 	it("fails closed on secret-bearing or mismatched persisted transitions", () => {

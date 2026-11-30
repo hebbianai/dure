@@ -1,9 +1,9 @@
 import { automationsEnglishTranslations } from "./en/automations";
 import { composeEnglishTranslations } from "@/lib/settings/englishTranslationRegistry";
-import { agentsSessionsEnglishTranslations } from "./en/agentsSessions";
 import { agentsEnglishTranslations } from "./en/agents";
 import { sessionsEnglishTranslations } from "./en/sessions";
 import { pluginsEnglishTranslations } from "./en/plugins";
+import { bundledPluginKeysEnglishTranslations } from "./en/bundledPluginKeys";
 import { panelsEnglishTranslations } from "./en/panels";
 import { usageEnglishTranslations } from "./en/usage";
 import { spacesEnglishTranslations } from "./en/spaces";
@@ -25,7 +25,6 @@ import { cliEnglishTranslations } from "./en/cli";
 import { feedbackEnglishTranslations } from "./en/feedback";
 import { commonEnglishTranslations } from "./en/common";
 import { interactionsEnglishTranslations } from "./en/interactions";
-import { legacyEnglishTranslations } from "./en/legacy";
 import { onboardingEnglishTranslations } from "./en/onboarding";
 import { settingsEnglishTranslations } from "./en/settings";
 import { sourceControlEnglishTranslations } from "./en/sourceControl";
@@ -33,22 +32,21 @@ import { terminalEnglishTranslations } from "./en/terminal";
 import { workspaceEnglishTranslations } from "./en/workspace";
 import { workEnglishTranslations } from "./en/work";
 
-/** 한국어 원문 → 영어. 기능별 사전은 src/locales/en/에서 소유한다. */
+/** Canonical English catalog. Feature fragments in src/locales/en/ own their keys. */
 export const en = composeEnglishTranslations([
 	{ name: "automations", translations: automationsEnglishTranslations },
 	{ name: "common", translations: commonEnglishTranslations },
 	{ name: "interactions", translations: interactionsEnglishTranslations },
 	{ name: "workspace", translations: workspaceEnglishTranslations },
 	{ name: "work", translations: workEnglishTranslations },
-	{ name: "agentsSessions", translations: agentsSessionsEnglishTranslations },
 	{ name: "terminal", translations: terminalEnglishTranslations },
 	{ name: "settings", translations: settingsEnglishTranslations },
 	{ name: "sourceControl", translations: sourceControlEnglishTranslations },
 	{ name: "onboarding", translations: onboardingEnglishTranslations },
-	{ name: "legacy", translations: legacyEnglishTranslations },
 	{ name: "agents", translations: agentsEnglishTranslations },
 	{ name: "sessions", translations: sessionsEnglishTranslations },
 	{ name: "plugins", translations: pluginsEnglishTranslations },
+	{ name: "bundledPluginKeys", translations: bundledPluginKeysEnglishTranslations },
 	{ name: "panels", translations: panelsEnglishTranslations },
 	{ name: "usage", translations: usageEnglishTranslations },
 	{ name: "spaces", translations: spacesEnglishTranslations },

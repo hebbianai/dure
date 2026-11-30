@@ -1,10 +1,6 @@
 import { automations } from "./es/automations";
-import { onboardingImportEnglishFallback } from "./onboardingImportEnglishFallback";
-import { notificationDeliveryTranslations } from "./notificationDeliveryTranslations";
-import { agentsSessions } from "./es/agentsSessions";
 import { common } from "./es/common";
 import { interactions } from "./es/interactions";
-import { legacy } from "./es/legacy";
 import { onboarding } from "./es/onboarding";
 import { settings } from "./es/settings";
 import { sourceControl } from "./es/sourceControl";
@@ -14,6 +10,7 @@ import { work } from "./es/work";
 import { agents } from "./es/agents";
 import { sessions } from "./es/sessions";
 import { plugins } from "./es/plugins";
+import { bundledPluginKeys } from "./es/bundledPluginKeys";
 import { panels } from "./es/panels";
 import { usage } from "./es/usage";
 import { spaces } from "./es/spaces";
@@ -36,12 +33,8 @@ import { cli } from "./es/cli";
 
 // es 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const es: Record<string, string> = {
-	...onboardingImportEnglishFallback,
-	...notificationDeliveryTranslations.es,
-	...agentsSessions,
 	...common,
 	...interactions,
-	...legacy,
 	...onboarding,
 	...settings,
 	...sourceControl,
@@ -51,6 +44,7 @@ export const es: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
+	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

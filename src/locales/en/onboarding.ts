@@ -2,19 +2,6 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 
 /** Onboarding and first-run import copy. */
 export const onboardingEnglishTranslations = {
-	"폴더 추가": "Add a folder",
-	"이 컴퓨터": "This computer",
-	"검색 중": "Scanning",
-	"다시 검색": "Scan again",
-	"행을 끌어 스페이스 이동": "Drag a row to move it between spaces",
-	"최근 7일": "Last 7 days",
-	"세션 없이 폴더에서 시작": "Start from a folder instead",
-	"작업 폴더": "Working folder",
-	"폴더 열기": "Open folder",
-	"에이전트 CLI": "Agent CLI",
-	접기: "Show less",
-	"첫 pane": "First pane",
-	"확인 중": "checking",
 	"onboarding.install.nodeSetup": "Node.js setup",
 	"onboarding.install.npmRequired": "Node.js and npm are required to install {providers}.",
 	"onboarding.install.npmUnavailable": "Node.js or npm is unavailable in this terminal. Follow {url} to install or enable both, then choose Install again. If Dure was open during installation, restart it to refresh PATH.",

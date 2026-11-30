@@ -95,11 +95,6 @@ fn bind_launch_channel(
     source: &dyn ProviderRuntimeIntegrationSource,
     plan: &mut AgentProviderLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {
-    // The Windows adapter retains its native launch plan. This Unix command
-    // wrapper must never introduce /bin/sh into a Windows provider launch.
-    if !cfg!(unix) {
-        return Ok(());
-    }
     let Some(channel) = source.app_channel() else {
         return Ok(());
     };
@@ -279,9 +274,8 @@ impl NativeAgentProviders {
         provider_id: &ProviderIdV1,
     ) -> Result<Option<ProviderRuntimeIntegrationV1>, ExtensionFailureCodeV1> {
         match provider_id.as_str() {
-            "pi" => self.integrations.integration(provider_id).map(Some),
-            "gemini" if cfg!(unix) => self.integrations.integration(provider_id).map(Some),
-            "openclaude" | "opencode" | "kilocode" if cfg!(unix) => {
+            "pi" | "gemini" => self.integrations.integration(provider_id).map(Some),
+            "openclaude" | "opencode" | "kilocode" => {
                 Ok(self.integrations.integration(provider_id).ok())
             }
             _ => Ok(None),

@@ -54,30 +54,6 @@ export function rightRailPosition(api: DockviewApi): PanelPosition | undefined {
 	};
 }
 
-/** 가장 큰 그룹을 긴 축으로 분할한다. 크기를 아직 모르면(0/음수 포함 —
- *  마운트 직후) undefined를 돌려 호출부가 기존 폴백(활성 그룹 오른쪽)을
- *  쓰게 한다. 폭/높이가 같은 정사각형은 가로 분할(right) — 터미널·에디터
- *  내용이 가로로 긴 매체라 세로 기둥보다 좌우 이웃이 먼저다. */
-export function pickGridSplit(
-	candidates: readonly PlacementCandidate[],
-): GridSplitChoice | undefined {
-	let best: PlacementCandidate | undefined;
-	for (const candidate of candidates) {
-		if (!measured(candidate)) continue;
-		if (
-			!best ||
-			candidate.width * candidate.height > best.width * best.height
-		) {
-			best = candidate;
-		}
-	}
-	if (!best) return undefined;
-	return {
-		referenceGroupId: best.id,
-		direction: best.width >= best.height ? "right" : "below",
-	};
-}
-
 interface PaneSize {
 	readonly width: number;
 	readonly height: number;

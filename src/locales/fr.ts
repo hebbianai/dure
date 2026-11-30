@@ -1,10 +1,6 @@
 import { automations } from "./fr/automations";
-import { onboardingImportEnglishFallback } from "./onboardingImportEnglishFallback";
-import { notificationDeliveryTranslations } from "./notificationDeliveryTranslations";
-import { agentsSessions } from "./fr/agentsSessions";
 import { common } from "./fr/common";
 import { interactions } from "./fr/interactions";
-import { legacy } from "./fr/legacy";
 import { onboarding } from "./fr/onboarding";
 import { settings } from "./fr/settings";
 import { sourceControl } from "./fr/sourceControl";
@@ -14,6 +10,7 @@ import { work } from "./fr/work";
 import { agents } from "./fr/agents";
 import { sessions } from "./fr/sessions";
 import { plugins } from "./fr/plugins";
+import { bundledPluginKeys } from "./fr/bundledPluginKeys";
 import { panels } from "./fr/panels";
 import { usage } from "./fr/usage";
 import { spaces } from "./fr/spaces";
@@ -36,12 +33,8 @@ import { cli } from "./fr/cli";
 
 // fr 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const fr: Record<string, string> = {
-	...onboardingImportEnglishFallback,
-	...notificationDeliveryTranslations.fr,
-	...agentsSessions,
 	...common,
 	...interactions,
-	...legacy,
 	...onboarding,
 	...settings,
 	...sourceControl,
@@ -51,6 +44,7 @@ export const fr: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
+	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

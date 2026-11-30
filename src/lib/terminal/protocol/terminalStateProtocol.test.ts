@@ -20,7 +20,6 @@ import {
 	MouseEncoding,
 	MouseTrackingMode,
 	PasteInputIntentSchema,
-	ResizeInputIntentSchema,
 	RowTermination,
 	ScrollRowsSchema,
 	TerminalColorOverridesSchema,
@@ -39,10 +38,8 @@ import {
 } from "../../../contracts/terminalStateProtocol";
 import {
 	decodeTerminalStateRecord,
-	encodeTerminalInputAtWriter,
 	encodeTerminalStateRecord,
 	TerminalStateProtocolError,
-	validateTerminalInputIngress,
 } from "./terminalStateProtocol";
 
 const PREVIOUS_RELEASE_RECORD = protocolFile(
@@ -435,60 +432,6 @@ describe("TerminalSurface binary protocol", () => {
 		);
 	});
 
-	it("fences Host ingress to the terminal epoch and resize geometry only", () => {
-		const input = create(TerminalStateRecordSchema, {
-			schemaMinor: 2,
-			terminalEpoch: "current-epoch",
-			stateRevision: 9n,
-			body: {
-				case: "inputIntent",
-				value: create(InputIntentSchema, {
-					intent: {
-						case: "text",
-						value: create(TextInputIntentSchema, {
-							utf8: new TextEncoder().encode("x"),
-						}),
-					},
-				}),
-			},
-		});
-
-		const authority = {
-			terminalEpoch: "current-epoch",
-			geometryGeneration: 1n,
-		};
-		expect(() => validateTerminalInputIngress(input, authority)).not.toThrow();
-		expect(() =>
-			encodeTerminalInputAtWriter(2, 1n, input, authority),
-		).not.toThrow();
-		expect(() =>
-			validateTerminalInputIngress(input, {
-				...authority,
-				terminalEpoch: "stale-epoch",
-			}),
-		).toThrow(/terminal epoch/);
-
-		const staleResize = create(TerminalStateRecordSchema, {
-			...input,
-			body: {
-				case: "inputIntent",
-				value: create(InputIntentSchema, {
-					intent: {
-						case: "resize",
-						value: create(ResizeInputIntentSchema, {
-							columns: 80,
-							rows: 24,
-							geometryGeneration: 0n,
-						}),
-					},
-				}),
-			},
-		});
-		expect(() =>
-			encodeTerminalInputAtWriter(2, 2n, staleResize, authority),
-		).toThrow(/geometry generation/);
-	});
-
 	it("validates targeted agent prompts and their correlated runtime revision", () => {
 		const prompt = create(TerminalStateRecordSchema, {
 			schemaMinor: 4,
@@ -510,11 +453,7 @@ describe("TerminalSurface binary protocol", () => {
 				}),
 			},
 		});
-		const authority = {
-			terminalEpoch: "current-epoch",
-			geometryGeneration: 1n,
-		};
-		expect(() => validateTerminalInputIngress(prompt, authority)).not.toThrow();
+		expect(() => encodeTerminalStateRecord(1n, prompt)).not.toThrow();
 
 		const existing =
 			prompt.body.case === "inputIntent"
@@ -541,7 +480,7 @@ describe("TerminalSurface binary protocol", () => {
 						},
 					})
 				: prompt;
-		expect(() => validateTerminalInputIngress(existing, authority)).toThrow(
+		expect(() => encodeTerminalStateRecord(2n, existing)).toThrow(
 			/existing conversation prompt cannot wait/,
 		);
 
