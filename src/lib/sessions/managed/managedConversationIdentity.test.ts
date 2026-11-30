@@ -4,7 +4,6 @@ import {
 	applyManagedConversationIdentity,
 	applyProjectedConversationIdentity,
 	conversationIdentityFromHook,
-	hookSessionFenceEvidence,
 	managedConversationId,
 } from "@/lib/sessions/managed/managedConversationIdentity";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -133,28 +132,6 @@ describe("managed conversation identity", () => {
 				conversationId: "unsafe; touch /tmp/pwned",
 			}),
 		).toBeUndefined();
-	});
-
-	it("distinguishes complete, malformed current, and legacy hook fences", () => {
-		const fence = {
-			sessionId: "managed-1",
-			workspaceId: "workspace-1",
-			runnerPrincipal: "local-user",
-			runnerInstance: "runner-1",
-			channelEpoch: "1",
-			hostInstanceId: "host-1",
-			terminalEpoch: "terminal-1",
-		};
-		expect(hookSessionFenceEvidence({ sessionFence: fence })).toEqual({
-			kind: "fenced",
-			fence,
-		});
-		expect(
-			hookSessionFenceEvidence({
-				sessionFence: { ...fence, channelEpoch: "0" },
-			}),
-		).toEqual({ kind: "malformed" });
-		expect(hookSessionFenceEvidence({})).toEqual({ kind: "legacy" });
 	});
 
 	it("persists the newest Host-owned conversation within an exact generation", () => {

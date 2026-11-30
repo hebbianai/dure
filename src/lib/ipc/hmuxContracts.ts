@@ -115,12 +115,6 @@ export interface HmuxProviderConversationIdentity
 	source: "launch_request" | "provider_event";
 }
 
-/** hmux Host가 에이전트 상태 보고를 접수한 결과. dropped_exited도 성공 모양이다
- *  — Host가 이미 종료된 epoch임을 증명하고 보고를 폐기했다는 뜻. */
-export interface HmuxAgentStateReportReceipt {
-	outcome: "applied" | "dropped_exited" | "no_op";
-}
-
 export interface HmuxSessionRetirementPolicy {
 	kind: "after_graceful_last_client_departure_v1";
 	gracePeriodMs: number;
