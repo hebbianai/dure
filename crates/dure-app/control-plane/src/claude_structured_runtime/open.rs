@@ -1,23 +1,13 @@
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentInteractionBindingV1,
-    AgentInteractionProfileV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
-    AgentRecordV1, AgentRuntimeSelectionV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnModelSelectionV1, AgentTimelineEpochV1, ProviderPermissionModeV1,
+    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
+    AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, AgentTimelineEpochV1,
+    ProviderPermissionModeV1,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{CLAUDE_PROVIDER_ID, ClaudeStructuredLaunchReceiptV1, ClaudeStructuredRuntimeErrorV1};
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ClaudeConversationOpenBodyV1 {
-    pub schema_version: u16,
-    pub agent_id: dure_app::AgentIdV1,
-    pub execution_profile: AgentExecutionProfileV1,
-    #[serde(default)]
-    pub provider_conversation_ref: Option<String>,
-}
 
 #[derive(Clone, Debug)]
 pub struct ClaudeStructuredOpenRequestV1 {
@@ -27,45 +17,6 @@ pub struct ClaudeStructuredOpenRequestV1 {
     pub permission_mode: ProviderPermissionModeV1,
     pub model: Option<AgentSpawnModelSelectionV1>,
     pub effort: Option<AgentSpawnEffortSelectionV1>,
-}
-
-impl ClaudeStructuredOpenRequestV1 {
-    pub(crate) fn from_committed_or_legacy(
-        agent_id: dure_app::AgentIdV1,
-        execution_profile: AgentExecutionProfileV1,
-        provider_conversation_ref: Option<String>,
-        selection: Option<&AgentRuntimeSelectionV1>,
-    ) -> Result<Self, ClaudeStructuredRuntimeErrorV1> {
-        let (permission_mode, model, effort) = match selection {
-            None => (ProviderPermissionModeV1::Default, None, None),
-            Some(selection) => {
-                selection
-                    .validate()
-                    .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
-                if selection.agent_id != agent_id
-                    || selection.provider_id.as_str() != CLAUDE_PROVIDER_ID
-                    || selection.interaction_profile
-                        != AgentInteractionProfileV1::StructuredProtocol
-                    || selection.execution_profile != execution_profile
-                {
-                    return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
-                }
-                (
-                    selection.permission_mode.clone(),
-                    selection.model.clone(),
-                    selection.effort.clone(),
-                )
-            }
-        };
-        Ok(Self {
-            agent_id,
-            execution_profile,
-            provider_conversation_ref,
-            permission_mode,
-            model,
-            effort,
-        })
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

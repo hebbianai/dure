@@ -120,7 +120,6 @@ mod pi_timeline_bridge;
 mod primary_checkout;
 mod private_driver_socket;
 mod private_record;
-mod pro_features;
 mod project_catalog;
 mod project_resolve;
 mod provider_commands;
@@ -178,17 +177,15 @@ use agent_orchestration::domain::{
 };
 use agent_orchestration::service::{create_run_target, worker_session_identity};
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
-    AGENT_SPAWN_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_SPAWN_SCHEMA_VERSION_V1,
     AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointWriteRequestV1,
     AgentExecutionProfileV1, AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry,
-    AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1,
-    AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1,
-    AgentSpawnParentV1, AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1,
-    AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, AgentTimelineStore,
-    CLIENT_VIEW_STATE_SCHEMA_VERSION_V1, ClientViewGenerationAdvanceRequestV1,
-    ClientViewIdentityV1, ClientViewNamespaceV1, ClientViewWriteRequestV1,
-    DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
+    AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1,
+    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentV1,
+    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
+    AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
+    ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
+    ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
     DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
     DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1,
@@ -743,9 +740,6 @@ struct ServiceState {
     store: Arc<SqliteDomainStore>,
     credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
-    #[cfg(unix)]
-    claude_runtime:
-        Option<Arc<claude_structured_runtime::ClaudeStructuredRuntimeManager<SqliteDomainStore>>>,
     #[cfg(unix)]
     structured_runtimes: Arc<structured_provider_runtime::StructuredProviderRuntimeRegistry>,
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
@@ -4056,126 +4050,6 @@ async fn dispatch_authorized(
         | "agent_runtime.wake" => {
             boxed_operation(|| agent_runtime_api::dispatch(state, request)).await
         }
-        #[cfg(unix)]
-        "claude_conversation.open" => {
-            let runtime = state.claude_runtime.as_ref().ok_or_else(|| {
-                BackendDispatchError::from("claude_conversation_runtime_unavailable")
-            })?;
-            let body: claude_structured_runtime::ClaudeConversationOpenBodyV1 =
-                serde_json::from_value(request.body.clone()).map_err(|_| {
-                    BackendDispatchError::from("claude_conversation_request_invalid")
-                })?;
-            if body.schema_version != AGENT_TIMELINE_SCHEMA_VERSION_V1 {
-                return Err("claude_conversation_request_invalid".into());
-            }
-            let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-            agent_runtime_close_apply::reject_if_closed(
-                state,
-                &body.agent_id,
-                "claude_conversation_not_found",
-            )
-            .await?;
-            let selection = state
-                .store
-                .agent_runtime_selection(&body.agent_id)
-                .await
-                .map_err(|_| {
-                    claude_structured_runtime_error(
-                        claude_structured_runtime::ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable,
-                    )
-                })?;
-            let open_request =
-                claude_structured_runtime::ClaudeStructuredOpenRequestV1::from_committed_or_legacy(
-                    body.agent_id,
-                    body.execution_profile,
-                    body.provider_conversation_ref,
-                    selection.as_ref(),
-                )
-                .map_err(claude_structured_runtime_error)?;
-            let runtime = Arc::clone(runtime);
-            let receipt = tokio::spawn(async move { runtime.open(open_request).await })
-                .await
-                .map_err(|_| {
-                    claude_structured_runtime_error(
-                    claude_structured_runtime::ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable,
-                )
-                })?
-                .map_err(claude_structured_runtime_error)?;
-            Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
-        }
-        #[cfg(unix)]
-        "claude_conversation.launch" => {
-            let runtime = state.claude_runtime.as_ref().ok_or_else(|| {
-                BackendDispatchError::from("claude_conversation_runtime_unavailable")
-            })?;
-            let body: claude_structured_runtime::ClaudeConversationLaunchBodyV1 =
-                serde_json::from_value(request.body.clone()).map_err(|_| {
-                    BackendDispatchError::from("claude_conversation_request_invalid")
-                })?;
-            if body.schema_version != AGENT_TIMELINE_SCHEMA_VERSION_V1 {
-                return Err("claude_conversation_request_invalid".into());
-            }
-            let binding = state
-                .store
-                .agent_interaction(&body.interaction_session_id)
-                .await
-                .map_err(|_| BackendDispatchError::from("claude_conversation_store_failed"))?
-                .ok_or_else(|| BackendDispatchError::terminal("claude_conversation_not_found"))?;
-            let _agent_guard = state.agent_operations.acquire(&binding.agent_id).await;
-            agent_runtime_close_apply::reject_if_closed(
-                state,
-                &binding.agent_id,
-                "claude_conversation_not_found",
-            )
-            .await?;
-            let runtime = Arc::clone(runtime);
-            let receipt = tokio::spawn(async move {
-                runtime
-                    .launch(claude_structured_runtime::ClaudeStructuredLaunchRequestV1 {
-                        interaction_session_id: body.interaction_session_id,
-                    })
-                    .await
-            })
-            .await
-            .map_err(|_| {
-                claude_structured_runtime_error(
-                    claude_structured_runtime::ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable,
-                )
-            })?
-            .map_err(claude_structured_runtime_error)?;
-            Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
-        }
-        #[cfg(unix)]
-        "claude_conversation.stop" => {
-            let body: claude_structured_runtime::ClaudeConversationStopBodyV1 =
-                serde_json::from_value(request.body.clone()).map_err(|_| {
-                    BackendDispatchError::from("claude_conversation_request_invalid")
-                })?;
-            if body.schema_version != AGENT_TIMELINE_SCHEMA_VERSION_V1 {
-                return Err("claude_conversation_request_invalid".into());
-            }
-            let binding = state
-                .store
-                .agent_interaction(&body.interaction_session_id)
-                .await
-                .map_err(|_| BackendDispatchError::from("claude_conversation_store_failed"))?
-                .ok_or_else(|| BackendDispatchError::terminal("claude_conversation_not_found"))?;
-            boxed_operation(|| {
-                agent_runtime_close_apply::apply_observed(
-                    state,
-                    &request.request_id,
-                    agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-                        schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
-                        agent_id: binding.agent_id,
-                    },
-                    Some(agent_runtime_close_apply::AgentRuntimeStopObservationV1 {
-                        interaction_session_id: body.interaction_session_id,
-                        runtime_generation: body.runtime_generation,
-                    }),
-                )
-            })
-            .await
-        }
         "agent_checkpoint.binding.ensure" => {
             let body: BindingEnsureBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| binding_ensure_error("agent_checkpoint_binding_invalid".into()))?;
@@ -4418,43 +4292,6 @@ fn provider_credential_profile_error(
         }
         ProviderCredentialProfileErrorV1::Unavailable
         | ProviderCredentialProfileErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
-    };
-    BackendDispatchError {
-        code: error.code().into(),
-        message: error.code().into(),
-        details: None,
-        disposition,
-    }
-}
-
-#[cfg(unix)]
-fn claude_structured_runtime_error(
-    error: claude_structured_runtime::ClaudeStructuredRuntimeErrorV1,
-) -> BackendDispatchError {
-    use claude_structured_runtime::ClaudeStructuredRuntimeErrorV1;
-
-    let disposition = match error {
-        ClaudeStructuredRuntimeErrorV1::CredentialStale
-        | ClaudeStructuredRuntimeErrorV1::RuntimeConflict => {
-            BackendFailureDispositionV1::StaleGeneration
-        }
-        ClaudeStructuredRuntimeErrorV1::RelayLaunchFailed
-        | ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryPending
-        | ClaudeStructuredRuntimeErrorV1::RelayReadinessFailed
-        | ClaudeStructuredRuntimeErrorV1::HostAttachFailed
-        | ClaudeStructuredRuntimeErrorV1::HostAttachUncertain
-        | ClaudeStructuredRuntimeErrorV1::JournalFailed
-        | ClaudeStructuredRuntimeErrorV1::StopFailed
-        | ClaudeStructuredRuntimeErrorV1::SourceBusy => BackendFailureDispositionV1::RetrySame,
-        ClaudeStructuredRuntimeErrorV1::RequestInvalid
-        | ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
-        | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
-        | ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
-        | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired
-        | ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable
-        | ClaudeStructuredRuntimeErrorV1::CredentialUnavailable => {
-            BackendFailureDispositionV1::Terminal
-        }
     };
     BackendDispatchError {
         code: error.code().into(),

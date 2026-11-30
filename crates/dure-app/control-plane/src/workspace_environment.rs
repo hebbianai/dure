@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-use crate::{BackendDispatchError, ServiceState, now_ms, pro_features};
+use crate::{BackendDispatchError, ServiceState, now_ms};
 use store::{Record, Status, Store};
 
 #[derive(Deserialize)]
@@ -49,21 +49,14 @@ pub(crate) async fn invoke(
         .projects_catalog_path
         .parent()
         .ok_or("environment_store_unavailable")?;
-    dispatch(
-        root,
-        &state.scope_id,
-        &state.descriptor.generation,
-        pro_features::available(),
-        body,
-    )
-    .map_err(BackendDispatchError::terminal)
+    dispatch(root, &state.scope_id, &state.descriptor.generation, body)
+        .map_err(BackendDispatchError::terminal)
 }
 
 fn dispatch(
     root: &Path,
     scope: &str,
     generation: &str,
-    pro: bool,
     body: &Value,
 ) -> Result<Value, &'static str> {
     let mut fields = body
@@ -75,13 +68,6 @@ fn dispatch(
     }
     let action: Action =
         serde_json::from_value(Value::Object(fields)).map_err(|_| "environment_request_invalid")?;
-    // Admission precedes filesystem access or provider execution.
-    if !pro
-        && (matches!(&action, Action::Create { .. })
-            || matches!(&action, Action::Transition { operation, .. } if operation == "resume"))
-    {
-        return Err("pro_required");
-    }
     let store = Store::open(root)?;
     match action {
         Action::Recipes { project_path } => {
@@ -95,7 +81,8 @@ fn dispatch(
                     })
                 })
                 .collect::<Vec<_>>();
-            Ok(json!({ "schemaVersion": 1, "proAvailable": pro, "recipes": recipes }))
+            // Every build serves environments; desktops still validate this field.
+            Ok(json!({ "schemaVersion": 1, "proAvailable": true, "recipes": recipes }))
         }
         Action::List => {
             let mut records = store.list()?;
@@ -122,7 +109,7 @@ fn dispatch(
                     }
                 }
             }
-            Ok(json!({ "schemaVersion": 1, "proAvailable": pro,
+            Ok(json!({ "schemaVersion": 1, "proAvailable": true,
                 "environments": records.iter().map(projection).collect::<Vec<_>>() }))
         }
         Action::Create {
@@ -132,9 +119,6 @@ fn dispatch(
             name,
             idempotency_key,
         } => {
-            if !pro {
-                return Err("pro_required");
-            }
             if !recipe::label(&name) || !recipe::token(&idempotency_key) {
                 return Err("environment_request_invalid");
             }

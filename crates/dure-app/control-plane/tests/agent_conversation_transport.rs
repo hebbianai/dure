@@ -330,35 +330,6 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
     );
     assert!(!credential_profile.to_string().contains("claude-work"));
 
-    let unavailable_claude_runtime = backend_request(
-        &descriptor,
-        "claude-conversation-launch-unavailable",
-        "claude_conversation.launch",
-        json!({ "schemaVersion": 1 }),
-    );
-    assert_eq!(unavailable_claude_runtime["kind"], "dure.backend.error");
-    assert_eq!(
-        unavailable_claude_runtime["error"]["code"],
-        "claude_conversation_runtime_unavailable"
-    );
-
-    let unavailable_claude_open = backend_request(
-        &descriptor,
-        "claude-conversation-open-unavailable",
-        "claude_conversation.open",
-        json!({
-            "schemaVersion": 1,
-            "agentId": "agent-transport",
-            "executionProfile": { "kind": "provider_default" },
-            "providerConversationRef": null
-        }),
-    );
-    assert_eq!(unavailable_claude_open["kind"], "dure.backend.error");
-    assert_eq!(
-        unavailable_claude_open["error"]["code"],
-        "claude_conversation_runtime_unavailable"
-    );
-
     let mut changed_credential = binding();
     changed_credential.execution_profile = AgentExecutionProfileV1::CredentialReference {
         reference_id: "credential-fixture-a".into(),

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "currentBuildId": "dure-control-plane/v134-schedule-observation",
-  "previousBuildId": "dure-control-plane/v133-feedback-recovery",
+  "currentBuildId": "dure-control-plane/v135-claude-conversation-removed",
+  "previousBuildId": "dure-control-plane/v134-schedule-observation",
   "identity": {
     "apiVersion": "dure.control-plane-identity/v1",
     "kind": "dure.control_plane.identity",
@@ -74,8 +74,6 @@
       "client_view.generation.advance",
       "client_view.read",
       "client_view.write",
-      "claude_conversation.open",
-      "claude_conversation.stop",
       "dispatch.stop.apply",
       "dispatch.stop.preview",
       "dispatch.stop.status",

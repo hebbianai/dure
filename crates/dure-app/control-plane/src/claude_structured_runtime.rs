@@ -57,7 +57,6 @@ mod open;
 mod recovery_tests;
 mod retirement;
 
-pub(crate) use open::ClaudeConversationOpenBodyV1;
 pub use open::{ClaudeStructuredOpenReceiptV1, ClaudeStructuredOpenRequestV1};
 
 use self::journal::{
@@ -69,21 +68,6 @@ const RELAY_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const EXACT_STOP_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
 const EXACT_STOP_RECONCILE_INTERVAL: Duration = Duration::from_millis(25);
 const CLAUDE_PROVIDER_ID: &str = "claude";
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ClaudeConversationLaunchBodyV1 {
-    pub schema_version: u16,
-    pub interaction_session_id: AgentInteractionSessionIdV1,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ClaudeConversationStopBodyV1 {
-    pub schema_version: u16,
-    pub interaction_session_id: AgentInteractionSessionIdV1,
-    pub runtime_generation: String,
-}
-
 #[derive(Clone, Debug)]
 pub struct ClaudeStructuredLaunchRequestV1 {
     pub interaction_session_id: AgentInteractionSessionIdV1,

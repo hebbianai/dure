@@ -598,12 +598,11 @@ pub async fn prepare_with_agent_conversation_runtimes(
     let structured_runtimes = {
         let mut registry =
             structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-        if let Some(runtime) = claude_runtime.as_ref() {
+        if let Some(runtime) = claude_runtime {
             registry
                 .register(
                     ProviderIdV1::new("claude").expect("static provider ID is valid"),
-                    Arc::clone(runtime)
-                        as Arc<dyn structured_provider_runtime::StructuredProviderRuntime>,
+                    runtime as Arc<dyn structured_provider_runtime::StructuredProviderRuntime>,
                 )
                 .expect("bundled structured provider IDs are unique");
         }
@@ -669,8 +668,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         projects_catalog_path,
         store,
         credential_profiles,
-        #[cfg(unix)]
-        claude_runtime,
         #[cfg(unix)]
         structured_runtimes,
         agent_conversation_runtimes,

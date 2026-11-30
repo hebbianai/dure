@@ -48,24 +48,16 @@ process.exit(71);
   return { result, cargo };
 }
 
-it("builds the explicitly selected development Browser in the optimized backend", () => {
-  const { result, cargo } = invoke(["--development"]);
+it.each([[["--development"]], [[]]])("builds the same optimized backend for installation arguments %j", (args) => {
+  const { result, cargo } = invoke(args);
   expect(result.status).not.toBe(0);
-  expect(cargo).toEqual([
-    "build", "--release", "--locked", "--manifest-path", expect.any(String),
-    "--package", "dure-control-plane", "--features", "browser-development",
-  ]);
-});
-
-it("omits the legacy development feature for ordinary installations regardless of channel name", () => {
-  const { cargo } = invoke([]);
   expect(cargo).toEqual([
     "build", "--release", "--locked", "--manifest-path", expect.any(String),
     "--package", "dure-control-plane",
   ]);
 });
 
-it("prepares development agent tools with the same explicit Browser build", () => {
+it("prepares development agent tools through the development installation", () => {
   const home = mkdtempSync(join(tmpdir(), "dure-cli-development-prepare-"));
   roots.push(home);
   const scripts = join(home, "scripts");

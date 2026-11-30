@@ -186,9 +186,8 @@ fn owner_directory(path: &Path) {
 }
 
 fn install_runtime(paths: &FixturePaths, source: &Path) -> RuntimeArtifactMeasurement {
-    let installer = paths
-        .driver
-        .join("claude-runtime-install.mjs")
+    let installer = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude-runtime-install.mjs")
         .canonicalize()
         .unwrap();
     let output = Command::new(&paths.node)
