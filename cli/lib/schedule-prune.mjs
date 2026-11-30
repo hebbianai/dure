@@ -2,7 +2,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isScheduleRuntimeIdle, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 import { formatAgentStopReport } from "./agent-stop-command.mjs";
-import { rehostCommandLine } from "./managed-rehost-preview.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { listRunRecords } from "./run-agent-selection.mjs";
 import { collectScheduleCommand, errorReport, MAX_SCHEDULE_OCCURRENCES, occurrenceStatus } from "./schedule-client.mjs";
 
@@ -97,7 +97,7 @@ export function formatSchedulePrune(report) {
   if (skipped.length > 0) lines.push(`Left alone: ${skipped.join(", ")}.`);
   if (!report.complete) lines.push(`Read the newest ${MAX_SCHEDULE_OCCURRENCES} occurrences only; older Runs are not included.`);
   if (!applied && runs.length > 0) {
-    lines.push(`Stop them: ${rehostCommandLine(["schedule", "prune", scheduleId, "--backend", report.source.profileId, "--yes"])}`);
+    lines.push(`Stop them: ${dureCommandLine(["schedule", "prune", scheduleId, "--backend", report.source.profileId, "--yes"])}`);
   }
   return lines.join("\n");
 }

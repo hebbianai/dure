@@ -11,7 +11,7 @@ import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
-import { rehostCommandLine } from "./managed-rehost-preview.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import {
   classifySourceSession, hostAbsentOperationId, readSourceSession, supportsHostAbsentStart,
@@ -267,7 +267,7 @@ export function formatResumeAll(report) {
   const quiet = report.skipped.filter((entry) => QUIET_SKIP_REASONS.has(entry.reason));
   const listed = report.skipped.filter((entry) => !QUIET_SKIP_REASONS.has(entry.reason));
   const withReason = (entry) => [`  ${label(entry)}: ${entry.reason}. ${entry.message}`,
-    ...(entry.retry ? [`    Retry: ${rehostCommandLine(entry.retry)}`] : [])];
+    ...(entry.retry ? [`    Retry: ${dureCommandLine(entry.retry)}`] : [])];
   const planned = report.dryRun ? report.restorable.length : report.restored.length;
   return [
     `${report.dryRun ? "Would restore" : "Restored"} ${planned}, already running ${report.alreadyRunning.length}, ` +

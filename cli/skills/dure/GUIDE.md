@@ -449,10 +449,12 @@ dure runs resume --conversation ID --provider claude --project PROJECT --json   
 ```
 
 Run the returned Apply command; it also retries after an uncertain response.
-The new Agent runs as a terminal session in the project's root folder, which
-must be where the conversation started; pass `--account` for the account that
-owns it. A conversation another session still holds is refused and that
-session keeps running.
+The new Agent runs as a terminal session in the project's root folder, or with
+`--worktree PATH` in the project's existing Git worktree rooted at PATH. That
+folder must be where the conversation started; `dure runs resume <agent-id>`
+names it for a removed Agent. Pass `--account` for the account that owns it. A
+conversation another session still holds is refused and that session keeps
+running.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
