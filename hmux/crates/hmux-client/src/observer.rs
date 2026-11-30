@@ -3,19 +3,15 @@ use crate::error::host_refused;
 use crate::{ClientError, ProtocolVersion, SessionDescriptor};
 use hmux_session_protocol::{
     AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY, AgentIdentityProjection,
-    AgentIdentitySource as HostAgentIdentitySource, AgentProvider as HostAgentProvider,
-    AgentRuntimeActivity as HostAgentRuntimeActivity,
-    AgentRuntimeAttention as HostAgentRuntimeAttention,
-    AgentRuntimeLifecycle as HostAgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    AgentIdentitySource, AgentProvider, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection,
     AgentRuntimeStateSource as HostAgentRuntimeStateSource,
-    EXECUTION_LOCATION_PROJECTION_CAPABILITY, ExecutionLocation as HostExecutionLocation,
-    ExecutionLocationProjection, ExecutionLocationSource as HostExecutionLocationSource, FrameBody,
-    LifecycleState, OutputDelta, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, ProcessLoadProjection,
-    ProviderConversationIdentityProjection,
-    ProviderConversationIdentitySource as HostProviderConversationIdentitySource, ReplayGap,
+    EXECUTION_LOCATION_PROJECTION_CAPABILITY, ExecutionLocation, ExecutionLocationProjection,
+    ExecutionLocationSource, FrameBody, LifecycleState, OutputDelta,
+    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, ProcessLoadProjection,
+    ProviderConversationIdentityProjection, ProviderConversationIdentitySource, ReplayGap,
     ScreenSnapshot, ScreenSnapshotProfile, ScreenSnapshotRequest, SessionFence,
-    WORKING_DIRECTORY_PROJECTION_CAPABILITY, WorkingDirectoryProjection,
-    WorkingDirectorySource as HostWorkingDirectorySource,
+    WORKING_DIRECTORY_PROJECTION_CAPABILITY, WorkingDirectoryProjection, WorkingDirectorySource,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -100,35 +96,12 @@ impl ObserverAttachOptions {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkingDirectorySource {
-    LaunchFallback,
-    /// An observation published by an older Host. Current Hosts do not infer
-    /// working-directory state from terminal presentation bytes.
-    Osc7,
-    ProcessInspection,
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkingDirectoryDescriptor {
     pub terminal_epoch: String,
     pub observed_through_output_seq: String,
     pub path: String,
     pub source: WorkingDirectorySource,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ExecutionLocation {
-    Local,
-    Ssh { target: String },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionLocationSource {
-    ProcessInspection,
 }
 
 /// The Host's latest reading of the provider's process tree: percent of one
@@ -159,116 +132,12 @@ pub struct ExecutionLocationDescriptor {
     pub source: ExecutionLocationSource,
 }
 
-/// 관찰자가 앱에 넘기는 에이전트 CLI. `as_str`은 앱 `src/types.ts`의 Provider id와
-/// 같은 문자열이며, 그 값이 그대로 UI의 로고·라벨로 이어진다.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentProvider {
-    Claude,
-    Codex,
-    Kimi,
-    Gemini,
-    Cursor,
-    Copilot,
-    Opencode,
-    Amp,
-    Goose,
-    Droid,
-    Auggie,
-    Grok,
-    Hermes,
-    #[serde(rename = "qwen-code")]
-    QwenCode,
-    Cline,
-    Continue,
-    Charm,
-    Codebuff,
-    Kilocode,
-    Kiro,
-    #[serde(rename = "rovo-dev")]
-    RovoDev,
-    #[serde(rename = "mistral-vibe")]
-    MistralVibe,
-    Antigravity,
-    Openclaude,
-    Pi,
-    #[serde(rename = "oh-my-pi")]
-    OhMyPi,
-    #[serde(rename = "command-code")]
-    CommandCode,
-}
-
-impl AgentProvider {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Kimi => "kimi",
-            Self::Gemini => "gemini",
-            Self::Cursor => "cursor",
-            Self::Copilot => "copilot",
-            Self::Opencode => "opencode",
-            Self::Amp => "amp",
-            Self::Goose => "goose",
-            Self::Droid => "droid",
-            Self::Auggie => "auggie",
-            Self::Grok => "grok",
-            Self::Hermes => "hermes",
-            Self::QwenCode => "qwen-code",
-            Self::Cline => "cline",
-            Self::Continue => "continue",
-            Self::Charm => "charm",
-            Self::Codebuff => "codebuff",
-            Self::Kilocode => "kilocode",
-            Self::Kiro => "kiro",
-            Self::RovoDev => "rovo-dev",
-            Self::MistralVibe => "mistral-vibe",
-            Self::Antigravity => "antigravity",
-            Self::Openclaude => "openclaude",
-            Self::Pi => "pi",
-            Self::OhMyPi => "oh-my-pi",
-            Self::CommandCode => "command-code",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentIdentitySource {
-    ProcessInspection,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AgentIdentityDescriptor {
     pub terminal_epoch: String,
     pub observed_through_output_seq: String,
     pub agent: Option<AgentProvider>,
     pub source: AgentIdentitySource,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentRuntimeLifecycle {
-    Starting,
-    Running,
-    Exited,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentRuntimeActivity {
-    Working,
-    Waiting,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentRuntimeAttention {
-    None,
-    InputRequired,
-    ApprovalRequired,
-    Error,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -325,13 +194,6 @@ pub struct AgentRuntimeStateDescriptor {
     /// `input_required`; older Hosts never report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<hmux_session_protocol::AgentInputReason>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderConversationIdentitySource {
-    LaunchRequest,
-    ProviderEvent,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -820,14 +682,7 @@ pub fn project_provider_conversation_identity(
         observed_through_output_seq: projection.observed_through_output_seq.to_string(),
         provider_id: projection.provider_id,
         conversation_id: projection.conversation_id,
-        source: match projection.source {
-            HostProviderConversationIdentitySource::LaunchRequest => {
-                ProviderConversationIdentitySource::LaunchRequest
-            }
-            HostProviderConversationIdentitySource::ProviderEvent => {
-                ProviderConversationIdentitySource::ProviderEvent
-            }
-        },
+        source: projection.source,
     }
 }
 
@@ -852,21 +707,9 @@ pub fn project_agent_runtime_state(
         terminal_epoch: projection.terminal_epoch,
         revision: projection.revision.to_string(),
         observed_through_output_seq: projection.observed_through_output_seq.to_string(),
-        lifecycle: match projection.lifecycle {
-            HostAgentRuntimeLifecycle::Starting => AgentRuntimeLifecycle::Starting,
-            HostAgentRuntimeLifecycle::Running => AgentRuntimeLifecycle::Running,
-            HostAgentRuntimeLifecycle::Exited => AgentRuntimeLifecycle::Exited,
-        },
-        activity: match projection.activity {
-            HostAgentRuntimeActivity::Working => AgentRuntimeActivity::Working,
-            HostAgentRuntimeActivity::Waiting => AgentRuntimeActivity::Waiting,
-        },
-        attention: match projection.attention {
-            HostAgentRuntimeAttention::None => AgentRuntimeAttention::None,
-            HostAgentRuntimeAttention::InputRequired => AgentRuntimeAttention::InputRequired,
-            HostAgentRuntimeAttention::ApprovalRequired => AgentRuntimeAttention::ApprovalRequired,
-            HostAgentRuntimeAttention::Error => AgentRuntimeAttention::Error,
-        },
+        lifecycle: projection.lifecycle,
+        activity: projection.activity,
+        attention: projection.attention,
         attention_id: projection.attention_id,
         source,
         turn_completed_count: projection.turn_completed_count.to_string(),
@@ -922,44 +765,8 @@ pub fn project_agent_identity(projection: AgentIdentityProjection) -> AgentIdent
     AgentIdentityDescriptor {
         terminal_epoch: projection.terminal_epoch,
         observed_through_output_seq: projection.observed_through_output_seq.to_string(),
-        agent: projection.agent.map(map_provider),
-        source: match projection.source {
-            HostAgentIdentitySource::ProcessInspection => AgentIdentitySource::ProcessInspection,
-        },
-    }
-}
-
-/// 프로토콜 프로바이더 → 관찰자 프로바이더. 새 에이전트를 추가하면 컴파일러가
-/// 이 match에서 막아 준다.
-fn map_provider(provider: HostAgentProvider) -> AgentProvider {
-    match provider {
-        HostAgentProvider::Claude => AgentProvider::Claude,
-        HostAgentProvider::Codex => AgentProvider::Codex,
-        HostAgentProvider::Kimi => AgentProvider::Kimi,
-        HostAgentProvider::Gemini => AgentProvider::Gemini,
-        HostAgentProvider::Cursor => AgentProvider::Cursor,
-        HostAgentProvider::Copilot => AgentProvider::Copilot,
-        HostAgentProvider::Opencode => AgentProvider::Opencode,
-        HostAgentProvider::Amp => AgentProvider::Amp,
-        HostAgentProvider::Goose => AgentProvider::Goose,
-        HostAgentProvider::Droid => AgentProvider::Droid,
-        HostAgentProvider::Auggie => AgentProvider::Auggie,
-        HostAgentProvider::Grok => AgentProvider::Grok,
-        HostAgentProvider::Hermes => AgentProvider::Hermes,
-        HostAgentProvider::QwenCode => AgentProvider::QwenCode,
-        HostAgentProvider::Cline => AgentProvider::Cline,
-        HostAgentProvider::Continue => AgentProvider::Continue,
-        HostAgentProvider::Charm => AgentProvider::Charm,
-        HostAgentProvider::Codebuff => AgentProvider::Codebuff,
-        HostAgentProvider::Kilocode => AgentProvider::Kilocode,
-        HostAgentProvider::Kiro => AgentProvider::Kiro,
-        HostAgentProvider::RovoDev => AgentProvider::RovoDev,
-        HostAgentProvider::MistralVibe => AgentProvider::MistralVibe,
-        HostAgentProvider::Antigravity => AgentProvider::Antigravity,
-        HostAgentProvider::Openclaude => AgentProvider::Openclaude,
-        HostAgentProvider::Pi => AgentProvider::Pi,
-        HostAgentProvider::OhMyPi => AgentProvider::OhMyPi,
-        HostAgentProvider::CommandCode => AgentProvider::CommandCode,
+        agent: projection.agent,
+        source: projection.source,
     }
 }
 
@@ -989,13 +796,7 @@ pub fn project_working_directory_projection(
         terminal_epoch: projection.terminal_epoch,
         observed_through_output_seq: projection.observed_through_output_seq.to_string(),
         path: projection.path,
-        source: match projection.source {
-            HostWorkingDirectorySource::LaunchFallback => WorkingDirectorySource::LaunchFallback,
-            HostWorkingDirectorySource::Osc7 => WorkingDirectorySource::Osc7,
-            HostWorkingDirectorySource::ProcessInspection => {
-                WorkingDirectorySource::ProcessInspection
-            }
-        },
+        source: projection.source,
     }
 }
 
@@ -1009,15 +810,8 @@ fn project_execution_location(
         .map(|projection| ExecutionLocationDescriptor {
             terminal_epoch: projection.terminal_epoch,
             observed_through_output_seq: projection.observed_through_output_seq.to_string(),
-            location: match projection.location {
-                HostExecutionLocation::Local => ExecutionLocation::Local,
-                HostExecutionLocation::Ssh { target } => ExecutionLocation::Ssh { target },
-            },
-            source: match projection.source {
-                HostExecutionLocationSource::ProcessInspection => {
-                    ExecutionLocationSource::ProcessInspection
-                }
-            },
+            location: projection.location,
+            source: projection.source,
         })
 }
 
@@ -1051,11 +845,9 @@ mod tests {
         LocalEndpointKind, ManifestCommon, ReadyManifest, SessionClass, StartingManifest,
     };
     use hmux_session_protocol::{
-        AGENT_IDENTITY_PROJECTION_CAPABILITY, AgentIdentityProjection,
-        AgentIdentitySource as HostAgentIdentitySource, AgentProvider as HostAgentProvider,
-        AuthorizationPosture, FrameCodec, FrameLimits, Hello, HelloAck, OutputDelta, PROTOCOL_V1,
-        ProcessProof, RuntimeContext, ScreenSnapshotEncoding, SessionFence, VersionRange,
-        WireFrame, WorkingDirectorySource as HostWorkingDirectorySource,
+        AGENT_IDENTITY_PROJECTION_CAPABILITY, AgentIdentityProjection, AuthorizationPosture,
+        FrameCodec, FrameLimits, Hello, HelloAck, OutputDelta, PROTOCOL_V1, ProcessProof,
+        RuntimeContext, ScreenSnapshotEncoding, SessionFence, VersionRange, WireFrame,
     };
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
@@ -1195,10 +987,10 @@ mod tests {
         let projection = ExecutionLocationProjection {
             terminal_epoch: "terminal-1".into(),
             observed_through_output_seq: 7,
-            location: HostExecutionLocation::Ssh {
+            location: ExecutionLocation::Ssh {
                 target: "rts@211.181.122.124".into(),
             },
-            source: HostExecutionLocationSource::ProcessInspection,
+            source: ExecutionLocationSource::ProcessInspection,
         };
 
         assert_eq!(
@@ -1434,14 +1226,14 @@ mod tests {
             terminal_epoch: fixture.fence.terminal_epoch.clone(),
             observed_through_output_seq: 1,
             path: "/workspace/project".into(),
-            source: HostWorkingDirectorySource::Osc7,
+            source: WorkingDirectorySource::Osc7,
         };
         let mut initial = snapshot(fixture.fence.clone(), 1, Some(cwd));
         initial.agent_identity = Some(AgentIdentityProjection {
             terminal_epoch: fixture.fence.terminal_epoch.clone(),
             observed_through_output_seq: 1,
-            agent: Some(HostAgentProvider::Codex),
-            source: HostAgentIdentitySource::ProcessInspection,
+            agent: Some(AgentProvider::Codex),
+            source: AgentIdentitySource::ProcessInspection,
         });
         let hello = serve(
             fixture.socket_path.clone(),
@@ -1497,9 +1289,9 @@ mod tests {
             terminal_epoch: fixture.fence.terminal_epoch.clone(),
             revision: 3,
             observed_through_output_seq: 8,
-            lifecycle: HostAgentRuntimeLifecycle::Running,
-            activity: HostAgentRuntimeActivity::Waiting,
-            attention: HostAgentRuntimeAttention::None,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
             attention_id: None,
             source: HostAgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -1555,9 +1347,9 @@ mod tests {
             terminal_epoch: fixture.fence.terminal_epoch.clone(),
             revision: 3,
             observed_through_output_seq: 8,
-            lifecycle: HostAgentRuntimeLifecycle::Running,
-            activity: HostAgentRuntimeActivity::Waiting,
-            attention: HostAgentRuntimeAttention::InputRequired,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
             attention_id: Some("inferred-input".into()),
             source: HostAgentRuntimeStateSource::TerminalInference,
             turn_completed_count: 0,
@@ -1595,7 +1387,7 @@ mod tests {
             terminal_epoch: fixture.fence.terminal_epoch.clone(),
             observed_through_output_seq: 1,
             path: "/must/not/be/trusted".into(),
-            source: HostWorkingDirectorySource::Osc7,
+            source: WorkingDirectorySource::Osc7,
         };
         let _hello = serve(
             fixture.socket_path.clone(),
