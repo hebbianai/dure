@@ -40,14 +40,8 @@ export const ORPHAN_ALLOWLIST = {
 	// Suite harness consumed only through test-file vi.mock async factories.
 	"src/components/terminal/structured/structuredTerminalTestHarness.tsx":
 		"structured-suite harness — reached via vi.mock factories in tests",
-	// Receipt assertion helper retained for staged QA reuse.
-	"src/lib/sessions/launch/spawnReceiptAssert.ts":
-		"receipt assertions — staged QA reuse",
 	// Confirmed loader primitive, staged ahead of its first consumer.
 	"src/components/ui/dure-loader.tsx": "staged DureLoader primitive",
-	// Provider capability data consumed via knip-ignored generated flows.
-	"src/lib/agents/providerManifest.ts": "knip-ignored provider data surface",
-	"src/lib/agents/providerSpec.ts": "knip-ignored provider data surface",
 	// Vite entry for the worktree-release build: vite.config.ts swaps it in
 	// for main.tsx through transformIndexHtml, so no module imports it.
 	"src/worktreeReleaseBootstrap.ts":

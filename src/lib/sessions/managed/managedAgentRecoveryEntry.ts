@@ -1,5 +1,4 @@
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import { identityErrorCode } from "@/lib/sessions/managed/conversationIdentityReadiness";
 import type { HmuxPaneHealth } from "@/lib/terminal/terminalHealth";
 import type { AgentActivity } from "@/types";
 
@@ -127,19 +126,4 @@ export function managedAgentRecoveryEntry({
 			: HIDDEN_ENTRY;
 	}
 	return HIDDEN_ENTRY;
-}
-
-/** A disconnected provider cannot refresh an invalidated conversation
- * projection. Offer a read-only provider-history picker instead of retrying
- * the same impossible live inspection. Unknown liveness still fails closed. */
-export function shouldOfferDisconnectedConversationSelection(
-	posture: ManagedAgentRecoveryEntry["posture"],
-	error: unknown,
-): boolean {
-	if (posture === "unknown" || posture === "reconnecting") return false;
-	const code = identityErrorCode(error).code;
-	return (
-		code !== "conversation_identity_unknown" &&
-		code.startsWith("conversation_identity_")
-	);
 }

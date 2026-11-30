@@ -16,12 +16,11 @@ import {
 	recentSessionsFoldAvailability,
 } from "@/lib/sessions/recentSessionsViewProjection";
 import type { RecentSessionRegistrationDecision } from "@/lib/sessions/recentWork";
-import { takePendingSessionsPanelSearch } from "@/lib/sessions/sessionsPanelIntent";
 
 export function SessionsPane() {
 	const { sessionsViewOptions, setSessionsViewOptions } =
 		useSessionsPaneState();
-	const [search, setSearch] = useState(takePendingSessionsPanelSearch);
+	const [search, setSearch] = useState("");
 	const [openGroups, setOpenGroups] = useState<
 		Readonly<Record<string, boolean>>
 	>({});
