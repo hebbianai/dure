@@ -12,9 +12,10 @@
 // of its group, never left out. The module imports no store, i18n or React.
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import {
-	type EndedFoldFacts,
-	foldsAsEnded,
-	foldsWholeTree,
+	TREE_FOLDS,
+	type TreeFold,
+	type TreeFoldSets,
+	treeFoldOf,
 } from "@/lib/agents/relations/endedFold";
 
 /** Top level lists only the agents with no manager, each summing up what it
@@ -62,11 +63,7 @@ export interface WorkViewListFacts {
 
 /** What a fold holds: a group's trees resting since over an hour ago, a
  * group's ended trees, or today's results below every group. */
-export type WorkListFoldKind = "idle" | "ended" | "resultsToday";
-
-type WorkGroupFoldKind = Exclude<WorkListFoldKind, "resultsToday">;
-/** The folds every group has, in the order they follow its open rows. */
-const GROUP_FOLDS: readonly WorkGroupFoldKind[] = ["idle", "ended"];
+export type WorkListFoldKind = TreeFold | "resultsToday";
 
 /** A folded part of the list: its rows show only while the person has it
  * open. */
@@ -91,7 +88,7 @@ export function workGroupKey(
 }
 
 /** The key of one of a group's folds, such as `ended:project:<id>`. */
-export function workFoldKey(kind: WorkGroupFoldKind, groupKey: string): string {
+export function workFoldKey(kind: TreeFold, groupKey: string): string {
 	return `${kind}:${groupKey}`;
 }
 
@@ -187,31 +184,19 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	const needsYou = facts.needsYou.filter((key) => listed.has(key));
 	const waiting = new Set(needsYou);
 	// A tree folds only when every entry in it is no news: nothing a person
-	// must answer and no result today. It folds into Ended by the shared rule
-	// (endedFold.ts), and otherwise into Idle when every entry is idle, by the
-	// same whole-tree rule, so a tree that ended is Ended even though it is
-	// idle too. A shell with no provider running in it has no state of its
-	// own, so it is as ended and as idle as what it started.
+	// must answer and no result today. It folds into Ended or Idle by the
+	// shared rule (endedFold.ts). A shell with no provider running in it has
+	// no state of its own, so it is as ended and as idle as what it started.
 	const stateless = facts.shells.flatMap((shell) =>
 		shell.runsProvider ? [] : [shell.key],
 	);
-	const news = new Set([...waiting, ...facts.resultsToday]);
-	const endedFacts: EndedFoldFacts = {
-		ended: new Set([...facts.ended, ...stateless]),
-		news,
-	};
 	const restingSince = new Map(
 		facts.idle.map((entry) => [entry.key, entry.restingSince]),
 	);
-	const idleFacts = {
-		takes: new Set([...restingSince.keys(), ...stateless]),
-		news,
-	};
-	const foldOf = (root: string): WorkGroupFoldKind | undefined => {
-		if (foldsAsEnded(facts.relations, root, endedFacts)) return "ended";
-		return foldsWholeTree(facts.relations, root, idleFacts)
-			? "idle"
-			: undefined;
+	const foldSets: TreeFoldSets = {
+		ended: new Set([...facts.ended, ...stateless]),
+		idle: new Set([...restingSince.keys(), ...stateless]),
+		news: new Set([...waiting, ...facts.resultsToday]),
 	};
 	const rowsFor = (keys: readonly string[]): WorkListRow[] =>
 		keys.flatMap((key) => [
@@ -223,12 +208,12 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		keys: readonly string[],
 	): WorkListGroup => {
 		const open: string[] = [];
-		const folded: Record<
-			WorkGroupFoldKind,
-			{ key: string; restingSince?: number }[]
-		> = { idle: [], ended: [] };
+		const folded: Record<TreeFold, { key: string; restingSince?: number }[]> = {
+			idle: [],
+			ended: [],
+		};
 		for (const key of keys) {
-			const kind = foldOf(key);
+			const kind = treeFoldOf(facts.relations, key, foldSets);
 			if (kind === undefined) open.push(key);
 			else if (kind === "ended") folded.ended.push({ key });
 			else {
@@ -249,7 +234,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		return {
 			...identity,
 			rows: rowsFor(open),
-			folds: GROUP_FOLDS.map((kind) => ({
+			folds: TREE_FOLDS.map((kind) => ({
 				key: workFoldKey(kind, identity.key),
 				kind,
 				rows: rowsFor(folded[kind].map((tree) => tree.key)),

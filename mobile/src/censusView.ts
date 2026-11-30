@@ -9,6 +9,8 @@ import iconSettings from "./assets/icon-settings.svg";
 import { element, fadeWhileScrollable, glyph, loader, groupHeading } from "./dom";
 import { t } from "./i18n";
 import { dureWordmark } from "./logo";
+import type { RestSighting } from "@/lib/agents/agentIdle";
+import type { TreeFold } from "@/lib/agents/relations/endedFold";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import iconList from "./assets/icon-list.svg";
 import { loadHomeViewOptions } from "./homeViewPreferences";
@@ -62,9 +64,12 @@ export interface CensusModel {
    * card's key (`FinishedCard.key`), as far as its computer has said.
    */
   readonly finishedAnswers?: Readonly<Record<string, string>>;
-  /** The groups, by key, whose Ended fold the person opened. Every other
-   * group's stays closed. */
-  readonly endedOpen?: readonly string[];
+  /** The folds, by key (`HomeFold.key`), the person opened. Every other
+   * fold stays closed. */
+  readonly foldsOpen?: readonly string[];
+  /** When this phone saw each agent come to rest (`nextHomeRests`). Without
+   * them nothing folds under Idle. */
+  readonly rests?: ReadonlyMap<string, RestSighting>;
 }
 
 export interface CensusActions {
@@ -104,8 +109,8 @@ export interface CensusActions {
    * asks again only when an agent moved.
    */
   readonly readFinished?: (cards: readonly FinishedCard[]) => void;
-  /** Open or close a group's Ended fold, by the group's key. */
-  readonly setEndedOpen?: (group: string, open: boolean) => void;
+  /** Open or close one of a group's folds, by its key (`HomeFold.key`). */
+  readonly setFoldOpen?: (fold: string, open: boolean) => void;
 }
 
 function header(actions: CensusActions): HTMLElement {
@@ -263,14 +268,14 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     }
   }
   for (const row of rows) draw(row);
-  const ended = selected?.ended ?? [];
-  if (selected && ended.length) {
-    const open = model.endedOpen?.includes(selected.key) === true;
-    list.append(endedFold(ended.length, open, () => actions.setEndedOpen?.(selected.key, !open)));
-    if (open) for (const row of ended) draw(row);
+  const folds = selected?.folds.filter(fold => fold.rows.length > 0) ?? [];
+  for (const fold of folds) {
+    const open = model.foldsOpen?.includes(fold.key) === true;
+    list.append(foldToggle(fold.kind, fold.rows.length, open, () => actions.setFoldOpen?.(fold.key, !open)));
+    if (open) for (const row of fold.rows) draw(row);
   }
   body.append(list);
-  if (!pins.length && !selected?.rows.length && !ended.length) {
+  if (!pins.length && !selected?.rows.length && !folds.length) {
     const hidden = projected.hidden > 0 ? t("세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다", { count: projected.hidden }) : undefined;
     const filtered = Object.values(options.filters).some(values => values.length);
     body.append(emptyBody(model, filtered ? t("spaces.empty.noMatches") : hidden));
@@ -286,19 +291,25 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   return screen;
 }
 
+/** Each fold's name, as the desktop's Work list names it. */
+const FOLD_LABEL: Readonly<Record<TreeFold, string>> = {
+  idle: "work.list.idle",
+  ended: "work.list.ended",
+};
+
 /**
- * The group's ended agents, folded at the bottom: "Ended" and how many,
+ * One of the group's folds at the bottom, "Idle" or "Ended" and how many,
  * closed until the person opens it, as the desktop's Work list folds them
- * (#819). Finished work stays quiet and nothing is removed. The chevron
- * stands on the rows' mark column and the words on their title column, so
- * the fold reads as the head of the rows it opens.
+ * (#819, #924). Resting and finished work stays quiet and nothing is
+ * removed. The chevron stands on the rows' mark column and the words on
+ * their title column, so the fold reads as the head of the rows it opens.
  */
-function endedFold(count: number, open: boolean, toggle: () => void): HTMLElement {
+function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => void): HTMLElement {
   const item = element("li", "list__heading home__fold");
   const button = element("button", "home__fold-toggle");
   button.type = "button";
   button.setAttribute("aria-expanded", String(open));
-  button.append(glyph(iconChevronRight, 16, "home__fold-chevron"), groupHeading(t("work.list.ended"), count));
+  button.append(glyph(iconChevronRight, 16, "home__fold-chevron"), groupHeading(t(FOLD_LABEL[kind]), count));
   button.addEventListener("click", toggle);
   item.append(button);
   return item;

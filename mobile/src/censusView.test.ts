@@ -7,11 +7,12 @@
  * something it never asked about, and somebody decides on it.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CensusRow } from "./census";
 import type { HubLayout, HubProbeSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
+import { nextHomeRests } from "./homeProjection";
 import { t } from "./i18n";
 
 const NOW = 1_700_000_000_000;
@@ -519,10 +520,10 @@ describe("ended fold", () => {
    * same rule, and draws the rows only once the person opens it.
    */
   it("folds ended agents into a closed Ended at the bottom of the group", () => {
-    const setEndedOpen = vi.fn();
+    const setFoldOpen = vi.fn();
     const closed = renderHomeScreen(
       model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]) }),
-      { ...noActions, setEndedOpen },
+      { ...noActions, setFoldOpen },
     );
     expect(titles(closed)).toEqual(["live"]);
     const toggle = closed.querySelector<HTMLButtonElement>(".home__fold-toggle");
@@ -530,11 +531,11 @@ describe("ended fold", () => {
     expect(toggle?.textContent).toBe(`${t("work.list.ended")}2`);
     expect(closed.querySelector(".list__heading:last-child .home__fold-toggle")).toBe(toggle);
     toggle?.click();
-    expect(setEndedOpen).toHaveBeenCalledWith("Workspace", true);
+    expect(setFoldOpen).toHaveBeenCalledWith("ended:Workspace", true);
 
     const open = renderHomeScreen(
-      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]), endedOpen: ["Workspace"] }),
-      { ...noActions, setEndedOpen },
+      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]), foldsOpen: ["ended:Workspace"] }),
+      { ...noActions, setFoldOpen },
     );
     expect(titles(open)).toEqual(["live", "gone", "quit"]);
     expect(open.querySelector(".home__fold-toggle")?.getAttribute("aria-expanded")).toBe("true");
@@ -543,7 +544,7 @@ describe("ended fold", () => {
     for (const badge of open.querySelectorAll(".home__fold ~ li .session-row__badge"))
       expect(badge.getAttribute("aria-label")).toBe(t("common.exited"));
     open.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
-    expect(setEndedOpen).toHaveBeenLastCalledWith("Workspace", false);
+    expect(setFoldOpen).toHaveBeenLastCalledWith("ended:Workspace", false);
   });
 
   it("draws no fold while nothing ended, and no empty screen when everything did", () => {
@@ -582,6 +583,132 @@ describe("ended fold", () => {
     );
     expect(screen.querySelector(".home__fold")).toBeNull();
     expect(titles(screen)).toEqual(["gone"]);
+  });
+});
+
+describe("idle fold", () => {
+  const HOUR = 60 * 60 * 1000;
+  // Local noon, so "today" and "yesterday" don't depend on when this runs.
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 10, 30, 12).getTime());
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const placed = (ids: string[]) =>
+    layout(
+      Object.fromEntries(ids.map((id, order) => [id, { desktop: "Workspace", project: "agent-ide", order }])),
+      ["Workspace"],
+    );
+  /** An agent in the state the desktop reports, last active `hoursAgo`. */
+  const agent = (id: string, displayState: string, hoursAgo?: number, patch: Partial<HubProbeSession> = {}) => ({
+    ...hubSession(id),
+    ...patch,
+    presentation: {
+      displayState: displayState as never,
+      agentId: `agent-${id}`,
+      ...(hoursAgo === undefined ? {} : { activityAt: Date.now() - hoursAgo * HOUR }),
+      ...patch.presentation,
+    },
+  });
+  /** Home as this phone draws it after reading these rows now, over what
+   * it saw before (`patch.rests`). */
+  const homeOf = (sessions: HubProbeSession[], patch: Partial<CensusModel> = {}, actions = noActions) => {
+    const listing = model({
+      hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions }],
+      layout: placed(sessions.map((row) => row.session_id)),
+      ...patch,
+    });
+    return renderHomeScreen(
+      { ...listing, rests: nextHomeRests(patch.rests ?? new Map(), listing, Date.now()) },
+      actions,
+    );
+  };
+  const titles = (screen: HTMLElement) =>
+    [...screen.querySelectorAll(".session-row__title")].map((title) => title.textContent);
+  const folds = (screen: HTMLElement) =>
+    [...screen.querySelectorAll(".home__fold-toggle")].map((toggle) => toggle.textContent);
+
+  /** The founder's case (#924): one agent working beside imports that read
+   * Status unavailable, dated by their old transcripts, and one that ended. */
+  const catchtype = () => [
+    agent("lead", "working", 0),
+    agent("brief", "unknown", 16),
+    agent("video", "unknown", 40 * 24),
+    agent("corpus", "unknown", 3),
+    agent("done", "exited", 2, { ready: false, lifecycle: "exited" }),
+  ];
+
+  it("folds the trees resting for over an hour into a closed Idle above Ended", () => {
+    const setFoldOpen = vi.fn();
+    const closed = homeOf(catchtype(), {}, { ...noActions, setFoldOpen });
+    expect(titles(closed)).toEqual(["lead"]);
+    expect(folds(closed)).toEqual([`${t("work.list.idle")}3`, `${t("work.list.ended")}1`]);
+    const idle = closed.querySelector<HTMLButtonElement>(".home__fold-toggle");
+    expect(idle?.getAttribute("aria-expanded")).toBe("false");
+    idle?.click();
+    expect(setFoldOpen).toHaveBeenCalledWith("idle:Workspace", true);
+
+    // Opened, the most recently rested comes first; Ended stays closed.
+    const open = homeOf(catchtype(), { foldsOpen: ["idle:Workspace"] });
+    expect(titles(open)).toEqual(["lead", "corpus", "brief", "video"]);
+    // Each row keeps its own mark: a fold never says an agent ended.
+    for (const id of ["corpus", "brief", "video"])
+      expect(open.querySelector(`[data-session-id="${id}"] .session-row__badge`)?.getAttribute("aria-label"))
+        .not.toBe(t("common.exited"));
+  });
+
+  it("keeps in view what rested under an hour, what has a result today and what needs a person", () => {
+    const screen = homeOf([
+      agent("fresh", "unknown", 0.5),
+      agent("answered", "waiting", 5),
+      agent("asking", "input", 30),
+      agent("yesterday", "waiting", 16),
+      agent("unseen", "waiting"),
+    ]);
+    // A result from before today folds, as on the desktop's Work list; a
+    // wait first seen now, with no time known, stays in view for its first
+    // hour.
+    expect(titles(screen)).toEqual(["fresh", "answered", "asking", "unseen"]);
+    expect(folds(screen)).toEqual([`${t("work.list.idle")}1`]);
+  });
+
+  /**
+   * A row its computer reports no state for — a plain shell with no provider
+   * in it, a session only an SSH census lists — reads its lifecycle alone,
+   * and a running session's quiet mark is no rest: the person may be typing
+   * into that shell. It never folds on its own.
+   */
+  it("keeps a row with no reported state in view long after it was first read", () => {
+    const shell = { ...hubSession("zsh", { provider_id: "local-shell" }), presentation: { kind: "term" as const } };
+    const listing = model({
+      census: [censusRow("server-tmux")],
+      hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: [shell] }],
+      layout: placed(["server-tmux", "zsh"]),
+    });
+    const firstRead = nextHomeRests(new Map(), listing, Date.now() - 2 * HOUR);
+    const screen = homeOf([shell], { census: listing.census, layout: listing.layout, rests: firstRead });
+    expect(screen.querySelector(".home__fold")).toBeNull();
+    expect(titles(screen)).toEqual(["server-tmux", "zsh"]);
+  });
+
+  it("draws no Idle fold before this phone has seen anything rest", () => {
+    const listing = model({
+      hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: catchtype() }],
+      layout: placed(catchtype().map((row) => row.session_id)),
+    });
+    expect(folds(renderHomeScreen(listing, noActions))).toEqual([`${t("work.list.ended")}1`]);
+  });
+
+  /** A computer that does not answer cannot say anything rests now. */
+  it("never folds a row from a computer that does not answer", () => {
+    const screen = homeOf([], {
+      census: [censusRow("quiet", {}, false)],
+      layout: placed(["quiet"]),
+      rests: new Map([["row:quiet", { kind: "found", at: Date.now() - 3 * HOUR }]]),
+    });
+    expect(screen.querySelector(".home__fold")).toBeNull();
+    expect(titles(screen)).toEqual(["quiet"]);
   });
 });
 
