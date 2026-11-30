@@ -15,8 +15,9 @@ import { en } from "@/locales/en";
  *
  *  ## legacy 한국어-문장 키 (데이터 기반 동적 키 전용)
  *  2026-08-17 이관 완료 — 리터럴 한국어 t() 키는 koreanLeakGate가 0으로
- *  잠근다. 이 체인은 플러그인 manifest·hub wire 키처럼 데이터가 키를
- *  공급하는 경로만 남는다.
+ *  잠근다. 이 체인은 번들 플러그인 JSON이 키를 공급하는 경로만 남았고
+ *  (src/locales/<lang>/bundledPluginKeys.ts), 생산자 없는 한국어 키는
+ *  i18nCoverage가 거부한다.
  *  - ko: t()가 원문을 그대로 반환 (사전 불필요)
  *  - 그 외 언어: src/locales/<lang>.ts 에서 조회, 없으면 한국어 폴백
  *    (미번역이 눈에 보임). en은 부팅 번들에 포함(기본 폴백 언어), 나머지는
