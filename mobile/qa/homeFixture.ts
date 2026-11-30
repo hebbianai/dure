@@ -127,6 +127,13 @@ export type EndedScenario = "none" | "few" | "many";
  */
 export type IdleScenario = "none" | "few" | "many";
 
+/**
+ * How many agents' unsent text holds the messages sent to them while their
+ * computer waits on the person for it (#1036): none, the one waiting for an
+ * answer above, or many beside it.
+ */
+export type HeldScenario = "none" | "few" | "many";
+
 const HOUR = 60 * 60 * 1000;
 
 /** A row the desktop reports in `displayState`, last active `hours` ago. */
@@ -163,6 +170,21 @@ function withIdle(sessions: HubProbeSession[], scenario: IdleScenario): HubProbe
 	return rows;
 }
 
+/** Agents whose computer waits on the person for messages unsent text
+ * holds: an input wait with the count beside it, from 624 messages over 18
+ * hours to just one. */
+function withHeld(sessions: HubProbeSession[], scenario: HeldScenario): HubProbeSession[] {
+	if (scenario === "none") return sessions;
+	const held = scenario === "few" ? [[8, 6]] : [[8, 624], [10, 42], [15, 1]];
+	const rows = [...sessions];
+	for (const [index, count] of held)
+		rows[index] = {
+			...rows[index],
+			presentation: { ...rows[index].presentation, displayState: "input", heldPrompts: count },
+		};
+	return rows;
+}
+
 function withEnded(scenario: EndedScenario): HubProbeSession[] {
 	if (scenario === "few") return sessions;
 	if (scenario === "none")
@@ -181,8 +203,9 @@ function withEnded(scenario: EndedScenario): HubProbeSession[] {
 export function createHomeFixture(
 	scenario: EndedScenario = "few",
 	idle: IdleScenario = "none",
+	held: HeldScenario = "none",
 ): CensusModel {
-	const sessions = withIdle(withEnded(scenario), idle);
+	const sessions = withHeld(withIdle(withEnded(scenario), idle), held);
 	return {
 		census: [],
 		hubs: [{ hubId: "qa", hubLabel: "QA Mac", reachable: true, sessions }],

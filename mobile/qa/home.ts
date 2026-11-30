@@ -13,11 +13,13 @@ import {
 	createCatchtypeFixture,
 	createHomeFixture,
 	type EndedScenario,
+	type HeldScenario,
 	type IdleScenario,
 } from "./homeFixture";
 
-// `?ended=none|few|many` picks how many agents ended and `&idle=none|few|many`
-// how many rest for over an hour (many is the founder's catchtype case).
+// `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
+// how many rest for over an hour (many is the founder's catchtype case) and
+// `&held=none|few|many` how many have unsent text holding their messages.
 // `&open` opens every fold of the first group and `&open=idle` one of them;
 // `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture.
 const query = new URLSearchParams(location.search);
@@ -25,7 +27,11 @@ const idle = (query.get("idle") ?? "none") as IdleScenario;
 const listing =
 	idle === "many"
 		? createCatchtypeFixture()
-		: createHomeFixture((query.get("ended") ?? "few") as EndedScenario, idle);
+		: createHomeFixture(
+				(query.get("ended") ?? "few") as EndedScenario,
+				idle,
+				(query.get("held") ?? "none") as HeldScenario,
+			);
 const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
 let model: CensusModel = {
