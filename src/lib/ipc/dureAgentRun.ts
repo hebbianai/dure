@@ -24,6 +24,7 @@ import { asRecord as record } from "@/lib/payloadGuards";
 import { isGitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { HmuxManagedStopFenceV1, Provider } from "@/types";
 import { hasRequiredRuntimeFields as requiredFields } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import { validBranch } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 import {
 	isProviderEffortSelection,
 	isProviderModelSelection,
@@ -39,7 +40,6 @@ import {
 
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const encoder = new TextEncoder();
 
 type DureAgentRunPermissionModeV1 =
 	| "default"
@@ -319,35 +319,6 @@ function parseReceiptLifecycle(
 
 function token(value: unknown): value is string {
 	return isDureDomainIdV1(value);
-}
-
-function validBranch(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		value.length > 0 &&
-		encoder.encode(value).length <= 256 &&
-		!value.startsWith("-") &&
-		!value.startsWith("/") &&
-		!value.endsWith(".") &&
-		!value.endsWith("/") &&
-		!value.endsWith(".lock") &&
-		value !== "@" &&
-		!value.includes("..") &&
-		!value.includes("@{") &&
-		!value.includes("//") &&
-		!value
-			.split("/")
-			.some(
-				(component) =>
-					!component ||
-					component.startsWith(".") ||
-					component.endsWith(".lock"),
-			) &&
-		!Array.from(value).some((character) => {
-			const code = character.codePointAt(0) ?? 0;
-			return code <= 31 || code === 127 || " ~^:?*[\\".includes(character);
-		})
-	);
 }
 
 function validModel(model: string | undefined): boolean {

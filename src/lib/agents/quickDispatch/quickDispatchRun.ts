@@ -56,7 +56,7 @@ import { gitExecLocalBounded } from "@/lib/ipc/git";
 import {
 	defaultBranchName,
 	defaultWorktreePath,
-	worktreeDirName,
+	worktreeDirectoryName,
 } from "@/lib/scm/worktrees/worktreePlan";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
@@ -368,7 +368,7 @@ export async function runQuickDispatch(
 					action: "create-new-branch",
 					worktreePath: defaultWorktreePath(
 						project.path,
-						worktreeDirName(branch),
+						worktreeDirectoryName(branch),
 					),
 					baseRef: baseSha,
 					branchExists: false,

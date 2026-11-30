@@ -1,7 +1,7 @@
 import type { DureBackendInvoke } from "@/lib/ipc/dureBackend";
 import type { ExistingWorktreeRef } from "@/lib/ipc/git";
 import type { GitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutProtocol";
-import { worktreeDirName } from "@/lib/scm/worktrees/worktreePlan";
+import { worktreeDirectoryName } from "@/lib/scm/worktrees/worktreePlan";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 interface AgentRunFixtureOptions {
@@ -105,7 +105,7 @@ export function createAgentRunBackendFixture(
 			disposition: "created_dure_owned",
 			lease: {
 				lease_id: "workspace-lease:workspace-run-1",
-				directory_name: worktreeDirName(worktree.branch),
+				directory_name: worktreeDirectoryName(worktree.branch),
 				retirement_id: "workspace-retire:workspace-run-1",
 			},
 		};

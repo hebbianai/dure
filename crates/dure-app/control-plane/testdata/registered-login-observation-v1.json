@@ -1,0 +1,18 @@
+{
+  "credentialGeneration": "credential-v2-work",
+  "signedIn": false,
+  "usage": {
+    "capturedAtMs": 1999999940000,
+    "fiveHour": null,
+    "weekly": { "usedPercent": 40.0, "resetsAtMs": null, "capturedAtMs": 1999999940000 },
+    "modelWeekly": [
+      { "model": "Fable", "usedPercent": 100.0, "resetsAtMs": 2000000060000, "capturedAtMs": 1999999940000 }
+    ],
+    "otherWindows": [
+      { "name": "seven_day_lantern", "usedPercent": 3.0, "resetsAtMs": 2000000060000, "capturedAtMs": 1999999940000 }
+    ],
+    "credits": { "unlimited": true, "balance": null },
+    "usageResetsAvailable": 1,
+    "lastCheck": { "checkedAtMs": 2000000000000, "error": "claude_usage_rate_limited" }
+  }
+}

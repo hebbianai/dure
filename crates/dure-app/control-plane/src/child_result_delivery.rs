@@ -19,17 +19,23 @@
 //! through its Host, a chat child through its committed conversation. A chat
 //! conversation is read again only after it changed, so an idle chat child
 //! costs no reads.
+//!
+//! A parent that asks where its children stand (`agent_spawn.children`) is
+//! answered from the same reading ([`settlement`]), so waiting for a child
+//! and being told about it follow one rule.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentSpawnJournalStore,
-    AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1, AgentTurnIdV1,
+    AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentSpawnParentV1,
+    AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1, AgentTimelinePageV1, AgentTurnIdV1,
     ChildResultNotifyV1, DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
     WorkflowSessionGenerationV1,
 };
 use hmux_session_protocol::AgentInputReason;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::{Duration, MissedTickBehavior};
@@ -39,7 +45,7 @@ use crate::agent_conversation::{
 };
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::{
-    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, read_tail,
+    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
@@ -63,6 +69,9 @@ const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 const SUMMARY_BYTES: usize = 512;
 const MAX_PULL_REQUESTS: usize = 8;
 const GITHUB: &str = "https://github.com/";
+/// How long one child's settlement may take, so a parent's page of children
+/// answers within its request deadline when one Host does not.
+const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// The parent Agent can't receive now: it is stopped, changing runtime, or
 /// its Session exited. It may receive again, so the child backs off.
 const PARENT_UNAVAILABLE: &str = "child_result_parent_unavailable";
@@ -528,37 +537,63 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .is_some_and(|code| code == "interaction_id_exists"))
 }
 
-async fn observe_child(
+/// The runtime a child runs on now, as its parent observes it.
+enum ChildRuntime {
+    Terminal(
+        Box<AgentRuntimeSelectionV1>,
+        AgentCheckpointBindingAuthorityV1,
+    ),
+    Chat(AgentInteractionBindingV1),
+    /// Stopped through Dure; this is its outcome.
+    Stopped(ObservedOutcome),
+    /// Closing, between runtimes or not managed: nothing to report yet.
+    Changing,
+}
+
+async fn child_runtime(
     state: &ServiceState,
-    child: &mut LinkedChild,
-    turns_reported: bool,
-) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+    agent_id: &AgentIdV1,
+) -> Result<ChildRuntime, BackendDispatchError> {
     let observed = {
-        let _guard = state.agent_operations.acquire(&child.agent_id).await;
-        read_locked(state, &child.agent_id).await?
+        let _guard = state.agent_operations.acquire(agent_id).await;
+        read_locked(state, agent_id).await?
     };
-    let (selection, authority) = match observed {
-        AgentRuntimeObservedV1::Closed { close, .. } => {
-            return Ok((close.state == AgentRuntimeCloseStateV1::Stopped).then(|| {
-                ObservedOutcome {
-                    outcome: ChildOutcome::Stopped,
-                    interface: AgentInterface::of(&close.intent.source_authority),
-                    marker: format!("stopped:{}", close.intent.operation_id.as_str()),
-                    result: None,
-                }
-            }));
+    Ok(match observed {
+        AgentRuntimeObservedV1::Closed { close, .. }
+            if close.state == AgentRuntimeCloseStateV1::Stopped =>
+        {
+            ChildRuntime::Stopped(ObservedOutcome {
+                outcome: ChildOutcome::Stopped,
+                interface: AgentInterface::of(&close.intent.source_authority),
+                marker: format!("stopped:{}", close.intent.operation_id.as_str()),
+                result: None,
+            })
         }
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
         } => match *authority {
-            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => (*selection, authority),
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                ChildRuntime::Terminal(selection, authority)
+            }
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-                return observe_chat_child(state, child, &binding).await;
+                ChildRuntime::Chat(binding)
             }
         },
-        // A transition is still choosing the runtime; observe it later.
-        _ => return Ok(None),
+        _ => ChildRuntime::Changing,
+    })
+}
+
+async fn observe_child(
+    state: &ServiceState,
+    child: &mut LinkedChild,
+    turns_reported: bool,
+) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+    let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
+        ChildRuntime::Terminal(selection, authority) => (selection, authority),
+        ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
+        ChildRuntime::Stopped(stopped) => return Ok(Some(stopped)),
+        ChildRuntime::Changing => return Ok(None),
     };
     let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
         return Ok(None);
@@ -602,22 +637,88 @@ async fn observe_chat_child(
     {
         return Ok(reading.outcome.clone());
     }
+    let Some((_, outcome)) = read_chat(state, binding).await? else {
+        // The conversation moved to another runtime; observe it later.
+        return Ok(None);
+    };
+    child.conversation = Some(ConversationReading {
+        interaction_session_id: binding.interaction_session_id.clone(),
+        outcome: outcome.clone(),
+    });
+    Ok(outcome)
+}
+
+/// A chat child's conversation tail and the outcome it reports, or `None`
+/// once the conversation moved to another runtime.
+async fn read_chat(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<(AgentTimelinePageV1, Option<ObservedOutcome>)>, BackendDispatchError> {
     let Some(page) = read_tail(state, binding, OUTCOME_TAIL_ROWS)
         .await
         .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?
     else {
-        // The conversation moved to another runtime; observe it later.
         return Ok(None);
     };
     let outcome = chat_outcome(
         &binding.interaction_session_id,
         &ConversationOutcome::from_page(&page),
     );
-    child.conversation = Some(ConversationReading {
-        interaction_session_id: binding.interaction_session_id.clone(),
-        outcome: outcome.clone(),
-    });
-    Ok(outcome)
+    Ok(Some((page, outcome)))
+}
+
+/// Where a launched child stands now, for a parent that asks
+/// (`agent_spawn.children`). Its `state` is the outcome the parent's
+/// Messages report, or `working` while there is none. A terminal child whose
+/// Host reports no response state is `unobservable`, and a reading that
+/// failed is `unavailable`, never a state of the child. The newest finished
+/// turn is a terminal child's `turnCompletedCount` and a chat child's
+/// `turnCompletedSequence`, its position in the conversation.
+pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
+    let unavailable = |code: &str| json!({ "state": "unavailable", "errorCode": code });
+    match tokio::time::timeout(SETTLEMENT_TIMEOUT, read_settlement(state, agent_id)).await {
+        Ok(Ok(settlement)) => settlement,
+        Ok(Err(error)) => unavailable(&error.code),
+        Err(_) => unavailable("child_settlement_timeout"),
+    }
+}
+
+async fn read_settlement(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Value, BackendDispatchError> {
+    let working = json!({ "state": "working" });
+    Ok(match child_runtime(state, agent_id).await? {
+        ChildRuntime::Stopped(stopped) => json!({ "state": stopped.outcome.code() }),
+        ChildRuntime::Changing => working,
+        ChildRuntime::Terminal(selection, authority) => {
+            // Another provider runs in the Session now.
+            let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
+                return Ok(working);
+            };
+            let settled = match classify(&inspection) {
+                Some(outcome) => outcome.code(),
+                None if inspection.agent_runtime_state.is_none() => "unobservable",
+                None => "working",
+            };
+            json!({
+                "state": settled,
+                "turnCompletedCount": inspection.turn_completed_count().map(|count| count.to_string()),
+            })
+        }
+        ChildRuntime::Chat(binding) => {
+            let Some((page, outcome)) = read_chat(state, &binding).await? else {
+                return Ok(working);
+            };
+            let latest = latest_turn_completed(state, &page.binding)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
+            json!({
+                "state": outcome.map_or("working", |observed| observed.outcome.code()),
+                "turnCompletedSequence": latest.map(|sequence| sequence.to_string()),
+            })
+        }
+    })
 }
 
 /// The outcome a chat conversation reports, if any. A question or approval

@@ -6,7 +6,7 @@ import {
 	sameGitCheckoutInstanceV1,
 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { GitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutProtocol";
-import { worktreeDirName } from "@/lib/scm/worktrees/worktreePlan";
+import { worktreeDirectoryName } from "@/lib/scm/worktrees/worktreePlan";
 
 export type DureAgentRunWorktreeV1 =
 	| { kind: "project_root" }
@@ -93,7 +93,7 @@ export function completedWorktree(
 		worktree = { kind: "project_root" };
 	} else if (planned.kind === "dedicated") {
 		const lease = record(workspaceEvidence.lease);
-		const directoryName = worktreeDirName(planned.branch);
+		const directoryName = worktreeDirectoryName(planned.branch);
 		if (
 			workspaceEvidence.disposition !== "created_dure_owned" ||
 			!lease ||
