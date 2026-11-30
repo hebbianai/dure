@@ -11,8 +11,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../scripts/lib/git-environment.mjs";
 import { t } from "@/lib/i18n";
+import type { ExecResult } from "@/lib/ipc";
 import type { Project } from "@/types";
 import {
+	actionFailure,
+	canUndoLastCommit,
 	checkoutBranch,
 	commitChanges,
 	gitFailure,
@@ -104,11 +107,6 @@ function repository(): { root: string; origin: string } {
 	return { root, origin };
 }
 
-/** How a sync reports one failed step: the step's action, then git's text. */
-function syncStepFailure(action: string, error: string): string {
-	return t("scm.actions.failed", { action: t(action), error });
-}
-
 /** Another clone of `origin` that publishes one commit. */
 function publishElsewhere(origin: string, branch = "main"): string {
 	const other = join(scratch(), "other");
@@ -134,20 +132,7 @@ describe("gitFailure", () => {
 		expect(gitFailure({ code: 128, stdout: "", stderr: "" })).toBe("exit 128");
 	});
 
-	it("says it in one line and leaves out git's hints", () => {
-		expect(
-			gitFailure({
-				code: 1,
-				stdout: "",
-				stderr: [
-					"hint: Diverging branches can't be fast-forwarded, you need to either:",
-					"hint:",
-					"hint: \tgit merge --no-ff",
-					"fatal: Not possible to fast-forward, aborting.",
-					"",
-				].join("\n"),
-			}),
-		).toBe("fatal: Not possible to fast-forward, aborting.");
+	it("says it in one line", () => {
 		expect(
 			gitFailure({
 				code: 1,
@@ -158,9 +143,15 @@ describe("gitFailure", () => {
 		).toBe(
 			"remote: main is protected To origin.git ! [remote rejected] main -> main",
 		);
+	});
+
+	it("leads an action's failure with its sentence and keeps git's words", () => {
 		expect(
-			gitFailure({ code: 1, stdout: "", stderr: "hint: only advice\n" }),
-		).toBe("exit 1");
+			actionFailure("undo", { code: 0, stdout: "", stderr: "" }),
+		).toBeNull();
+		expect(
+			actionFailure("undo", { code: 128, stdout: "", stderr: "fatal: no\n" }),
+		).toEqual({ message: t("scm.commit.undoFailed"), detail: "fatal: no" });
 	});
 });
 
@@ -242,31 +233,85 @@ describe("the git commands each verb runs", () => {
 		expect(await argv(() => commitChanges(project, request))).toEqual(calls);
 	});
 
-	it("syncs by a fast-forward pull, then a push", async () => {
+	it("syncs by a fast-forward pull, then a push, with git's advice off", async () => {
 		expect(await argv(() => syncBranch(project))).toEqual([
-			["pull", "--ff-only"],
-			["push"],
+			["-c", "advice.diverging=false", "pull", "--ff-only"],
+			["-c", "advice.pushUpdateRejected=false", "push", "--porcelain"],
 		]);
 	});
 
-	it("pushes after a failed pull and reports every failed step under its action", async () => {
-		const failing = (...failed: string[]) =>
-			ipc.local.mockImplementation(async (_path: string, args: string[]) =>
-				failed.includes(args[0])
-					? { code: 1, stdout: "", stderr: `${args[0]} refused\n` }
-					: { code: 0, stdout: "", stderr: "" },
+	it("reads why a sync failed from exit statuses and porcelain, not from git's words", async () => {
+		const answer = (replies: Record<string, Partial<ExecResult>>) =>
+			ipc.local.mockImplementation(async (_path: string, args: string[]) => ({
+				code: 0,
+				stdout: "",
+				stderr: "",
+				...replies[
+					args.find((arg) => !arg.startsWith("-") && !arg.includes("=")) ?? ""
+				],
+			}));
+		const refused = (stderr: string, stdout = "") => ({
+			code: 1,
+			stderr,
+			stdout,
+		});
+		const pushRefused = (reason: string) =>
+			refused(
+				"error: failed to push some refs\n",
+				`To origin\n!\trefs/heads/main:refs/heads/main\t[rejected] (${reason})\nDone\n`,
 			);
-		const pull = syncStepFailure("scm.actions.pull", "pull refused");
-		const push = syncStepFailure("scm.actions.push", "push refused");
-		failing();
+
+		answer({});
 		expect(await syncBranch(project)).toBeNull();
-		failing("pull");
-		expect(await syncBranch(project)).toBe(pull);
-		expect(ipc.local).toHaveBeenLastCalledWith("/repo", ["push"]);
-		failing("push");
-		expect(await syncBranch(project)).toBe(push);
-		failing("pull", "push");
-		expect(await syncBranch(project)).toBe(`${pull}\n${push}`);
+
+		answer({
+			pull: refused("Schwerwiegend: Vorspulen nicht möglich\n"),
+			"rev-list": { stdout: "1\t2\n" },
+			push: pushRefused("non-fast-forward"),
+		});
+		expect(await syncBranch(project)).toEqual({
+			message: t("scm.sync.diverged"),
+			detail:
+				"Schwerwiegend: Vorspulen nicht möglich\nerror: failed to push some refs",
+		});
+		expect(ipc.local).toHaveBeenLastCalledWith("/repo", [
+			"-c",
+			"advice.pushUpdateRejected=false",
+			"push",
+			"--porcelain",
+		]);
+
+		answer({ push: pushRefused("fetch first") });
+		expect((await syncBranch(project))?.message).toBe(
+			t("scm.sync.remoteAhead"),
+		);
+
+		// A push refused after a failed pull follows from the pull.
+		answer({
+			pull: refused("fatal: unable to access 'origin'\n"),
+			"rev-list": { stdout: "0\t2\n" },
+			push: pushRefused("fetch first"),
+		});
+		expect((await syncBranch(project))?.message).toBe(t("scm.sync.failed"));
+
+		answer({
+			push: refused(
+				"remote: main is protected\n",
+				"!\trefs/heads/main:refs/heads/main\t[remote rejected] (pre-receive hook declined)\n",
+			),
+		});
+		expect(await syncBranch(project)).toEqual({
+			message: t("scm.sync.failed"),
+			detail: "remote: main is protected",
+		});
+	});
+
+	it("offers Undo Last Commit only when HEAD has a parent", async () => {
+		expect(await argv(() => canUndoLastCommit(project))).toEqual([
+			["rev-parse", "--verify", "--quiet", "HEAD~1"],
+		]);
+		ipc.local.mockResolvedValue({ code: 1, stdout: "", stderr: "" });
+		expect(await canUndoLastCommit(project)).toBe(false);
 	});
 
 	it("checks out a local branch as is and a remote one as a tracking branch", async () => {
@@ -360,6 +405,14 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		expect(git(root, "diff", "--cached", "--name-only")).toBe("a.txt");
 	});
 
+	it("has nothing to undo on a repository's first commit", async () => {
+		const { root } = repository();
+		expect(await canUndoLastCommit(project(root))).toBe(false);
+		writeFileSync(join(root, "a.txt"), "after\n");
+		git(root, "commit", "-qam", "second");
+		expect(await canUndoLastCommit(project(root))).toBe(true);
+	});
+
 	it("refuses to undo a repository's only commit and says why", async () => {
 		const { root } = repository();
 
@@ -402,27 +455,46 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		expect(git(root, "rev-parse", "HEAD")).toBe(published);
 	});
 
-	it("never merges a diverged branch and reports both refused steps", async () => {
+	it("never merges a diverged branch and says the branch and the remote both changed", async () => {
 		const { root, origin } = repository();
 		const published = publishElsewhere(origin);
 		writeFileSync(join(root, "a.txt"), "after\n");
 		git(root, "commit", "-qam", "local");
 		const local = git(root, "rev-parse", "HEAD");
 
-		const report = (await syncBranch(project(root))) ?? "";
+		const failure = await syncBranch(project(root));
 
-		const [pull, push, ...more] = report.split("\n");
+		expect(failure?.message).toBe(t("scm.sync.diverged"));
+		const [pull, push, ...more] = failure?.detail.split("\n") ?? [];
 		expect(more).toEqual([]);
-		expect(pull.startsWith(syncStepFailure("scm.actions.pull", ""))).toBe(true);
 		expect(pull).toMatch(/fast-forward/i);
-		expect(push.startsWith(syncStepFailure("scm.actions.push", ""))).toBe(true);
-		expect(push).toMatch(/rejected/);
-		expect(report).not.toMatch(/hint:/);
+		expect(push).toMatch(/failed to push/);
+		expect(failure?.detail).not.toMatch(/hint:/);
 		expect(git(root, "rev-parse", "HEAD")).toBe(local);
 		expect(git(origin, "rev-parse", "main")).toBe(published);
 	});
 
-	it("reports a push the remote refuses after a pull that went through", async () => {
+	it("says so when the remote has commits the branch lacks after a pull that went through", async () => {
+		// The pull reads `origin`; the push goes to a fork someone else pushed to.
+		const { root, origin } = repository();
+		const fork = join(scratch(), "fork.git");
+		execFileSync("git", ["clone", "-q", "--bare", origin, fork], {
+			env: environment,
+		});
+		publishElsewhere(fork);
+		git(root, "remote", "add", "fork", fork);
+		git(root, "config", "remote.pushDefault", "fork");
+		git(root, "config", "push.default", "current");
+		writeFileSync(join(root, "a.txt"), "after\n");
+		git(root, "commit", "-qam", "ahead");
+
+		const failure = await syncBranch(project(root));
+
+		expect(failure?.message).toBe(t("scm.sync.remoteAhead"));
+		expect(failure?.detail).toMatch(/failed to push/);
+	});
+
+	it("leads a push the remote refuses for its own reasons with Sync failed", async () => {
 		const { root, origin } = repository();
 		const hook = join(origin, "hooks", "pre-receive");
 		writeFileSync(hook, "#!/bin/sh\necho 'main is protected' >&2\nexit 1\n", {
@@ -431,12 +503,28 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		writeFileSync(join(root, "a.txt"), "after\n");
 		git(root, "commit", "-qam", "ahead");
 
-		const failure = (await syncBranch(project(root))) ?? "";
+		const failure = await syncBranch(project(root));
 
-		expect(failure.startsWith(syncStepFailure("scm.actions.push", ""))).toBe(
-			true,
-		);
-		expect(failure).toMatch(/main is protected/);
+		expect(failure?.message).toBe(t("scm.sync.failed"));
+		expect(failure?.detail).toMatch(/main is protected/);
+	});
+
+	it("names a diverged branch the same way when git speaks another language", async () => {
+		const { root, origin } = repository();
+		publishElsewhere(origin);
+		writeFileSync(join(root, "a.txt"), "after\n");
+		git(root, "commit", "-qam", "local");
+		const saved = { LANG: environment.LANG, LC_ALL: environment.LC_ALL };
+		Object.assign(environment, { LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8" });
+		try {
+			expect((await syncBranch(project(root)))?.message).toBe(
+				t("scm.sync.diverged"),
+			);
+		} finally {
+			Object.assign(environment, saved);
+			for (const [name, value] of Object.entries(saved))
+				if (value === undefined) delete environment[name];
+		}
 	});
 
 	it("checks out a remote branch as a local branch that tracks it", async () => {

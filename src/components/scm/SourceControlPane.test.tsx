@@ -58,19 +58,32 @@ function repoOverflow(): HTMLElement {
   return screen.getByLabelText("Git 액션");
 }
 
-/** git refuses the named subcommands with the given stderr; everything else,
- *  the repository lookup included, succeeds. */
-function refuse(stderrBySubcommand: Record<string, string>) {
-  mocks.gitExec.mockImplementation(async (_project, args: string[]) =>
-    args[0] in stderrBySubcommand
-      ? { stdout: "", stderr: stderrBySubcommand[args[0]], code: 1 }
-      : { stdout: "/repo\n", stderr: "", code: 0 },
-  );
+type Reply = { stdout?: string; stderr?: string; code?: number };
+
+/** git answers a command, named by its whole argv or by its subcommand, as
+ *  given; everything else, the repository lookup included, succeeds. */
+function answer(replies: Record<string, Reply>) {
+  mocks.gitExec.mockImplementation(async (_project, args: string[]) => {
+    const subcommand = args.find((arg) => !arg.startsWith("-") && !arg.includes("=")) ?? "";
+    return { stdout: "/repo\n", stderr: "", code: 0, ...(replies[args.join(" ")] ?? replies[subcommand]) };
+  });
 }
 
-/** How a sync reports one failed step: the step's action, then git's text. */
-function stepFailure(action: string, error: string): string {
-  return t("scm.actions.failed", { action: t(action), error });
+const refused = (stderr: string, stdout = ""): Reply => ({ stdout, stderr, code: 1 });
+
+/** `push --porcelain` refusing main for the given reason. */
+const pushRefused = (reason: string): Reply =>
+  refused(
+    "error: failed to push some refs to 'origin'\n",
+    `To origin\n!\trefs/heads/main:refs/heads/main\t[rejected] (${reason})\nDone\n`,
+  );
+
+/** What each failure note says: its sentence, then git's words. */
+async function failureNotes(count = 1): Promise<string[][]> {
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(count));
+  return screen
+    .getAllByRole("alert")
+    .map((note) => [...note.querySelectorAll("p")].map((line) => line.textContent ?? ""));
 }
 
 /** The card's primary button, which syncs while the branch is ahead or behind. */
@@ -78,6 +91,13 @@ async function cardSyncButton(): Promise<HTMLElement> {
   const button = (await screen.findByText("변경 내용 동기화")).closest("button");
   if (!button) throw new Error("기본 버튼을 찾지 못했습니다");
   return button;
+}
+
+/** Opens ⋯ → Commit on the repository row. */
+async function openCommitMenu() {
+  openMenu(repoOverflow());
+  fireEvent.click(await screen.findByRole("menuitem", { name: "커밋" }));
+  return screen.findByRole("menuitem", { name: "마지막 커밋 취소" });
 }
 
 beforeEach(() => {
@@ -226,69 +246,88 @@ describe("SourceControlPane — 시안 2391:49612", () => {
     );
   });
 
-  it("syncs by a fast-forward pull, then a push, and says under the card why each step was refused", async () => {
+  it("syncs by a fast-forward pull, then a push, and says what a diverged branch needs", async () => {
     mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 1, files: [] });
-    refuse({
-      pull: "fatal: Not possible to fast-forward, aborting.\n",
-      push: " ! [rejected] main -> main (non-fast-forward)\n",
+    answer({
+      pull: refused("fatal: Not possible to fast-forward, aborting.\n"),
+      "rev-list": { stdout: "1\t1\n" },
+      push: pushRefused("non-fast-forward"),
     });
     render(<SourceControlPane ctxOverride={focus} />);
 
     fireEvent.click(await cardSyncButton());
 
-    const failure = await screen.findByText(/Not possible to fast-forward/);
-    expect(failure.textContent).toBe(
+    expect(await failureNotes()).toEqual([
       [
-        stepFailure("scm.actions.pull", "fatal: Not possible to fast-forward, aborting."),
-        stepFailure("scm.actions.push", "! [rejected] main -> main (non-fast-forward)"),
-      ].join("\n"),
-    );
+        t("scm.sync.diverged"),
+        "fatal: Not possible to fast-forward, aborting.\nerror: failed to push some refs to 'origin'",
+      ],
+    ]);
     const runs = mocks.gitExec.mock.calls.map(([, args]) => args.join(" "));
-    expect(runs.slice(runs.indexOf("pull --ff-only"))).toEqual(["pull --ff-only", "push"]);
+    const pull = runs.indexOf("-c advice.diverging=false pull --ff-only");
+    expect(runs.slice(pull, pull + 3)).toEqual([
+      "-c advice.diverging=false pull --ff-only",
+      "rev-list --left-right --count HEAD...@{upstream}",
+      "-c advice.pushUpdateRejected=false push --porcelain",
+    ]);
   });
 
-  it("reports a push refused after a pull that went through, in the card and the graph alike", async () => {
-    mocks.gitInfo.mockResolvedValue({ branch: "topic", ahead: 1, behind: 0, files: [] });
-    refuse({ push: "fatal: The current branch topic has no upstream branch.\n" });
-    const pushFailure = stepFailure(
-      "scm.actions.push",
-      "fatal: The current branch topic has no upstream branch.",
-    );
+  it("says the remote has new commits when the push is refused after a pull that went through, in the card and the graph alike", async () => {
+    mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 0, files: [] });
+    answer({ push: pushRefused("fetch first") });
+    const said = [t("scm.sync.remoteAhead"), "error: failed to push some refs to 'origin'"];
     render(<SourceControlPane ctxOverride={focus} />);
 
     fireEvent.click(await cardSyncButton());
-    expect((await screen.findByText(/no upstream branch/)).textContent).toBe(pushFailure);
+    expect(await failureNotes()).toEqual([said]);
 
     fireEvent.click(screen.getByRole("button", { name: "변경 내용 동기화" }));
     await waitFor(() =>
-      expect(mocks.gitExec.mock.calls.filter(([, args]) => args[0] === "push")).toHaveLength(2),
+      expect(mocks.gitExec.mock.calls.filter(([, args]) => args.includes("push"))).toHaveLength(2),
     );
     // The graph toolbar's ⋯ is the last of the pane's "더보기" buttons.
     const graphMenus = screen.getAllByLabelText("더보기");
     openMenu(graphMenus[graphMenus.length - 1]);
-    const reports = await screen.findAllByText(/no upstream branch/);
-    expect(reports.map((report) => report.textContent)).toEqual([pushFailure, pushFailure]);
+    expect(await failureNotes(2)).toEqual([said, said]);
+  });
+
+  it("leads a failure it cannot name with Sync failed and keeps git's words below", async () => {
+    mocks.gitInfo.mockResolvedValue({ branch: "topic", ahead: 1, behind: 0, files: [] });
+    answer({ push: refused("fatal: The current branch topic has no upstream branch.\n") });
+    render(<SourceControlPane ctxOverride={focus} />);
+
+    fireEvent.click(await cardSyncButton());
+
+    expect(await failureNotes()).toEqual([
+      [t("scm.sync.failed"), "fatal: The current branch topic has no upstream branch."],
+    ]);
   });
 
   it("says under the card why Undo Last Commit failed", async () => {
-    refuse({
-      reset: "fatal: ambiguous argument 'HEAD~1': unknown revision or path not in the working tree.\n",
-    });
+    answer({ reset: refused("fatal: cannot lock ref 'HEAD': Unable to create 'HEAD.lock': File exists.\n") });
     render(<SourceControlPane ctxOverride={focus} />);
     await screen.findByText("변경 내용");
 
-    openMenu(repoOverflow());
-    fireEvent.click(await screen.findByRole("menuitem", { name: "커밋" }));
-    fireEvent.click(await screen.findByText("마지막 커밋 취소"));
+    fireEvent.click(await openCommitMenu());
 
-    expect((await screen.findByText(/HEAD~1/)).textContent).toBe(
-      "fatal: ambiguous argument 'HEAD~1': unknown revision or path not in the working tree.",
-    );
+    expect(await failureNotes()).toEqual([
+      [t("scm.commit.undoFailed"), "fatal: cannot lock ref 'HEAD': Unable to create 'HEAD.lock': File exists."],
+    ]);
     expect(mocks.gitExec).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo" }), [
       "reset",
       "--soft",
       "HEAD~1",
     ]);
+  });
+
+  it("offers no Undo Last Commit on a repository's first commit", async () => {
+    answer({ "rev-parse --verify --quiet HEAD~1": { code: 1, stdout: "" } });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+
+    const undo = await openCommitMenu();
+
+    await waitFor(() => expect(undo.getAttribute("aria-disabled")).toBe("true"));
   });
 
   it("분할선을 콘텐츠보다 크게 끌 수 없고, 더블클릭이 자동 높이로 되돌린다", async () => {

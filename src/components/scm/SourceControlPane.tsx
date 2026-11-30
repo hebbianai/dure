@@ -10,12 +10,16 @@ import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
 import { gitInfo, type GitInfo } from "@/lib/scm/history/git";
 import {
+  actionError,
+  actionFailure,
+  canUndoLastCommit,
   commitChanges,
-  gitFailure,
   readRepositoryRoot,
   runGitVerb,
   syncBranch,
   type CommitRequest,
+  type GitAction,
+  type GitActionFailure,
 } from "@/lib/scm/desktopGit";
 import { projectForFocus } from "@/lib/scm/repositoryProject";
 import {
@@ -44,6 +48,7 @@ import type { FocusCtxSnapshot } from "@/lib/scm/focusCtxBroadcast";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { GitAvailabilityNotice } from "./GitAvailabilityNotice";
+import { GitFailureNote } from "./GitFailureNote";
 import { useGitAvailability } from "./useGitAvailability";
 
 /** 프로젝트별 소스 제어 카드 — 브랜치·메시지·커밋/동기화 */
@@ -66,8 +71,10 @@ function RepoCard({
 }) {
   const [info, setInfo] = useState<GitInfo | null>(null);
   const [msg, setMsg] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<GitAction | null>(null);
+  const [err, setErr] = useState<GitActionFailure | null>(null);
+  /** HEAD has a parent to undo to; the first commit has none. */
+  const [undoable, setUndoable] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   // 헤더의 "모두 접기" 신호에 반응
   useEffect(() => {
@@ -75,7 +82,9 @@ function RepoCard({
   }, [collapseSignal]);
 
   const refresh = useCallback(async () => {
-    setInfo(await gitInfo(project));
+    const [next, canUndo] = await Promise.all([gitInfo(project), canUndoLastCommit(project)]);
+    setInfo(next);
+    setUndoable(canUndo);
   }, [project]);
   // refreshSignal이 따로 필요한 이유: 헤더 새로고침은 대개 repoRoot를 같은
   // 값으로 되돌려놓아서 focusProject(useMemo)도, 그래서 refresh의 정체성도
@@ -84,15 +93,15 @@ function RepoCard({
     void refresh();
   }, [refresh, refreshSignal]);
 
-  /** Runs one git step; what it reports as failed shows under the card. */
-  const run = async (key: string, step: () => Promise<string | null>) => {
-    setBusy(key);
+  /** Runs one git action; what it reports as failed shows under the card. */
+  const run = async (action: GitAction, step: () => Promise<GitActionFailure | null>) => {
+    setBusy(action);
     setErr(null);
     try {
       setErr(await step());
       await refresh();
     } catch (e) {
-      setErr(String(e));
+      setErr(actionError(action, e));
     } finally {
       setBusy(null);
     }
@@ -102,7 +111,7 @@ function RepoCard({
   /** 커밋 변형들 (Figma 378-18804). 성공하면 초안을 비운다. */
   const commitWith = (request: CommitRequest) =>
     run("commit", async () => {
-      const failure = gitFailure(await commitChanges(project, request));
+      const failure = actionFailure("commit", await commitChanges(project, request));
       if (!failure) setMsg("");
       return failure;
     });
@@ -111,7 +120,7 @@ function RepoCard({
     if (draft) void commitWith({ message: draft });
   };
   const undoLast = () =>
-    run("commit", async () => gitFailure(await runGitVerb(project, "undoLastCommit")));
+    run("undo", async () => actionFailure("undo", await runGitVerb(project, "undoLastCommit")));
 
   const sync = () => run("sync", () => syncBranch(project));
 
@@ -204,9 +213,15 @@ function RepoCard({
                     <DropdownMenuItem disabled={!!busy || !draft} onClick={commit}>
                       <span className="text-xs">{t("scm.commit.all")}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!!busy} onClick={undoLast}>
-                      <span className="text-xs">{t("scm.commit.undoLast")}</span>
-                    </DropdownMenuItem>
+                    {/* A disabled item takes no pointer events, so the reason
+                        hangs on a wrapper the pointer can still reach. */}
+                    <Titled title={undoable ? undefined : t("scm.commit.undoUnavailable")}>
+                      <div>
+                        <DropdownMenuItem disabled={!!busy || !undoable} onClick={undoLast}>
+                          <span className="text-xs">{t("scm.commit.undoLast")}</span>
+                        </DropdownMenuItem>
+                      </div>
+                    </Titled>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       disabled={!!busy}
@@ -281,7 +296,7 @@ function RepoCard({
           disabled={!!busy || (canSync ? false : !draft)}
           onClick={canSync ? sync : commit}
         >
-          {busy === "sync" || busy === "commit" ? (
+          {busy ? (
             <DureLoader decorative />
           ) : canSync ? (
             <RefreshCw className="size-3" />
@@ -340,8 +355,7 @@ function RepoCard({
           })}
         </div>
       )}
-      {/* A sync puts each failed step on its own line; long paths still wrap. */}
-      {err && <div className="px-4 pb-1 text-meta break-words whitespace-pre-line text-destructive">{err}</div>}
+      {err && <GitFailureNote failure={err} className="px-4 pb-1" />}
       </>
       )}
     </div>
