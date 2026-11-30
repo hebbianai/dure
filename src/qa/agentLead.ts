@@ -1,11 +1,15 @@
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
+import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import { t } from "@/lib/i18n";
-import { homeDir, readFile } from "@/lib/ipc";
+import { type HmuxControlPlaneCensus, homeDir, readFile } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import {
+	getDockview,
+	mountedDockviewEntries,
+} from "@/lib/workspace/dock/dockRegistry";
 import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView (#1054): the client starts a lead Agent
@@ -27,7 +31,11 @@ function check(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(message);
 }
 
-async function waitFor(message: string, ready: () => boolean, timeoutMs = 60_000) {
+async function waitFor(
+	message: string,
+	ready: () => boolean,
+	timeoutMs = 60_000,
+) {
 	const deadline = performance.now() + timeoutMs;
 	while (!ready()) {
 		check(performance.now() < deadline, message);
@@ -40,7 +48,11 @@ let lastFacts: unknown;
 
 /** A condition that keeps holding: a durable rehydration or a late effect
  * can still undo what the probe just set. */
-async function settle(message: string, ready: () => boolean, timeoutMs = 120_000) {
+async function settle(
+	message: string,
+	ready: () => boolean,
+	timeoutMs = 120_000,
+) {
 	const deadline = performance.now() + timeoutMs;
 	let since: number | undefined;
 	for (;;) {
@@ -88,6 +100,56 @@ async function waitForFile(path: string, message: string, timeoutMs = 600_000) {
 	}
 }
 
+/** The latest Hmux census this window saw, and the runtime warnings it
+ * logged, for a failure report. */
+let latestCensus: HmuxControlPlaneCensus | undefined;
+const runtimeWarnings: string[] = [];
+
+function watchRuntime() {
+	subscribeHmuxControlPlaneCensus((census) => {
+		latestCensus = census;
+	});
+	const warn = console.warn.bind(console);
+	console.warn = (...args: unknown[]) => {
+		runtimeWarnings.push(
+			args
+				.map((value) =>
+					value instanceof Error ? value.message : String(value),
+				)
+				.join(" ")
+				.slice(0, 600),
+		);
+		if (runtimeWarnings.length > 12) runtimeWarnings.shift();
+		warn(...args);
+	};
+}
+
+/** What this window knows about the lead's runtime: when it does not follow
+ * a rehost, these name the check that held it back. */
+function leadRuntime(leadAgentId: string) {
+	const state = useStore.getState();
+	const agent = state.agents.find((candidate) => candidate.id === leadAgentId);
+	const workspaceId = agent?.runtimeBinding?.workspaceId;
+	return {
+		sessionId: agent?.sessionId ?? null,
+		interactionProfile: agent?.interactionProfile ?? null,
+		activity: state.agentActivity[leadAgentId] ?? null,
+		runtimeState: agent
+			? (state.sessionAgentRuntimeState[agent.sessionId]?.lifecycle ?? null)
+			: null,
+		census: latestCensus?.sessions
+			.filter((session) => session.workspaceId === workspaceId)
+			.map((session) => ({
+				sessionId: session.sessionId,
+				lifecycle: session.lifecycle,
+				health: session.health ?? null,
+				sessionClass: session.sessionClass ?? null,
+				hostProcessAlive: session.hostProcessAlive ?? null,
+			})),
+		warnings: [...runtimeWarnings],
+	};
+}
+
 function leadSession(leadAgentId: string) {
 	const binding = useStore
 		.getState()
@@ -108,6 +170,7 @@ function relationFacts(started: Started) {
 	const relations = agentRelationsOfState(state);
 	return {
 		leadSession: leadSession(started.leadAgentId),
+		lead: leadRuntime(started.leadAgentId),
 		managers: Object.fromEntries(
 			started.agentIds.map((id) => [id, relations.managerOf(id) ?? null]),
 		),
@@ -172,7 +235,9 @@ function workFacts(leadAgentId: string) {
 }
 
 async function prepare(report: (phase: string, facts?: object) => void) {
-	await waitFor("The store did not hydrate", () => useStore.persist.hasHydrated());
+	await waitFor("The store did not hydrate", () =>
+		useStore.persist.hasHydrated(),
+	);
 	await waitFor("The workspace did not mount", () =>
 		Boolean(getDockview(useStore.getState().activeSpaceId)),
 	);
@@ -202,10 +267,11 @@ async function rehosted(
 	await settle(
 		`The lead did not move to a new Session, or its workers left it, after rehost ${step}`,
 		() => {
+			const nested = nestedUnderLead(started);
 			const session = leadSession(started.leadAgentId);
 			return (
 				Boolean(session && before && session.sessionId !== before.sessionId) &&
-				nestedUnderLead(started)
+				nested
 			);
 		},
 		240_000,
@@ -230,7 +296,10 @@ async function startAndReplace(
 	await rehosted(home, 1, leadOnly, report);
 
 	const started = JSON.parse(
-		await waitForFile(`${home}/runs-started.json`, "The workers were not started"),
+		await waitForFile(
+			`${home}/runs-started.json`,
+			"The workers were not started",
+		),
 	) as Started;
 	await settle(
 		"The workers never nested under the lead",
@@ -264,7 +333,10 @@ async function afterReload(
 	report: (phase: string, facts?: object) => void,
 ) {
 	const started = JSON.parse(
-		await waitForFile(`${home}/runs-started.json`, "The workers were not started"),
+		await waitForFile(
+			`${home}/runs-started.json`,
+			"The workers were not started",
+		),
 	) as Started;
 	if (stage === "before") {
 		// Long enough for a sync that would run at startup to have answered.
@@ -286,7 +358,8 @@ async function afterReload(
 		useStore.getState().setUiPrefs({ theme });
 		await durableAppStorage.flush();
 		const themed = () =>
-			document.documentElement.classList.contains("dark") === (theme === "dark");
+			document.documentElement.classList.contains("dark") ===
+			(theme === "dark");
 		useWorkViewStore.setState({
 			...WORK_VIEW_DEFAULT,
 			selected: started.leadAgentId,
@@ -336,6 +409,7 @@ async function run(
 		home.includes("/dure-agent-lead.") && home.endsWith("/home"),
 		"Agent lead QA escaped its disposable HOME",
 	);
+	watchRuntime();
 	await prepare(report);
 	if (await readText(`${home}/reload`)) await afterReload(home, stage, report);
 	else await startAndReplace(home, report);
