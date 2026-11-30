@@ -39,7 +39,9 @@ function boundedReference(value) {
   );
 }
 
-function boundedText(value, maximumBytes = MAX_SUMMARY_BYTES) {
+/** Display text: controls and whitespace runs become one space, then the
+ * text is cut to `maximumBytes` with an ellipsis. Never a validator. */
+function clampSummaryText(value, maximumBytes = MAX_SUMMARY_BYTES) {
   if (typeof value !== "string") return "";
   const normalized = value
     .replaceAll(/\p{Cc}+/gu, " ")
@@ -80,7 +82,7 @@ export function parseNextWorkCandidates(value) {
       id: candidate.id,
       ...Object.fromEntries(
         SUMMARY_FIELDS.map((field) => {
-          const text = boundedText(candidate[field]);
+          const text = clampSummaryText(candidate[field]);
           if (!text) {
             throw new Error(`nextWorkCandidates[${index}].${field} must be nonempty text`);
           }
@@ -115,7 +117,7 @@ function decisionOptions(candidates) {
   return [
     ...candidates.map((candidate) => ({
       id: candidate.id,
-      label: boundedText(`${candidate.id} — ${candidate.title}`, 480),
+      label: clampSummaryText(`${candidate.id} — ${candidate.title}`, 480),
       descriptionMarkdown:
         `Benefit: ${candidate.benefit}\n\n` +
         `Concern: ${candidate.concern}\n\n` +

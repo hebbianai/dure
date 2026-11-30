@@ -11,6 +11,7 @@ import {
   currentLiveHmuxSession,
   workflowCompletionErrorReport,
 } from "./workflow-completion.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 /** The bundled core workflow contribution the app's Delegate task action uses. */
 export const DELEGATE_ONCE_CONTRIBUTION_ID = "dure.core.delegate-once";
@@ -45,10 +46,6 @@ const GENERATION_FIELDS = Object.freeze([
 
 function fail(code, details) {
   throw new WorkflowCompletionError(code, { details });
-}
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function utf8Bytes(value) {

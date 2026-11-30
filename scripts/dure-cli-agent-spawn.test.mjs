@@ -741,6 +741,23 @@ describe("agent spawn query contract", () => {
     });
   });
 
+  it.each([{ agentId: null }, { workspaceId: 7 }])(
+    "refuses a status receipt whose plan identity is not a string: %j",
+    async (identity) => {
+      const value = receipt();
+      const report = await collectAgentSpawnQuery({
+        action: "status", operationId: value.operationId, backend: { profile: profile() },
+        requestBackend: async () => backendResult({
+          schemaVersion: 1, receipt: { ...value, plan: { ...value.plan, ...identity } },
+        }),
+      });
+      expect(report).toMatchObject({
+        kind: "dure.agent_spawn.error",
+        error: { code: "backend_agent_spawn_payload_invalid" },
+      });
+    },
+  );
+
   it("keeps status compatible with later journal recovery states", async () => {
     const retry = {
       ...receipt(),

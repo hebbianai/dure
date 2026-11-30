@@ -2,6 +2,7 @@ import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
 import { collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
@@ -154,7 +155,6 @@ export function parseRunsOptions(args) {
     confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
 }
 
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const PARENT_OPTIONS = new Set(["parent", "no-parent", "json"]);
 // An Agent name, project/name, Agent ID or Session ID, as dure run --parent takes.
 const AGENT_SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
@@ -187,12 +187,12 @@ export async function collectRunsCommand({
       (action === "notify" ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !CHILD_RESULT_NOTIFY_MODES.includes(opts.rest[2]))
         : opts.rest.length !== (action === "list" ? 1 : 2)) ||
-      (action !== "list" && !TOKEN.test(selector ?? "")) ||
-      (opts.cursor !== undefined && (action !== "list" || !TOKEN.test(opts.cursor))) ||
+      (action !== "list" && !isDureDomainIdV1(selector)) ||
+      (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
       (opts.confirmRestart && !["resume", "switch-account", "move"].includes(action)) ||
-      (action === "move" ? (!TOKEN.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
-      (action === "switch-account" ? !TOKEN.test(opts.account ?? "") : opts.account !== undefined)) {
+      (action === "move" ? (!isDureDomainIdV1(opts.project) || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
+      (action === "switch-account" ? !isDureDomainIdV1(opts.account) : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
   }
   let backend;
@@ -283,9 +283,9 @@ export async function collectRunsCommand({
 }
 
 async function collectConversationResume({ opts, base, failure, resolveBackend, descriptor, requestBackend, currentDirectory }) {
-  if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !TOKEN.test(opts.provider ?? "") ||
-      (opts.project !== undefined && (opts.path !== undefined || !TOKEN.test(opts.project))) ||
-      (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !TOKEN.test(opts.account)) ||
+  if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
+      (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
+      (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
   }
