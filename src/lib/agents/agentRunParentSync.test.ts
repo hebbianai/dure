@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentRunParentV1 } from "@/lib/agents/agentRunParent";
+import {
+	type AgentRunParentV1,
+	withReportedAgentRunParents,
+} from "@/lib/agents/agentRunParent";
 import {
 	type AgentRunParentSyncDependencies,
 	installAgentRunParentSync,
@@ -51,8 +54,14 @@ function fixture(agents: Agent[]) {
 			return () => listeners.delete(listener);
 		},
 		read,
+		// As the store does: the answer lands in the Agent list, which
+		// notifies its listeners.
 		record: (reported) => {
 			recorded.push(reported);
+			const next = withReportedAgentRunParents(current, reported);
+			if (next === current) return;
+			current = [...next];
+			for (const listener of listeners) listener();
 		},
 		now: () => now,
 		setInterval: (listener) => {
@@ -78,6 +87,8 @@ function fixture(agents: Agent[]) {
 			await settle();
 		},
 		asked: () => read.mock.calls.map(([profile, ids]) => [profile, [...ids]]),
+		parentOf: (id: string) =>
+			current.find((agent) => agent.id === id)?.runParent,
 		listening: () => listeners.size,
 	};
 }
@@ -143,7 +154,10 @@ describe("installAgentRunParentSync", () => {
 		const stop = installAgentRunParentSync(f.deps);
 		await settle();
 		await f.tick(20 * MINUTE);
-		f.setAgents([chatAgent("chat-worker", "old-remote"), chatAgent("other", "old-remote")]);
+		f.setAgents([
+			chatAgent("chat-worker", "old-remote"),
+			chatAgent("other", "old-remote"),
+		]);
 		await settle();
 		expect(f.read).toHaveBeenCalledTimes(1);
 		stop();
@@ -184,10 +198,29 @@ describe("installAgentRunParentSync", () => {
 		stop();
 	});
 
+	it("records an answer again when a later write of the Agent list drops it", async () => {
+		const f = fixture([managedAgentFixture({ id: "worker-1" })]);
+		const stop = installAgentRunParentSync(f.deps);
+		await settle();
+		expect(f.parentOf("worker-1")).toEqual(lead);
+		// A rehydration from storage written before the answer.
+		f.setAgents([managedAgentFixture({ id: "worker-1" })]);
+		await settle();
+		expect(f.parentOf("worker-1")).toEqual(lead);
+		expect(f.read).toHaveBeenCalledTimes(1);
+		// An Agent the list still records needs nothing.
+		const recorded = f.recorded.length;
+		f.setAgents([...f.deps.readAgents()]);
+		await settle();
+		expect(f.recorded).toHaveLength(recorded);
+		stop();
+	});
+
 	it("records nothing that arrives after it stopped", async () => {
 		const f = fixture([managedAgentFixture({ id: "worker-1" })]);
-		let answer: (value: Awaited<ReturnType<AgentRunParentSyncDependencies["read"]>>) => void =
-			() => undefined;
+		let answer: (
+			value: Awaited<ReturnType<AgentRunParentSyncDependencies["read"]>>,
+		) => void = () => undefined;
 		f.read.mockImplementationOnce(
 			() =>
 				new Promise((resolve) => {

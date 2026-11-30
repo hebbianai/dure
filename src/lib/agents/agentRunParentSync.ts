@@ -10,6 +10,7 @@
 // reads names or messages, and an Agent without a Run record stays as it is.
 import {
 	type AgentRunParentV1,
+	reconciledAgentRunParent,
 	withReportedAgentRunParents,
 } from "@/lib/agents/agentRunParent";
 import { managedBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -85,7 +86,9 @@ interface Failure {
 /** Records each Agent's Run parent from its backend's Run registry. A new
  * Agent is asked as soon as the list changes; one whose read failed waits
  * for the backstop, with backoff, so a failing backend is not asked again
- * on every list change. */
+ * on every list change. An answer stays held for the app session: when a
+ * later write of the Agent list drops it, as a rehydration from storage
+ * written before the answer can, it is recorded again without asking. */
 export function installAgentRunParentSync(
 	deps: AgentRunParentSyncDependencies = defaultDependencies,
 ): () => void {
@@ -93,7 +96,8 @@ export function installAgentRunParentSync(
 	let syncing = false;
 	let again = false;
 	let retryAgain = false;
-	const answered = new Set<string>();
+	/** Each answered Agent's parent, undefined when its Run recorded none. */
+	const answered = new Map<string, AgentRunParentV1 | undefined>();
 	const failed = new Map<string, Failure>();
 	const unsupported = new Set<string>();
 
@@ -112,7 +116,10 @@ export function installAgentRunParentSync(
 			if (!profileId || unsupported.has(profileId)) continue;
 			const key = answerKey(profileId, agent.id);
 			const failure = failed.get(key);
-			if (answered.has(key) || (failure && !(retryDue && failure.dueAt <= now))) {
+			if (
+				answered.has(key) ||
+				(failure && !(retryDue && failure.dueAt <= now))
+			) {
 				continue;
 			}
 			const ids = byBackend.get(profileId);
@@ -150,15 +157,30 @@ export function installAgentRunParentSync(
 				if (read.unread.has(agentId)) {
 					fail(key);
 				} else {
-					answered.add(key);
+					answered.set(key, read.parents.get(agentId));
 					failed.delete(key);
 				}
 			}
 		}
 	};
 
+	/** Answers the Agent list no longer records, recorded again. */
+	const restore = () => {
+		const lost = new Map<string, AgentRunParentV1>();
+		for (const agent of deps.readAgents()) {
+			const profileId = runBackendProfileId(agent);
+			if (!profileId) continue;
+			const parent = answered.get(answerKey(profileId, agent.id));
+			if (parent && reconciledAgentRunParent(agent.runParent, parent)) {
+				lost.set(agent.id, parent);
+			}
+		}
+		if (lost.size > 0) deps.record(lost);
+	};
+
 	const sync = async (retryDue: boolean) => {
 		if (disposed) return;
+		restore();
 		if (syncing) {
 			again = true;
 			retryAgain ||= retryDue;
