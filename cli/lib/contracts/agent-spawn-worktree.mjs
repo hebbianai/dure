@@ -6,6 +6,7 @@ import {
 } from "./git-checkout-identity.mjs";
 
 const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const UTF8 = new TextEncoder();
 
 function onlyKeys(value, keys) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -57,15 +58,21 @@ export function validWorktree(value, { allowUnresolvedBase = false } = {}) {
     (allowUnresolvedBase && value.base_commit_sha === undefined
       ? true
       : GIT_OBJECT_ID.test(value.base_commit_sha)) &&
-    typeof value.branch === "string" &&
     validBranch(value.branch)
   );
 }
 
-function validBranch(value) {
+/**
+ * Whether a plan may carry `value` as its branch: a conservative subset of
+ * Git's ref-name rules, bounded to 256 bytes. `valid_branch` in
+ * crates/dure-app/src/agent_spawn/worktree.rs is the native copy; both are
+ * held to crates/dure-app/testdata/worktree-names-v1.json.
+ */
+export function validBranch(value) {
   return (
+    typeof value === "string" &&
     value.length > 0 &&
-    Buffer.byteLength(value, "utf8") <= 256 &&
+    UTF8.encode(value).length <= 256 &&
     !value.startsWith("-") &&
     !value.startsWith("/") &&
     !value.endsWith(".") &&
@@ -90,4 +97,26 @@ function validBranch(value) {
       );
     })
   );
+}
+
+/** Replaces each character outside Unicode Alphabetic and Number, `-` and `_` with one `-`. */
+export function sanitizeWorktreeSegment(segment) {
+  return [...segment]
+    .map((character) => (/[\p{Alphabetic}\p{N}_-]/u.test(character) ? character : "-"))
+    .join("");
+}
+
+/**
+ * The worktree directory for a branch: its last `/` segment, sanitized, after
+ * surrounding Unicode White_Space and trailing `/` are dropped. The trim names
+ * White_Space because that is what Rust's `str::trim` removes, while
+ * `String.prototype.trim` also removes U+FEFF and keeps U+0085.
+ * `worktree_directory_name` in crates/dure-app/src/agent_spawn/worktree.rs is
+ * the native copy; both are held to crates/dure-app/testdata/worktree-names-v1.json.
+ */
+export function worktreeDirectoryName(branch) {
+  const trimmed = branch
+    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+    .replace(/\/+$/u, "");
+  return sanitizeWorktreeSegment(trimmed.slice(trimmed.lastIndexOf("/") + 1));
 }
