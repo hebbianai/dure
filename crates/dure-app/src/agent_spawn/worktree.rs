@@ -64,23 +64,7 @@ pub(super) fn validate_worktree(
                 ));
             }
         }
-        if branch.is_empty()
-            || branch.len() > MAX_BRANCH_BYTES
-            || branch.starts_with(['-', '/'])
-            || branch.ends_with(['.', '/'])
-            || branch.ends_with(".lock")
-            || branch == "@"
-            || branch.contains("..")
-            || branch.contains("@{")
-            || branch.contains("//")
-            || branch.split('/').any(|component| {
-                component.is_empty() || component.starts_with('.') || component.ends_with(".lock")
-            })
-            || branch.bytes().any(|byte| {
-                byte.is_ascii_control()
-                    || matches!(byte, b' ' | b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
-            })
-        {
+        if !valid_branch(branch) {
             return Err(invalid_plan("branch", "is not a safe bounded Git ref name"));
         }
     }
@@ -153,10 +137,33 @@ pub(super) fn hash_worktree(hash: &mut Sha256, worktree: &AgentSpawnWorktreePoli
     }
 }
 
-pub fn worktree_directory_name(branch: &str) -> String {
-    let trimmed = branch.trim().trim_end_matches('/');
-    let last = trimmed.rsplit('/').next().unwrap_or(trimmed);
-    let directory: String = last
+/// Whether a plan may carry `branch`: a conservative subset of Git's ref-name
+/// rules, bounded to 256 bytes. `validBranch` in
+/// `cli/lib/contracts/agent-spawn-worktree.mjs` is the CLI and frontend copy;
+/// both are held to `testdata/worktree-names-v1.json`.
+fn valid_branch(branch: &str) -> bool {
+    !(branch.is_empty()
+        || branch.len() > MAX_BRANCH_BYTES
+        || branch.starts_with(['-', '/'])
+        || branch.ends_with(['.', '/'])
+        || branch.ends_with(".lock")
+        || branch == "@"
+        || branch.contains("..")
+        || branch.contains("@{")
+        || branch.contains("//")
+        || branch.split('/').any(|component| {
+            component.is_empty() || component.starts_with('.') || component.ends_with(".lock")
+        })
+        || branch.bytes().any(|byte| {
+            byte.is_ascii_control()
+                || matches!(byte, b' ' | b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+        }))
+}
+
+/// Replaces each character outside Unicode Alphabetic and Number, `-` and `_`
+/// with one `-`.
+pub fn sanitize_worktree_segment(segment: &str) -> String {
+    segment
         .chars()
         .map(|character| {
             if character.is_alphanumeric() || matches!(character, '-' | '_') {
@@ -165,19 +172,58 @@ pub fn worktree_directory_name(branch: &str) -> String {
                 '-'
             }
         })
-        .collect();
-    if directory.is_empty() {
-        trimmed
-            .chars()
-            .map(|character| {
-                if character.is_alphanumeric() || matches!(character, '-' | '_') {
-                    character
-                } else {
-                    '-'
-                }
-            })
-            .collect()
-    } else {
-        directory
+        .collect()
+}
+
+/// The worktree directory for a branch: its last `/` segment, sanitized, after
+/// surrounding Unicode `White_Space` and trailing `/` are dropped.
+/// `worktreeDirectoryName` in `cli/lib/contracts/agent-spawn-worktree.mjs` is
+/// the CLI and frontend copy; both are held to `testdata/worktree-names-v1.json`.
+pub fn worktree_directory_name(branch: &str) -> String {
+    let trimmed = branch.trim().trim_end_matches('/');
+    sanitize_worktree_segment(trimmed.rsplit('/').next().unwrap_or(trimmed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{valid_branch, worktree_directory_name};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NamingVectors {
+        schema_version: u32,
+        cases: Vec<NamingCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NamingCase {
+        case: String,
+        branch: String,
+        valid_branch: bool,
+        directory_name: String,
+    }
+
+    #[test]
+    fn branch_and_directory_names_follow_the_shared_vectors() {
+        let vectors: NamingVectors =
+            serde_json::from_str(include_str!("../../testdata/worktree-names-v1.json")).unwrap();
+        assert_eq!(vectors.schema_version, 1);
+        assert!(!vectors.cases.is_empty());
+        for case in &vectors.cases {
+            assert_eq!(
+                valid_branch(&case.branch),
+                case.valid_branch,
+                "{}",
+                case.case
+            );
+            assert_eq!(
+                worktree_directory_name(&case.branch),
+                case.directory_name,
+                "{}",
+                case.case
+            );
+        }
     }
 }

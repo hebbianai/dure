@@ -1,0 +1,347 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "case": "single segment",
+      "branch": "main",
+      "validBranch": true,
+      "directoryName": "main"
+    },
+    {
+      "case": "last segment of a prefixed branch",
+      "branch": "agent/refactor-auth",
+      "validBranch": true,
+      "directoryName": "refactor-auth"
+    },
+    {
+      "case": "last of several segments",
+      "branch": "feature/x/y",
+      "validBranch": true,
+      "directoryName": "y"
+    },
+    {
+      "case": "dot inside a segment",
+      "branch": "agent/topic.next",
+      "validBranch": true,
+      "directoryName": "topic-next"
+    },
+    {
+      "case": "underscore and dash kept",
+      "branch": "agent/a_b-c",
+      "validBranch": true,
+      "directoryName": "a_b-c"
+    },
+    {
+      "case": "Hangul segments",
+      "branch": "한글/브랜치",
+      "validBranch": true,
+      "directoryName": "브랜치"
+    },
+    {
+      "case": "Hangul with underscore and digit",
+      "branch": "agent/한글_ok-1",
+      "validBranch": true,
+      "directoryName": "한글_ok-1"
+    },
+    {
+      "case": "precomposed letter",
+      "branch": "agent/café",
+      "validBranch": true,
+      "directoryName": "café"
+    },
+    {
+      "case": "combining acute accent is not Alphabetic",
+      "branch": "agent/cafe\u0301",
+      "validBranch": true,
+      "directoryName": "cafe-"
+    },
+    {
+      "case": "Devanagari vowel signs are Other_Alphabetic, the virama is not",
+      "branch": "agent/ह\u093fन\u094dद\u0940",
+      "validBranch": true,
+      "directoryName": "ह\u093fन-द\u0940"
+    },
+    {
+      "case": "Arabic-Indic digit (Nd)",
+      "branch": "agent/v٣",
+      "validBranch": true,
+      "directoryName": "v٣"
+    },
+    {
+      "case": "Roman numeral (Nl)",
+      "branch": "agent/Ⅻ",
+      "validBranch": true,
+      "directoryName": "Ⅻ"
+    },
+    {
+      "case": "superscript two (No)",
+      "branch": "agent/x²",
+      "validBranch": true,
+      "directoryName": "x²"
+    },
+    {
+      "case": "astral letter is one character",
+      "branch": "agent/𝒜",
+      "validBranch": true,
+      "directoryName": "𝒜"
+    },
+    {
+      "case": "astral emoji becomes one dash",
+      "branch": "agent/🚀ship",
+      "validBranch": true,
+      "directoryName": "-ship"
+    },
+    {
+      "case": "emoji joined by ZWJ is three characters",
+      "branch": "agent/👩\u200d💻",
+      "validBranch": true,
+      "directoryName": "---"
+    },
+    {
+      "case": "at sign alone in a segment",
+      "branch": "agent/@",
+      "validBranch": true,
+      "directoryName": "-"
+    },
+    {
+      "case": "256 bytes",
+      "branch": "agent/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "validBranch": true,
+      "directoryName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "case": "256 bytes of two-byte letters",
+      "branch": "agent/ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "validBranch": true,
+      "directoryName": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+    },
+    {
+      "case": "trailing no-break space is White_Space",
+      "branch": "agent/x\u00a0",
+      "validBranch": true,
+      "directoryName": "x"
+    },
+    {
+      "case": "trailing U+0085 is White_Space",
+      "branch": "agent/x\u0085",
+      "validBranch": true,
+      "directoryName": "x"
+    },
+    {
+      "case": "trailing U+FEFF is not White_Space",
+      "branch": "agent/x\ufeff",
+      "validBranch": true,
+      "directoryName": "x-"
+    },
+    {
+      "case": "leading ideographic space is White_Space",
+      "branch": "\u3000agent/x",
+      "validBranch": true,
+      "directoryName": "x"
+    },
+    {
+      "case": "trailing line separator is White_Space",
+      "branch": "agent/x\u2028",
+      "validBranch": true,
+      "directoryName": "x"
+    },
+    {
+      "case": "inner no-break space is replaced",
+      "branch": "agent/a\u00a0b",
+      "validBranch": true,
+      "directoryName": "a-b"
+    },
+    {
+      "case": "empty",
+      "branch": "",
+      "validBranch": false,
+      "directoryName": ""
+    },
+    {
+      "case": "only a slash",
+      "branch": "/",
+      "validBranch": false,
+      "directoryName": ""
+    },
+    {
+      "case": "257 bytes",
+      "branch": "agent/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "validBranch": false,
+      "directoryName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "case": "258 bytes of two-byte letters",
+      "branch": "agent/éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "validBranch": false,
+      "directoryName": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+    },
+    {
+      "case": "leading dash",
+      "branch": "-agent",
+      "validBranch": false,
+      "directoryName": "-agent"
+    },
+    {
+      "case": "leading slash",
+      "branch": "/agent",
+      "validBranch": false,
+      "directoryName": "agent"
+    },
+    {
+      "case": "trailing dot",
+      "branch": "agent.",
+      "validBranch": false,
+      "directoryName": "agent-"
+    },
+    {
+      "case": "trailing slash",
+      "branch": "feature/x/",
+      "validBranch": false,
+      "directoryName": "x"
+    },
+    {
+      "case": "trailing slashes",
+      "branch": "agent//",
+      "validBranch": false,
+      "directoryName": "agent"
+    },
+    {
+      "case": "trailing .lock",
+      "branch": "agent.lock",
+      "validBranch": false,
+      "directoryName": "agent-lock"
+    },
+    {
+      "case": "segment ending in .lock",
+      "branch": "agent/topic.lock/x",
+      "validBranch": false,
+      "directoryName": "x"
+    },
+    {
+      "case": "at sign alone",
+      "branch": "@",
+      "validBranch": false,
+      "directoryName": "-"
+    },
+    {
+      "case": "double dot",
+      "branch": "agent/topic..next",
+      "validBranch": false,
+      "directoryName": "topic--next"
+    },
+    {
+      "case": "reflog syntax",
+      "branch": "agent/topic@{1}",
+      "validBranch": false,
+      "directoryName": "topic--1-"
+    },
+    {
+      "case": "double slash",
+      "branch": "agent//topic",
+      "validBranch": false,
+      "directoryName": "topic"
+    },
+    {
+      "case": "leading dot",
+      "branch": ".hidden",
+      "validBranch": false,
+      "directoryName": "-hidden"
+    },
+    {
+      "case": "segment with a leading dot",
+      "branch": "agent/.hidden",
+      "validBranch": false,
+      "directoryName": "-hidden"
+    },
+    {
+      "case": "space",
+      "branch": "agent/has space",
+      "validBranch": false,
+      "directoryName": "has-space"
+    },
+    {
+      "case": "space and exclamation mark",
+      "branch": "weird name!",
+      "validBranch": false,
+      "directoryName": "weird-name-"
+    },
+    {
+      "case": "tilde",
+      "branch": "agent/topic~1",
+      "validBranch": false,
+      "directoryName": "topic-1"
+    },
+    {
+      "case": "caret",
+      "branch": "agent/topic^",
+      "validBranch": false,
+      "directoryName": "topic-"
+    },
+    {
+      "case": "colon",
+      "branch": "agent/a:b",
+      "validBranch": false,
+      "directoryName": "a-b"
+    },
+    {
+      "case": "question mark",
+      "branch": "agent/a?",
+      "validBranch": false,
+      "directoryName": "a-"
+    },
+    {
+      "case": "asterisk",
+      "branch": "agent/a*",
+      "validBranch": false,
+      "directoryName": "a-"
+    },
+    {
+      "case": "open bracket",
+      "branch": "agent/a[b",
+      "validBranch": false,
+      "directoryName": "a-b"
+    },
+    {
+      "case": "backslash",
+      "branch": "agent\\topic",
+      "validBranch": false,
+      "directoryName": "agent-topic"
+    },
+    {
+      "case": "tab",
+      "branch": "agent/tab\there",
+      "validBranch": false,
+      "directoryName": "tab-here"
+    },
+    {
+      "case": "NUL",
+      "branch": "agent/x\u0000",
+      "validBranch": false,
+      "directoryName": "x-"
+    },
+    {
+      "case": "DEL",
+      "branch": "agent/x\u007f",
+      "validBranch": false,
+      "directoryName": "x-"
+    },
+    {
+      "case": "surrounding ASCII spaces",
+      "branch": " agent/x ",
+      "validBranch": false,
+      "directoryName": "x"
+    },
+    {
+      "case": "trailing line feed",
+      "branch": "agent/x\n",
+      "validBranch": false,
+      "directoryName": "x"
+    },
+    {
+      "case": "whitespace before a trailing slash",
+      "branch": "agent/ /",
+      "validBranch": false,
+      "directoryName": "-"
+    }
+  ]
+}

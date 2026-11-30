@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dure_app::{sanitize_worktree_segment, worktree_directory_name};
 use serde::{Deserialize, Serialize};
 
 /// Child Git commands must not inherit repository-routing variables from the
@@ -143,30 +144,15 @@ pub struct WorktreeInfo {
     pub branch: String,
 }
 
-// --- 브랜치 명시 워크트리 프로비저닝 (hebbian-frontend-qvu) ---
-// 프론트의 순수 planner(src/lib/worktreePlan.ts)가 계획을 세우고, 백엔드가 그
-// 계획을 실행한다. 경로 파생·sanitize 규칙은 planner와 바이트 단위로 일치한다.
+// --- Branch-explicit worktree provisioning (hebbian-frontend-qvu) ---
+// The pure planner (src/lib/scm/worktrees/worktreePlan.ts) makes the plan and
+// the backend runs it. Both take a branch's directory from the one rule in
+// `dure_app::worktree_directory_name` and its CLI copy.
 
 /// 셸 인터폴레이션용 단일 인용 — `'` → `'\''`. SSH 명령 문자열에서 repo/경로/
 /// 브랜치/base 모든 값에 적용한다(레거시 quote-strip보다 강함, H3 방지).
 fn sh_squote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// planner의 `sanitizeSegment`와 동일 규칙 — is_alphanumeric()은 유니코드
-/// Alphabetic ∪ Number라 planner의 `/[\p{Alphabetic}\p{N}_-]/u`와 일치한다.
-fn sanitize_segment(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect()
-}
-
-/// 브랜치 이름 → 워크트리 디렉토리 이름(마지막 세그먼트, planner와 동일).
-fn worktree_dir_name(branch: &str) -> String {
-    let trimmed = branch.trim().trim_end_matches('/');
-    let last = trimmed.rsplit('/').next().unwrap_or(trimmed);
-    let dir = sanitize_segment(last);
-    if dir.is_empty() { sanitize_segment(trimmed) } else { dir }
 }
 
 /// 기본 워크트리 루트 — planner(worktreePlan.ts)와 같은 값이어야 한다.
@@ -221,7 +207,7 @@ fn root_is_inside_repo(root: &str) -> bool {
 fn derived_worktree_path(repo: &str, branch: &str, root: Option<&str>) -> String {
     let base = repo.trim_end_matches('/');
     let root = normalize_worktree_root(root);
-    let joined = format!("{base}/{root}/{}", worktree_dir_name(branch));
+    let joined = format!("{base}/{root}/{}", worktree_directory_name(branch));
     // `..`를 문자 그대로 남기면 git이 만든 워크트리 경로(절대·정규화)와
     // 문자열 비교가 어긋난다 — 여기서 접어 준다.
     normalize_absolute_path(&joined)
@@ -231,7 +217,7 @@ fn derived_worktree_path(repo: &str, branch: &str, root: Option<&str>) -> String
 /// using `derived_worktree_path`, whose output is intentionally POSIX.
 fn derived_local_worktree_path(repo: &str, branch: &str, root: Option<&str>) -> String {
     local_worktree_root(repo, root)
-        .join(worktree_dir_name(branch))
+        .join(worktree_directory_name(branch))
         .to_string_lossy()
         .into_owned()
 }
@@ -500,12 +486,8 @@ pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, Stri
 /// exact same command can be executed remotely over ssh.
 /// `from`: 새 브랜치를 딸 기준 ref (포크용, 없으면 HEAD).
 pub fn worktree_command(repo: &str, name: &str, from: Option<&str>) -> (String, String, String) {
-    let safe: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
-    let wt_path = format!("{repo}/.worktrees/{safe}");
-    let branch = format!("agent/{safe}");
+    let branch = format!("agent/{}", sanitize_worktree_segment(name));
+    let wt_path = derived_worktree_path(repo, &branch, None);
     let from_ref: String = from
         .map(|f| f.chars().filter(|c| *c != '\'').collect::<String>())
         .filter(|f| !f.is_empty())
@@ -526,8 +508,7 @@ pub fn worktree_command(repo: &str, name: &str, from: Option<&str>) -> (String, 
 }
 
 pub fn create_worktree(repo: &str, name: &str, from: Option<&str>) -> Result<WorktreeInfo, String> {
-    let safe = sanitize_segment(name);
-    let branch = format!("agent/{safe}");
+    let branch = format!("agent/{}", sanitize_worktree_segment(name));
     let wt_path = derived_local_worktree_path(repo, &branch, None);
     ensure_worktrees_scaffold(repo, None)?;
     let _ = run_git(repo, &["worktree", "prune"]);
@@ -683,15 +664,6 @@ mod tests {
     }
 
     #[test]
-    fn worktree_dir_name_takes_last_segment() {
-        assert_eq!(worktree_dir_name("agent/refactor-auth"), "refactor-auth");
-        assert_eq!(worktree_dir_name("feature/x/"), "x");
-        assert_eq!(worktree_dir_name("한글/브랜치"), "브랜치");
-        assert_eq!(worktree_dir_name("weird name!"), "weird-name-");
-        assert_eq!(worktree_dir_name("main"), "main");
-    }
-
-    #[test]
     fn sh_squote_escapes_apostrophes() {
         // o'brien → 'o'\''brien'
         assert_eq!(sh_squote("o'brien"), "'o'\\''brien'");
@@ -702,6 +674,21 @@ mod tests {
     fn derived_worktree_path_strips_trailing_slash() {
         assert_eq!(derived_worktree_path("/r/", "agent/a", None), "/r/.worktrees/a");
         assert_eq!(derived_worktree_path("/r", "feature/b/c", None), "/r/.worktrees/c");
+    }
+
+    #[test]
+    fn legacy_worktree_command_derives_its_directory_from_the_agent_branch() {
+        let (_, path, branch) = worktree_command("/r", "Fix auth!", None);
+        assert_eq!(
+            (path.as_str(), branch.as_str()),
+            ("/r/.worktrees/Fix-auth-", "agent/Fix-auth-")
+        );
+        // An empty name must not point the agent at the worktree root itself.
+        let (_, path, branch) = worktree_command("/r/", "", None);
+        assert_eq!(
+            (path.as_str(), branch.as_str()),
+            ("/r/.worktrees/agent", "agent/")
+        );
     }
 
     /// 고급의 '워크트리 위치'가 실제 생성 경로에 닿는지 — 예전에는 백엔드가
