@@ -11,7 +11,8 @@ import { en } from "@/locales/en";
  *  이관 절차(기능 경계 단위 원자적으로): ① en/<fragment>에 ID 키 추가,
  *  한국어 원문은 ko/<fragment>로 ② es·fr·pt·ja·zh의 한국어 키를 ID로 교체
  *  ③ 호출부 t()를 ID로 ④ 옛 한국어 키 항목을 모든 카탈로그에서 삭제.
- *  영어 산문을 키로 쓰지 말 것 — ID만.
+ *  영어 산문을 키로 쓰지 말 것 — ID만. 호출부를 지우면 그 ID도 일곱
+ *  카탈로그에서 지운다 — 생산자 없는 ID는 i18nCoverage가 거부한다.
  *
  *  ## legacy 한국어-문장 키 (데이터 기반 동적 키 전용)
  *  2026-08-17 이관 완료 — 리터럴 한국어 t() 키는 koreanLeakGate가 0으로
@@ -23,7 +24,7 @@ import { en } from "@/locales/en";
  *    (미번역이 눈에 보임). en은 부팅 번들에 포함(기본 폴백 언어), 나머지는
  *    지연 로드 — useAppLanguage가 ensureLangLoaded 후 리마운트한다.
  *
- *  공통: 보간은 "{name}" 자리표시자 — t("app.confirm.removeNamed", { name }).
+ *  공통: 보간은 "{name}" 자리표시자 — t("agents.chat.draftMovePending", { name }).
  *  언어 변경은 App 루트의 key 리마운트로 전파되므로 컴포넌트가 store를
  *  구독할 필요 없이 렌더 시점에 t()만 호출하면 된다.
  */

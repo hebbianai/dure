@@ -13,7 +13,6 @@ import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import {
 	useAgentRevealSpaceNames,
 	useNextUp,
-	useNextUpKeys,
 	useNextUpShortcut,
 } from "@/components/agents/useNextUp";
 import { Kbd } from "@/components/ui/kbd";
@@ -27,6 +26,7 @@ import {
 } from "@/lib/agents/nextUp";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { keepPointerOpenFocusOnSurface } from "@/lib/ui/pointerOpenFocus";
 import { cn } from "@/lib/utils";
@@ -49,7 +49,7 @@ export function NextUpChip() {
 function MainWindowNextUp() {
 	const nextUp = useNextUp();
 	useNextUpShortcut();
-	const keys = useNextUpKeys();
+	const keys = useShortcutKeys("go-to-next-up");
 	const [open, setOpen] = useState(false);
 	// A row hands focus to its pane; returning it to the chip would undo that.
 	const selected = useRef(false);

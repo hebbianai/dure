@@ -8,6 +8,13 @@
 // 계획을 받아 실행한다.
 
 import { t } from "@/lib/i18n";
+import {
+  sanitizeWorktreeSegment,
+  worktreeDirectoryName,
+} from "../../../../cli/lib/contracts/agent-spawn-worktree.mjs";
+
+/** The branch → worktree directory rule the CLI and dure-app share. */
+export { worktreeDirectoryName };
 
 /** 사용자가 고른 브랜치 운용 방식. `existing`은 이미 있는 브랜치를 재사용한다. */
 export type WorktreeMode = "new-branch" | "existing-branch";
@@ -88,28 +95,9 @@ export interface WorktreePlan {
   blocker?: WorktreeBlocker;
 }
 
-/** git worktree_command(gitx.rs)의 sanitize와 동일 규칙 — Rust `char::is_alphanumeric()`
- *  (유니코드 Alphabetic ∪ Number)·`-`·`_`만 남기고 나머지는 `-`로. `\p{Alphabetic}`은
- *  결합 표시(Other_Alphabetic)까지 포함해 Rust와 일치한다(`\p{L}`은 그보다 좁다). */
-export function sanitizeSegment(input: string): string {
-  return [...input]
-    .map((ch) => (/[\p{Alphabetic}\p{N}_-]/u.test(ch) ? ch : "-"))
-    .join("");
-}
-
 /** 에이전트 이름 → 기본 브랜치 이름 (`agent/<sanitize>`). */
 export function defaultBranchName(agentName: string): string {
-  return `agent/${sanitizeSegment(agentName.trim())}`;
-}
-
-/** 브랜치 이름 → 워크트리 디렉토리 이름. 마지막 세그먼트만 취해 sanitize한다
- *  (`agent/refactor-auth` → `refactor-auth`). 접두사만 다른 브랜치들이 같은
- *  폴더로 뭉치지 않도록, 세그먼트가 비면 전체를 sanitize해 폴백한다. */
-export function worktreeDirName(branch: string): string {
-  const trimmed = branch.trim().replace(/\/+$/, "");
-  const last = trimmed.slice(trimmed.lastIndexOf("/") + 1);
-  const dir = sanitizeSegment(last);
-  return dir || sanitizeSegment(trimmed);
+  return `agent/${sanitizeWorktreeSegment(agentName.trim())}`;
 }
 
 /** 기본 워크트리 루트 — 바꾸면 기존 레포의 워크트리 목록이 갈린다.
@@ -166,7 +154,7 @@ function blockerForPathCollision(collision: WorktreeSummary): WorktreeBlocker {
 /** repo 상태 + 사용자 입력 → 실행 계획 + 충돌 신호. 순수 함수. */
 export function planWorktree(input: WorktreePlanInput): WorktreePlan {
   const branch = input.branch.trim();
-  const dir = worktreeDirName(branch || input.agentName);
+  const dir = worktreeDirectoryName(branch || input.agentName);
   const worktreePath = joinPath(input.repoPath, dir, input.worktreeRoot);
 
   const branchRecord = input.branches.find((b) => b.name === branch);

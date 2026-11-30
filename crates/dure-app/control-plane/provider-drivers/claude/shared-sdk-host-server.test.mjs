@@ -12,10 +12,7 @@ import {
 import { connectSharedClaudeSdkHost } from "./shared-sdk-host-client.mjs";
 import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { startProductionSharedClaudeSdkHost } from "./shared-sdk-host-production.mjs";
-import {
-	errorReason,
-	startSharedClaudeSdkHostServer,
-} from "./shared-sdk-host-server.mjs";
+import { startSharedClaudeSdkHostServer } from "./shared-sdk-host-server.mjs";
 
 const hostGeneration = "host-server-test-1";
 const capability = "sdk-host-server-capability-0123456789";
@@ -709,23 +706,4 @@ test("starting one long turn does not serialize another Query's control request"
 		await server.close();
 		fs.rmSync(boundary.root, { force: true, recursive: true });
 	}
-});
-
-test("errorReason surfaces adapter reasons and sanitizes unexpected messages", () => {
-	// Adapter failures (agent-sdk-query) must reach the runtime journal as
-	// their own reason, not collapse into a bare "internal_error".
-	assert.equal(
-		errorReason(new Error("dure_claude_agent_sdk_spawn_arguments_invalid")),
-		"spawn_arguments_invalid",
-	);
-	assert.equal(
-		errorReason(new Error("dure_claude_sdk_host_effort_invalid")),
-		"effort_invalid",
-	);
-	// Unexpected exceptions stay bounded but keep their one diagnostic fact.
-	assert.equal(
-		errorReason(new TypeError("Cannot read properties of undefined (reading 'x')")),
-		"internal_error_cannot_read_properties_of_undefined_reading_x",
-	);
-	assert.equal(errorReason({ message: 42 }), "internal_error");
 });

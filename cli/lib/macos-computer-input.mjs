@@ -119,7 +119,7 @@ export function createMacComputerDesktop() {
   };
 }
 
-export function computerInputScript(request) {
+function computerInputScript(request) {
   return `var request = ${JSON.stringify(request)};\n` +
     `${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
     `JSON.stringify(performComputerInput(request, createMacComputerDesktop()));`;

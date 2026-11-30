@@ -44,12 +44,6 @@ export function useFontSizeControlState() {
 }
 
 
-/** Deferred read used inside the keydown handler — reads the store at call
- *  time exactly like the previous inline useStore.getState() call. */
-export function readShortcutOverrides() {
-  return useStore.getState().shortcutOverrides;
-}
-
 /** Deferred read for the ⌘1..9 handler — the same tab-order inputs the
  *  visible strip subscribes to, sampled at keypress time. */
 export function readDesktopTabOrderState() {

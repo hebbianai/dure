@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync } from "node:fs";
 import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
-import { record } from "./session-runtime-projection.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 const MAX_CLIENT_REGISTRY_BYTES = 512 * 1024;
 const MAX_CLIENT_AGENTS = 512;

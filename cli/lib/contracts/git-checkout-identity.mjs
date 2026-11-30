@@ -1,5 +1,5 @@
 export const GIT_CHECKOUT_INSTANCE_SCHEMA_VERSION_V1 = 1;
-export const GIT_CHECKOUT_USE_MAX_PATH_BYTES_V1 = 8_192;
+const GIT_CHECKOUT_USE_MAX_PATH_BYTES_V1 = 8_192;
 
 const INSTANCE_TOKEN = /^dwt1_[0-9a-f]{32}$/;
 const encoder = new TextEncoder();

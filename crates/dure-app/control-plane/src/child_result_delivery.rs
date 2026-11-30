@@ -19,16 +19,23 @@
 //! through its Host, a chat child through its committed conversation. A chat
 //! conversation is read again only after it changed, so an idle chat child
 //! costs no reads.
+//!
+//! A parent that asks where its children stand (`agent_spawn.children`) is
+//! answered from the same reading ([`settlement`]), so waiting for a child
+//! and being told about it follow one rule.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentSpawnJournalStore,
-    AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1, AgentTurnIdV1,
+    AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentSpawnParentV1,
+    AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1, AgentTimelinePageV1, AgentTurnIdV1,
     ChildResultNotifyV1, DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
     WorkflowSessionGenerationV1,
 };
+use hmux_session_protocol::AgentInputReason;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::{Duration, MissedTickBehavior};
@@ -38,7 +45,7 @@ use crate::agent_conversation::{
 };
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::{
-    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, read_tail,
+    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
@@ -62,6 +69,9 @@ const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 const SUMMARY_BYTES: usize = 512;
 const MAX_PULL_REQUESTS: usize = 8;
 const GITHUB: &str = "https://github.com/";
+/// How long one child's settlement may take, so a parent's page of children
+/// answers within its request deadline when one Host does not.
+const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// The parent Agent can't receive now: it is stopped, changing runtime, or
 /// its Session exited. It may receive again, so the child backs off.
 const PARENT_UNAVAILABLE: &str = "child_result_parent_unavailable";
@@ -275,6 +285,10 @@ pub(crate) enum ChildOutcome {
     /// provider never asked about. It is answered in that terminal; prompts
     /// sent to the child wait until it closes.
     DialogOpen,
+    /// Unsent text at the child's prompt has held the prompts sent to it
+    /// long enough, or held enough of them. Only a person can send or clear
+    /// it in that terminal; prompts sent to the child wait until then.
+    HeldPrompts,
     ApprovalRequired,
     Error,
     Exited,
@@ -291,6 +305,23 @@ impl ChildOutcome {
         self != Self::TurnCompleted
     }
 
+    /// The input wait the child's Host raised itself, by its reason; a
+    /// reason this backend does not know is a plain input wait.
+    fn input_wait(reason: Option<AgentInputReason>) -> Self {
+        match reason {
+            Some(AgentInputReason::TerminalDialog) => Self::DialogOpen,
+            Some(AgentInputReason::HeldPrompts) => Self::HeldPrompts,
+            Some(AgentInputReason::Unknown) | None => Self::InputRequired,
+        }
+    }
+
+    /// Whether it is a wait in the child's terminal that the Host raises
+    /// after the turn before it ended. That turn is still the parent's
+    /// answer, so the parent hears it first.
+    fn follows_a_turn(self) -> bool {
+        matches!(self, Self::DialogOpen | Self::HeldPrompts)
+    }
+
     /// Whether a parent told under this policy hears about it.
     pub(crate) fn reported_under(self, notify: ChildResultNotifyV1) -> bool {
         match notify {
@@ -305,6 +336,7 @@ impl ChildOutcome {
             Self::TurnCompleted => "turn_completed",
             Self::InputRequired => "input_required",
             Self::DialogOpen => "dialog_open",
+            Self::HeldPrompts => "held_prompts",
             Self::ApprovalRequired => "approval_required",
             Self::Error => "error",
             Self::Exited => "exited",
@@ -450,6 +482,7 @@ async fn open_message(
             description_markdown,
             opened_at_ms: now_ms()
                 .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+            sender: None,
         },
     )
     .await;
@@ -505,37 +538,63 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .is_some_and(|code| code == "interaction_id_exists"))
 }
 
-async fn observe_child(
+/// The runtime a child runs on now, as its parent observes it.
+enum ChildRuntime {
+    Terminal(
+        Box<AgentRuntimeSelectionV1>,
+        AgentCheckpointBindingAuthorityV1,
+    ),
+    Chat(AgentInteractionBindingV1),
+    /// Stopped through Dure; this is its outcome.
+    Stopped(ObservedOutcome),
+    /// Closing, between runtimes or not managed: nothing to report yet.
+    Changing,
+}
+
+async fn child_runtime(
     state: &ServiceState,
-    child: &mut LinkedChild,
-    turns_reported: bool,
-) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+    agent_id: &AgentIdV1,
+) -> Result<ChildRuntime, BackendDispatchError> {
     let observed = {
-        let _guard = state.agent_operations.acquire(&child.agent_id).await;
-        read_locked(state, &child.agent_id).await?
+        let _guard = state.agent_operations.acquire(agent_id).await;
+        read_locked(state, agent_id).await?
     };
-    let (selection, authority) = match observed {
-        AgentRuntimeObservedV1::Closed { close, .. } => {
-            return Ok((close.state == AgentRuntimeCloseStateV1::Stopped).then(|| {
-                ObservedOutcome {
-                    outcome: ChildOutcome::Stopped,
-                    interface: AgentInterface::of(&close.intent.source_authority),
-                    marker: format!("stopped:{}", close.intent.operation_id.as_str()),
-                    result: None,
-                }
-            }));
+    Ok(match observed {
+        AgentRuntimeObservedV1::Closed { close, .. }
+            if close.state == AgentRuntimeCloseStateV1::Stopped =>
+        {
+            ChildRuntime::Stopped(ObservedOutcome {
+                outcome: ChildOutcome::Stopped,
+                interface: AgentInterface::of(&close.intent.source_authority),
+                marker: format!("stopped:{}", close.intent.operation_id.as_str()),
+                result: None,
+            })
         }
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
         } => match *authority {
-            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => (*selection, authority),
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                ChildRuntime::Terminal(selection, authority)
+            }
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-                return observe_chat_child(state, child, &binding).await;
+                ChildRuntime::Chat(binding)
             }
         },
-        // A transition is still choosing the runtime; observe it later.
-        _ => return Ok(None),
+        _ => ChildRuntime::Changing,
+    })
+}
+
+async fn observe_child(
+    state: &ServiceState,
+    child: &mut LinkedChild,
+    turns_reported: bool,
+) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+    let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
+        ChildRuntime::Terminal(selection, authority) => (selection, authority),
+        ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
+        ChildRuntime::Stopped(stopped) => return Ok(Some(stopped)),
+        ChildRuntime::Changing => return Ok(None),
     };
     let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
         return Ok(None);
@@ -579,22 +638,88 @@ async fn observe_chat_child(
     {
         return Ok(reading.outcome.clone());
     }
+    let Some((_, outcome)) = read_chat(state, binding).await? else {
+        // The conversation moved to another runtime; observe it later.
+        return Ok(None);
+    };
+    child.conversation = Some(ConversationReading {
+        interaction_session_id: binding.interaction_session_id.clone(),
+        outcome: outcome.clone(),
+    });
+    Ok(outcome)
+}
+
+/// A chat child's conversation tail and the outcome it reports, or `None`
+/// once the conversation moved to another runtime.
+async fn read_chat(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<(AgentTimelinePageV1, Option<ObservedOutcome>)>, BackendDispatchError> {
     let Some(page) = read_tail(state, binding, OUTCOME_TAIL_ROWS)
         .await
         .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?
     else {
-        // The conversation moved to another runtime; observe it later.
         return Ok(None);
     };
     let outcome = chat_outcome(
         &binding.interaction_session_id,
         &ConversationOutcome::from_page(&page),
     );
-    child.conversation = Some(ConversationReading {
-        interaction_session_id: binding.interaction_session_id.clone(),
-        outcome: outcome.clone(),
-    });
-    Ok(outcome)
+    Ok(Some((page, outcome)))
+}
+
+/// Where a launched child stands now, for a parent that asks
+/// (`agent_spawn.children`). Its `state` is the outcome the parent's
+/// Messages report, or `working` while there is none. A terminal child whose
+/// Host reports no response state is `unobservable`, and a reading that
+/// failed is `unavailable`, never a state of the child. The newest finished
+/// turn is a terminal child's `turnCompletedCount` and a chat child's
+/// `turnCompletedSequence`, its position in the conversation.
+pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
+    let unavailable = |code: &str| json!({ "state": "unavailable", "errorCode": code });
+    match tokio::time::timeout(SETTLEMENT_TIMEOUT, read_settlement(state, agent_id)).await {
+        Ok(Ok(settlement)) => settlement,
+        Ok(Err(error)) => unavailable(&error.code),
+        Err(_) => unavailable("child_settlement_timeout"),
+    }
+}
+
+async fn read_settlement(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Value, BackendDispatchError> {
+    let working = json!({ "state": "working" });
+    Ok(match child_runtime(state, agent_id).await? {
+        ChildRuntime::Stopped(stopped) => json!({ "state": stopped.outcome.code() }),
+        ChildRuntime::Changing => working,
+        ChildRuntime::Terminal(selection, authority) => {
+            // Another provider runs in the Session now.
+            let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
+                return Ok(working);
+            };
+            let settled = match classify(&inspection) {
+                Some(outcome) => outcome.code(),
+                None if inspection.agent_runtime_state.is_none() => "unobservable",
+                None => "working",
+            };
+            json!({
+                "state": settled,
+                "turnCompletedCount": inspection.turn_completed_count().map(|count| count.to_string()),
+            })
+        }
+        ChildRuntime::Chat(binding) => {
+            let Some((page, outcome)) = read_chat(state, &binding).await? else {
+                return Ok(working);
+            };
+            let latest = latest_turn_completed(state, &page.binding)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
+            json!({
+                "state": outcome.map_or("working", |observed| observed.outcome.code()),
+                "turnCompletedSequence": latest.map(|sequence| sequence.to_string()),
+            })
+        }
+    })
 }
 
 /// The outcome a chat conversation reports, if any. A question or approval
@@ -651,10 +776,9 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
         return Some(ChildOutcome::Exited);
     }
     match runtime.attention {
-        AgentRuntimeAttention::InputRequired if inspection.has_terminal_dialog() => {
-            return Some(ChildOutcome::DialogOpen);
+        AgentRuntimeAttention::InputRequired => {
+            return Some(ChildOutcome::input_wait(inspection.host_input_reason()));
         }
-        AgentRuntimeAttention::InputRequired => return Some(ChildOutcome::InputRequired),
         AgentRuntimeAttention::ApprovalRequired => return Some(ChildOutcome::ApprovalRequired),
         AgentRuntimeAttention::Error => return Some(ChildOutcome::Error),
         AgentRuntimeAttention::None => {}
@@ -665,9 +789,10 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
 
 /// What the parent hears now, given the child's current `outcome` and the
 /// last finished turn it received. A turn that finished just before its
-/// program opened a dialog is still the parent's answer, so the parent hears
-/// that turn first, with its result, then the dialog. A turn it already
-/// heard, or a policy that reports no turns, goes straight to the dialog.
+/// program opened a dialog, or before its unsent text held prompts long
+/// enough, is still the parent's answer, so the parent hears that turn
+/// first, with its result, then the wait. A turn it already heard, or a
+/// policy that reports no turns, goes straight to the wait.
 fn heard_first(
     outcome: ChildOutcome,
     terminal_epoch: &str,
@@ -678,7 +803,7 @@ fn heard_first(
     let turn = ChildOutcome::TurnCompleted;
     let unheard_turn = inspection.turn_completed_count().unwrap_or(0) > 0
         && heard_turn != Some(outcome_marker(turn, terminal_epoch, inspection).as_str());
-    if outcome == ChildOutcome::DialogOpen && turns_reported && unheard_turn {
+    if outcome.follows_a_turn() && turns_reported && unheard_turn {
         turn
     } else {
         outcome
@@ -815,6 +940,10 @@ pub(crate) fn result_message(
             format!("{name} has a dialog open"),
             "has a dialog open in its terminal, which is answered there",
         ),
+        ChildOutcome::HeldPrompts => (
+            format!("{name} has unsent text holding messages"),
+            "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
+        ),
         ChildOutcome::ApprovalRequired => (
             format!("{name} needs approval"),
             "is waiting for an approval",
@@ -867,6 +996,12 @@ pub(crate) fn result_message(
         // `--ignore-draft` answers it from outside the terminal.
         ChildOutcome::DialogOpen => format!(
             "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+        ),
+        // Tracked and inbox messages are agent prompts the text holds, and
+        // each one sent again joins them. A plain guarded send is refused
+        // and kept nowhere. Dure never sends or clears a person's text.
+        ChildOutcome::HeldPrompts => format!(
+            "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
         ),
         _ => format!(
             "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."
@@ -1015,6 +1150,12 @@ mod tests {
             classify(&inspection("ready", dialog)),
             Some(ChildOutcome::DialogOpen)
         );
+        let mut held = runtime("waiting", "input_required", "1");
+        held["input_reason"] = json!("held_prompts");
+        assert_eq!(
+            classify(&inspection("ready", held)),
+            Some(ChildOutcome::HeldPrompts)
+        );
         let mut newer = runtime("waiting", "input_required", "1");
         newer["input_reason"] = json!("signed_out");
         assert_eq!(
@@ -1113,6 +1254,33 @@ mod tests {
         assert_eq!(
             outcome_marker(ChildOutcome::DialogOpen, "terminal", &dialog),
             "dialog_open:terminal:2:attention-5"
+        );
+    }
+
+    /// A child finishes its turn with unsent text at its prompt, and that
+    /// text then holds the parent's messages past the grace. The parent
+    /// hears the turn first, then that its messages wait on a person.
+    #[test]
+    fn a_turn_finished_before_unsent_text_held_prompts_is_heard_first() {
+        let mut state = runtime("waiting", "input_required", "3");
+        state["attention_id"] = json!("attention-8");
+        state["input_reason"] = json!("held_prompts");
+        let held = inspection("ready", state);
+        let turn = outcome_marker(ChildOutcome::TurnCompleted, "terminal", &held);
+        let heard = |heard_turn: Option<&str>| {
+            heard_first(
+                ChildOutcome::HeldPrompts,
+                "terminal",
+                &held,
+                heard_turn,
+                true,
+            )
+        };
+        assert_eq!(heard(None), ChildOutcome::TurnCompleted);
+        assert_eq!(heard(Some(&turn)), ChildOutcome::HeldPrompts);
+        assert_eq!(
+            outcome_marker(ChildOutcome::HeldPrompts, "terminal", &held),
+            "held_prompts:terminal:3:attention-8"
         );
     }
 
@@ -1314,6 +1482,11 @@ mod tests {
                 "has a dialog open in its terminal, which is answered there",
             ),
             (
+                ChildOutcome::HeldPrompts,
+                "fix-12 has unsent text holding messages",
+                "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
+            ),
+            (
                 ChildOutcome::ApprovalRequired,
                 "fix-12 needs approval",
                 "is waiting for an approval",
@@ -1340,6 +1513,29 @@ mod tests {
             assert!(body.contains(&format!("outcome `{}`", outcome.code())));
             assert_eq!(body.contains("dure send"), !outcome.ends_run());
         }
+    }
+
+    /// Only tracked and inbox messages are agent prompts the text holds; a
+    /// plain guarded `dure send` is refused and kept nowhere, so the parent
+    /// is told which to leave alone and which to send again.
+    #[test]
+    fn held_messages_say_which_sends_are_kept_and_which_to_send_again() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        let (_, body) = result_message(
+            "fix-12",
+            &agent,
+            &operation,
+            ChildOutcome::HeldPrompts,
+            AgentInterface::Terminal,
+            None,
+        );
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal.\n\
+             \nRead its terminal with `dure read fix-12`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send fix-12` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `held_prompts`.\n"
+        );
     }
 
     #[test]

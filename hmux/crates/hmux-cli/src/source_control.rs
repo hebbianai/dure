@@ -18,9 +18,10 @@
 //!
 //! - **No path from the caller.** [`read`] takes the directory the *Host*
 //!   reported for that session. Nothing a client sends reaches this module.
-//! - **Fixed argv.** Every program name, flag and subcommand is a literal here.
-//!   The only interpolated values are the directory (from the Host) and two
-//!   revisions this module itself derived from the repository.
+//! - **Fixed argv.** Every program name, flag and subcommand is a literal here
+//!   or in `dure_source_control`, which the laptop asks git with too. The only
+//!   interpolated values are the directory (from the Host) and two revisions
+//!   this module itself derived from the repository.
 //! - **A repository cannot make this run something else.** `core.fsmonitor`,
 //!   `core.hooksPath`, `diff.external`, the pager and the ask-pass helpers are
 //!   all forced off on the command line, which beats `.git/config`, and the
@@ -34,10 +35,13 @@
 //! closed set of `&'static str` minted in this file, so a branch name or a
 //! stderr line cannot become a sentence on someone's phone.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use dure_source_control::{
+    Commit, CommitLog, FileChange, is_argv_safe_sha, log_arguments, parse_log, parse_raw_numstat,
+};
 
 /// What one command may print before this module stops believing it.
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -46,11 +50,6 @@ const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 /// than grown — a phone screen cannot use ten thousand rows, and an unbounded
 /// document is a way to make one request expensive.
 pub(crate) const MAX_FILES: usize = 1_000;
-
-/// How many commits travel. Matches the laptop's own `--max-count=200`
-/// (`src-tauri/src/diff.rs`) so one screen does not show a different-length
-/// list depending on which side answered.
-const MAX_COMMITS: usize = 200;
 
 /// How much of one file's patch travels.
 ///
@@ -151,18 +150,6 @@ pub(crate) enum Want {
     PullRequest,
 }
 
-/// One commit, in the shape the phone draws a row from.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Commit {
-    pub short_sha: String,
-    pub subject: String,
-    pub author: String,
-    /// Already human ("2 hours ago"), made here with `--date=relative` for the
-    /// same reason the laptop does: the phone must not have to reconcile two
-    /// clocks to draw a row.
-    pub when: String,
-}
-
 /// What the commits tab got. Three states, not two — "none since the base ref"
 /// and "could not read" send a person to different places.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -259,19 +246,6 @@ impl Comparison {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct FileChange {
-    pub path: String,
-    /// git's own status letter, or `?` for an untracked file.
-    pub status: String,
-    /// Where a renamed file came from. The half that says what moved.
-    pub old_path: Option<String>,
-    /// Absent for a binary file. Absent, not zero: `+0 −0` reads as
-    /// "unchanged" for a file that changed.
-    pub added: Option<u32>,
-    pub deleted: Option<u32>,
-}
-
 /// Read `directory` for one tab, spending no more than `budget` in total.
 ///
 /// The branch card is drawn above every tab, so the root, the status and the
@@ -356,51 +330,19 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
 
 /// The commits between the base ref and HEAD.
 ///
-/// The argv is byte-identical to the laptop's (`src-tauri/src/diff.rs`) so the
-/// same commit cannot render differently depending on which side answered —
-/// `--date=relative` included, because that is where "2 hours ago" is made.
-/// `--no-show-signature` is not cosmetic: see [`HARDENING`].
+/// The argv and the parse are the laptop's own (`dure_source_control`), so the
+/// same commit cannot render differently depending on which side answered.
+/// [`HARDENING`] turns `log.showSignature` off as well; the argv already
+/// refuses it.
 fn read_commits(directory: &Path, revision: &str, deadline: Instant) -> Commits {
     let range = format!("{revision}..HEAD");
-    let output = match run_reader(
-        directory,
-        &[
-            "log",
-            "--no-color",
-            "--no-show-signature",
-            "--date=relative",
-            "--max-count=200",
-            "--format=%h\x1f%s\x1f%an\x1f%ad",
-            &range,
-        ],
-        deadline,
-    ) {
-        Ok(output) => output,
-        Err(failure) => return Commits::Unavailable(failure.commits_reason()),
-    };
-
-    let mut commits = Vec::new();
-    for line in output.lines() {
-        if line.is_empty() {
-            continue;
+    match run_reader(directory, &log_arguments(&range), deadline) {
+        Ok(output) => {
+            let CommitLog { commits, truncated } = parse_log(&output);
+            Commits::Read { commits, truncated }
         }
-        let mut parts = line.split('\x1f');
-        let short_sha = parts.next().unwrap_or_default().to_string();
-        // A record with no sha is not a commit. Skipping is what the laptop
-        // does, and inventing one would put a blank row on the screen.
-        if short_sha.is_empty() {
-            continue;
-        }
-        commits.push(Commit {
-            short_sha,
-            subject: parts.next().unwrap_or_default().to_string(),
-            author: parts.next().unwrap_or_default().to_string(),
-            when: parts.next().unwrap_or_default().to_string(),
-        });
+        Err(failure) => Commits::Unavailable(failure.commits_reason()),
     }
-    let truncated = commits.len() > MAX_COMMITS;
-    commits.truncate(MAX_COMMITS);
-    Commits::Read { commits, truncated }
 }
 
 /// The review open on this branch, asked of the code host.
@@ -588,21 +530,6 @@ pub(crate) enum DiffOutcome {
     Binary,
     /// The reason is one of a closed set minted in this file.
     Unavailable(&'static str),
-}
-
-/// Whether a value may be handed to another program as a revision.
-///
-/// Hexadecimal and nothing else. That single property is what makes a
-/// caller-supplied revision admissible at all: hex cannot begin with `-`, so it
-/// cannot become a flag; it cannot contain a `/` or a `..`, so it cannot become
-/// a path or a range; and it cannot name a branch, so it cannot reach a ref
-/// whose own name is hostile. The length bounds match git's own — four is the
-/// shortest abbreviation git will resolve, forty is a full SHA-1.
-fn is_argv_safe_sha(revision: &str) -> bool {
-    (4..=40).contains(&revision.len())
-        && revision
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
 }
 
 /// Read one file's patch, spending no more than `budget` in total.
@@ -1060,70 +987,6 @@ fn parse_status(output: &str) -> Snapshot {
     snapshot
 }
 
-/// `diff --raw --numstat -z`: the raw block gives status letters, the numstat
-/// block gives ± counts. Ported from the desktop reader, whose rename handling
-/// (an empty third field means two more records follow) is the part that is
-/// easy to get wrong.
-fn parse_raw_numstat(output: &str) -> Vec<FileChange> {
-    let mut statuses: HashMap<String, String> = HashMap::new();
-    let mut rows: Vec<FileChange> = Vec::new();
-    let mut records = output.split('\0');
-    while let Some(record) = records.next() {
-        if record.is_empty() {
-            continue;
-        }
-        if let Some(meta) = record.strip_prefix(':') {
-            let letter = meta
-                .split_whitespace()
-                .last()
-                .and_then(|field| field.chars().next())
-                .unwrap_or('M');
-            if letter == 'R' || letter == 'C' {
-                let _old = records.next().unwrap_or("");
-                let new = records.next().unwrap_or("");
-                statuses.insert(new.to_string(), letter.to_string());
-            } else {
-                let path = records.next().unwrap_or("");
-                statuses.insert(path.to_string(), letter.to_string());
-            }
-            continue;
-        }
-        let mut fields = record.splitn(3, '\t');
-        // A binary file prints `-` for both counts; that parse fails and the
-        // count stays absent, which is the answer.
-        let added = fields.next().unwrap_or("").trim().parse::<u32>().ok();
-        let deleted = fields.next().unwrap_or("").trim().parse::<u32>().ok();
-        let path = fields.next().unwrap_or("");
-        if path.is_empty() {
-            let old = records.next().unwrap_or("").to_string();
-            let new = records.next().unwrap_or("").to_string();
-            if !new.is_empty() {
-                rows.push(FileChange {
-                    path: new,
-                    status: "R".to_string(),
-                    old_path: Some(old),
-                    added,
-                    deleted,
-                });
-            }
-        } else {
-            rows.push(FileChange {
-                path: path.to_string(),
-                status: "M".to_string(),
-                old_path: None,
-                added,
-                deleted,
-            });
-        }
-    }
-    for row in &mut rows {
-        if let Some(letter) = statuses.get(&row.path) {
-            row.status = letter.clone();
-        }
-    }
-    rows
-}
-
 /// Tracked changes go in front of the untracked ones the status walk found.
 fn merge_tracked(snapshot: &mut Snapshot, mut tracked: Vec<FileChange>) {
     let known: std::collections::HashSet<&String> = tracked
@@ -1181,54 +1044,6 @@ mod tests {
 
         assert!(snapshot.ahead.is_none());
         assert!(snapshot.behind.is_none());
-    }
-
-    #[test]
-    fn a_diff_carries_status_letters_and_line_counts() {
-        let recorded = ":100644 100644 aaa bbb M\0src/app.ts\0\
-:100644 100644 ccc ddd A\0src/new.ts\0\
-14\t3\tsrc/app.ts\0\
-9\t0\tsrc/new.ts\0";
-
-        let files = parse_raw_numstat(recorded);
-
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].path, "src/app.ts");
-        assert_eq!(files[0].status, "M");
-        assert_eq!(files[0].added, Some(14));
-        assert_eq!(files[0].deleted, Some(3));
-        assert_eq!(files[1].status, "A");
-    }
-
-    /// A rename spends three records in each block. Getting this wrong shifts
-    /// every following file by one, which looks like data rather than a bug.
-    #[test]
-    fn a_rename_carries_the_path_it_came_from() {
-        let recorded = ":100644 100644 aaa bbb R100\0src/old.ts\0src/new.ts\0\
-:100644 100644 ccc ddd M\0other.ts\0\
-2\t0\t\0src/old.ts\0src/new.ts\0\
-1\t1\tother.ts\0";
-
-        let files = parse_raw_numstat(recorded);
-
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].path, "src/new.ts");
-        assert_eq!(files[0].old_path.as_deref(), Some("src/old.ts"));
-        assert_eq!(files[0].status, "R");
-        // The file after the rename must still be itself.
-        assert_eq!(files[1].path, "other.ts");
-        assert_eq!(files[1].status, "M");
-    }
-
-    /// A binary file prints `-` for both counts. Parsing that as 0 would draw
-    /// `+0 −0` for a file that changed.
-    #[test]
-    fn a_binary_file_has_no_counts_rather_than_zero() {
-        let files = parse_raw_numstat(":100644 100644 aaa bbb M\0logo.png\0-\t-\tlogo.png\0");
-
-        assert_eq!(files.len(), 1);
-        assert!(files[0].added.is_none());
-        assert!(files[0].deleted.is_none());
     }
 
     /// A file the diff already listed must not appear a second time from the

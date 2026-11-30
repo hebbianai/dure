@@ -3,16 +3,13 @@ import {
   formatAgentTranscript,
 } from "./agent-transcript.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 const AGENT_CONVERSATION_INSPECT = "agent_conversation.inspect";
 const AGENT_CONVERSATION_READ = "agent_conversation.read";
 const AGENT_CONVERSATION_READ_CAPABILITY = "agent_conversation.read.v7";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function invalid(message) {
   const error = new Error(message);
@@ -49,11 +46,9 @@ export async function collectBackendAgentTranscript({
   signal,
 } = {}) {
   if (
-    typeof agentId !== "string" ||
-    !DOMAIN_ID.test(agentId) ||
+    !isDureDomainIdV1(agentId) ||
     (expectedInteractionSessionId !== undefined &&
-      (typeof expectedInteractionSessionId !== "string" ||
-        !DOMAIN_ID.test(expectedInteractionSessionId)))
+      !isDureDomainIdV1(expectedInteractionSessionId))
   ) {
     invalid("The Agent transcript identity is invalid.");
   }

@@ -16,11 +16,24 @@ describe("window report request parsing", () => {
 		});
 	});
 
+	it("accepts ids and labels up to 256 code units", () => {
+		const longest = "r".repeat(256);
+		expect(
+			parseWindowReportRequest({
+				requestId: longest,
+				replyWindowLabel: longest,
+			}),
+		).toEqual({ requestId: longest, replyWindowLabel: longest });
+	});
+
 	it.each([
 		null,
 		{},
 		{ requestId: "", replyWindowLabel: "main" },
 		{ requestId: "request-1", replyWindowLabel: "" },
+		{ requestId: "r".repeat(257), replyWindowLabel: "main" },
+		{ requestId: "request-1", replyWindowLabel: "w".repeat(257) },
+		{ requestId: 1, replyWindowLabel: "main" },
 		{
 			requestId: "request-1",
 			replyWindowLabel: "main",

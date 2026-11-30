@@ -3207,6 +3207,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             57 => {
+                // An inbox Message can record who it was sent for. The table
+                // keeps its shape; the version tells an older host, which
+                // cannot read such a record, to refuse this store instead.
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    57,
+                    58,
+                    &[],
+                    "migrate_v57_to_v58",
+                )
+                .await?;
+            }
+            58 => {
                 // Each Session an Agent's binding names stays recorded after
                 // the Agent moves on, so a Run parent keeps naming its lead.
                 // The history starts with every Session the journals name.
@@ -3214,13 +3229,13 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     path,
                     metadata.migration,
-                    57,
                     58,
+                    59,
                     &[
                         crate::session_agents::CREATE_SESSION_HISTORY,
                         crate::session_agents::SEED_SESSION_HISTORY,
                     ],
-                    "migrate_v57_to_v58",
+                    "migrate_v58_to_v59",
                 )
                 .await?;
             }

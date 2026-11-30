@@ -49,7 +49,6 @@ export const workspace: Record<string, string> = {
 	"workspace.paneRename.title": "重命名窗格",
 	"workspace.paneMenu.rename": "重命名窗格…",
 	"workspace.paneKind.ssh": "SSH 终端",
-	"workspace.paneMenu.splitSameAsCurrent": "与当前相同（{name}）",
 	"workspace.paneMenu.splitTargetSshGroup": "SSH",
 	"workspace.paneMenu.splitTargetRecent": "最近",
 	"workspace.paneMenu.hideHint": "保留在 Spaces",

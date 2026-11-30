@@ -1,0 +1,304 @@
+//! Person-waits the Host raises itself, when no provider report asked.
+//!
+//! Two facts on the terminal side mean only the person can move the agent
+//! forward, though its provider reported nothing for them:
+//! - a dialog holds the terminal's keys (see `terminal_dialog`);
+//! - the person's unsent text has held the agent's prompts long enough, or
+//!   held enough of them, while the agent waits at its prompt (see
+//!   `held_prompts`).
+//!
+//! The Host publishes such a wait as `input_required` with its typed
+//! `input_reason`, so every view (rows, Needs you, notifications, the phone
+//! and a lead's child results) reads one fact.
+//!
+//! The observed projection (`TerminalReplay::agent_runtime_state`) never
+//! holds this attention, so the provider report fold keeps its own rules and
+//! prompt admission keeps reading what was observed. The published
+//! projection is the observed one with the wait raised over it; everything
+//! outside the fold reads that one.
+use super::TerminalReplay;
+use crate::local_protocol::{
+    AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentRuntimeStateProjection,
+};
+use std::time::Instant;
+
+/// The facts on the terminal side that may raise a wait, read at one moment.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct WaitFacts {
+    /// A dialog holds the keys and is due (`terminal_dialog`).
+    dialog_due: bool,
+    /// Unsent text holds prompts and their wait is due (`held_prompts`).
+    held_prompts_due: bool,
+}
+
+/// The wait the Host raises over `observed`, if any. A provider attention is
+/// always its own. A dialog holds the keys whatever the turn does, so it
+/// comes first. Held prompts wait on the person only once the agent waits at
+/// its prompt: while it works, its messages would wait for the turn anyway.
+fn raised_reason(
+    observed: &AgentRuntimeStateProjection,
+    facts: WaitFacts,
+) -> Option<AgentInputReason> {
+    if observed.lifecycle != AgentRuntimeLifecycle::Running
+        || observed.attention != AgentRuntimeAttention::None
+    {
+        return None;
+    }
+    if facts.dialog_due {
+        Some(AgentInputReason::TerminalDialog)
+    } else if facts.held_prompts_due && observed.activity == AgentRuntimeActivity::Waiting {
+        Some(AgentInputReason::HeldPrompts)
+    } else {
+        None
+    }
+}
+
+/// `observed` as published. A raised wait is a person-wait at the prompt, so
+/// it reads as waiting, without background work or progress, and keeps the
+/// attention identity it was raised with until it ends or its reason
+/// changes.
+fn present(
+    observed: &AgentRuntimeStateProjection,
+    previous: Option<&AgentRuntimeStateProjection>,
+    reason: Option<AgentInputReason>,
+) -> AgentRuntimeStateProjection {
+    let Some(reason) = reason else {
+        return observed.clone();
+    };
+    let attention_id = previous
+        .filter(|previous| previous.input_reason == Some(reason))
+        .and_then(|previous| previous.attention_id.clone())
+        .unwrap_or_else(|| format!("attention-{}", observed.revision));
+    AgentRuntimeStateProjection {
+        progress: None,
+        activity: AgentRuntimeActivity::Waiting,
+        attention: AgentRuntimeAttention::InputRequired,
+        attention_id: Some(attention_id),
+        background_work: false,
+        input_reason: Some(reason),
+        ..observed.clone()
+    }
+}
+
+impl TerminalReplay {
+    fn wait_facts(&self, now: Instant) -> WaitFacts {
+        WaitFacts {
+            dialog_due: self.terminal_dialog_due(now),
+            held_prompts_due: self.held_agent_prompts.due(now),
+        }
+    }
+
+    /// Publishes the observed projection, with a wait raised over it when
+    /// one is due, and returns what was published. Every change to the
+    /// observed projection goes through here, so the published one never
+    /// lags it. A new attention identity means nobody has typed since it was
+    /// raised.
+    pub(super) fn publish_agent_runtime_state(
+        &mut self,
+        now: Instant,
+    ) -> Option<AgentRuntimeStateProjection> {
+        let observed = self.agent_runtime_state.as_ref()?;
+        let previous = self.published_agent_runtime_state.as_ref();
+        let published = present(
+            observed,
+            previous,
+            raised_reason(observed, self.wait_facts(now)),
+        );
+        if previous.and_then(|previous| previous.attention_id.as_ref())
+            != published.attention_id.as_ref()
+        {
+            self.attention_input_since_raised = false;
+        }
+        self.published_agent_runtime_state = Some(published.clone());
+        Some(published)
+    }
+
+    /// Whether publishing at `now` would raise a wait, end it, or raise it
+    /// for another reason.
+    pub(super) fn raised_wait_changes(&self, now: Instant) -> bool {
+        let Some(observed) = self.agent_runtime_state.as_ref() else {
+            return false;
+        };
+        raised_reason(observed, self.wait_facts(now))
+            != self
+                .published_agent_runtime_state
+                .as_ref()
+                .and_then(|published| published.input_reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local_protocol::AgentRuntimeStateSource;
+
+    const DIALOG: WaitFacts = WaitFacts {
+        dialog_due: true,
+        held_prompts_due: false,
+    };
+    const HELD: WaitFacts = WaitFacts {
+        dialog_due: false,
+        held_prompts_due: true,
+    };
+
+    fn observed(
+        activity: AgentRuntimeActivity,
+        attention: AgentRuntimeAttention,
+    ) -> AgentRuntimeStateProjection {
+        AgentRuntimeStateProjection {
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 7,
+            observed_through_output_seq: 3,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity,
+            attention,
+            attention_id: (attention != AgentRuntimeAttention::None).then(|| "attention-5".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            program_status: None,
+            background_work: false,
+            approval_request: None,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        }
+    }
+
+    #[test]
+    fn a_wait_is_raised_only_when_due_and_only_over_no_attention() {
+        let idle = observed(AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None);
+        assert_eq!(raised_reason(&idle, WaitFacts::default()), None);
+        assert_eq!(
+            raised_reason(&idle, DIALOG),
+            Some(AgentInputReason::TerminalDialog)
+        );
+        assert_eq!(
+            raised_reason(&idle, HELD),
+            Some(AgentInputReason::HeldPrompts)
+        );
+        assert_eq!(
+            raised_reason(
+                &idle,
+                WaitFacts {
+                    dialog_due: true,
+                    held_prompts_due: true,
+                }
+            ),
+            Some(AgentInputReason::TerminalDialog),
+            "a dialog holds the keys, so it is answered first"
+        );
+        let working = observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None);
+        assert_eq!(
+            raised_reason(&working, DIALOG),
+            Some(AgentInputReason::TerminalDialog),
+            "a dialog during a turn waits on the person too"
+        );
+        assert_eq!(
+            raised_reason(&working, HELD),
+            None,
+            "held prompts wait for the turn while the agent works"
+        );
+        for attention in [
+            AgentRuntimeAttention::InputRequired,
+            AgentRuntimeAttention::ApprovalRequired,
+            AgentRuntimeAttention::Error,
+        ] {
+            for facts in [DIALOG, HELD] {
+                assert_eq!(
+                    raised_reason(&observed(AgentRuntimeActivity::Waiting, attention), facts),
+                    None,
+                    "{attention:?} is the provider's own"
+                );
+            }
+        }
+        let exited = AgentRuntimeStateProjection {
+            lifecycle: AgentRuntimeLifecycle::Exited,
+            ..idle
+        };
+        assert_eq!(raised_reason(&exited, DIALOG), None);
+        assert_eq!(raised_reason(&exited, HELD), None);
+    }
+
+    #[test]
+    fn a_raised_wait_is_a_person_wait_that_keeps_its_identity() {
+        let working = AgentRuntimeStateProjection {
+            background_work: true,
+            ..observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None)
+        };
+        assert_eq!(present(&working, None, None), working);
+
+        let dialog = present(&working, None, Some(AgentInputReason::TerminalDialog));
+        assert_eq!(
+            (
+                dialog.activity,
+                dialog.attention,
+                dialog.attention_id.as_deref(),
+                dialog.background_work,
+                dialog.input_reason,
+            ),
+            (
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::InputRequired,
+                Some("attention-7"),
+                false,
+                Some(AgentInputReason::TerminalDialog),
+            )
+        );
+        assert_eq!(
+            (dialog.revision, dialog.turn_completed_count, dialog.source),
+            (
+                working.revision,
+                working.turn_completed_count,
+                working.source
+            )
+        );
+
+        let later = AgentRuntimeStateProjection {
+            revision: 9,
+            ..working.clone()
+        };
+        assert_eq!(
+            present(
+                &later,
+                Some(&dialog),
+                Some(AgentInputReason::TerminalDialog)
+            )
+            .attention_id
+            .as_deref(),
+            Some("attention-7"),
+            "the same dialog keeps its attention"
+        );
+        assert_eq!(
+            present(&later, Some(&dialog), Some(AgentInputReason::HeldPrompts))
+                .attention_id
+                .as_deref(),
+            Some("attention-9"),
+            "a wait for another reason is a new one"
+        );
+        let approval = AgentRuntimeStateProjection {
+            revision: 9,
+            ..observed(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::ApprovalRequired,
+            )
+        };
+        let after_approval = AgentRuntimeStateProjection {
+            revision: 10,
+            ..working
+        };
+        assert_eq!(
+            present(
+                &after_approval,
+                Some(&approval),
+                Some(AgentInputReason::TerminalDialog)
+            )
+            .attention_id
+            .as_deref(),
+            Some("attention-10"),
+            "a dialog raised after another attention is a new one"
+        );
+    }
+}

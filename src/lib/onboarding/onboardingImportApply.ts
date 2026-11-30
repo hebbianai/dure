@@ -19,10 +19,10 @@ import {
 } from "@/lib/onboarding/onboardingImportJournal";
 import { serializeOnboardingImportLayout } from "@/lib/onboarding/onboardingImportLayout";
 import { providerSupportsExplicitResume } from "@/lib/agents/providers";
+import { safeOpaqueId } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
 import type { Agent, Project, Space } from "@/types";
 
-const SAFE_CONVERSATION_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 
 export interface ApplyOnboardingImportOptions {
 	storage?: OnboardingImportJournalStorage;
@@ -89,7 +89,7 @@ function validateDraftBeforeBoundary(
 				throw new Error("remote onboarding import requires a registered SSH host");
 			}
 			if (
-				!SAFE_CONVERSATION_ID.test(pane.conversationId) ||
+				!safeOpaqueId(pane.conversationId) ||
 				!providerSupportsExplicitResume(pane.provider)
 			) {
 				throw new Error(`provider cannot resume exact conversation: ${pane.provider}`);

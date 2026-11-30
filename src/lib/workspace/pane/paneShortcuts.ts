@@ -14,9 +14,10 @@ import {
 } from "@/lib/workspace/pane/paneSplit";
 import type { PaneSplitPaneParams } from "@/lib/workspace/pane/paneSplitTarget";
 import {
-	matchesChord,
-	shortcutChord,
-} from "@/lib/settings/shortcutBindings";
+	type CatalogShortcut,
+	installCatalogShortcuts,
+} from "@/lib/settings/catalogShortcuts";
+import type { ShortcutId } from "@/lib/settings/settingsShortcuts";
 import {
 	type PaneDirection,
 	pickDirectionalPane,
@@ -162,17 +163,8 @@ export function balanceActiveSpacePanes(): void {
 	});
 }
 
-/** 터미널(xterm textarea)·에디터(contenteditable)·입력창 포커스 중엔
- *  각자의 undo가 우선이다 — 그때 ⌘Z를 가로채면 안 된다. */
-function focusOwnsUndo(target: EventTarget | null): boolean {
-	if (!(target instanceof HTMLElement)) return false;
-	if (target instanceof HTMLInputElement) return true;
-	if (target instanceof HTMLTextAreaElement) return true;
-	return target.isContentEditable;
-}
-
 const ACTIONS: readonly {
-	id: string;
+	id: ShortcutId;
 	run: (targetDesktopId?: string) => boolean;
 }[] = [
 	{ id: "focus-pane-previous", run: (d) => navigatePaneHistory("back", d) },
@@ -206,55 +198,46 @@ export function undoActivePaneMove(): boolean {
  *  activeSpaceId(메인 창 기준)를 그대로 쓰면 이 창의 단축키가 다른 창의
  *  pane을 조작한다. */
 export function installPaneShortcuts(targetDesktopId?: string): () => void {
-	const onKey = (event: KeyboardEvent) => {
-		const overrides = useStore.getState().shortcutOverrides;
-		// pane 이동 undo — 입력 표면이 undo를 소유 중이면 양보한다.
-		if (
-			matchesChord(shortcutChord("undo-pane-move", overrides), event) &&
-			!focusOwnsUndo(event.target)
-		) {
-			if (undoPaneMove(paneDockview(targetDesktopId))) event.preventDefault();
-			return;
-		}
-		// Esc is a fixed restore path beside the rebindable toggle. It is never
-		// taken from a terminal, TUI, editor or input (isUnclaimedEscape).
-		if (isUnclaimedEscape(event)) {
-			if (restoreMaximizedPane(paneDockview(targetDesktopId))) {
-				event.preventDefault();
-			}
-			return;
-		}
-		for (const action of ACTIONS) {
-			if (!matchesChord(shortcutChord(action.id, overrides), event)) continue;
-			if (action.run(targetDesktopId)) event.preventDefault();
-			return;
-		}
-	};
 	// The maximize toggle is consumed before its target sees it. Elsewhere than
 	// macOS the chord is Ctrl+Shift+Enter, which a focused terminal or agent TUI
 	// would also send as Enter; capture runs ahead of the input's handler and of
 	// React's root delegation. A chord with nothing to toggle passes through,
-	// and an open dialog keeps it (several submit on ⌘↵ without checking ⇧).
-	const onToggleMaximize = (event: KeyboardEvent) => {
-		const chord = shortcutChord(
-			"toggle-maximize-pane",
-			useStore.getState().shortcutOverrides,
-		);
-		if (!matchesChord(chord, event)) return;
-		if (
-			event.target instanceof Element &&
-			event.target.closest("[role='dialog'],[role='alertdialog']")
-		) {
-			return;
-		}
-		if (!toggleActivePaneMaximized(targetDesktopId)) return;
-		event.preventDefault();
-		event.stopPropagation();
+	// and an open dialog keeps it.
+	const maximize: CatalogShortcut = {
+		id: "toggle-maximize-pane",
+		yieldTo: ["dialog"],
+		stopPropagation: true,
+		run: () => toggleActivePaneMaximized(targetDesktopId),
 	};
-	window.addEventListener("keydown", onToggleMaximize, true);
-	window.addEventListener("keydown", onKey);
+	const commands: CatalogShortcut[] = [
+		// A focused terminal (its xterm textarea), editor or input keeps its own
+		// undo.
+		{
+			id: "undo-pane-move",
+			yieldTo: ["text-entry"],
+			run: () => undoPaneMove(paneDockview(targetDesktopId)),
+		},
+		...ACTIONS.map(({ id, run }) => ({
+			id,
+			yieldTo: [],
+			run: () => run(targetDesktopId),
+		})),
+	];
+	// Esc is a fixed restore path beside the rebindable toggle. It is never
+	// taken from a terminal, TUI, editor or input (isUnclaimedEscape).
+	const onEscape = (event: KeyboardEvent) => {
+		if (!isUnclaimedEscape(event)) return;
+		if (restoreMaximizedPane(paneDockview(targetDesktopId))) {
+			event.preventDefault();
+		}
+	};
+	const removers = [
+		installCatalogShortcuts("capture", [maximize]),
+		installCatalogShortcuts("bubble", commands),
+	];
+	window.addEventListener("keydown", onEscape);
 	return () => {
-		window.removeEventListener("keydown", onToggleMaximize, true);
-		window.removeEventListener("keydown", onKey);
+		for (const remove of removers) remove();
+		window.removeEventListener("keydown", onEscape);
 	};
 }

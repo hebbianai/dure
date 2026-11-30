@@ -111,8 +111,8 @@ pub use agent_spawn::{
     AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1,
     AgentSpawnWorkspaceLeaseV1, AgentSpawnWorktreePolicyV1,
     create_agent_spawn_plan_from_defaults_v1, create_agent_spawn_plan_v1,
-    fold_agent_spawn_journal_v1, structured_prompt_identity, validate_agent_spawn_plan_intent_v1,
-    worktree_directory_name,
+    fold_agent_spawn_journal_v1, sanitize_worktree_segment, structured_prompt_identity,
+    validate_agent_spawn_plan_intent_v1, worktree_directory_name,
 };
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;

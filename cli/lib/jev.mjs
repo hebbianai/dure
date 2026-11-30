@@ -1,8 +1,10 @@
 // TypeSafe's stateless decision API. Shared by the CLI and MCP transport;
 // this module neither selects agents nor changes a Session or Dispatch.
 // Wire contract: https://docs.typesafe.ai/api (reviewed 2026-09-18).
+import { record } from "./contracts/wire-validation.mjs";
+
 export const JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
-export const JEV_DEFAULT_MODEL = "jev-latest";
+const JEV_DEFAULT_MODEL = "jev-latest";
 export const JEV_REQUEST_BYTES = 512 * 1024;
 const RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEADLINE_MS = 15_000;
@@ -62,7 +64,6 @@ export class JevError extends Error {
   }
 }
 
-const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const content = (value) => typeof value === "string" || record(value) || Array.isArray(value);
 const probability = (value) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;

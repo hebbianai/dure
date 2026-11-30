@@ -1,4 +1,5 @@
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
+import type { AgentHostWait } from "@/lib/agents/inputReason";
 import { HUB_AGENT_SETTING_KINDS } from "@/lib/hub/agentSettingWire";
 import {
 	type CatalogDisplayState,
@@ -73,6 +74,12 @@ export interface SessionPresentation
 	 * reason `terminal_dialog`). It is answered in that terminal, not with a
 	 * reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
+	/** How many messages unsent text at the agent's prompt holds, while the
+	 * Host waits on the person for that (`input_required` with the reason
+	 * `held_prompts`). Only the person can send or clear that text, in the
+	 * terminal; a reply would be held too. Absent otherwise and from older
+	 * desktops. */
+	readonly heldPrompts?: number;
 }
 
 /** The Agent a row shows and who manages it, as the relation owner says. */
@@ -89,7 +96,7 @@ export function sessionPresentation(
 		readonly notificationsMuted?: boolean;
 		readonly continuesAtMs?: number;
 		readonly switchingAccount?: boolean;
-		readonly terminalDialog?: boolean;
+		readonly hostWait?: AgentHostWait;
 	},
 	git?: {
 		readonly ahead: number;
@@ -134,6 +141,11 @@ export function sessionPresentation(
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
-		...(row.terminalDialog ? { terminalDialog: true as const } : {}),
+		...(row.hostWait?.reason === "terminal_dialog"
+			? { terminalDialog: true as const }
+			: {}),
+		...(row.hostWait?.reason === "held_prompts"
+			? { heldPrompts: row.hostWait.count }
+			: {}),
 	};
 }

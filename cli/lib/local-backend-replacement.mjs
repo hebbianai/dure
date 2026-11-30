@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import {
   LOCAL_EXECUTABLE_IDENTITY_KEYS,
@@ -64,29 +65,11 @@ function fail(code, options) {
   throw new LocalBackendReplacementError(code, options);
 }
 
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function exactKeys(value, keys) {
-  return (
-    record(value) &&
-    Object.keys(value).length === keys.length &&
-    keys.every((key) => Object.hasOwn(value, key))
-  );
-}
-
-function boundedText(value, maximum) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= maximum &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  );
-}
+// Build IDs and paths here are bounded in UTF-16 code units.
+const UTF16 = Object.freeze({ unit: "utf16" });
 
 export function controlPlaneBuildSequence(buildId) {
-  if (!boundedText(buildId, 160)) return null;
+  if (!boundedText(buildId, 160, UTF16)) return null;
   const match =
     /^dure-control-plane\/v([1-9][0-9]*)-[a-zA-Z0-9._:/-]+$/.exec(buildId);
   if (!match) return null;
@@ -208,7 +191,7 @@ function parseExecutableIdentity(value) {
 function parseHmuxIdentity(value) {
   if (
     !exactKeys(value, HMUX_IDENTITY_KEYS) ||
-    !boundedText(value.discoveryRoot, 4_096) ||
+    !boundedText(value.discoveryRoot, 4_096, UTF16) ||
     !isAbsolute(value.discoveryRoot) ||
     !DECIMAL_IDENTITY.test(value.discoveryDevice) ||
     !DECIMAL_IDENTITY.test(value.discoveryInode)
@@ -245,7 +228,7 @@ function parseSourceEndpoint(value) {
   if (
     !exactKeys(value, ["generation", "buildId", "hmuxIdentity"]) ||
     !GENERATION.test(value.generation) ||
-    !(boundedText(value.buildId, 256) || value.buildId === null)
+    !(boundedText(value.buildId, 256, UTF16) || value.buildId === null)
   ) {
     fail("local_backend_replacement_intent_invalid");
   }
@@ -266,7 +249,7 @@ function parseTargetEndpoint(value) {
       "hmuxIdentity",
     ]) ||
     !GENERATION.test(value.generation) ||
-    !boundedText(value.buildId, 256)
+    !boundedText(value.buildId, 256, UTF16)
   ) {
     fail("local_backend_replacement_intent_invalid");
   }

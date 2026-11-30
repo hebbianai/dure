@@ -35,7 +35,6 @@ import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import {
   agentSpawnLaunchProjection,
-  agentSpawnWorkspaceProjection,
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
   DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS,
@@ -154,7 +153,7 @@ describe("agent spawn query contract", () => {
       requestBackend: async () => backendResult({ schemaVersion: 1, receipt: value }),
     });
     expect(report).toMatchObject({ receipt: value });
-    expect(agentSpawnWorkspaceProjection(value.plan, value.completed[0].evidence)).toEqual({
+    expect(agentSpawnLaunchProjection(value.plan, value.completed[0].evidence)?.workspace).toEqual({
       kind: "existing_checkout", branch: reference.branch, rootPath: reference.canonicalPath,
     });
   });
@@ -219,13 +218,13 @@ describe("agent spawn query contract", () => {
       },
     };
 
-    expect(agentSpawnWorkspaceProjection(plan, evidence)).toEqual({
+    expect(agentSpawnLaunchProjection(plan, evidence)?.workspace).toEqual({
       kind: "dedicated",
       branch: "agent/codex-1",
       directoryName: "codex-1",
     });
     expect(
-      agentSpawnWorkspaceProjection(plan, {
+      agentSpawnLaunchProjection(plan, {
         ...evidence,
         lease: { ...evidence.lease, directory_name: "another-directory" },
       }),
@@ -740,6 +739,23 @@ describe("agent spawn query contract", () => {
       error: { code: "backend_agent_spawn_identity_mismatch" },
     });
   });
+
+  it.each([{ agentId: null }, { workspaceId: 7 }])(
+    "refuses a status receipt whose plan identity is not a string: %j",
+    async (identity) => {
+      const value = receipt();
+      const report = await collectAgentSpawnQuery({
+        action: "status", operationId: value.operationId, backend: { profile: profile() },
+        requestBackend: async () => backendResult({
+          schemaVersion: 1, receipt: { ...value, plan: { ...value.plan, ...identity } },
+        }),
+      });
+      expect(report).toMatchObject({
+        kind: "dure.agent_spawn.error",
+        error: { code: "backend_agent_spawn_payload_invalid" },
+      });
+    },
+  );
 
   it("keeps status compatible with later journal recovery states", async () => {
     const retry = {

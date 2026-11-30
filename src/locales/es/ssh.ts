@@ -36,7 +36,6 @@ export const ssh: Record<string, string> = {
 	"ssh.projectBrowser.empty": "Vacío",
 	"ssh.projectBrowser.hint": "La lista se actualiza en tiempo real a medida que escribes una ruta. Haz clic en una carpeta para entrar o elige la carpeta que quieras abrir.",
 	"ssh.projectBrowser.openFolder": "Abrir esta carpeta como proyecto",
-	"ssh.projectBrowser.openPathFailed": "No se puede abrir la ruta",
 	"ssh.projectBrowser.parentFolder": "Carpeta superior",
 	"ssh.projectBrowser.pathPlaceholder": "/home/user/projects (↓ para elegir de la lista)",
 	"ssh.projectBrowser.sessionPersistenceNote": "Las sesiones remotas persisten, por lo que su entorno de trabajo se conserva aunque cierre y vuelva a abrir su laptop.",
@@ -50,6 +49,4 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmLabel": "Quitar",
 	"ssh.removeHost.failedTitle": "Error al quitar el host SSH",
 	"ssh.removeHost.keepsRemoteData": "Las carpetas remotas y los worktrees no se eliminan.",
-	"ssh.section.collapse": "Contraer sección",
-	"ssh.section.expand": "Expandir sección",
 };

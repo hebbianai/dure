@@ -36,7 +36,6 @@ export const ssh: Record<string, string> = {
 	"ssh.projectBrowser.empty": "Vide",
 	"ssh.projectBrowser.hint": "La liste se met à jour en temps réel pendant que vous saisissez un chemin. Cliquez sur un dossier pour y entrer, ou choisissez le dossier à ouvrir.",
 	"ssh.projectBrowser.openFolder": "Ouvrir ce dossier comme projet",
-	"ssh.projectBrowser.openPathFailed": "Impossible d'ouvrir le chemin",
 	"ssh.projectBrowser.parentFolder": "Dossier parent",
 	"ssh.projectBrowser.pathPlaceholder": "/home/user/projects (↓ pour choisir dans la liste)",
 	"ssh.projectBrowser.sessionPersistenceNote": "Les sessions distantes persistent, donc votre espace de travail survit à la fermeture et à la réouverture de votre ordinateur portable.",
@@ -50,6 +49,4 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmLabel": "Retirer",
 	"ssh.removeHost.failedTitle": "Échec de la suppression de l'hôte SSH",
 	"ssh.removeHost.keepsRemoteData": "Les dossiers distants et les worktrees ne sont pas supprimés.",
-	"ssh.section.collapse": "Réduire la section",
-	"ssh.section.expand": "Développer la section",
 };

@@ -211,6 +211,13 @@ pub struct SessionPresentation {
     /// input wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_dialog: Option<bool>,
+    /// How many messages unsent text at the agent's prompt holds, while the
+    /// Host waits on the person for that (`input_required` with the reason
+    /// `held_prompts`). Only the person can send or clear that text, in the
+    /// terminal; a reply would be held too. Absent from older desktops; an
+    /// older phone shows the plain input wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_prompts: Option<u64>,
 }
 
 /// What the Host recorded about a provider that exited on its own: only
@@ -694,6 +701,28 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.terminal_dialog, None);
+    }
+
+    /// The messages unsent text holds travel under the name the phone
+    /// reads, and an older desktop's presentation reads as a plain wait.
+    #[test]
+    fn held_prompts_are_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("input".into()),
+            held_prompts: Some(6),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "input", "heldPrompts": 6 })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
+        assert_eq!(older.held_prompts, None);
     }
 
     /// A recovery wait travels under the name the phone's shared

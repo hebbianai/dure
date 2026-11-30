@@ -208,6 +208,18 @@ export function agentSessionSourceFromSearch(
 	});
 }
 
+/** The URL parameters agentSessionSourceFromSearch reads back. */
+export function agentSessionSourceSearchParams(
+	source: AgentSessionSource,
+): Array<[string, string]> {
+	const { windowLabel, paneOwnerId } = normalizedSource(source);
+	const params: Array<[string, string]> = [
+		[AGENT_SESSION_SOURCE_WINDOW_PARAM, windowLabel],
+	];
+	if (paneOwnerId) params.push([AGENT_SESSION_SOURCE_PANE_PARAM, paneOwnerId]);
+	return params;
+}
+
 export function rememberAgentSessionSource(
 	agentId: string,
 	source: AgentSessionSource,

@@ -39,7 +39,7 @@ export function assertNotRetainedAppBackup({ sourcePath, home }) {
   }
 }
 
-export function unregisterFromLaunchServices(bundlePath, { run = spawnSync } = {}) {
+function unregisterFromLaunchServices(bundlePath, { run = spawnSync } = {}) {
   const result = run(LSREGISTER, ["-u", bundlePath], { stdio: "ignore", timeout: 5_000 });
   return !result?.error && result?.status === 0;
 }

@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { agentDisplayName, selectAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { rehostCommandLine } from "./managed-rehost-preview.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
 
 const RUN_LAUNCH_STATES = new Set(["applying", "ready_to_succeed", "inspect_before_retry", "retry_required",
   "prompt_delivery_uncertain", "succeeded", "failed", "manual_intervention_required"]);
 
-function validRunPage(value) {
+/** One page of Run records, as agent_spawn.list and agent_spawn.children
+ * return them. */
+export function validRunPage(value) {
   return value?.schemaVersion === 1 && Array.isArray(value.runs) && value.runs.length <= 64 &&
     (value.nextCursor === null || isDureDomainIdV1(value.nextCursor)) &&
     value.runs.every((run) => [run.agentId, run.operationId, run.name, run.providerId, run.workspaceId, run.projectId]
@@ -101,7 +103,7 @@ export function formatRunCandidates(candidates = []) {
   return candidates.flatMap((candidate) => [
     `  ${candidate.agentId}\t${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
       `${candidate.state ?? candidate.launchState ?? "-"}`,
-    `    ${rehostCommandLine(candidate.retry)}`,
+    `    ${dureCommandLine(candidate.retry)}`,
   ]);
 }
 

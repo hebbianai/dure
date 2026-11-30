@@ -109,7 +109,13 @@ receipt. A generation conflict requires fresh discovery, never a guessed fence.
 When a delivery's `wake.state` is `queued_until_next_turn`, the destination was
 not woken yet (unsubmitted input at its prompt, or a turn in progress); this
 tool and `orchestration_decision_answer` add a plain-language note saying so.
-The message stays in its inbox and Dure retries the wake; do not resend.
+The message stays in its inbox and Dure retries the wake; do not resend. With
+`wake.reasonCode` `superseded_by_repeat`, the same sender sent the same Message
+again before it was read: the newer copy carries the wake, and both stay in the
+inbox. A Message's `common.sender` names who it was sent for: `agent` is the
+Agent the backend resolved from the Session the sender reported, and `label` is
+the sender's own text. Neither is an authenticated identity, so neither grants
+any authority.
 
 ## Inspect message delivery
 

@@ -112,13 +112,6 @@ export async function gitLog(project: Project, limit = 200): Promise<GitCommit[]
 }
 
 
-/** 소스 제어 드롭다운용 공용 git 액션 (실패 시 stderr 반환) */
-export async function gitAction(project: Project, args: string[]): Promise<string | null> {
-  const r = await gitExec(project, args);
-  return r.code === 0 ? null : (r.stderr || r.stdout).trim() || `exit ${r.code}`;
-}
-
-
 export type GitBranches = ProductGitBranches;
 
 /** 로컬/원격 브랜치 목록 + 현재 브랜치 */

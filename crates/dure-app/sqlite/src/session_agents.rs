@@ -4,7 +4,7 @@
 //! and a restart each replace the Session and keep the Agent. Every binding
 //! authority write records both the Session it leaves and the Session it
 //! names in `agent_runtime_session_history`, so each Session an Agent ran in
-//! keeps naming it however often it moved since. Schema 58 seeded the history
+//! keeps naming it however often it moved since. Schema 59 seeded the history
 //! from every journal that already named a Session beside its Agent. Nothing
 //! is inferred from Session or workspace names.
 use dure_app::{

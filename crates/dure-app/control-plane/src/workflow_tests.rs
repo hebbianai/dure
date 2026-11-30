@@ -71,6 +71,7 @@ mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
 mod managed_create_reconcile_tests;
+mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_session_lookup_tests;
 mod orchestration_completion_tests;
@@ -98,6 +99,7 @@ mod runtime_transition_resume_tests;
 mod schedule_runtime_tests;
 mod slack_connector_tests;
 mod slack_spawn_smoke;
+mod spawn_children_tests;
 mod spawn_destination_tests;
 mod spawn_parent_agent_tests;
 mod spawn_send_delivery_tests;
@@ -2740,6 +2742,60 @@ async fn selected_native_runtime_binding_only_accepts_its_current_authority() {
     assert_eq!(authority.binding.binding_generation, 1);
 }
 
+/// A fake `hmux-runtime` that answers a managed stop reconcile with the frame
+/// in `reconcile` and a managed stop with the frame in `stopped`, appending one
+/// `x` to `stop_calls` per stop. Each broker reads its whole request before it
+/// answers: one that exits first breaks the client's request write, which reads
+/// as an unknown stop outcome, so the stop runs again.
+fn fake_stop_runtime_script(reconcile: &Path, stop_calls: &Path, stopped: &Path) -> String {
+    format!(
+        "#!/bin/sh\ncase \"${{2:-}}\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; cat '{}';;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) cat >/dev/null; printf x >> '{}'; cat '{}';;\n  *) exit 64;;\nesac\n",
+        reconcile.display(),
+        stop_calls.display(),
+        stopped.display(),
+    )
+}
+
+#[test]
+fn the_fake_stop_runtime_reads_each_request_before_it_answers() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let root = tempfile::tempdir().unwrap();
+    let reconcile = root.path().join("reconcile");
+    let stop_calls = root.path().join("stop-calls");
+    let stopped = root.path().join("stopped");
+    fs::write(&reconcile, b"reconciled").unwrap();
+    fs::write(&stopped, b"stopped").unwrap();
+    let runtime = root.path().join("hmux-runtime");
+    write_fixture_executable(
+        &runtime,
+        fake_stop_runtime_script(&reconcile, &stop_calls, &stopped),
+    );
+    for (subcommand, answer) in [
+        (MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND, &b"reconciled"[..]),
+        (MANAGED_STOP_BROKER_SUBCOMMAND, &b"stopped"[..]),
+    ] {
+        let mut broker = Command::new(&runtime)
+            .args(["--no-autostart", subcommand])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The client writes its request after a pause here under load.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            broker.try_wait().unwrap().is_none(),
+            "{subcommand} answered before it read its request"
+        );
+        broker.stdin.take().unwrap().write_all(b"request").unwrap();
+        let output = broker.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, answer);
+    }
+    assert_eq!(fs::read(&stop_calls).unwrap(), b"x");
+}
+
 #[tokio::test]
 async fn native_credential_replacement_persists_the_advanced_successor_and_journaled_target() {
     let (root, mut state, launcher, _) =
@@ -2963,13 +3019,10 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
     write_fixture_executable(
         &hmux_runtime,
-        format!(
-            "#!/bin/sh\nif [ \"${{2:-}}\" = \"{}\" ]; then cat '{}'; exit 0; fi\nif [ \"${{2:-}}\" = \"{}\" ]; then printf x >> '{}'; cat '{}'; exit 0; fi\nexit 1\n",
-            MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-            reconcile_response_path.display(),
-            MANAGED_STOP_BROKER_SUBCOMMAND,
-            stop_calls_path.display(),
-            completed_response_path.display(),
+        fake_stop_runtime_script(
+            &reconcile_response_path,
+            &stop_calls_path,
+            &completed_response_path,
         ),
     );
     state.hmux_identity =

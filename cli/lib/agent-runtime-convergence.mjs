@@ -1,9 +1,11 @@
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import {
+  boundedString,
   findAgentPane,
   parseClientPresentation,
 } from "./client-presentation-state.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 const AGENT_RUNTIME_CONVERGENCE_SCHEMA_VERSION = 1;
 const AGENT_RUNTIME_CONVERGENCE_API_VERSION =
@@ -16,20 +18,6 @@ const GENERATION_FIELDS = Object.freeze([
   "hostInstanceId",
   "terminalEpoch",
 ]);
-const MAX_ID_BYTES = 512;
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function boundedString(value, maximum = MAX_ID_BYTES) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= maximum &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  );
-}
 
 function generation(value) {
   if (!record(value)) return null;

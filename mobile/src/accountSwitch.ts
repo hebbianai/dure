@@ -132,11 +132,6 @@ export function limitReached(
   return usage != null && usage.used_percent >= LIMIT_REACHED_PERCENT;
 }
 
-/** The account the session runs on now, as the computer reported it. */
-export function currentChoice(accounts: readonly SessionAccountChoice[]): SessionAccountChoice | undefined {
-  return accounts.find((choice) => choice.current);
-}
-
 /** The id a choice is selected by: null for the default account. */
 export function choiceId(choice: SessionAccountChoice): string | null {
   return choice.account_id ?? null;

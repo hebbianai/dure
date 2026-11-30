@@ -159,7 +159,7 @@ function parseIdentity(source) {
   return value;
 }
 
-export function probeControlPlaneIdentity(
+function probeControlPlaneIdentity(
   executablePath,
   { environment = process.env, timeoutMs = 5_000 } = {},
 ) {

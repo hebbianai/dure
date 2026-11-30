@@ -20,6 +20,4 @@ export interface WebviewDiagnostics {
   events: WebviewDiagnosticEvent[];
 }
 export const WEBVIEW_DIAGNOSTIC_CODES: readonly WebviewDiagnosticCode[];
-export const WEBVIEW_DIAGNOSTIC_SOURCES: readonly WebviewDiagnosticSource[];
-export const MAX_WEBVIEW_DIAGNOSTIC_EVENTS: 256;
 export function parseWebviewDiagnostics(value: unknown): WebviewDiagnostics | null;

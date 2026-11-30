@@ -786,9 +786,9 @@ pub struct ObserverAgentRuntimeState {
     /// older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_gate: Option<&'static str>,
-    /// Why the Host reports `input_required` itself, such as a dialog the
-    /// program shows in its terminal. Only beside `input_required`; omitted
-    /// otherwise and by older Hosts.
+    /// Why the Host reports `input_required` itself: a dialog the program
+    /// shows in its terminal, or prompts the person's unsent text holds.
+    /// Only beside `input_required`; omitted otherwise and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<&'static str>,
 }
@@ -2399,7 +2399,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
         // A reason this app does not know is a plain input wait: omitted.
         input_reason: state
             .input_reason
-            .filter(|reason| *reason == hmux_session_protocol::AgentInputReason::TerminalDialog)
+            .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
             .map(hmux_session_protocol::AgentInputReason::as_str),
     }
 }
@@ -2843,6 +2843,10 @@ mod tests {
         assert_eq!(
             projected(Some(hmux_session_protocol::AgentInputReason::TerminalDialog))["inputReason"],
             "terminal_dialog"
+        );
+        assert_eq!(
+            projected(Some(hmux_session_protocol::AgentInputReason::HeldPrompts))["inputReason"],
+            "held_prompts"
         );
         for unknown in [None, Some(hmux_session_protocol::AgentInputReason::Unknown)] {
             assert!(projected(unknown).get("inputReason").is_none());

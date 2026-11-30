@@ -15,7 +15,12 @@ function quote(value) {
   return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
-/** One SSH exec channel owns this private socket and every outstanding read. */
+/**
+ * One SSH exec channel owns this private socket and every outstanding read.
+ *
+ * @public The remote runner `githubShareRemoteCommand` sends imports this file
+ * by path and calls it by name.
+ */
 export async function serveGithubReads(root, repository) {
   const identity = lstatSync(root);
   if (!identity.isDirectory() || identity.isSymbolicLink() || (identity.mode & 0o077) !== 0)

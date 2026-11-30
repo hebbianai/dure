@@ -15,3 +15,6 @@ export function selectedCheckoutReference(worktree: SelectedCheckout): {
   head: string;
 };
 export function checkoutRegistrationMatches(worktree: SelectedCheckout, registration: unknown): boolean;
+export function validBranch(value: unknown): value is string;
+export function sanitizeWorktreeSegment(segment: string): string;
+export function worktreeDirectoryName(branch: string): string;

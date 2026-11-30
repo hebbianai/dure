@@ -105,9 +105,7 @@ export function createWindowSidebarStore(
 	return store;
 }
 
-const scope = windowSidebarScope(
-	typeof location === "undefined" ? "" : location.search,
-);
+const scope = windowSidebarScope();
 const storage = browserLocalStorage();
 const dedicatedMainState = readPresentationItem(
 	storage,

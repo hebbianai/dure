@@ -3,20 +3,12 @@ import { TerminalGlyph } from "@/components/agents/ProviderLogo";
 import { memo } from "react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HoverMenuButton } from "@/components/ui/hover-menu-button";
-import { readShortcutOverrides } from "@/components/agents/quickDispatch/useQuickDispatch";
 import { Kbd } from "@/components/ui/kbd";
 import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
-import { chordToLabels, shortcutChord } from "@/lib/settings/shortcutBindings";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { t } from "@/lib/i18n";
 import { openMobileSimulatorPanelOnDesktop } from "@/lib/workspace/dock/openMobileSimulatorPanel";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
-
-/** The chord actually bound to quick dispatch, as keycap labels. An unbound or
- *  cleared shortcut renders no keycaps rather than a stale "⌘N". */
-function quickDispatchKeys(): string[] {
-	const chord = shortcutChord("quick-dispatch", readShortcutOverrides());
-	return chord ? chordToLabels(chord) : [];
-}
 
 /** Shared menu for agent requests, agents, terminals, and the desktop browser.
  *
@@ -36,6 +28,7 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 	/** 그룹 헤더는 hover에서, Spaces 상단은 항상 트리거를 노출한다. */
 	triggerClassName?: string;
 }) {
+	const quickDispatchKeys = useShortcutKeys("quick-dispatch");
 	return (
 		<HoverMenuButton
 			title={t("spaces.desktop.addTo", { name: desktop.name })}
@@ -54,7 +47,7 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 				<Sparkles />
 				<span className="text-xs">{t("spaces.desktop.newAgentRequest")}</span>
 				<span className="ml-auto flex shrink-0 items-center gap-0.5 pl-3">
-					{quickDispatchKeys().map((key) => (
+					{quickDispatchKeys.map((key) => (
 						<Kbd key={key} size="sm">
 							{key}
 						</Kbd>

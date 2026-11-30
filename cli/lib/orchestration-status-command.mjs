@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 
 export const DEFAULT_ORCHESTRATION_STATUS_TIMEOUT_MS = 10_000;
 export const MAX_ORCHESTRATION_STATUS_TIMEOUT_MS = 10_000;
@@ -222,8 +223,7 @@ export function runOrchestrationStatusFromCli({
   try {
     if (backend !== undefined) {
       if (
-        typeof backend !== "string" ||
-        !/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(backend)
+        !isDureBackendProfileIdV1(backend)
       ) {
         throw Object.assign(new Error("backend profile selector is invalid"), {
           code: "backend_profiles_selector_invalid",

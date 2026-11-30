@@ -14,8 +14,6 @@ export interface PaneRecoveryDiagnostics {
   state: "available" | "unavailable";
   events: PaneRecoveryDiagnosticEvent[];
 }
-export const PANE_RECOVERY_DIAGNOSTIC_STAGES: readonly PaneRecoveryDiagnosticStage[];
 export const PANE_RECOVERY_UNCLASSIFIED_CODE: "unclassified";
-export const MAX_PANE_RECOVERY_DIAGNOSTIC_EVENTS: 64;
 export function isPaneRecoveryDiagnosticCode(value: unknown): value is string;
 export function parsePaneRecoveryDiagnostics(value: unknown): PaneRecoveryDiagnostics | null;

@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { backendProfileAddCommand, loadBackendProfiles, selectBackendProfile } from "./backend-profiles.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { validProjectId, validProjectPath } from "./project-contract.mjs";
+import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { boundedText } from "./contracts/wire-validation.mjs";
+import { validProjectPath } from "./project-contract.mjs";
 
 function shellWord(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -16,8 +18,7 @@ const REQUEST_OPTIONS = Object.freeze({ deadlineMs: 2500, maxResponseBytes: 16 *
 function registrableDisplayName(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
-  if (!trimmed || Buffer.byteLength(trimmed, "utf8") > 256 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
-  return trimmed;
+  return boundedText(trimmed, 256) ? trimmed : null;
 }
 
 async function resolveBackendProject(profile, path, requestBackend) {
@@ -27,7 +28,7 @@ async function resolveBackendProject(profile, path, requestBackend) {
   }, REQUEST_OPTIONS);
   const result = response.result;
   if (result?.schemaVersion !== 1 ||
-      !(result.project === null && result.root === null || validProjectId(result.project?.id) && validProjectPath(result.root))) {
+      !(result.project === null && result.root === null || isDureSlugV1(result.project?.id) && validProjectPath(result.root))) {
     return { error: "backend_projects_payload_invalid" };
   }
   return result.project === null ? { project: null, root: null } : { project: { id: result.project.id }, root: result.root };

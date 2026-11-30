@@ -6,7 +6,7 @@ import type { NotificationPreference } from "./settingsPreferences";
  * the reason when the phone or the computer could: a `PushRefusal` value, or
  * one of the phone's own `setup_pending`, `computer_unreachable` and
  * `computer_update`. `error` is the computer's own sentence. */
-export interface PushSyncOutcome {
+interface PushSyncOutcome {
   id: string;
   computer?: string;
   error: string | null;

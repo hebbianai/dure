@@ -7,13 +7,13 @@ import {
   collectAgentSpawnQuery,
   readRunConversation,
 } from "../cli/lib/agent-spawn-query.mjs";
+import { callerParent, callerSessionParent, resolveRunParent } from "../cli/lib/run-parent.mjs";
 import {
-  callerParent,
-  callerSessionParent,
+  AGENT_SPAWN_CHILDREN_CAPABILITY,
   classifyChild,
   listChildRuns,
-  resolveRunParent,
-} from "../cli/lib/run-parent.mjs";
+  readChildren,
+} from "../cli/lib/run-children.mjs";
 import { runReceiptSummary } from "../cli/lib/run-presentation.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { projectSession } from "../cli/lib/session-runtime-projection.mjs";
@@ -569,6 +569,174 @@ describe("the Run observation request", () => {
       { schemaVersion: 1, receipt: { operationId: "spawn-a" }, conversation: conversation({ attention: "maybe" }) },
     ]) {
       await expect(answer(result)).rejects.toMatchObject({ code: "runs_response_invalid" });
+    }
+  });
+});
+
+const REPORTS = [AGENT_SPAWN_PARENT_LINK_CAPABILITY, AGENT_SPAWN_CHILDREN_CAPABILITY];
+
+/** A Run as a backend with agent_spawn.children.v1 lists it. */
+const reported = (name, settlement, overrides = {}) => run(name, { settlement, ...overrides });
+
+function waitOnReported(mode, polls, adapters = {}) {
+  let elapsed = 0;
+  const read = vi.fn(async () => {
+    const poll = polls[Math.min(read.mock.calls.length - 1, polls.length - 1)];
+    return Array.isArray(poll) ? { children: poll } : poll;
+  });
+  const fallback = { listRuns: vi.fn(), querySession: vi.fn(), observeRun: vi.fn() };
+  return {
+    read, fallback,
+    result: collectWait(parseWaitArguments(["--children", mode, "--timeout", "5"]), {
+      backend: backend({ capabilities: REPORTS }), sessionBackend: null, environment: CALLER_ENV,
+      readChildren: read, ...fallback, now: () => elapsed, pause: async (ms) => { elapsed += ms; }, ...adapters,
+    }),
+  };
+}
+
+describe("dure wait --children on a backend that reports its children", () => {
+  it("settles each child where the backend says it stands, under the same state names", async () => {
+    const { result, read, fallback } = waitOnReported("all", [
+      [reported("a", { state: "working", turnCompletedCount: "0" }),
+        reported("b", { state: "unavailable", errorCode: "hmux_descriptor_timeout" })],
+      [reported("a", { state: "turn_completed", turnCompletedCount: "1" }),
+        reported("b", { state: "turn_completed", turnCompletedSequence: "9" }, { sessionId: undefined })],
+    ]);
+    const report = await result;
+    expect(report).toMatchObject({ state: "completed", exitCode: 0, target: { parent: PARENT, mode: "all" } });
+    expect(report.observation.children).toEqual([
+      { agentId: "agent-a", name: "a", operationId: "spawn-a", sessionId: "session-a", workspaceId: "workspace-a",
+        launchState: "succeeded", state: "turn_completed", turnCompletedCount: "1" },
+      { agentId: "agent-b", name: "b", operationId: "spawn-b", sessionId: null, workspaceId: "workspace-b",
+        launchState: "succeeded", state: "turn_completed", turnCompletedSequence: "9" },
+    ]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ parent: PARENT, deadlineMs: 2500 }));
+    // The CLI no longer lists every Run or reads any child itself.
+    for (const adapter of Object.values(fallback)) expect(adapter).not.toHaveBeenCalled();
+  });
+
+  it("keeps waiting through a failed reading and counts a stopped child as exited", async () => {
+    const { result } = waitOnReported("all", [
+      [reported("a", { state: "unavailable", errorCode: "hmux_descriptor_timeout" })],
+      [reported("a", { state: "stopped" })],
+    ]);
+    const report = await result;
+    expect(report).toMatchObject({ state: "completed", exitCode: 0 });
+    expect(report.observation.children[0]).toMatchObject({ state: "exited" });
+  });
+
+  it("exits 1 and names what a child that needs action waits on", async () => {
+    for (const waiting of ["input_required", "dialog_open", "held_prompts", "approval_required", "error"]) {
+      const { result } = waitOnReported("any", [[
+        reported("a", { state: "working", turnCompletedCount: "1" }),
+        reported("b", { state: waiting, turnCompletedCount: "2" }),
+      ]]);
+      const report = await result;
+      expect(report).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_children_action_required" } });
+      expect(report.observation.children[1]).toMatchObject({ state: "attention_required", attention: waiting });
+    }
+  });
+
+  it("reads a launch from the Run record and reports children it can't observe as unknown", async () => {
+    const launching = waitOnReported("all", [
+      [run("a", { launchState: "applying" })],
+      [reported("a", { state: "exited", turnCompletedCount: "1" })],
+    ]);
+    expect(await launching.result).toMatchObject({ state: "completed", exitCode: 0 });
+
+    const failed = waitOnReported("all", [[run("a", { launchState: "prompt_delivery_uncertain" })]]);
+    expect(await failed.result).toMatchObject({ state: "failed", exitCode: 1 });
+
+    const unobservable = waitOnReported("all", [[
+      run("a", { launchState: "failed" }),
+      reported("b", { state: "unobservable", turnCompletedCount: null }),
+    ]]);
+    const report = await unobservable.result;
+    expect(report).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "wait_children_unobservable" } });
+    expect(report.observation.children[1]).toMatchObject({ state: "unobservable", reason: "response_observation_missing" });
+  });
+
+  it("retries a timed-out read and reports a parent without children or a refused listing", async () => {
+    const retried = waitOnReported("all", [
+      { error: { code: "backend_transport_timeout" } },
+      [reported("a", { state: "turn_completed", turnCompletedCount: "1" })],
+    ]);
+    expect(await retried.result).toMatchObject({ state: "completed", exitCode: 0 });
+    expect(retried.read).toHaveBeenCalledTimes(2);
+
+    const none = waitOnReported("all", [[]]);
+    expect(await none.result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "wait_children_not_found" } });
+
+    const invalid = waitOnReported("all", [[]], {
+      readChildren: vi.fn(async () => { throw Object.assign(new Error("bad"), { code: "runs_response_invalid" }); }),
+    });
+    expect(await invalid.result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "runs_response_invalid" } });
+  });
+
+  it("reads each child itself on a backend without agent_spawn.children.v1", async () => {
+    const read = vi.fn();
+    const { result, listRuns } = waitFor("all", [run("a")], {
+      "session-a": [session({ activity: "waiting", turn_completed_count: "1" })],
+    }, { readChildren: read });
+    expect(await result).toMatchObject({ state: "completed", exitCode: 0 });
+    expect(read).not.toHaveBeenCalled();
+    expect(listRuns).toHaveBeenCalled();
+  });
+});
+
+describe("the children request", () => {
+  const reporting = backend({ capabilities: REPORTS });
+  const page = (runs, nextCursor = null) => ({ schemaVersion: 1, runs, nextCursor });
+  const full = Array.from({ length: 64 }, (_, index) =>
+    reported(`c${String(index).padStart(2, "0")}`, { state: "working", turnCompletedCount: "0" }));
+
+  it("asks agent_spawn.children for one parent's Runs, page by page", async () => {
+    const sent = [];
+    const pages = [page(full, full.at(-1).operationId), page([run("d", { launchState: "applying" })])];
+    const listed = await readChildren({
+      backend: reporting, parent: PARENT, deadlineMs: 900,
+      requestBackend: async (_profile, request, options) => {
+        sent.push({ request, options });
+        return { result: pages[sent.length - 1] };
+      },
+    });
+    expect(listed.children.map((child) => child.name)).toEqual([...full.map((child) => child.name), "d"]);
+    expect(sent.map(({ request }) => request.body)).toEqual([
+      { schemaVersion: 1, parent: PARENT },
+      { schemaVersion: 1, parent: PARENT, after: full.at(-1).operationId },
+    ]);
+    expect(sent[0].request).toMatchObject({
+      operation: "agent_spawn.children", requiredCapabilities: [AGENT_SPAWN_CHILDREN_CAPABILITY],
+    });
+    expect(sent[0].options.deadlineMs).toBe(900);
+
+    const chat = await readChildren({
+      backend: reporting, parent: PARENT_AGENT,
+      requestBackend: async (_profile, request) => {
+        sent.push({ request });
+        return { result: page([reported("e", { state: "working", turnCompletedSequence: null }, { parent: undefined, parentAgent: PARENT_AGENT })]) };
+      },
+    });
+    expect(chat.children).toHaveLength(1);
+    expect(sent.at(-1).request.body).toEqual({ schemaVersion: 1, parentAgent: PARENT_AGENT });
+  });
+
+  it("refuses a listing that names another parent or a malformed settlement", async () => {
+    const answer = (runs) => readChildren({
+      backend: reporting, parent: PARENT, requestBackend: async () => ({ result: page(runs) }),
+    });
+    for (const runs of [
+      [reported("a", { state: "working" }, { parent: { ...PARENT, workspaceId: "workspace-other" } })],
+      [run("a")],
+      [reported("a", { state: "working" }, { launchState: "applying" })],
+      [reported("a", { state: "finished" })],
+      [reported("a", { state: "working", extra: true })],
+      [reported("a", { state: "turn_completed", turnCompletedCount: "-1" })],
+      [reported("a", { state: "unavailable" })],
+      [reported("a", { state: "working", errorCode: "hmux_descriptor_timeout" })],
+    ]) {
+      await expect(answer(runs)).rejects.toMatchObject({ code: "runs_response_invalid" });
     }
   });
 });

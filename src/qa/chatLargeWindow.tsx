@@ -28,6 +28,10 @@ import {
 import { waitForSecondaryWindowCreation } from "@/lib/workspace/window/secondaryWindowOperation";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
 import { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
+import {
+	currentWindowRole,
+	windowRoleUrl,
+} from "@/lib/workspace/window/windowRole";
 import { startWindowSync } from "@/lib/workspace/window/windows";
 import { durableAppStorage, useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -396,9 +400,13 @@ function QaAgentPane(props: AgentPanelDockProps) {
 }
 
 export async function runChatLargeWindowProbe(): Promise<void> {
-	const params = new URLSearchParams(location.search);
-	const proof = params.get("qaChatLargeWindow");
-	if (!import.meta.env.DEV || !proof || params.has("sessionWindow")) return;
+	const proof = new URLSearchParams(location.search).get("qaChatLargeWindow");
+	if (
+		!import.meta.env.DEV ||
+		!proof ||
+		currentWindowRole().kind === "sessionWindow"
+	)
+		return;
 	const label = getCurrentWebviewWindow().label;
 	const reports = new Map<string, LargeWindowReport>();
 	const observations: LargeWindowReport[] = [];
@@ -491,7 +499,11 @@ export async function runChatLargeWindowProbe(): Promise<void> {
 			reports.delete("loaded");
 			const opened = new WebviewWindow(largeLabel, {
 				...storage,
-				url: `index.html?sessionWindow=${encodeURIComponent(AGENT_ID)}&sourceWindow=${encodeURIComponent(label)}&sourcePane=${encodeURIComponent(SOURCE_PANE_OWNER)}&qaChatLargeWindow=${encodeURIComponent(proof)}`,
+				url: `${windowRoleUrl({
+					kind: "sessionWindow",
+					agentId: AGENT_ID,
+					source: { windowLabel: label, paneOwnerId: SOURCE_PANE_OWNER },
+				})}&qaChatLargeWindow=${encodeURIComponent(proof)}`,
 				width: 1180,
 				height: 880,
 				visible: false,

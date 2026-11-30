@@ -73,7 +73,7 @@ import {
 } from "@/lib/workspace/window/windows";
 import { withdrawAgentRuntimeFromWindows } from "@/lib/workspace/window/agentRuntimeWindowMirror";
 import { useStore } from "@/store";
-import { matchesChord, shortcutChord } from "@/lib/settings/shortcutBindings";
+import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
 import { useHubSessionFile } from "@/components/hub/useHubSessionFile";
 import { useHubFileDiff } from "@/components/hub/useHubFileDiff";
 import { useHubGitStatus } from "@/components/hub/useHubGitStatus";
@@ -113,20 +113,9 @@ function useGitPoller() {
 /** Cmd/Ctrl+, → 설정 열기 (macOS 표준 관례). Sidebar가 settingsBus 요청을
  *  받아 다이얼로그를 연다. 캡처 단계 — 터미널이 키를 삼키기 전에 가로챈다. */
 function useOpenSettingsShortcut() {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // 다른 전역 단축키와 같은 해석 계층을 거친다 — 그러지 않으면 설정에서
-      // 조합을 받는 중에도 ⌘,가 발동해 다이얼로그가 다른 페이지로 넘어가고,
-      // ⌘,에 다른 명령을 지정해도 충돌로 잡히지 않는다.
-      if (!matchesChord(shortcutChord("open-settings", useStore.getState().shortcutOverrides), e)) {
-        return;
-      }
-      e.preventDefault();
-      openSettingsPage();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  useCatalogShortcuts("capture", [
+    { id: "open-settings", yieldTo: [], run: () => openSettingsPage() },
+  ]);
 }
 
 /** Design Mode 토글 (⌥⇧D) — 요소를 클릭해 HTML·CSS를 캡처한다.

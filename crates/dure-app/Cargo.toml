@@ -16,6 +16,7 @@ members = [
     "provider-profile",
     "provider-transcript",
     "session-runtime",
+    "source-control",
     "sqlite",
 ]
 resolver = "2"

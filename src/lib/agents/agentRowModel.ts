@@ -4,6 +4,7 @@
 // order, as semantic values; each client turns them into its own copy. It
 // imports no store, i18n or React, so the phone's build can share it.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { AgentHostWait } from "@/lib/agents/inputReason";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import {
 	type ProgramStatusNoticeKind,
@@ -11,8 +12,16 @@ import {
 } from "@/lib/agents/programStatus";
 import type { AgentRelationSummary } from "@/lib/agents/relations/agentRelations";
 
-/** Why the row is in a list that sorts by attention, as one semantic value. */
+/** Why the row is in a list that sorts by attention, as one semantic value.
+ * Messages the person's unsent text holds are a reason of their own, with
+ * their count: the agent asks nothing, so the row does not say it waits for
+ * input. */
 export type AgentRowStatus =
+	| { readonly [K in NamedRowStatus]: { readonly kind: K } }[NamedRowStatus]
+	| { readonly kind: "held_prompts"; readonly count: number };
+
+/** The reasons a row is listed that their name says in full. */
+type NamedRowStatus =
 	| "approval"
 	| "input"
 	| "sign_in"
@@ -41,10 +50,10 @@ export function agentRowManagedState(
 export type TerminalWaitReason = "dialog" | "permission" | "question" | "auth";
 
 /** The row's activity. It comes only from structured facts: a pending
- * approval the Host projected, a program reporting that it waits on its
- * person (with its own words when they read as words) or that it failed, or
- * the last prompt from hooks or the Chat timeline. Never terminal text.
- * `app` is the name the program's report reads by. */
+ * approval the Host projected, a program reporting that it waits on its person (with its own words when
+ * they read as words) or that it failed, or the last prompt from hooks or
+ * the Chat timeline. Never terminal text. `app` is the name the program's
+ * report reads by. */
 export type AgentRowActivity =
 	| { readonly kind: "approval"; readonly toolName: string; readonly summary?: string }
 	| {
@@ -107,9 +116,10 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 		readonly app?: string;
 		readonly message?: string;
 	};
-	/** Why the Host itself waits on the person: a dialog the program shows
-	 * in its terminal. */
-	readonly inputReason?: "terminal_dialog";
+	/** Why the Host itself waits on the person, for a row the needs-person
+	 * authority put here: a dialog the program shows in its terminal, or the
+	 * messages its unsent text holds. */
+	readonly hostWait?: AgentHostWait;
 	/** The last prompt the agent was given. */
 	readonly prompt?: string;
 }
@@ -132,7 +142,11 @@ export interface AgentRowModel extends AgentRecoveryNote {
 /** Facts that are missing stay missing: no placeholder, no "top level"
  * label, and every agent still gets a row. */
 export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
-	const status = agentRowStatus(facts.needsPerson, facts.hasResult);
+	const status = agentRowStatus(
+		facts.needsPerson,
+		facts.hasResult,
+		facts.needsPerson ? facts.hostWait : undefined,
+	);
 	const context = [facts.projectName, facts.branch, facts.spaceName].filter(
 		(value): value is string => Boolean(value),
 	);
@@ -143,7 +157,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		// A result nobody has looked at keeps the unread ring.
 		dot: {
 			state: facts.state,
-			unread: status === "result" && facts.unread !== false,
+			unread: status?.kind === "result" && facts.unread !== false,
 		},
 		...(status ? { status } : {}),
 		...(facts.sinceMs === undefined ? {} : { sinceMs: facts.sinceMs }),
@@ -174,25 +188,32 @@ export function agentRecoveryNote(
 export function agentRowStatus(
 	needsPerson: NeedsPerson | undefined,
 	result: boolean | undefined,
+	hostWait?: AgentHostWait,
 ): AgentRowStatus | undefined {
 	if (needsPerson?.reason === "unexpected_exit") {
-		return needsPerson.signIn ? "sign_in_exit" : "unexpected_exit";
+		return { kind: needsPerson.signIn ? "sign_in_exit" : "unexpected_exit" };
 	}
-	if (needsPerson) return needsPerson.reason;
-	return result ? "result" : undefined;
+	if (needsPerson?.reason === "input" && hostWait?.reason === "held_prompts") {
+		return { kind: "held_prompts", count: hostWait.count };
+	}
+	if (needsPerson) return { kind: needsPerson.reason };
+	return result ? { kind: "result" } : undefined;
 }
 
 function agentRowActivity(
 	facts: AgentRowFacts,
 	status: AgentRowStatus | undefined,
 ): AgentRowActivity | undefined {
-	if (status === "approval" && facts.approval) {
+	// The held messages are the whole of it; the status line says so.
+	if (status?.kind === "held_prompts") return undefined;
+	if (status?.kind === "approval" && facts.approval) {
 		return {
 			kind: "approval",
 			toolName: facts.approval.toolName,
 			...(facts.approval.summary ? { summary: facts.approval.summary } : {}),
 		};
 	}
+	const hostWait = facts.needsPerson ? facts.hostWait : undefined;
 	// A program's report only ever adds to a wait the authority already
 	// found; on a result it is history. A wait reads in Dure's words with the
 	// provider's name, and the program's own words follow only when they read
@@ -203,7 +224,7 @@ function agentRowActivity(
 		if (notice.message) {
 			return { kind: "program_failure", message: notice.message, ...app };
 		}
-	} else if (notice || (facts.needsPerson && facts.inputReason === "terminal_dialog")) {
+	} else if (notice || hostWait?.reason === "terminal_dialog") {
 		const message =
 			notice?.message && readableProgramMessage(notice.message)
 				? { message: notice.message }

@@ -841,6 +841,7 @@ describe("public CI change planning", () => {
     ["src/contracts/terminalStateProtocol.ts", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
     ["crates/hebbian-process-sampler/src/lib.rs", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],
     ["crates/dure-app/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
+    ["crates/dure-app/source-control/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["src/contracts/generated/extensionContracts.ts", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["cli/lib/control-plane-build-identity.json", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["src-tauri/src/lib.rs", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],

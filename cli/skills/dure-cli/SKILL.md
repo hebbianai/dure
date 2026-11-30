@@ -179,8 +179,11 @@ changed, and `error.reasonCode` says why (`agent_working`, `agent_background_wor
 `agent_attention_required`, `controller_input_pending`). For Claude,
 `error.backgroundWork` lists the background shells, monitors, subagents and
 workflows its records show still running (kind, id and description; at most
-16, with complete counts). Wait for that work,
+16, with complete counts), and `error.backgroundWork.scheduled` the session
+cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
+A recurring cron job never finishes: delete it inside the session (CronDelete
+with its id) instead of waiting.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
@@ -253,10 +256,12 @@ dure runs resume --conversation ID --provider claude --project PROJECT --json   
 ```
 
 Run the returned Apply command; it also retries after an uncertain response.
-The new Agent runs as a terminal session in the project's root folder, which
-must be where the conversation started; pass `--account` for the account that
-owns it. A conversation another session still holds is refused and that
-session keeps running.
+The new Agent runs as a terminal session in the project's root folder, or with
+`--worktree PATH` in the project's existing Git worktree rooted at PATH. That
+folder must be where the conversation started; `dure runs resume <agent-id>`
+names it for a removed Agent. Pass `--account` for the account that owns it. A
+conversation another session still holds is refused and that session keeps
+running.
 
 Keep the returned status/retry commands if a response is uncertain. Inspect first,
 then retry the exact request instead of repeating a name-based resume. Wake must

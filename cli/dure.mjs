@@ -20,6 +20,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
+import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -758,10 +759,6 @@ async function cmdDiagnostics(opts) {
   if (report.check && !report.check.passed) process.exitCode = 1;
 }
 
-function targetName(agent) {
-  return agent.kind === "ssh" ? agent.remoteTmux : agent.sessionId;
-}
-
 function localHmuxBinding(agent) {
   const binding = agent.runtimeBinding;
   return (binding?.runtime === "hmux_managed_v1" ||
@@ -1271,11 +1268,6 @@ function cmdWhoami(reg, opts) {
     return;
   }
   process.stdout.write(displayName + "\n");
-}
-
-function pad(s, n) {
-  s = s ?? "";
-  return s.length >= n ? s.slice(0, n) : s + " ".repeat(n - s.length);
 }
 
 // A blank screen is a successful read, but empty output alone cannot be told
@@ -2061,8 +2053,7 @@ async function cmdAgentSpawn(sub, opts) {
       !opts.name ||
       !idempotencyKey ||
       !dedicatedWorktree ||
-      (namedWorktree !== undefined &&
-        !/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(namedWorktree)) ||
+      (namedWorktree !== undefined && !isDureSlugV1(namedWorktree)) ||
       (opts.baseCommit !== undefined && !opts.baseCommit) ||
       (opts.branch !== undefined && !opts.branch) ||
       (opts.account !== undefined && !opts.account) ||
@@ -2463,8 +2454,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     (opts.projectSpecified && opts.pathSpecified) ||
     (opts.spaceSpecified && !opts.space) ||
     (opts.worktreeSpecified && opts.worktree !== false && !opts.worktree) ||
-    (typeof opts.worktree === "string" &&
-      !/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(opts.worktree)) ||
+    (typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree)) ||
     ((opts.baseCommit !== undefined || opts.branch !== undefined) &&
       typeof opts.worktree !== "string") ||
     (opts.setupCommand !== undefined &&
@@ -4442,7 +4432,9 @@ Options:
   --backend ID      Use a specific backend profile
   --json            Output structured JSON instead of formatted text
 
-The transcript includes conversation turns, agent responses, and tool calls.
+The transcript includes conversation turns, agent responses, and tool calls. A chat
+session that did not end cleanly shows as "Session ended" with its exit status or the
+reason Dure ended it.
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
 Backend transcripts use the agent's backend profile unless --backend is specified.`;
 
@@ -4955,7 +4947,7 @@ async function main() {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
         const backend = await sendTargetBackend(agent);
-        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle });
+        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
       sendDelivery: async (agent) => {
         const [{ sendTargetDelivery }, { performBackendProfileRequest }] = await Promise.all([

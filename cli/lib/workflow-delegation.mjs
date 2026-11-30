@@ -11,12 +11,13 @@ import {
   currentLiveHmuxSession,
   workflowCompletionErrorReport,
 } from "./workflow-completion.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 /** The bundled core workflow contribution the app's Delegate task action uses. */
 export const DELEGATE_ONCE_CONTRIBUTION_ID = "dure.core.delegate-once";
 /** Starting a worker launches a provider and delivers its prompt; the backend
  * finishes that journaled effect within its 180 s workflow deadline. */
-export const DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS = 185_000;
+const DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS = 185_000;
 export const MAX_TASK_INSTRUCTIONS_BYTES = 16 * 1024;
 
 const BINDING_DEADLINE_MS = 20_000;
@@ -45,10 +46,6 @@ const GENERATION_FIELDS = Object.freeze([
 
 function fail(code, details) {
   throw new WorkflowCompletionError(code, { details });
-}
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function utf8Bytes(value) {
@@ -107,7 +104,7 @@ export function normalizeDelegatedTask({ summary, instructions }) {
   return { summary: normalizedSummary, instructions: normalizedInstructions };
 }
 
-export function delegationIdempotency(
+function delegationIdempotency(
   idempotencyKey,
   { now = Date.now, random = () => randomBytes(8).toString("hex") } = {},
 ) {
@@ -130,7 +127,7 @@ export function delegationIdempotency(
 /** The app's Agent record names the coordinator. The registry only selects
  * the Agent; the environment and the live Session remain the generation
  * authority, and the backend binding verifies both. */
-export function registryCoordinator(registry, session) {
+function registryCoordinator(registry, session) {
   const agents =
     (registry?.state === "available" || registry?.state === "truncated") &&
     Array.isArray(registry.agents)
@@ -174,7 +171,7 @@ export function registryCoordinator(registry, session) {
   return { agentId: agent.id, displayName, worktreePath: agent.worktree };
 }
 
-export function delegationProvider(requested, coordinatorProvider) {
+function delegationProvider(requested, coordinatorProvider) {
   const providerId = requested ?? coordinatorProvider;
   if (
     typeof providerId !== "string" ||

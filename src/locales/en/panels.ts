@@ -112,8 +112,6 @@ export const panelsEnglishTranslations: Record<string, string> = {
 	"panels.browser.closeBrowser": "Close browser",
 	"panels.browser.closeConfirmation":
 		"Close this browser and all its pages? Unsaved page changes may be lost.",
-	"panels.browser.chooseBrowserHint":
-		"Open a browser or connect to one already running.",
 	"panels.browser.releaseFailed":
 		"Browser input release was not confirmed. Reconnect and check the browser before continuing.",
 	"panels.agent.toolbar.control.conversationHistory": "Conversation history",
@@ -127,12 +125,9 @@ export const panelsEnglishTranslations: Record<string, string> = {
 	"panels.agent.window.openDiff": "View diff in a new window",
 	"panels.agent.window.openSourceControl": "Open source control in a new window",
 	"panels.browser.forward": "Forward",
-	"panels.browser.openExternal": "Open in external browser (for sites that block embedding)",
 	"panels.browser.pickElement": "Pick an element",
 	"panels.browser.pickInstructions":
 		"Click an element to capture it. Enter captures the focused element; Esc cancels.",
-	"panels.browser.pickElementHint": "Pick an element — opens this page in a window and sends it to the agent",
-	"panels.browser.pickLocalhostOnly": "You can only pick on localhost pages",
 	"panels.diff.allFiles": "All files ({n})",
 	"panels.diff.comments.addAtLine": "Add at L{n}",
 	"panels.diff.comments.anchorHint": "Anchor to the diff line at the cursor (quotes the line)",

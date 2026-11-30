@@ -15,9 +15,9 @@ use crate::domain::{
     Audience, AudienceGrant, AuthorityScope, CapabilityRef, DecisionAnswer, DeliveryReceiptId,
     DispatchState, EventCursor, Generation, INTERACTION_SCHEMA_VERSION,
     IntegrationCapabilityReceipt, InteractionCommon, InteractionId, InteractionRecord,
-    InteractionTarget, MessagePurpose, ParticipantRef, ResponseSpec, Revision, RunTaskSpec,
-    RuntimeRef, SessionIdentityRef, TargetReferenceRef, ValidationError, WakeEffectRef,
-    WakeReasonCode, WorkerEndpointFence, WorkerEndpointRef, WorkerSessionGeneration,
+    InteractionSender, InteractionTarget, MessagePurpose, ParticipantRef, ResponseSpec, Revision,
+    RunTaskSpec, RuntimeRef, SessionIdentityRef, TargetReferenceRef, ValidationError,
+    WakeEffectRef, WakeReasonCode, WorkerEndpointFence, WorkerEndpointRef, WorkerSessionGeneration,
     WorkflowKindRef, validate_idempotency_key, validate_timestamp,
 };
 
@@ -185,6 +185,10 @@ pub struct OpenInteractionRequest {
     pub expected_dispatch_revision: Revision,
     pub opened_at_ms: i64,
     pub interaction: InteractionDraft,
+    /// Who the interaction is sent for. The hosting service resolves and
+    /// records it; a request that names it is refused as an unknown field.
+    #[serde(skip)]
+    pub sender: Option<InteractionSender>,
 }
 
 impl OpenInteractionRequest {
@@ -197,7 +201,9 @@ impl OpenInteractionRequest {
         let common = self.interaction.common();
         let record = match &self.interaction {
             InteractionDraft::Message { purpose, .. } => InteractionRecord::Message {
-                common: common.clone().into_record(self.opened_at_ms),
+                common: common
+                    .clone()
+                    .into_record(self.opened_at_ms, self.sender.clone()),
                 purpose: *purpose,
             },
             InteractionDraft::Decision {
@@ -205,7 +211,9 @@ impl OpenInteractionRequest {
                 reply_capability,
                 ..
             } => InteractionRecord::Decision {
-                common: common.clone().into_record(self.opened_at_ms),
+                common: common
+                    .clone()
+                    .into_record(self.opened_at_ms, self.sender.clone()),
                 response: response.clone(),
                 reply_capability: reply_capability.clone(),
                 state: crate::domain::DecisionState::Open,
@@ -216,7 +224,11 @@ impl OpenInteractionRequest {
 }
 
 impl InteractionDraftCommon {
-    pub(crate) fn into_record(self, created_at_ms: i64) -> crate::domain::InteractionCommon {
+    pub(crate) fn into_record(
+        self,
+        created_at_ms: i64,
+        sender: Option<InteractionSender>,
+    ) -> crate::domain::InteractionCommon {
         crate::domain::InteractionCommon {
             id: self.id,
             target: self.target,
@@ -226,6 +238,7 @@ impl InteractionDraftCommon {
             description_markdown: self.description_markdown,
             revision: Revision::INITIAL,
             created_at_ms,
+            sender,
         }
     }
 }
@@ -340,6 +353,22 @@ pub struct DeliveryWakeReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<WakeReasonCode>,
     pub updated_at_ms: i64,
+}
+
+/// The wake reason of a delivery whose Message a later exact repeat replaced
+/// in the same inbox (`InteractionRecord::repeats`). The Message stays unread
+/// in the inbox and is read with its repeat, which carries the wake.
+pub const SUPERSEDED_WAKE_REASON: &str = "superseded_by_repeat";
+
+impl DeliveryWakeReceipt {
+    /// Whether a later repeat of the Message carries this delivery's wake.
+    pub fn superseded(&self) -> bool {
+        self.state == DeliveryWakeState::QueuedUntilNextTurn
+            && self
+                .reason_code
+                .as_ref()
+                .is_some_and(|reason| reason.as_str() == SUPERSEDED_WAKE_REASON)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -547,6 +576,7 @@ impl CompleteDispatchRequest {
                 description_markdown: self.result_markdown.clone(),
                 revision: Revision::INITIAL,
                 created_at_ms: self.completed_at_ms,
+                sender: None,
             },
             purpose: MessagePurpose::CompletionReport,
         }

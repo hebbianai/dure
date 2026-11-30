@@ -27,6 +27,7 @@ mod agent_runtime_session_lookup;
 mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
+mod agent_spawn_children;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
@@ -70,6 +71,7 @@ pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
+mod message_sender;
 pub mod opencode_connection_driver;
 mod opencode_session_client;
 mod opencode_timeline_bridge;
@@ -573,6 +575,8 @@ struct ExactSessionMessageOpenBody {
     title: String,
     description_markdown: String,
     opened_at_ms: i64,
+    #[serde(default)]
+    sender: Option<message_sender::MessageSenderClaimV1>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -3319,6 +3323,7 @@ async fn open_exact_session_message(
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
     let worker_grant = worker_audience_grant(&context)
         .map_err(|error| error.with_disposition(BackendFailureDispositionV1::Terminal))?;
+    let sender = message_sender::resolve(state, body.sender).await?;
     let mut receipt = state
         .store
         .interaction_service()
@@ -3341,6 +3346,7 @@ async fn open_exact_session_message(
                 },
                 purpose: MessagePurpose::Update,
             },
+            sender,
         })
         .await
         .map_err(exact_message_error)?;
@@ -3892,6 +3898,9 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_spawn_api::list(&state.store, body))
                 .await
                 .map_err(Into::into)
+        }
+        agent_spawn_children::OPERATION => {
+            boxed_operation(|| agent_spawn_children::list(state, &request.body)).await
         }
         agent_spawn_parents::OPERATION => {
             let body: agent_spawn_parents::AgentSpawnParentsBodyV1 =

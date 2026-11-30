@@ -1,0 +1,257 @@
+use super::child_result_delivery_tests::{
+    ChatConversation, PARENT_SESSION, PARENT_WORKSPACE, move_child_to_chat, report_child,
+    spawn_linked_child,
+};
+use super::*;
+use dure_app::{AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1};
+
+const CHILDREN_CAPABILITY: &str = "agent_spawn.children.v1";
+
+/// Reads a parent's children as `dure wait --children` does.
+async fn children(state: &ServiceState, parent: Value) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, "parent-children", "", Value::Null);
+    wire.operation = "agent_spawn.children".into();
+    wire.expected.required_capabilities = vec![CHILDREN_CAPABILITY.into()];
+    wire.body = json!({ "schemaVersion": 1 });
+    for (field, value) in parent.as_object().unwrap() {
+        wire.body[field] = value.clone();
+    }
+    dispatch(state, &wire).await
+}
+
+fn parent_session() -> Value {
+    json!({ "parent": { "sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE } })
+}
+
+/// The one child's settlement in the parent's listing.
+async fn settlement(state: &ServiceState) -> Value {
+    let listed = children(state, parent_session()).await.unwrap();
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
+    listed["runs"][0]["settlement"].clone()
+}
+
+fn child_report_path(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> std::path::PathBuf {
+    state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", authority.binding.session_id))
+}
+
+#[tokio::test]
+async fn a_parent_reads_each_terminal_child_by_the_rule_its_messages_use() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The listing names the Run as agent_spawn.list does.
+    report_child(&state, &authority, "ready", "working", ("none", None), "0");
+    let listed = children(&state, parent_session()).await.unwrap();
+    assert_eq!(listed["nextCursor"], Value::Null);
+    let run = &listed["runs"][0];
+    assert_eq!(run["operationId"], json!(child.operation_id));
+    assert_eq!(run["agentId"], json!(child.plan.agent_id));
+    assert_eq!(run["name"], "fix-12");
+    assert_eq!(run["launchState"], "succeeded");
+    assert_eq!(
+        run["parent"],
+        json!({ "sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE })
+    );
+    assert_eq!(
+        run["settlement"],
+        json!({ "state": "working", "turnCompletedCount": "0" })
+    );
+
+    let cases = [
+        (("waiting", ("none", None), "1"), "turn_completed"),
+        (
+            ("working", ("approval_required", Some("approval-1")), "1"),
+            "approval_required",
+        ),
+        (
+            ("working", ("input_required", Some("question-1")), "1"),
+            "input_required",
+        ),
+        (("waiting", ("error", Some("error-1")), "1"), "error"),
+    ];
+    for ((activity, attention, turns), expected) in cases {
+        report_child(&state, &authority, "ready", activity, attention, turns);
+        assert_eq!(
+            settlement(&state).await,
+            json!({ "state": expected, "turnCompletedCount": turns }),
+            "{activity} {attention:?}"
+        );
+    }
+
+    // An idle provider that is still starting has not finished a turn, and
+    // a report naming a request without attention is not the Host's word.
+    let path = child_report_path(&state, &authority);
+    let rewrite = |change: &dyn Fn(&mut Value)| {
+        report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+        let mut report: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        change(&mut report);
+        fs::write(&path, report.to_string()).unwrap();
+    };
+    rewrite(&|report| report["agentRuntimeState"]["lifecycle"] = json!("starting"));
+    assert_eq!(
+        settlement(&state).await,
+        json!({ "state": "working", "turnCompletedCount": "1" })
+    );
+    rewrite(&|report| report["agentRuntimeState"]["attention_id"] = json!("attention-7"));
+    assert_eq!(
+        settlement(&state).await,
+        json!({ "state": "unavailable", "errorCode": "hmux_agent_runtime_state_mismatch" })
+    );
+
+    // A Host that reports no response state can't settle the child.
+    rewrite(&|report| {
+        report.as_object_mut().unwrap().remove("agentRuntimeState");
+    });
+    assert_eq!(
+        settlement(&state).await,
+        json!({ "state": "unobservable", "turnCompletedCount": null })
+    );
+
+    // A reading that failed is not a state of the child.
+    fs::write(&path, "{}").unwrap();
+    let unavailable = settlement(&state).await;
+    assert_eq!(unavailable["state"], "unavailable");
+    assert!(
+        unavailable["errorCode"]
+            .as_str()
+            .unwrap()
+            .starts_with("hmux_")
+    );
+
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "2");
+    assert_eq!(
+        settlement(&state).await,
+        json!({ "state": "exited", "turnCompletedCount": "2" })
+    );
+}
+
+#[tokio::test]
+async fn a_parent_reads_a_chat_child_through_its_conversation() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+        ],
+    )
+    .await;
+    assert_eq!(
+        settlement(&state).await,
+        json!({ "state": "working", "turnCompletedSequence": null })
+    );
+
+    chat.commit(
+        &state,
+        vec![
+            chat.message("answer-1", AgentTimelineMessageRoleV1::Assistant, "Fixed"),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    let finished = settlement(&state).await;
+    assert_eq!(finished["state"], "turn_completed");
+    assert!(
+        finished["turnCompletedSequence"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .is_ok()
+    );
+
+    chat.stop(&state).await;
+    assert_eq!(settlement(&state).await, json!({ "state": "stopped" }));
+}
+
+#[tokio::test]
+async fn a_parent_lists_only_its_own_runs_and_reads_only_launched_ones() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    // A Chat agent's Run that is planned but not started yet.
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let planned = preview_agent_spawn(
+        &state,
+        &authority,
+        &json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "chat-parent-child",
+            "projectId": "child-result-project",
+            "providerId": "codex",
+            "agentName": "fix-13",
+            "interactionPreference": "native_cli",
+            "worktree": { "kind": "project_root" },
+            "promptDigest": null,
+            "parentAgent": { "agentId": "agent-coordinator" },
+        }),
+    )
+    .await
+    .unwrap();
+
+    let by_session = children(&state, parent_session()).await.unwrap();
+    assert_eq!(by_session["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        by_session["runs"][0]["operationId"],
+        json!(child.operation_id)
+    );
+
+    let by_agent = children(
+        &state,
+        json!({ "parentAgent": { "agentId": "agent-coordinator" } }),
+    )
+    .await
+    .unwrap();
+    let runs = by_agent["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["operationId"], planned["receipt"]["operationId"]);
+    assert_ne!(runs[0]["launchState"], "succeeded");
+    assert!(runs[0].get("settlement").is_none());
+
+    let other = children(
+        &state,
+        json!({ "parent": { "sessionId": PARENT_SESSION, "workspaceId": "elsewhere" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(other["runs"], json!([]));
+
+    // Exactly one parent, named by valid identifiers.
+    for parent in [
+        json!({}),
+        json!({
+            "parent": { "sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE },
+            "parentAgent": { "agentId": "agent-coordinator" },
+        }),
+        json!({ "parent": { "sessionId": "not a token", "workspaceId": PARENT_WORKSPACE } }),
+        json!({ "parentAgent": { "agentId": "agent-coordinator" }, "selector": "fix-13" }),
+    ] {
+        let refused = children(&state, parent.clone()).await.unwrap_err();
+        assert_eq!(
+            refused.code, "agent_spawn_children_request_invalid",
+            "{parent}"
+        );
+    }
+}

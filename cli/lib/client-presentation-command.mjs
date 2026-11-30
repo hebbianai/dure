@@ -120,7 +120,7 @@ Use a fresh key for each new status observation; reusing a key replays the earli
 Workspace open uses the last successful target when --target is omitted.
 Without a connected app, the result is client_unavailable.`;
 
-export class ClientPresentationCommandError extends Error {
+class ClientPresentationCommandError extends Error {
   constructor(code, message, options = {}) {
     super(message, options);
     this.name = "ClientPresentationCommandError";

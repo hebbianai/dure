@@ -122,5 +122,4 @@ export const sessions: Record<string, string> = {
 	"sessions.remoteResume.title": "¿Continuar esta sesión SSH?",
 	"sessions.spawn.remoteWorktreeUnsupported": "La creación de worktrees remotos aún no está disponible. Desactívala para usar la raíz del proyecto SSH.",
 	"sessions.status.running": "en ejecución",
-	"sessions.worktree.detached": "HEAD separado",
 };

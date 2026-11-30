@@ -14,16 +14,10 @@ import { readDelegatedWorkflow } from "./workflow-completion.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CommandExit } from "./process-exit.mjs";
 import { listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
-import {
-  ACTION_REQUIRED_CHILD_STATES,
-  SETTLED_CHILD_STATES,
-  callerParent,
-  classifyChild,
-  listChildRuns,
-  registryParent,
-} from "./run-parent.mjs";
+import { callerParent, registryParent } from "./run-parent.mjs";
+import { ACTION_REQUIRED_CHILD_STATES, SETTLED_CHILD_STATES, childrenObserver } from "./run-children.mjs";
 
-export const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
+const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
   dure wait <agent-or-session> [--workspace ID] [--after-turn N --terminal-epoch ID]
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]
@@ -56,9 +50,10 @@ Without a parent argument, the parent is the agent running this command: its ter
 or the Chat agent whose tool shell runs it.
 A child is settled when it finished a turn and is idle, exited, needs input or approval,
 or its launch failed or stopped short. all waits for every child, any for the first.
-Exit 1 when a settled child needs action. A chat-runtime child is read through its
-conversation on a backend with agent_spawn.conversation_observation.v1; on an older
-backend it is unobservable.
+Exit 1 when a settled child needs action. A backend with agent_spawn.children.v1 says
+where each child stands, by the rule its result Messages use. On an older backend each
+child is read here, a chat-runtime child through its conversation with
+agent_spawn.conversation_observation.v1 and otherwise as unobservable.
 
 JSON is one dure.wait/v1 result with the target, observation and outcome.
 Unknown response results include exact inspect/resume argv in nextAction;
@@ -198,12 +193,12 @@ export async function collectWait(options, {
   registry, backend, hmuxCommand, sessionBackend = backend,
   queryMessage = queryTrackedMessage, tracking,
   querySession = collectSessionQuery, queryRun = collectAgentSpawnQuery, queryTask = readDelegatedWorkflow,
-  listRuns = listRunsWithin, observeRun = readRunConversation, environment = process.env,
+  listRuns = listRunsWithin, observeRun = readRunConversation, readChildren, environment = process.env,
   signal, now = () => performance.now(), pause = (ms) => sleep(ms, undefined, { signal }),
 } = {}) {
   const startedAt = now();
   const { subject } = options;
-  let children = null;
+  let observeChildren;
   let target = subject === "children" ? { mode: options.childrenMode } : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until } : subject === "run" ? { operationId: options.operationId }
     : subject === "task" ? { taskId: options.taskId, dispatchId: options.dispatchId, generation: options.generation }
     : { sessionId: options.query, workspaceId: options.workspaceId };
@@ -244,49 +239,31 @@ export async function collectWait(options, {
       }
     }
     const watchesConversation = subject === "response" && target.agentId !== undefined;
-    const observesConversations = backendObservesRunConversations(backend);
     if (subject === "children" && !target.parent) target = { parent: waitParent(options, registry, backend, environment), ...target };
+    if (subject === "children") {
+      observeChildren = childrenObserver({ parent: target.parent, backend, sessionBackend, hmuxCommand,
+        read: readChildren, listRuns, observeRun, querySession });
+    }
     while (!signal?.aborted) {
       const remaining = options.timeoutMs - (now() - startedAt);
       if (remaining <= 0) return result("unknown", 124, "wait_timeout", "Observation deadline reached. Query the same target; its outcome is not inferred and no execution was retried.");
       const deadlineMs = Math.max(1, Math.min(options.deadlineMs, Math.ceil(remaining)));
       if (subject === "children") {
-        // Launch states change only until each child's launch settles; the
-        // Run records are re-read while any child is still launching.
-        if (!children || children.some((run) => classifyChild(run).state === "launching")) {
-          const listed = await listChildRuns({ parent: target.parent, backend, listRuns, deadlineMs });
-          if (signal?.aborted) break;
-          if (listed.error) {
-            lastError = listed.error;
-            if (TRANSIENT_OBSERVATION_ERRORS.includes(lastError.code)) {
-              await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
-              continue;
-            }
-            return result("unknown", 2, lastError.code, "The parent's Run records are unavailable. Query the same target; nothing was retried.");
+        const observed = await observeChildren(deadlineMs);
+        if (signal?.aborted) break;
+        if (observed.error) {
+          lastError = observed.error;
+          if (TRANSIENT_OBSERVATION_ERRORS.includes(lastError.code)) {
+            await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
+            continue;
           }
-          lastError = undefined;
-          children = listed.children;
+          return result("unknown", 2, lastError.code, "The parent's Run records are unavailable. Query the same target; nothing was retried.");
         }
-        if (children.length === 0) {
+        lastError = undefined;
+        const states = observed.children;
+        if (states.length === 0) {
           return result("unknown", 2, "wait_children_not_found", "No Run records name this agent as their parent. Runs started with --no-parent, by an older Dure, or on another backend are not linked.");
         }
-        const states = await Promise.all(children.map(async (run) => {
-          const launched = run.launchState === "succeeded";
-          // The backend names the chat conversation a child runs on now;
-          // any other child is read through its terminal Session.
-          const conversation = launched && observesConversations
-            ? await observeRun({ backend, operationId: run.operationId, deadlineMs })
-              .catch((error) => ({ state: "unavailable", errorCode: error.code ?? "wait_observation_failed" }))
-            : undefined;
-          const observed = conversation || !launched || typeof run.sessionId !== "string"
-            ? undefined
-            : await querySession({ action: "show", sessionId: run.sessionId, workspaceId: run.workspaceId, hmuxCommand, backend: sessionBackend, deadlineMs })
-              .catch((error) => ({ error: { code: error.code ?? "wait_observation_failed" } }));
-          return { agentId: run.agentId, name: run.name, operationId: run.operationId,
-            sessionId: run.sessionId ?? null, workspaceId: run.workspaceId, launchState: run.launchState,
-            ...classifyChild(run, observed, conversation) };
-        }));
-        if (signal?.aborted) break;
         observation = { children: states };
         const settled = states.filter((child) => SETTLED_CHILD_STATES.has(child.state));
         if (target.mode === "any" ? settled.length > 0 : settled.length === states.length) {

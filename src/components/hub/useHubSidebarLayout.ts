@@ -38,6 +38,7 @@
 
 import { normalizeDiffBadge } from "@/lib/scm/status/diffBadges";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
+import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
@@ -194,7 +195,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					notificationsMuted: agentNotificationsMuted(agent),
 					continuesAtMs: recoveryWaits[agent.id],
 					switchingAccount: switchingAccount[agent.id],
-					terminalDialog: runtimeStates[agent.sessionId]?.inputReason === "terminal_dialog",
+					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
 				}, diffBadges[agent.id] ? normalizeDiffBadge(diffBadges[agent.id]) : undefined,
 				sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
 			};
@@ -221,7 +222,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					// The backend's wait itself, not the row's words for it.
 					continuesAtMs: agent && recoveryWaits[agent.id],
 					switchingAccount: agent && switchingAccount[agent.id],
-					terminalDialog: agent !== undefined && runtimeStates[agent.sessionId]?.inputReason === "terminal_dialog",
+					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
 				}, space.agentId && diffBadges[space.agentId] ? normalizeDiffBadge(diffBadges[space.agentId]) : undefined,
 				agent && sessionAccountSummary(agent, accounts),
 				agent && agentRelation(relations, shells, agent.id)),

@@ -2,7 +2,8 @@ import { formatBackgroundWork } from "./background-work-summary.mjs";
 
 /** Guidance for an `agent_runtime_source_busy` refusal. The backend sends a
  * typed `reasonCode` naming its Host evidence and, when the provider's records
- * show it, the background work still running; this CLI owns the copy.
+ * show it, the background work still running or scheduled; this CLI owns the
+ * copy.
  * The refusal happens before admission, so nothing was stopped or switched
  * and the same exact command can be retried once the session is idle. */
 const REASONS = {
@@ -16,6 +17,11 @@ const REASONS = {
 };
 
 const BACKGROUND_REASONS = new Set(["agent_working", "agent_background_work"]);
+
+// A recurring cron job never finishes, so waiting does not help.
+const SCHEDULED_GUIDANCE = "A scheduled cron job keeps the session busy until its last run, " +
+  "and the restart would drop it: to continue now, delete it inside the session " +
+  "(Claude Code's CronDelete takes the id listed below).";
 
 /** An error code for text output, with its typed reason when one was sent. */
 export function refusalLabel(error) {
@@ -36,7 +42,7 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile) {
     : error;
 }
 
-export function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork } = {}) {
+function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork } = {}) {
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
     "Nothing was stopped or switched.",
@@ -46,5 +52,6 @@ export function sourceBusyMessage({ reasonCode, providerId, interactionProfile, 
       BACKGROUND_REASONS.has(reasonCode) ? [
       "In Claude Code, exiting stops its background tasks, and \"Move to background and exit\" keeps the conversation running without a pane on the current account.",
     ] : []),
+    ...(backgroundWork?.scheduled?.length ? [SCHEDULED_GUIDANCE] : []),
   ].join(" "), ...(backgroundWork ? formatBackgroundWork(backgroundWork) : [])].join("\n");
 }

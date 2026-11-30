@@ -13,6 +13,7 @@ import {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
+import { hostWaitOf } from "@/lib/agents/inputReason";
 import {
 	conversationPresentationRevision,
 	conversationPrompt,
@@ -139,7 +140,7 @@ export function useAgentRowFacts(
 		...(notice.app ? { app: programStatusAppLabel(notice.app) } : {}),
 		...(notice.message ? { message: notice.message } : {}),
 	};
-	const inputReason = waiting && running ? runtime.inputReason : undefined;
+	const hostWait = waiting ? hostWaitOf(runtime) : undefined;
 	const approval =
 		placement.needsPerson?.reason === "approval"
 			? pendingApproval(runtime)?.request
@@ -152,7 +153,7 @@ export function useAgentRowFacts(
 		...(path.length > 0 ? { path } : {}),
 		...(managed ? { managed } : {}),
 		...(programNotice ? { programNotice } : {}),
-		...(inputReason ? { inputReason } : {}),
+		...(hostWait ? { hostWait } : {}),
 		...(approval
 			? {
 					approval: {

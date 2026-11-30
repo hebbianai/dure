@@ -1,4 +1,5 @@
-import { asRecord } from "@/lib/payloadGuards";
+import { isDecimalU64 } from "@/lib/decimalString";
+import { asRecord, safeOpaqueId } from "@/lib/payloadGuards";
 
 export interface HmuxManagedGenerationV1 {
 	runnerPrincipal: string;
@@ -8,8 +9,6 @@ export interface HmuxManagedGenerationV1 {
 	terminalEpoch: string;
 }
 
-const MAX_U64 = 18_446_744_073_709_551_615n;
-const SAFE_OPAQUE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 const generationFields = {
 	runnerPrincipal: true,
 	runnerInstance: true,
@@ -29,17 +28,6 @@ export interface ExactHmuxManagedSessionV1<ProviderId extends string = string>
 	providerId: ProviderId;
 }
 
-function decimalU64(value: unknown, nonZero = false): value is string {
-	if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) {
-		return false;
-	}
-	return (!nonZero || value !== "0") && BigInt(value) <= MAX_U64;
-}
-
-function safeOpaqueId(value: unknown): value is string {
-	return typeof value === "string" && SAFE_OPAQUE_ID.test(value);
-}
-
 export function parseHmuxManagedGenerationV1(
 	value: unknown,
 ): HmuxManagedGenerationV1 | undefined {
@@ -48,7 +36,7 @@ export function parseHmuxManagedGenerationV1(
 		!candidate ||
 		!safeOpaqueId(candidate.runnerPrincipal) ||
 		!safeOpaqueId(candidate.runnerInstance) ||
-		!decimalU64(candidate.channelEpoch, true) ||
+		!isDecimalU64(candidate.channelEpoch, { nonZero: true }) ||
 		!safeOpaqueId(candidate.hostInstanceId) ||
 		!safeOpaqueId(candidate.terminalEpoch)
 	) {

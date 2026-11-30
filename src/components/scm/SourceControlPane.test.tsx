@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   gitAvailability: vi.fn(),
   gitExec: vi.fn(),
   gitInfo: vi.fn(),
-  gitAction: vi.fn(),
   gitLog: vi.fn(),
   gitBranches: vi.fn(),
   openSourceControlWindow: vi.fn(),
@@ -28,7 +27,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(), message: vi.fn()
 vi.mock("@/lib/scm/history/git", () => ({
   gitExec: mocks.gitExec,
   gitInfo: mocks.gitInfo,
-  gitAction: mocks.gitAction,
   gitLog: mocks.gitLog,
   gitBranches: mocks.gitBranches,
 }));
@@ -204,6 +202,28 @@ describe("SourceControlPane — 시안 2391:49612", () => {
         ["commit", "-m", "fix: 무언가"],
       ),
     );
+  });
+
+  it("syncs by a fast-forward pull, then a push, and says under the card why the pull was refused", async () => {
+    mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 1, files: [] });
+    mocks.gitExec.mockImplementation(async (_project, args: string[]) =>
+      args[0] === "pull"
+        ? { stdout: "", stderr: "fatal: Not possible to fast-forward, aborting.\n", code: 128 }
+        : args[0] === "push"
+          ? { stdout: "", stderr: " ! [rejected] main -> main (non-fast-forward)\n", code: 1 }
+          : { stdout: "/repo\n", stderr: "", code: 0 },
+    );
+    render(<SourceControlPane ctxOverride={focus} />);
+    const sync = (await screen.findByText("변경 내용 동기화")).closest("button");
+    if (!sync) throw new Error("기본 버튼을 찾지 못했습니다");
+
+    fireEvent.click(sync);
+
+    // Only the pull's failure, as on main: the refused push is #1087.
+    const failure = await screen.findByText(/Not possible to fast-forward/);
+    expect(failure.textContent).toBe("fatal: Not possible to fast-forward, aborting.");
+    const runs = mocks.gitExec.mock.calls.map(([, args]) => args.join(" "));
+    expect(runs.slice(runs.indexOf("pull --ff-only"))).toEqual(["pull --ff-only", "push"]);
   });
 
   it("분할선을 콘텐츠보다 크게 끌 수 없고, 더블클릭이 자동 높이로 되돌린다", async () => {

@@ -19,12 +19,12 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
 import {
-  gitAction,
   gitBranches,
   gitLog,
   type GitBranches,
   type GitCommit,
 } from "@/lib/scm/history/git";
+import { checkoutBranch, gitFailure, syncBranch } from "@/lib/scm/desktopGit";
 import { computeGraph, LANE_COLORS, type GraphRow } from "@/lib/scm/history/gitGraph";
 import { groupGitRefBadges } from "@/lib/scm/history/gitRefs";
 import {
@@ -223,17 +223,12 @@ export function CommitGraph({
 
   /** 브랜치 체크아웃 (원격이면 로컬 트래킹 브랜치로) */
   const checkout = async (name: string) => {
-    const args = name.startsWith("origin/")
-      ? ["checkout", "-B", name.replace(/^origin\//, ""), "--track", name]
-      : ["checkout", name];
-    setActionErr(await gitAction(project, args));
+    setActionErr(gitFailure(await checkoutBranch(project, name)));
     await load();
   };
-  /** pull --ff-only 후 push */
   const sync = async () => {
-    const e1 = await gitAction(project, ["pull", "--ff-only"]);
-    const e2 = await gitAction(project, ["push"]);
-    setActionErr(e2 || e1);
+    const failures = await syncBranch(project);
+    setActionErr(failures.push ?? failures.pull);
     await load();
   };
   /** HEAD(그래프 최상단) 커밋으로 스크롤 */

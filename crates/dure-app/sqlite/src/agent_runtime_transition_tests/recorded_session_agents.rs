@@ -200,7 +200,7 @@ async fn every_session_a_lead_was_moved_through_still_names_it() {
 }
 
 /// Review of #1062: a lead that already moved before the upgrade to schema
-/// 58 sits on a Session nothing but the old journals name. After two more
+/// 59 sits on a Session nothing but the old journals name. After two more
 /// restarts the rehost receipt no longer names its earlier Sessions, so the
 /// migration must have seeded them into the history.
 #[tokio::test]

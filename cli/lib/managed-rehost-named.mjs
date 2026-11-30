@@ -1,8 +1,9 @@
 import { loadSessionClientProjection } from "./client-registry.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import {
   BACKEND_RECOVERY, collectManagedRehostPreview, formatManagedRecoveryCommands, formatNameCandidates,
-  formatRecoveryOutcome, managedRehostFinishCommand, rehostCommandLine,
+  formatRecoveryOutcome, managedRehostFinishCommand,
 } from "./managed-rehost-preview.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -14,7 +15,7 @@ import { ManagedRuntimeRecoveryIncompleteError, wakeManagedRuntime } from "./man
 export const MANAGED_REHOST_RUNNING_GUIDANCE =
   "Hmux is still applying this rehost; nothing new was submitted. Run Finish to wait for it again and publish it once, or check Status until it reports completed, then run Publish once. Do not start another operation.";
 
-export const REHOST_FINISH_HELP =
+const REHOST_FINISH_HELP =
   "dure hmux rehost finish <agent-id> --from-session <original-session-id> --workspace ID --operation-id ID --confirm-restart [--backend ID] [--json]";
 
 /** Still applying is neither finished nor failed (sysexits EX_TEMPFAIL), so a
@@ -221,10 +222,10 @@ export async function runManagedRehostFinish(opts, resolveBackend, command) {
         ? ["Publication is unconfirmed. Retry publication only; the native rehost already completed."]
         : []),
       ...(report.ok ? [] : [
-        `Finish: ${rehostCommandLine(["hmux", "rehost", "finish", report.agentId, "--from-session", ...identity,
+        `Finish: ${dureCommandLine(["hmux", "rehost", "finish", report.agentId, "--from-session", ...identity,
           "--confirm-restart", ...(opts.backend ? ["--backend", opts.backend] : []), "--json"])}`,
-        `Status: ${rehostCommandLine(["hmux", "rehost", "status", ...identity, "--json"])}`,
-        `Publish: ${rehostCommandLine(["hmux", "rehost", "publish", report.agentId, "--from-session", ...identity,
+        `Status: ${dureCommandLine(["hmux", "rehost", "status", ...identity, "--json"])}`,
+        `Publish: ${dureCommandLine(["hmux", "rehost", "publish", report.agentId, "--from-session", ...identity,
           ...(opts.backend ? ["--backend", opts.backend] : []), "--json"])}`,
       ]),
     ]),

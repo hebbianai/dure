@@ -39,8 +39,6 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 import {
-	initialAgentSessionWindowId,
-	initialAgentSessionSourceWindowLabel,
 	isMainWindow,
 	openAgentSessionWindow,
 	openDesktopWindow,
@@ -49,6 +47,7 @@ import {
 	restoreWindowAfterSecondaryClose,
 } from "@/lib/workspace/window/windows";
 import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
+import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import {
 	SECONDARY_WINDOW_EVENT_TIMEOUT_MS,
 	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
@@ -171,8 +170,11 @@ describe("popout creation acknowledgement", () => {
 describe("agent session secondary window", () => {
 	it("classifies the URL as a secondary window", () => {
 		window.history.replaceState({}, "", "/?sessionWindow=agent-1");
-		expect(initialAgentSessionWindowId()).toBe("agent-1");
-		expect(initialAgentSessionSourceWindowLabel()).toBe("main");
+		expect(currentWindowRole()).toEqual({
+			kind: "sessionWindow",
+			agentId: "agent-1",
+			source: { windowLabel: "main" },
+		});
 		expect(isMainWindow()).toBe(false);
 	});
 
@@ -234,7 +236,13 @@ describe("agent session secondary window", () => {
 			"",
 			"/?sessionWindow=agent-2&sourceWindow=win-workspace-2&sourcePane=desktop-2%3Aagent%3Aagent-2",
 		);
-		expect(initialAgentSessionSourceWindowLabel()).toBe("win-workspace-2");
+		expect(currentWindowRole()).toMatchObject({
+			kind: "sessionWindow",
+			source: {
+				windowLabel: "win-workspace-2",
+				paneOwnerId: "desktop-2:agent:agent-2",
+			},
+		});
 	});
 
 	it("focuses an existing Agent window instead of creating another observer", async () => {

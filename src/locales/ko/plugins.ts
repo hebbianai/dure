@@ -31,7 +31,6 @@ export const plugins: Record<string, string> = {
 
 	"plugins.slack.teamServer": "팀 서버",
 	"plugins.slack.teamServerHint": "팀에서 사용하는 서버를 선택하세요. Slack 연결과 작업을 함께 사용합니다.",
-	"plugins.slack.thisComputer": "이 컴퓨터",
 	"plugins.slack.teamTasks": "팀 작업",
 	"plugins.slack.teamTasksHint": "여기서나 Slack에서 같은 일을 이어가세요. 프로젝트의 서버와 계정으로 실행합니다.",
 	"plugins.slack.taskExecutionServer": "실행 서버",

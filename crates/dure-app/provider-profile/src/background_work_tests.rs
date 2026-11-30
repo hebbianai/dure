@@ -559,3 +559,154 @@ fn a_replaced_file_is_read_again() {
         ["b3"]
     );
 }
+
+fn cron(session: &mut Session, at: u64, id: &str, job: &str, schedule: &str, recurring: bool) {
+    session
+        .tool_use(
+            at,
+            id,
+            "CronCreate",
+            json!({"cron":schedule,"prompt":"Check the deploy secret-prompt","recurring":recurring}),
+        )
+        .tool_result(
+            at + 10,
+            id,
+            json!({"id":job,"humanSchedule":schedule,"recurring":recurring,"durable":false,"nextFireAt":at + 60_000}),
+        );
+}
+
+fn fire(session: &mut Session, at: u64, job: &str) {
+    session.push(json!({"type":"system","subtype":"scheduled_task_fire","timestamp":iso(at),"content":"Running scheduled task","taskId":job,"cron":"7 * * * *","prompt":"Check the deploy secret-prompt"}));
+}
+
+fn scheduled(session: &Session, since: Option<u64>, now: u64) -> Vec<ScheduledPrompt> {
+    session.write();
+    read_claude_scheduled_prompts_at(&session.file, since, now, &Limits::default())
+}
+
+#[test]
+fn a_session_cron_job_is_scheduled_until_it_is_deleted() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-cron", "e5a8992b", "7 * * * *", true);
+    assert_eq!(
+        scheduled(&s, None, T0 + 60_000),
+        [ScheduledPrompt {
+            id: "e5a8992b".into(),
+            schedule: Some("7 * * * *".into()),
+            recurring: true,
+            created_unix_ms: T0,
+        }]
+    );
+    // A scheduled prompt is not running work: the chat line stays empty.
+    assert_eq!(s.read(None, T0 + 60_000), BackgroundWorkList::default());
+    fire(&mut s, T0 + 120_000, "e5a8992b");
+    assert_eq!(
+        scheduled(&s, None, T0 + 130_000).len(),
+        1,
+        "recurring jobs survive firing"
+    );
+    s.tool_use(
+        T0 + 200_000,
+        "tu-delete",
+        "CronDelete",
+        json!({"id":"e5a8992b"}),
+    );
+    assert!(scheduled(&s, None, T0 + 210_000).is_empty());
+}
+
+#[test]
+fn a_one_shot_cron_job_ends_when_it_fires() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    cron(
+        &mut s,
+        T0 + 1_000,
+        "tu-every",
+        "6933d91e",
+        "13 8-23 * * *",
+        true,
+    );
+    let ids = |list: Vec<ScheduledPrompt>| list.into_iter().map(|p| p.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(scheduled(&s, None, T0 + 2_000)),
+        ["6933d91e", "d6a2387a"]
+    );
+    fire(&mut s, T0 + 60_000, "d6a2387a");
+    assert_eq!(ids(scheduled(&s, None, T0 + 61_000)), ["6933d91e"]);
+}
+
+#[test]
+fn jobs_from_an_earlier_process_and_expired_recurring_jobs_are_not_listed() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-old", "0ld0ld00", "7 * * * *", true);
+    cron(&mut s, T0 + 50_000, "tu-new", "4e4e4e4e", "9 * * * *", true);
+    let since = Some(T0 + 10_000);
+    assert_eq!(scheduled(&s, since, T0 + 60_000)[0].id, "4e4e4e4e");
+    assert_eq!(scheduled(&s, since, T0 + 60_000).len(), 1);
+    // Claude Code deletes a recurring job seven days after it was created.
+    let expired = T0 + 50_000 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS;
+    assert!(scheduled(&s, since, expired).is_empty());
+}
+
+#[test]
+fn a_compaction_carry_lists_jobs_created_before_the_read_window() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-early", "ea41e4e1", "7 * * * *", true);
+    for i in 0..200 {
+        s.push(json!({"type":"assistant","timestamp":iso(T0 + 100 + i),"message":{"id":format!("f{i}"),"content":[{"type":"text","text":"padding ".repeat(20)}]}}));
+    }
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 1_000),"attachment":{"type":"session_cron_carry","tasks":[
+        {"id":"ea41e4e1","cron":"7 * * * *","prompt":"Check the deploy secret-prompt","createdAt":T0,"recurring":true},
+        {"id":"de1e7ed0","cron":"9 * * * *","prompt":"Gone","createdAt":T0 + 10,"recurring":true}
+    ]}}));
+    s.tool_use(
+        T0 + 2_000,
+        "tu-delete",
+        "CronDelete",
+        json!({"id":"de1e7ed0"}),
+    );
+    cron(
+        &mut s,
+        T0 + 3_000,
+        "tu-late",
+        "1a7e1a7e",
+        "11 * * * *",
+        false,
+    );
+    s.write();
+    let limits = Limits {
+        main_bytes: 8 * 1024,
+        ..Limits::default()
+    };
+    let list = read_claude_scheduled_prompts_at(&s.file, None, T0 + 4_000, &limits);
+    assert_eq!(
+        list,
+        [
+            ScheduledPrompt {
+                id: "1a7e1a7e".into(),
+                schedule: Some("11 * * * *".into()),
+                recurring: false,
+                created_unix_ms: T0 + 3_000,
+            },
+            ScheduledPrompt {
+                id: "ea41e4e1".into(),
+                schedule: Some("7 * * * *".into()),
+                recurring: true,
+                created_unix_ms: T0,
+            },
+        ]
+    );
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert!(!encoded.contains("secret-prompt"), "{encoded}");
+}
+
+#[test]
+fn a_cron_job_without_the_expected_result_fields_is_left_out() {
+    let mut s = Session::new();
+    // A refused call has no job id; a result without `recurring` is unfamiliar.
+    s.tool_use(T0, "tu-1", "CronCreate", json!({"cron":"7 * * * *","prompt":"p"}))
+        .push(json!({"type":"user","timestamp":iso(T0 + 5),"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-1","content":"Too many jobs","is_error":true}]},"toolUseResult":"Error: too many jobs"}))
+        .tool_use(T0 + 10, "tu-2", "CronCreate", json!({"cron":"9 * * * *","prompt":"p"}))
+        .tool_result(T0 + 20, "tu-2", json!({"id":"abcdef12"}));
+    assert!(scheduled(&s, None, T0 + 1_000).is_empty());
+}

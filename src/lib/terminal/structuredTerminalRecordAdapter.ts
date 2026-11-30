@@ -1,9 +1,11 @@
 import { parseAgentProgress } from "@/lib/agents/agentProgress";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parseHeldPrompts } from "@/lib/agents/heldPrompts";
+import { parseInputReason } from "@/lib/agents/inputReason";
 import { parseStartupGate } from "@/lib/agents/startupGate";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
+import { isCanonicalDecimalString } from "@/lib/decimalString";
 import {
 	isRetryDirective,
 	StructuredTerminalAttachRetiredError,
@@ -399,18 +401,12 @@ function validateAdapterRecord(
 	throw new Error("adapter record kind is unsupported");
 }
 
-const DECIMAL_U64 = /^(?:0|[1-9]\d*)$/;
-const NONZERO_DECIMAL_U64 = /^[1-9]\d*$/;
-
 function validateAgentIdentity(value: unknown): HmuxAgentIdentity {
 	if (!isObject(value)) throw new Error("agent identity is missing");
 	if (typeof value.terminalEpoch !== "string" || !value.terminalEpoch) {
 		throw new Error("agent identity terminal epoch is invalid");
 	}
-	if (
-		typeof value.observedThroughOutputSeq !== "string" ||
-		!DECIMAL_U64.test(value.observedThroughOutputSeq)
-	) {
+	if (!isCanonicalDecimalString(value.observedThroughOutputSeq)) {
 		throw new Error("agent identity output sequence is invalid");
 	}
 	const agent =
@@ -436,10 +432,7 @@ function validateWorkingDirectory(value: unknown): HmuxWorkingDirectory {
 	if (typeof value.terminalEpoch !== "string" || !value.terminalEpoch) {
 		throw new Error("working directory terminal epoch is invalid");
 	}
-	if (
-		typeof value.observedThroughOutputSeq !== "string" ||
-		!DECIMAL_U64.test(value.observedThroughOutputSeq)
-	) {
+	if (!isCanonicalDecimalString(value.observedThroughOutputSeq)) {
 		throw new Error("working directory output sequence is invalid");
 	}
 	if (typeof value.path !== "string" || !value.path) {
@@ -465,16 +458,10 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 	if (typeof value.terminalEpoch !== "string" || !value.terminalEpoch) {
 		throw new Error("agent runtime terminal epoch is invalid");
 	}
-	if (
-		typeof value.revision !== "string" ||
-		!NONZERO_DECIMAL_U64.test(value.revision)
-	) {
+	if (!isCanonicalDecimalString(value.revision, { nonZero: true })) {
 		throw new Error("agent runtime revision is invalid");
 	}
-	if (
-		typeof value.observedThroughOutputSeq !== "string" ||
-		!DECIMAL_U64.test(value.observedThroughOutputSeq)
-	) {
+	if (!isCanonicalDecimalString(value.observedThroughOutputSeq)) {
 		throw new Error("agent runtime output sequence is invalid");
 	}
 	if (
@@ -505,8 +492,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 	}
 	if (
 		value.turnCompletedCount !== undefined &&
-		(typeof value.turnCompletedCount !== "string" ||
-			!DECIMAL_U64.test(value.turnCompletedCount))
+		!isCanonicalDecimalString(value.turnCompletedCount)
 	) {
 		throw new Error("agent runtime completion count is invalid");
 	}
@@ -538,6 +524,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 			? parseHeldPrompts(value.heldPrompts)
 			: undefined;
 	const startupGate = parseStartupGate(value);
+	const inputReason = parseInputReason(value, heldPrompts);
 	return {
 		terminalEpoch: value.terminalEpoch,
 		revision: value.revision,
@@ -560,10 +547,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 		...(approvalRequest ? { approvalRequest } : {}),
 		...(heldPrompts ? { heldPrompts } : {}),
 		...(startupGate ? { startupGate } : {}),
-		...(value.attention === "input_required" &&
-		value.inputReason === "terminal_dialog"
-			? { inputReason: "terminal_dialog" as const }
-			: {}),
+		...(inputReason ? { inputReason } : {}),
 	};
 }
 

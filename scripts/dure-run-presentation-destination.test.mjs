@@ -3,13 +3,12 @@ import {
   RUN_PARENT_AGENT_PRESENTATION_CAPABILITY,
   RUN_PARENT_PRESENTATION_CAPABILITY,
   RUN_START_ORDER_PRESENTATION_CAPABILITY,
-  managedRunPresentationRequest,
   presentAgentRunRuntime,
   RUN_PANE_FAILED_EXIT_CODE,
   registerAgentRunInBackground,
   runCommandExitCode,
+  runPresentationRequest,
   runReceiptSummary,
-  structuredRunPresentationRequest,
 } from "../cli/lib/run-presentation.mjs";
 import {
   adoptExistingCheckout,
@@ -20,9 +19,10 @@ import {
 } from "./fixtures/agent-spawn-receipts.mjs";
 
 describe.each([
-  ["native", succeededNativeReceipt, managedRunPresentationRequest],
-  ["structured", succeededStructuredReceipt, structuredRunPresentationRequest],
-])("%s Run destination projection", (_name, makeReceipt, project) => {
+  ["native", succeededNativeReceipt, { runtime: "hmux_managed_v1" }],
+  ["structured", succeededStructuredReceipt, { interactionProfile: "structured_protocol" }],
+])("%s Run destination projection", (_name, makeReceipt, runtimeShape) => {
+  const project = runPresentationRequest;
   const options = (receipt) => ({
     report: { kind: "dure.agent_spawn.apply", receipt },
     target: { state: "requested", spaceId: "space-a", windowLabel: "main" },
@@ -102,6 +102,10 @@ describe.each([
       expect(fixture.fetchImpl).toHaveBeenCalledOnce();
     },
   );
+
+  it("projects the request for the Run's own runtime", () => {
+    expect(project(options(makeReceipt()))).toMatchObject(runtimeShape);
+  });
 
   it("sends the backend's actual checkout root to the client", () => {
     const receipt = makeReceipt();
