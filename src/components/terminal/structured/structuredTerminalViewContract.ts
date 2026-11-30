@@ -25,7 +25,6 @@ export interface StructuredTerminalViewProps extends TerminalKillActionProps {
 	readonly inputDisabled?: boolean;
 	readonly paneApi?: IDockviewPanelProps["api"];
 	readonly presentationRole?: TerminalPresentationRole;
-	readonly ensure?: (columns: number, rows: number) => Promise<unknown>;
 	readonly onSplit?: (direction: "right" | "below") => void;
 	readonly onRemoteManagedStarted?: (
 		marker: RemoteHmuxManagedStartedMarkerV1,

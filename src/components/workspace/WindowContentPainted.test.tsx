@@ -7,7 +7,6 @@ import { installBootSplash } from "@/lib/workspace/boot/bootSplash";
 import {
 	resetWindowBootForTest,
 	WINDOW_CONTENT_PAINTED_EVENT,
-	windowContentPainted,
 } from "@/lib/workspace/boot/windowBootState";
 
 afterEach(() => {
@@ -32,8 +31,8 @@ describe("WindowContentPainted", () => {
 				</>,
 			);
 			// Not at commit: only after the frame that shows the root.
-			expect(windowContentPainted()).toBe(false);
-			await vi.waitFor(() => expect(windowContentPainted()).toBe(true));
+			expect(heard).not.toHaveBeenCalled();
+			await vi.waitFor(() => expect(heard).toHaveBeenCalledOnce());
 			view.rerender(
 				<>
 					<p>session window updated</p>
@@ -49,15 +48,21 @@ describe("WindowContentPainted", () => {
 
 	it("still ends the boot when the root's content fails inside its boundary", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => {});
-		render(
-			<>
-				<AppErrorBoundary label="session-window">
-					<Broken />
-				</AppErrorBoundary>
-				<WindowContentPainted />
-			</>,
-		);
-		await vi.waitFor(() => expect(windowContentPainted()).toBe(true));
+		const heard = vi.fn();
+		document.addEventListener(WINDOW_CONTENT_PAINTED_EVENT, heard);
+		try {
+			render(
+				<>
+					<AppErrorBoundary label="session-window">
+						<Broken />
+					</AppErrorBoundary>
+					<WindowContentPainted />
+				</>,
+			);
+			await vi.waitFor(() => expect(heard).toHaveBeenCalledOnce());
+		} finally {
+			document.removeEventListener(WINDOW_CONTENT_PAINTED_EVENT, heard);
+		}
 	});
 
 	it("removes a boot splash that a non-workspace window started", async () => {

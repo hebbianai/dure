@@ -19,8 +19,6 @@ import {
 } from "@/lib/workspace/clientViewState";
 import {
 	type ClientViewStateSync,
-	type ClientViewSyncPhase,
-	type ClientViewSyncSnapshot,
 	createClientViewStateSync,
 } from "@/lib/workspace/clientViewStateSync";
 import {
@@ -48,37 +46,6 @@ interface DockviewSubscription {
 interface ClientViewDockview {
 	activePanel?: { id: string; params?: unknown };
 	onDidActivePanelChange?(listener: () => void): DockviewSubscription;
-}
-
-export interface DureClientViewSyncHealth {
-	viewId: string;
-	phase: ClientViewSyncPhase;
-	dirty: boolean;
-	revision: number;
-	lastErrorKind?: string;
-	conflictingFields: string[];
-}
-
-const healthByView = new Map<string, DureClientViewSyncHealth>();
-
-function publishHealth(viewId: string, snapshot: ClientViewSyncSnapshot): void {
-	healthByView.set(viewId, {
-		viewId,
-		phase: snapshot.phase,
-		dirty: snapshot.dirty,
-		revision: snapshot.revision,
-		lastErrorKind: snapshot.lastError?.kind,
-		conflictingFields: snapshot.conflict?.fields ?? [],
-	});
-}
-
-export function dureClientViewSyncHealth(
-	viewId: string,
-): DureClientViewSyncHealth | undefined {
-	const health = healthByView.get(viewId);
-	return health
-		? { ...health, conflictingFields: [...health.conflictingFields] }
-		: undefined;
 }
 
 export interface ClientViewWorkspaceSyncDependencies {
@@ -211,7 +178,6 @@ export function createClientViewWorkspaceSyncRuntime(
 	};
 
 	const stopSnapshot = sync.subscribe((snapshot) => {
-		publishHealth(dependencies.viewId, snapshot);
 		if (
 			snapshot.phase !== "conflict" &&
 			snapshot.phase !== "fenced" &&
@@ -265,13 +231,6 @@ export function createClientViewWorkspaceSyncRuntime(
 			subscription.stop();
 		}
 		dockviewSubscriptions.clear();
-		healthByView.set(dependencies.viewId, {
-			viewId: dependencies.viewId,
-			phase: "closed",
-			dirty: sync.getSnapshot().dirty,
-			revision: sync.getSnapshot().revision,
-			conflictingFields: [],
-		});
 		void sync.shutdown({ flush: false });
 	};
 }

@@ -37,7 +37,6 @@ const mocks = vi.hoisted(() => ({
 	workflowInspect: vi.fn(),
 	workflowRebind: vi.fn(),
 	providerInputInspect: vi.fn(),
-	terminalEnsures: [] as Array<unknown>,
 	terminalProviderHints: [] as Array<"codex" | "claude" | undefined>,
 	terminalInputDisabled: [] as boolean[],
 	terminalRecoveryVisible: false,
@@ -201,21 +200,16 @@ vi.mock("@/components/terminal/TerminalView", () => ({
 		paneApi?: { id: string };
 		onSplit?: (direction: "right" | "below") => void;
 		attachRecovery?: TerminalAttachRecovery;
-		ensure?: unknown;
 		inputDisabled?: boolean;
 		onAttachRecoveryPresentationChange?: (visible: boolean) => void;
 		providerHint?: "codex" | "claude";
 	}) => {
 		mocks.splitHandler = props.onSplit;
-		mocks.terminalEnsures.push(props.ensure);
 		mocks.terminalProviderHints.push(props.providerHint);
 		mocks.terminalInputDisabled.push(props.inputDisabled ?? false);
 		mocks.terminalRecoveryPresentationChange =
 			props.onAttachRecoveryPresentationChange;
 		mocks.terminalAttachRecovery = props.attachRecovery;
-		if (typeof props.ensure === "function") {
-			void props.ensure(80, 24);
-		}
 		return (
 			<div data-testid="terminal-view">
 				{mocks.terminalError && (
@@ -454,7 +448,6 @@ describe("NativeAgentPanel mount", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
 		}));
-		mocks.terminalEnsures.length = 0;
 		mocks.terminalProviderHints.length = 0;
 		mocks.terminalInputDisabled.length = 0;
 		mocks.terminalRecoveryVisible = false;
@@ -744,10 +737,6 @@ describe("NativeAgentPanel mount", () => {
 			)),
 		);
 
-		expect(mocks.terminalEnsures).toHaveLength(32);
-		expect(mocks.terminalEnsures.every((ensure) => ensure === undefined)).toBe(
-			true,
-		);
 		expect(mocks.terminalProviderHints).toEqual(
 			agents.map((agent) => agent.provider),
 		);
