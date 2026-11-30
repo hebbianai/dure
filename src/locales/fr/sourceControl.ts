@@ -55,6 +55,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.pane.resizeHeight": "Faites glisser pour ajuster la hauteur (double-clic : auto)",
 	"scm.pane.selectPanelHint": "Sélectionnez un panneau (agent · terminal) pour afficher ici le dépôt git de son dossier de travail.",
 	"scm.status.noChanges": "Aucun changement",
+	"scm.status.unreadable": "Git ne peut pas lire ce dossier. Il a peut-être été déplacé ou supprimé.",
 	"scm.sync.diverged": "Votre branche et le dépôt distant ont tous deux changé. Faites un pull avec merge ou rebase, puis synchronisez à nouveau.",
 	"scm.sync.failed": "La synchronisation a échoué.",
 	"scm.sync.remoteAhead": "Le dépôt distant contient des commits que vous n'avez pas encore. Faites d'abord un pull, puis un push.",

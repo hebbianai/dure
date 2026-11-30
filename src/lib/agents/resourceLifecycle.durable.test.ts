@@ -160,6 +160,8 @@ function withSshRuntime(agent: Agent, hostId: string): Agent {
 	};
 }
 
+/** A `git:<project>` pane is saved as layouts saved before Git panes were
+ * keyed by location; reading saved state gives it that project's checkout. */
 function panelDefinition(
 	id: string,
 	{ component, ...params }: Record<string, unknown> = {},
@@ -259,6 +261,27 @@ function secondRealm(state: PersistedAppState) {
 			await storage.flush();
 		},
 		state,
+	};
+}
+
+/** A durable removal that closes a pane: one Agent and its pane. */
+function agentPaneRemoval(): {
+	baseline: PersistedAppState;
+	removal: Parameters<typeof removeAgentProjectionDurably>[0];
+} {
+	const project = localProject("project-keep", "/repo/keep");
+	const agent = structuredAgent("agent-remove", project.id, "session-remove", "local");
+	return {
+		baseline: persistedState({
+			projects: [project],
+			agents: [agent],
+			layouts: {
+				[spaceId]: layout({ [`agent:${agent.id}`]: { component: "agent" } }),
+			},
+		}),
+		removal: {
+			agents: [{ agentId: agent.id, panelIds: [], applies: () => true }],
+		},
 	};
 }
 
@@ -575,14 +598,20 @@ describe("durable Project and SSH-host removal", () => {
 		await durableAppStorage.flush();
 
 		const final = readDurableState();
+		// The Git pane of the removed project's checkout stays open.
+		const remaining = [
+			`agent:${successor.id}`,
+			"file:base",
+			"file:concurrent",
+			`git:${target.id}`,
+		].sort();
 		expect(transaction).toHaveBeenCalledTimes(1);
 		expect(final.projects).toEqual([survivor, concurrent]);
 		expect(final.pinnedProjects).toEqual([survivor.id, concurrent.id]);
 		expect(final.agents).toEqual([successor]);
-		expect(panelIds(final)).toEqual(
-			[`agent:${successor.id}`, "file:base", "file:concurrent"].sort(),
-		);
+		expect(panelIds(final)).toEqual(remaining);
 		expect(final.pinnedPanes).toEqual({
+			[`${spaceId}:git:${target.id}`]: true,
 			[`${spaceId}:agent:${successor.id}`]: true,
 			[`${spaceId}:file:base`]: true,
 			[`${spaceId}:file:concurrent`]: true,
@@ -591,9 +620,7 @@ describe("durable Project and SSH-host removal", () => {
 			[successor.sessionId]: "/repo/survive/successor",
 			"session-keep": "/repo/keep",
 		});
-		expect(projectedPanels).toEqual([
-			[`agent:${successor.id}`, "file:base", "file:concurrent"].sort(),
-		]);
+		expect(projectedPanels).toEqual([remaining]);
 		expect(mocks.removeMountedPanels).not.toHaveBeenCalled();
 		expect(mocks.removeLegacyPanels).not.toHaveBeenCalled();
 			expect(mocks.publishLayoutPush).not.toHaveBeenCalled();
@@ -786,6 +813,58 @@ describe("durable Project and SSH-host removal", () => {
 		expect(panelIds(final)).toEqual([projectPaneId]);
 	});
 
+	it("leaves the Git pane of a removed Project's checkout open, named by its location", async () => {
+		const target = localProject("project-remove", "/repo/remove");
+		const baseline = persistedState({
+			projects: [target],
+			layouts: { [spaceId]: layout({ [`git:${target.id}`]: {} }) },
+		});
+		await installBaseline(baseline, {});
+
+		await expect(removeProjectWithResources(target.id)).resolves.toBeDefined();
+		await durableAppStorage.flush();
+
+		const final = readDurableState();
+		expect(final.projects).toEqual([]);
+		expect(panelsFromLayout(final.layouts[spaceId])).toEqual([
+			{
+				id: `git:${target.id}`,
+				component: "git",
+				params: { path: "/repo/remove", source: "local" },
+			},
+		]);
+	});
+
+	it("closes the Git pane of a checkout on a removed SSH Host and keeps a local one", async () => {
+		const targetHost = host("host-remove", "backend.example.test");
+		const targetProject = remoteProject("project-remove", "/srv/app", targetHost.id);
+		const baseline = persistedState({
+			sshHosts: [targetHost],
+			projects: [targetProject],
+			layouts: {
+				[spaceId]: layout({
+					[`git:${targetProject.id}`]: {},
+					"git:local-folder": {
+						component: "git",
+						path: "/repo/.worktrees/fix",
+						source: "local",
+					},
+				}),
+			},
+		});
+		await installBaseline(baseline, {});
+
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(targetHost.id)),
+		).resolves.toBeDefined();
+		await durableAppStorage.flush();
+
+		const final = readDurableState();
+		expect(final.sshHosts).toEqual([]);
+		expect(final.projects).toEqual([]);
+		expect(panelIds(final)).toEqual(["git:local-folder"]);
+	});
+
 	it("preserves a new Agent owned by a Project successor", async () => {
 		const source = localProject("project-remove", "/repo/source");
 		const successor = { ...source, path: "/repo/successor" };
@@ -973,13 +1052,7 @@ describe("durable Project and SSH-host removal", () => {
 	});
 
 	it("retries a failed mounted projection after the durable commit", async () => {
-		const target = localProject("project-remove", "/repo/remove");
-		const baseline = persistedState({
-			projects: [target],
-			layouts: {
-				[spaceId]: layout({ [`git:${target.id}`]: {} }),
-			},
-		});
+		const { baseline, removal } = agentPaneRemoval();
 		await installBaseline(baseline, {});
 		let attempts = 0;
 		const project = vi.fn(() => {
@@ -994,18 +1067,7 @@ describe("durable Project and SSH-host removal", () => {
 		const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
 
 		try {
-			await expect(
-				removeAgentProjectionDurably({
-					agents: [],
-					projects: [
-						{
-							projectId: target.id,
-							panelIds: [`git:${target.id}`],
-							applies: (project) => project.path === target.path,
-						},
-					],
-				}),
-			).resolves.toBe(true);
+			await expect(removeAgentProjectionDurably(removal)).resolves.toBe(true);
 		} finally {
 			stopProjection();
 		}
@@ -1063,13 +1125,7 @@ describe("durable Project and SSH-host removal", () => {
 	});
 
 	it("does not let a stale mounted layout resurrect a committed removal after projection fails", async () => {
-		const target = localProject("project-remove", "/repo/remove");
-		const baseline = persistedState({
-			projects: [target],
-			layouts: {
-				[spaceId]: layout({ [`git:${target.id}`]: {} }),
-			},
-		});
+		const { baseline, removal } = agentPaneRemoval();
 		await installBaseline(baseline, {});
 		const project = vi.fn(() => false);
 		const stopProjection = subscribeDurableStoreLayoutProjection(
@@ -1092,25 +1148,14 @@ describe("durable Project and SSH-host removal", () => {
 		});
 
 		try {
-			await expect(
-				removeAgentProjectionDurably({
-					agents: [],
-					projects: [
-						{
-							projectId: target.id,
-							panelIds: [`git:${target.id}`],
-							applies: (project) => project.path === target.path,
-						},
-					],
-				}),
-			).resolves.toBe(true);
+			await expect(removeAgentProjectionDurably(removal)).resolves.toBe(true);
 			stopProjection();
 			useStore.getState().saveLayout(spaceId, baseline.layouts[spaceId]);
 			await durableAppStorage.flush();
 
 			expect(project).toHaveBeenCalledTimes(2);
 			expect(mocks.reloadCurrentPage).toHaveBeenCalledOnce();
-			expect(readDurableState().projects).toEqual([]);
+			expect(readDurableState().agents).toEqual([]);
 			expect(panelIds(readDurableState())).toEqual([]);
 		} finally {
 			stopProjection();
@@ -1697,7 +1742,8 @@ describe("durable Project and SSH-host removal", () => {
 		expect(final.sshHosts).toEqual([successor]);
 		expect(final.projects).toEqual([]);
 		expect(final.agents).toEqual([]);
-		expect(panelIds(final)).toEqual([]);
+		// The Git pane of the checkout belongs to the Host, which survives.
+		expect(panelIds(final)).toEqual([`git:${sourceProject.id}`]);
 	});
 
 	it("preserves a new Project subtree owned by an SSH Host successor", async () => {
@@ -1775,8 +1821,13 @@ describe("durable Project and SSH-host removal", () => {
 		expect(final.sshHosts).toEqual([successorHost]);
 		expect(final.projects).toEqual([newProject]);
 		expect(final.agents).toEqual([newcomer]);
+		// Git panes of checkouts on the surviving Host stay open.
 		expect(panelIds(final)).toEqual(
-			[`git:${newProject.id}`, `agent:${newcomer.id}`].sort(),
+			[
+				`git:${sourceProject.id}`,
+				`git:${newProject.id}`,
+				`agent:${newcomer.id}`,
+			].sort(),
 		);
 	});
 

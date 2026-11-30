@@ -55,6 +55,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.pane.resizeHeight": "Arraste para redimensionar a altura (duplo clique: automático)",
 	"scm.pane.selectPanelHint": "Selecione um painel (agente · terminal) para mostrar aqui o repositório Git da pasta de trabalho dele.",
 	"scm.status.noChanges": "Nenhuma alteração",
+	"scm.status.unreadable": "O Git não consegue ler esta pasta. Ela pode ter sido movida ou excluída.",
 	"scm.sync.diverged": "Sua branch e o remoto mudaram. Faça pull com merge ou rebase e sincronize de novo.",
 	"scm.sync.failed": "Não foi possível sincronizar.",
 	"scm.sync.remoteAhead": "O remoto tem commits que você ainda não tem. Faça pull primeiro e depois push.",

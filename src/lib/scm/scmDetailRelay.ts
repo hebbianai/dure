@@ -2,7 +2,7 @@
 // 창은 별도 웹뷰라 직접 호출이 안 된다 — focusCtxBroadcast와 같은 storage
 // 이벤트 문법. 저장소 좌표(path·kind·host)를 실어 보내 수신 쪽에서 복원한다.
 import type { Project } from "@/types";
-import type { RepositoryLocation } from "@/lib/scm/repositoryProject";
+import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
 import { openSourceControlWindow } from "@/lib/workspace/window/windows";
 
 export interface ScmDetailRequest {

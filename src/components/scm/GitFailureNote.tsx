@@ -1,4 +1,7 @@
+import { PanelStatus } from "@/components/common/PanelStatus";
+import { Button } from "@/components/ui/button";
 import type { GitActionFailure } from "@/lib/scm/desktopGit";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /** A failed source-control action: the sentence first, then git's own words
@@ -18,5 +21,33 @@ export function GitFailureNote({
         {failure.detail}
       </p>
     </div>
+  );
+}
+
+/** A pane with nothing to show because git could not read its repository:
+ *  the sentence centred, git's own words muted under it when there are any,
+ *  and Refresh to read again. Every Git pane that cannot read its checkout
+ *  shows this, so those failures look alike. */
+export function GitFailureScreen({
+  failure,
+  onRefresh,
+  busy = false,
+}: {
+  failure: { message: string; detail: string | null };
+  onRefresh: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <PanelStatus role="alert" size="xs" className="min-h-0 flex-1 px-6 text-center">
+      <p className="max-w-sm">{failure.message}</p>
+      {failure.detail && (
+        <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
+          {failure.detail}
+        </p>
+      )}
+      <Button type="button" size="xs" variant="outline" onClick={onRefresh} disabled={busy}>
+        {t("common.refresh")}
+      </Button>
+    </PanelStatus>
   );
 }

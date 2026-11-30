@@ -55,6 +55,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.pane.resizeHeight": "拖动以调整高度 (双击: 自动)",
 	"scm.pane.selectPanelHint": "选择一个面板（代理 / 终端）后，其工作目录的 Git 仓库会显示在此处。",
 	"scm.status.noChanges": "无更改",
+	"scm.status.unreadable": "Git 无法读取此文件夹。它可能已被移动或删除。",
 	"scm.sync.diverged": "你的分支和远程都有了新的更改。请先通过合并或变基拉取，然后再同步。",
 	"scm.sync.failed": "同步失败。",
 	"scm.sync.remoteAhead": "远程有你还没有的提交。请先拉取，然后再推送。",

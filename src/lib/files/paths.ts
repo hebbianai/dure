@@ -23,6 +23,12 @@ export function normalizeSlashPath(value: string): string {
 	return normalized || "/";
 }
 
+/** The same folder without its trailing slashes; the root stays "/". Unlike
+ *  trimTrailingSlash it keeps whitespace, which a folder name may end with. */
+export function withoutTrailingSlash(path: string): string {
+	return path.replace(/\/+$/, "") || path;
+}
+
 /** trim + trailing slash 제거("/" 특례 유지) — cwd 소유 판정 계열의 계약. */
 export function trimTrailingSlash(value: string): string {
 	const trimmed = value.trim();

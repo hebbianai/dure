@@ -398,7 +398,7 @@ describe("SourceControlPane — 시안 2391:49612", () => {
   });
 });
 
-describe("Show Git Output (#1086)", () => {
+describe("Show Git Output (#1086, #1105)", () => {
   const registered = {
     id: "proj-repo",
     name: "Dure",
@@ -426,33 +426,71 @@ describe("Show Git Output (#1086)", () => {
     return items;
   }
 
-  it("opens the Git panel of the registered project the sidebar is showing", async () => {
-    useStore.setState({ focusCtx: focus, projects: [registered], activeSpaceId: "space-1" });
-    render(<SourceControlPane />);
-    await screen.findByText("변경 내용");
-
+  /** Clicks Show Git Output in both menus; each opens the same location. */
+  async function openedFromBothMenus(): Promise<unknown[]> {
+    const opened: unknown[] = [];
     for (const menu of menus) {
       mocks.openGitPanel.mockClear();
       openMenu(menu.open());
       fireEvent.click(await screen.findByText(t("scm.actions.showGitOutput")));
-      expect(mocks.openGitPanel).toHaveBeenCalledExactlyOnceWith("space-1", "proj-repo", "Dure");
+      expect(mocks.openGitPanel).toHaveBeenCalledOnce();
+      opened.push(mocks.openGitPanel.mock.calls[0]);
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     }
+    expect(opened[1]).toEqual(opened[0]);
+    return opened[0] as unknown[];
+  }
+
+  it("opens the registered project's checkout under the project's name", async () => {
+    useStore.setState({ focusCtx: focus, projects: [registered], activeSpaceId: "space-1" });
+    render(<SourceControlPane />);
+    await screen.findByText("변경 내용");
+
+    expect(await openedFromBothMenus()).toEqual([
+      "space-1",
+      expect.objectContaining({ path: "/repo", kind: "local", name: "Dure" }),
+    ]);
   });
 
-  it("is not offered for a linked worktree or a folder that is not a registered project", async () => {
-    // A linked worktree of the registered repository: its own checkout, so the
-    // project's Git panel would show a different branch than the sidebar.
+  it("opens a linked worktree's own checkout, not its project's", async () => {
+    // The sidebar reads the root of the folder in focus: the worktree.
     mocks.gitExec.mockResolvedValue({ stdout: "/repo/.worktrees/fix\n", stderr: "", code: 0 });
     useStore.setState({
-      focusCtx: { ...focus, cwd: "/repo/.worktrees/fix" },
+      focusCtx: { ...focus, cwd: "/repo/.worktrees/fix/src" },
       projects: [registered],
+      activeSpaceId: "space-1",
     });
     render(<SourceControlPane />);
     await screen.findByText("변경 내용");
 
-    expect(await showGitOutputItems()).toEqual([null, null]);
-    expect(mocks.openGitPanel).not.toHaveBeenCalled();
+    expect(await openedFromBothMenus()).toEqual([
+      "space-1",
+      expect.objectContaining({ path: "/repo/.worktrees/fix", kind: "local", name: "fix" }),
+    ]);
+  });
+
+  it("opens a folder nobody added, over SSH, by its folder name", async () => {
+    mocks.gitExec.mockResolvedValue({ stdout: "/srv/tools\n", stderr: "", code: 0 });
+    useStore.setState({
+      focusCtx: { ...focus, cwd: "/srv/tools", source: "ssh", hostId: "host-a" },
+      sshHosts: [
+        { id: "host-a", name: "Build box", host: "build.example.test", user: "dev", port: 22, auth: "auto" },
+      ],
+      projects: [registered],
+      activeSpaceId: "space-1",
+    });
+    render(<SourceControlPane />);
+    await screen.findByText("변경 내용");
+
+    expect(await openedFromBothMenus()).toEqual([
+      "space-1",
+      expect.objectContaining({
+        path: "/srv/tools",
+        kind: "ssh",
+        sshHostId: "host-a",
+        name: "tools",
+      }),
+    ]);
   });
 
   it("is not offered in the separate source-control window, which has no Workspace", async () => {

@@ -89,7 +89,9 @@ function RepoCard({
 
   const refresh = useCallback(async () => {
     const [next, canUndo] = await Promise.all([gitInfo(project), canUndoLastCommit(project)]);
-    setInfo(next);
+    // The pane read this folder's root before it showed the card; a checkout
+    // that has gone since then is found by that read on the next refresh.
+    setInfo("unreadable" in next ? null : next);
     setUndoable(canUndo);
   }, [project]);
   // refreshSignal이 따로 필요한 이유: 헤더 새로고침은 대개 repoRoot를 같은
@@ -415,24 +417,26 @@ export function SourceControlPane({
     () => (focus ? projectForFocus(focus, repoRoot || undefined) : null),
     [focus, repoRoot],
   );
-  // A Git panel belongs to a registered project, so Show Git Output opens the
-  // one whose checkout this is. An unregistered folder or a linked worktree
-  // has none to open, and the separate window has no Workspace to open it in.
-  const gitPanelProject = useStore((s) =>
-    inSidebar && focusProject
-      ? registeredRepositoryProject(s.projects, focusProject)
+  // Show Git Output opens the Git panel of the checkout shown here, whether
+  // it is a project's root, a linked worktree or a folder nobody added. The
+  // menus offer it once this root is read. A project's root keeps the
+  // project's name on the tab. The separate window has no Workspace to open
+  // a pane in.
+  const projectName = useStore((s) =>
+    focusProject
+      ? registeredRepositoryProject(s.projects, focusProject)?.name
       : undefined,
   );
   const showGitOutput = useMemo(
     () =>
-      gitPanelProject &&
-      (() =>
-        openGitPanel(
-          useStore.getState().activeSpaceId,
-          gitPanelProject.id,
-          gitPanelProject.name,
-        )),
-    [gitPanelProject],
+      inSidebar && focusProject
+        ? () =>
+            openGitPanel(useStore.getState().activeSpaceId, {
+              ...focusProject,
+              name: projectName ?? focusProject.name,
+            })
+        : undefined,
+    [inSidebar, focusProject, projectName],
   );
 
   // 포커스가 바뀌면 이전 저장소의 카드를 즉시 내린다 — 다음 rev-parse가 끝날

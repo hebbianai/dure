@@ -29,7 +29,6 @@ import {
 	removePanelIdsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { panePinKey } from "@/lib/workspace/pane/panePin";
-import { gitProjectIdFromPane } from "@/lib/scm/gitPaneTarget";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 function owns(value: object, key: PropertyKey): boolean {
@@ -587,21 +586,14 @@ function pruneUnownedResourcePanes(
 	base: PersistedAppState | undefined,
 	layouts: PersistedAppState["layouts"],
 	agents: readonly Agent[],
-	projects: readonly Project[],
 	sshHosts: readonly SshHostConfig[],
 ): PersistedAppState["layouts"] {
 	const agentIds = new Set(agents.map((agent) => agent.id));
-	const projectIds = new Set(projects.map((project) => project.id));
 	const hostIds = new Set(sshHosts.map((host) => host.id));
 	const removedAgentIds = new Set(
 		(base?.agents ?? [])
 			.filter((agent) => !agentIds.has(agent.id))
 			.map((agent) => agent.id),
-	);
-	const removedProjectIds = new Set(
-		(base?.projects ?? [])
-			.filter((project) => !projectIds.has(project.id))
-			.map((project) => project.id),
 	);
 	const removedHostIds = new Set(
 		(base?.sshHosts ?? [])
@@ -615,12 +607,6 @@ function pruneUnownedResourcePanes(
 					if (pane.component === "agent") {
 						const agentId = agentIdFromPaneParameters(pane.params);
 						return agentId !== undefined && removedAgentIds.has(agentId)
-							? [pane.id]
-							: [];
-					}
-					const projectId = gitProjectIdFromPane(pane);
-					if (projectId !== undefined) {
-						return removedProjectIds.has(projectId)
 							? [pane.id]
 							: [];
 					}
@@ -842,7 +828,6 @@ export const convergePersistedAppState: DurableStateConvergence<
 		base,
 		mergedLayouts,
 		agentConvergence.agents,
-		referenceConvergence.projects,
 		referenceConvergence.sshHosts,
 	);
 	return {

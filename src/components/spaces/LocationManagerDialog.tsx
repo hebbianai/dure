@@ -334,7 +334,7 @@ export function LocationManagerDialog({
 										<IconButton
 											title="Git (pull·push·commit·PR)"
 											onClick={() =>
-												openGitPanel(activeSpaceId, project.id, project.name)
+												openGitPanel(activeSpaceId, project)
 											}
 										>
 											<GitBranch />
