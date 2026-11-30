@@ -53,7 +53,8 @@ export function applyCodexSnapshot(
 /** Whether the Claude check's last success describes the account's 5-hour
  * and weekly windows better than the statusLine reading captured at
  * `statusLineCapturedAt`: the newer of the two wins, a tie goes to the check.
- * The control plane and `dure recovery get claude` apply the same rule. */
+ * The control plane applies the same rule and serves its result to
+ * `dure recovery get claude`. */
 export function claudeCheckIsNewer(
 	snapshot: ClaudeUsageSnapshot | undefined,
 	statusLineCapturedAt: number | null | undefined,

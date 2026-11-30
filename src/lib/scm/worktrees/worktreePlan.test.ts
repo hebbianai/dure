@@ -5,8 +5,6 @@ import {
   planFromDialog,
   planWorktree,
   resolveMode,
-  sanitizeSegment,
-  worktreeDirName,
   type BranchInfo,
   type WorktreeDialogInput,
   type WorktreePlanInput,
@@ -26,23 +24,15 @@ function input(over: Partial<WorktreePlanInput>): WorktreePlanInput {
   };
 }
 
-describe("sanitizeSegment / defaultBranchName / worktreeDirName", () => {
-  it("keeps alnum/-/_ and replaces the rest with '-'", () => {
-    expect(sanitizeSegment("feat/A B.c")).toBe("feat-A-B-c");
-    expect(sanitizeSegment("한글_ok-1")).toBe("한글_ok-1");
-  });
-
+// The branch → directory rule itself is held to
+// crates/dure-app/testdata/worktree-names-v1.json by
+// scripts/agent-spawn-worktree-contract.test.mjs.
+describe("defaultBranchName", () => {
   it("derives agent/<sanitized-name> as the default branch", () => {
     expect(defaultBranchName("Refactor Auth")).toBe("agent/Refactor-Auth");
     expect(defaultBranchName("  spaced  ")).toBe("agent/spaced");
-  });
-
-  it("derives the worktree dir from the last branch segment", () => {
-    expect(worktreeDirName("agent/refactor-auth")).toBe("refactor-auth");
-    expect(worktreeDirName("main")).toBe("main");
-    expect(worktreeDirName("feature/x/y")).toBe("y");
-    // trailing slash / empty last segment falls back to the whole name
-    expect(worktreeDirName("agent/")).toBe("agent");
+    expect(defaultBranchName("feat/A B.c")).toBe("agent/feat-A-B-c");
+    expect(defaultBranchName("한글_ok-1")).toBe("agent/한글_ok-1");
   });
 });
 

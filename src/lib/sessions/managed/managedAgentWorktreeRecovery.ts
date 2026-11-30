@@ -1,6 +1,6 @@
 import { normalizeSlashPath, pathBasename } from "@/lib/files/paths";
 import * as gitIpc from "@/lib/ipc/git";
-import { worktreeDirName } from "@/lib/scm/worktrees/worktreePlan";
+import { worktreeDirectoryName } from "@/lib/scm/worktrees/worktreePlan";
 import type {
 	TerminalAttachWorktreeRecovery,
 	TerminalAttachWorktreeStatus,
@@ -72,7 +72,7 @@ export function planManagedAgentWorktreeRecovery(
 ): ManagedAgentWorktreeRecoveryPlan | undefined {
 	if (project?.kind !== "local" || !project.isRepo) return undefined;
 	const branch = agent.branch.trim();
-	const directory = worktreeDirName(branch);
+	const directory = worktreeDirectoryName(branch);
 	const repo = normalizedAbsolutePath(project.path);
 	const target = normalizedAbsolutePath(agent.worktreePath);
 	if (!branch || !directory || !repo || !target) {
@@ -125,7 +125,7 @@ function expectedCanonicalWorktreePath(
 ): string | undefined {
 	const repo = normalizedAbsolutePath(canonicalRepo);
 	if (!repo) return undefined;
-	const directory = worktreeDirName(plan.branch);
+	const directory = worktreeDirectoryName(plan.branch);
 	const base = plan.worktreeRoot === ".." ? parentPath(repo) : repo;
 	return base
 		? appendPath(

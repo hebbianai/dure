@@ -3,7 +3,6 @@ export const app: Record<string, string> = {
 	"app.quit.message": "모든 Dure 창이 닫힙니다. 관리 세션은 계속 실행됩니다.",
 	"app.quit.confirm": "종료",
 	"app.quit.cancel": "취소",
-	"app.confirm.removeNamed": "'{name}' 제거?",
 	"app.errorReport.copied": "진단 보고서를 복사했습니다.",
 	"app.errorReport.copyDiagnostics": "진단 복사",
 	"app.errorReport.copyFailed": "진단 보고서를 복사하지 못했습니다: {error}",

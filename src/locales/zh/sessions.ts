@@ -122,5 +122,4 @@ export const sessions: Record<string, string> = {
 	"sessions.remoteResume.title": "继续此 SSH 会话？",
 	"sessions.spawn.remoteWorktreeUnsupported": "暂不支持创建远程 worktree。关闭 worktree 创建后可使用 SSH 项目根目录。",
 	"sessions.status.running": "运行中",
-	"sessions.worktree.detached": "分离的 HEAD",
 };

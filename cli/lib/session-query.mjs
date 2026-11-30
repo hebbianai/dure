@@ -2,6 +2,7 @@ export { loadSessionClientProjection } from "./client-registry.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import { exactKeys, record } from "./contracts/wire-validation.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import {
   findAgentPane,
@@ -15,14 +16,12 @@ import {
 } from "./session-cursor.mjs";
 import {
   GENERATION_FIELDS,
-  MAX_ID_BYTES,
   SESSION_QUERY_SCHEMA_VERSION,
   boundedString,
   decimal,
   isSignedOut,
   projectSession,
   projectedGeneration,
-  record,
   sameGeneration,
 } from "./session-runtime-projection.mjs";
 
@@ -344,14 +343,6 @@ function parsePayload(result, action) {
   return record(payload)
     ? { sessions: [payload] }
     : { error: "hmux_session_payload_invalid" };
-}
-
-function exactKeys(value, expected) {
-  return (
-    record(value) &&
-    Object.keys(value).length === expected.size &&
-    Object.keys(value).every((key) => expected.has(key))
-  );
 }
 
 const PROBE_LIVENESS_BY_STATUS = new Map([

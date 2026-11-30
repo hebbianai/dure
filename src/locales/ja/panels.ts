@@ -112,8 +112,6 @@ export const panels: Record<string, string> = {
 	"panels.browser.closeBrowser": "ブラウザーを終了",
 	"panels.browser.closeConfirmation":
 		"このブラウザーとすべてのページを終了しますか？未保存の変更が失われる場合があります。",
-	"panels.browser.chooseBrowserHint":
-		"ブラウザを開くか、実行中のブラウザに接続してください。",
 	"panels.browser.releaseFailed":
 		"ブラウザー入力の解放を確認できませんでした。再接続して状態を確認してから続行してください。",
 	"panels.agent.toolbar.control.conversationHistory": "会話履歴",
@@ -127,12 +125,9 @@ export const panels: Record<string, string> = {
 	"panels.agent.window.openDiff": "変更内容の diff を新しいウィンドウで表示",
 	"panels.agent.window.openSourceControl": "ソース管理を新しいウィンドウで表示",
 	"panels.browser.forward": "進む",
-	"panels.browser.openExternal": "外部ブラウザで開く（埋め込みを禁止しているサイト用）",
 	"panels.browser.pickElement": "要素を選ぶ",
 	"panels.browser.pickInstructions":
 		"要素をクリックしてキャプチャします。Enterでフォーカス中の要素をキャプチャし、Escでキャンセルします。",
-	"panels.browser.pickElementHint": "要素を選ぶ — このページをウィンドウで開いてエージェントに送ります",
-	"panels.browser.pickLocalhostOnly": "localhost のページでのみ選べます",
 	"panels.diff.allFiles": "すべてのファイル（{n}）",
 	"panels.diff.comments.addAtLine": "L{n} に追加",
 	"panels.diff.comments.anchorHint": "カーソルがある diff の行にアンカーして追加（行の引用を含む）",

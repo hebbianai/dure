@@ -178,7 +178,12 @@ dure wait --children any --json                 # first child settled
 A child settles when it finished a turn and is idle, needs input or approval,
 exited, or its launch failed or stopped short. `observation.children` lists each
 child with `state` (`turn_completed`, `attention_required`, `exited`,
-`launch_failed`, `launch_incomplete`, `working`, `launching`, `unobservable`).
+`launch_failed`, `launch_incomplete`, `working`, `launching`, `unobservable`);
+`attention` says what an `attention_required` child waits on (`input_required`,
+`dialog_open`, `approval_required` or `error`). A backend with
+`agent_spawn.children.v1` lists the children and says where each stands, by the
+same rule as the result Messages below; on an older backend `dure wait` reads
+each child itself.
 Exit 0 met, 1 met but a settled child needs action, 2 unknown (no linked
 children, or the rest can't be observed), 124 deadline. An idle child that has
 finished a turn counts as settled, so after you send a child more work, wait on

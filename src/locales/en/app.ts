@@ -2,7 +2,6 @@ import appQuit from "../../../src-tauri/src/quit_confirmation.en.json";
 
 export const appEnglishTranslations: Record<string, string> = {
 	...appQuit,
-	"app.confirm.removeNamed": "Remove '{name}'?",
 	"app.errorReport.copied": "Diagnostic report copied.",
 	"app.errorReport.copyDiagnostics": "Copy diagnostics",
 	"app.errorReport.copyFailed": "Couldn't copy the diagnostic report: {error}",

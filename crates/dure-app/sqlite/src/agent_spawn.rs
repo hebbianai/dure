@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnPlanIntentDraftV1, AgentSpawnPlanTokenV1, AgentSpawnPlanV1,
-    DomainStoreErrorV1, OperationEventIdV1, OperationIdV1,
+    AgentSpawnJournalStateV1, AgentSpawnParentV1, AgentSpawnPlanIntentDraftV1,
+    AgentSpawnPlanTokenV1, AgentSpawnPlanV1, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1,
     create_agent_spawn_plan_from_defaults_v1, fold_agent_spawn_journal_v1,
     validate_agent_spawn_plan_intent_v1,
 };
@@ -92,13 +92,31 @@ pub(crate) async fn append_event(
     commit_or_rollback(transaction, "append_agent_spawn_event", result).await
 }
 
+/// Which Run records a catalog page holds.
+#[derive(Clone, Copy, Debug)]
+pub enum AgentSpawnListing<'a> {
+    All,
+    /// Runs whose operation ID, Agent ID or name equals this selector.
+    Selected(&'a str),
+    /// Runs that recorded this exact Session as their parent.
+    ChildrenOfSession(&'a AgentSpawnParentV1),
+    /// Runs that recorded this Agent as their parent.
+    ChildrenOfAgent(&'a AgentIdV1),
+}
+
 /// Durable catalog page, independent of runtime discovery and client panes.
 /// Validate every returned receipt against its journal in one read snapshot.
 pub(crate) async fn list_receipts(
     pool: &SqlitePool,
     after: Option<&OperationIdV1>,
-    selector: Option<&str>,
+    listing: AgentSpawnListing<'_>,
 ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+    let (selector, parent, parent_agent) = match listing {
+        AgentSpawnListing::All => (None, None, None),
+        AgentSpawnListing::Selected(selector) => (Some(selector), None, None),
+        AgentSpawnListing::ChildrenOfSession(parent) => (None, Some(parent), None),
+        AgentSpawnListing::ChildrenOfAgent(agent_id) => (None, None, Some(agent_id.as_str())),
+    };
     let mut connection = pool
         .acquire()
         .await
@@ -110,10 +128,16 @@ pub(crate) async fn list_receipts(
                WHERE (?1 IS NULL OR operation_id > ?1)
                  AND (?2 IS NULL OR operation_id = ?2 OR json_extract(receipt_json, '$.plan.agentId') = ?2
                       OR json_extract(receipt_json, '$.plan.request.agentName') = ?2)
+                 AND (?3 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?3
+                      AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?4))
+                 AND (?5 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?5)
                ORDER BY operation_id LIMIT 65"#,
         )
         .bind(after.map(OperationIdV1::as_str))
         .bind(selector)
+        .bind(parent.map(|parent| parent.session_id.as_str()))
+        .bind(parent.map(|parent| parent.workspace_id.as_str()))
+        .bind(parent_agent)
         .fetch_all(&mut *connection).await
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
         let mut receipts = Vec::with_capacity(ids.len());

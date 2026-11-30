@@ -1,6 +1,7 @@
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -71,12 +72,8 @@ function fail(code, options) {
   throw new BackendTransportError(code, options);
 }
 
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function assertRecord(value, code = "backend_transport_malformed_response") {
-  if (!isRecord(value)) fail(code);
+  if (!record(value)) fail(code);
 }
 
 function assertOnlyKeys(value, allowed) {
@@ -136,7 +133,7 @@ function validOperationDisposition(value) {
 
 function validProtocolVersion(value) {
   return (
-    isRecord(value) &&
+    record(value) &&
     Object.keys(value).every((key) => key === "major" || key === "minor") &&
     Number.isSafeInteger(value.major) &&
     value.major >= 0 &&
@@ -203,13 +200,13 @@ function serializeBounded(value, maximum, code) {
 
 function validateProfile(profile) {
   if (
-    !isRecord(profile) ||
+    !record(profile) ||
     !validToken(profile.id) ||
-    !isRecord(profile.transport) ||
-    !isRecord(profile.expected) ||
+    !record(profile.transport) ||
+    !record(profile.expected) ||
     !validToken(profile.expected.backendId) ||
     !validGeneration(profile.expected.generation) ||
-    !isRecord(profile.expected.protocol) ||
+    !record(profile.expected.protocol) ||
     !validProtocolVersion(profile.expected.protocol.minimum) ||
     !validProtocolVersion(profile.expected.protocol.maximum) ||
     compareVersions(
@@ -236,7 +233,7 @@ export function createBackendTransportRequest(
 ) {
   validateProfile(profile);
   if (
-    !validToken(requestId) || !validToken(operation) || !isRecord(body) ||
+    !validToken(requestId) || !validToken(operation) || !record(body) ||
     !Array.isArray(requiredCapabilities) ||
     (scopeId !== undefined && !validToken(scopeId))
   ) {
@@ -426,7 +423,7 @@ export function parseBackendTransportResponse(
     }
     if (
       response.error.details !== undefined &&
-      !isRecord(response.error.details)
+      !record(response.error.details)
     ) {
       fail("backend_transport_malformed_response");
     }
@@ -617,7 +614,7 @@ export function exchangeLocalBackendRequest(
 ) {
   return new Promise((resolve) => {
     if (
-      !isRecord(endpoint) ||
+      !record(endpoint) ||
       !new Set(["unix_socket", "windows_named_pipe"]).has(endpoint.kind) ||
       !Buffer.isBuffer(input) ||
       !Number.isSafeInteger(deadlineMs) ||
@@ -842,7 +839,7 @@ export function backendTransportErrorReport(error, profile) {
     schemaVersion: BACKEND_TRANSPORT_SCHEMA_VERSION,
     apiVersion: BACKEND_TRANSPORT_API_VERSION,
     kind: "dure.backend.transport_error",
-    profile: isRecord(profile)
+    profile: record(profile)
       ? { id: profile.id, transport: profile.transport?.kind }
       : null,
     error: {

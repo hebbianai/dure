@@ -51,6 +51,7 @@
       "agent_spawn.child_result_delivery.v1",
       "agent_spawn.child_result_delivery.parent_agent.v1",
       "agent_spawn.child_result_delivery.policy.v1",
+      "agent_spawn.children.v1",
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.list",
       "agent_spawn.parent_agent.v1",
@@ -116,7 +117,8 @@
       "workflow.delegate_once.show",
       "account_recovery.v1",
       "account_recovery.continue_after_reset.v1",
-      "account_recovery.waits.v1"
+      "account_recovery.waits.v1",
+      "account_recovery.login_observation.v1"
     ]
   }
 }

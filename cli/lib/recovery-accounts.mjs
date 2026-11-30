@@ -1,49 +1,21 @@
-import { createHash } from "node:crypto";
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, constants }
-  from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
-import { runBoundedCommand } from "./bounded-command.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { formatPaceRate, windowPace } from "./usage-pace.mjs";
 
-// The backend keeps profile directory locators private, so names, sign-in and
-// usage are joined on this computer: each local profile directory carries the
-// generation marker the backend fences launches with. Usage comes from the
-// caches the app's account usage meter reads: the app's account usage check
-// keys each provider's readings by account ID, and Claude's statusLine
-// collector writes one per profile directory, its fallback.
+// The backend observes each registered login on its own host: the usage the
+// app's account usage meter recorded there and whether a launch there finds
+// the login signed in, by the rules automatic recovery decides with. This
+// command only presents that. The backend keeps profile directory locators
+// private, so a local backend's directory names are joined on this computer:
+// each local profile directory carries the generation marker the backend
+// fences launches with.
 const PROFILE_GENERATION_FILE = ".dure-profile-generation-v1";
 const MAX_PROFILE_GENERATION_BYTES = 192;
-const MAX_CLAUDE_USAGE_CACHE_BYTES = 64 * 1024;
-const MAX_USAGE_CHECK_CACHE_BYTES = 4 * 1024 * 1024;
-const USAGE_CHECK_CACHES = { claude: "claude-usage-snapshots.json", codex: "codex-usage-snapshots.json" };
-const USAGE_READERS = { claude: claudeUsageReader, codex: codexUsageReader };
-const SIGN_IN_READERS = { claude: claudeSignInReader };
-const CLAUDE_CREDENTIAL_FILE = ".credentials.json";
-const KEYCHAIN_LOOKUP_TIMEOUT_MS = 5_000;
-const KEYCHAIN_ITEM_NOT_FOUND = 44;
-const CLAUDE_AUTH_STATUS_TIMEOUT_MS = 10_000;
-const MAX_CLAUDE_AUTH_STATUS_BYTES = 64 * 1024;
-// The backend launches a selected Claude profile with these roots set to the
-// profile directory and these selectors removed, as
-// crates/dure-app/src/provider_credential_profile.rs declares them.
-export const CLAUDE_LAUNCH_STATE_ROOTS = ["CLAUDE_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR"];
-export const CLAUDE_LAUNCH_ENVIRONMENT_REMOVALS = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_FEDERATION_RULE_ID",
-  "ANTHROPIC_ORGANIZATION_ID",
-  "ANTHROPIC_PROFILE",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_FOUNDRY",
-  "CLAUDE_CODE_USE_MANTLE",
-  "CLAUDE_CODE_USE_VERTEX",
-];
+export const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.v1";
 
 function readBoundedFile(path, maxBytes) {
   let descriptor;
@@ -88,230 +60,65 @@ function readLocalProfileNames({ providerId, accountsRoot }) {
   return names;
 }
 
-function secondsToMs(seconds) {
-  return Number.isSafeInteger(seconds) ? seconds * 1000 : null;
+/** The registered-accounts request body. The backend's observation of each
+ * login is asked only of a backend whose profile declares it, since an older
+ * backend refuses the field. */
+export function registeredAccountsBody(body, profile) {
+  return profile?.expected?.capabilities?.includes(LOGIN_OBSERVATION_CAPABILITY)
+    ? { ...body, observeLogins: true } : body;
 }
 
-/** One provider-reported limit window of the given kind, from the reading
- * taken at observedAtMs, with its pace; a window that has reset since the
- * capture no longer describes current use. */
-function usageWindow(kind, usedPercent, resetsAtSeconds, { nowMs, observedAtMs }) {
-  if (typeof usedPercent !== "number" || !Number.isFinite(usedPercent)) return null;
-  if (resetsAtSeconds != null && !Number.isSafeInteger(resetsAtSeconds)) return null;
-  const resetsAtMs = resetsAtSeconds == null ? null : resetsAtSeconds * 1000;
-  if (resetsAtMs !== null && resetsAtMs <= nowMs) return null;
-  return { usedPercent, resetsAtMs, pace: windowPace({ usedPercent, resetsAtMs }, { kind, observedAtMs }) };
+/** The backend's observation of each login by credential generation, or
+ * null from a backend that served none. */
+function observedLogins(result) {
+  if (!Array.isArray(result?.logins)) return null;
+  return new Map(result.logins
+    .filter((login) => isDureDomainIdV1(login?.credentialGeneration))
+    .map((login) => [login.credentialGeneration, login]));
 }
 
-/** A window is null when the provider did not report it or it reset after
- * the capture. `modelWeekly` holds each model's own weekly window and
- * `otherWindows` the windows Dure does not know, by the provider's name.
- * Credits, usage resets and the latest check exist only where the provider's
- * collector records them. */
-function usageSummary({ fiveHour = null, weekly = null, modelWeekly = [], otherWindows = [],
-  capturedAtSeconds, credits = null, usageResetsAvailable = null, lastCheck = null }) {
-  if (!fiveHour && !weekly && !modelWeekly.length && !otherWindows.length && !credits &&
-      usageResetsAvailable === null && !lastCheck) return null;
-  return { fiveHour, weekly, modelWeekly, otherWindows, observedAtMs: secondsToMs(capturedAtSeconds),
-    credits, usageResetsAvailable, lastCheck };
+function safeInteger(value) {
+  return Number.isSafeInteger(value) ? value : null;
 }
 
-function readJson(path, maxBytes) {
-  try {
-    return JSON.parse(readBoundedFile(path, maxBytes) ?? "null");
-  } catch {
-    return null;
-  }
+/** One limit window the backend observed, with its pace measured from the
+ * reading that reported it. */
+function pacedWindow(kind, window) {
+  if (!Number.isFinite(window?.usedPercent)) return null;
+  const { usedPercent } = window;
+  const resetsAtMs = safeInteger(window.resetsAtMs);
+  return { usedPercent, resetsAtMs,
+    pace: windowPace({ usedPercent, resetsAtMs }, { kind, observedAtMs: safeInteger(window.capturedAtMs) }) };
 }
 
-/** The app's account usage check for one provider: every entry, kept
- * whatever its credential, for `loginCheck` to pick a login's entries from. */
-function readUsageCheck(appRoot, providerId) {
-  const cache = readJson(join(appRoot, USAGE_CHECK_CACHES[providerId]), MAX_USAGE_CHECK_CACHE_BYTES);
-  return cache?.schemaVersion === 1 && Array.isArray(cache.snapshots)
-    ? cache.snapshots.filter((entry) => entry && typeof entry === "object") : [];
+/** The windows the provider names, each by `key`. */
+function namedWindows(windows, kind, key) {
+  return (Array.isArray(windows) ? windows : []).flatMap((window) => {
+    const current = typeof window?.[key] === "string" ? pacedWindow(kind, window) : null;
+    return current ? [{ [key]: window[key], ...current }] : [];
+  });
 }
 
-/** A login's newest successful reading among its account IDs, and its newest
- * check, which may have failed since and keeps the last reading. */
-function loginCheck(snapshots, referenceIds) {
-  const login = snapshots.filter((entry) => referenceIds.includes(entry.credentialId));
-  const attempt = newestBy(login, "attemptedAt");
-  return { snapshot: newestBy(login, "capturedAt"),
-    lastCheck: attempt ? { checkedAtMs: attempt.attemptedAt * 1000,
-      error: typeof attempt.error === "string" && attempt.error ? attempt.error : null } : null };
-}
-
-const CLAUDE_MODEL_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u;
-const CLAUDE_WINDOW_NAME = /^[a-z0-9_]{1,64}$/u;
-
-/** Claude's windows from the app's account usage check, and the statusLine
- * collector's cache (one file per profile directory under the platform home)
- * as the fallback. The newer of the two gives the 5-hour and weekly windows;
- * each model's own weekly window comes only from the check. */
-function claudeUsageReader({ appRoot, homeDirectory, nowMs }) {
-  const root = join(homeDirectory, ".dure", "usage", "claude-rate-limits");
-  const snapshots = readUsageCheck(appRoot, "claude");
-  return ({ profileName, referenceIds }) => {
-    const { snapshot, lastCheck } = loginCheck(snapshots, referenceIds);
-    const windows = Array.isArray(snapshot?.windows)
-      ? snapshot.windows.filter((window) => window && typeof window === "object") : [];
-    const checkReading = { nowMs, observedAtMs: secondsToMs(snapshot?.capturedAt) };
-    const checked = (window) => usageWindow(window?.kind, window?.usedPercent, window?.resetsAt, checkReading);
-    const limits = profileName
-      ? readJson(join(root, `${profileName}.json`), MAX_CLAUDE_USAGE_CACHE_BYTES) : null;
-    const lineReading = { nowMs, observedAtMs: secondsToMs(limits?.captured_at) };
-    const line = (kind, value) => Number.isSafeInteger(value?.resets_at)
-      ? usageWindow(kind, value.used_percentage, value.resets_at, lineReading) : null;
-    const fromLine = Number.isSafeInteger(limits?.captured_at) &&
-      !(Number.isSafeInteger(snapshot?.capturedAt) && snapshot.capturedAt >= limits.captured_at);
-    const general = (kind) => checked(windows.find((window) => window.kind === kind));
-    const scoped = (kind, valid, key) => windows
-      .filter((window) => window.kind === kind && typeof window[key] === "string" && valid.test(window[key]))
-      .flatMap((window) => {
-        const current = checked(window);
-        return current ? [{ [key === "id" ? "name" : key]: window[key], ...current }] : [];
-      });
-    return usageSummary({
-      fiveHour: fromLine ? line("fiveHour", limits.rate_limits?.five_hour) : general("fiveHour"),
-      weekly: fromLine ? line("weekly", limits.rate_limits?.seven_day) : general("weekly"),
-      modelWeekly: scoped("modelWeekly", CLAUDE_MODEL_NAME, "model"),
-      otherWindows: scoped("other", CLAUDE_WINDOW_NAME, "id"),
-      capturedAtSeconds: fromLine ? limits.captured_at : snapshot?.capturedAt,
-      lastCheck,
-    });
-  };
-}
-
-/** Claude Code keeps a CLAUDE_CONFIG_DIR login in a macOS Keychain item named
- * by the first eight hex digits of that exact directory string's SHA-256. */
-export function claudeKeychainService(configDirectory) {
-  return `Claude Code-credentials-${createHash("sha256").update(configDirectory).digest("hex").slice(0, 8)}`;
-}
-
-/** Asks only whether the item exists, never for its secret, so the Keychain
- * shows no access prompt. Returns "present", "absent" or "unknown". */
-export async function findKeychainItem(service) {
-  const result = await runBoundedCommand(["/usr/bin/security", "find-generic-password", "-s", service],
-    { timeoutMs: KEYCHAIN_LOOKUP_TIMEOUT_MS, maxCaptureBytes: 64 * 1024 });
-  if (result.kind === "success") return "present";
-  return result.kind === "nonzero" && result.code === KEYCHAIN_ITEM_NOT_FOUND ? "absent" : "unknown";
-}
-
-function credentialFileState(path) {
-  try {
-    const metadata = lstatSync(path);
-    return metadata.isFile() && metadata.size > 0 ? "present" : "unknown";
-  } catch (error) {
-    return error?.code === "ENOENT" ? "absent" : "unknown";
-  }
-}
-
-/** Claude Code's own answer for one profile directory: `claude auth status
- * --json` with the environment a launch on that directory gets. A stored
- * credential can hold no login (Claude Code then says "Not logged in"), and a
- * login past loginExpiresAt, its refresh token's end, cannot be renewed
- * ("Login reached its time limit"); both are signed out (false). Returns
- * undefined when Claude Code gives no readable answer. */
-export async function claudeAuthStatus({ configDirectory, environment, nowMs,
-  run = runBoundedCommand }) {
-  const env = Object.fromEntries(Object.entries(environment)
-    .filter(([name]) => !CLAUDE_LAUNCH_ENVIRONMENT_REMOVALS.includes(name)));
-  for (const root of CLAUDE_LAUNCH_STATE_ROOTS) env[root] = configDirectory;
-  const result = await run(["claude", "auth", "status", "--json"],
-    { env, timeoutMs: CLAUDE_AUTH_STATUS_TIMEOUT_MS, maxCaptureBytes: MAX_CLAUDE_AUTH_STATUS_BYTES });
-  // Claude Code exits 1 when it is not logged in.
-  if (result.kind !== "success" && !(result.kind === "nonzero" && result.code === 1)) return undefined;
-  let status;
-  try {
-    status = JSON.parse(result.stdout);
-  } catch {
-    return undefined;
-  }
-  if (typeof status?.loggedIn !== "boolean") return undefined;
-  if (!status.loggedIn) return false;
-  const expiresAtMs = typeof status.loginExpiresAt === "string" ? Date.parse(status.loginExpiresAt)
-    : Number.NaN;
-  return !(Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs);
-}
-
-/** The stored credential, by the rule the app's login check uses: the
- * profile's credential file or, on macOS, the Keychain item for the directory
- * the backend launches with (its real path). Only a confirmed absence is
- * false; anything unreadable is null. */
-async function storedClaudeLogin({ file, launchDirectory, platform, keychainLookup }) {
-  if (file === "present") return true;
-  if (platform !== "darwin") return file === "absent" ? false : null;
-  if (launchDirectory === null) return null;
-  const item = await keychainLookup(claudeKeychainService(launchDirectory)).catch(() => "unknown");
-  if (item === "present") return true;
-  return item === "absent" && file === "absent" ? false : null;
-}
-
-/** Whether a launch on this profile directory finds a usable Claude login.
- * A stored credential is not enough, so Claude Code is asked too, and its
- * answer decides. An unreadable store can make Claude Code answer "not logged
- * in" as well, so there only its "logged in" counts; without an answer the
- * stored credential decides (true, or null when unknown). */
-function claudeSignInReader({ accountsRoot, platform, keychainLookup, authStatus, environment, nowMs }) {
-  return async ({ profileName }) => {
-    if (!profileName) return null;
-    const directory = join(accountsRoot, profileName);
-    const file = credentialFileState(join(directory, CLAUDE_CREDENTIAL_FILE));
-    let launchDirectory = null;
-    try {
-      launchDirectory = realpathSync(directory);
-    } catch {
-      // Without the launch path only the credential file can answer.
-    }
-    const stored = await storedClaudeLogin({ file, launchDirectory, platform, keychainLookup });
-    if (stored === false || launchDirectory === null) return stored;
-    let status;
-    try {
-      status = await authStatus({ configDirectory: launchDirectory, environment, nowMs });
-    } catch {
-      return stored;
-    }
-    if (typeof status !== "boolean") return stored;
-    if (stored === true) return status;
-    return status ? true : null;
-  };
-}
-
-function newestBy(entries, field) {
-  return entries.filter((entry) => Number.isSafeInteger(entry[field]))
-    .sort((left, right) => right[field] - left[field])[0];
-}
-
-/** An account past its window keeps working on purchased credits, so the
- * balance explains a full window that does not stop work. */
-function codexCredits(credits) {
-  if (!credits || typeof credits !== "object") return null;
-  const raw = typeof credits.balance === "string" ? credits.balance.trim() : "";
-  const balance = raw ? Number(raw) : Number.NaN;
-  return { unlimited: credits.unlimited === true,
-    balance: Number.isFinite(balance) && balance >= 0 ? balance : null };
-}
-
-/** The Codex usage collector's latest App Server snapshot among a login's
- * account IDs; the general "codex" limit is the account's budget. A failed
- * probe keeps the last successful reading and records its own attempt. */
-function codexUsageReader({ appRoot, nowMs }) {
-  const snapshots = readUsageCheck(appRoot, "codex");
-  return ({ referenceIds }) => {
-    const { snapshot, lastCheck } = loginCheck(snapshots, referenceIds);
-    const general = Array.isArray(snapshot?.rateLimits)
-      ? snapshot.rateLimits.find((limit) => limit?.limitId === "codex") : undefined;
-    const resets = snapshot?.rateLimitResetsAvailable;
-    const reading = { nowMs, observedAtMs: secondsToMs(snapshot?.capturedAt) };
-    return usageSummary({
-      fiveHour: usageWindow("fiveHour", general?.usedPercent, general?.resetsAt, reading),
-      weekly: usageWindow("weekly", general?.usedPercentWeekly, general?.weeklyResetsAt, reading),
-      capturedAtSeconds: snapshot?.capturedAt,
-      credits: codexCredits(general?.credits),
-      usageResetsAvailable: Number.isSafeInteger(resets) && resets >= 0 ? resets : null,
-      lastCheck,
-    });
+/** The backend's usage for one login. `modelWeekly` holds each model's own
+ * weekly window and `otherWindows` the windows Dure does not know, by the
+ * provider's name. Credits, usage resets and the latest check exist only
+ * where the provider's collector records them. Null when nothing is known. */
+function usageSummary(usage) {
+  if (!usage || typeof usage !== "object") return null;
+  const { credits, lastCheck } = usage;
+  return {
+    fiveHour: pacedWindow("fiveHour", usage.fiveHour),
+    weekly: pacedWindow("weekly", usage.weekly),
+    modelWeekly: namedWindows(usage.modelWeekly, "modelWeekly", "model"),
+    otherWindows: namedWindows(usage.otherWindows, "other", "name"),
+    observedAtMs: safeInteger(usage.capturedAtMs),
+    // An account past its window keeps working on purchased credits, so the
+    // balance explains a full window that does not stop work.
+    credits: credits && typeof credits === "object" ? { unlimited: credits.unlimited === true,
+      balance: Number.isFinite(credits.balance) ? credits.balance : null } : null,
+    usageResetsAvailable: safeInteger(usage.usageResetsAvailable),
+    lastCheck: Number.isSafeInteger(lastCheck?.checkedAtMs) ? { checkedAtMs: lastCheck.checkedAtMs,
+      error: typeof lastCheck.error === "string" && lastCheck.error ? lastCheck.error : null } : null,
   };
 }
 
@@ -334,45 +141,47 @@ function validProfiles(result, providerId) {
 
 /** One entry per registered credential. Client-local account IDs that the
  * backend aliased to one profile directory share its generation, so they are
- * one login; the policy-named ID is offered first. Returns null when the
- * backend result is not a profile list. */
-export async function summarizeRegisteredAccounts({ providerId, result, local = false,
-  environment = process.env, homeDirectory = homedir(), nowMs = Date.now(),
-  platform = process.platform, keychainLookup = findKeychainItem, authStatus = claudeAuthStatus }) {
+ * one login; the policy-named ID is offered first. `signedIn` and `usage`
+ * are what the backend observed on its host, null when unknown. Returns null
+ * when the backend result is not a profile list. */
+export function summarizeRegisteredAccounts({ providerId, result, local = false,
+  environment = process.env, homeDirectory = homedir() }) {
   const profiles = validProfiles(result, providerId);
   if (!profiles) return null;
   const signedOut = signedOutLogins(result, providerId);
+  const observed = observedLogins(result);
   const names = new Map((Array.isArray(result.policy?.accounts) ? result.policy.accounts : [])
     .filter((account) => typeof account?.name === "string" && account.name.trim())
     .map((account) => [account.profile?.referenceId, account.name.trim()]));
-  const appRoot = appRootDirectory(environment, homeDirectory);
-  const accountsRoot = join(appRoot, "accounts");
-  const profileNames = local ? readLocalProfileNames({ providerId, accountsRoot }) : new Map();
-  const readUsage = local ? USAGE_READERS[providerId]?.({ appRoot, homeDirectory, nowMs }) : undefined;
-  const readSignIn = local ? SIGN_IN_READERS[providerId]?.({ accountsRoot, platform, keychainLookup,
-    authStatus, environment, nowMs }) : undefined;
+  const profileNames = local ? readLocalProfileNames({ providerId,
+    accountsRoot: join(appRootDirectory(environment, homeDirectory), "accounts") }) : new Map();
   const logins = new Map();
   for (const { referenceId, credentialGeneration } of profiles) {
     const ids = logins.get(credentialGeneration) ?? [];
     ids.push(referenceId);
     logins.set(credentialGeneration, ids);
   }
-  return Promise.all([...logins].map(async ([credentialGeneration, ids]) => {
+  return [...logins].map(([credentialGeneration, ids]) => {
     const referenceId = ids.find((id) => names.has(id)) ?? ids[0];
-    const profileName = profileNames.get(credentialGeneration) ?? null;
+    const login = observed?.get(credentialGeneration);
     return {
       referenceId,
       aliasReferenceIds: ids.filter((id) => id !== referenceId),
       credentialGeneration,
       name: names.get(referenceId) ?? null,
-      profileName,
+      profileName: profileNames.get(credentialGeneration) ?? null,
       // An agent that found the sign-in expired outranks a stored login
-      // that still looks valid on disk.
+      // that still looks valid to the backend.
       signedIn: signedOut.has(credentialGeneration) ? false
-        : (await readSignIn?.({ profileName })) ?? null,
-      usage: readUsage?.({ profileName, referenceIds: ids }) ?? null,
+        : typeof login?.signedIn === "boolean" ? login.signedIn : null,
+      usage: usageSummary(login?.usage),
     };
-  }));
+  });
+}
+
+/** Whether the backend served its observation of the logins. */
+export function observesLogins(result) {
+  return observedLogins(result) !== null;
 }
 
 function duration(ms) {
@@ -457,8 +266,8 @@ function policyState(policy) {
   return `${policy.enabled ? "on" : "off"}, revision ${policy.revision}`;
 }
 
-export function formatRegisteredAccounts({ providerId, backend, policy, accounts, local, nowMs = Date.now(),
-  environment = process.env, homeDirectory = homedir() }) {
+export function formatRegisteredAccounts({ providerId, backend, policy, accounts, local, observed,
+  nowMs = Date.now(), environment = process.env, homeDirectory = homedir() }) {
   const lines = [`${providerId} accounts on backend ${backend} (automatic recovery: ${policyState(policy)})`];
   if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
   const idWidth = Math.max(0, ...accounts.map(({ referenceId }) => referenceId.length));
@@ -470,8 +279,11 @@ export function formatRegisteredAccounts({ providerId, backend, policy, accounts
       lines.push(`${" ".repeat(idWidth + 4)}same login, also registered as ${account.aliasReferenceIds.join(", ")}`);
     }
   }
+  if (!observed) {
+    lines.push(`Usage and sign-in checks are unknown because backend ${backend} does not report them; update Dure on its host.`);
+  }
   if (!local) {
-    lines.push(`Profile names, usage and local sign-in checks are read from this computer, so they are unknown for remote backend ${backend}.`);
+    lines.push(`Profile directory names are read from this computer, so they are unknown for remote backend ${backend}.`);
   }
   lines.push(...signInLines({ providerId, accounts, environment, homeDirectory }));
   lines.push("Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.");
