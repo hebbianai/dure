@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	providerCapabilities,
 	providerCapabilitiesFor,
-	providerCapabilityScore,
 	type ProviderCapabilityKey,
 } from "@/lib/settings/providerCapabilities";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
@@ -113,9 +112,6 @@ describe("providerCapabilities", () => {
 		for (const provider of PROVIDER_IDS) {
 			const rows = providerCapabilities(provider);
 			expect(rows.length).toBeGreaterThan(0);
-			const score = providerCapabilityScore(provider);
-			expect(score.total).toBe(rows.length);
-			expect(score.supported).toBeLessThanOrEqual(score.total);
 		}
 	});
 

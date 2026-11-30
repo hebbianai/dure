@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  cacheReuseRate,
   isScanning,
   isUsageScope,
   providerSummaryCounts,
@@ -68,17 +67,6 @@ describe("providerSummaryCounts", () => {
       enabled: 1,
       withData: 1,
     });
-  });
-});
-
-describe("cacheReuseRate", () => {
-  it("uses cacheRead / (input + cacheRead)", () => {
-    expect(cacheReuseRate(2, 18)).toBeCloseTo(90);
-  });
-
-  it("is unknown rather than zero when nothing was read", () => {
-    // 0%와 '알 수 없음'은 다르다 — 0%로 표시하면 캐시를 안 쓴 것처럼 읽힌다.
-    expect(cacheReuseRate(0, 0)).toBeNull();
   });
 });
 

@@ -141,20 +141,6 @@ export function elementPath(element: Element, maxDepth = 4): string {
 	return parts.join(" > ");
 }
 
-/** 잡음 값을 걸러 의미 있는 것만 남긴다. 주입된 스크립트가 보낸 평범한 레코드도
- *  같은 필터를 통과해야 한다 — 그래서 getPropertyValue 형태와 레코드 둘 다 받는다. */
-export function filterCapturedCss(
-	values: Record<string, string>,
-): Record<string, string> {
-	const css: Record<string, string> = {};
-	for (const [property, raw] of Object.entries(values)) {
-		const value = raw?.trim() ?? "";
-		if (NOISE_VALUES.has(value)) continue;
-		css[property] = value;
-	}
-	return css;
-}
-
 export function capturedCss(
 	style: Pick<CSSStyleDeclaration, "getPropertyValue">,
 	properties: readonly string[] = CAPTURED_CSS_PROPERTIES,

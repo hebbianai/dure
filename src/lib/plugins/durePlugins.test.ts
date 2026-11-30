@@ -11,7 +11,6 @@ import {
 	pluginAgentClaimViews,
 	pluginCatalogOutcomeKey,
 	pluginDescription,
-	pluginHasSettings,
 	pluginLocalizedText,
 	pluginSettingsForScope,
 	pluginSettingsTarget,
@@ -226,26 +225,24 @@ describe("Dure plugin presentation model", () => {
 				"workspace",
 			).map((setting) => setting.key),
 		).toEqual(["watch_interval_seconds", "default_view", "show_agent_claims"]);
-		expect(pluginHasSettings(entry)).toBe(true);
+		expect(pluginSettingsTarget(entry)).not.toBeNull();
 		expect(pluginWorkspaceBooleanDefault(entry, "show_agent_claims")).toBe(
 			true,
 		);
 
 		const agentOnly = { ...entry, settings_contribution: null };
 		expect(pluginSettingsForScope(null, "user")).toEqual([]);
-		expect(pluginHasSettings(agentOnly)).toBe(false);
+		expect(pluginSettingsTarget(agentOnly)).toBeNull();
 		expect(
 			pluginWorkspaceBooleanDefault(agentOnly, "show_agent_claims"),
 		).toBeUndefined();
 
 		const mismatched = structuredClone(entry);
 		mismatched.settings_contribution!.target.version = "9.0.0";
-		expect(pluginHasSettings(mismatched)).toBe(false);
 		expect(pluginSettingsTarget(mismatched)).toBeNull();
 
 		const missingSettings = structuredClone(entry);
 		missingSettings.settings_contribution!.schema.settings = undefined;
-		expect(pluginHasSettings(missingSettings)).toBe(false);
 		expect(pluginSettingsTarget(missingSettings)).toBeNull();
 	});
 

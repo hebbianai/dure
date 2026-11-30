@@ -93,9 +93,3 @@ export type ScanState =
   | { phase: "done" }
   | { phase: "failed"; message: string }
   | { phase: "cancelled" };
-
-/** 캐시 재사용률 = 캐시 읽기 / (입력 + 캐시 읽기). 분모가 0이면 알 수 없음. */
-export function cacheReuseRate(input: number, cacheRead: number): number | null {
-  const denom = input + cacheRead;
-  return denom > 0 ? (cacheRead / denom) * 100 : null;
-}

@@ -27,8 +27,7 @@ import {
 	useActiveSpaceId,
 	useQuickDispatch,
 } from "@/components/agents/quickDispatch/useQuickDispatch";
-import {
-	DialogNotice} from "@/components/common/CleanupDialog";
+import { DialogNotice } from "@/components/common/DialogNotice";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
