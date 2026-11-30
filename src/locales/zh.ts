@@ -1,10 +1,6 @@
 import { automations } from "./zh/automations";
-import { onboardingImportEnglishFallback } from "./onboardingImportEnglishFallback";
-import { notificationDeliveryTranslations } from "./notificationDeliveryTranslations";
-import { agentsSessions } from "./zh/agentsSessions";
 import { common } from "./zh/common";
 import { interactions } from "./zh/interactions";
-import { legacy } from "./zh/legacy";
 import { onboarding } from "./zh/onboarding";
 import { settings } from "./zh/settings";
 import { sourceControl } from "./zh/sourceControl";
@@ -14,6 +10,7 @@ import { work } from "./zh/work";
 import { agents } from "./zh/agents";
 import { sessions } from "./zh/sessions";
 import { plugins } from "./zh/plugins";
+import { bundledPluginKeys } from "./zh/bundledPluginKeys";
 import { panels } from "./zh/panels";
 import { usage } from "./zh/usage";
 import { spaces } from "./zh/spaces";
@@ -36,12 +33,8 @@ import { cli } from "./zh/cli";
 
 // zh 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const zh: Record<string, string> = {
-	...onboardingImportEnglishFallback,
-	...notificationDeliveryTranslations.zh,
-	...agentsSessions,
 	...common,
 	...interactions,
-	...legacy,
 	...onboarding,
 	...settings,
 	...sourceControl,
@@ -51,6 +44,7 @@ export const zh: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
+	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

@@ -29,8 +29,6 @@ import { work } from "@/locales/ko/work";
 import { sourceControl } from "@/locales/ko/sourceControl";
 import { onboarding } from "@/locales/ko/onboarding";
 import { settings } from "@/locales/ko/settings";
-import { agentsSessions } from "@/locales/ko/agentsSessions";
-import { legacy } from "@/locales/ko/legacy";
 
 /** 명시적 한국어 카탈로그 — semantic ID 키만 담는다. legacy 한국어-문장
  *  키는 원문 자체가 표시라 여기 실리지 않는다(i18n.ts 머리말). */
@@ -66,6 +64,4 @@ export const ko: Record<string, string> = {
 	...sourceControl,
 	...onboarding,
 	...settings,
-	...agentsSessions,
-	...legacy,
 };
