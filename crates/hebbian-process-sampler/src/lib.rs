@@ -138,14 +138,6 @@ pub enum AgentProvider {
 
 impl AgentProvider {
     #[must_use]
-    pub fn from_id(id: &str) -> Option<Self> {
-        AGENT_BINARIES
-            .iter()
-            .map(|spec| spec.provider)
-            .find(|provider| provider.as_str() == id)
-    }
-
-    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -3089,9 +3081,10 @@ mod tests {
         }
 
         assert_eq!(providers.len(), 27);
+        let mut ids = HashSet::new();
         let mut wire_codes = HashSet::new();
         for provider in providers {
-            assert_eq!(AgentProvider::from_id(provider.as_str()), Some(provider));
+            assert!(ids.insert(provider.as_str()));
             assert_eq!(
                 AgentProvider::from_wire_code(provider.wire_code()),
                 Some(provider),
