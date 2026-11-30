@@ -57,6 +57,9 @@ export interface HomeRow extends SpacesFacetSource {
 	/** When the computer's backend continues the agent by itself after its
 	 * usage limit resets, while it waits for that. */
 	readonly continuesAtMs?: number;
+	/** The computer's recovery is moving the agent's expired sign-in to
+	 * another account, so it reads connecting. */
+	readonly switchingAccount?: true;
 	/** The agent waits on a dialog its program shows in its terminal, as its
 	 * computer says: it is answered in that terminal, not with a reply. */
 	readonly terminalDialog?: true;
@@ -364,6 +367,7 @@ export function homeRows(
 				path: relations.path(view),
 				managed: relations.managed(view),
 				continuesAtMs: view.continuesAtMs,
+				switchingAccount: view.switchingAccount,
 			}),
 			...(relations.foldsAsEnded(view) ? { foldsAsEnded: true } : {}),
 		})),

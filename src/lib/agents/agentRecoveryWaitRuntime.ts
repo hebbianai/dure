@@ -1,19 +1,44 @@
-// When each Agent continues by itself after its usage limit resets, as its
-// backend's recovery reports it. The backend's recovery record owns the wait;
-// this window keeps the latest list of every backend that owns an Agent and
-// publishes the merged waits to the attention store, where the needs-person
-// authority and the Agent rows read them. Panes never poll, and nothing here
-// starts, stops or answers a recovery.
-import type { RecoveryWait } from "@/lib/agents/accountRecoveryContract";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+// What each Agent's backend recovery does without a person, as it reports it:
+// when an Agent continues by itself after its usage limit resets, and in which
+// terminal it moves an Agent's expired sign-in to another account. The
+// backend's recovery owns both; every window keeps the latest list of every
+// backend that owns an Agent and publishes the merged facts to its own
+// attention store, where the state model, the needs-person authority and the
+// Agent rows read them, as each window reads its Chat Agents' runtime tiers.
+// Facts this window has not heard yet are not known, which is not "nothing":
+// the store says which. Panes never poll, and nothing here starts, stops or
+// answers a recovery.
+import type { RecoveryWaits } from "@/lib/agents/accountRecoveryContract";
+import {
+	type AgentRecoveryFacts,
+	useAgentAttention,
+} from "@/lib/agents/agentAttentionStore";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { type AppState, useStore } from "@/store";
 
 /** A wait begins when a limit stops a turn and ends when recovery moves on,
- * neither of which any client is told about, so a slow backstop reads every
- * backend's list. It is one small read per backend. */
+ * and a sign-out move follows the pool and its attempt, none of which any
+ * client is told about, so a slow backstop reads every backend's list. It is
+ * one small read per backend. */
 export const RECOVERY_WAIT_REFRESH_MS = 15_000;
+
+/** How many failed reads in a row a backend's last lists outlive: a backend
+ * that is busy, restarting or switching generations still speaks for its
+ * Agents meanwhile. One that keeps failing past them, or never answers,
+ * reports nothing, and its Agents read as their Hosts show them. */
+export const RECOVERY_FAILED_READS_KEPT = 2;
+
+/** What this window last heard from one backend. */
+export interface BackendRecoveryReport {
+	/** The lists its last read that succeeded returned. */
+	readonly lists?: RecoveryWaits;
+	/** The Agents that read speaks for: those the backend owned as it began.
+	 * One that arrived later is not known yet. */
+	readonly covers: ReadonlySet<string>;
+	/** Reads that failed in a row since. */
+	readonly failures: number;
+}
 
 type RecoveryWaitState = Pick<AppState, "agents" | "projects">;
 
@@ -21,8 +46,8 @@ export interface AgentRecoveryWaitRuntimeDependencies {
 	readState: () => RecoveryWaitState;
 	/** Called when the Agents or the projects they belong to change. */
 	subscribe: (listener: () => void) => () => void;
-	readWaits: (backendProfileId: string) => Promise<RecoveryWait[]>;
-	publish: (waits: Record<string, number>) => void;
+	readWaits: (backendProfileId: string) => Promise<RecoveryWaits>;
+	publish: (facts: AgentRecoveryFacts) => void;
 	setInterval: (
 		listener: () => void,
 		intervalMs: number,
@@ -43,7 +68,7 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 		}),
 	readWaits: (backendProfileId) =>
 		createAccountRecoveryClient(backendProfileId).waits(),
-	publish: (waits) => useAgentAttention.getState().setRecoveryWaits(waits),
+	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
 };
@@ -67,76 +92,108 @@ export function recoveryWaitProfiles(state: RecoveryWaitState): string[] {
 	return [...new Set(agentProfiles(state).values())].sort();
 }
 
-/** Agent id → when it continues. A wait counts only from the backend that
- * owns the Agent, so a list never speaks for another backend's Agents. */
+/** Each Agent's facts, by Agent id. A fact counts only from the backend that
+ * owns the Agent, so a list never speaks for another backend's Agents. An
+ * Agent whose backend has not answered for it yet is unknown. */
 export function mergeRecoveryWaits(
 	state: RecoveryWaitState,
-	reported: ReadonlyMap<string, readonly RecoveryWait[]>,
-): Record<string, number> {
-	const waits: Record<string, number> = {};
+	reported: ReadonlyMap<string, BackendRecoveryReport>,
+): AgentRecoveryFacts {
+	const facts: AgentRecoveryFacts = {
+		waits: {},
+		signedOutSwitches: {},
+		unknown: {},
+	};
 	for (const [agentId, profileId] of agentProfiles(state)) {
-		const wait = reported
-			.get(profileId)
-			?.find((entry) => entry.agentId === agentId);
-		if (wait) waits[agentId] = wait.resumeAtMs;
+		const report = reported.get(profileId);
+		// A backend that keeps failing reports nothing.
+		if (report && report.failures > RECOVERY_FAILED_READS_KEPT) continue;
+		if (!report?.lists || !report.covers.has(agentId)) {
+			facts.unknown[agentId] = true;
+			continue;
+		}
+		const wait = report.lists.waits.find((entry) => entry.agentId === agentId);
+		if (wait) facts.waits[agentId] = wait.resumeAtMs;
+		const move = report.lists.signedOutSwitches.find(
+			(entry) => entry.agentId === agentId,
+		);
+		if (move) facts.signedOutSwitches[agentId] = move;
 	}
-	return waits;
+	return facts;
 }
 
 export function installAgentRecoveryWaitRuntime(
 	deps: AgentRecoveryWaitRuntimeDependencies = defaultDependencies,
 ): () => void {
 	let disposed = false;
-	const reported = new Map<string, readonly RecoveryWait[]>();
+	const reported = new Map<string, BackendRecoveryReport>();
 	const inflight = new Set<string>();
 
 	const publish = () => {
 		if (!disposed) deps.publish(mergeRecoveryWaits(deps.readState(), reported));
 	};
 
+	// A backend not heard from yet, and one whose last answer predates an
+	// Agent it owns, is read now. One whose last read failed waits for the
+	// next refresh, so failures in a row stay one refresh apart.
+	const readUnknown = () => {
+		if (disposed) return;
+		for (const [agentId, profileId] of agentProfiles(deps.readState())) {
+			const report = reported.get(profileId);
+			if (!report || (report.failures === 0 && !report.covers.has(agentId))) {
+				read(profileId);
+			}
+		}
+		publish();
+	};
+
 	const read = (profileId: string) => {
 		if (inflight.has(profileId)) return;
 		inflight.add(profileId);
+		const covers = new Set(
+			[...agentProfiles(deps.readState())]
+				.filter(([, owner]) => owner === profileId)
+				.map(([agentId]) => agentId),
+		);
 		// A read that throws before its promise counts as a failed read.
 		void Promise.resolve()
 			.then(() => deps.readWaits(profileId))
 			.then(
-				(waits) => {
-					reported.set(profileId, waits);
+				(lists) => {
+					reported.set(profileId, { lists, covers, failures: 0 });
 				},
 				// A backend that cannot be reached, or that predates the list,
-				// reports no wait: its Agents read as their Hosts show them.
+				// keeps what it last said for a while, then says nothing.
 				() => {
-					reported.delete(profileId);
+					const previous = reported.get(profileId);
+					const failures = (previous?.failures ?? 0) + 1;
+					reported.set(
+						profileId,
+						previous?.lists && failures <= RECOVERY_FAILED_READS_KEPT
+							? { ...previous, failures }
+							: { covers: new Set(), failures },
+					);
 				},
 			)
 			.finally(() => {
 				inflight.delete(profileId);
-				publish();
+				readUnknown();
 			});
 	};
 
-	let profilesKey: string | undefined;
 	const refresh = () => {
 		if (disposed) return;
 		const profiles = recoveryWaitProfiles(deps.readState());
-		profilesKey = profiles.join("\n");
 		for (const profileId of reported.keys()) {
 			if (!profiles.includes(profileId)) reported.delete(profileId);
 		}
 		for (const profileId of profiles) read(profileId);
 		publish();
 	};
-	// Agent records change often; only a backend this window has not read
-	// yet needs a read now. Otherwise the lists in hand are merged again.
-	const changed = () => {
-		if (disposed) return;
-		const key = recoveryWaitProfiles(deps.readState()).join("\n");
-		if (key === profilesKey) publish();
-		else refresh();
-	};
 
-	const unsubscribe = deps.subscribe(changed);
+	// Agent records change often: the lists in hand are merged again, and
+	// only an Agent no answer covers yet needs a read now.
+	const unsubscribe = deps.subscribe(readUnknown);
 	const timer = deps.setInterval(refresh, RECOVERY_WAIT_REFRESH_MS);
 	refresh();
 
@@ -144,7 +201,7 @@ export function installAgentRecoveryWaitRuntime(
 		if (disposed) return;
 		unsubscribe();
 		deps.clearInterval(timer);
-		deps.publish({});
+		deps.publish({ waits: {}, signedOutSwitches: {}, unknown: {} });
 		disposed = true;
 	};
 }

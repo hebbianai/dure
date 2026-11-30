@@ -73,7 +73,11 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			sessionAgentRuntimeState: {},
 			layouts: {},
 		});
-		useAgentAttention.setState({ recoveryWaits: {} });
+		useAgentAttention.setState({
+			recoveryWaits: {},
+			displayStates: {},
+			switchingAccount: {},
+		});
 	});
 
 	it("publishes pin and unpin changes for the exact Space and pane", () => {
@@ -215,7 +219,13 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		renderHook(() => useHubSidebarLayout(send));
 		const wait = (key: string) => lastSent(send).placements[key].presentation?.continuesAtMs;
 		expect(wait("hmux-1")).toBeUndefined();
-		act(() => useAgentAttention.getState().setRecoveryWaits({ [agent.id]: 1_700_000_600_000 }));
+		act(() =>
+			useAgentAttention.getState().setRecoveryFacts({
+				waits: { [agent.id]: 1_700_000_600_000 },
+				signedOutSwitches: {},
+				unknown: {},
+			}),
+		);
 		expect(wait("hmux-1")).toBe(1_700_000_600_000);
 
 		// An open pane carries the backend's wait, not the row's words for it.
@@ -225,8 +235,42 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		} as (typeof mocks.spaces)[number]];
 		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
 		expect(wait("hmux-1")).toBe(1_700_000_600_000);
-		act(() => useAgentAttention.getState().setRecoveryWaits({}));
+		act(() =>
+			useAgentAttention
+				.getState()
+				.setRecoveryFacts({ waits: {}, signedOutSwitches: {}, unknown: {} }),
+		);
 		expect(wait("hmux-1")).toBeUndefined();
+	});
+
+	/** #879: a phone row says when recovery is switching the agent's account,
+	 * open or unopened, as the desktop's attention watcher resolved it. */
+	it("publishes each Agent recovery is switching account for open and unopened rows", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const switching = (key: string) =>
+			lastSent(send).placements[key].presentation?.switchingAccount;
+		const resolve = (switchingAccount: Record<string, true>) =>
+			act(() =>
+				useAgentAttention.getState().applyAttentionResolution({
+					displayStates: { [agent.id]: "connecting" },
+					bumps: [],
+					consumedArms: [],
+					switchingAccount,
+				}),
+			);
+		expect(switching("hmux-1")).toBeUndefined();
+		resolve({ [agent.id]: true });
+		expect(switching("hmux-1")).toBe(true);
+
+		mocks.spaces = [{
+			key: "agent:one", kind: "term", desktopId: "work", projectName: "Dure",
+			title: "Open agent", hmuxSessionId: "hmux-1", agentId: agent.id,
+		} as (typeof mocks.spaces)[number]];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(switching("hmux-1")).toBe(true);
+		resolve({});
+		expect(switching("hmux-1")).toBeUndefined();
 	});
 
 	/** #732 S8: the phone builds who manages whom from each row's Agent and

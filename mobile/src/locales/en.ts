@@ -761,6 +761,7 @@ export const en: Record<string, string> = {
   "home.row.managedNeedYou": "{n} need you",
   "home.row.managedWorking": "{n} working",
   "home.row.continuesAt": "Continues at {time}",
+  "home.row.switchingAccount": "Switching account",
   "chat.composer.label": "Prompt for the agent",
   "chat.composer.placeholder": "Message the agent",
   "chat.composer.send": "Send",

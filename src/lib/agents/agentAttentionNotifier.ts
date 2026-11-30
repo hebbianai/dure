@@ -329,10 +329,17 @@ function agentPaneTarget(st: ReturnType<typeof useStore.getState>, agentId: stri
 /** 에피소드 → 알림 구독 설치. 메인 창에서 1회 호출한다. 권한 판정과 receipt는
  * native adapter가 소유하고, 부팅 중에는 권한을 요청하지 않는다. */
 export function installAgentAttentionNotifier(): () => void {
-  return useAgentAttention.subscribe((state, previous) => {
+  // The episodes this notifier last announced from. A listener's `previous`
+  // is not that: an episode the watcher records while the store dispatches an
+  // earlier change (new recovery facts) reaches this listener twice, nested
+  // and then with the outer change's older state.
+  let announced = useAgentAttention.getState().episodes;
+  return useAgentAttention.subscribe((state) => {
     // Display-only refreshes do not require notification work.
-    if (state.episodes === previous.episodes) return;
-    for (const agentId of diffEpisodeBumps(previous.episodes, state.episodes)) {
+    if (state.episodes === announced) return;
+    const previous = announced;
+    announced = state.episodes;
+    for (const agentId of diffEpisodeBumps(previous, state.episodes)) {
       const kind = state.episodeKinds[agentId] ?? "done";
       void notifyAgentEvent(agentId, kind, episodeNotificationBody(kind), {
         eventId: state.episodeIds[agentId],

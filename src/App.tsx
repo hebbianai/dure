@@ -14,6 +14,7 @@ import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
+import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { detectInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
@@ -318,6 +319,9 @@ export default function App() {
   // Chat Agents have no Host: their backends' chat runtime tier feeds the
   // watcher, one subscription per backend, in every window beside it.
   useEffect(() => installStructuredAgentRuntimeWatch(), []);
+  // What each backend's account recovery does without a person feeds the
+  // watcher too, so every window reads a sign-out recovery is moving alike.
+  useEffect(() => installAgentRecoveryWaitRuntime(), []);
   // turn 완료 뒤 credential 교체는 durable intent를 소비하는 메인 창 한 곳만
   // 실행한다. 보조 WebView는 rehost sync receipt만 적용한다.
   useEffect(() => {

@@ -147,12 +147,31 @@ pub(crate) async fn invoke(
             if request.schema_version != 1 {
                 return Err("provider_recovery_request_invalid".into());
             }
+            // Only the process whose native scanner runs can say what it
+            // moves. Another one does not know, which is not "nothing": it
+            // refuses as any mutation is refused while authority switches
+            // generations, so a client keeps the lists it last read. An older
+            // backend omits the list, which clients read as no move.
+            if !state.is_mutation_authority() {
+                return Err("recovering".into());
+            }
             let waits = state
                 .store
                 .agent_recovery_waits()
                 .await
                 .map_err(store_error)?;
-            Ok(json!({ "schemaVersion": 1, "waits": waits }))
+            let signed_out_switches = state
+                .store
+                .agent_signed_out_switches(
+                    now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                )
+                .await
+                .map_err(store_error)?;
+            Ok(json!({
+                "schemaVersion": 1,
+                "waits": waits,
+                "signedOutSwitches": signed_out_switches,
+            }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),
     }

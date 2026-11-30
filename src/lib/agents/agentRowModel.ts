@@ -65,7 +65,19 @@ const WAIT_REASON: Readonly<
 	auth: "auth",
 };
 
-export interface AgentRowFacts {
+/** What the agent's backend recovery does for it by itself, as its row says
+ * it: it continues the agent once its usage limit resets, or it is moving the
+ * agent's expired sign-in to another account. Flat, as rows compare by field;
+ * a row says at most one. */
+export interface AgentRecoveryNote {
+	/** When the same account continues it after its usage limit resets. */
+	readonly continuesAtMs?: number;
+	/** Recovery is moving its expired sign-in to another account, so it reads
+	 * connecting. */
+	readonly switchingAccount?: true;
+}
+
+export interface AgentRowFacts extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
 	readonly state?: AgentDisplayState;
@@ -100,12 +112,11 @@ export interface AgentRowFacts {
 	readonly inputReason?: "terminal_dialog";
 	/** The last prompt the agent was given. */
 	readonly prompt?: string;
-	/** When its backend's recovery continues it by itself after its usage
-	 * limit resets. */
-	readonly continuesAtMs?: number;
 }
 
-export interface AgentRowModel {
+/** `continuesAtMs` and `switchingAccount` say what the agent's recovery does
+ * by itself, on a row with no other status. */
+export interface AgentRowModel extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
 	readonly dot: { readonly state?: AgentDisplayState; readonly unread: boolean };
@@ -116,8 +127,6 @@ export interface AgentRowModel {
 	readonly path?: readonly string[];
 	readonly managed?: AgentRowManagedSummary;
 	readonly activity?: AgentRowActivity;
-	/** When the agent continues by itself, on a row with no other status. */
-	readonly continuesAtMs?: number;
 }
 
 /** Facts that are missing stay missing: no placeholder, no "top level"
@@ -128,11 +137,6 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		(value): value is string => Boolean(value),
 	);
 	const activity = agentRowActivity(facts, status);
-	const continuesAtMs = agentContinuesAtMs(
-		facts.continuesAtMs,
-		facts.state,
-		status !== undefined,
-	);
 	return {
 		agentId: facts.agentId,
 		title: facts.title,
@@ -147,19 +151,24 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		...(facts.path && facts.path.length > 0 ? { path: facts.path } : {}),
 		...(facts.managed && facts.managed.count > 0 ? { managed: facts.managed } : {}),
 		...(activity ? { activity } : {}),
-		...(continuesAtMs === undefined ? {} : { continuesAtMs }),
+		...agentRecoveryNote(facts, facts.state, status !== undefined),
 	};
 }
 
-/** When a row says its agent continues by itself after its usage limit
- * resets: its backend's wait, unless the row already says why it is listed
- * or the agent is working again (a person answered before the reset). */
-export function agentContinuesAtMs(
-	continuesAtMs: number | undefined,
+/** What a row says its agent's recovery does by itself: nothing when the row
+ * already says why it is listed; a sign-out recovery is moving; otherwise
+ * its backend's usage-limit wait, unless the agent is working again (a
+ * person answered before the reset). */
+export function agentRecoveryNote(
+	recovery: AgentRecoveryNote,
 	state: AgentDisplayState | undefined,
 	listed: boolean,
-): number | undefined {
-	return listed || state === "working" ? undefined : continuesAtMs;
+): AgentRecoveryNote {
+	if (listed) return {};
+	if (recovery.switchingAccount) return { switchingAccount: true };
+	return recovery.continuesAtMs === undefined || state === "working"
+		? {}
+		: { continuesAtMs: recovery.continuesAtMs };
 }
 
 export function agentRowStatus(

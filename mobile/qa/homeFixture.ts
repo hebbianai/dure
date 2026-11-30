@@ -92,6 +92,17 @@ sessions[8] = {
 	...sessions[8],
 	presentation: { ...sessions[8].presentation, displayState: "input" },
 };
+// Two agents on one expired login that the computer's recovery is moving to
+// another account: they read connecting, say why, and need no one.
+for (const index of [3, 4])
+	sessions[index] = {
+		...sessions[index],
+		presentation: {
+			...sessions[index].presentation,
+			displayState: "connecting",
+			switchingAccount: true,
+		},
+	};
 // Recently finished: the three idle agents serve their conversation; two have
 // an answer, so two cards stand and the third stays in the list only.
 for (const index of [0, 1, 2])

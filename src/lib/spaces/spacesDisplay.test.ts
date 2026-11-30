@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { resolveAgentDisplayFromTiers } from "@/lib/agents/agentStateModel";
+import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import { compareUnopenedAgents, latestAgentActivity } from "@/lib/spaces/spacesDisplay";
 import { SPACES_STATUS_RANK } from "@/lib/spaces/spacesViewOptions";
 
-describe("resolveAgentDisplayFromTiers", () => {
+describe("resolveAgentState", () => {
   it("prefers hmux semantic state over heuristic", () => {
     expect(
-      resolveAgentDisplayFromTiers({
+      resolveAgentState({
         heuristic: "waiting",
         hmux: { lifecycle: "running", activity: "waiting", attention: "approval_required" },
       }),
@@ -15,7 +15,7 @@ describe("resolveAgentDisplayFromTiers", () => {
 
   it("uses presentation lifecycle while no Host projection exists", () => {
     expect(
-      resolveAgentDisplayFromTiers({
+      resolveAgentState({
         heuristic: "working",
       }),
     ).toBe("working");
