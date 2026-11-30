@@ -175,7 +175,10 @@ describe("DiffPanel durable target", () => {
     // reason takes the diff's place until a read succeeds again.
     diffReviewSnapshot.mockRejectedValueOnce(new Error("read denied"));
     fireEvent.click(screen.getAllByRole("button", { name: t("common.refresh") })[0]);
-    expect((await screen.findByRole("alert")).textContent).toContain("read denied");
+    const alert = await screen.findByRole("alert");
+    // An unnamed refusal leads with our sentence; the backend's words follow.
+    expect(alert.textContent).toContain(t("scm.gitRead.failed"));
+    expect(alert.textContent).toContain("read denied");
     expect(screen.getByLabelText("/repo/b")).toBeTruthy();
     expect(screen.queryByTestId("diff-editor")).toBeNull();
     expect(screen.queryByRole("button", { name: /b\.ts/ })).toBeNull();
@@ -183,6 +186,16 @@ describe("DiffPanel durable target", () => {
     fireEvent.click(screen.getAllByRole("button", { name: t("common.refresh") })[0]);
     expect((await screen.findByTestId("diff-editor")).textContent).toContain("+c");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("names a folder that is not a repository without git's own words", async () => {
+    diffReviewSnapshot.mockRejectedValueOnce("The review worktree is unavailable: git_read:not_versioned");
+    render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(t("scm.gitRead.notVersioned"));
+    expect(alert.textContent).not.toContain("git_read:");
+    expect(alert.textContent).not.toContain("unavailable");
   });
 
   it("says in place that a diff is too large rather than showing an empty or cut one", async () => {

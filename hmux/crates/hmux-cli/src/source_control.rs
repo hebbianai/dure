@@ -204,14 +204,11 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
     }
     let git = GitReader::new(directory, Budget::new(budget, MAX_OUTPUT_BYTES));
 
-    let root = match git.read(&["rev-parse", "--show-toplevel"]) {
-        Ok(output) => output.trim().to_string(),
-        Err(failure) if failure.is_fatal() => return Outcome::NotVersioned,
+    let root = match git.root() {
+        Ok(root) => root.directory().to_string_lossy().into_owned(),
+        Err(ReadFailure::NotVersioned) => return Outcome::NotVersioned,
         Err(failure) => return Outcome::Unavailable(reason(&failure)),
     };
-    if root.is_empty() {
-        return Outcome::NotVersioned;
-    }
 
     let status = match git.read(&["status", "--porcelain=v2", "--branch", "-z"]) {
         Ok(output) => output,
@@ -478,20 +475,14 @@ pub(crate) fn read_file_diff(
             return DiffOutcome::Unavailable("commit_unreadable");
         }
     }
-    let git = GitReader::new(directory, Budget::new(budget, MAX_OUTPUT_BYTES));
-
     // Everything below runs at the repository root, because that is what the
     // paths in a `--raw` answer are relative to. The session's directory can be
     // any subdirectory, and a pathspec resolved against it would silently miss
     // every file outside it.
-    let root = match git.read(&["rev-parse", "--show-toplevel"]) {
-        Ok(output) => output.trim().to_string(),
+    let root = match GitReader::new(directory, Budget::new(budget, MAX_OUTPUT_BYTES)).root() {
+        Ok(root) => root,
         Err(failure) => return diff_unavailable(&failure),
     };
-    if root.is_empty() {
-        return DiffOutcome::Unavailable("not_versioned");
-    }
-    let root = git.at(root);
 
     let (listing, patch_argv_head) = match commit {
         // One commit's own change. `--format=` keeps the message out of the

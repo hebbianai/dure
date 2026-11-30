@@ -43,21 +43,16 @@ fn read(git: &GitReader, arguments: &[&str]) -> Result<String, String> {
 }
 
 /// `path` 를 실제 worktree root 로 정규화하고, 그 root 에서 도는 reader 를
-/// 돌려준다. 한 진단의 모든 명령이 같은 시간 예산을 나눠 쓴다.
+/// 돌려준다. 한 진단의 모든 명령이 같은 시간 예산을 나눠 쓴다. 저장소가 아닌
+/// 폴더와 사라진 폴더는 git 의 말이 아니라 `git_read:not_versioned` /
+/// `git_read:directory_missing` 으로 가서, 화면과 폰이 번역된 한 문장으로 말한다.
 fn rooted(path: &str) -> Result<(GitReader, String), String> {
     if path.trim().is_empty() {
         return Err("No working directory is available for the diff".to_string());
     }
-    let git = reader(path);
-    let root = read(
-        &git,
-        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-    )?;
-    let root = root.trim_end_matches(['\r', '\n']);
-    if root.is_empty() {
-        return Err("Could not find the Git worktree root".to_string());
-    }
-    Ok((git.at(root), root.to_string()))
+    let git = reader(path).root().map_err(|failure| failure.to_string())?;
+    let root = git.directory().to_string_lossy().into_owned();
+    Ok((git, root))
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -295,7 +290,7 @@ fn full_diff(idx: &DiffIndex, git: &GitReader, merge_base: &str) -> Result<Strin
 /// Advisory fork-point statistics. Only untracked files need a private index;
 /// every read observes current Git state rather than caching worktree results.
 pub fn agent_diff_stat(worktree: &str, base_ref: Option<&str>) -> Result<AgentDiffStat, String> {
-    let git = reader(worktree);
+    let (git, _) = rooted(worktree)?;
     let (base_ref, merge_base) = resolve_base(&git, base_ref)?;
     let idx = DiffIndex::observe(&git)?;
     let files = stat_files(&idx, &git, &merge_base)?;
@@ -320,7 +315,7 @@ pub fn agent_diff_stat(worktree: &str, base_ref: Option<&str>) -> Result<AgentDi
 /// 화면에서 그 둘이 나란히 서 있다. argv 와 해석은 게이트웨이와 같은
 /// `dure_source_control` 의 것이다.
 pub fn agent_commits(worktree: &str, base_ref: Option<&str>) -> Result<Vec<Commit>, String> {
-    let git = reader(worktree);
+    let (git, _) = rooted(worktree)?;
     let (_, merge_base) = resolve_base(&git, base_ref)?;
     let range = format!("{merge_base}..HEAD");
     let out = read(&git, &log_arguments(&range))?;
@@ -330,7 +325,7 @@ pub fn agent_commits(worktree: &str, base_ref: Option<&str>) -> Result<Vec<Commi
 /// full unified diff (파일별 표시는 프론트의 splitUnifiedDiff가 담당한다 —
 /// 한 스냅샷에서 나온 diff를 쪼개야 파일 목록과 내용이 항상 일치한다).
 pub fn agent_diff(worktree: &str, base_ref: Option<&str>) -> Result<String, String> {
-    let git = reader(worktree);
+    let (git, _) = rooted(worktree)?;
     let (_, merge_base) = resolve_base(&git, base_ref)?;
     let idx = DiffIndex::create(&git)?;
     full_diff(&idx, &git, &merge_base)
@@ -998,10 +993,25 @@ mod tests {
         .is_err());
     }
 
+    /// 저장소가 아닌 폴더와 사라진 폴더는 git 의 말이 아니라 화면과 폰이
+    /// 번역하는 이름으로 간다 — git 은 자기 문장을 로케일마다 다르게 쓴다.
     #[test]
     fn review_rejects_non_git_and_empty_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(agent_diff_review(dir.path().to_str().unwrap(), None).is_err());
+        let plain = dir.path().to_str().unwrap();
+        assert_eq!(
+            agent_diff_review(plain, None).unwrap_err(),
+            "git_read:not_versioned"
+        );
+        assert_eq!(
+            agent_diff_stat(plain, None).unwrap_err(),
+            "git_read:not_versioned"
+        );
+        let gone = dir.path().join("gone");
+        assert_eq!(
+            agent_diff_review(gone.to_str().unwrap(), None).unwrap_err(),
+            "git_read:directory_missing"
+        );
         assert!(agent_diff_review("  ", None).is_err());
     }
 

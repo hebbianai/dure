@@ -127,6 +127,11 @@ pub enum ReadFailure {
     OutputTooLarge,
     /// git could not be launched or supervised.
     ReaderFailed,
+    /// The directory is in no repository ([`GitReader::root`]).
+    NotVersioned,
+    /// The directory is not there, or is not an absolute path
+    /// ([`GitReader::root`]).
+    DirectoryMissing,
     /// git ran and refused. `stderr` is git's own text; a caller that must
     /// not repeat a repository's words drops it.
     Exited { code: Option<i32>, stderr: String },
@@ -142,6 +147,8 @@ impl ReadFailure {
             Self::TimedOut => Some("timed_out"),
             Self::OutputTooLarge => Some("output_too_large"),
             Self::ReaderFailed => Some("reader_failed"),
+            Self::NotVersioned => Some("not_versioned"),
+            Self::DirectoryMissing => Some("directory_missing"),
             Self::Exited { .. } => None,
         }
     }
@@ -214,11 +221,35 @@ impl GitReader {
         }
     }
 
-    /// The same budget in another directory, such as the repository root a
-    /// subdirectory resolved to.
-    #[must_use]
-    pub fn at(&self, directory: impl Into<PathBuf>) -> Self {
-        Self::new(directory, self.budget)
+    /// The same reader at the repository root, which every path in a `--raw`
+    /// answer is relative to. A directory that is not there, or that is in no
+    /// repository, is a refusal of its own rather than git's words.
+    pub fn root(&self) -> Result<Self, ReadFailure> {
+        if !self.directory.is_absolute() || !self.directory.is_dir() {
+            return Err(ReadFailure::DirectoryMissing);
+        }
+        // rev-parse never consults fsmonitor, so it is asked with the hook off
+        // instead of spending a probe on it.
+        let root = match self.spawn(
+            NO_FSMONITOR_HOOK,
+            &["rev-parse", "--show-toplevel"],
+            Exits::Strict,
+        ) {
+            Ok(output) => output,
+            Err(failure) if failure.is_fatal() => return Err(ReadFailure::NotVersioned),
+            Err(failure) => return Err(failure),
+        };
+        let root = root.trim_end_matches(['\r', '\n']);
+        if root.is_empty() {
+            return Err(ReadFailure::NotVersioned);
+        }
+        Ok(Self {
+            directory: PathBuf::from(root),
+            budget: self.budget,
+            index_file: None,
+            // The same repository, so the same configuration.
+            builtin_fsmonitor: self.builtin_fsmonitor.clone(),
+        })
     }
 
     /// The same reader, reading through a private index instead of the
@@ -392,6 +423,8 @@ mod tests {
             ReadFailure::TimedOut,
             ReadFailure::OutputTooLarge,
             ReadFailure::ReaderFailed,
+            ReadFailure::NotVersioned,
+            ReadFailure::DirectoryMissing,
         ]
         .iter()
         .map(ToString::to_string)
@@ -520,6 +553,37 @@ mod tests {
         assert!(
             failure.to_string().contains("not a git repository"),
             "{failure}"
+        );
+    }
+
+    /// The root of a repository, from anywhere inside it; a directory in no
+    /// repository, or not there at all, is named rather than left to git's
+    /// words.
+    #[test]
+    fn the_root_is_found_from_a_subdirectory_and_refusals_are_named() {
+        let (root, repository) = repository();
+        let nested = repository.join("nested/deep");
+        std::fs::create_dir_all(&nested).expect("mkdir");
+        let elsewhere = tempfile::tempdir().expect("temp dir");
+        let plain = elsewhere.path();
+
+        let found = GitReader::new(&nested, budget()).root().expect("root");
+
+        assert_eq!(found.directory(), repository);
+        assert_eq!(found.read(&["ls-files"]).expect("read"), "kept.txt\n");
+        assert_eq!(
+            GitReader::new(plain, budget()).root().map(|_| ()),
+            Err(ReadFailure::NotVersioned)
+        );
+        assert_eq!(
+            GitReader::new(root.path().join("gone"), budget())
+                .root()
+                .map(|_| ()),
+            Err(ReadFailure::DirectoryMissing)
+        );
+        assert_eq!(
+            GitReader::new("relative/path", budget()).root().map(|_| ()),
+            Err(ReadFailure::DirectoryMissing)
         );
     }
 

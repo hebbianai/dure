@@ -20,7 +20,7 @@ import {
 } from "@/lib/ipc";
 import { clampPanelWidth, panelWidthCeiling } from "@/lib/workspace/panelResize";
 import { statLabel, statTotals } from "@/lib/scm/diff/diffReview";
-import { gitReadErrorMessage } from "@/lib/scm/diff/gitReadFailure";
+import { type GitReadFailureView, gitReadFailureView } from "@/lib/scm/diff/gitReadFailure";
 import { splitDiffSections } from "@/lib/scm/diff/diffSections";
 import { diffLineHighlight } from "@/lib/scm/diff/diffReviewExtensions";
 import { formatDiffComments, unsentComments } from "@/lib/scm/review/diffComments";
@@ -70,7 +70,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   const [snapshot, setSnapshot] = useState<ReviewSnapshotV1 | null>(null);
   // 읽지 못한 비교는 마지막으로 읽은 비교가 대신 답하지 않는다 — 다음 읽기가
   // 성공할 때까지 숫자·목록·본문을 내리고, 그 자리에 왜 못 읽었는지를 둔다.
-  const [readFailure, setReadFailure] = useState<string | null>(null);
+  const [readFailure, setReadFailure] = useState<GitReadFailureView | null>(null);
   const reviewTarget = snapshot?.target;
   const stat = readFailure === null ? snapshot?.review : undefined;
   const diffText = stat?.diff ?? "";
@@ -186,7 +186,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
       // 사라진 파일을 가리키는 stale 선택은 전체 보기로 되돌린다.
       setSelected((prev) => (prev && rv.files.some((f) => f.path === prev) ? prev : null));
     } catch (e) {
-      if (seq === refreshSeqRef.current) setReadFailure(gitReadErrorMessage(e));
+      if (seq === refreshSeqRef.current) setReadFailure(gitReadFailureView(e));
     } finally {
       if (seq === refreshSeqRef.current) setBusy(false);
     }
@@ -345,7 +345,12 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
           <LoadingStatus className="min-h-0 flex-1" />
         ) : (
           <PanelStatus role="alert" size="xs" className="min-h-0 flex-1 px-6 text-center">
-            <p className="max-w-sm whitespace-pre-wrap">{readFailure}</p>
+            <p className="max-w-sm">{readFailure.message}</p>
+            {readFailure.detail && (
+              <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
+                {readFailure.detail}
+              </p>
+            )}
             <Button type="button" size="xs" variant="outline" onClick={refresh} disabled={busy}>
               {t("common.refresh")}
             </Button>

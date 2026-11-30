@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLang } from "@/lib/i18n";
-import { gitReadErrorMessage, gitReadFailureOf } from "./gitReadFailure";
+import {
+	gitReadErrorMessage,
+	gitReadFailureOf,
+	gitReadFailureView,
+} from "./gitReadFailure";
 
 // reader.rs prints exactly these tokens and its tests read the same table, so
 // a code added on one side without the other fails here or there.
@@ -33,6 +37,7 @@ describe("git read failures", () => {
 		const message = gitReadErrorMessage(token);
 		expect(message).not.toContain("git_read:");
 		expect(message).not.toMatch(/^scm\./);
+		expect(gitReadFailureView(token)).toEqual({ message, detail: null });
 	});
 
 	it("finds the token behind context a backend caller added", () => {
@@ -49,12 +54,24 @@ describe("git read failures", () => {
 		);
 	});
 
-	it("keeps git's own words for git's own refusals", () => {
-		const refusal =
-			"fatal: not a git repository (or any of the parent directories): .git\n";
+	it("names a folder that is not a repository in a sentence of its own", () => {
+		expect(gitReadFailureView("git_read:not_versioned")).toEqual({
+			message: "This folder isn't a Git repository.",
+			detail: null,
+		});
+	});
+
+	it("leads with a sentence of its own and keeps git's words as the detail", () => {
+		const refusal = "fatal: bad revision 'HEAD...origin/main'\n";
 
 		expect(gitReadFailureOf(refusal)).toBeNull();
-		expect(gitReadErrorMessage(refusal)).toBe(refusal);
+		expect(gitReadFailureView(refusal)).toEqual({
+			message: "Git couldn't read these changes.",
+			detail: "fatal: bad revision 'HEAD...origin/main'",
+		});
+	});
+
+	it("keeps the backend's own sentence on a one-line answer", () => {
 		expect(gitReadErrorMessage(new Error("Could not find that commit"))).toBe(
 			"Could not find that commit",
 		);
@@ -63,6 +80,9 @@ describe("git read failures", () => {
 	it("does not treat an unknown code as one of its own", () => {
 		expect(gitReadFailureOf("git_read:constructor")).toBeNull();
 		expect(gitReadErrorMessage("git_read:something_new")).toBe(
+			"git_read:something_new",
+		);
+		expect(gitReadFailureView("git_read:something_new").detail).toBe(
 			"git_read:something_new",
 		);
 	});
