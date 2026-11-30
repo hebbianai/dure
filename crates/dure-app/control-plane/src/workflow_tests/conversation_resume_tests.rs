@@ -53,7 +53,11 @@ async fn register_resume_project(state: &ServiceState) -> TempDir {
 
 /// Preview (or replay) the plan, then apply it at its current sequence.
 async fn preview_and_apply(state: &ServiceState, key: &str) -> (Value, Value) {
-    let preview = preview_agent_spawn(state, &authority(state), &resume_request(key))
+    preview_and_apply_request(state, &resume_request(key)).await
+}
+
+async fn preview_and_apply_request(state: &ServiceState, request: &Value) -> (Value, Value) {
+    let preview = preview_agent_spawn(state, &authority(state), request)
         .await
         .unwrap();
     let planned: dure_app::AgentSpawnJournalReceiptV1 =
@@ -133,6 +137,83 @@ async fn spawn_resumes_an_exact_conversation_in_a_new_terminal_agent() {
 
     // The retry the CLI prints replays the same plan and receipt: one launch.
     assert_eq!(preview_and_apply(&state, "resume-exact").await.1, applied);
+    assert_eq!(launcher.requests().len(), 1);
+}
+
+/// A conversation that started in a worktree resumes there. The CLI names the
+/// worktree only by its folder (`--worktree`); the plan freezes that checkout,
+/// and its printed Apply replays the same plan after work moved the checkout.
+#[tokio::test]
+async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
+    let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let repository = register_resume_project(&state).await;
+    let project_root = repository.path().canonicalize().unwrap();
+    let checkout =
+        crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project_root)
+            .await;
+    let worktree_request = |key: &str, path: &Path| {
+        let mut request = resume_request(key);
+        request["worktree"] = json!({ "kind": "existing_checkout_path", "path": path });
+        request
+    };
+    let request = worktree_request("resume-worktree", Path::new(&checkout.canonical_path));
+
+    let (preview, applied) = preview_and_apply_request(&state, &request).await;
+    assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
+    let planned = &preview["receipt"]["plan"]["request"]["worktree"];
+    assert_eq!(planned["kind"], "existing_checkout");
+    assert_eq!(
+        planned["instance"]["canonicalPath"],
+        checkout.canonical_path
+    );
+    assert_eq!(planned["branch"], checkout.branch);
+    assert_eq!(planned["base_commit_sha"], checkout.head);
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].working_directory, checkout.canonical_path);
+    assert_eq!(
+        launches[0].provider_conversation_ref.as_deref(),
+        Some(CONVERSATION)
+    );
+
+    let checkout_root = Path::new(&checkout.canonical_path);
+    crate::workspace_git::tests::branch_behind_head(checkout_root, "user/later-work").await;
+    assert_eq!(preview_and_apply_request(&state, &request).await.1, applied);
+    assert_eq!(launcher.requests().len(), 1);
+    assert_eq!(
+        preview_agent_spawn(
+            &state,
+            &authority(&state),
+            &worktree_request("resume-worktree", &project_root)
+        )
+        .await
+        .unwrap_err(),
+        "agent_spawn_idempotency_conflict"
+    );
+
+    // Only a linked worktree's own root folder names a checkout.
+    fs::create_dir(checkout_root.join("nested")).unwrap();
+    for (path, code) in [
+        (project_root.clone(), "worktree_not_linked"),
+        (checkout_root.join("nested"), "worktree_path_not_exact"),
+        (
+            PathBuf::from("relative/worktree"),
+            "agent_spawn_request_invalid",
+        ),
+    ] {
+        assert_eq!(
+            preview_agent_spawn(
+                &state,
+                &authority(&state),
+                &worktree_request("resume-worktree-refused", &path)
+            )
+            .await
+            .unwrap_err(),
+            code,
+            "{}",
+            path.display()
+        );
+    }
     assert_eq!(launcher.requests().len(), 1);
 }
 

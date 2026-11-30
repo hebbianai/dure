@@ -1,3 +1,4 @@
+import { dureCommandLine } from "../dure-command-line.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 import { record } from "./wire-validation.mjs";
 
@@ -233,16 +234,28 @@ export function agentRuntimeSourceUnavailableReason(value) {
 /** Removal retains the conversation but never the Agent, so a new Agent is
  * the only way to continue it. */
 function removedSourceReason(value) {
-  const conversationId = value.providerConversationRef;
-  const providerId = value.projectionContext?.agent?.providerId;
-  const projectId = value.projectionContext?.project?.projectId;
   const removed = "This Agent was stopped and removed, for example by dure stop, so it cannot restart in place. Nothing was started.";
-  if (![conversationId, providerId, projectId].every((id) => typeof id === "string" && id.length > 0)) {
-    return `${removed} It retained no provider conversation to continue.`;
+  const resume = agentConversationResumeArgs(value.providerConversationRef, value.projectionContext);
+  return resume
+    ? `${removed} To continue its conversation in a new Agent, preview ${dureCommandLine(resume)}`
+    : `${removed} It retained no provider conversation to continue.`;
+}
+
+/** The `dure runs resume --conversation` arguments that continue an Agent's
+ * conversation in a new Agent, in the folder the Agent ran in: its project's
+ * root folder, or the worktree its workspace names. Claude keeps a
+ * conversation per folder, so only that folder can resume it. */
+export function agentConversationResumeArgs(conversationId, projectionContext) {
+  const providerId = projectionContext?.agent?.providerId;
+  const project = projectionContext?.project;
+  const workspaceRoot = projectionContext?.workspace?.rootPath;
+  if (![conversationId, providerId, project?.projectId].every((id) => typeof id === "string" && id.length > 0)) {
+    return undefined;
   }
-  return `${removed} To continue its conversation in a new Agent, preview ` +
-    `dure runs resume --conversation ${conversationId} --provider ${providerId} --project ${projectId}. ` +
-    "That Agent runs in the project's root folder, which must be the folder the conversation started in.";
+  return ["runs", "resume", "--conversation", conversationId, "--provider", providerId, "--project", project.projectId,
+    ...(typeof workspaceRoot === "string" && workspaceRoot.length > 0 && workspaceRoot !== project.rootPath
+      ? ["--worktree", workspaceRoot]
+      : [])];
 }
 
 /** Parse destructive lifecycle input once, shared by CLI and desktop. Only

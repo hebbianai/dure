@@ -53,6 +53,7 @@
       "agent_spawn.child_result_delivery.policy.v1",
       "agent_spawn.children.v1",
       "agent_spawn.conversation_observation.v1",
+      "agent_spawn.existing_checkout_path.v1",
       "agent_spawn.list",
       "agent_spawn.parent_agent.v1",
       "agent_spawn.parent_link.v1",

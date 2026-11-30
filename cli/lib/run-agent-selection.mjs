@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { agentDisplayName, selectAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { rehostCommandLine } from "./managed-rehost-preview.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
 
@@ -103,7 +103,7 @@ export function formatRunCandidates(candidates = []) {
   return candidates.flatMap((candidate) => [
     `  ${candidate.agentId}\t${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
       `${candidate.state ?? candidate.launchState ?? "-"}`,
-    `    ${rehostCommandLine(candidate.retry)}`,
+    `    ${dureCommandLine(candidate.retry)}`,
   ]);
 }
 
