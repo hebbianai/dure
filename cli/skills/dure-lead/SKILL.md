@@ -309,8 +309,8 @@ the tracking issue still shows that item as in progress.
   items. Product decisions, scope changes and anything that spends money or
   touches users' data are never yours to decide.
 - **Unsent text holds your messages** (`heldPrompts` beside
-  `attention: input_required`, or a child Message with outcome
-  `held_prompts`). Someone typed at the worker's prompt and never sent it, so
+  `attention: input_required`, a child Message with outcome `held_prompts`,
+  or `dure wait` naming `attention: held_prompts`). Someone typed at the worker's prompt and never sent it, so
   the worker reads nothing until that text is sent or cleared. Your tracked
   (`--track`) and inbox messages are the ones `heldPrompts` counts: don't send
   those again, each one joins them. A plain `dure send` was refused with

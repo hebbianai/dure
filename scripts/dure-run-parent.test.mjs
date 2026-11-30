@@ -627,7 +627,7 @@ describe("dure wait --children on a backend that reports its children", () => {
   });
 
   it("exits 1 and names what a child that needs action waits on", async () => {
-    for (const waiting of ["input_required", "dialog_open", "approval_required", "error"]) {
+    for (const waiting of ["input_required", "dialog_open", "held_prompts", "approval_required", "error"]) {
       const { result } = waitOnReported("any", [[
         reported("a", { state: "working", turnCompletedCount: "1" }),
         reported("b", { state: waiting, turnCompletedCount: "2" }),

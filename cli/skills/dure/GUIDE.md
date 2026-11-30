@@ -180,7 +180,7 @@ exited, or its launch failed or stopped short. `observation.children` lists each
 child with `state` (`turn_completed`, `attention_required`, `exited`,
 `launch_failed`, `launch_incomplete`, `working`, `launching`, `unobservable`);
 `attention` says what an `attention_required` child waits on (`input_required`,
-`dialog_open`, `approval_required` or `error`). A backend with
+`dialog_open`, `held_prompts`, `approval_required` or `error`). A backend with
 `agent_spawn.children.v1` lists the children and says where each stands, by the
 same rule as the result Messages below; on an older backend `dure wait` reads
 each child itself.

@@ -42,6 +42,7 @@ const SETTLEMENT_STATES = Object.freeze({
   turn_completed: { state: "turn_completed" },
   input_required: { state: "attention_required", attention: "input_required" },
   dialog_open: { state: "attention_required", attention: "dialog_open" },
+  held_prompts: { state: "attention_required", attention: "held_prompts" },
   approval_required: { state: "attention_required", attention: "approval_required" },
   error: { state: "attention_required", attention: "error" },
   exited: { state: "exited" },
