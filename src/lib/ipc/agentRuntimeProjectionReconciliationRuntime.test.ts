@@ -657,8 +657,123 @@ it("bounds a backend that remains transitioning", async () => {
 	runtime.request({ agentId: agent.id, evidence: "source-retired" });
 	await vi.runAllTimersAsync();
 
-	expect(inspect).toHaveBeenCalledTimes(8);
+	// Eight inspections per read: the first read and its six rereads.
+	expect(inspect).toHaveBeenCalledTimes(8 * 7);
 	expect(projectRuntime).not.toHaveBeenCalled();
+
+	// A backend that never settled leaves the evidence unhandled.
+	runtime.request({ agentId: agent.id, evidence: "source-retired" });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(inspect).toHaveBeenCalledTimes(8 * 7 + 1);
+	runtime.stop();
+});
+
+// A CLI rehost stops the source Host, launches the replacement, and only then
+// publishes the new binding. This window's first read can land in between.
+it("adopts a successor published after an early read still named the retired source", async () => {
+	vi.useFakeTimers();
+	const source = nativeAgent();
+	const successor = { ...nativeAgent(2), id: source.id };
+	setAgents([source]);
+	const { inspect, projectRuntime, runtime } = harness();
+	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
+	inspect
+		.mockResolvedValueOnce(stableNative(source))
+		.mockResolvedValueOnce(stableNative(source))
+		.mockResolvedValue(stableNative(successor));
+
+	runtime.request({ agentId: source.id, evidence: "semantic_source_retired" });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(inspect).toHaveBeenCalledOnce();
+	expect(projectRuntime).not.toHaveBeenCalled();
+
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(inspect).toHaveBeenCalledTimes(2);
+	expect(projectRuntime).not.toHaveBeenCalled();
+
+	await vi.advanceTimersByTimeAsync(2_000);
+	expect(inspect).toHaveBeenCalledTimes(3);
+	expect(useStore.getState().agents[0]).toMatchObject({
+		sessionId: "session-2",
+		runtimeBinding: { sessionId: "session-2", workspaceId: "workspace-2" },
+	});
+
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledTimes(3);
+	expect(projectRuntime).toHaveBeenCalledOnce();
+	runtime.stop();
+});
+
+it("records an unchanged answer as handled only after its bounded rereads", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, projectRuntime, runtime } = harness();
+	inspect.mockResolvedValue(stableNative(agent));
+
+	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	await vi.advanceTimersByTimeAsync(0);
+	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	expect(inspect).toHaveBeenCalledOnce();
+
+	// One read, then rereads after 1, 2, 4, 8, 15 and 30 s: about 60 s.
+	await vi.advanceTimersByTimeAsync(59_999);
+	expect(inspect).toHaveBeenCalledTimes(6);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(inspect).toHaveBeenCalledTimes(7);
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledTimes(7);
+
+	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledTimes(7);
+	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("reads new evidence at once instead of waiting out a reread", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, runtime } = harness();
+	inspect.mockResolvedValue(stableNative(agent));
+
+	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	await vi.advanceTimersByTimeAsync(0);
+	runtime.request({ agentId: agent.id, evidence: "semantic_source_retired" });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(inspect).toHaveBeenCalledTimes(2);
+
+	// The newer evidence owns the one schedule; the older reread is gone.
+	await vi.advanceTimersByTimeAsync(999);
+	expect(inspect).toHaveBeenCalledTimes(2);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(inspect).toHaveBeenCalledTimes(3);
+	runtime.stop();
+});
+
+it.each([
+	[
+		"the source changes",
+		() => setAgents([{ ...nativeAgent(2), id: "agent-1" }]),
+	],
+	["the Agent goes away", () => setAgents([])],
+	["the service stops", undefined],
+])("drops a waiting reread when %s", async (_case, change) => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, runtime } = harness();
+	inspect.mockResolvedValue(stableNative(agent));
+
+	runtime.request({ agentId: agent.id, evidence: "semantic_source_retired" });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(inspect).toHaveBeenCalledOnce();
+	if (change) change();
+	else runtime.stop();
+	await vi.runAllTimersAsync();
+
+	expect(inspect).toHaveBeenCalledOnce();
 	runtime.stop();
 });
 
