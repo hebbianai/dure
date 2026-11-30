@@ -34,6 +34,7 @@ import {
 import {
 	type ManagedAgentRecoveryResult,
 	managedBinding,
+	managedRecoverySuccessorAgent,
 	shortManagedRuntimeDigest,
 } from "@/lib/sessions/managed/managedAgentRuntimeState";
 import {
@@ -490,46 +491,6 @@ function managedRecoveryGenerationKey(agent: Agent): string {
 		fence?.hostInstanceId,
 		fence?.terminalEpoch,
 	].join("\0");
-}
-
-function managedRecoverySuccessorAgent(
-	agent: Agent,
-	completed: ManagedAgentRecoveryResult,
-): Agent {
-	const binding = managedBinding(agent);
-	const stopFence = completed.replacement.stopFence;
-	if (!stopFence) {
-		throw new ManagedRecoveryRefusedError(
-			"managed_rehost_successor_fence_missing",
-		);
-	}
-	const {
-		conversationIdentity: _conversationIdentity,
-		credentialGeneration: _credentialGeneration,
-		credentialId: _credentialId,
-		...successorBinding
-	} = binding;
-	return {
-		...agent,
-		provider: completed.providerId ?? agent.provider,
-		sessionId: completed.replacement.sessionId,
-		conversationId: completed.conversationId,
-		conversationIdentity: undefined,
-		accountId: completed.credentialId ?? null,
-		credentialId: completed.credentialId,
-		skipPermissions: completed.permissionMode === "bypass_approvals",
-		started: true,
-		pendingCmd: undefined,
-		runtimeBinding: {
-			...successorBinding,
-			sessionId: completed.replacement.sessionId,
-			createIdempotencyKey: completed.createIdempotencyKey,
-			stopFence,
-			...(completed.credentialId
-				? { credentialId: completed.credentialId }
-				: {}),
-		},
-	};
 }
 
 async function executeManagedAgentRecoveryGeneration(

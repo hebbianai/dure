@@ -179,10 +179,6 @@ export function pluginSettingsForScope(
   return (schema?.settings ?? []).filter((setting) => setting.scope === scope);
 }
 
-export function pluginHasSettings(entry: DurePluginCatalogEntry): boolean {
-  return pluginSettingsTarget(entry) !== null;
-}
-
 export function pluginSettingsTarget(
   entry: DurePluginCatalogEntry,
 ): DurePluginSettingsTargetV2 | null {

@@ -8,10 +8,10 @@
 # run's home or discovery root) are stopped, and the disposable directories are
 # removed.
 #
-# With DURE_LINUX_SMOKE_TERMINAL=1 it also opens a terminal pane from the
-# first-run screen and runs a command and `dure ls` there, writing a proof file.
-# That step clicks fixed positions of the 1480x940 window on a display without a
-# window manager, so a layout change can break it without a product defect.
+# With DURE_LINUX_SMOKE_TERMINAL=1 it also opens a terminal pane and runs a
+# command and `dure ls` there, writing a proof file. The Dure CLI the app
+# installed opens that pane in a new Space and types into it through the app's
+# own pane actions, so the step does not depend on the first-run screen's layout.
 #
 # usage: linux-package-smoke.sh <AppImage or installed dure executable>
 #   DISPLAY                     required, for example from `xvfb-run -a`
@@ -32,7 +32,7 @@ if [ -z "${DISPLAY:-}" ]; then
   echo "linux package smoke needs an X display (run it under xvfb-run)" >&2
   exit 2
 fi
-for tool in xdotool setsid; do
+for tool in xdotool setsid jq; do
   command -v "$tool" >/dev/null 2>&1 || {
     echo "linux package smoke needs $tool" >&2
     exit 2
@@ -138,19 +138,27 @@ mkdir -p "$root/home" "$root/dure" "$discovery" "$root/run"
 # Hmux refuses a discovery root or runtime directory others can write.
 chmod 700 "$root/home" "$root/dure" "$discovery" "$root/run"
 
+# The app and the CLI calls made here run in this run's disposable roots, and
+# outside any pane of the caller's own app. Call it only in a subshell.
+use_smoke_home() {
+  unset HMUX_SESSION_ID HMUX_WORKSPACE_ID
+  export HOME="$root/home" \
+    DURE_HOME="$root/dure" \
+    HMUX_DISCOVERY_ROOT="$discovery" \
+    XDG_CONFIG_HOME="$root/home/.config" \
+    XDG_DATA_HOME="$root/home/.local/share" \
+    XDG_CACHE_HOME="$root/home/.cache" \
+    XDG_STATE_HOME="$root/home/.local/state" \
+    XDG_RUNTIME_DIR="$root/run"
+}
+
 # AppImages normally mount through FUSE; extracting avoids needing it here.
 # WebKitGTK's DMA-BUF renderer needs a GPU device that virtual displays lack.
-HOME="$root/home" \
-  DURE_HOME="$root/dure" \
-  HMUX_DISCOVERY_ROOT="$discovery" \
-  XDG_CONFIG_HOME="$root/home/.config" \
-  XDG_DATA_HOME="$root/home/.local/share" \
-  XDG_CACHE_HOME="$root/home/.cache" \
-  XDG_STATE_HOME="$root/home/.local/state" \
-  XDG_RUNTIME_DIR="$root/run" \
-  APPIMAGE_EXTRACT_AND_RUN=1 \
-  WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-  setsid "$app" >"$root/app.log" 2>&1 &
+# The subshell becomes the app, so its process ID is the app's process group.
+(
+  use_smoke_home
+  exec env APPIMAGE_EXTRACT_AND_RUN=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 setsid "$app"
+) >"$root/app.log" 2>&1 &
 app_pid=$!
 
 window=
@@ -207,29 +215,48 @@ fi
 geometry=$(xdotool getwindowgeometry "$window" | tr '\n' ' ')
 screenshot started
 
-click() {
-  xdotool mousemove --window "$window" "$1" "$2" click 1
-  sleep 2
+# Run the Dure CLI the app installed against the app, from outside it, and print
+# the field of its JSON receipt that the jq query in $1 selects. Fails without
+# that field; the CLI reports its own errors on stderr.
+dure_field() {
+  query=$1
+  shift
+  receipt=$(use_smoke_home && "$cli_install/current/bin/dure" "$@" --json) || return 1
+  printf '%s\n' "$receipt" | jq -er "$query"
+}
+
+# Paste one command line into the terminal pane and press Enter. "applied"
+# confirms the input reached the terminal, not that the command finished.
+type_in_terminal() {
+  outcome=$(dure_field .pane.result.outcome client pane act "$pane" terminal.input \
+    --args-json "$(jq -cn --arg text "$1" '{text: $text, appendEnter: true}')") &&
+    [ "$outcome" = applied ]
 }
 
 terminal_result=skipped
 if [ "$terminal" = 1 ]; then
-  # Dismiss the first-run tooling notice and guide, then pick "Terminal" in
-  # the empty space's launcher.
-  click 1435 711
-  click 1450 67
-  click 751 461
+  # A new selected Space brings the Spaces view forward from whatever the
+  # first-run screen shows, and the pane opens through the app's own terminal
+  # create path.
+  space=$(dure_field .space.spaceId client space create --name 'Linux smoke' --select) ||
+    fail "the installed Dure CLI could not create a Space in the app"
+  pane=$(dure_field .pane.panelId client pane create --space-id "$space" --cwd "$root/home") ||
+    fail "the app did not open a terminal pane"
   elapsed=0
   while [ -z "$(owned_hmux_processes)" ]; do
     [ "$elapsed" -lt "$seconds" ] || fail "no Hmux runtime started for the terminal pane"
     sleep 2
     elapsed=$((elapsed + 2))
   done
-  sleep 5
-  click 880 400
+  elapsed=0
+  until dure_field 'any(.pane.actions[]?; . == "terminal.input")' client pane state "$pane" >/dev/null 2>&1; do
+    [ "$elapsed" -lt "$seconds" ] || fail "the terminal pane did not become ready for input"
+    sleep 2
+    elapsed=$((elapsed + 2))
+  done
   # The shell, then the Dure CLI the app installed, as a user would run it.
-  xdotool type --delay 50 "{ echo \$((6*7)); command -v dure; dure ls; echo dure-exit=\$?; } > $proof 2>&1"
-  xdotool key Return
+  type_in_terminal "{ echo \$((6*7)); command -v dure; dure ls; echo dure-exit=\$?; } > $proof 2>&1" ||
+    fail "the terminal pane did not take the command"
   elapsed=0
   until grep -q '^dure-exit=' "$proof" 2>/dev/null; do
     [ "$elapsed" -lt "$seconds" ] || fail "the terminal command did not write its proof"
@@ -260,15 +287,20 @@ if [ "$agent" = 1 ]; then
   (umask 077 && printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$project" >"$root/home/.claude.json")
   # Register a project and start a Run from the terminal pane, as a user would.
   # The backend refuses a group-writable project root, and Ubuntu logins use
-  # umask 002, so the project is created 0755 explicitly.
-  xdotool type --delay 30 "{ mkdir -m 755 $project && git -C $project init -q && dure projects register smoke --path $project && dure run --project smoke --name smoke-agent ok; echo run-exit=\$?; dure ls; echo ls-exit=\$?; } > $agent_proof 2>&1"
-  xdotool key Return
+  # umask 002, so the project is created 0755 explicitly. The QA fake provider
+  # is a terminal program, so the Run asks for a terminal session; by default a
+  # new Run may start in the provider's chat runtime instead.
+  type_in_terminal "{ mkdir -m 755 $project && git -C $project init -q && dure projects register smoke --path $project && dure run --project smoke --name smoke-agent --runtime terminal ok; echo run-exit=\$?; dure ls; echo ls-exit=\$?; } > $agent_proof 2>&1" ||
+    fail "the terminal pane did not take the agent command"
   elapsed=0
   until grep -q '^ls-exit=' "$agent_proof" 2>/dev/null; do
     [ "$elapsed" -lt "$seconds" ] || fail "dure run did not finish"
     sleep 2
     elapsed=$((elapsed + 2))
   done
+  if [ -n "$evidence" ]; then
+    cp "$agent_proof" "$evidence/agent-proof.txt"
+  fi
   grep -qx 'run-exit=0' "$agent_proof" || fail "dure run failed: $(cat "$agent_proof")"
   provider=
   elapsed=0
@@ -279,7 +311,7 @@ if [ "$agent" = 1 ]; then
       fi
     done
     [ -n "$provider" ] && break
-    [ "$elapsed" -lt "$seconds" ] || fail "no provider process started for the managed agent"
+    [ "$elapsed" -lt "$seconds" ] || fail "no provider process started for the managed agent: $(cat "$agent_proof")"
     sleep 2
     elapsed=$((elapsed + 2))
   done
@@ -287,9 +319,6 @@ if [ "$agent" = 1 ]; then
     fail "dure ls does not list the started agent: $(cat "$agent_proof")"
   sleep 5
   screenshot agent
-  if [ -n "$evidence" ]; then
-    cp "$agent_proof" "$evidence/agent-proof.txt"
-  fi
   agent_result="managed agent smoke-agent started (provider pid $provider)"
 fi
 

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	addOnboardingImportDesktop,
 	buildOnboardingImportDraft,
-	mergeOnboardingImportDesktops,
 	moveOnboardingImportPane,
 	onboardingImportCounts,
 	onboardingImportDraftReady,
@@ -11,7 +10,6 @@ import {
 	renameOnboardingImportDesktop,
 	setOnboardingImportDesktopIncluded,
 	setOnboardingImportPaneSelected,
-	splitOnboardingImportDesktop,
 	type OnboardingImportProjection,
 } from "@/lib/onboarding/onboardingImportDraft";
 
@@ -215,28 +213,6 @@ describe("onboarding import draft edits", () => {
 			keys[1],
 			keys[2],
 		]);
-	});
-
-	it("splits and merges a desktop while preserving exact pane records", () => {
-		const initial = buildOnboardingImportDraft(projection(6));
-		const source = initial.desktops[0];
-		const movedKeys = source.panes.slice(4).map((pane) => pane.key);
-		const split = splitOnboardingImportDesktop(
-			initial,
-			source.id,
-			movedKeys,
-			"HebbianIDE review",
-		).draft;
-
-		expect(split.desktops.map((desktop) => desktop.panes.length)).toEqual([4, 2]);
-		const merged = mergeOnboardingImportDesktops(
-			split,
-			split.desktops[1].id,
-			split.desktops[0].id,
-		).draft;
-		expect(merged.desktops[0].panes.map((pane) => pane.key).sort()).toEqual(
-			source.panes.map((pane) => pane.key).sort(),
-		);
 	});
 
 	it("requires a selected pane and non-empty included desktop name", () => {

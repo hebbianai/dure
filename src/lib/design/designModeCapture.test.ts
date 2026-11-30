@@ -7,7 +7,6 @@ import {
 	elementLabel,
 	elementPath,
 	elideHtml,
-	filterCapturedCss,
 	isPickableTarget,
 	normalizePickTarget,
 	openingTag,
@@ -82,6 +81,10 @@ describe("capturedCss", () => {
 			}),
 		);
 		expect(css).toEqual({ display: "flex" });
+	});
+
+	it("빈 값과 공백뿐인 값을 버린다", () => {
+		expect(capturedCss(fakeStyle({ color: "", gap: "  " }))).toEqual({});
 	});
 });
 
@@ -260,22 +263,5 @@ describe("elideHtml (주입 경계용)", () => {
 			limitBytes: 80,
 		});
 		expect(viaValues).toEqual(viaElement);
-	});
-});
-
-describe("filterCapturedCss (주입 경계용)", () => {
-	it("잡음 값을 같은 규칙으로 버린다", () => {
-		expect(
-			filterCapturedCss({
-				display: "flex",
-				margin: "0px",
-				transform: "none",
-				color: "rgb(1, 2, 3)",
-			}),
-		).toEqual({ display: "flex", color: "rgb(1, 2, 3)" });
-	});
-
-	it("빈 값과 누락을 안전하게 다룬다", () => {
-		expect(filterCapturedCss({ color: "", gap: "  " })).toEqual({});
 	});
 });

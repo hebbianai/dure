@@ -173,18 +173,3 @@ function backendChanged() {
 		{ kind: "authority_changed" },
 	);
 }
-
-/** Rolling compatibility is safe only when the selected backend explicitly
- * lacks this newly versioned read capability. Other transport, authority, and
- * contract failures remain blocking because they do not prove a legacy
- * backend. */
-export function isAgentRuntimeProjectionCapabilityMissing(
-	error: unknown,
-): boolean {
-	return (
-		error instanceof DureBackendRequestError &&
-		error.code === "backend_transport_capability_missing" &&
-		error.failure.kind === "transport" &&
-		error.details?.capability === "agent_runtime.projection.inspect"
-	);
-}

@@ -15,7 +15,7 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { useStore } from "@/store";
-import { chooseSelectValue, openSelect } from "@/test/select";
+import { chooseSelectValue } from "@/test/select";
 
 const authority: DureBackendRouteAuthorityV1 = {
 	schemaVersion: 1,
@@ -47,6 +47,14 @@ const existing: AutomationSchedule = {
 			credential_generation: "g1",
 		},
 		worktree: { kind: "dedicated", baseCommitSha: "a".repeat(40) },
+	},
+};
+/** Switching the provider needs a schedule that does not pin a credential. */
+const providerDefault: AutomationSchedule = {
+	...existing,
+	runTemplate: {
+		...existing.runTemplate,
+		executionProfile: { kind: "provider_default" },
 	},
 };
 function fixture({ loseFirstPut = false }: { loseFirstPut?: boolean } = {}) {
@@ -216,26 +224,29 @@ describe("AutomationEditor", () => {
 		});
 	});
 
-	it("creates a paused schedule, tests the saved configuration, and shows the retained report", async () => {
+	it("runs only the saved configuration and shows the retained report", async () => {
 		const { client, invokeCommand } = fixture();
 		const onSaved = vi.fn();
 		render(
 			<AutomationEditor
 				client={client}
 				authority={authority}
+				schedule={providerDefault}
 				pro
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
 		);
+		const runButton = () =>
+			screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
+		expect(runButton().disabled).toBe(false);
 		fireEvent.change(screen.getByLabelText("Name"), {
 			target: { value: "Morning review" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
-		openSelect(await screen.findByRole("combobox", { name: "Project" }));
-		await screen.findByRole("option", { name: "Dure" });
-		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
-		chooseSelectValue(screen.getByLabelText("Project"), "dure");
+		await waitFor(() =>
+			expect(screen.getByLabelText("Model")).toHaveProperty("value", "opus"),
+		);
 		chooseSelectValue(
 			screen.getByLabelText(t("automations.provider")),
 			"codex",
@@ -246,25 +257,25 @@ describe("AutomationEditor", () => {
 		fireEvent.change(screen.getByLabelText("Reasoning effort"), {
 			target: { value: "xhigh" },
 		});
-		fireEvent.change(screen.getByLabelText("Instructions"), {
-			target: { value: "Review changes" },
-		});
+		// 저장하지 않은 변경은 실행할 수 없다 — 실행은 저장된 설정만 쓴다.
+		expect(runButton().disabled).toBe(true);
 		fireEvent.click(screen.getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
 		const put = invokeCommand.mock.calls.find(
 			([, args]) => args.operation === "schedule.put",
 		)?.[1];
 		expect(put?.body).toMatchObject({
+			scheduleId: existing.scheduleId,
 			name: "Morning review",
-			enabled: false,
-			expectedRevision: 0,
+			expectedRevision: 4,
 			runTemplate: {
 				providerId: "codex",
 				model: "gpt-6-astra",
 				effort: "xhigh",
 			},
 		});
-		fireEvent.click(screen.getByRole("button", { name: "Run" }));
+		expect(runButton().disabled).toBe(false);
+		fireEvent.click(runButton());
 		await screen.findByText("Reviewed the latest changes.");
 		expect(
 			screen.getByRole("heading", { name: "Report received" }),
@@ -272,7 +283,7 @@ describe("AutomationEditor", () => {
 		const run = invokeCommand.mock.calls.find(
 			([, args]) => args.operation === "schedule.run_once",
 		)?.[1];
-		expect(run?.body).toMatchObject({ expectedRevision: 1 });
+		expect(run?.body).toMatchObject({ expectedRevision: 5 });
 		expect(run?.route).toEqual({ kind: "exact", authority });
 	});
 
@@ -317,18 +328,11 @@ describe("AutomationEditor", () => {
 	it("uses provider defaults after switching the provider of a saved schedule", async () => {
 		const { client, invokeCommand } = fixture();
 		const onSaved = vi.fn();
-		const schedule: AutomationSchedule = {
-			...existing,
-			runTemplate: {
-				...existing.runTemplate,
-				executionProfile: { kind: "provider_default" },
-			},
-		};
 		render(
 			<AutomationEditor
 				client={client}
 				authority={authority}
-				schedule={schedule}
+				schedule={providerDefault}
 				pro
 				onSaved={onSaved}
 				onClose={vi.fn()}
@@ -393,6 +397,7 @@ describe("AutomationEditor", () => {
 			<AutomationEditor
 				client={client}
 				authority={authority}
+				schedule={existing}
 				pro
 				onSaved={vi.fn()}
 				onClose={onClose}

@@ -93,10 +93,3 @@ export function shouldAutoOpenOnboarding(input: {
 	if (input.dismissed) return false;
 	return input.projectCount === 0;
 }
-
-/** 가이드가 "다 됐다"고 볼 수 있는 상태 — 자동 표시 판단과 별개로, 완료
- *  축하문구를 띄울지에 쓴다. unknown은 완료로 세지 않는다(확인 못 한 것을
- *  됐다고 말하지 않는다). */
-export function onboardingComplete(steps: readonly OnboardingStep[]): boolean {
-	return steps.every((step) => step.state === "done");
-}

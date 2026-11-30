@@ -5,8 +5,6 @@ import {
 	projectRuntimeTransition,
 	projectStructuredChatTransition,
 	resolveAgentRuntimeProjectionProject,
-	supportsStructuredChatTransition,
-	supportsStructuredRuntimeTransition,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { normalizePersistedAgents } from "@/lib/persistence/persistedAgents";
 import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
@@ -414,9 +412,11 @@ describe("agent runtime profile switch", () => {
 
 	it("discovers the managed route without trusting stale credential projections", () => {
 		const agent = nativeClaude();
-		expect(supportsStructuredChatTransition(agent, project)).toBe(true);
+		expect(agentRuntimeTransitionBackendProfileId(agent, project)).toBe(
+			"local",
+		);
 		expect(
-			supportsStructuredChatTransition(
+			agentRuntimeTransitionBackendProfileId(
 				{
 					...agent,
 					executionProfile: { kind: "provider_default" },
@@ -426,18 +426,21 @@ describe("agent runtime profile switch", () => {
 				},
 				project,
 			),
-		).toBe(true);
+		).toBe("local");
 		expect(
-			supportsStructuredChatTransition(
+			agentRuntimeTransitionBackendProfileId(
 				{ ...agent, provider: "codex" },
 				project,
 			),
-		).toBe(true);
+		).toBe("local");
 		expect(
-			supportsStructuredChatTransition(agent, { ...project, kind: "ssh" }),
-		).toBe(false);
+			agentRuntimeTransitionBackendProfileId(agent, {
+				...project,
+				kind: "ssh",
+			}),
+		).toBeUndefined();
 		expect(
-			supportsStructuredChatTransition(
+			agentRuntimeTransitionBackendProfileId(
 				{
 					...agent,
 					credentialId: "account-b",
@@ -445,9 +448,9 @@ describe("agent runtime profile switch", () => {
 				},
 				project,
 			),
-		).toBe(true);
+		).toBe("local");
 		expect(
-			supportsStructuredChatTransition(
+			agentRuntimeTransitionBackendProfileId(
 				{
 					...agent,
 					executionProfile: {
@@ -458,7 +461,7 @@ describe("agent runtime profile switch", () => {
 				},
 				project,
 			),
-		).toBe(true);
+		).toBe("local");
 	});
 
 	it("lets a stable backend snapshot heal stale credential projections", () => {
@@ -572,9 +575,11 @@ describe("agent runtime profile switch", () => {
 			},
 			"local",
 		);
-		expect(supportsStructuredRuntimeTransition(source, project)).toBe(true);
+		expect(agentRuntimeTransitionBackendProfileId(source, project)).toBe(
+			"local",
+		);
 		expect(
-			supportsStructuredRuntimeTransition(
+			agentRuntimeTransitionBackendProfileId(
 				{
 					...source,
 					executionProfile: { kind: "provider_default" },
@@ -583,7 +588,7 @@ describe("agent runtime profile switch", () => {
 				},
 				project,
 			),
-		).toBe(true);
+		).toBe("local");
 
 		const replaced = projectStructuredChatTransition(
 			source,
@@ -632,7 +637,9 @@ describe("agent runtime profile switch", () => {
 			},
 			"local",
 		);
-		expect(supportsStructuredRuntimeTransition(source, project)).toBe(true);
+		expect(agentRuntimeTransitionBackendProfileId(source, project)).toBe(
+			"local",
+		);
 
 		const projected = projectNativeCliTransition(
 			{ ...source, conversationId: undefined },
@@ -1067,9 +1074,8 @@ describe("agent runtime profile switch", () => {
 		expect(agentRuntimeTransitionBackendProfileId(source, remoteProject)).toBe(
 			"remote-a",
 		);
-		expect(supportsStructuredChatTransition(source, remoteProject)).toBe(true);
 		expect(
-			supportsStructuredChatTransition(
+			agentRuntimeTransitionBackendProfileId(
 				{
 					...source,
 					runtimeBinding: {
@@ -1079,7 +1085,7 @@ describe("agent runtime profile switch", () => {
 				},
 				remoteProject,
 			),
-		).toBe(false);
+		).toBeUndefined();
 
 		const chat = projectStructuredChatTransition(
 			source,
@@ -1094,7 +1100,9 @@ describe("agent runtime profile switch", () => {
 			},
 			"remote-a",
 		);
-		expect(supportsStructuredRuntimeTransition(chat, remoteProject)).toBe(true);
+		expect(agentRuntimeTransitionBackendProfileId(chat, remoteProject)).toBe(
+			"remote-a",
+		);
 		const [rehydratedChat] = normalizePersistedAgents([chat], [remoteProject]);
 		expect(rehydratedChat.interactionProfile).toEqual(chat.interactionProfile);
 		expect(rehydratedChat.runtimeBinding).toBeUndefined();

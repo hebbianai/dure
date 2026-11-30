@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   integrationDetailsOf,
-  missingDependencyCount,
   parseAgentEnvironmentReport,
   skillDetailsOf,
 } from "./agentEnvironment";
@@ -94,7 +93,6 @@ describe("agent environment report", () => {
     expect(report.dependencies[1]?.updateCommand).toContain("integration update");
     expect(report.dependencies[1]?.uninstallCommand).toContain("integration uninstall");
     expect(skillDetailsOf(report)).toEqual([skillDetail("claude", "dure-cli", "outdated")]);
-    expect(missingDependencyCount(report)).toBe(1);
   });
 
   it("doctor 해석 불능 + version 부재는 미설치로 수렴한다", () => {
@@ -106,7 +104,6 @@ describe("agent environment report", () => {
     ]) {
       const report = parseAgentEnvironmentReport(result, { code: 127, stdout: "" });
       expect(report.cliState).toBe("missing");
-      expect(missingDependencyCount(report)).toBe(1);
     }
   });
 
@@ -117,7 +114,6 @@ describe("agent environment report", () => {
       { code: 0, stdout: "dure 0.1.4 (0.1.4+f8307b80ed4c3f93)\n" },
     );
     expect(report.cliState).toBe("outdated");
-    expect(missingDependencyCount(report)).toBe(1);
   });
 
   it("treats a legacy doctor report without the Inbox integration capability as outdated", () => {
@@ -147,7 +143,6 @@ describe("agent environment report", () => {
 
     expect(report.cliState).toBe("outdated");
     expect(report.dependencies).toEqual([]);
-    expect(missingDependencyCount(report)).toBe(1);
   });
 
   it("preserves compatible integration evidence while the app channel advertises an update", () => {
@@ -462,27 +457,5 @@ describe("dure-skills doctor contract", () => {
     });
 
     expect(report.dependencies.some((dependency) => dependency.id === "dure-skills")).toBe(false);
-  });
-
-  it("pins missingDependencyCount to counting dure-skills once, however many details are stale", () => {
-    const report = parseAgentEnvironmentReport({
-      code: 0,
-      stdout: reportWith({
-        id: "dure-skills",
-        label: "Dure skills",
-        ok: false,
-        fixCommand: "dure skills install --global",
-        updateCommand: "dure skills update --all --global",
-        details: [
-          skillDetail("claude", "dure-cli", "outdated"),
-          skillDetail("claude", "second-skill", "missing"),
-        ],
-      }),
-    });
-
-    expect(report.dependencies.find((dependency) => dependency.id === "dure-skills")?.ok).toBe(
-      false,
-    );
-    expect(missingDependencyCount(report)).toBe(1);
   });
 });

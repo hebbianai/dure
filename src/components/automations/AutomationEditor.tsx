@@ -26,7 +26,6 @@ import { Segmented } from "@/components/ui/segmented";
 import {
 	type AutomationSchedule,
 	isScheduleDraftValid,
-	newScheduleDraft,
 	scheduleDraft,
 	scheduleErrorMessage,
 	withScheduleInteractionPreference,
@@ -49,19 +48,13 @@ export function AutomationEditor({
 }: {
 	client: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
-	schedule?: AutomationSchedule;
+	schedule: AutomationSchedule;
 	pro: boolean;
 	onSaved: () => void;
 	onClose: () => void;
 }) {
 	const [saved, setSaved] = useState(schedule);
-	const [scheduleId] = useState(
-		() => schedule?.scheduleId ?? `automation-${crypto.randomUUID()}`,
-	);
-	const [initial] = useState(() =>
-		schedule ? scheduleDraft(schedule) : newScheduleDraft(),
-	);
-	const [draft, setDraft] = useState(initial);
+	const [draft, setDraft] = useState(() => scheduleDraft(schedule));
 	const [step, setStep] = useState<AutomationStep>("trigger");
 	const [tab, setTab] = useState<"flow" | "runs">(pro ? "flow" : "runs");
 	const [projects, setProjects] = useState<ScheduleProject[]>([]);
@@ -71,9 +64,7 @@ export function AutomationEditor({
 	const [testRunKey, setTestRunKey] = useState<string>();
 	const [confirmClose, setConfirmClose] = useState(false);
 	const action = useAutomationAction();
-	const dirty =
-		JSON.stringify(draft) !==
-		JSON.stringify(saved ? scheduleDraft(saved) : initial);
+	const dirty = JSON.stringify(draft) !== JSON.stringify(scheduleDraft(saved));
 	const locked = action.busy || action.retryable;
 	const valid = isScheduleDraftValid(draft);
 	useEffect(() => {
@@ -105,8 +96,8 @@ export function AutomationEditor({
 				),
 			),
 			schemaVersion: 1,
-			scheduleId,
-			expectedRevision: saved?.revision ?? 0,
+			scheduleId: saved.scheduleId,
+			expectedRevision: saved.revision,
 			idempotencyKey: `schedule-put-${crypto.randomUUID()}`,
 		};
 		void action.perform(async () => {
@@ -117,11 +108,10 @@ export function AutomationEditor({
 		});
 	}
 	function run() {
-		if (!saved || !pro || dirty) return;
+		if (!pro || dirty) return;
 		const key = `schedule-run-${crypto.randomUUID()}`;
-		const target = saved;
 		void action.perform(async () => {
-			const occurrence = await client.runOnce(target, key, authority);
+			const occurrence = await client.runOnce(saved, key, authority);
 			setTestRunKey(occurrence.idempotencyKey);
 			setTab("runs");
 		});
@@ -147,7 +137,7 @@ export function AutomationEditor({
 				<header className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-5 py-4">
 					<div className="min-w-0 space-y-1">
 						<DialogTitle className="truncate text-base">
-							{saved?.name ?? t("automations.new")}
+							{saved.name}
 						</DialogTitle>
 						<DialogDescription className="text-xs">
 							{t("automations.runtime", { name: authority.profileId })}
@@ -174,7 +164,7 @@ export function AutomationEditor({
 						]}
 					/>
 					<span className="text-xs text-muted-foreground">
-						{t(saved?.enabled ? "automations.active" : "automations.paused")}
+						{t(saved.enabled ? "automations.active" : "automations.paused")}
 					</span>
 				</div>
 				<div className="min-h-0 overflow-y-auto">
@@ -214,20 +204,15 @@ export function AutomationEditor({
 							/>
 						</>
 					)}
-					{tab === "runs" &&
-						(saved ? (
-							<AutomationRuns
-								key={testRunKey ?? saved.scheduleId}
-								client={client}
-								authority={authority}
-								scheduleId={saved.scheduleId}
-								initialSelection={testRunKey}
-							/>
-						) : (
-							<p className="p-8 text-center text-xs text-muted-foreground">
-								{t("automations.saveFirst")}
-							</p>
-						))}
+					{tab === "runs" && (
+						<AutomationRuns
+							key={testRunKey ?? saved.scheduleId}
+							client={client}
+							authority={authority}
+							scheduleId={saved.scheduleId}
+							initialSelection={testRunKey}
+						/>
+					)}
 				</div>
 				<footer className="shrink-0 space-y-3 border-t border-border px-5 py-4">
 					{action.error && (
@@ -267,7 +252,7 @@ export function AutomationEditor({
 						/>
 					) : (
 						<div className="flex flex-wrap items-center gap-2">
-							{saved?.enabled && (
+							{saved.enabled && (
 								<Button
 									size="sm"
 									variant="outline"
@@ -285,7 +270,7 @@ export function AutomationEditor({
 									<Button
 										size="sm"
 										variant="outline"
-										disabled={!saved || dirty || locked}
+										disabled={dirty || locked}
 										title={t("automations.saveFirst")}
 										onClick={run}
 									>
@@ -295,7 +280,7 @@ export function AutomationEditor({
 								)}
 								{pro && (
 									<ConfirmationButton
-										disabled={!valid || locked || (!!saved && !dirty)}
+										disabled={!valid || locked || !dirty}
 										onClick={() => persist()}
 									>
 										{t("common.save")}
