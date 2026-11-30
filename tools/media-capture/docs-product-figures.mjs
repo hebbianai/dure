@@ -72,8 +72,9 @@ async function arrange(page, scene) {
       const right = open("agent-release-gate", { referencePanel: middle, direction: "right" });
       open("agent-keyboard-nav", { referencePanel: left, direction: "below" });
       open("agent-copy-review", { referencePanel: middle, direction: "below" });
-      const sessionId = dock.openLocalTerminalOn(api, "/workspace/launchpad", { referencePanel: right, direction: "below" });
+      const sessionId = `term-${crypto.randomUUID().slice(0, 8)}`;
       window.__DURE_MEDIA_CAPTURE_MOCK__.registerTerminalCwd(sessionId, "/workspace/launchpad");
+      void dock.openTerminal(api, { kind: "local", cwd: "/workspace/launchpad", sessionId }, { referencePanel: right, direction: "below" });
     } else {
       const left = open("agent-session-recovery");
       if (scene === "ssh") open("agent-api-review", { referencePanel: left, direction: "right" });

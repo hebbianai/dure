@@ -7,8 +7,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn(), open: vi.fn() }));
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanelOnDesktop: vi.fn(),
-	openSshTerminalPanelOnDesktop: vi.fn(),
-	openTerminalPanelOnDesktop: vi.fn(),
 }));
 vi.mock("@/lib/agents/agentInstalls", () => ({
 	useAvailableProviders: () => ["claude", "codex"],

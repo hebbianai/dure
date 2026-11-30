@@ -18,11 +18,11 @@ import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
-import { openInheritedTerminalPanel } from "@/lib/workspace/dock";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { requestNewDesktop } from "@/lib/workspace/desktop/newDesktopActivation";
 import { desktopStripTabs } from "@/lib/workspace/desktop/desktopTabOrder";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { openMobileSimulatorPanelOnDesktop } from "@/lib/workspace/dock/openMobileSimulatorPanel";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import {
@@ -100,7 +100,8 @@ const RUNNERS: Record<PlainAppCommandId, () => void> = {
 	"pinpoint-self": () => void toggleDesignMode(),
 	"pinpoint-browser": () => requestPinpointBrowser(),
 	"send-feedback": () => requestFeedback(),
-	"new-terminal": () => openInheritedTerminalPanel(revealActiveSpace()),
+	"new-terminal": () =>
+		void openTerminalPanel(revealActiveSpace(), { kind: "inherited" }),
 	"open-browser": () => openBrowserPanelOnDesktop(revealActiveSpace()),
 	"open-mobile-simulator": () =>
 		openMobileSimulatorPanelOnDesktop(revealActiveSpace()),

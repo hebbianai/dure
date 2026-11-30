@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
 	openAgentPanelOnDesktop: vi.fn(),
 	openCommandTerminalOn: vi.fn(),
 	withDesktopDockview: vi.fn(),
-	openRemoteSshTerminalOn: vi.fn(),
+	openTerminal: vi.fn(),
 	requireProjectProvider: vi.fn(),
 	listBranches: vi.fn(),
 	scanWorktrees: vi.fn(),
@@ -66,7 +66,9 @@ vi.mock("@/lib/workspace/dock", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/dock")>()),
 	openAgentPanelOnDesktop: mocks.openAgentPanelOnDesktop,
 	withDesktopDockview: mocks.withDesktopDockview,
-	openRemoteSshTerminalOn: mocks.openRemoteSshTerminalOn,
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminal: mocks.openTerminal,
 }));
 vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/dock/openCommandTerminal")>()),
@@ -701,18 +703,30 @@ describe("managed runtime creation", () => {
 		await waitForSubmitEnabled();
 		fireEvent.click(submitButton());
 		await waitFor(() => expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce());
-		expect(mocks.openRemoteSshTerminalOn).toHaveBeenCalledOnce();
-		expect(mocks.openRemoteSshTerminalOn).toHaveBeenCalledWith(
-			expect.anything(), host.id, host.name, agent.worktreePath, undefined,
-			expect.objectContaining({ commandLine: expect.stringMatching(/pnpm install$/) }),
+		expect(mocks.openTerminal).toHaveBeenCalledOnce();
+		expect(mocks.openTerminal).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				kind: "ssh",
+				hostId: host.id,
+				hostName: host.name,
+				cwd: agent.worktreePath,
+				commandLine: expect.stringMatching(/pnpm install$/),
+			}),
 		);
 		await act(async () => create.reject(failure));
 		fireEvent.click(await screen.findByRole("button", { name: t("agents.account.loginOnHost") }));
-		await waitFor(() => expect(mocks.openRemoteSshTerminalOn).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(mocks.openTerminal).toHaveBeenCalledTimes(2));
 		expect(mocks.prepareRemoteAccountLogin).toHaveBeenCalledWith(host, agent.worktreePath, codexWork);
-		expect(mocks.openRemoteSshTerminalOn).toHaveBeenLastCalledWith(
-			expect.anything(), host.id, host.name, agent.worktreePath, undefined,
-			expect.objectContaining({ commandLine: "remote-login-command" }),
+		expect(mocks.openTerminal).toHaveBeenLastCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				kind: "ssh",
+				hostId: host.id,
+				hostName: host.name,
+				cwd: agent.worktreePath,
+				commandLine: "remote-login-command",
+			}),
 		);
 		expect(onClose).toHaveBeenCalledOnce();
 		expect(register).toHaveBeenCalledOnce();

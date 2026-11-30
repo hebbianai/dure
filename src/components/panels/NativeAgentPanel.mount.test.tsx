@@ -78,10 +78,10 @@ const mocks = vi.hoisted(() => ({
 		  },
 }));
 
-vi.mock("@/lib/workspace/dock", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/workspace/dock")>()),
-	openLocalTerminalOn: mocks.startTerminal,
-	openRemoteSshTerminalOn: mocks.startTerminal,
+vi.mock("@/lib/workspace/dock/terminalOpen", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/dock/terminalOpen")>()),
+	openTerminal: mocks.startTerminal,
+	openTerminalPanel: mocks.startTerminal,
 }));
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn() }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({

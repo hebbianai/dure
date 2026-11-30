@@ -2,7 +2,7 @@
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hmux } from "@/lib/ipc";
-import * as dock from "@/lib/workspace/dock";
+import * as terminalOpen from "@/lib/workspace/dock/terminalOpen";
 import { probePaneContextProjection } from "./paneContextProjection";
 
 beforeEach(() => {
@@ -19,7 +19,7 @@ it.each(["slot", "agent:previous", "launcher:previous"])(
 	async (id) => {
 		const create = vi.spyOn(hmux, "createStandalone");
 		const createManaged = vi.spyOn(hmux, "createManagedShell");
-		const initial = vi.spyOn(dock, "openDesktopInitialTerminal");
+		const initial = vi.spyOn(terminalOpen, "openDesktopInitialTerminal");
 		expect(await probePaneContextProjection(id)).toEqual({
 			panelId: id,
 			contentReplaced: true,

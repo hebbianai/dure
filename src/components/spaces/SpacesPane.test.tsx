@@ -72,7 +72,6 @@ vi.mock("@/lib/workspace/dock", async (importOriginal) => {
 			void movePanelsToDesktop([drag], targetDesktopId);
 		}),
 		openAgentPanel: vi.fn(),
-		openInheritedTerminalOn: vi.fn(),
 		withDesktopDockview: vi.fn(),
 	};
 });

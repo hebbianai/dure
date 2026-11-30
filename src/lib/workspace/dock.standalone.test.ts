@@ -7,9 +7,10 @@ import * as ipc from "@/lib/ipc";
 import { type HmuxSessionSummary, hmux } from "@/lib/ipc";
 import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import * as toast from "@/lib/toast";
-import { createLocalTerminalOn, openAgentPanel, openLocalTerminalOn } from "@/lib/workspace/dock";
+import { openAgentPanel } from "@/lib/workspace/dock";
 import { registerDockview, unregisterDockview } from "@/lib/workspace/dock/dockRegistry";
 import { createHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { paneCloseIntentStorageKey } from "@/lib/workspace/pane/paneCloseIntent";
 import { useStore } from "@/store";
@@ -150,7 +151,7 @@ describe("openAgentPanel", () => {
   });
 });
 
-describe("openLocalTerminalOn", () => {
+describe("openTerminal: local shell", () => {
   it("keeps launcher completion pending until the actual terminal is presented", async () => {
     standaloneRollout.resetStandaloneCreateTracking();
     vi.spyOn(standaloneRollout, "hmuxManagedShellReady").mockResolvedValue(false);
@@ -163,7 +164,7 @@ describe("openLocalTerminalOn", () => {
     const api = { panels: [], groups: [], getPanel: () => undefined, addPanel } as unknown as DockviewApi;
     const settled = vi.fn();
     try {
-      const creating = createLocalTerminalOn(api, "/repo", undefined, "pending-launcher");
+      const creating = openTerminal(api, { kind: "local", cwd: "/repo", sessionId: "pending-launcher" });
       void creating.then(settled);
       await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
       expect(settled).not.toHaveBeenCalled();
@@ -189,8 +190,8 @@ describe("openLocalTerminalOn", () => {
     const api = { panels: [], groups: [], getPanel: () => undefined } as unknown as DockviewApi;
     const operationId = `failed-terminal-${managed}`;
     try {
-      openLocalTerminalOn(api, "/repo", undefined, operationId);
-      openLocalTerminalOn(api, "/repo", undefined, operationId);
+      void openTerminal(api, { kind: "local", cwd: "/repo", sessionId: operationId });
+      void openTerminal(api, { kind: "local", cwd: "/repo", sessionId: operationId });
       const pending = standaloneRollout.createStandaloneOnce(operationId, () => {
         throw new Error("the original create must own the in-flight request");
       });
@@ -219,7 +220,7 @@ describe("openLocalTerminalOn", () => {
       const api = { panels: [], groups: [], getPanel: () => undefined } as unknown as DockviewApi;
       const operationId = `terminal-failure-${failure}`;
       try {
-        openLocalTerminalOn(api, "/repo", undefined, operationId);
+        void openTerminal(api, { kind: "local", cwd: "/repo", sessionId: operationId });
         await standaloneRollout.createStandaloneOnce(operationId, () => {
           throw new Error("the original create must own the in-flight request");
         }).catch(() => undefined);
@@ -247,7 +248,7 @@ describe("openLocalTerminalOn", () => {
     const api = { panels: [], groups: [], getPanel: () => undefined, addPanel } as unknown as DockviewApi;
     const operationId = "terminal-successful-compatibility-fallback";
     try {
-      openLocalTerminalOn(api, "/repo", undefined, operationId);
+      void openTerminal(api, { kind: "local", cwd: "/repo", sessionId: operationId });
       await standaloneRollout.createStandaloneOnce(operationId, () => {
         throw new Error("the original create must own the in-flight request");
       });
@@ -274,7 +275,7 @@ describe("openLocalTerminalOn", () => {
     const operationId = "average-agent-column-rail";
 
     try {
-      openLocalTerminalOn(api, "/repo", undefined, operationId);
+      void openTerminal(api, { kind: "local", cwd: "/repo", sessionId: operationId });
       await standaloneRollout.createStandaloneOnce(operationId, () => {
         throw new Error("the original create must own the in-flight request");
       });
@@ -304,7 +305,7 @@ describe("openLocalTerminalOn", () => {
     const operationId = "explicit-split";
 
     try {
-      openLocalTerminalOn(api, "/repo", position, operationId);
+      void openTerminal(api, { kind: "local", cwd: "/repo", sessionId: operationId }, position);
       await standaloneRollout.createStandaloneOnce(operationId, () => {
         throw new Error("the original create must own the in-flight request");
       });
@@ -331,7 +332,7 @@ describe("openLocalTerminalOn", () => {
     const operationId = "term-reserved-create-intent";
 
     try {
-      expect(openLocalTerminalOn(api, "/repo", undefined, operationId)).toBe(operationId);
+      void openTerminal(api, { kind: "local", cwd: "/repo", sessionId: operationId });
       await standaloneRollout.createStandaloneOnce(operationId, () => {
         throw new Error("the original create must own the in-flight request");
       });

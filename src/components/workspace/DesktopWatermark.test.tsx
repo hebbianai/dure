@@ -2,10 +2,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const openLocalTerminalPanel = vi.fn();
-vi.mock("@/lib/workspace/dock", () => ({
-	openLocalTerminalPanel: (...args: unknown[]) =>
-		openLocalTerminalPanel(...args),
+const openTerminalPanel = vi.fn();
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminalPanel: (...args: unknown[]) => openTerminalPanel(...args),
 }));
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceRuntimeDesktopId: () => "desk-1",
@@ -64,7 +63,7 @@ describe("DesktopWatermark", () => {
 	it("아는 디렉토리가 없으면 터미널 행이 홈에서 pane을 연다", () => {
 		render(<DesktopWatermark />);
 		fireEvent.click(screen.getByRole("button", { name: /^터미널$/ }));
-		expect(openLocalTerminalPanel).toHaveBeenCalledWith("desk-1");
+		expect(openTerminalPanel).toHaveBeenCalledWith("desk-1", { kind: "local" });
 		expect(onAddRepositoryTerminal).not.toHaveBeenCalled();
 	});
 
@@ -206,7 +205,7 @@ describe("DesktopWatermark", () => {
 		render(<DesktopWatermark />);
 		useStore.setState({ focusCtx: localFocus });
 		fireEvent.click(screen.getByRole("button", { name: /^터미널$/ }));
-		expect(openLocalTerminalPanel).toHaveBeenCalledWith("desk-1");
+		expect(openTerminalPanel).toHaveBeenCalledWith("desk-1", { kind: "local" });
 		expect(onAddRepositoryTerminal).not.toHaveBeenCalled();
 	});
 });
