@@ -26,6 +26,18 @@ const environment = { ...process.env };
 delete environment.HMUX_SESSION_ID;
 delete environment.HMUX_WORKSPACE_ID;
 const transcript = [];
+/** Command output for the transcript, without the backend's capability list,
+ * which would push the error out of the kept bytes. */
+function compact(text, limit) {
+  try {
+    const value = JSON.parse(text);
+    if (value?.backend?.capabilities) delete value.backend.capabilities;
+    if (value?.source?.backend?.capabilities) delete value.source.backend.capabilities;
+    return JSON.stringify(value).slice(0, limit);
+  } catch {
+    return text.slice(0, limit);
+  }
+}
 function record(entry) {
   transcript.push(entry);
   writeFileSync(join(evidence, "agent-lead-transcript.json"), JSON.stringify(transcript, null, 2));
@@ -35,8 +47,10 @@ function cli(args, timeout = 240_000) {
     cwd: home, env: environment, encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024,
   });
   if (result.error) throw result.error;
-  record({ args, code: result.status, stdout: result.stdout.slice(0, 6000), stderr: result.stderr.slice(0, 2000) });
-  assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}\n${result.stdout}`);
+  const stdout = compact(result.stdout, 8000);
+  const stderr = compact(result.stderr, 8000);
+  record({ args, code: result.status, stdout, stderr });
+  assert.equal(result.status, 0, `${args.join(" ")}: ${stderr}\n${stdout}`);
   return result.stdout;
 }
 const json = (...args) => JSON.parse(cli([...args, "--json"]));
