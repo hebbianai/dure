@@ -54,8 +54,8 @@ src-tauri/resources/dure-cli/
 src-tauri/resources/mobile-runtime/
 src-tauri/resources/.dure-cli-stage-*/
 
-# Beads (bd) — AI-native issue tracker, per-developer local state (Dolt DB).
-# Kept local; not shared via git. See docs/research (UC/beads note).
+# Beads (bd) local issue-tracker database. Dure's own issues live on GitHub;
+# a contributor's local Beads state stays out of git.
 .beads/
 
 # Design coverage — generated snapshot artifacts (docs/architecture/design-coverage.md §7)
