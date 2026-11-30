@@ -191,8 +191,6 @@ const TRAFFIC_LIGHT_RESERVE = 82;
 const FULLSCREEN_CHROME_INSET = 14;
 /** 네이티브 창 장식이 남는 플랫폼의 콘텐츠 여백. */
 const NON_MAC_CONTENT_INSET = 12;
-/** chrome 줄 사이드바 열의 최소 폭 — 워드마크가 읽히는 하한. */
-const CHROME_SIDEBAR_MIN_WIDTH = 207;
 
 /**
  * 토글 컬럼의 오른쪽 여백(px).
@@ -207,23 +205,6 @@ const CHROME_SIDEBAR_MIN_WIDTH = 207;
  * 14px)보다 2px 안쪽이었다. 접힘/펼침이 여백을 달리 할 이유가 없다.
  */
 export const TOGGLE_TRAILING_INSET = FULLSCREEN_CHROME_INSET - TOGGLE_GLYPH_INSET;
-
-/**
- * chrome 줄에서 사이드바 쪽 열의 폭(px).
- *
- * 창 모드든 전체화면이든 사이드바 폭을 그대로 따라간다 — 토글이 사이드바
- * 오른쪽 경계에 맞고, 데스크탑 탭은 그 오른쪽(워크스페이스 위)에서 시작한다.
- *
- * 2026-07-30에는 전체화면에서 비워진 신호등 자리(82-14=68px)만큼 이 열도 함께
- * 당겼다. 그런데 사이드바 자체는 전체화면에서 좁아지지 않으므로, 열만 당기면
- * 토글이 사이드바 안쪽으로 68px 들어오고 데스크탑 탭이 사이드바 위를 덮는다
- * (2026-07-31 실측). 시안 2156:32582도 토글을 사이드바 경계에 두고 탭은 그
- * 오른쪽에서 시작한다. 전체화면에서 왼쪽으로 오는 것은 워드마크뿐이고, 그건
- * 신호등 자리를 접는 trafficLightSpacerWidth가 이미 맡는다.
- */
-export function chromeSidebarColumnWidth(sidebarWidth: number): number {
-  return Math.max(CHROME_SIDEBAR_MIN_WIDTH, sidebarWidth);
-}
 
 /** Whether this window is in native full screen, re-read on every resize. */
 export function useCurrentWindowFullscreen(): boolean {

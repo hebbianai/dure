@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  chromeSidebarColumnWidth,
   TOGGLE_TRAILING_INSET,
   collapsedToggleInset,
   SHELL_CORNER_RADIUS,
@@ -128,20 +127,6 @@ describe("shell shape", () => {
   it("macOS가 아니면 신호등 자리가 없다 — 전체화면 여부와 무관하다", () => {
     expect(trafficLightSpacerWidth(false, false)).toBe(12);
     expect(trafficLightSpacerWidth(false, true)).toBe(12);
-  });
-
-  it("chrome 열은 사이드바 폭을 그대로 따라간다 — 토글이 경계에 맞는다", () => {
-    expect(chromeSidebarColumnWidth(207)).toBe(207);
-    expect(chromeSidebarColumnWidth(320)).toBe(320);
-    // 하한 아래로는 내려가지 않는다.
-    expect(chromeSidebarColumnWidth(120)).toBe(207);
-  });
-
-  it("전체화면에서도 열을 당기지 않는다 — 당기면 탭이 사이드바를 덮는다", () => {
-    // 사이드바는 전체화면에서 좁아지지 않는다. 열만 68px 당기면 토글이
-    // 사이드바 안쪽으로 들어오고 데스크탑 탭이 사이드바 위로 넘어온다.
-    // 전체화면에서 왼쪽으로 오는 건 워드마크뿐(trafficLightSpacerWidth).
-    expect(chromeSidebarColumnWidth(320)).toBe(320);
   });
 
   it("창 모드에서는 셸 반경을 시스템 반경에 맞춘다", async () => {

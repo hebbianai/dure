@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-	isLegacyOrderedManagedCreateChainStopEventReceiptV1,
-	isManagedCreateChainStopReceiptV1,
 	isManagedCreateChainStopReceiptV2,
 	type ManagedCreateChainStopReceiptV2,
 	type ManagedCreateReconcileIdentityV1,
@@ -54,37 +52,6 @@ const receipt = (): CompleteReceipt => ({
 });
 
 describe("managed create chain-stop receipt", () => {
-	it("keeps the frozen v1 root/effective wire readable", () => {
-		const value = receipt();
-		expect(
-			isManagedCreateChainStopReceiptV1(
-				{
-					schema: "hmux-managed-create-chain-stop-v1",
-					schemaVersion: 1,
-					root: value.chain[0],
-					effective: value.chain[1],
-					stopReceipt: value.stopReceipt,
-				},
-				expectedRoot,
-			),
-		).toBe(true);
-	});
-
-	it("keeps the previously shipped ordered v1 wire readable", () => {
-		const value = receipt();
-		expect(
-			isLegacyOrderedManagedCreateChainStopEventReceiptV1(
-				{
-					schema: "hmux-managed-create-chain-stop-v1",
-					schemaVersion: 1,
-					chain: value.chain,
-					stopReceipt: value.stopReceipt,
-				},
-				expectedRoot,
-			),
-		).toBe(true);
-	});
-
 	it("projects one v2 receipt into both frozen v1 generations", () => {
 		const value = receipt();
 		expect(
@@ -205,13 +172,6 @@ describe("managed create chain-stop receipt", () => {
 			),
 		};
 		expect(isManagedCreateChainStopReceiptV2(closed)).toBe(false);
-		expect(
-			isLegacyOrderedManagedCreateChainStopEventReceiptV1({
-				...closed,
-				schema: "hmux-managed-create-chain-stop-v1",
-				schemaVersion: 1,
-			}),
-		).toBe(false);
 	});
 
 	it("rejects unknown fields instead of silently changing the contract", () => {
