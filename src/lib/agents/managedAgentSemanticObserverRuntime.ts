@@ -139,7 +139,11 @@ function startSemanticObservation(
 	let runtimeObservation: SessionAgentRuntimeObservation | undefined;
 	const refresh = (evidence: string) => {
 		try {
-			refreshRuntimeProjection({ agentId: target.agentId, evidence });
+			refreshRuntimeProjection({
+				agentId: target.agentId,
+				evidence,
+				origin: "hmux",
+			});
 		} catch {
 			// A passive refresh listener cannot participate in Hmux observation.
 		}

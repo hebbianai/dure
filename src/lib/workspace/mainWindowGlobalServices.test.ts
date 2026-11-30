@@ -9,6 +9,7 @@ const serviceNames = [
 	"work-time-stats",
 	"runtime-projection",
 	"managed-agent-semantic",
+	"runtime-changes",
 	"provider-conversation-metadata",
 	"notification-activation",
 	"discovery-state-gc",
@@ -54,6 +55,7 @@ function lifecycleFixture(failedStart?: ServiceName) {
 			}),
 			installManagedAgentSemanticObserver: () =>
 				install("managed-agent-semantic"),
+			installRuntimeChangeWatch: () => install("runtime-changes"),
 			installProviderConversationMetadata: () =>
 				install("provider-conversation-metadata"),
 			installNotificationActivation: () => install("notification-activation"),
@@ -174,6 +176,10 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		calls.push("start:managed-agent-semantic");
 		return () => calls.push("stop:managed-agent-semantic");
 	});
+	const installRuntimeChangeWatch = vi.fn(() => {
+		calls.push("start:runtime-changes");
+		return () => calls.push("stop:runtime-changes");
+	});
 
 	const stop = startMainWindowGlobalServices({
 		installAttentionNotifier: start("attention"),
@@ -181,6 +187,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		installWorkTimeStats: start("work-time-stats"),
 		installRuntimeProjectionReconciler,
 		installManagedAgentSemanticObserver,
+		installRuntimeChangeWatch,
 		installProviderConversationMetadata: start("provider-conversation-metadata"),
 		installNotificationActivation: start("notification-activation"),
 		installDiscoveryStateGc: start("discovery-state-gc"),
@@ -196,6 +203,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		"start:work-time-stats",
 		"start:runtime-projection",
 		"start:managed-agent-semantic",
+		"start:runtime-changes",
 		"start:provider-conversation-metadata",
 		"start:notification-activation",
 		"start:discovery-state-gc",
@@ -209,14 +217,18 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	expect(installManagedAgentSemanticObserver).toHaveBeenCalledWith(
 		requestRuntimeProjection,
 	);
+	expect(installRuntimeChangeWatch).toHaveBeenCalledWith(
+		requestRuntimeProjection,
+	);
 
 	stop();
-	expect(calls.slice(12)).toEqual([
+	expect(calls.slice(13)).toEqual([
 		"stop:registry",
 		"stop:low-disk-worktrees",
 		"stop:discovery-state-gc",
 		"stop:notification-activation",
 		"stop:provider-conversation-metadata",
+		"stop:runtime-changes",
 		"stop:managed-agent-semantic",
 		"stop:runtime-projection",
 		"stop:work-time-stats",

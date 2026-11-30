@@ -17,19 +17,54 @@ use super::{
 };
 
 const SUBSCRIBE_OPERATION: &str = "agent_conversation.subscribe";
-const ACTIVITY_SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
-const ACTIVITY_CAPABILITY: &str = "agent_conversation.activity.v1";
-const ACTIVITY_TOPIC: &str = "agent_conversation.activity";
 const MAX_SUBSCRIPTIONS: usize = 64;
 
-/// What a subscription watches: one conversation's changes, or what every
-/// chat Agent on the backend is doing (the app's chat runtime tier). Both
-/// share admission, capacity, fences and recovery; only the operation, its
-/// capability, its topics and what a reconnect tells the subscriber differ.
+/// A subscription that watches every Agent of one backend. Each is one row:
+/// its operation, the capability that admits it, its topic, and what a
+/// subscriber is told after its subscription reconnected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BackendFeed {
+    operation: &'static str,
+    capability: &'static str,
+    topic: &'static str,
+    reconnect: FeedReconnect,
+}
+
+/// What a reconnected feed subscriber is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FeedReconnect {
+    /// The snapshot the new connection opened with, under this field.
+    Snapshot(&'static str),
+    /// Changes may have been missed: read again everything it shows.
+    Resync,
+}
+
+/// What every chat Agent on the backend is doing: the app's chat runtime tier.
+const ACTIVITY_FEED: BackendFeed = BackendFeed {
+    operation: "agent_conversation.activity.subscribe",
+    capability: "agent_conversation.activity.v1",
+    topic: "agent_conversation.activity",
+    reconnect: FeedReconnect::Snapshot("agents"),
+};
+
+/// Which Agents' runtime another client changed, such as a CLI rehost.
+const RUNTIME_CHANGES_FEED: BackendFeed = BackendFeed {
+    operation: "agent_runtime.changes.subscribe",
+    capability: "agent_runtime.changes.v1",
+    topic: "agent_runtime.changes",
+    reconnect: FeedReconnect::Resync,
+};
+
+const BACKEND_FEEDS: [BackendFeed; 2] = [ACTIVITY_FEED, RUNTIME_CHANGES_FEED];
+
+/// What a subscription watches: one conversation's changes, or a feed about
+/// every Agent on the backend. All share admission, capacity, fences and
+/// recovery; only the operation, its capability, its topics and what a
+/// reconnect tells the subscriber differ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SubscriptionKind {
     Conversation { interaction_session_id: String },
-    Activity,
+    Feed(BackendFeed),
 }
 
 impl SubscriptionKind {
@@ -40,31 +75,34 @@ impl SubscriptionKind {
                 "the backend subscription request is invalid",
             )
         };
-        match operation {
-            SUBSCRIBE_OPERATION => body
+        if operation == SUBSCRIBE_OPERATION {
+            return body
                 .get("interactionSessionId")
                 .and_then(Value::as_str)
                 .filter(|value| super::valid_token(value, 160))
                 .map(|value| Self::Conversation {
                     interaction_session_id: value.to_owned(),
                 })
-                .ok_or_else(invalid),
-            ACTIVITY_SUBSCRIBE_OPERATION => Ok(Self::Activity),
-            _ => Err(invalid()),
+                .ok_or_else(invalid);
         }
+        BACKEND_FEEDS
+            .into_iter()
+            .find(|feed| feed.operation == operation)
+            .map(Self::Feed)
+            .ok_or_else(invalid)
     }
 
     fn operation(&self) -> &'static str {
         match self {
             Self::Conversation { .. } => SUBSCRIBE_OPERATION,
-            Self::Activity => ACTIVITY_SUBSCRIBE_OPERATION,
+            Self::Feed(feed) => feed.operation,
         }
     }
 
     fn capability(&self) -> &'static str {
         match self {
             Self::Conversation { .. } => SUBSCRIBE_CAPABILITY,
-            Self::Activity => ACTIVITY_CAPABILITY,
+            Self::Feed(feed) => feed.capability,
         }
     }
 
@@ -74,13 +112,13 @@ impl SubscriptionKind {
                 topic,
                 Some("agent_conversation.changed" | "agent_conversation.reset_required")
             ),
-            Self::Activity => topic == Some(ACTIVITY_TOPIC),
+            Self::Feed(feed) => topic == Some(feed.topic),
         }
     }
 
     /// What a subscriber is told after its subscription reconnected to a
-    /// new connection: a conversation must be read again, and the activity
-    /// tier receives the snapshot the new connection opened with.
+    /// new connection: a conversation must be read again, and a feed says
+    /// what its reconnect row says.
     fn reconnected(
         &self,
         seed: &DureBackendTransportResult,
@@ -107,12 +145,20 @@ impl SubscriptionKind {
                 "subscriptionRequestId": request_id,
                 "interactionSessionId": interaction_session_id,
             }),
-            Self::Activity => json!({
-                "schemaVersion": 1,
-                "topic": ACTIVITY_TOPIC,
-                "subscriptionRequestId": request_id,
-                "agents": seed_result.get("agents").cloned().unwrap_or_else(|| json!([])),
-            }),
+            Self::Feed(feed) => {
+                let mut event = json!({
+                    "schemaVersion": 1,
+                    "topic": feed.topic,
+                    "subscriptionRequestId": request_id,
+                });
+                match feed.reconnect {
+                    FeedReconnect::Snapshot(field) => {
+                        event[field] = seed_result.get(field).cloned().unwrap_or_else(|| json!([]));
+                    }
+                    FeedReconnect::Resync => event["resync"] = json!(true),
+                }
+                event
+            }
         }
     }
 }
@@ -1058,21 +1104,39 @@ mod tests {
         .unwrap();
         assert_eq!(conversation.operation(), "agent_conversation.subscribe");
         assert_eq!(conversation.capability(), "agent_conversation.subscribe.v7");
-        // The activity tier watches the whole backend: no conversation names it.
-        let activity =
-            SubscriptionKind::of(ACTIVITY_SUBSCRIBE_OPERATION, &json!({ "schemaVersion": 1 }))
-                .unwrap();
-        assert_eq!(activity, SubscriptionKind::Activity);
+        // Feeds watch the whole backend: no conversation names them.
+        let activity = SubscriptionKind::of(
+            "agent_conversation.activity.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(activity, SubscriptionKind::Feed(ACTIVITY_FEED));
         assert_eq!(
             activity.operation(),
             "agent_conversation.activity.subscribe"
         );
         assert_eq!(activity.capability(), "agent_conversation.activity.v1");
+        let runtime_changes = SubscriptionKind::of(
+            "agent_runtime.changes.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(
+            runtime_changes.operation(),
+            "agent_runtime.changes.subscribe"
+        );
+        assert_eq!(runtime_changes.capability(), "agent_runtime.changes.v1");
+        assert!(runtime_changes.accepts(Some("agent_runtime.changes")));
+        assert!(!runtime_changes.accepts(Some("agent_conversation.activity")));
+        assert!(!activity.accepts(Some("agent_runtime.changes")));
         assert!(SubscriptionKind::of(SUBSCRIBE_OPERATION, &json!({ "schemaVersion": 1 })).is_err());
         assert!(SubscriptionKind::of("agent_conversation.read", &json!({})).is_err());
 
         let selected = selected();
-        let required = [ACTIVITY_CAPABILITY, super::super::PERSISTENT_CAPABILITY];
+        let required = [
+            ACTIVITY_FEED.capability,
+            super::super::PERSISTENT_CAPABILITY,
+        ];
         let parsed = subscription_event(
             &activity_event("request-1", "agent_conversation.activity"),
             &selected,
@@ -1113,16 +1177,18 @@ mod tests {
     }
 
     #[test]
-    fn an_older_backend_refuses_the_activity_tier_before_anything_is_sent() {
-        let error = required_capabilities(&selected(), ACTIVITY_CAPABILITY).unwrap_err();
-        assert_eq!(error.code, "backend_transport_capability_missing");
+    fn an_older_backend_refuses_a_feed_before_anything_is_sent() {
+        for feed in BACKEND_FEEDS {
+            let error = required_capabilities(&selected(), feed.capability).unwrap_err();
+            assert_eq!(error.code, "backend_transport_capability_missing");
+        }
     }
 
     #[test]
     fn a_reconnected_activity_subscription_is_sent_the_new_snapshot() {
         let agents = json!([{ "agentId": "agent-1", "lifecycle": "running" }]);
         assert_eq!(
-            SubscriptionKind::Activity.reconnected_event(
+            SubscriptionKind::Feed(ACTIVITY_FEED).reconnected_event(
                 &json!({ "schemaVersion": 1, "agents": agents }),
                 "request-2"
             ),
@@ -1139,6 +1205,20 @@ mod tests {
             }
             .reconnected_event(&json!({ "schemaVersion": 1 }), "request-2")["topic"],
             "agent_conversation.reset_required"
+        );
+    }
+
+    #[test]
+    fn a_reconnected_runtime_change_subscription_is_told_to_read_everything_again() {
+        assert_eq!(
+            SubscriptionKind::Feed(RUNTIME_CHANGES_FEED)
+                .reconnected_event(&json!({ "schemaVersion": 1 }), "request-2"),
+            json!({
+                "schemaVersion": 1,
+                "topic": "agent_runtime.changes",
+                "subscriptionRequestId": "request-2",
+                "resync": true,
+            })
         );
     }
 

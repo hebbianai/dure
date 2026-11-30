@@ -4,7 +4,9 @@ mod publication_observation_tests;
 mod recorded_rehost_fixture;
 mod resume_publication_failure_tests;
 
+use crate::agent_runtime_changes::{RuntimeChangeEvent, RuntimeChangeFeed};
 use recorded_rehost_fixture::record_completion;
+use tokio::time::Duration;
 
 // Keep the dispatcher future out of long scenarios' retained async state.
 fn dispatch_on_heap<'a>(
@@ -1950,12 +1952,19 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
         ),
     });
 
+    let mut rejected_changes = RuntimeChangeFeed::with_coalesce(&state, Duration::ZERO);
     let active_error = dispatch(&state, &native_rehost_request(&state, body.clone()))
         .await
         .unwrap_err();
     assert_eq!(
         active_error.code, "agent_runtime_native_rehost_conflict",
         "an active backend source must not adopt an unlineaged Hmux writer"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), rejected_changes.next())
+            .await
+            .is_err(),
+        "a rejected publication announces nothing"
     );
 
     stop_native_runtime(&state, &agent_id, "native-rehost-orphan-close").await;
@@ -2022,10 +2031,16 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
         "hmux_managed_conversation_writer_conflict"
     );
 
+    let mut published_changes = RuntimeChangeFeed::with_coalesce(&state, Duration::ZERO);
     let response = dispatch(&state, &native_rehost_request(&state, body))
         .await
         .unwrap();
     assert_eq!(response["receipt"]["selectionRevision"], 2);
+    // Another client (the desktop) learns of the publication from the backend.
+    assert_eq!(
+        published_changes.next().await.unwrap(),
+        RuntimeChangeEvent::Changed(vec![agent_id.clone()])
+    );
     assert_eq!(
         response["receipt"]["authority"]["authority"]["binding"]["sessionId"],
         "native-rehost-orphan-target"

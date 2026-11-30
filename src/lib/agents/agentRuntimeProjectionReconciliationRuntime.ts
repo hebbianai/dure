@@ -20,6 +20,7 @@ import {
 import type { HmuxControlPlaneCensus, HmuxSessionSummary } from "@/lib/ipc";
 import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { assertExactDureBackendProjectTarget } from "@/lib/ipc/dureBackendRoute";
+import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -29,12 +30,19 @@ type StableRuntimeProjection = Extract<
 	{ state: "stable" }
 >;
 
+/** Who saw the evidence. Hmux sees a source retire before another client
+ * publishes its successor, so a read that leaves the source in place is read
+ * again. The backend announces a change only once it committed, so one read
+ * settles its evidence. */
+type AgentRuntimeProjectionEvidenceOrigin = "hmux" | "backend";
+
 export interface AgentRuntimeProjectionRefreshHintV1 {
 	readonly agentId: string;
 	/** Replaceable evidence identity. Equal evidence for the same exact source
 	 * is handled once, after its rereads; a later source generation receives a
 	 * new lease. */
 	readonly evidence: string;
+	readonly origin: AgentRuntimeProjectionEvidenceOrigin;
 }
 
 export interface AgentRuntimeProjectionReconciler {
@@ -47,8 +55,8 @@ interface ProjectionSource extends AgentRuntimeProjectionInspectionSourceV1 {
 }
 
 interface ActiveReconciliation {
-	readonly evidence: string;
-	pendingEvidence?: string;
+	readonly hint: AgentRuntimeProjectionRefreshHintV1;
+	pending?: AgentRuntimeProjectionRefreshHintV1;
 	/** Set while the next read of the same evidence waits; no read is in flight. */
 	reread?: ReturnType<typeof setTimeout>;
 }
@@ -57,9 +65,10 @@ interface ActiveReconciliation {
  * - `settled`: projected, adopted, or nothing for this window to change.
  * - `unchanged`: the backend still names the source this window shows.
  * - `pending`: the backend is still transitioning, or a successor is pending.
- * Only `settled` ends the evidence early; a final `pending` stays unhandled so
- * equal evidence can ask again. */
-type ReconciliationRead = "settled" | "unchanged" | "pending";
+ * - `failed`: the read itself failed, such as a busy backend or transport.
+ * A final `settled` or `unchanged` handles the evidence; a final `pending` or
+ * `failed` leaves it unhandled so equal evidence can ask again. */
+type ReconciliationRead = "settled" | "unchanged" | "pending" | "failed";
 
 interface HandledEvidence {
 	readonly sourceKey: string;
@@ -90,20 +99,49 @@ const defaultDependencies: AgentRuntimeProjectionReconciliationDependencies = {
 };
 
 const PASSIVE_RUNTIME_INSPECTION_LIMIT = 8;
-/** Waits before each reread of an unsettled read: about 60 s in all. Another
- * client publishes a native rehost only after the source Host exited and the
- * replacement launched (the CLI's `dure hmux rehost`), so a read taken on the
- * source's exit can still name the retired source. */
+/** Reads of one backend profile in flight at once. A resync asks for every
+ * Agent of a backend; the backend admits only a few requests at a time and
+ * an SSH profile opens a connection per overlapping read. */
+const PROFILE_READ_LIMIT = 4;
+/** Waits before each reread of an unsettled read: about 60 s in all. */
 const UNSETTLED_REREAD_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+/** Which reads are read again, by who saw the evidence. Another client
+ * publishes a native rehost only after the source Host exited and the
+ * replacement launched (the CLI's `dure hmux rehost`), so a read on Hmux's
+ * evidence can still name the retired source; a failed one is asked again by
+ * Hmux's next evidence. A backend announcement follows its commit, so its
+ * answer is final, but it is sent once: a read that failed is read again. */
+const REREAD_OUTCOMES: Record<
+	AgentRuntimeProjectionEvidenceOrigin,
+	ReadonlySet<ReconciliationRead>
+> = {
+	hmux: new Set(["unchanged", "pending"]),
+	backend: new Set(["failed"]),
+};
 
 function sourceForAgent(
 	snapshot: StoreSnapshot,
 	agentId: string,
 ): ProjectionSource | undefined {
 	const agent = snapshot.agents.find((candidate) => candidate.id === agentId);
-	const binding = agent?.runtimeBinding;
+	return agent ? sourceOf(snapshot, agent) : undefined;
+}
+
+/** The backend profile whose runtime this reconciler reads for an Agent;
+ * `undefined` for an Agent it does not reconcile. */
+export function reconciledAgentBackendProfile(
+	snapshot: Pick<StoreSnapshot, "projects">,
+	agent: Agent,
+): string | undefined {
+	return sourceOf(snapshot, agent)?.backendProfileId;
+}
+
+function sourceOf(
+	snapshot: Pick<StoreSnapshot, "projects">,
+	agent: Agent,
+): ProjectionSource | undefined {
+	const binding = agent.runtimeBinding;
 	if (
-		!agent ||
 		agent.interactionProfile !== undefined ||
 		binding?.runtime !== "hmux_managed_v1"
 	) {
@@ -115,7 +153,7 @@ function sourceForAgent(
 	const route = agentRuntimeTransitionRoute(agent, project);
 	if (!route) return undefined;
 	return {
-		agentId,
+		agentId: agent.id,
 		backendProfileId: route.backendProfileId,
 		key: `${route.key}\0${agentRuntimePresentationOwnerKey(agent)}`,
 	};
@@ -259,19 +297,21 @@ function isCurrentNativeProjection(
 	);
 }
 
-/** Reconciles only native sources that Hmux has already proven suspect. Hmux
- * never chooses Chat or Terminal here: its complete census and semantic
- * observer schedule an inspection. An unmanaged backend can adopt an already
- * completed Hmux successor; it cannot launch a replacement. Existing backend
- * state remains authoritative and uses the shared store projector. A read that
- * leaves the suspect source in place is read again on a bounded schedule:
- * another client may not have published its successor yet. */
+/** Reconciles only native sources that Hmux proved suspect or the backend
+ * announced changed. Neither chooses Chat or Terminal here: Hmux's complete
+ * census and semantic observer, and the backend's runtime change feed,
+ * schedule an inspection. An unmanaged backend can adopt an already completed
+ * Hmux successor; it cannot launch a replacement. Existing backend state
+ * remains authoritative and uses the shared store projector. Reads of one
+ * backend profile wait their turn; an unsettled read is read again on a
+ * bounded schedule, as `REREAD_OUTCOMES` says for its evidence. */
 export function installAgentRuntimeProjectionReconciliationRuntime(
 	dependencies: AgentRuntimeProjectionReconciliationDependencies = defaultDependencies,
 ): AgentRuntimeProjectionReconciler {
 	let disposed = false;
 	const active = new Map<string, ActiveReconciliation>();
 	const handledEvidence = new Map<string, HandledEvidence>();
+	const profileReads = createKeyedConcurrencyLimit(PROFILE_READ_LIMIT);
 
 	const isCurrent = (source: ProjectionSource) =>
 		!disposed &&
@@ -316,11 +356,8 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 		reconciliation: ActiveReconciliation,
 	) => {
 		if (active.get(source.key) === reconciliation) active.delete(source.key);
-		if (reconciliation.pendingEvidence && isCurrent(source)) {
-			request({
-				agentId: source.agentId,
-				evidence: reconciliation.pendingEvidence,
-			});
+		if (reconciliation.pending && isCurrent(source)) {
+			request(reconciliation.pending);
 		}
 	};
 
@@ -329,14 +366,19 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 		reconciliation: ActiveReconciliation,
 		attempt: number,
 	) => {
-		void readOnce(source)
+		let failure: unknown;
+		void profileReads(source.backendProfileId, () => readOnce(source))
+			.catch((error): ReconciliationRead => {
+				failure = error;
+				return "failed";
+			})
 			.then((outcome) => {
 				if (active.get(source.key) !== reconciliation) return;
 				const delay = UNSETTLED_REREAD_DELAYS_MS[attempt];
 				if (
-					outcome !== "settled" &&
+					REREAD_OUTCOMES[reconciliation.hint.origin].has(outcome) &&
 					delay !== undefined &&
-					reconciliation.pendingEvidence === undefined &&
+					reconciliation.pending === undefined &&
 					isCurrent(source)
 				) {
 					reconciliation.reread = globalThis.setTimeout(() => {
@@ -349,16 +391,14 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 					}, delay);
 					return;
 				}
-				if (outcome !== "pending") {
+				if (outcome === "failed") {
+					if (isCurrent(source)) dependencies.warn(failure);
+				} else if (outcome !== "pending") {
 					handledEvidence.set(source.agentId, {
 						sourceKey: source.key,
-						evidence: reconciliation.evidence,
+						evidence: reconciliation.hint.evidence,
 					});
 				}
-				finish(source, reconciliation);
-			})
-			.catch((error) => {
-				if (!disposed && isCurrent(source)) dependencies.warn(error);
 				finish(source, reconciliation);
 			});
 	};
@@ -375,18 +415,16 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 		}
 		const existing = active.get(source.key);
 		if (existing) {
-			if (existing.evidence === hint.evidence) return;
+			if (existing.hint.evidence === hint.evidence) return;
 			if (existing.reread === undefined) {
-				existing.pendingEvidence = hint.evidence;
+				existing.pending = hint;
 				return;
 			}
 			// Newer evidence is read now and takes over the waiting schedule.
 			globalThis.clearTimeout(existing.reread);
 			active.delete(source.key);
 		}
-		const reconciliation: ActiveReconciliation = {
-			evidence: hint.evidence,
-		};
+		const reconciliation: ActiveReconciliation = { hint };
 		active.set(source.key, reconciliation);
 		readUntilSettled(source, reconciliation, 0);
 	};
@@ -404,7 +442,7 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 				agent,
 				census.sessions,
 			);
-			if (evidence) request({ agentId: agent.id, evidence });
+			if (evidence) request({ agentId: agent.id, evidence, origin: "hmux" });
 		}
 	});
 
