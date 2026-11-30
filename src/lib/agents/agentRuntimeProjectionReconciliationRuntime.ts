@@ -32,7 +32,8 @@ type StableRuntimeProjection = Extract<
 export interface AgentRuntimeProjectionRefreshHintV1 {
 	readonly agentId: string;
 	/** Replaceable evidence identity. Equal evidence for the same exact source
-	 * is handled once; a later source generation receives a new lease. */
+	 * is handled once, after its rereads; a later source generation receives a
+	 * new lease. */
 	readonly evidence: string;
 }
 
@@ -48,7 +49,17 @@ interface ProjectionSource extends AgentRuntimeProjectionInspectionSourceV1 {
 interface ActiveReconciliation {
 	readonly evidence: string;
 	pendingEvidence?: string;
+	/** Set while the next read of the same evidence waits; no read is in flight. */
+	reread?: ReturnType<typeof setTimeout>;
 }
+
+/** What one backend read did with the suspect source.
+ * - `settled`: projected, adopted, or nothing for this window to change.
+ * - `unchanged`: the backend still names the source this window shows.
+ * - `pending`: the backend is still transitioning, or a successor is pending.
+ * Only `settled` ends the evidence early; a final `pending` stays unhandled so
+ * equal evidence can ask again. */
+type ReconciliationRead = "settled" | "unchanged" | "pending";
 
 interface HandledEvidence {
 	readonly sourceKey: string;
@@ -79,6 +90,11 @@ const defaultDependencies: AgentRuntimeProjectionReconciliationDependencies = {
 };
 
 const PASSIVE_RUNTIME_INSPECTION_LIMIT = 8;
+/** Waits before each reread of an unsettled read: about 60 s in all. Another
+ * client publishes a native rehost only after the source Host exited and the
+ * replacement launched (the CLI's `dure hmux rehost`), so a read taken on the
+ * source's exit can still name the retired source. */
+const UNSETTLED_REREAD_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 
 function sourceForAgent(
 	snapshot: StoreSnapshot,
@@ -247,7 +263,9 @@ function isCurrentNativeProjection(
  * never chooses Chat or Terminal here: its complete census and semantic
  * observer schedule an inspection. An unmanaged backend can adopt an already
  * completed Hmux successor; it cannot launch a replacement. Existing backend
- * state remains authoritative and uses the shared store projector. */
+ * state remains authoritative and uses the shared store projector. A read that
+ * leaves the suspect source in place is read again on a bounded schedule:
+ * another client may not have published its successor yet. */
 export function installAgentRuntimeProjectionReconciliationRuntime(
 	dependencies: AgentRuntimeProjectionReconciliationDependencies = defaultDependencies,
 ): AgentRuntimeProjectionReconciler {
@@ -258,6 +276,92 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 	const isCurrent = (source: ProjectionSource) =>
 		!disposed &&
 		sourceForAgent(dependencies.snapshot(), source.agentId)?.key === source.key;
+
+	const readOnce = async (
+		source: ProjectionSource,
+	): Promise<ReconciliationRead> => {
+		const observation = await observeRuntimeConvergence(
+			{ inspect: () => dependencies.inspect(source) },
+			source.agentId,
+			{
+				maxInspections: PASSIVE_RUNTIME_INSPECTION_LIMIT,
+				shouldContinue: () => isCurrent(source),
+			},
+		);
+		if (!observation || !isCurrent(source)) return "pending";
+		if (observation.state === "unmanaged") {
+			assertCurrentProjectionTarget(
+				dependencies.snapshot(),
+				source,
+				observation,
+			);
+			return (await dependencies.convergeUnmanaged(source, observation, () =>
+				isCurrent(source),
+			))
+				? "settled"
+				: "pending";
+		}
+		if (observation.state !== "stable") return "settled";
+		const snapshot = dependencies.snapshot();
+		assertCurrentProjectionTarget(snapshot, source, observation);
+		if (isCurrentNativeProjection(snapshot, source, observation)) {
+			return "unchanged";
+		}
+		dependencies.project(source.agentId, observation);
+		return "settled";
+	};
+
+	const finish = (
+		source: ProjectionSource,
+		reconciliation: ActiveReconciliation,
+	) => {
+		if (active.get(source.key) === reconciliation) active.delete(source.key);
+		if (reconciliation.pendingEvidence && isCurrent(source)) {
+			request({
+				agentId: source.agentId,
+				evidence: reconciliation.pendingEvidence,
+			});
+		}
+	};
+
+	const readUntilSettled = (
+		source: ProjectionSource,
+		reconciliation: ActiveReconciliation,
+		attempt: number,
+	) => {
+		void readOnce(source)
+			.then((outcome) => {
+				if (active.get(source.key) !== reconciliation) return;
+				const delay = UNSETTLED_REREAD_DELAYS_MS[attempt];
+				if (
+					outcome !== "settled" &&
+					delay !== undefined &&
+					reconciliation.pendingEvidence === undefined &&
+					isCurrent(source)
+				) {
+					reconciliation.reread = globalThis.setTimeout(() => {
+						reconciliation.reread = undefined;
+						if (isCurrent(source)) {
+							readUntilSettled(source, reconciliation, attempt + 1);
+						} else {
+							finish(source, reconciliation);
+						}
+					}, delay);
+					return;
+				}
+				if (outcome !== "pending") {
+					handledEvidence.set(source.agentId, {
+						sourceKey: source.key,
+						evidence: reconciliation.evidence,
+					});
+				}
+				finish(source, reconciliation);
+			})
+			.catch((error) => {
+				if (!disposed && isCurrent(source)) dependencies.warn(error);
+				finish(source, reconciliation);
+			});
+	};
 
 	const request = (hint: AgentRuntimeProjectionRefreshHintV1) => {
 		if (disposed) return;
@@ -271,67 +375,20 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 		}
 		const existing = active.get(source.key);
 		if (existing) {
-			if (existing.evidence !== hint.evidence) {
+			if (existing.evidence === hint.evidence) return;
+			if (existing.reread === undefined) {
 				existing.pendingEvidence = hint.evidence;
+				return;
 			}
-			return;
+			// Newer evidence is read now and takes over the waiting schedule.
+			globalThis.clearTimeout(existing.reread);
+			active.delete(source.key);
 		}
 		const reconciliation: ActiveReconciliation = {
 			evidence: hint.evidence,
 		};
 		active.set(source.key, reconciliation);
-		const recovery = (async () => {
-			const observation = await observeRuntimeConvergence(
-				{ inspect: () => dependencies.inspect(source) },
-				source.agentId,
-				{
-					maxInspections: PASSIVE_RUNTIME_INSPECTION_LIMIT,
-					shouldContinue: () => isCurrent(source),
-				},
-			);
-			if (!observation || !isCurrent(source)) return false;
-			if (observation.state === "unmanaged") {
-				assertCurrentProjectionTarget(
-					dependencies.snapshot(),
-					source,
-					observation,
-				);
-				return dependencies.convergeUnmanaged(source, observation, () =>
-					isCurrent(source),
-				);
-			}
-			if (observation.state === "stable") {
-				const snapshot = dependencies.snapshot();
-				assertCurrentProjectionTarget(snapshot, source, observation);
-				if (!isCurrentNativeProjection(snapshot, source, observation)) {
-					dependencies.project(source.agentId, observation);
-				}
-			}
-			return true;
-		})();
-		void recovery
-			.then((handled) => {
-				if (handled) {
-					handledEvidence.set(source.agentId, {
-						sourceKey: source.key,
-						evidence: reconciliation.evidence,
-					});
-				}
-			})
-			.catch((error) => {
-				if (!disposed && isCurrent(source)) dependencies.warn(error);
-			})
-			.finally(() => {
-				if (active.get(source.key) === reconciliation) {
-					active.delete(source.key);
-				}
-				if (reconciliation.pendingEvidence && isCurrent(source)) {
-					request({
-						agentId: source.agentId,
-						evidence: reconciliation.pendingEvidence,
-					});
-				}
-			});
+		readUntilSettled(source, reconciliation, 0);
 	};
 
 	const stopCensus = dependencies.subscribeCensus((census) => {
@@ -357,6 +414,9 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 			if (disposed) return;
 			disposed = true;
 			stopCensus();
+			for (const reconciliation of active.values()) {
+				globalThis.clearTimeout(reconciliation.reread);
+			}
 			active.clear();
 			handledEvidence.clear();
 		},
