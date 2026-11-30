@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
@@ -54,11 +55,32 @@ function capture(name) {
   return name;
 }
 
-// A cold worktree spends minutes in Vite dependency reloads before the probe runs.
-await receipt("ready", 900_000);
+// A cold worktree spends minutes in Vite dependency reloads before the probe
+// runs, and a reload can follow the first ready report: wait until the same
+// page load has reported ready for 15 s.
+let ready = await receipt("ready", 900_000);
+for (let since = Date.now(); Date.now() - since < 15_000; ) {
+  await delay(1_000);
+  const latest = await receipt("ready", 900_000);
+  if (latest.load !== ready.load) {
+    ready = latest;
+    since = Date.now();
+  }
+}
 
 const repo = join(home, "projects", "app");
 mkdirSync(repo, { recursive: true });
+// The person already trusted this folder in Claude Code, so a Run's first
+// prompt is not held behind the trust question.
+const trusted = { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, allowedTools: [] };
+const claudeState = JSON.stringify({
+  hasCompletedOnboarding: true,
+  autoUpdates: false,
+  projects: { [repo]: trusted, [realpathSync(repo)]: trusted },
+});
+writeFileSync(join(home, ".claude.json"), claudeState, { mode: 0o600 });
+mkdirSync(join(home, ".claude"), { recursive: true, mode: 0o700 });
+writeFileSync(join(home, ".claude", ".claude.json"), claudeState, { mode: 0o600 });
 const git = (...args) => execFileSync("git", args, { cwd: repo, env: withoutLocalGitOverrides(), encoding: "utf8" });
 git("init", "--initial-branch=main");
 git("-c", "user.name=QA", "-c", "user.email=qa@example.test", "commit", "--allow-empty", "-m", "Fixture");

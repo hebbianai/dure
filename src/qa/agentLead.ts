@@ -184,7 +184,9 @@ async function prepare(report: (phase: string, facts?: object) => void) {
 	// The person already knows Dure: no getting-started guide in new Spaces.
 	useStore.getState().setUiPrefs({ onboardingDismissed: true });
 	await durableAppStorage.flush();
-	report("ready");
+	// A cold dev server reloads the page while it optimizes dependencies; the
+	// client waits until the same page load keeps reporting ready.
+	report("ready", { load: crypto.randomUUID() });
 }
 
 /** The client rehosts the lead; wait for the app to show it on a new
