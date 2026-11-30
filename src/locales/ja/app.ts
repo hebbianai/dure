@@ -3,7 +3,6 @@ export const app: Record<string, string> = {
 	"app.quit.message": "Dureのすべてのウィンドウが閉じられます。管理セッションは実行を続けます。",
 	"app.quit.confirm": "終了",
 	"app.quit.cancel": "キャンセル",
-	"app.confirm.removeNamed": "'{name}' を削除しますか？",
 	"app.errorReport.copied": "診断レポートをコピーしました。",
 	"app.errorReport.copyDiagnostics": "診断をコピー",
 	"app.errorReport.copyFailed": "診断レポートをコピーできませんでした: {error}",

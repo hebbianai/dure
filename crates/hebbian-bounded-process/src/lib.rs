@@ -55,8 +55,6 @@ pub enum CommandFailure {
     StdoutConfigure,
     StderrUnavailable,
     StderrConfigure,
-    // Retained so callers can keep decoding diagnostics emitted by older adapters.
-    StdoutReaderSpawn,
     ProcessWait,
     Cleanup,
     Timeout(TimeoutStage),
@@ -75,7 +73,6 @@ impl CommandFailure {
             Self::StdoutConfigure => "stdout_configure",
             Self::StderrUnavailable => "stderr_capture",
             Self::StderrConfigure => "stderr_configure",
-            Self::StdoutReaderSpawn => "stdout_reader_spawn",
             Self::ProcessWait => "process_wait",
             Self::Cleanup => "cleanup",
             Self::Timeout(stage) => stage.token(),

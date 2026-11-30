@@ -8,7 +8,6 @@ import type {
 import {
 	type ClientViewWorkspaceSyncDependencies,
 	createClientViewWorkspaceSyncRuntime,
-	dureClientViewSyncHealth,
 	installDureClientViewWorkspaceSync,
 } from "@/lib/workspace/clientViewWorkspaceSync";
 import { useStore } from "@/store";
@@ -331,7 +330,7 @@ describe("Dure client view workspace sync", () => {
 			})),
 			advanceGeneration: vi.fn(),
 			readView: vi.fn(() => viewPending),
-			writeView: vi.fn(),
+			writeView: vi.fn(() => new Promise<never>(() => {})),
 		};
 		installMocks.createTransport.mockReturnValue(transport);
 
@@ -367,12 +366,17 @@ describe("Dure client view workspace sync", () => {
 					updatedAtMs: 7,
 				},
 			});
+			// The local selection made during the identity load wins the merge
+			// and is written back over the remote record.
 			await vi.waitFor(() =>
-				expect(dureClientViewSyncHealth("window:main")).toMatchObject({
-					phase: "ready",
-					dirty: true,
-					revision: 7,
-				}),
+				expect(transport.writeView).toHaveBeenCalledWith(
+					expect.objectContaining({
+						expectedRevision: 7,
+						presentation: expect.objectContaining({
+							selectedSpaceId: "desktop-b",
+						}),
+					}),
+				),
 			);
 
 			expect(useStore.getState().activeSpaceId).toBe("desktop-b");
@@ -458,7 +462,7 @@ describe("Dure client view workspace sync", () => {
 		).toBe("left");
 	});
 
-	it("keeps local interaction nonblocking and separates offline health", () => {
+	it("keeps local interaction nonblocking while the sync is offline", () => {
 		const view = fixture();
 		view.sync().update.mockClear();
 		view.state.setActiveSpace("desktop-b", "reveal");
@@ -472,11 +476,10 @@ describe("Dure client view workspace sync", () => {
 			automaticRetryCount: 3,
 			lastError: { kind: "unavailable", message: "offline" },
 		});
-		expect(dureClientViewSyncHealth("window:client-a")).toMatchObject({
-			phase: "offline",
-			dirty: true,
-			lastErrorKind: "unavailable",
-		});
+		view.sync().update.mockClear();
+		view.state.setActiveSpace("desktop-a", "reveal");
+		expect(view.state.activeSpaceId).toBe("desktop-a");
+		expect(view.sync().update).toHaveBeenCalledOnce();
 	});
 
 	it("refuses unknown spaces and topology drift", () => {

@@ -1,9 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { requestAppControl } from "./app-control-client.mjs";
+import { sessionExitedError } from "./send-target-exited.mjs";
+
+/** The app's refusal of chat input to a provider that exited, and that no
+ * Resume relaunched, before any input intent exists. The app reports it as
+ * the error message. */
+const PROVIDER_EXITED = "agent_chat_provider_exited";
 
 /** The registry selects a conversation; the owning frontend revalidates it.
  * Submitted input targets that conversation; only drafts require a pane.
- * A lost or mismatched receipt is never retried automatically. */
+ * A lost or mismatched receipt is never retried automatically. A provider
+ * that exited refuses as an exited registry Session, which wrote nothing. */
 export async function sendStructuredAgentInput({
   agent, text, enter, windowLabel, idempotencyKey = randomUUID(), descriptor,
 }) {
@@ -43,6 +50,7 @@ export async function sendStructuredAgentInput({
     }
     return input;
   } catch (error) {
+    if (error?.message === PROVIDER_EXITED) throw sessionExitedError(agent.sessionId);
     throw new Error(`${error instanceof Error ? error.message : String(error)} (idempotency key: ${idempotencyKey})`, { cause: error });
   }
 }

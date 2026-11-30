@@ -47,5 +47,4 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.hideSidebar": "Masquer la barre latérale",
 	"sidebar.rail.showSidebar": "Afficher la barre latérale",
 	"sidebar.recentFiles.title": "Fichier récent",
-	"sidebar.resizeHandle.hint": "Faites glisser pour redimensionner · double-clic pour la valeur par défaut",
 };

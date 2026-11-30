@@ -7,8 +7,8 @@ use tempfile::TempDir;
 async fn independent_backend_scopes_do_not_share_provider_resource_names() {
     let first = Fixture::new(&success_script(), "true");
     let second = Fixture::new(&success_script(), "true");
-    let a = first.call(true, first.create_request("task-42")).unwrap();
-    let b = second.call(true, second.create_request("task-42")).unwrap();
+    let a = first.call(first.create_request("task-42")).unwrap();
+    let b = second.call(second.create_request("task-42")).unwrap();
     assert_ne!(a["environment"]["id"], b["environment"]["id"]);
     first
         .settled(a["environment"]["id"].as_str().unwrap())
@@ -41,7 +41,7 @@ if [ "$status" != 0 ]; then exit "$status"; fi
     );
     fs::write(fixture.project.path().join("create.sh"), script).unwrap();
     let started = fixture
-        .call(true, fixture.create_request("inherit-lock"))
+        .call(fixture.create_request("inherit-lock"))
         .unwrap();
     let record = fixture
         .settled(started["environment"]["id"].as_str().unwrap())
@@ -63,7 +63,7 @@ async fn captured_cleanup_survives_source_project_removal() {
     )
     .unwrap();
     let started = fixture
-        .call(true, fixture.create_request("source-removed"))
+        .call(fixture.create_request("source-removed"))
         .unwrap();
     let id = started["environment"]["id"].as_str().unwrap();
     let running = fixture.settled(id).await;
@@ -74,9 +74,7 @@ async fn captured_cleanup_survives_source_project_removal() {
         .join("owned-resource");
     assert!(marker.exists());
     fs::remove_dir_all(fixture.project.path()).unwrap();
-    fixture
-        .transition(false, &running, "destroy", "cleanup")
-        .unwrap();
+    fixture.transition(&running, "destroy", "cleanup").unwrap();
     assert_eq!(fixture.settled(id).await["status"], "destroyed");
     assert!(!marker.exists());
 }
@@ -116,36 +114,28 @@ impl Fixture {
         fixture
     }
 
-    fn call(&self, pro: bool, mut body: Value) -> Result<Value, &'static str> {
+    fn call(&self, mut body: Value) -> Result<Value, &'static str> {
         body["schemaVersion"] = json!(1);
         dispatch(
             self.root.path(),
             &self.root.path().to_string_lossy(),
             "generation-a",
-            pro,
             &body,
         )
     }
 
     fn create_request(&self, key: &str) -> Value {
         let recipes = self
-            .call(
-                true,
-                json!({"action":"recipes","projectPath":self.project.path()}),
-            )
+            .call(json!({"action":"recipes","projectPath":self.project.path()}))
             .unwrap();
         json!({"action":"create","projectPath":self.project.path(),"recipeId":"test",
             "recipeDigest":recipes["recipes"][0]["digest"],"name":"Workspace","idempotencyKey":key})
     }
 
     async fn settled(&self, id: &str) -> Value {
-        self.settled_with_access(true, id).await
-    }
-
-    async fn settled_with_access(&self, pro: bool, id: &str) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let list = self.call(pro, json!({"action":"list"})).unwrap();
+                let list = self.call(json!({"action":"list"})).unwrap();
                 let record = list["environments"]
                     .as_array()
                     .unwrap()
@@ -165,10 +155,10 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn call_when_available(&self, pro: bool, body: Value) -> Value {
+    async fn call_when_available(&self, body: Value) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                match self.call(pro, body.clone()) {
+                match self.call(body.clone()) {
                     Ok(result) => return result,
                     Err("environment_busy") => tokio::time::sleep(Duration::from_millis(10)).await,
                     Err(error) => panic!("admit fixture request: {error}"),
@@ -181,13 +171,11 @@ impl Fixture {
 
     fn transition(
         &self,
-        pro: bool,
         record: &Value,
         operation: &str,
         key: &str,
     ) -> Result<Value, &'static str> {
         self.call(
-            pro,
             json!({"action":"transition","id":record["id"],"expectedRevision":record["revision"],
             "operation":operation,"idempotencyKey":key}),
         )
@@ -205,80 +193,47 @@ fn success_script() -> String {
 }
 
 #[tokio::test]
-async fn pro_admission_happens_before_provider_or_store_access() {
-    let root = tempfile::tempdir().unwrap();
-    let body = json!({"schemaVersion":1,"action":"create","projectPath":"/nonexistent",
-        "recipeId":"test","recipeDigest":"unused","name":"Test","idempotencyKey":"key"});
-    assert_eq!(
-        dispatch(root.path(), "scope-test", "g", false, &body),
-        Err("pro_required")
-    );
-    assert!(!root.path().join("workspace-environments").exists());
-    assert_eq!(
-        dispatch(
-            root.path(),
-            "scope-test",
-            "g",
-            false,
-            &json!({"schemaVersion":1,"action":"transition",
-        "id":"unused","expectedRevision":1,"operation":"resume","idempotencyKey":"key"})
-        ),
-        Err("pro_required")
-    );
-}
-
-#[tokio::test]
-async fn lifecycle_is_durable_idempotent_and_cleanup_survives_basic_mode() {
+async fn lifecycle_is_durable_idempotent_and_keeps_the_captured_cleanup() {
     let create = format!(
         "echo created >> calls\ntouch resource\n{}",
         success_script()
     );
     let fixture = Fixture::new(&create, "rm -f resource");
     let request = fixture.create_request("first");
-    let started = fixture.call(true, request.clone()).unwrap();
+    let started = fixture.call(request.clone()).unwrap();
     let id = started["environment"]["id"].as_str().unwrap();
     // The acknowledgement already has a durable pending record.
     let store = Store::open(fixture.root.path()).unwrap();
     assert_eq!(store.read(id).unwrap().unwrap().status, Status::Creating);
-    assert!(fixture.call(true, request.clone()).is_ok());
+    assert!(fixture.call(request.clone()).is_ok());
     let running = fixture.settled(id).await;
     assert_eq!(running["status"], "running");
     assert!(!running.to_string().contains("private-test-value"));
-    assert!(fixture.call(true, request).is_ok());
+    assert!(fixture.call(request).is_ok());
     assert_eq!(
         fs::read_to_string(fixture.project.path().join("calls")).unwrap(),
         "created\n"
     );
 
     assert_eq!(
-        fixture.transition(true, &started["environment"], "suspend", "stale"),
+        fixture.transition(&started["environment"], "suspend", "stale"),
         Err("environment_revision_changed")
     );
-    fixture
-        .transition(false, &running, "suspend", "sleep")
-        .unwrap();
+    fixture.transition(&running, "suspend", "sleep").unwrap();
     let suspended = fixture.settled(id).await;
     assert_eq!(suspended["status"], "suspended");
     assert!(fixture.project.path().join("suspended").exists());
-    fixture
-        .transition(true, &suspended, "resume", "wake")
-        .unwrap();
+    fixture.transition(&suspended, "resume", "wake").unwrap();
     let resumed = fixture.settled(id).await;
     assert_eq!(resumed["status"], "running");
 
     // Later edits to the repository must not replace the captured destructor.
     fs::write(fixture.project.path().join("destroy.sh"), "exit 99").unwrap();
-    fixture
-        .transition(false, &resumed, "destroy", "delete")
-        .unwrap();
+    fixture.transition(&resumed, "destroy", "delete").unwrap();
     let destroyed = fixture.settled(id).await;
     assert_eq!(destroyed["status"], "destroyed");
     assert!(!fixture.project.path().join("resource").exists());
-    assert!(
-        fixture
-            .transition(false, &resumed, "destroy", "delete")
-            .is_ok()
-    );
+    assert!(fixture.transition(&resumed, "destroy", "delete").is_ok());
 }
 
 #[tokio::test]
@@ -287,9 +242,7 @@ async fn malformed_create_compensates_using_preallocated_id() {
         "touch \"$DURE_ENVIRONMENT_ID\"\nprintf 'not json'",
         "rm -f \"$DURE_ENVIRONMENT_ID\"",
     );
-    let created = fixture
-        .call(true, fixture.create_request("malformed"))
-        .unwrap();
+    let created = fixture.call(fixture.create_request("malformed")).unwrap();
     let id = created["environment"]["id"].as_str().unwrap();
     let final_record = fixture.settled(id).await;
     assert_eq!(final_record["status"], "destroyed");
@@ -303,16 +256,12 @@ async fn failed_cleanup_is_retained_and_can_be_retried() {
         "touch resource; exit 8",
         "if [ ! -f retry ]; then touch retry; exit 9; fi; rm -f resource",
     );
-    let created = fixture
-        .call(true, fixture.create_request("cleanup"))
-        .unwrap();
+    let created = fixture.call(fixture.create_request("cleanup")).unwrap();
     let id = created["environment"]["id"].as_str().unwrap();
     let failed = fixture.settled(id).await;
     assert_eq!(failed["status"], "cleanup_failed");
     assert!(fixture.project.path().join("resource").exists());
-    fixture
-        .transition(false, &failed, "destroy", "retry")
-        .unwrap();
+    fixture.transition(&failed, "destroy", "retry").unwrap();
     assert_eq!(fixture.settled(id).await["status"], "destroyed");
     assert!(!fixture.project.path().join("resource").exists());
 }
@@ -322,17 +271,14 @@ async fn changed_recipe_or_conflicting_request_never_provisions() {
     let fixture = Fixture::new(&success_script(), "true");
     let request = fixture.create_request("fenced");
     fs::write(fixture.project.path().join("create.sh"), "touch unintended").unwrap();
-    assert_eq!(
-        fixture.call(true, request),
-        Err("environment_recipe_changed")
-    );
+    assert_eq!(fixture.call(request), Err("environment_recipe_changed"));
     assert!(!fixture.project.path().join("unintended").exists());
     fs::write(fixture.project.path().join("create.sh"), success_script()).unwrap();
     let mut request = fixture.create_request("fenced");
-    let started = fixture.call_when_available(true, request.clone()).await;
+    let started = fixture.call_when_available(request.clone()).await;
     request["name"] = json!("Other");
     assert_eq!(
-        fixture.call(true, request),
+        fixture.call(request),
         Err("environment_idempotency_conflict")
     );
     fixture
@@ -343,9 +289,7 @@ async fn changed_recipe_or_conflicting_request_never_provisions() {
 #[tokio::test]
 async fn lock_prevents_recovery_of_live_operations_and_released_lock_recovers() {
     let fixture = Fixture::new(&success_script(), "true");
-    let created = fixture
-        .call(true, fixture.create_request("restart"))
-        .unwrap();
+    let created = fixture.call(fixture.create_request("restart")).unwrap();
     let id = created["environment"]["id"].as_str().unwrap();
     fixture.settled(id).await;
     let store = Store::open(fixture.root.path()).unwrap();
@@ -354,21 +298,19 @@ async fn lock_prevents_recovery_of_live_operations_and_released_lock_recovers() 
     record.status = Status::Destroying;
     store.write(&record).unwrap();
     assert_eq!(
-        fixture.call(true, json!({"action":"list"})).unwrap()["environments"][0]["status"],
+        fixture.call(json!({"action":"list"})).unwrap()["environments"][0]["status"],
         "destroying"
     );
     assert_eq!(
-        fixture.transition(false, &projection(&record), "destroy", "blocked"),
+        fixture.transition(&projection(&record), "destroy", "blocked"),
         Err("environment_busy")
     );
     drop(lock);
     // Recovery waits for the OS to report the release, as a later backend would.
-    let recovered = fixture.settled_with_access(false, id).await;
+    let recovered = fixture.settled(id).await;
     assert_eq!(recovered["status"], "cleanup_failed");
     assert_eq!(recovered["error"], "environment_operation_interrupted");
-    fixture
-        .transition(false, &recovered, "destroy", "retry")
-        .unwrap();
+    fixture.transition(&recovered, "destroy", "retry").unwrap();
     assert_eq!(fixture.settled(id).await["status"], "destroyed");
 }
 
@@ -402,10 +344,7 @@ async fn invalid_store_cannot_run_a_script() {
     let directory = fixture.root.path().join("workspace-environments");
     fs::remove_dir(&directory).unwrap();
     std::os::unix::fs::symlink(fixture.project.path(), directory).unwrap();
-    assert_eq!(
-        fixture.call(true, request),
-        Err("environment_store_invalid")
-    );
+    assert_eq!(fixture.call(request), Err("environment_store_invalid"));
     assert!(!fixture.project.path().join("unintended").exists());
 }
 

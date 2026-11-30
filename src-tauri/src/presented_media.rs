@@ -100,7 +100,7 @@ fn open_presented(path: &str) -> Result<PresentedRead, String> {
     let (kind, mime) = classify(&name);
     let mime = match mime {
         Some(mime) if is_streamed_kind(kind) => mime,
-        _ => return read_local(path).map(PresentedRead::Inline),
+        _ => return read_local(path, None).map(PresentedRead::Inline),
     };
     let canonical = std::fs::canonicalize(requested).map_err(|error| format!("{path}: {error}"))?;
     let file = File::open(&canonical).map_err(|error| format!("{path}: {error}"))?;

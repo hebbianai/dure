@@ -5,11 +5,11 @@ import { parseInputReason } from "@/lib/agents/inputReason";
 import { parseStartupGate } from "@/lib/agents/startupGate";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
-import { isRetryDirective } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
-	requireRemoteHmuxAttachGeneration,
-	resolveRemoteHmuxAttachFence,
-} from "@/lib/hmux/remote/remoteHmuxAttachGeneration";
+	isRetryDirective,
+	StructuredTerminalAttachRetiredError,
+} from "@/lib/hmux/failure/structuredTerminalAttachFailure";
+import { requireRemoteHmuxAttachGeneration } from "@/lib/hmux/remote/remoteHmuxAttachGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import {
 	type HmuxAgentIdentity,
@@ -22,10 +22,6 @@ import {
 import { TERMINAL_STATE_MAX_VIEWPORT_FRAME_PARTS } from "@/lib/terminal/protocol/terminalStateLimits";
 import { hasTerminalStateEnvelopeMagic } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { createTerminalViewportMultipartAssembler } from "@/lib/terminal/protocol/terminalViewportMultipartAssembler";
-import {
-	isStructuredTerminalAttachmentRetired,
-	StructuredTerminalAttachRetiredError,
-} from "@/lib/terminal/structuredTerminalAttachPreparation";
 import {
 	type HmuxPaneBindingV1,
 	isRemoteHmuxPaneBinding,
@@ -46,8 +42,7 @@ export interface StructuredTerminalRecordAttachRequest {
 	readonly access: HmuxStructuredTerminalAccess;
 	readonly binding: HmuxPaneBindingV1;
 	readonly sshHosts: readonly SshHostConfig[];
-	readonly prepareAttach?: () => Promise<unknown>;
-	/** Native attach API call, after adapter preparation and generation checks. */
+	/** Native attach API call, after the generation checks. */
 	readonly onNativeAttachStarted?: () => void;
 	/** Runs synchronously after the exact Hmux attach receipt is available. */
 	readonly onAttachReceipt?: (
@@ -99,10 +94,6 @@ export interface StructuredTerminalRecordAttachment
 export async function attachStructuredTerminalRecords(
 	request: StructuredTerminalRecordAttachRequest,
 ): Promise<StructuredTerminalRecordAttachment> {
-	const prepareResult = await request.prepareAttach?.();
-	if (isStructuredTerminalAttachmentRetired(prepareResult)) {
-		throw new StructuredTerminalAttachRetiredError(prepareResult.reason);
-	}
 	requireCurrentAttachment(request);
 	const decoder = createStructuredTerminalCarrierDecoder();
 	let deliveryStarted = false;
@@ -122,13 +113,12 @@ export async function attachStructuredTerminalRecords(
 			request.binding,
 		);
 		requireCurrentAttachment(request);
-		const expectedFence = resolveRemoteHmuxAttachFence(
-			prepareResult,
+		requireRemoteHmuxAttachGeneration(
+			remote.session,
 			request.binding.runtime === "hmux_managed_v1"
 				? request.binding.stopFence
 				: undefined,
 		);
-		requireRemoteHmuxAttachGeneration(remote.session, expectedFence);
 		request.onNativeAttachStarted?.();
 		receipt = await hmux.attachRemoteStructuredTerminal({
 			observerId: request.observerId,

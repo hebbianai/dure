@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	managedBuildRehostPreview,
-	sameManagedBuildRehostPreview,
-} from "@/lib/sessions/managed/managedBuildRehostPreview";
+import { managedBuildRehostPreview } from "@/lib/sessions/managed/managedBuildRehostPreview";
 
 describe("managed build rehost preview", () => {
 	it("records the honest legacy first-hop boundary", () => {
@@ -24,7 +21,6 @@ describe("managed build rehost preview", () => {
 			targetBuildId: "build-current",
 			attachmentSafety: "initiating_dure_pane_only",
 		});
-		expect(sameManagedBuildRehostPreview(preview, { ...preview })).toBe(true);
 	});
 
 	it("permits an exact same-build SSH replacement", () => {

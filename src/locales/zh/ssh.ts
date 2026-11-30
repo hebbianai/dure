@@ -36,7 +36,6 @@ export const ssh: Record<string, string> = {
 	"ssh.projectBrowser.empty": "空",
 	"ssh.projectBrowser.hint": "列表会随输入的路径实时更新。点击文件夹进入，或选择要打开的文件夹。",
 	"ssh.projectBrowser.openFolder": "将此文件夹作为项目打开",
-	"ssh.projectBrowser.openPathFailed": "无法打开路径",
 	"ssh.projectBrowser.parentFolder": "上级文件夹",
 	"ssh.projectBrowser.pathPlaceholder": "/home/user/projects（按 ↓ 从列表中选择）",
 	"ssh.projectBrowser.sessionPersistenceNote": "远程会话会持续保持，即使关闭再打开笔记本电脑，工作环境也不会丢失。",
@@ -50,6 +49,4 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmLabel": "移除",
 	"ssh.removeHost.failedTitle": "移除 SSH 主机失败",
 	"ssh.removeHost.keepsRemoteData": "远程文件夹和 Worktree 不会被删除。",
-	"ssh.section.collapse": "收起分组",
-	"ssh.section.expand": "展开分组",
 };

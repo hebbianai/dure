@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import {
   DockviewReact,
@@ -28,13 +27,9 @@ import {
 import { syncOnboardingPaneHeaders } from "@/lib/onboarding/onboardingPaneHeader";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
-  desktopConstructionPending,
-  subscribeDesktopConstruction,
-} from "@/lib/workspace/desktop/desktopConstructionLedger";
-import {
-  FROZEN_CONSTRUCTION_SETTLE_MS,
-  frozenDesktopSkipsRendering,
-} from "@/lib/workspace/desktop/frozenDesktopPresentation";
+  INACTIVE_DESKTOP_MOUNT_SETTLE_MS,
+  inactiveDesktopSkipsRendering,
+} from "@/lib/workspace/desktop/inactiveDesktopPresentation";
 import { AgentPanel } from "@/components/panels/AgentPanel";
 import { TerminalPanel } from "@/components/panels/TerminalPanel";
 import { SshPanel } from "@/components/panels/SshPanel";
@@ -187,30 +182,16 @@ export const Workspace = memo(function Workspace({
         : { ...themeAbyss, gap: splitterSize },
     [splitterSize],
   );
-  // frozen 강등(content-visibility) 게이트 — 조건·근거는
-  // frozenDesktopPresentation 헤더 참고. mountSettled는 초기 dockview
-  // 배치·ledger 등록 창만 덮고, construction 자체는 원장이 책임진다.
+  // Gate for content-visibility on an inactive shell; the conditions and
+  // their reasons live in inactiveDesktopPresentation.
   const [mountSettled, setMountSettled] = useState(false);
   useEffect(() => {
     const timer = setTimeout(
       () => setMountSettled(true),
-      FROZEN_CONSTRUCTION_SETTLE_MS,
+      INACTIVE_DESKTOP_MOUNT_SETTLE_MS,
     );
     return () => clearTimeout(timer);
   }, []);
-  const subscribeConstruction = useCallback(
-    (listener: () => void) => subscribeDesktopConstruction(desktopId, listener),
-    [desktopId],
-  );
-  const readConstructionPending = useCallback(
-    () => desktopConstructionPending(desktopId),
-    [desktopId],
-  );
-  const constructionPending = useSyncExternalStore(
-    subscribeConstruction,
-    readConstructionPending,
-    readConstructionPending,
-  );
   const dockviewApi = useRef<DockviewReadyEvent["api"]>(undefined);
   const workspaceElement = useRef<HTMLDivElement>(null);
   const dockviewElement = useRef<HTMLDivElement>(null);
@@ -800,7 +781,7 @@ export const Workspace = memo(function Workspace({
           attachments (Hmux observer, replica, painted rows) so activation is a
           repaint rather than an attach round trip; TerminalView releases them
           only for the frozen tier. Frozen shells additionally use
-          visibility:hidden. After construction settles every inactive shell
+          visibility:hidden. Once its mount settles every inactive shell
           uses content-visibility to leave style/layout/paint work; retained
           terminals never publish canonical geometry from that skipped state
           (StructuredTerminalView gates it on the active desktop) and blur their
@@ -850,11 +831,9 @@ export const Workspace = memo(function Workspace({
         style={{
           transform: active ? "none" : "translateX(-200vw)",
           visibility: frozen && !active ? "hidden" : undefined,
-          contentVisibility: frozenDesktopSkipsRendering({
-            frozen,
+          contentVisibility: inactiveDesktopSkipsRendering({
             active,
             mountSettled,
-            constructionPending,
           })
             ? "hidden"
             : undefined,

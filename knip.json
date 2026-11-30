@@ -23,9 +23,7 @@
 				]
 			},
 			"ignore": [
-				"src/contracts/generated/**",
-				"src/lib/agents/providerManifest.ts",
-				"src/lib/agents/providerSpec.ts"
+				"src/contracts/generated/**"
 			],
 			"ignoreDependencies": [
 				"@bufbuild/protoc-gen-es"

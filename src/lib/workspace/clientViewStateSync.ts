@@ -26,7 +26,7 @@ interface ClientViewConflict {
 	remoteRevision: number;
 }
 
-export type ClientViewSyncPhase =
+type ClientViewSyncPhase =
 	| "idle"
 	| "loading"
 	| "ready"

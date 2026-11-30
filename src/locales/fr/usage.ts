@@ -88,7 +88,6 @@ export const usage: Record<string, string> = {
 	"usage.source.refreshFailedSessionRecord": "Échec de l’actualisation · relevé de session récent",
 	"usage.source.sessionRecord": "Relevé de session récent",
 	"usage.source.statusLine": "Mesuré via statusLine",
-	"usage.source.statusLineCaptured": "Mesuré via statusLine · collecté il y a {ago}",
 	"usage.source.statusLineCapturedDetail": "Mesuré via statusLine · collecté il y a {ago} — l'utilisation ultérieure sera reflétée à la prochaine réponse de Claude",
 	"usage.stats.sessionsTurns": "{s} sessions · {t} tours",
 	"usage.status.checkFailed": "Impossible de vérifier l’utilisation",

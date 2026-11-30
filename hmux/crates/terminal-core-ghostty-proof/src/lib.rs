@@ -1,25 +1,21 @@
 #[cfg(feature = "supply-stage")]
+#[path = "../exact_pin_build.rs"]
+mod exact_pin_build;
+#[cfg(feature = "supply-stage")]
 pub mod supply;
 
 #[cfg(feature = "external-proof")]
 mod external {
-    use std::cell::RefCell;
-    use std::collections::{BTreeMap, VecDeque};
     use std::error::Error;
     use std::ffi::c_void;
     use std::fmt;
     use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     const OUT_OF_SPACE: i32 = -3;
     const NO_VALUE: i32 = -4;
     const PROJECTION_CAPACITY_EXCEEDED: i32 = -101;
     const REPLY_CAPACITY: usize = 64 * 1024;
     const CLIPBOARD_CAPACITY: usize = 64 * 1024 + size_of::<u32>();
-    const HISTORY_CURSOR_CAPACITY: usize = 1_024;
-    const HISTORY_CURSOR_BYTES: usize = 20;
-    const HISTORY_CURSOR_MAGIC: [u8; 4] = *b"HGC1";
-    static HISTORY_CURSOR_GENERATION: AtomicU64 = AtomicU64::new(1);
 
     #[repr(C)]
     #[derive(Default)]
@@ -295,12 +291,6 @@ mod external {
             core: *mut c_void,
             header: *mut NativeProjectionHeader,
         ) -> i32;
-        fn hmux_ghostty_core_scroll_viewport_row(core: *mut c_void, row: usize) -> i32;
-        fn hmux_ghostty_core_history_logical_start(
-            core: *mut c_void,
-            row: u32,
-            start_row: *mut u32,
-        ) -> i32;
         fn hmux_ghostty_core_viewport_logical_bounds(
             core: *mut c_void,
             screen_row: *mut u32,
@@ -314,11 +304,6 @@ mod external {
         fn hmux_ghostty_core_track_screen_row(
             core: *mut c_void,
             row: u32,
-            output: *mut *mut c_void,
-        ) -> i32;
-        fn hmux_ghostty_core_track_viewport_row(
-            core: *mut c_void,
-            row: u16,
             output: *mut *mut c_void,
         ) -> i32;
         fn hmux_ghostty_screen_anchor_project(
@@ -434,8 +419,6 @@ mod external {
             has_more_after: *mut u8,
         ) -> i32;
         fn hmux_ghostty_screen_anchor_free(anchor: *mut c_void);
-        fn hmux_ghostty_history_cursor_row(cursor: *mut c_void, row: *mut u32) -> i32;
-        fn hmux_ghostty_history_cursor_free(cursor: *mut c_void);
     }
 
     #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -541,22 +524,12 @@ mod external {
         pub title_truncated: bool,
     }
 
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ProjectedHistory {
-        pub columns: u16,
-        pub total_rows: usize,
-        pub start_row: usize,
-        pub first_logical_start_row: usize,
-        pub first_logical_cell_offset: u32,
-        pub rows: Vec<ProjectedRow>,
-    }
-
     /// A bounded projection read directly from a tracked engine anchor.
     ///
-    /// Unlike `ProjectedHistory`, this never resolves an absolute history
-    /// coordinate and never snapshots or restores the terminal. `visited_rows`
-    /// is exposed so callers can enforce that extraction stays proportional to
-    /// the requested viewport rather than retained history.
+    /// This never resolves an absolute history coordinate and never snapshots
+    /// or restores the terminal. `visited_rows` is exposed so callers can
+    /// enforce that extraction stays proportional to the requested viewport
+    /// rather than retained history.
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct AnchoredProjection {
         pub columns: u16,
@@ -932,7 +905,6 @@ mod external {
 
     pub struct Core {
         raw: NonNull<c_void>,
-        history_cursors: RefCell<HistoryCursorStore>,
     }
 
     pub struct TrackedScreenAnchor {
@@ -1255,18 +1227,6 @@ mod external {
         }
     }
 
-    struct HistoryCursorStore {
-        generation: u64,
-        next_id: u64,
-        references: BTreeMap<u64, HistoryCursorReference>,
-        order: VecDeque<u64>,
-    }
-
-    struct HistoryCursorReference {
-        raw: NonNull<c_void>,
-        after: bool,
-    }
-
     // The proof core is moved into one Host terminal actor and is never shared.
     // libghostty-vt itself creates no background terminal mutation thread.
     unsafe impl Send for Core {}
@@ -1479,7 +1439,6 @@ mod external {
             result(unsafe { hmux_ghostty_core_new(columns, rows, history_lines, &mut raw) })?;
             Ok(Self {
                 raw: NonNull::new(raw).ok_or(ProofError(-100))?,
-                history_cursors: RefCell::new(HistoryCursorStore::new()?),
             })
         }
 
@@ -1798,113 +1757,6 @@ mod external {
             })
         }
 
-        /// Reads only a bounded tail from a native snapshot clone. Moving the
-        /// clone's viewport cannot alter the Host's canonical follow-tail
-        /// presentation or consume the sole live render-state projector.
-        pub fn project_history_tail(
-            &self,
-            maximum_rows: usize,
-        ) -> Result<ProjectedHistory, ProofError> {
-            let observation = self.observe()?;
-            let count = observation.scrollback_rows.min(maximum_rows);
-            let start_row = observation.scrollback_rows.saturating_sub(count);
-            self.project_history_range(start_row, count)
-        }
-
-        /// Projects one bounded absolute history range from an isolated native
-        /// snapshot clone. The live terminal keeps follow-tail presentation and
-        /// owns every tracked cursor; projection never consumes its render dirt.
-        pub fn project_history_range(
-            &self,
-            start_row: usize,
-            maximum_rows: usize,
-        ) -> Result<ProjectedHistory, ProofError> {
-            let observation = self.observe()?;
-            if start_row > observation.scrollback_rows {
-                return Err(ProofError(-100));
-            }
-            let count = observation
-                .scrollback_rows
-                .saturating_sub(start_row)
-                .min(maximum_rows);
-            if count == 0 {
-                return Ok(ProjectedHistory {
-                    columns: observation.columns,
-                    total_rows: observation.scrollback_rows,
-                    start_row,
-                    first_logical_start_row: start_row,
-                    first_logical_cell_offset: 0,
-                    rows: Vec::new(),
-                });
-            }
-            let start_row_u32 = u32::try_from(start_row).map_err(|_| ProofError(-100))?;
-            let mut first_logical_start_row = 0_u32;
-            result(unsafe {
-                hmux_ghostty_core_history_logical_start(
-                    self.raw.as_ptr(),
-                    start_row_u32,
-                    &mut first_logical_start_row,
-                )
-            })?;
-            let first_logical_start_row = first_logical_start_row as usize;
-            let first_logical_cell_offset = start_row
-                .checked_sub(first_logical_start_row)
-                .and_then(|rows| rows.checked_mul(usize::from(observation.columns)))
-                .and_then(|cells| u32::try_from(cells).ok())
-                .ok_or(ProofError(-100))?;
-            let snapshot = self.snapshot()?;
-            let clone = Self::restore(&snapshot)?;
-            let mut rows = Vec::with_capacity(count);
-            let mut offset = start_row;
-            while rows.len() < count {
-                result(unsafe {
-                    hmux_ghostty_core_scroll_viewport_row(clone.raw.as_ptr(), offset)
-                })?;
-                let projection = clone.project_active()?;
-                let remaining_history = observation.scrollback_rows.saturating_sub(offset);
-                let take = remaining_history
-                    .min(projection.projected_rows.len())
-                    .min(count - rows.len());
-                if take == 0 {
-                    return Err(ProofError(-100));
-                }
-                rows.extend(projection.projected_rows.into_iter().take(take));
-                offset += take;
-            }
-            Ok(ProjectedHistory {
-                columns: observation.columns,
-                total_rows: observation.scrollback_rows,
-                start_row,
-                first_logical_start_row,
-                first_logical_cell_offset,
-                rows,
-            })
-        }
-
-        pub fn track_history_boundary(&self, boundary: usize) -> Result<Vec<u8>, ProofError> {
-            let total_rows = self.observe()?.scrollback_rows;
-            if total_rows == 0 || boundary > total_rows {
-                return Err(ProofError(-100));
-            }
-            let (row, after) = if boundary == total_rows {
-                (boundary - 1, true)
-            } else {
-                (boundary, false)
-            };
-            let row = u32::try_from(row).map_err(|_| ProofError(-100))?;
-            let mut raw = std::ptr::null_mut();
-            result(unsafe {
-                hmux_ghostty_core_track_history_row(self.raw.as_ptr(), row, &mut raw)
-            })?;
-            let reference = NonNull::new(raw).ok_or(ProofError(-100))?;
-            self.history_cursors
-                .borrow_mut()
-                .insert(HistoryCursorReference {
-                    raw: reference,
-                    after,
-                })
-        }
-
         pub fn track_screen_row(&self, row: usize) -> Result<TrackedScreenAnchor, ProofError> {
             let row = u32::try_from(row).map_err(|_| ProofError(-100))?;
             let mut raw = std::ptr::null_mut();
@@ -2001,26 +1853,6 @@ mod external {
             })
         }
 
-        pub fn track_viewport_row(&self, row: u16) -> Result<TrackedScreenAnchor, ProofError> {
-            let mut raw = std::ptr::null_mut();
-            result(unsafe {
-                hmux_ghostty_core_track_viewport_row(self.raw.as_ptr(), row, &mut raw)
-            })?;
-            Ok(TrackedScreenAnchor {
-                raw: NonNull::new(raw).ok_or(ProofError(-100))?,
-            })
-        }
-
-        pub fn resolve_history_cursor(&self, token: &[u8]) -> Result<usize, ProofError> {
-            let cursors = self.history_cursors.borrow();
-            let reference = cursors.resolve(token)?;
-            let mut row = 0_u32;
-            result(unsafe { hmux_ghostty_history_cursor_row(reference.raw.as_ptr(), &mut row) })?;
-            (row as usize)
-                .checked_add(usize::from(reference.after))
-                .ok_or(ProofError(-100))
-        }
-
         pub fn restore(snapshot: &[u8]) -> Result<Self, ProofError> {
             let mut raw = std::ptr::null_mut();
             // SAFETY: snapshot remains immutable for the synchronous decode and
@@ -2030,7 +1862,6 @@ mod external {
             })?;
             Ok(Self {
                 raw: NonNull::new(raw).ok_or(ProofError(-100))?,
-                history_cursors: RefCell::new(HistoryCursorStore::new()?),
             })
         }
 
@@ -2109,9 +1940,6 @@ mod external {
 
     impl Drop for Core {
         fn drop(&mut self) {
-            for reference in self.history_cursors.get_mut().references.values() {
-                unsafe { hmux_ghostty_history_cursor_free(reference.raw.as_ptr()) };
-            }
             // SAFETY: this wrapper uniquely owns the opaque handle.
             unsafe { hmux_ghostty_core_free(self.raw.as_ptr()) };
         }
@@ -2133,58 +1961,6 @@ mod external {
             encoded = remainder;
         }
         Ok(writes)
-    }
-
-    impl HistoryCursorStore {
-        fn new() -> Result<Self, ProofError> {
-            let generation = HISTORY_CURSOR_GENERATION
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                    current.checked_add(1)
-                })
-                .map_err(|_| ProofError(-100))?;
-            Ok(Self {
-                generation,
-                next_id: 1,
-                references: BTreeMap::new(),
-                order: VecDeque::new(),
-            })
-        }
-
-        fn insert(&mut self, reference: HistoryCursorReference) -> Result<Vec<u8>, ProofError> {
-            while self.references.len() >= HISTORY_CURSOR_CAPACITY {
-                let Some(oldest) = self.order.pop_front() else {
-                    unsafe { hmux_ghostty_history_cursor_free(reference.raw.as_ptr()) };
-                    return Err(ProofError(-100));
-                };
-                if let Some(expired) = self.references.remove(&oldest) {
-                    unsafe { hmux_ghostty_history_cursor_free(expired.raw.as_ptr()) };
-                }
-            }
-            let id = self.next_id;
-            self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
-                unsafe { hmux_ghostty_history_cursor_free(reference.raw.as_ptr()) };
-                ProofError(-100)
-            })?;
-            self.references.insert(id, reference);
-            self.order.push_back(id);
-            let mut token = Vec::with_capacity(HISTORY_CURSOR_BYTES);
-            token.extend_from_slice(&HISTORY_CURSOR_MAGIC);
-            token.extend_from_slice(&self.generation.to_be_bytes());
-            token.extend_from_slice(&id.to_be_bytes());
-            Ok(token)
-        }
-
-        fn resolve(&self, token: &[u8]) -> Result<&HistoryCursorReference, ProofError> {
-            if token.len() != HISTORY_CURSOR_BYTES || token[..4] != HISTORY_CURSOR_MAGIC {
-                return Err(ProofError(-100));
-            }
-            let generation = u64::from_be_bytes(token[4..12].try_into().unwrap());
-            let id = u64::from_be_bytes(token[12..20].try_into().unwrap());
-            if generation != self.generation || id == 0 {
-                return Err(ProofError(-100));
-            }
-            self.references.get(&id).ok_or(ProofError(-100))
-        }
     }
 
     fn result(code: i32) -> Result<(), ProofError> {

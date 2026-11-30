@@ -3,7 +3,6 @@ import {
 	inspectSelectedAgentRuntimeProjection,
 	inspectStructuredAgentRuntimeProjection,
 	inspectStructuredAgentRuntimeProjectionContext,
-	isAgentRuntimeProjectionCapabilityMissing,
 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
@@ -153,36 +152,6 @@ describe("route-less Agent runtime projection recovery", () => {
 			operation: "agent_runtime.projection.inspect",
 			body: { schemaVersion: 1, agentId: "agent-1" },
 		});
-	});
-
-	it("recognizes only an exact transport capability miss as rolling compatibility", () => {
-		const exact = new DureBackendRequestError(
-			"backend_transport_capability_missing",
-			"missing",
-			{ kind: "transport" },
-			{ capability: "agent_runtime.projection.inspect" },
-		);
-		expect(isAgentRuntimeProjectionCapabilityMissing(exact)).toBe(true);
-		expect(
-			isAgentRuntimeProjectionCapabilityMissing(
-				new DureBackendRequestError(
-					"backend_transport_capability_missing",
-					"contract failure",
-					{ kind: "contract" },
-					{ capability: "agent_runtime.projection.inspect" },
-				),
-			),
-		).toBe(false);
-		expect(
-			isAgentRuntimeProjectionCapabilityMissing(
-				new DureBackendRequestError(
-					"backend_transport_capability_missing",
-					"other capability",
-					{ kind: "transport" },
-					{ capability: "agent_runtime.inspect" },
-				),
-			),
-		).toBe(false);
 	});
 
 	it("carries one selected exact route through Stable discovery", async () => {

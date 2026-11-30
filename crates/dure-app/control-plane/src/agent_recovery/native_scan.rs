@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Duration, MissedTickBehavior};
 
 use crate::hmux_session_inspection::AgentRuntimeState;
-use crate::{ServiceState, pro_features, query_hmux_sessions};
+use crate::{ServiceState, query_hmux_sessions};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
 /// One probe batch, the most targets `hmux session probe-batch` takes.
@@ -38,7 +38,7 @@ pub(crate) async fn scan_native_failures(
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     while !wake.is_closed() {
         timer.tick().await;
-        if !state.is_mutation_authority() || !pro_features::available() {
+        if !state.is_mutation_authority() {
             continue;
         }
         if let Err(code) = scan(&state, &wake, &mut sent).await {

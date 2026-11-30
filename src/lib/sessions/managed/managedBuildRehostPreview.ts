@@ -64,19 +64,3 @@ export function managedBuildRehostPreview(input: {
 		attachmentSafety: "initiating_dure_pane_only",
 	};
 }
-
-export function sameManagedBuildRehostPreview(
-	left: ManagedBuildRehostPreviewV1,
-	right: ManagedBuildRehostPreviewV1,
-): boolean {
-	return (
-		left.schemaVersion === right.schemaVersion &&
-		left.location === right.location &&
-		left.providerId === right.providerId &&
-		left.conversationId === right.conversationId &&
-		left.sourceGeneration === right.sourceGeneration &&
-		left.sourceBuildId === right.sourceBuildId &&
-		left.targetBuildId === right.targetBuildId &&
-		left.attachmentSafety === right.attachmentSafety
-	);
-}

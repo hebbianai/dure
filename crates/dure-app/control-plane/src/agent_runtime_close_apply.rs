@@ -1,10 +1,10 @@
 use dure_app::{
-    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionProfileV1,
-    AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseAdvanceRequestV1,
-    AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
-    DomainStoreErrorV1, OperationIdV1,
+    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentInteractionProfileV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1,
+    AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore, DomainStoreErrorV1,
+    OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,11 +23,6 @@ pub(super) struct AgentRuntimeStopBodyV1 {
     pub agent_id: dure_app::AgentIdV1,
 }
 
-pub(super) struct AgentRuntimeStopObservationV1 {
-    pub interaction_session_id: AgentInteractionSessionIdV1,
-    pub runtime_generation: String,
-}
-
 pub(super) enum CloseDriveOutcome {
     Stopped,
     SourceRetained,
@@ -38,20 +33,11 @@ pub(super) async fn apply(
     attempt_id: &str,
     body: AgentRuntimeStopBodyV1,
 ) -> Result<Value, BackendDispatchError> {
-    apply_observed(state, attempt_id, body, None).await
-}
-
-pub(super) async fn apply_observed(
-    state: &ServiceState,
-    attempt_id: &str,
-    body: AgentRuntimeStopBodyV1,
-    observation: Option<AgentRuntimeStopObservationV1>,
-) -> Result<Value, BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1 {
         return Err(terminal("agent_runtime_stop_request_invalid"));
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    let close = load_or_admit(state, attempt_id, &body, observation.as_ref()).await?;
+    let close = load_or_admit(state, attempt_id, &body).await?;
     state.agent_runtime_recovery_wake.notify_one();
     match drive_locked(state, &close).await? {
         CloseDriveOutcome::Stopped => Ok(stopped_receipt()),
@@ -218,30 +204,12 @@ fn unblock_retained_structured_source(
         .map_err(|_| retry("agent_runtime_stop_runtime_unavailable"))
 }
 
-pub(super) async fn reject_if_closed(
-    state: &ServiceState,
-    agent_id: &dure_app::AgentIdV1,
-    code: &'static str,
-) -> Result<(), BackendDispatchError> {
-    if state
-        .store
-        .effective_agent_runtime_close(agent_id)
-        .await
-        .map_err(|_| retry("agent_runtime_close_store_failed"))?
-        .is_some()
-    {
-        return Err(terminal(code));
-    }
-    Ok(())
-}
-
 async fn load_or_admit(
     state: &ServiceState,
     attempt_id: &str,
     body: &AgentRuntimeStopBodyV1,
-    observation: Option<&AgentRuntimeStopObservationV1>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
-    let intent = prepare_close_intent(state, attempt_id, body, observation).await?;
+    let intent = prepare_close_intent(state, attempt_id, body).await?;
     state
         .store
         .admit_agent_runtime_close(&intent)
@@ -253,7 +221,6 @@ pub(super) async fn prepare_close_intent(
     state: &ServiceState,
     attempt_id: &str,
     body: &AgentRuntimeStopBodyV1,
-    observation: Option<&AgentRuntimeStopObservationV1>,
 ) -> Result<AgentRuntimeCloseIntentV1, BackendDispatchError> {
     let (operation_id, idempotency_key) = close_identity(attempt_id)?;
     if let Some(existing) = state
@@ -262,7 +229,7 @@ pub(super) async fn prepare_close_intent(
         .await
         .map_err(store_error)?
     {
-        validate_replay(&existing, body, observation)?;
+        validate_replay(&existing, body)?;
         if existing.intent.idempotency_key != idempotency_key {
             return Err(conflict("agent_runtime_stop_conflict"));
         }
@@ -275,7 +242,7 @@ pub(super) async fn prepare_close_intent(
         .await
         .map_err(store_error)?
     {
-        validate_replay(&existing, body, observation)?;
+        validate_replay(&existing, body)?;
         // The admitted record, not the transport request that created it, is
         // the durable close authority. A later exact stop request may resume
         // that frozen intent after a lost response or retryable provider
@@ -295,7 +262,6 @@ pub(super) async fn prepare_close_intent(
         {
             return Err(conflict("agent_runtime_stop_conflict"));
         }
-        validate_authority_observation(&transition.intent.source_authority, observation)?;
         (
             transition.intent.source,
             transition.intent.source_authority,
@@ -319,13 +285,9 @@ pub(super) async fn prepare_close_intent(
                     .await
                     .map_err(store_error)?
                     .ok_or_else(|| terminal("agent_runtime_stop_not_found"))?;
-                validate_observation(&binding, observation)?;
                 AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }
             }
             AgentInteractionProfileV1::NativeCli => {
-                if observation.is_some() {
-                    return Err(conflict("agent_runtime_stop_conflict"));
-                }
                 let authority = state
                     .store
                     .agent_checkpoint_binding_authority(&body.agent_id)
@@ -356,50 +318,12 @@ pub(super) async fn prepare_close_intent(
     })
 }
 
-fn validate_authority_observation(
-    authority: &AgentRuntimeBindingAuthorityV1,
-    observation: Option<&AgentRuntimeStopObservationV1>,
-) -> Result<(), BackendDispatchError> {
-    match authority {
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            validate_observation(binding, observation)
-        }
-        AgentRuntimeBindingAuthorityV1::NativeCli { .. } if observation.is_some() => {
-            Err(conflict("agent_runtime_stop_conflict"))
-        }
-        AgentRuntimeBindingAuthorityV1::NativeCli { .. } => Ok(()),
-    }
-}
-
 fn validate_replay(
     close: &AgentRuntimeCloseRecordV1,
     body: &AgentRuntimeStopBodyV1,
-    observation: Option<&AgentRuntimeStopObservationV1>,
 ) -> Result<(), BackendDispatchError> {
     close.validate().map_err(store_error)?;
     if close.intent.source.agent_id != body.agent_id {
-        return Err(conflict("agent_runtime_stop_conflict"));
-    }
-    match &close.intent.source_authority {
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            validate_observation(binding, observation)?
-        }
-        AgentRuntimeBindingAuthorityV1::NativeCli { .. } if observation.is_some() => {
-            return Err(conflict("agent_runtime_stop_conflict"));
-        }
-        AgentRuntimeBindingAuthorityV1::NativeCli { .. } => {}
-    }
-    Ok(())
-}
-
-fn validate_observation(
-    binding: &AgentInteractionBindingV1,
-    observation: Option<&AgentRuntimeStopObservationV1>,
-) -> Result<(), BackendDispatchError> {
-    if observation.is_some_and(|observation| {
-        binding.interaction_session_id != observation.interaction_session_id
-            || binding.runtime.runtime_generation != observation.runtime_generation
-    }) {
         return Err(conflict("agent_runtime_stop_conflict"));
     }
     Ok(())

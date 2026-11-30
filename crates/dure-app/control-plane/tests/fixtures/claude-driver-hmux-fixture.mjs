@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { runSingleClaudeRuntime } from "../../provider-drivers/claude/process-owner.mjs";
 
 const fixtureDirectory = path.dirname(fileURLToPath(import.meta.url));
 const fakeRuntime = path.join(fixtureDirectory, "fake-claude-runtime.mjs");
@@ -38,24 +37,21 @@ writeMarker(stateDirectory, "driver", {
 	parentPid: process.ppid,
 });
 
+// The driver launches exactly one provider root and observes it until it
+// exits. Hmux owns destructive cleanup for the whole process session.
 try {
-	const result = await runSingleClaudeRuntime({
-		launch: () => {
-			const child = spawn(
-				process.execPath,
-				[fakeRuntime, "--state-dir", stateDirectory, "--role", "claude"],
-				{
-					env: process.env,
-					shell: false,
-					stdio: "ignore",
-				},
-			);
-			const completion = new Promise((resolve, reject) => {
-				child.once("error", reject);
-				child.once("exit", (code, signal) => resolve({ code, signal }));
-			});
-			return { child, completion };
+	const child = spawn(
+		process.execPath,
+		[fakeRuntime, "--state-dir", stateDirectory, "--role", "claude"],
+		{
+			env: process.env,
+			shell: false,
+			stdio: "ignore",
 		},
+	);
+	const result = await new Promise((resolve, reject) => {
+		child.once("error", reject);
+		child.once("exit", (code, signal) => resolve({ code, signal }));
 	});
 	process.exitCode = result.code ?? (result.signal ? 1 : 0);
 } catch (error) {

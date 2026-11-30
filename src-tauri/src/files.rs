@@ -68,7 +68,11 @@ pub fn inspect_local_directory(path: String) -> Result<String, String> {
         .map_err(|_| format!("{path}: directory path is not UTF-8"))
 }
 
-pub fn read_local(path: &str) -> Result<FileContent, String> {
+/// Reads at most `max_bytes` (never more than [`MAX_FILE_BYTES`]) so a caller
+/// with a smaller limit, such as a theme import, rejects an oversized file
+/// from `truncated` without moving the whole file over IPC.
+pub fn read_local(path: &str, max_bytes: Option<u64>) -> Result<FileContent, String> {
+    let cap = max_bytes.map_or(MAX_FILE_BYTES, |max| max.min(MAX_FILE_BYTES));
     let p = std::path::Path::new(path);
     let meta = std::fs::metadata(p).map_err(|e| format!("{path}: {e}"))?;
     if meta.is_dir() {
@@ -81,9 +85,9 @@ pub fn read_local(path: &str) -> Result<FileContent, String> {
         .unwrap_or_else(|| path.to_string());
     let (kind, mime) = classify(&name);
 
-    let read_len = size.min(MAX_FILE_BYTES) as usize;
+    let read_len = size.min(cap) as usize;
     let bytes = read_capped(p, read_len)?;
-    let truncated = size > MAX_FILE_BYTES;
+    let truncated = size > cap;
 
     let content = if kind == "text" || kind == "markdown" {
         String::from_utf8_lossy(&bytes).into_owned()
@@ -601,6 +605,26 @@ mod tests {
     fn write_local_rejects_directory() {
         let dir = std::env::temp_dir();
         assert!(write_local(dir.to_str().unwrap(), "x").is_err());
+    }
+
+    #[test]
+    fn read_local_reads_at_most_the_requested_bytes_and_reports_truncation() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("theme.json");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let path = path.to_str().unwrap();
+
+        let read = |max_bytes| {
+            let file = read_local(path, max_bytes).unwrap();
+            assert_eq!((file.kind.as_str(), file.size), ("text", 10));
+            (file.content, file.truncated)
+        };
+        assert_eq!(read(Some(4)), ("0123".into(), true));
+        assert_eq!(read(Some(10)), ("0123456789".into(), false));
+        // A cap above the viewer ceiling, or none, falls back to that ceiling.
+        assert_eq!(read(Some(MAX_FILE_BYTES + 1)), ("0123456789".into(), false));
+        assert_eq!(read(None), ("0123456789".into(), false));
+        assert!(read_local(root.path().to_str().unwrap(), Some(4)).is_err());
     }
 
     #[test]

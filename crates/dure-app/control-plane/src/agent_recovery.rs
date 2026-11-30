@@ -28,9 +28,7 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::hmux_session_inspection::{HmuxSessionInspection, HmuxSessionInspectionFailure};
 use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
-use crate::{
-    ServiceState, authority_stop_fence, now_ms, pro_features, query_hmux_for_runtime_transition,
-};
+use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_transition};
 
 /// The one prompt a native Agent receives after its conversation moved to
 /// another account, by why it moved. Fixed text, so it never carries
@@ -299,7 +297,7 @@ pub(crate) async fn advance(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
-    if !state.is_mutation_authority() || !pro_features::available() {
+    if !state.is_mutation_authority() {
         return Ok(AgentRecoveryHoldV1::Released);
     }
     // Recovery and manual runtime changes use the same per-Agent order.

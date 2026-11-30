@@ -3119,7 +3119,8 @@ impl ManagedAgentStateReportRequest {
     }
 
     /// The same report, with the provider process that announced its
-    /// conversation.
+    /// conversation. Adapters send the field on the wire; only tests build it.
+    #[cfg(test)]
     pub fn announced_by(mut self, process_id: u32) -> Result<Self, RuntimeContractError> {
         self.announced_by_process = Some(process_id);
         self.validate()?;

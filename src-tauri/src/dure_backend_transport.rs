@@ -1973,8 +1973,6 @@ mod tests {
             "agent_conversation.continue_turn",
             "agent_conversation.answer_pending",
             "agent_conversation.interrupt_turn",
-            "claude_conversation.open",
-            "claude_conversation.stop",
             "provider_credential_profile.register",
         ] {
             assert_eq!(operation_capability(operation), Some(operation));
@@ -1986,7 +1984,6 @@ mod tests {
         assert_eq!(SUBSCRIBE_CAPABILITY, "agent_conversation.subscribe.v7");
         assert_eq!(operation_capability("agent_conversation.create"), None);
         assert_eq!(operation_capability("agent_conversation.subscribe"), None);
-        assert_eq!(operation_capability("claude_conversation.launch"), None);
     }
 
     fn write_owner_file(path: &Path, source: &[u8], executable: bool) {

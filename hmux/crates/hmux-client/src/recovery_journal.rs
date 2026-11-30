@@ -1507,14 +1507,6 @@ pub fn inspect_recovery_source_locks(
     Ok(inspection)
 }
 
-/// Reports whether any existing source lock is currently held.
-///
-/// The caller must hold the host-wide maintenance lock exclusively when this
-/// result will authorize mutation.
-pub fn recovery_sources_busy(discovery_root: &Path) -> Result<bool, String> {
-    inspect_recovery_source_locks(discovery_root).map(|inspection| inspection.busy_source_locks > 0)
-}
-
 /// Removes only completed recovery receipts and inactive journal debris.
 ///
 /// The journal-local admission lock is the maintenance context: new operation

@@ -20,8 +20,7 @@ pub(super) async fn apply(
         ));
     }
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
-    let intent =
-        agent_runtime_close_apply::prepare_close_intent(state, attempt_id, &body, None).await?;
+    let intent = agent_runtime_close_apply::prepare_close_intent(state, attempt_id, &body).await?;
     let plan = match state
         .store
         .agent_runtime_removal(&intent.operation_id)

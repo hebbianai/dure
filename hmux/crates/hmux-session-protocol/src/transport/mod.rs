@@ -289,11 +289,6 @@ impl FrameProgress {
         }
     }
 
-    #[must_use]
-    pub fn consumed_current_frame(&self) -> bool {
-        self.consumed
-    }
-
     /// Classifies an end-of-stream according to where it happened.
     pub fn classify_eof<T>(&self) -> Result<Option<T>, TransportError> {
         if self.consumed {

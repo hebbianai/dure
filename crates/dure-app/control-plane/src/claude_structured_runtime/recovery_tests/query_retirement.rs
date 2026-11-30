@@ -111,9 +111,8 @@ async fn exercise_restart(finish_before_restart: bool, legacy: bool) {
         .await
         .unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("provider-drivers/claude");
     let install = Command::new(&node)
-        .arg(driver.join("claude-runtime-install.mjs"))
+        .arg(fixture.join("claude-runtime-install.mjs"))
         .arg("--runtime-root")
         .arg(&host_runtime_root)
         .arg("--source")

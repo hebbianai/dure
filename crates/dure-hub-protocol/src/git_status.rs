@@ -274,58 +274,6 @@ pub struct HubGitStatusResult {
 }
 
 impl HubGitStatusResult {
-    /// 리뷰만 실어 보내는 답.
-    ///
-    /// `review` 가 없어도 `review_read` 는 참이다 — 물어봤고, 없다는 답을 얻었다.
-    #[must_use]
-    pub fn read_review(review: Option<GitReview>, facts: BranchFacts) -> Self {
-        Self {
-            review,
-            review_read: true,
-            files_read: false,
-            ..Self::read(Vec::new(), facts)
-        }
-    }
-
-    /// 사람 목록만 실어 보내는 답. 파일 목록은 이 질문이 아니다.
-    ///
-    /// 목록이 비어도 `reviewers_read` 는 참이다 — 물어봤고, 함께 커밋한 사람이
-    /// 없다는 답을 얻었다.
-    #[must_use]
-    pub fn read_reviewers(reviewers: Vec<GitReviewer>, facts: BranchFacts) -> Self {
-        Self {
-            reviewers,
-            reviewers_read: true,
-            files_read: false,
-            ..Self::read(Vec::new(), facts)
-        }
-    }
-
-    /// 커밋만 실어 보내는 답. 파일 목록은 이 탭의 질문이 아니다.
-    ///
-    /// `commits` 가 비어 있어도 `commits_read` 는 참이다 — 물어봤고, 없다는
-    /// 답을 얻었다.
-    #[must_use]
-    pub fn read_commits(commits: Vec<GitCommit>, facts: BranchFacts) -> Self {
-        Self {
-            commits,
-            commits_read: true,
-            files_read: false,
-            ..Self::read(Vec::new(), facts)
-        }
-    }
-
-    /// 브랜치만 실어 보내는 답. 파일 목록은 이 질문이 아니다.
-    #[must_use]
-    pub fn read_branches(branches: Vec<GitBranch>, facts: BranchFacts) -> Self {
-        Self {
-            branches,
-            branches_read: true,
-            files_read: false,
-            ..Self::read(Vec::new(), facts)
-        }
-    }
-
     pub fn read(files: Vec<GitFileChange>, facts: BranchFacts) -> Self {
         Self {
             hub_git_status_version: HUB_GIT_STATUS_VERSION,

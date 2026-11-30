@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runSendCommand } from "../cli/lib/send-command.mjs";
+import { runEnterCommand, runSendCommand } from "../cli/lib/send-command.mjs";
+import { sessionExitedError } from "../cli/lib/send-target-exited.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import {
   hmuxSession,
@@ -133,14 +134,15 @@ describe("dure send <name> after the registered Session exited", () => {
     },
   );
 
-  it("reports the original failure when the backend names no other Session", () => {
+  it("names the exited registration when the backend names no other Session", () => {
     const f = fixture();
     const unmoved = fixture({ current: f.sessionId });
     for (const [scenario, run] of [["unmoved", unmoved], ["backend down", fixture({ backendDown: true })]]) {
       const result = run.send(["hello"]);
       expect(result.status, scenario).not.toBe(0);
       expect(result.stderr, scenario).toBe(
-        "hmux_session_exited: An exited Hmux session can only be inspected (deliveryState=not_written)\n");
+        `fixture/lead matched Session ${run.sessionId}, which has exited. Nothing was sent.\n` +
+        "Find a live Agent with: dure ls --alive\n");
       expect(run.inputs(), scenario).toHaveLength(1);
     }
     expect(unmoved.backendRequests()).toHaveLength(1);
@@ -186,8 +188,7 @@ function collaborators({ agent, sendTracked, send, findSuccessor = vi.fn(async (
 
 const registryAgent = { id: "agent-1", name: "lead", project: "fixture", sessionId: "session-1",
   runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", sessionId: "session-1", workspaceId: "workspace-1" } };
-const exited = (sessionId) => Object.assign(new Error(`Session ${sessionId} has exited. Nothing was sent.`),
-  { code: "dure_send_session_exited", sessionId });
+const exited = sessionExitedError;
 const durable = (sessionId, workspaceId) => ({ sessionId, workspaceId,
   receipt: { kind: "durable_message", interactionId: "message.1", receiptPath: "/private/message.1.json", deliveries: [] } });
 
@@ -214,12 +215,12 @@ describe("runSendCommand after the registered Session exited", () => {
     expect(output.stderr()).toContain(`lead now runs in Session ${SUCCESSOR} (workspace workspace-2)`);
   });
 
-  it("keeps today's failure text when there is no successor", async () => {
+  it("names the exited registration when there is no successor", async () => {
     quiet();
     const sendTracked = vi.fn(async () => { throw exited("session-1"); });
     const c = collaborators({ agent: registryAgent, sendTracked, findSuccessor: vi.fn(async () => null) });
     await runSendCommand(["lead", "hello", "--track"], c);
-    expect(c.failures).toEqual(["lead has exited (Session session-1). Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
+    expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
     expect(c.findSuccessor).toHaveBeenCalledTimes(1);
     expect(sendTracked).toHaveBeenCalledTimes(1);
   });
@@ -242,9 +243,17 @@ describe("runSendCommand after the registered Session exited", () => {
     const send = vi.fn(async () => { throw exited("session-1"); });
     const c = collaborators({ agent: registryAgent, send });
     await runSendCommand(["lead", "hello", "--idempotency-key", "key-1"], c);
-    expect(c.failures).toEqual(["Session session-1 has exited. Nothing was sent."]);
+    expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
     expect(c.findSuccessor).not.toHaveBeenCalled();
     expect(c.sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("dure enter names the exited registration the same way", async () => {
+    quiet();
+    const send = vi.fn(async () => { throw exited("session-1"); });
+    const c = collaborators({ agent: registryAgent, send });
+    await runEnterCommand(["lead"], c);
+    expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
   });
 });
 

@@ -7,11 +7,6 @@ license = "Apache-2.0"
 publish = false
 description = "Standalone local Dure control plane"
 
-[features]
-# Retained for compatibility with development installers. Browser and Slack
-# availability no longer depends on this feature.
-browser-development = []
-
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 agent-orchestration = { path = "../../../orchestration" }

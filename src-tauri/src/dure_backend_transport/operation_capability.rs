@@ -90,8 +90,6 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "client_view.generation.advance" => Some("client_view.generation.advance"),
         "client_view.read" => Some("client_view.read"),
         "client_view.write" => Some("client_view.write"),
-        "claude_conversation.open" => Some("claude_conversation.open"),
-        "claude_conversation.stop" => Some("claude_conversation.stop"),
         "dispatch.stop.apply" => Some("dispatch.stop.apply"),
         "dispatch.stop.preview" => Some("dispatch.stop.preview"),
         "dispatch.stop.status" => Some("dispatch.stop.status"),

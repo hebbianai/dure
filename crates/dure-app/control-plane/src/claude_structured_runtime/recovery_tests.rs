@@ -692,8 +692,8 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
         .join("shared-sdk-host-entrypoint.mjs")
         .canonicalize()
         .unwrap();
-    let installer = driver
-        .join("claude-runtime-install.mjs")
+    let installer = manifest_root
+        .join("tests/fixtures/claude-runtime-install.mjs")
         .canonicalize()
         .unwrap();
     let fake_claude = manifest_root
@@ -1326,8 +1326,8 @@ async fn dead_attached_query_retires_by_absence_proof() {
         .join("shared-sdk-host-entrypoint.mjs")
         .canonicalize()
         .unwrap();
-    let installer = driver
-        .join("claude-runtime-install.mjs")
+    let installer = manifest_root
+        .join("tests/fixtures/claude-runtime-install.mjs")
         .canonicalize()
         .unwrap();
     let fake_claude = manifest_root

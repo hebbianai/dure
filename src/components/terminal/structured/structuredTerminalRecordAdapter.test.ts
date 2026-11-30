@@ -217,7 +217,6 @@ describe("structured terminal record carrier", () => {
 	});
 
 	it("uses the local typed surface without constructing a legacy transport", async () => {
-		const prepareAttach = vi.fn().mockResolvedValue(undefined);
 		const binding = hmuxStandaloneBinding("session-a", "workspace-a");
 
 		await attachStructuredTerminalRecords({
@@ -225,10 +224,8 @@ describe("structured terminal record carrier", () => {
 			surfaceId: "surface-a",
 			binding,
 			sshHosts: [],
-			prepareAttach,
 		});
 
-		expect(prepareAttach).toHaveBeenCalledOnce();
 		expect(mocks.attachLocal).toHaveBeenCalledOnce();
 		expect(mocks.attachRemote).not.toHaveBeenCalled();
 	});
@@ -957,7 +954,6 @@ describe("structured terminal record carrier", () => {
 				surfaceId: "surface-a",
 				binding,
 				sshHosts: [],
-				prepareAttach: vi.fn().mockResolvedValue(undefined),
 				isCurrent: () => false,
 			}),
 		).rejects.toThrow("structured_terminal_attach_retired");
@@ -1003,46 +999,6 @@ describe("structured terminal record carrier", () => {
 			"structured_terminal_attach_retired",
 		);
 		expect(onAttachReceipt).not.toHaveBeenCalled();
-	});
-
-	it("does not open the obsolete endpoint after preparation replaced its binding", async () => {
-		await expect(
-			attachStructuredTerminalRecords({
-				observerId: "observer-replaced",
-				surfaceId: "surface-a",
-				binding: hmuxStandaloneBinding("session-a", "workspace-a"),
-				sshHosts: [],
-				prepareAttach: vi.fn().mockResolvedValue({
-					status: "attachment_retired",
-					reason: "binding_replaced",
-				}),
-			}),
-		).rejects.toMatchObject({
-			code: "structured_terminal_attach_retired",
-			reason: "binding_replaced",
-		});
-		expect(mocks.attachLocal).not.toHaveBeenCalled();
-		expect(mocks.attachRemote).not.toHaveBeenCalled();
-	});
-
-	it("does not open a proven-absent endpoint after preparation retires its attachment", async () => {
-		await expect(
-			attachStructuredTerminalRecords({
-				observerId: "observer-absent",
-				surfaceId: "surface-a",
-				binding: hmuxStandaloneBinding("session-a", "workspace-a"),
-				sshHosts: [],
-				prepareAttach: vi.fn().mockResolvedValue({
-					status: "attachment_retired",
-					reason: "source_absent",
-				}),
-			}),
-		).rejects.toMatchObject({
-			code: "structured_terminal_attach_retired",
-			reason: "source_absent",
-		});
-		expect(mocks.attachLocal).not.toHaveBeenCalled();
-		expect(mocks.attachRemote).not.toHaveBeenCalled();
 	});
 
 	it("changes only the SSH carrier while preserving the record surface", async () => {

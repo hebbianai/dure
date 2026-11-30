@@ -6,7 +6,6 @@ import {
 	useRef,
 } from "react";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
-import type { TerminalBoxCache } from "@/lib/terminal/geometry/terminalBoxCache";
 import type { TerminalDocumentResizeSurfaceRegistration } from "@/lib/terminal/geometry/terminalDocumentResizeTransaction";
 import type { TerminalPresentationRole } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 import { DEFAULT_TERMINAL_MODEL_BYTES } from "@/lib/workspace/performance/terminalResourceBudget";
@@ -21,15 +20,11 @@ import type {
 	PaintedPresentation,
 	TerminalProjectionTiming,
 } from "./terminalCanvasPresentation";
-import { useStructuredTerminalAttachPreparation } from "./useStructuredTerminalAttachPreparation";
 import { useTerminalCanvasSurfaceRefresh } from "./useTerminalCanvasSurfaceRefresh";
 
 interface StructuredTerminalAttachmentLifecycleOptions {
 	readonly surfaceId: string;
 	readonly panelId?: string;
-	readonly ensure?: (columns: number, rows: number) => Promise<unknown>;
-	readonly containerRef: RefObject<HTMLDivElement | null>;
-	readonly surfaceBox: TerminalBoxCache;
 	readonly renderer: TerminalCanvasRenderer;
 	readonly fontFamily: string;
 	readonly fontSize: number;
@@ -48,9 +43,6 @@ interface StructuredTerminalPerformanceRegistration {
 export function useStructuredTerminalAttachmentLifecycle({
 	surfaceId,
 	panelId,
-	ensure,
-	containerRef,
-	surfaceBox,
 	renderer,
 	fontFamily,
 	fontSize,
@@ -60,15 +52,6 @@ export function useStructuredTerminalAttachmentLifecycle({
 	holdResizePresentation,
 	resetResizePresentation,
 }: StructuredTerminalAttachmentLifecycleOptions) {
-	const prepareAttach = useStructuredTerminalAttachPreparation({
-		ensure,
-		containerRef,
-		surfaceBox,
-		renderer,
-		fontFamily,
-		fontSize,
-		lineHeight,
-	});
 	const geometryRef = useRef({ columns: 0, rows: 0 });
 	const confirmedGeometryRef = useRef({ columns: 0, rows: 0 });
 	const hasIssuedGeometryRef = useRef(false);
@@ -167,7 +150,6 @@ export function useStructuredTerminalAttachmentLifecycle({
 		[surfaceId],
 	);
 	return {
-		prepareAttach: ensure ? prepareAttach : undefined,
 		onAttached,
 		onAttachmentRetired: retirePerformanceSurface,
 		recordTerminalAttachPhase,

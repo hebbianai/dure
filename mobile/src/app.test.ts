@@ -6449,7 +6449,6 @@ describe("세션 화면의 데스크탑 묶음", () => {
       row.textContent?.includes("배선"),
     );
     expect(local?.disabled).toBe(true);
-    expect(local?.textContent).not.toContain(t("컴퓨터가 꺼져 있어 로컬 세션에 닿을 수 없습니다"));
     expect(root.querySelector(".project--offline")).toBeNull();
     expect(root.querySelector(".project__state--retry")).toBeNull();
 

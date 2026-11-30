@@ -121,12 +121,14 @@ describe("offersServerChat", () => {
 });
 
 describe("agentReadiness", () => {
-  it("is idle only while running, waiting and without attention", () => {
+  it("is idle only while running, waiting and at a prompt that takes a message", () => {
     expect(agentReadiness(runtime())).toBe("idle");
     expect(agentReadiness(runtime({ activity: "working" }))).toBe("working");
     expect(agentReadiness(runtime({ attention: "approval_required" }))).toBe("attention");
     expect(agentReadiness(runtime({ attention: "input_required" }))).toBe("attention");
-    expect(agentReadiness(runtime({ attention: "error", activity: "working" }))).toBe("attention");
+    expect(agentReadiness(runtime({ attention: "input_required", startupGate: "login" }))).toBe("attention");
+    // A dialog the program reports open would take the text as its answer.
+    expect(agentReadiness(runtime({ programStatus: "blocked" }))).toBe("attention");
     expect(agentReadiness(runtime({ lifecycle: "starting" }))).toBe("starting");
     expect(agentReadiness(runtime({ lifecycle: "exited" }))).toBe("exited");
     expect(agentReadiness(undefined)).toBe("unknown");
@@ -135,9 +137,6 @@ describe("agentReadiness", () => {
 
 describe("attentionNotice", () => {
   it("names what the agent raised in its terminal, with the messages unsent text holds", () => {
-    expect(attentionNotice(runtime())).toBeUndefined();
-    expect(attentionNotice(runtime({ attention: "error" }))).toEqual({ kind: "error" });
-    expect(attentionNotice(runtime({ attention: "input_required" }))).toEqual({ kind: "asking" });
     expect(
       attentionNotice(runtime({ attention: "input_required", inputReason: "terminal_dialog" })),
     ).toEqual({ kind: "asking" });
@@ -149,6 +148,26 @@ describe("attentionNotice", () => {
     // A count within the grace raises nothing on its own.
     expect(attentionNotice(runtime({ heldPrompts: { count: 2 } }))).toBeUndefined();
     expect(attentionNotice(runtime({ lifecycle: "exited", attention: "error" }))).toBeUndefined();
+  });
+
+  /** The Host admits a person's prompt after a failed turn: the provider is back at its prompt. */
+  it("takes a message after a turn that ended on a provider error", () => {
+    const failed = runtime({ attention: "error", attentionId: "attention-7" });
+    expect(agentReadiness(failed)).toBe("idle");
+    expect(promptAdmission(failed, { whileWorking: false, unseen: false })).toBe("idle");
+    expect(agentReadiness(runtime({ attention: "error", programStatus: "blocked" }))).toBe("attention");
+  });
+
+  it("says what the agent raised above the composer, a failed turn included", () => {
+    expect(attentionNotice(runtime({ attention: "error" }))).toEqual({ kind: "error" });
+    expect(attentionNotice(runtime({ attention: "error", programStatus: "blocked" }))).toEqual({ kind: "error" });
+    expect(attentionNotice(runtime({ attention: "approval_required" }))).toEqual({ kind: "asking" });
+    expect(attentionNotice(runtime({ attention: "input_required" }))).toEqual({ kind: "asking" });
+    expect(attentionNotice(runtime({ programStatus: "blocked" }))).toEqual({ kind: "asking" });
+    expect(attentionNotice(runtime())).toBeUndefined();
+    expect(attentionNotice(runtime({ activity: "working" }))).toBeUndefined();
+    expect(attentionNotice(runtime({ lifecycle: "exited" }))).toBeUndefined();
+    expect(attentionNotice(undefined)).toBeUndefined();
   });
 
   it("sends at once only when the agent takes it with nothing queued", () => {

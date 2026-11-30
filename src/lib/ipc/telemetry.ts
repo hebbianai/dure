@@ -3,7 +3,7 @@
 // is the whole frontend surface: the native side owns consent, the install
 // id, the event type and the transport, so nothing here caches a decision.
 import { invoke } from "@tauri-apps/api/core";
-import type { Provider } from "@/lib/agents/providerSpec";
+import type { Provider } from "@/lib/agents/providerContracts";
 
 /** Mirrors src-tauri/src/telemetry/consent.rs's `Choice`. */
 export type TelemetryChoice = "accepted" | "declined";

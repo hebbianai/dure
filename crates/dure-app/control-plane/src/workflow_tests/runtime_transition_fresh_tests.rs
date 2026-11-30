@@ -302,12 +302,7 @@ async fn exercise_no_recipe_native_source(
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
     write_fixture_executable(
         &hmux_runtime,
-        format!(
-            "#!/bin/sh\ncase \"${{2:-}}\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat '{}';;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) printf x >> '{}'; cat '{}';;\n  *) exit 64;;\nesac\n",
-            reconcile_path.display(),
-            stop_calls.display(),
-            stopped_path.display(),
-        ),
+        fake_stop_runtime_script(&reconcile_path, &stop_calls, &stopped_path),
     );
     state.hmux_identity =
         resolve_hmux_toolchain_identity(&hmux, &hmux_runtime, &state.hmux_identity.discovery_root)

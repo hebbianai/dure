@@ -261,25 +261,6 @@ export function agentRuntimeTransitionBackendProfileId(
 	return agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
 }
 
-export function supportsStructuredChatTransition(
-	agent: Agent,
-	project: AgentRuntimeProjectionProjectV1 | undefined,
-): boolean {
-	return (
-		agent.interactionProfile === undefined &&
-		agentRuntimeTransitionBackendProfileId(agent, project) !== undefined
-	);
-}
-
-export function supportsStructuredRuntimeTransition(
-	agent: Agent,
-	project: AgentRuntimeProjectionProjectV1 | undefined,
-): boolean {
-	return (
-		agent.interactionProfile?.kind === "structured_protocol" &&
-		agentRuntimeTransitionBackendProfileId(agent, project) !== undefined
-	);
-}
 export function projectStructuredChatTransition(
 	agent: Agent,
 	transition: StructuredRuntimeTransitionProjectionV1,

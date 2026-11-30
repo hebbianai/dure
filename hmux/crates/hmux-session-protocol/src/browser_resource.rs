@@ -4,8 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::num::NonZeroU64;
 
-pub const BROWSER_RESOURCE_CAPABILITY: &str = "browser_resource_v1";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidBrowserIdentifier;
 

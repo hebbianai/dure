@@ -5,6 +5,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// Out of order, like the archive Zig's build system emits.
+const COMPILER_MEMBERS: [&str; 5] = [
+    "proof_answer.o",
+    "proof_delta.o",
+    "proof_charlie.o",
+    "proof_bravo.o",
+    "proof_alpha.o",
+];
+
 fn run(command: &mut Command) {
     let output = command.output().unwrap();
     assert!(
@@ -12,6 +21,17 @@ fn run(command: &mut Command) {
         "{command:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn members(archive: &Path) -> Vec<String> {
+    let output = Command::new("ar").arg("t").arg(archive).output().unwrap();
+    assert!(output.status.success(), "list {}", archive.display());
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|member| !member.starts_with("__.SYMDEF"))
+        .map(str::to_string)
+        .collect()
 }
 
 fn fixture(root: &Path, outcome: &str) -> StagedArtifacts {
@@ -24,28 +44,55 @@ fn fixture(root: &Path, outcome: &str) -> StagedArtifacts {
         "const terminal = @import(\"terminal/main.zig\");\n",
     )
     .unwrap();
-    fs::write(
-        root.join("fixture.c"),
-        "int proof_answer(void) { return 41; }\n",
-    )
-    .unwrap();
-    run(Command::new("cc")
-        .arg("-c")
-        .arg(root.join("fixture.c"))
-        .arg("-o")
-        .arg(root.join("fixture.o")));
+    let mut archive = Command::new("ar");
+    archive.arg("rcs").arg(toolchain.join("fixture.a"));
+    for (index, member) in COMPILER_MEMBERS.iter().enumerate() {
+        let stem = member.trim_end_matches(".o");
+        let source = root.join(format!("{stem}.c"));
+        fs::write(
+            &source,
+            format!("int {stem}(void) {{ return {}; }}\n", 41 + index),
+        )
+        .unwrap();
+        run(Command::new("cc")
+            .arg("-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(root.join(member)));
+        archive.arg(root.join(member));
+    }
+    run(&mut archive);
     run(Command::new("ar")
         .arg("rcs")
-        .arg(toolchain.join("fixture.a"))
-        .arg(root.join("fixture.o")));
-    // The compiler is a tiny stand-in; archive extraction, the production build
-    // function, native archive, final linker and consumer execution are real.
+        .arg(toolchain.join("unreviewed.a"))
+        .arg(root.join(COMPILER_MEMBERS[0])));
+    // The compiler is a tiny stand-in whose `ar`/`ranlib` forward to the system
+    // tools (minus `D`, which Apple's ar lacks, and the symbol table entry that
+    // only Apple's listing shows). Archive extraction, the production build and
+    // normalization, native archive, final linker and consumer execution are real.
     let zig = toolchain.join("zig");
     fs::write(
         &zig,
         format!(
             r#"#!/bin/sh
 set -eu
+case $1 in
+  ar)
+    operation=${{2%D}}
+    shift 2
+    if [ "$operation" = t ]; then
+      listing=$(/usr/bin/ar t "$@")
+      printf '%s\n' "$listing" | while IFS= read -r member; do
+        case $member in __.SYMDEF*) ;; *) printf '%s\n' "$member" ;; esac
+      done
+      exit 0
+    fi
+    exec /usr/bin/ar "$operation" "$@" ;;
+  ranlib)
+    shift
+    [ "$1" != -D ] || shift
+    exec /usr/bin/ranlib "$@" ;;
+esac
 prefix=
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --prefix ]; then prefix=$2; shift; fi
@@ -58,6 +105,7 @@ case {outcome} in
   failure) printf partial > "$prefix/lib/libhmux-ghostty-history-iterator.a"; exit 42 ;;
   missing) exit 0 ;;
   symlink) /bin/ln -s "${{0%/*}}/fixture.a" "$prefix/lib/libhmux-ghostty-history-iterator.a" ;;
+  unreviewed) /bin/cp "${{0%/*}}/unreviewed.a" "$prefix/lib/libhmux-ghostty-history-iterator.a" ;;
 esac
 "#
         ),
@@ -131,6 +179,9 @@ fn successful_build_retires_preparation_and_keeps_a_linkable_library() {
     fs::write(&other_output, b"keep").unwrap();
     for _ in 0..2 {
         let library = build_history_iterator(&artifacts, target(), &out);
+        let mut sorted = COMPILER_MEMBERS.map(str::to_string).to_vec();
+        sorted.sort();
+        assert_eq!(members(&library), sorted, "link the normalized archive");
         let mut expected = vec![library.clone(), other_output.clone()];
         expected.sort();
         assert_eq!(
@@ -156,8 +207,8 @@ fn successful_build_retires_preparation_and_keeps_a_linkable_library() {
 }
 
 #[test]
-fn failed_compiler_or_missing_library_retires_scratch_without_replacing_outputs() {
-    for outcome in ["failure", "missing", "symlink"] {
+fn failed_compiler_or_unusable_library_retires_scratch_without_replacing_outputs() {
+    for outcome in ["failure", "missing", "symlink", "unreviewed"] {
         let root = tempfile::tempdir().unwrap();
         let good = fixture(&root.path().join("good"), "success");
         let bad = fixture(&root.path().join("bad"), outcome);

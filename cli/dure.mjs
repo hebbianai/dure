@@ -24,6 +24,7 @@ import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { agentDisplayName, agentsInSession, matchingAgents } from "./lib/client-registry.mjs";
+import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
   approvedOrchestrationIntegrationRefreshProviders,
   inspectOrchestrationIntegrations,
@@ -948,15 +949,11 @@ function delay(milliseconds, signal) {
 }
 
 /** Registry input that Hmux refused because the Session exited is thrown
- * with tracked send's exit code, so `dure send` can follow the Agent to its
- * current Session. Every other failure ends the command. */
+ * as the shared exited-Session refusal, so `dure send` can follow the Agent
+ * to its current Session or name the exited registration. Every other
+ * failure ends the command. */
 function failDirectInput(direct, binding) {
-  if (direct.sessionExited) {
-    throw Object.assign(new Error(direct.detail), {
-      code: "dure_send_session_exited",
-      sessionId: binding.sessionId,
-    });
-  }
+  if (direct.sessionExited) throw sessionExitedError(binding.sessionId);
   fail(direct.detail);
 }
 
@@ -1004,6 +1001,7 @@ async function sendText(
 				idempotencyKey: requestedIdempotencyKey, descriptor: loadServer(),
 			});
 		} catch (error) {
+			if (isSessionExited(error)) throw error;
 			fail(error instanceof Error ? error.message : String(error));
 		}
 	}

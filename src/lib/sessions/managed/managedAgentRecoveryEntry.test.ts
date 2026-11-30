@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	managedAgentRecoveryEntry,
 	managedAgentRecoveryHasDeadInput,
-	shouldOfferDisconnectedConversationSelection,
 } from "@/lib/sessions/managed/managedAgentRecoveryEntry";
 
 const HIDDEN = { visible: false, posture: "unknown" } as const;
@@ -340,33 +339,5 @@ describe("managedAgentRecoveryEntry", () => {
 				activity: "exited",
 			}),
 		).toEqual(HIDDEN);
-	});
-
-	it("offers exact conversation selection for a structured disconnected identity failure", () => {
-		const failure = Object.assign(
-			new Error(
-				"conversation_identity_source_mismatch: managed session identity changed",
-			),
-			{ code: "invalid_request" },
-		);
-
-		expect(
-			shouldOfferDisconnectedConversationSelection("exited", failure),
-		).toBe(true);
-		expect(
-			shouldOfferDisconnectedConversationSelection("unavailable", failure),
-		).toBe(true);
-		expect(
-			shouldOfferDisconnectedConversationSelection("unknown", failure),
-		).toBe(false);
-		expect(
-			shouldOfferDisconnectedConversationSelection("reconnecting", failure),
-		).toBe(false);
-		expect(
-			shouldOfferDisconnectedConversationSelection(
-				"exited",
-				new Error("backend unavailable"),
-			),
-		).toBe(false);
 	});
 });
