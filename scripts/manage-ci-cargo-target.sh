@@ -124,7 +124,7 @@ job=${GITHUB_JOB:-}
 [ -n "$runner_temp" ] || fail "HEBBIAN_CI_RUNNER_TEMP is required"
 [ -n "$workspace" ] || fail "GITHUB_WORKSPACE is required"
 case "$profile" in
-  verify | windows-cross-target | linux-musl-artifacts | hmux-release-trust | hmux-release-promotion) ;;
+  verify | windows-cross-target | linux-musl-artifacts) ;;
   *) fail "HEBBIAN_CI_TARGET_PROFILE is not an allowed profile" ;;
 esac
 case "$run_id" in

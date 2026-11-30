@@ -34,8 +34,6 @@ const fixtureCargoWorkspaces = [
       "hmux-client",
       "hmux-host",
       "hmux-local-platform",
-      "hmux-release-candidate",
-      "hmux-release-trust",
       "hmux-runtime",
       "hmux-runtime-contract",
       "hmux-session-protocol",
@@ -163,8 +161,6 @@ function fixture() {
       "hmux-runtime-contract",
       "hmux-session-protocol",
       "hmux-ssh-transport",
-      "hmux-release-candidate",
-      "hmux-release-trust",
       "terminal-core-ghostty-proof",
       "terminal-state-protocol",
       "terminal-state-protocol-codegen",
@@ -288,7 +284,7 @@ describe("bounded release candidate", () => {
       {
         manifestPath: "hmux/Cargo.toml",
         lockPath: "hmux/Cargo.lock",
-        versionedPackageCount: 13,
+        versionedPackageCount: 11,
       },
       {
         manifestPath: "crates/dure-app/Cargo.toml",
@@ -305,7 +301,7 @@ describe("bounded release candidate", () => {
       RELEASE_CARGO_WORKSPACES.map(({ lockPath }) =>
         versionCount(target.root, lockPath, "1.2.4"),
       ),
-    ).toEqual([8, 13, 6, 7]);
+    ).toEqual([8, 11, 6, 7]);
     expect(
       fs.readFileSync(
         path.join(target.root, "mobile/src-tauri/Cargo.lock"),

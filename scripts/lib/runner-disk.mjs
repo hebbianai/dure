@@ -9,7 +9,7 @@
  *
  * 왜 기존 캐시 관리로 부족한가: `manage-ci-cargo-target.sh`의 상한(기본
  * 12GiB)과 보존(14일)은 **프로파일 단위**이고, 그 프로파일을 쓰는 워크플로가
- * 다시 돌 때(`prepare`)만 적용된다. 프로파일이 5개면 러너 하나가 최대 60GiB를
+ * 다시 돌 때(`prepare`)만 적용된다. 러너 하나는 프로파일 수만큼 그 상한을
  * 쥘 수 있고, 어떤 워크플로가 한동안 안 돌면 그 몫은 14일간 그대로 남는다.
  * 여기서는 루트 전체 예산으로 본다.
  *
@@ -28,8 +28,6 @@ export const KNOWN_CI_TARGET_PROFILES = Object.freeze([
 	"verify",
 	"windows-cross-target",
 	"linux-musl-artifacts",
-	"hmux-release-trust",
-	"hmux-release-promotion",
 ]);
 
 export const RUNNER_DISK_POLICY = Object.freeze({
