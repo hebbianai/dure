@@ -1,5 +1,5 @@
 //! Bounded owner-only records shared by descriptors and backend policy.
-use crate::{ControlPlaneError, now_ms};
+use crate::{ControlPlaneError, now_ms, owner_only};
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -24,17 +24,10 @@ pub(crate) fn read_bounded(
         Err(error) => return Err(error.into()),
     };
     let metadata = file.metadata()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if !metadata.is_file()
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
-            return Err(ControlPlaneError::Invalid(
-                "private record must be an owner-only regular file",
-            ));
-        }
+    if !metadata.is_file() || !owner_only(&metadata) {
+        return Err(ControlPlaneError::Invalid(
+            "private record must be an owner-only regular file",
+        ));
     }
     if metadata.len() > maximum_bytes {
         return Err(ControlPlaneError::Invalid("private record is too large"));

@@ -14,7 +14,6 @@ export const design: Record<string, string> = {
 	"design.pinpoint.openMyApp": "내 앱 열어서 짚기…",
 	"design.browser.title": "내 앱에서 요소 집기",
 	"design.capture.target.noRecentConversation": "대상을 확인하세요 — 최근 대화 기록이 없습니다",
-	"design.capture.target.lastAgent": "마지막으로 대화한 에이전트로 보냅니다",
 	"design.capture.redesignAsMockup": "목업 리디자인",
 	"design.mockupReview.title": "목업 리뷰",
 	"design.prompt.viewport": "뷰포트",

@@ -84,7 +84,6 @@ fn identifier(value: &str) -> bool {
 
 /// Shared with the direct Python hook: a host-wide clock captured before any
 /// input or transport wait, never a receiver timestamp or process-local epoch.
-#[cfg(unix)]
 fn source_sequence() -> Result<u64, HookFailure> {
     let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
     // SAFETY: clock_gettime writes one timespec to a valid output pointer.
@@ -99,26 +98,6 @@ fn source_sequence() -> Result<u64, HookFailure> {
         .and_then(|nanos| nanos.checked_add(u64::try_from(time.tv_nsec).ok()?))
         .filter(|sequence| *sequence > 0)
         .ok_or(HookFailure::Unavailable)
-}
-
-#[cfg(windows)]
-fn source_sequence() -> Result<u64, HookFailure> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn QueryPerformanceCounter(value: *mut i64) -> i32;
-        fn QueryPerformanceFrequency(value: *mut i64) -> i32;
-    }
-    let (mut counter, mut frequency) = (0_i64, 0_i64);
-    // SAFETY: both Windows APIs receive valid writable LARGE_INTEGER pointers.
-    if unsafe {
-        QueryPerformanceCounter(&mut counter) == 0 || QueryPerformanceFrequency(&mut frequency) == 0
-    } || counter <= 0
-        || frequency <= 0
-    {
-        return Err(HookFailure::Unavailable);
-    }
-    u64::try_from((counter as u128) * 1_000_000_000 / (frequency as u128))
-        .map_err(|_| HookFailure::Unavailable)
 }
 
 fn fence_headers(environment: &BTreeMap<String, String>) -> Result<HeaderMap, HookFailure> {
@@ -151,14 +130,8 @@ fn fence_headers(environment: &BTreeMap<String, String>) -> Result<HeaderMap, Ho
 /// Claude process whose event it is. A Claude process the pane's provider did
 /// not start in place (a background session, say) inherits the same fence;
 /// the app tells them apart by this process.
-#[cfg(unix)]
 fn hook_parent_process() -> Option<u32> {
     Some(std::os::unix::process::parent_id()).filter(|process| *process > 1)
-}
-
-#[cfg(not(unix))]
-fn hook_parent_process() -> Option<u32> {
-    None
 }
 
 /// Everything the app needs besides the event itself: the exact fence, the

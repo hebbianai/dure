@@ -30,7 +30,7 @@ export * from "./hmuxContracts";
 
 import { backendSupports } from "./core";
 import type {
-	HmuxAgentStateReportReceipt,
+	HmuxConnectionDiagnosticEvent,
 	HmuxControlPlaneCensus,
 	HmuxCurrentBuildChangeReceipt,
 	HmuxExactSessionInspectionResult,
@@ -275,8 +275,8 @@ export const hmux = {
 			observerId,
 			record: Array.from(record),
 		}),
-	/** 연결 진단 이벤트 append — 이벤트 shape 소유는 도메인(hmuxConnectionDiagnostics). */
-	appendConnectionDiagnostics: <T extends object>(events: T[]) =>
+	/** Appends events to the Rust-owned connection journal (`hmux_diagnostics.rs`). */
+	appendConnectionDiagnostics: (events: HmuxConnectionDiagnosticEvent[]) =>
 		invoke<void>("append_hmux_connection_diagnostics", { events }),
 	/** Hmux local-state GC (기본 보존 정책). 스케줄은 maintenance 서비스가,
 	 *  적격·보호·잠금 판정은 hmux-client가 소유한다. */
@@ -684,44 +684,6 @@ export const hmux = {
 				credentialId: request.credentialId ?? null,
 				credentialDirectory: request.credentialDirectory ?? null,
 				credentialGeneration: request.credentialGeneration ?? null,
-			},
-		}),
-	/** 훅 4-state 보고를 hmux Host의 AgentStateReport 관측으로 전달한다.
-	 *  실패(capability 없음·세션 없음·구식 백엔드)는 reject된다. */
-	reportAgentState: (request: {
-		sessionId: string;
-		workspaceId?: string;
-		activity: "working" | "waiting";
-		attention: "none" | "input_required" | "approval_required" | "error";
-		turnCompleted: boolean;
-		turnCompletionId?: string;
-		workingTtlMs?: number;
-		expectedObservation?: {
-			terminalEpoch: string;
-			runtimeRevision: string;
-			outputSequence: string;
-		};
-		conversationIdentity?: {
-			providerId: Provider;
-			conversationId: string;
-			expectedFence?: {
-				sessionId: string;
-				workspaceId: string;
-				runnerPrincipal: string;
-				runnerInstance: string;
-				channelEpoch: string;
-				hostInstanceId: string;
-				terminalEpoch: string;
-			};
-		};
-	}) =>
-		invoke<HmuxAgentStateReportReceipt>("hmux_report_agent_state", {
-			request: {
-				...request,
-				workspaceId: request.workspaceId ?? null,
-				turnCompletionId: request.turnCompletionId ?? null,
-				workingTtlMs: request.workingTtlMs ?? null,
-				conversationIdentity: request.conversationIdentity ?? null,
 			},
 		}),
 	departPaneGracefully: (

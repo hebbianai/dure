@@ -1,5 +1,4 @@
 export const onboarding: Record<string, string> = {
-	"폴더 추가": "Adicionar pasta",
 	"onboarding.install.nodeSetup": "Configurar Node.js",
 	"onboarding.install.npmRequired": "Node.js e npm são necessários para instalar {providers}.",
 	"onboarding.install.npmUnavailable": "Node.js ou npm não está disponível neste terminal. Siga {url} para instalar ou ativar ambos e selecione Instalar novamente. Se o Dure estava aberto durante a instalação, reinicie-o para atualizar o PATH.",

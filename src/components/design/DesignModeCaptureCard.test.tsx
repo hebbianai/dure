@@ -32,19 +32,19 @@ beforeAll(() => {
 describe("DesignModeCaptureCard", () => {
 	it("기본 대상으로 입력한다", () => {
 		const props = renderCard({
-			defaultId: "b",
+			defaultId: "a",
 			candidates: [agent("a"), agent("b")],
-			reason: "last_input",
+			reason: "first_candidate",
 		});
 		fireEvent.click(screen.getByRole("button", { name: /프롬프트에 입력/ }));
-		expect(props.onSend).toHaveBeenCalledWith("b");
+		expect(props.onSend).toHaveBeenCalledWith("a");
 	});
 
 	it("다른 에이전트를 골라 보낼 수 있다", async () => {
 		const props = renderCard({
 			defaultId: "a",
 			candidates: [agent("a"), agent("b")],
-			reason: "last_input",
+			reason: "first_candidate",
 		});
 		fireEvent.keyDown(screen.getByRole("combobox", { name: /보낼 에이전트/ }), {
 			key: "ArrowDown",
@@ -64,13 +64,13 @@ describe("DesignModeCaptureCard", () => {
 		expect(screen.getByText(/대상을 확인하세요/)).toBeTruthy();
 	});
 
-	it("최근 대화 기반이면 그렇게 알린다", () => {
+	it("열린 에이전트가 하나면 그리로 보낸다고 알린다", () => {
 		renderCard({
 			defaultId: "a",
 			candidates: [agent("a")],
-			reason: "last_input",
+			reason: "only_candidate",
 		});
-		expect(screen.getByText(/마지막으로 대화한 에이전트/)).toBeTruthy();
+		expect(screen.getByText(/열려 있는 에이전트로 보냅니다/)).toBeTruthy();
 	});
 
 	// 에이전트가 없다고 캡처를 버리면 사용자는 다시 집어야 한다.

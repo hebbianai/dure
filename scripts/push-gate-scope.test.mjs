@@ -539,7 +539,7 @@ describe("push-gate-scope", () => {
         "scripts/dure-cli-orchestration.test.mjs",
       ]),
     ).toEqual(["script-tests"]);
-    expect(classifyChangedPaths(["cli/hebbian-agent-hook.py"])).toEqual(
+    expect(classifyChangedPaths(["cli/install.sh"])).toEqual(
       PUSH_GATE_SCOPES,
     );
     expect(classifyChangedPaths(["cli/package.json"])).toEqual(

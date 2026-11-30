@@ -27,7 +27,6 @@ import {
   sourceTransportSessionFromHandoff,
   standaloneTerminalBinding,
   validStandaloneHmuxRetargetSyncPayload,
-  type HmuxStandalonePaneInspection,
   type RetargetHmuxStandalonePaneReceipt,
   type RetargetHmuxStandalonePaneRequest,
   type StandaloneHmuxPaneConsumer,
@@ -213,12 +212,6 @@ export async function inspectStandaloneHmuxPaneSet(
     ...(identity.summary ? { sourceSummary: identity.summary } : {}),
     consumers,
   };
-}
-
-export async function inspectHmuxStandaloneTerminalPanel(
-  requestedPanelId: string,
-): Promise<HmuxStandalonePaneInspection> {
-  return (await inspectStandaloneHmuxPaneSet(requestedPanelId)).source;
 }
 
 async function applyLiveProjection(

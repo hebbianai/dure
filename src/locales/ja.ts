@@ -1,10 +1,6 @@
 import { automations } from "./ja/automations";
-import { onboardingImportEnglishFallback } from "./onboardingImportEnglishFallback";
-import { notificationDeliveryTranslations } from "./notificationDeliveryTranslations";
-import { agentsSessions } from "./ja/agentsSessions";
 import { common } from "./ja/common";
 import { interactions } from "./ja/interactions";
-import { legacy } from "./ja/legacy";
 import { onboarding } from "./ja/onboarding";
 import { settings } from "./ja/settings";
 import { sourceControl } from "./ja/sourceControl";
@@ -14,6 +10,7 @@ import { work } from "./ja/work";
 import { agents } from "./ja/agents";
 import { sessions } from "./ja/sessions";
 import { plugins } from "./ja/plugins";
+import { bundledPluginKeys } from "./ja/bundledPluginKeys";
 import { panels } from "./ja/panels";
 import { usage } from "./ja/usage";
 import { spaces } from "./ja/spaces";
@@ -36,12 +33,8 @@ import { cli } from "./ja/cli";
 
 // ja 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const ja: Record<string, string> = {
-	...onboardingImportEnglishFallback,
-	...notificationDeliveryTranslations.ja,
-	...agentsSessions,
 	...common,
 	...interactions,
-	...legacy,
 	...onboarding,
 	...settings,
 	...sourceControl,
@@ -51,6 +44,7 @@ export const ja: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
+	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

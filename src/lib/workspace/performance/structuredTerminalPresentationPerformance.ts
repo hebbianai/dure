@@ -82,14 +82,6 @@ function snapshotByRole(
 	) as Record<TerminalPresentationRole, TerminalPresentationWorkSnapshot>;
 }
 
-export function emptyStructuredTerminalPresentationSnapshot(): StructuredTerminalPresentationSnapshot {
-	return {
-		total: snapshotWork(emptyWork()),
-		byRole: snapshotByRole(emptyByRole()),
-		perSurface: [],
-	};
-}
-
 export function aggregateStructuredTerminalPresentationSnapshots(
 	snapshots: readonly StructuredTerminalPresentationSnapshot[],
 ): StructuredTerminalPresentationTotalsSnapshot {

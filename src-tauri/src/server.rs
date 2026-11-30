@@ -278,23 +278,6 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         scope: RouteScope::Control,
         destructive: false,
     },
-    FrontendRoute {
-        method: Method::Post,
-        path: "/activity",
-        action: "activity",
-        waits_for_receipt: false,
-        scope: RouteScope::Report,
-        destructive: false,
-    },
-    // B2: provider 훅의 4상태 보고 — fire-and-forget, 검증은 프론트 핸들러.
-    FrontendRoute {
-        method: Method::Post,
-        path: "/hooks",
-        action: "hooks",
-        waits_for_receipt: false,
-        scope: RouteScope::Report,
-        destructive: false,
-    },
     // 실행 중인 앱에서 리로드 없이 워크스페이스 성능 리포트를 덤프한다
     // (qa.autorun+웹뷰 리로드 의존 제거 — bd 9c9). 읽기 전용이지만 데스크탑·
     // 세션 구성이 드러나므로 Control 스코프다.
@@ -1054,7 +1037,6 @@ pub fn start(
 
                 // POST actions are handled by the frontend, where DockView and the
                 // application store live.
-                // (/spawn = 에이전트 생성, /activity = 훅이 보고하는 "지금 하는 작업")
                 if let Some(route) = frontend_route(&method, &url) {
                     serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
                     continue;
@@ -1076,13 +1058,13 @@ pub fn start(
     let claude_reports = claude_hook_report_queue(&app);
     let control_dir = app_channel.control_dir.clone();
     std::thread::spawn(move || {
-        // Report 라우트 rate limit — 폭주한 훅이 서버 스레드와 웹뷰 이벤트를
-        // 도배하지 못하게 Rust 계층에서 자른다. 한도는 소켓·이벤트 채널
-        // 보호용으로만 넉넉히 잡는다: N개 에이전트에 동시 프롬프트를 뿌리면
-        // 훅당 /hooks+/activity 2건씩 버스트가 정상 동작이고, 훅은 실패를
-        // 조용히 삼키므로 여기서 Stop 보고를 떨어뜨리면 stale working이
-        // 남는다. 스토어 도배 방지는 프론트 핸들러의 더 좁은 한도(20/s)가
-        // 맡는다. 서버 루프는 단일 스레드라 로컬 상태로 충분하다.
+        // Report-token rate limit: a runaway hook cannot flood the server
+        // thread or the webview event channel. The cap only protects the
+        // socket and the event channel, so it is generous: prompts sent to N
+        // agents at once are a normal burst of `/hooks/claude` reports, and a
+        // hook swallows failures, so a dropped Stop report would leave a stale
+        // working state. The server loop is single-threaded, so local state
+        // is enough.
         const REPORT_RATE_WINDOW: Duration = Duration::from_secs(1);
         const REPORT_RATE_MAX: u32 = 60;
         let mut report_window_start = std::time::Instant::now();
@@ -2562,15 +2544,7 @@ mod tests {
             Some(("agent.notify", true))
         );
         assert_eq!(
-            required_scope(&Method::Post, "/hooks"),
-            Some(RouteScope::Report)
-        );
-        assert_eq!(
             required_scope(&Method::Post, "/hooks/claude"),
-            Some(RouteScope::Report)
-        );
-        assert_eq!(
-            required_scope(&Method::Post, "/activity"),
             Some(RouteScope::Report)
         );
         assert_eq!(

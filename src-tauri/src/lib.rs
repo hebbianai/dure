@@ -864,23 +864,6 @@ async fn hmux_convert_session(
         .map_err(|error| format!("convert Hmux session task failed: {error}"))?
 }
 
-/// 훅 4-state 보고를 hmux Host로 전달한다 — 얇은 어댑터 래퍼. 판단 로직은
-/// 전부 hmux 모듈(report_agent_state)에 있고, 실패는 타입드 payload로 reject된다.
-#[tauri::command]
-async fn hmux_report_agent_state(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    request: hmux::AgentStateReportRequest,
-) -> Result<hmux::AgentStateReportReceiptSummary, hmux::AgentStateReportFailure> {
-    let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || hmux.report_agent_state(&app, request))
-        .await
-        .map_err(|error| hmux::AgentStateReportFailure {
-            code: "hmux_report_task_failed".to_string(),
-            message: format!("agent state report task failed: {error}"),
-        })?
-}
-
 // ---------- ssh ----------
 
 #[tauri::command(async)]
@@ -1079,17 +1062,6 @@ fn run_shell(cmd: String) -> gitx::ExecOut {
         },
         Err(e) => gitx::ExecOut { stdout: String::new(), stderr: format!("shell: {e}"), code: -1 },
     }
-}
-
-/// Write text to an absolute path, creating parent dirs. Used to save config
-/// files (settings.json / config.toml) from the settings UI.
-#[tauri::command(async)]
-fn write_text_file(path: String, content: String) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(p, content).map_err(|e| e.to_string())
 }
 
 /// Returns (command, path, branch) so the frontend can run the same
@@ -2009,13 +1981,6 @@ fn hebbian_read(name: String) -> Result<String, String> {
     Ok(std::fs::read_to_string(p).unwrap_or_default())
 }
 
-/// 현재 앱 채널의 <name> 쓰기.
-#[tauri::command(async)]
-fn hebbian_write(name: String, content: String) -> Result<(), String> {
-    let p = hebbian_file(&name)?;
-    std::fs::write(p, content).map_err(|e| e.to_string())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// 2026-07-28 identifier 전환(com.kattpish.agent-ide → io.hebbian.ade) 1회 이행.
 /// 새 identifier의 저장소가 아직 없으면 이전 경로를 복사해 데스크탑·레이아웃·
@@ -2234,7 +2199,6 @@ pub fn run() {
             hub::commands::hub_status,
             hub::commands::hub_terminal_widths,
             hub::commands::hub_devices,
-            hub::commands::hub_device_register,
             hub::commands::hub_device_revoke,
             hub::push::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
@@ -2246,7 +2210,6 @@ pub fn run() {
             hub::commands::hub_file_diff_result,
             hub::session_file::hub_session_file_result,
             hub::commands::hub_remote_file_diff,
-            hub::commands::hub_sidebar_layout,
             remote_login::remote_login_posture,
             remote_login::open_sharing_settings,
             server::cli_request_claim,
@@ -2264,7 +2227,6 @@ pub fn run() {
             hmux_exact_termination::hmux_managed_session_retirement,
             hmux_managed_create_chain_stop_v2,
             hmux_convert_session,
-            hmux_report_agent_state,
             app_caps,
             webview_storage::webview_storage_options,
             dure_backend_transport::dure_backend_profiles,
@@ -2351,7 +2313,6 @@ pub fn run() {
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
             run_shell,
-            write_text_file,
             create_worktree,
             provision_worktree,
             provision_worktree_command,
@@ -2432,7 +2393,6 @@ pub fn run() {
             telemetry::telemetry_set_choice,
             telemetry::telemetry_track,
             claude_collector::claude_collector_install,
-            claude_collector::claude_collector_uninstall,
             login_identity::account_login_identity,
             create_account_dir,
             provider_wiring::provider_wiring_status,
@@ -2464,8 +2424,6 @@ pub fn run() {
             hebbian_read,
             worktree_release::read_worktree_presentation,
             worktree_release::complete_worktree_presentation,
-            hebbian_write,
-            hmux_diagnostics::append_hmux_connection_diagnostic,
             hmux_diagnostics::append_hmux_connection_diagnostics,
             webview_diagnostics::append_webview_diagnostics,
             webview_diagnostics::read_webview_diagnostics,

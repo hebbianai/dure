@@ -520,7 +520,7 @@ pub struct StandaloneUpgradeReceipt {
 }
 
 /// Provider-neutral request for delivering one hook observation to Hmux.
-/// Tauri receives it as one request object like the other Hmux commands.
+/// The managed hook endpoint builds it from a normalized provider report.
 #[derive(Clone, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStateReportRequest {
@@ -638,15 +638,13 @@ pub enum ReportedAgentAttention {
 }
 
 /// Host admission outcome projected without reinterpretation.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentStateReportReceiptSummary {
     pub outcome: &'static str,
 }
 
-/// Typed state-report failure retained for diagnostics at the invoke boundary.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// Typed state-report failure, logged where the report is applied.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentStateReportFailure {
     pub code: String,
     pub message: String,

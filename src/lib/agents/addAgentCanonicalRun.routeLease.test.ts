@@ -66,7 +66,7 @@ vi.mock("@/lib/ipc/dureAgentRun", () => ({
 		`add-agent:${actionId}`,
 	createDureAgentRunTransport: () => ({ run: state.run }),
 }));
-import { runCanonicalAddAgentInBackground } from "@/lib/agents/addAgentCanonicalRun";
+import { runCanonicalAddAgentPresenting } from "@/lib/agents/addAgentCanonicalRun";
 
 beforeEach(() => {
 	state.selectedBackend = "backend-a";
@@ -141,27 +141,30 @@ beforeEach(() => {
 });
 
 it("keeps credential, project admission, and spawn effects on one leased route when selection changes", async () => {
-	const result = await runCanonicalAddAgentInBackground({
-		project: {
-			id: "project-1",
-			name: "Project",
-			path: "/repo",
-			kind: "local",
-			isRepo: true,
-		},
-		actionId: "action-route-1",
-		agentName: "fix-route",
-		provider: "claude",
-		accountId: "acc-hebbian98",
-		account: {
-			id: "acc-hebbian98",
+	const { run } = await runCanonicalAddAgentPresenting(
+		{
+			project: {
+				id: "project-1",
+				name: "Project",
+				path: "/repo",
+				kind: "local",
+				isRepo: true,
+			},
+			actionId: "action-route-1",
+			agentName: "fix-route",
 			provider: "claude",
-			name: "hebbian98",
-			dir: "/Users/test/.dure/accounts/claude-hebbian98",
+			accountId: "acc-hebbian98",
+			account: {
+				id: "acc-hebbian98",
+				provider: "claude",
+				name: "hebbian98",
+				dir: "/Users/test/.dure/accounts/claude-hebbian98",
+			},
+			useWorktree: false,
+			setupCommand: null,
 		},
-		useWorktree: false,
-		setupCommand: null,
-	});
+		null,
+	);
 
 	expect(state.effects["backend-b"]).toEqual([]);
 	expect(state.effects["backend-a"]).toEqual([
@@ -193,7 +196,7 @@ it("keeps credential, project admission, and spawn effects on one leased route w
 			},
 		}),
 	]);
-	expect(result.executionProfile).toEqual({
+	expect(run.executionProfile).toEqual({
 		kind: "credential_reference",
 		reference_id: "acc-hebbian98",
 		credential_generation: "credential-hebbian98-exact",

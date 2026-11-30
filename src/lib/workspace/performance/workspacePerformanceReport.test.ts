@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TerminalInputLatencySample } from "@/lib/terminal/interaction/terminalInputLatency";
 import type { WorkspacePerformanceSnapshot } from "@/lib/workspace/performance/workspacePerformance";
 import { summarizeWorkspacePerformance } from "@/lib/workspace/performance/workspacePerformanceReport";
-import { emptyStructuredTerminalPresentationSnapshot } from "./structuredTerminalPresentationPerformance";
+import { StructuredTerminalPresentationPerformanceTracker } from "./structuredTerminalPresentationPerformance";
 
 function snapshot(
   transitions: WorkspacePerformanceSnapshot["transitions"],
@@ -25,7 +25,7 @@ function snapshot(
       hmuxObservers: 1,
     },
     render: null,
-    terminalPresentation: emptyStructuredTerminalPresentationSnapshot(),
+    terminalPresentation: new StructuredTerminalPresentationPerformanceTracker().snapshot(),
   };
 }
 

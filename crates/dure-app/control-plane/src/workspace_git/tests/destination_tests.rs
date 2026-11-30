@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 #[tokio::test]
 async fn default_checkout_destination_does_not_follow_a_redirected_worktree_root() {
     let root = repository().await;

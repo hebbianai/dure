@@ -1,5 +1,4 @@
 import {
-	assertCredentialMigrationSupported,
 	ProviderCredentialUnsupportedError,
 	providerCredentialCapability,
 	providerSupportsAccountProfiles,
@@ -166,30 +165,6 @@ function localAccountPrefix(
 // fail-closed로 거부한다. 명령 조립부는 configEnv 부재 시 계정을 조용히
 // 무시한다(레거시 계약) — env 없는 프로바이더에 디렉터리를 강제하지 않는다.
 
-/** Build only an explicit-id resume for a credential migration. The ordinary
- * provider `resumeCmd` (`codex resume --last`) is intentionally unavailable. */
-export function providerCredentialMigrationCmd(
-	provider: Provider,
-	conversationId: string | null | undefined,
-	account: AccountProfile | undefined,
-	runtime: "local" | "ssh",
-	skipPermissions?: boolean,
-): string {
-	assertCredentialMigrationSupported(provider, conversationId);
-	return runtime === "local"
-		? providerResumeIdCmd(
-				provider,
-				conversationId,
-				account,
-				skipPermissions,
-			)
-		: providerRunCmd(provider, {
-				convId: conversationId,
-				account,
-				skipPermissions,
-			});
-}
-
 /** 에이전트 설정에서 '권한 확인 건너뛰기'가 켜져 있으면 위험 플래그를 붙인다.
  *  플래그는 실행 파일 바로 뒤에 넣는다 — codex처럼 서브커맨드를 쓰는 CLI는
  *  맨 뒤에 붙이면 서브커맨드의 인자로 먹힌다. */
@@ -309,33 +284,6 @@ export function providerRunCmd(
 	);
 }
 
-/** 계정 env를 입힌 프로바이더 실행 명령. 로컬 세션 전용 —
- *  SSH 에이전트는 원격 호스트의 자체 인증을 쓴다. */
-export function providerCmd(
-  provider: Provider,
-  resume: boolean,
-  account = activeAccount(provider),
-  skipPermissions?: boolean,
-): string {
-	return (
-		localAccountPrefix(provider, account) +
-		providerRunCmd(provider, { resume, skipPermissions })
-	);
-}
-
-/** Provider-native id로 특정 대화를 정확히 재개하는 명령. */
-export function providerResumeIdCmd(
-  provider: Provider,
-  convId: string,
-  account = activeAccount(provider),
-	skipPermissions?: boolean,
-): string {
-	return (
-		localAccountPrefix(provider, account) +
-		providerRunCmd(provider, { convId, skipPermissions })
-	);
-}
-
 /** Whether the reviewed provider adapter can resume one exact conversation.
  * Recovery must never substitute a provider's "continue latest" command. */
 export function providerSupportsExplicitResume(provider: Provider): boolean {
@@ -358,10 +306,6 @@ export function providerConversationForkStrategy(
 	return spec(provider).conversationFork;
 }
 
-export function providerSupportsConversationFork(provider: Provider): boolean {
-	return providerConversationForkStrategy(provider) !== undefined;
-}
-
 export class ProviderExplicitResumeUnsupportedError extends Error {
 	readonly code = "explicit_resume_unsupported";
 
@@ -369,30 +313,6 @@ export class ProviderExplicitResumeUnsupportedError extends Error {
 		super(`${spec(provider).label} has no reviewed explicit-conversation resume adapter`);
 		this.name = "ProviderExplicitResumeUnsupportedError";
 	}
-}
-
-export function providerRecoveryResumeCmd(
-	provider: Provider,
-	conversationId: string,
-	account = activeAccount(provider),
-): string {
-	return providerResumeIdCmd(provider, conversationId, account);
-}
-
-/** 특정 대화를 포크해서 시작하는 명령 — 원본 세션은 건드리지 않는다 */
-export function providerForkIdCmd(
-  provider: Provider,
-  convId: string,
-  forkConversationId?: string,
-  account = activeAccount(provider),
-): string {
-	if (!providerSupportsConversationFork(provider)) {
-		throw new Error(`${spec(provider).label} has no reviewed conversation fork adapter`);
-	}
-  return (
-		localAccountPrefix(provider, account) +
-		providerRunCmd(provider, { convId, fork: true, forkConversationId })
-	);
 }
 
 /** 계정 로그인용 명령 (로그인 터미널 패널에서 실행) */

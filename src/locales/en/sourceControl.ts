@@ -2,31 +2,6 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 
 /** Git, source-control, diff, and review copy. */
 export const sourceControlEnglishTranslations = {
-	"풀 (Pull)": "Pull",
-	스태시: "Stash",
-	"Git 액션": "Git actions",
-	"마지막 커밋 취소": "Undo Last Commit",
-	"커밋 수정 (Amend)": "Commit (Amend)",
-	"커밋 (Signed Off)": "Commit (Signed Off)",
-	"드래그하여 높이 조절 (더블클릭: 자동)": "Drag to resize height (double-click: auto)",
-	"패널(에이전트·터미널)을 선택하면 그 작업 폴더의 git 저장소가 여기 표시됩니다.":
-		"Select a panel (agent · terminal) to show its working folder's git repository here.",
-	"변경 내용": "Changes",
-	메시지: "Message",
-	"모두 접기": "Collapse all",
-	"변경 없음": "No changes",
-	"현재 리포에 고정": "Pin to current repo",
-	변경사항: "Changes",
-	실패: "Failed",
-	"Diff를 확인할 작업 경로가 없습니다":
-		"No working directory is available for Diff",
-	커밋: "Commit",
-	삭제: "Delete",
-	"L{n}에 추가": "Add at L{n}",
-	"나란히 보기": "Side-by-side view",
-	"인라인 보기": "Inline view",
-	"파일 목록 표시": "Show file list",
-	Git: "Git",
 	"scm.actions.done": "{action} done",
 	"scm.actions.failed": "{action} failed: {error}",
 	"scm.actions.fetch": "Fetch",

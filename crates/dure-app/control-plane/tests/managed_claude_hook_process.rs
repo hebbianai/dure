@@ -1,7 +1,6 @@
 //! The managed Claude hook as Claude runs it: a non-zero exit is what Claude
 //! shows as a failed hook. Each run has a disposable HOME and DURE_HOME, and
 //! its report goes to an in-process fixture app, never a live one.
-#![cfg(unix)]
 
 use std::{
     io::{BufRead, BufReader, Read, Write},

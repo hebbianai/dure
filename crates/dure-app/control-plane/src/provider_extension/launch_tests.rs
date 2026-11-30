@@ -153,7 +153,6 @@ fn pi_native_settings_launch_installs_the_reporter_and_keeps_the_exact_selection
 struct NativeWrapperIntegration;
 
 #[test]
-#[cfg(unix)]
 fn gemini_fresh_and_exact_resume_share_the_published_native_hook() {
     let registry = test_local_agent_provider_registry();
     let provider = ProviderIdV1::new("gemini").unwrap();
@@ -216,7 +215,6 @@ fn gemini_fresh_and_exact_resume_share_the_published_native_hook() {
 }
 
 #[test]
-#[cfg(unix)]
 fn openclaude_launches_carry_its_activity_reporter_when_published() {
     let registry = test_local_agent_provider_registry();
     let provider = ProviderIdV1::new("openclaude").unwrap();
@@ -276,7 +274,6 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
 }
 
 #[test]
-#[cfg(unix)]
 fn opencode_family_terminal_launches_carry_their_activity_reporter_when_published() {
     for (provider, executable, launcher) in [
         (
@@ -493,7 +490,6 @@ fn launch_only_provider_does_not_inherit_a_recipe_from_its_id() {
 }
 
 #[test]
-#[cfg(unix)]
 fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments() {
     struct Channel;
     impl ProviderRuntimeIntegrationSource for Channel {
@@ -559,7 +555,6 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
 }
 
 #[test]
-#[cfg(unix)]
 fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
     use std::os::unix::fs::symlink;
     let executable = |path: &Path| {
@@ -630,7 +625,6 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
 }
 
 #[test]
-#[cfg(unix)]
 fn managed_environment_removes_build_overrides_and_preserves_isolation_and_credentials() {
     let mut plan = AgentProviderLaunchPlanV1 {
         executable: "/usr/bin/env".into(),

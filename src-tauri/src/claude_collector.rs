@@ -1,4 +1,4 @@
-//! Claude 실측 rate-limit 수집기 설치/해제.
+//! Claude 실측 rate-limit 수집기 설치.
 //!
 //! Claude Code 로컬 로그에는 provider가 계산한 한도 %가 없다. 공식 statusLine
 //! 훅의 stdin JSON에는 `rate_limits.five_hour/seven_day.{used_percentage,
@@ -8,7 +8,7 @@
 //! 없이 정직한 실측 %를 얻는 경로.
 //!
 //! 원칙: 사용자가 이미 자기 statusLine을 쓰고 있으면 절대 덮어쓰지 않는다
-//! (상태 "foreign"으로 보고만 한다). 설치/해제는 우리 스크립트일 때만.
+//! (상태 "foreign"으로 보고만 한다). 설치는 우리 스크립트일 때만.
 
 use std::path::{Path, PathBuf};
 
@@ -151,18 +151,6 @@ pub(crate) fn plan_install(
     }
 }
 
-/// 우리 수집기만 제거한다 (순수 로직). 제거했으면 true.
-pub(crate) fn plan_uninstall(settings: &mut serde_json::Value) -> bool {
-    if statusline_state(settings) != CollectorState::Installed {
-        return false;
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.remove("statusLine");
-        return true;
-    }
-    false
-}
-
 /// Claude 계정 오버레이의 settings.json 경로들. 계정마다 CLAUDE_CONFIG_DIR가
 /// 다르므로 canonical settings.json만 고쳐서는 그 계정 세션의 statusLine이
 /// 설치되지 않는다 — 계정별 실측 %가 영영 수집되지 않는 원인.
@@ -196,16 +184,6 @@ fn propagate_to_accounts(home: &Path, command: &str) {
             continue;
         }
         if plan_install(&mut settings, command).is_ok() {
-            let _ = write_settings(&path, &settings);
-        }
-    }
-}
-
-/// 우리 수집기만 계정 오버레이에서 제거한다 (foreign·미설치는 건드리지 않음).
-fn revoke_from_accounts(home: &Path) {
-    for path in claude_account_settings(home) {
-        let Ok(mut settings) = read_settings(&path) else { continue };
-        if plan_uninstall(&mut settings) {
             let _ = write_settings(&path, &settings);
         }
     }
@@ -293,19 +271,6 @@ pub fn claude_collector_install() -> Result<CollectorState, String> {
     write_settings(&settings_file, &settings)?;
     propagate_to_accounts(&home, &command);
     Ok(CollectorState::Installed)
-}
-
-#[tauri::command(async)]
-pub fn claude_collector_uninstall() -> Result<CollectorState, String> {
-    let home = home_dir()?;
-    let settings_file = settings_path(&home);
-    let mut settings = read_settings(&settings_file)?;
-    if plan_uninstall(&mut settings) {
-        write_settings(&settings_file, &settings)?;
-    }
-    revoke_from_accounts(&home);
-    let _ = std::fs::remove_file(script_path(&home));
-    Ok(statusline_state(&settings))
 }
 
 #[cfg(test)]
@@ -402,29 +367,6 @@ mod tests {
         assert_eq!(after["statusLine"]["command"], "~/bin/mine.sh");
     }
 
-    #[test]
-    fn revoke_removes_ours_from_accounts_and_leaves_foreign() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
-        let ours = account(
-            home,
-            "claude-second",
-            json!({"statusLine": {"type": "command", "command": "/h/.dure/claude-statusline-collector.py"}}),
-        );
-        let foreign = account(
-            home,
-            "claude-third",
-            json!({"statusLine": {"type": "command", "command": "~/bin/mine.sh"}}),
-        );
-        revoke_from_accounts(home);
-        let ours_after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&ours).unwrap()).unwrap();
-        assert!(ours_after.get("statusLine").is_none());
-        let foreign_after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&foreign).unwrap()).unwrap();
-        assert_eq!(foreign_after["statusLine"]["command"], "~/bin/mine.sh");
-    }
-
     /// 스크립트는 자동 생성물이다 — 앱이 바뀌면 재설치 없이 스스로 최신이 돼야
     /// 계정별 캐시 같은 변경이 기존 설치에도 적용된다.
     #[test]
@@ -435,17 +377,5 @@ mod tests {
         std::fs::write(&script, "# old version\n").unwrap();
         ensure_script_current(&script);
         assert_eq!(std::fs::read_to_string(&script).unwrap(), COLLECTOR_SCRIPT);
-    }
-
-    #[test]
-    fn uninstall_removes_only_ours() {
-        let mut ours = json!({"statusLine": {"type": "command", "command": "/h/.dure/claude-statusline-collector.py"}, "model": "fable"});
-        assert!(plan_uninstall(&mut ours));
-        assert!(ours.get("statusLine").is_none());
-        assert_eq!(ours["model"], "fable");
-
-        let mut foreign = json!({"statusLine": {"type": "command", "command": "~/bin/my.sh"}});
-        assert!(!plan_uninstall(&mut foreign));
-        assert!(foreign.get("statusLine").is_some());
     }
 }

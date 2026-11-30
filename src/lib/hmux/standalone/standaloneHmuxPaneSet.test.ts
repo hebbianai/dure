@@ -44,7 +44,6 @@ import { registerDockview, unregisterDockview } from "@/lib/workspace/dock/dockR
 import {
   HMUX_STANDALONE_RETARGETED_EVENT,
   applyStandaloneHmuxRetargetSync,
-  inspectHmuxStandaloneTerminalPanel,
   inspectStandaloneHmuxPaneSet,
   prepareStandaloneHmuxPaneSet,
   projectStandaloneHmuxRetargetLayouts,
@@ -298,18 +297,15 @@ describe("restored standalone pane-set recovery", () => {
     mocks.listSessions.mockResolvedValue([summary()]);
 
     await expect(
-      inspectHmuxStandaloneTerminalPanel(sourcePanelId),
-    ).resolves.toMatchObject({
-      desktopId,
-      panelId: sourcePanelId,
-      sessionId: sourceSessionId,
-      workspaceId,
-      cwd: "/repo",
-    });
-
-    await expect(
       inspectStandaloneHmuxPaneSet(sourcePanelId),
     ).resolves.toMatchObject({
+      source: {
+        desktopId,
+        panelId: sourcePanelId,
+        sessionId: sourceSessionId,
+        workspaceId,
+        cwd: "/repo",
+      },
       sourceSummary: { sessionId: sourceSessionId },
       consumers: [
         {

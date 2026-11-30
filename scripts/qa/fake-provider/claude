@@ -2,9 +2,9 @@
 # Fake Claude Code — spawn saga E2E용 밀폐 provider (test-harness-blueprint §1).
 # 실제 Claude의 관찰 가능 표면만 흉내낸다: alt-screen 부트, waiting 프롬프트 박스
 # ("? for shortcuts" → agentScreen.ts waiting 판정), 입력 에코, working 스피너
-# ("esc to interrupt"), /activity 훅 POST(HEBBIAN_SESSION + ~/.hebbian/server.json).
+# ("esc to interrupt"), and the managed settings hook (`--settings`).
 # 시나리오는 첫 프롬프트의 첫 단어로 스크립팅:
-#   ok(기본) | slow-boot <ms> | never-ready | no-activity | hang | crash-after-ready | exit <code>
+#   ok(기본) | slow-boot <ms> | never-ready | hang | crash-after-ready | exit <code>
 # 디버그 하네스 전용 — 제품 코드가 아니며 release 빌드에서는 주입되지 않는다.
 set -u
 
@@ -86,24 +86,6 @@ except Exception:
 PYEOF
 }
 
-post_activity() { # $1 = text
-  [ -n "${HEBBIAN_SESSION:-}" ] || return 0
-  python3 - "$1" <<'PYEOF' 2>/dev/null || true
-import json, sys, urllib.request, os
-try:
-    srv = json.load(open(os.path.expanduser("~/.hebbian/server.json")))
-    body = json.dumps({"sessionId": os.environ.get("HEBBIAN_SESSION", ""),
-                       "text": sys.argv[1], "provider": "claude"}).encode()
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{srv['port']}/activity", data=body,
-        headers={"Authorization": f"Bearer {srv['token']}",
-                 "Content-Type": "application/json"})
-    urllib.request.urlopen(req, timeout=2).read()
-except Exception:
-    pass
-PYEOF
-}
-
 show_waiting() {
   printf '\n\xe2\x95\xad\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x95\xae\n'
   printf '\xe2\x94\x82 > \xe2\x94\x82\n'
@@ -142,8 +124,6 @@ while dure_qa_read_tui_line; do
   sleep 0.6
   case "$scenario" in
     hang) sleep 3600; exit 0 ;;
-    no-activity) : ;;
-    *) post_activity "$line" ;;
   esac
   printf 'Done. Response for: %s\n' "$line"
   run_managed_hook Stop
