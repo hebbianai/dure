@@ -47,7 +47,8 @@ use serde::Serialize;
 pub enum DeviceIdentityStatus {
     /// No key exists and no code can create one yet.
     NotProvisioned {
-        /// Korean UI source; English in `mobile/src/locales/en.ts`.
+        /// Korean UI source. No screen shows it yet; one that does adds its
+        /// English to `mobile/src/locales/en.ts`.
         reason: &'static str,
         /// The SSH key algorithm a provisioned identity will use, surfaced now
         /// so the server side can prepare `authorized_keys` before the plugin
