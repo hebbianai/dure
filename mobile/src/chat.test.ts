@@ -3,6 +3,7 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import {
   agentReadiness,
   applyTranscriptAnswer,
+  attentionNotice,
   approvalAnswerProblem,
   approvalButtons,
   CHAT_TRANSCRIPT_LIMIT,
@@ -129,6 +130,25 @@ describe("agentReadiness", () => {
     expect(agentReadiness(runtime({ lifecycle: "starting" }))).toBe("starting");
     expect(agentReadiness(runtime({ lifecycle: "exited" }))).toBe("exited");
     expect(agentReadiness(undefined)).toBe("unknown");
+  });
+});
+
+describe("attentionNotice", () => {
+  it("names what the agent raised in its terminal, with the messages unsent text holds", () => {
+    expect(attentionNotice(runtime())).toBeUndefined();
+    expect(attentionNotice(runtime({ attention: "error" }))).toEqual({ kind: "error" });
+    expect(attentionNotice(runtime({ attention: "input_required" }))).toEqual({ kind: "asking" });
+    expect(
+      attentionNotice(runtime({ attention: "input_required", inputReason: "terminal_dialog" })),
+    ).toEqual({ kind: "asking" });
+    expect(
+      attentionNotice(
+        runtime({ attention: "input_required", inputReason: "held_prompts", heldPrompts: { count: 624 } }),
+      ),
+    ).toEqual({ kind: "held_prompts", count: 624 });
+    // A count within the grace raises nothing on its own.
+    expect(attentionNotice(runtime({ heldPrompts: { count: 2 } }))).toBeUndefined();
+    expect(attentionNotice(runtime({ lifecycle: "exited", attention: "error" }))).toBeUndefined();
   });
 
   it("sends at once only when the agent takes it with nothing queued", () => {

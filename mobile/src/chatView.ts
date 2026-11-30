@@ -48,8 +48,10 @@ import {
 } from "./backgroundWork";
 import {
   type ApprovalAnswer,
+  type AttentionNotice,
   agentReadiness,
   applyTranscriptAnswer,
+  attentionNotice,
   approvalAnswerProblem,
   approvalButtons,
   CHAT_POLL_INTERVAL_MS,
@@ -203,6 +205,20 @@ function returnedText(reason: ReturnReason): string {
       return t("chat.returned.invalid");
     default:
       return t("chat.returned.notSent");
+  }
+}
+
+/** The line above the composer for what the agent raised in its terminal. */
+function attentionNoticeText(notice: AttentionNotice): string {
+  switch (notice.kind) {
+    case "error":
+      return t("chat.attention.error");
+    case "held_prompts":
+      return notice.count === 1
+        ? t("chat.attention.heldPrompts.one")
+        : t("chat.attention.heldPrompts.other", { n: notice.count });
+    case "asking":
+      return t("chat.attention.asking");
   }
 }
 
@@ -571,10 +587,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintAttention = () => {
     paintApproval();
-    const showing = readiness() === "attention" && approval.hidden;
-    attention.hidden = !showing;
-    attentionText.textContent = runtime?.attention === "error"
-      ? t("chat.attention.error") : t("chat.attention.asking");
+    const notice = attentionNotice(runtime);
+    attention.hidden = notice === undefined || !approval.hidden;
+    attentionText.textContent = notice ? attentionNoticeText(notice) : "";
   };
 
   const paintComposer = () => {

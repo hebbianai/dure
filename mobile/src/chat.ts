@@ -12,6 +12,7 @@
  */
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
+import { hostWaitOf } from "@/lib/agents/inputReason";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
@@ -112,6 +113,23 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
   // The Host admits a prompt only with no attention raised, whatever its kind.
   if (runtime.attention !== "none") return "attention";
   return runtime.activity === "working" ? "working" : "idle";
+}
+
+/**
+ * What the chat says above its composer about what the agent raised: a turn
+ * that ended on an error, unsent text in its terminal holding the messages
+ * sent to it (which the person sends or clears there), or a question or a
+ * dialog it asks in the terminal.
+ */
+export type AttentionNotice =
+  | { readonly kind: "asking" | "error" }
+  | { readonly kind: "held_prompts"; readonly count: number };
+
+export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
+  if (runtime?.lifecycle !== "running" || agentReadiness(runtime) !== "attention") return undefined;
+  if (runtime.attention === "error") return { kind: "error" };
+  const wait = hostWaitOf(runtime);
+  return wait?.reason === "held_prompts" ? { kind: "held_prompts", count: wait.count } : { kind: "asking" };
 }
 
 /**

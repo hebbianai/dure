@@ -207,6 +207,8 @@ export const ko: Record<string, string> = {
   "chat.status.exited": "에이전트가 종료되었습니다. 프롬프트를 전달할 수 없습니다.",
   "chat.attention.asking": "에이전트가 터미널에서 묻고 있습니다.",
   "chat.attention.error": "에이전트가 터미널에서 문제를 알렸습니다.",
+  "chat.attention.heldPrompts.one": "터미널에 보내지 않은 텍스트가 메시지 1개를 보류하고 있습니다.",
+  "chat.attention.heldPrompts.other": "터미널에 보내지 않은 텍스트가 메시지 {n}개를 보류하고 있습니다.",
   "chat.approval.title": "{tool} 사용을 허용할까요?",
   "chat.approval.approve": "허용",
   "chat.approval.approve_always": "항상 허용",

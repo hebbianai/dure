@@ -311,9 +311,13 @@ the tracking issue still shows that item as in progress.
 - **Unsent text holds your messages** (`heldPrompts` beside
   `attention: input_required`, or a child Message with outcome
   `held_prompts`). Someone typed at the worker's prompt and never sent it, so
-  it reads nothing you send. Don't send again: every message joins the held
-  ones. Ask the user to send or clear that text in its terminal; Dure and you
-  never do it for them.
+  the worker reads nothing until that text is sent or cleared. Your tracked
+  (`--track`) and inbox messages are the ones `heldPrompts` counts: don't send
+  those again, each one joins them. A plain `dure send` was refused with
+  `hmux_input_draft_pending` and kept nowhere: retry it later as above, or
+  send it with `--track` so it is delivered once the text is gone. Ask the
+  user to send or clear that text in its terminal; Dure and you never do it
+  for them.
 - **Worker's turn failed** (`attention: error`, such as the provider's API
   being unreachable, a rate limit or a server error). The provider does not
   retry that turn. Read the screen; once the cause has passed, send one

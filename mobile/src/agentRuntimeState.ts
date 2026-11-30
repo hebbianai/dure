@@ -10,6 +10,7 @@
  */
 
 import { type AgentApprovalRequest, parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import { type AgentInputReason, parseInputReason } from "@/lib/agents/inputReason";
 import { type AgentStartupGate, parseStartupGate } from "@/lib/agents/startupGate";
 
 export type AgentAttention = "none" | "input_required" | "approval_required" | "error";
@@ -43,6 +44,19 @@ export interface AgentRuntimeState {
    * `input_required`; missing from older computers.
    */
   readonly startupGate?: AgentStartupGate;
+  /**
+   * Why the Host itself waits on the person, beside `input_required`: a
+   * dialog in the terminal, or messages unsent text at the prompt holds
+   * (beside `heldPrompts`). Missing from older computers, and for a reason
+   * this build does not know: a plain input wait.
+   */
+  readonly inputReason?: AgentInputReason;
+  /**
+   * How many agent prompts, such as inbox messages, unsent text at the
+   * agent's prompt holds back. Only while it holds any; missing from older
+   * computers.
+   */
+  readonly heldPrompts?: { readonly count: number };
   /**
    * What the running program last reported about itself. The Host admits a
    * prompt during a turn only while it says `working`. Missing from older
@@ -127,6 +141,8 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     attention === "approval_required" ? parseApprovalRequest(payload.approval_request) : undefined;
   const startupGate = parseStartupGate({ lifecycle, attention, startupGate: payload.startup_gate });
   const programStatus = parseProgramStatus(payload.program_status);
+  const heldPrompts = lifecycle === "running" ? parseHeldPrompts(payload.held_prompts) : undefined;
+  const inputReason = parseInputReason({ attention, inputReason: payload.input_reason }, heldPrompts);
 
   return {
     lifecycle,
@@ -137,8 +153,22 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     turnCompletedCount: turnCompletedCount ?? "0",
     ...(approvalRequest ? { approvalRequest } : {}),
     ...(startupGate ? { startupGate } : {}),
+    ...(inputReason ? { inputReason } : {}),
+    ...(heldPrompts ? { heldPrompts } : {}),
     ...(programStatus ? { programStatus } : {}),
   };
+}
+
+/**
+ * The held count, `u64` as the Host's decimal string, or none. Like the
+ * approval's content it can never make the state itself unreadable.
+ */
+function parseHeldPrompts(value: unknown): { count: number } | undefined {
+  if (!isRecord(value) || typeof value.count !== "string" || !/^[1-9]\d*$/.test(value.count)) {
+    return undefined;
+  }
+  const count = Number(value.count);
+  return Number.isSafeInteger(count) ? { count } : undefined;
 }
 
 /**

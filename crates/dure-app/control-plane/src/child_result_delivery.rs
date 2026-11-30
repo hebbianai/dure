@@ -840,7 +840,7 @@ pub(crate) fn result_message(
         ),
         ChildOutcome::HeldPrompts => (
             format!("{name} has unsent text holding messages"),
-            "has unsent text at its prompt that holds the messages sent to it; only a person can send or clear it in its terminal",
+            "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
         ),
         ChildOutcome::ApprovalRequired => (
             format!("{name} needs approval"),
@@ -895,10 +895,11 @@ pub(crate) fn result_message(
         ChildOutcome::DialogOpen => format!(
             "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
         ),
-        // Every prompt sent now joins the ones the text holds; Dure never
-        // sends or clears a person's text for them.
+        // Tracked and inbox messages are agent prompts the text holds, and
+        // each one sent again joins them. A plain guarded send is refused
+        // and kept nowhere. Dure never sends or clears a person's text.
         ChildOutcome::HeldPrompts => format!(
-            "Read its {record} with `{command} {target}`. Messages sent with `dure send {name}` wait until that text is sent or cleared, so don't send them again; ask the user to send or clear it."
+            "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
         ),
         _ => format!(
             "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."
@@ -1381,7 +1382,7 @@ mod tests {
             (
                 ChildOutcome::HeldPrompts,
                 "fix-12 has unsent text holding messages",
-                "has unsent text at its prompt that holds the messages sent to it; only a person can send or clear it in its terminal",
+                "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
             ),
             (
                 ChildOutcome::ApprovalRequired,
@@ -1410,6 +1411,29 @@ mod tests {
             assert!(body.contains(&format!("outcome `{}`", outcome.code())));
             assert_eq!(body.contains("dure send"), !outcome.ends_run());
         }
+    }
+
+    /// Only tracked and inbox messages are agent prompts the text holds; a
+    /// plain guarded `dure send` is refused and kept nowhere, so the parent
+    /// is told which to leave alone and which to send again.
+    #[test]
+    fn held_messages_say_which_sends_are_kept_and_which_to_send_again() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        let (_, body) = result_message(
+            "fix-12",
+            &agent,
+            &operation,
+            ChildOutcome::HeldPrompts,
+            AgentInterface::Terminal,
+            None,
+        );
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal.\n\
+             \nRead its terminal with `dure read fix-12`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send fix-12` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `held_prompts`.\n"
+        );
     }
 
     #[test]
