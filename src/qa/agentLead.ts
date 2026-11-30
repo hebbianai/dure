@@ -13,9 +13,10 @@ import {
 import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView (#1054): the client starts a lead Agent
- * with `dure run` and rehosts it once. It then starts workers whose Runs
- * record the lead's rehosted Session as their parent, and rehosts the lead
- * twice more. The workers must stay under the lead throughout.
+ * on a recorded conversation and rehosts it once through the backend. It then
+ * starts workers whose Runs record the lead's rehosted Session as their
+ * parent, and rehosts the lead twice more. The workers must stay under the
+ * lead throughout.
  * The probe then forgets the workers' Run parents, the way Agents presented
  * before the client kept parents never had one, and reloads the window. The
  * Run parent sync must bring them back under the lead from the backend's
@@ -52,6 +53,7 @@ async function settle(
 	message: string,
 	ready: () => boolean,
 	timeoutMs = 120_000,
+	holdMs = 800,
 ) {
 	const deadline = performance.now() + timeoutMs;
 	let since: number | undefined;
@@ -61,7 +63,7 @@ async function settle(
 		dismissNotices();
 		if (!ready()) since = undefined;
 		else if (since === undefined) since = now;
-		else if (now - since >= 800) return;
+		else if (now - since >= holdMs) return;
 		await new Promise((done) => setTimeout(done, 50));
 	}
 }
@@ -254,27 +256,26 @@ async function prepare(report: (phase: string, facts?: object) => void) {
 	report("ready", { load: crypto.randomUUID() });
 }
 
-/** The client rehosts the lead; wait for the app to show it on a new
- * Session with the workers, if any, still under it. */
+/** How long the workers must stay under the lead after a rehost: the
+ * window re-reads the lead's runtime while its old Session ends. */
+const REHOST_HOLD_MS = 10_000;
+
+/** The client rehosts the lead through the backend. The workers must stay
+ * under the lead the backend recorded throughout. Whether this window moves
+ * the lead's own binding to the new Session is #1097's, so the window's lead
+ * Session is reported, not required. */
 async function rehosted(
 	home: string,
 	step: number,
 	started: Started,
 	report: (phase: string, facts?: object) => void,
 ) {
-	const before = leadSession(started.leadAgentId);
 	await waitForFile(`${home}/rehosted-${step}`, `Rehost ${step} was not run`);
 	await settle(
-		`The lead did not move to a new Session, or its workers left it, after rehost ${step}`,
-		() => {
-			const nested = nestedUnderLead(started);
-			const session = leadSession(started.leadAgentId);
-			return (
-				Boolean(session && before && session.sessionId !== before.sessionId) &&
-				nested
-			);
-		},
+		`The workers left the lead after rehost ${step}`,
+		() => nestedUnderLead(started),
 		240_000,
+		REHOST_HOLD_MS,
 	);
 	report(`rehosted-${step}`, relationFacts(started));
 }

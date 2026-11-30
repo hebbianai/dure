@@ -125,6 +125,7 @@ json("runs", "open", lead.agentId, "--space", space);
 mark("lead-started.json", JSON.stringify({ leadAgentId: lead.agentId }));
 const leadShown = await receipt("lead");
 let session = leadShown.session;
+assert.equal(session.sessionId, resumed.conversationResume.sessionId, "the window shows the Session the lead launched on");
 
 /** The conversation the lead's Host runs, from the Host itself: a rehost
  * carries it over. (`dure ls` lists Sessions without asking their Hosts, so it
@@ -140,17 +141,30 @@ function hostConversation(current) {
   return identity?.conversation_id;
 }
 
+/** The Session the backend's published binding gives the lead. */
+function publishedSession(result) {
+  const authority = result?.publicationResult?.receipt?.authority?.authority;
+  assert.equal(result?.publicationResult?.receipt?.agentId, lead.agentId, `the rehost publishes the lead: ${JSON.stringify(result).slice(0, 2000)}`);
+  assert.ok(authority?.binding?.sessionId && authority.runtimeWorkspaceId, "the rehost publishes a binding");
+  return { sessionId: authority.binding.sessionId, workspaceId: authority.runtimeWorkspaceId };
+}
+
 // The backend rehosts the lead: a new Session runs the same conversation.
+// The workers must stay under the lead the backend recorded. Whether the
+// window moves the lead's own binding to the new Session is #1097's, so the
+// window's view is recorded, not required.
 const rehosts = [];
 async function rehost(step) {
   assert.equal(hostConversation(session), conversationId, `before rehost ${step}: the lead's Host runs its conversation`);
   const result = json("hmux", "rehost", "--name", `${projectName}/lead`, "--confirm-restart");
+  assert.equal(result.publication, "published", `rehost ${step} publishes the new binding`);
+  const to = publishedSession(result);
+  assert.notEqual(to.sessionId, session.sessionId, `rehost ${step} gives the lead a new Session`);
+  assert.equal(hostConversation(to), conversationId, `rehost ${step}: the new Session runs the same conversation`);
   mark(`rehosted-${step}`);
   const after = await receipt(`rehosted-${step}`);
-  assert.notEqual(after.leadSession.sessionId, session.sessionId, `rehost ${step} gives the lead a new Session`);
-  assert.equal(hostConversation(after.leadSession), conversationId, `rehost ${step}: the new Session runs the same conversation`);
-  rehosts.push({ step, result, from: session, to: after.leadSession, managers: after.managers, sources: after.sources });
-  session = after.leadSession;
+  rehosts.push({ step, from: session, to, window: after.leadSession, managers: after.managers, sources: after.sources });
+  session = to;
   return after;
 }
 await rehost(1);
@@ -159,7 +173,7 @@ await rehost(1);
 const workerNames = ["login-fix", "search-index", "release-notes"];
 const workers = workerNames.map((name) => run(name, "--parent", lead.agentId));
 for (const worker of workers) {
-  assert.deepEqual(worker.parent, session, `${worker.agentId}: the Run records the lead's current Session`);
+  assert.deepEqual(worker.parent, session, `${worker.agentId}: the Run records the Session the backend published for the lead`);
 }
 const agentIds = workers.map((worker) => worker.agentId);
 mark("runs-started.json", JSON.stringify({ leadAgentId: lead.agentId, agentIds }));
