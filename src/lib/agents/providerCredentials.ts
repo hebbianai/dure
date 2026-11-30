@@ -150,30 +150,3 @@ export function assertCredentialOverlayVersion(
 		);
 	}
 }
-
-export class ConversationIdentityRequiredError extends Error {
-	readonly code = "conversation_identity_required";
-
-	constructor(readonly provider: Provider) {
-		super(
-			`${PROVIDERS[provider].label} credential changes require an explicit current conversation id`,
-		);
-		this.name = "ConversationIdentityRequiredError";
-	}
-}
-
-/** A credential migration is stricter than an ordinary manual "continue".
- * It must never infer provider-native identity through `--last`. Any
- * per-process adapter qualifies (alias or overlay) — a running process never
- * changes its credential cache, so the restart + explicit id contract stays. */
-export function assertCredentialMigrationSupported(
-	provider: Provider,
-	conversationId: string | null | undefined,
-): asserts conversationId is string {
-	if (!providerSupportsAccountProfiles(provider)) {
-		throw new ProviderCredentialUnsupportedError(provider);
-	}
-	if (!conversationId?.trim()) {
-		throw new ConversationIdentityRequiredError(provider);
-	}
-}
