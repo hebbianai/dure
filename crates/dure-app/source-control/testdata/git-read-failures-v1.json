@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "comment": "The reader's own refusals, as the desktop reports them (`git_read:<code>`) and the diff pane and phone translate them. Read by reader.rs tests and src/lib/scm/diff/gitReadFailure.test.ts.",
+  "prefix": "git_read:",
+  "codes": ["reader_missing", "timed_out", "output_too_large", "reader_failed"]
+}
