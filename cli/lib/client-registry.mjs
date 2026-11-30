@@ -17,16 +17,36 @@ export function agentsInSession(registry, sessionId) {
   return registry.agents.filter((agent) => agent.sessionId === sessionId || agent.remoteTmux === sessionId);
 }
 
-/** The Agents a selector names. An exact Agent ID wins over names and
- * Session IDs. */
-export function selectAgents(registry, selector) {
-  if (!Array.isArray(registry?.agents)) return [];
-  const byId = registry.agents.filter((agent) => agent.id === selector);
-  return byId.length ? byId : matchingAgents(registry, selector);
+/** An Agent as `project/name`, or its name alone when it has no project. */
+export function qualifiedAgentName(agent) {
+  return agent.project ? `${agent.project}/${agentDisplayName(agent)}` : agentDisplayName(agent);
 }
 
-/** Names select a presentation record, not runtime identity or liveness. */
-export function matchingAgents(registry, query) {
+/** The refusal of a name that selects several Agents. The candidates come
+ * first and the refusal last, so the final line alone never reads as the
+ * Agent that was selected. */
+export function ambiguousAgentsMessage(query, matches) {
+  return [
+    `'${query}' matches multiple Agents:`,
+    ...matches.map((agent) => `  ${qualifiedAgentName(agent)} (${agent.sessionId})`),
+    "No Agent was selected. Name one as project/name or by its Session ID.",
+  ].join("\n");
+}
+
+/** The Agents a selector names. An exact Agent ID wins over names and
+ * Session IDs; `scope` narrows a shared name as matchingAgents does. */
+export function selectAgents(registry, selector, scope) {
+  if (!Array.isArray(registry?.agents)) return [];
+  const byId = registry.agents.filter((agent) => agent.id === selector);
+  return byId.length ? byId : matchingAgents(registry, selector, scope);
+}
+
+/** Names select a presentation record, not runtime identity or liveness.
+ * With `callerSessionId`, a name that several Agents share selects the one
+ * in the caller's own project when exactly one there has it, as if the
+ * caller had written project/name. The caller is the one registered Agent
+ * whose Session that is; otherwise every match stays. */
+export function matchingAgents(registry, query, { callerSessionId } = {}) {
   if (!query || !Array.isArray(registry?.agents)) return [];
   // A display name can contain a slash; exact full-name matches come first.
   let matches = registry.agents.filter(
@@ -44,7 +64,16 @@ export function matchingAgents(registry, query) {
   if (matches.length === 0) {
     matches = registry.agents.filter((agent) => agent.sessionId === query);
   }
-  return matches;
+  return inCallerProject(registry, matches, callerSessionId);
+}
+
+function inCallerProject(registry, matches, callerSessionId) {
+  if (matches.length < 2) return matches;
+  const callers = agentsInSession(registry, callerSessionId);
+  const project = callers.length === 1 ? callers[0].project : undefined;
+  if (typeof project !== "string" || !project) return matches;
+  const own = matches.filter((agent) => agent.project === project);
+  return own.length === 1 ? own : matches;
 }
 
 export function loadSessionClientProjection({
