@@ -117,6 +117,18 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
 }
 
 /**
+ * What the chat says above its composer about what the agent raised: a
+ * question or a dialog it asks in the terminal, which holds the message on
+ * the phone (`asking`), or a turn that ended on an error, which is still news
+ * though the composer sends (`error`).
+ */
+export function attentionNotice(runtime: AgentRuntimeState | undefined): "asking" | "error" | undefined {
+  if (runtime?.lifecycle !== "running") return undefined;
+  if (runtime.attention === "error") return "error";
+  return agentReadiness(runtime) === "attention" ? "asking" : undefined;
+}
+
+/**
  * When a prompt from the phone goes to the agent (#863), mirroring the Host's
  * admission: at an idle prompt, or during a turn when the computer asks the
  * Host to take it then (`whileWorking`, the catalog's `prompt_while_working`)

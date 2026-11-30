@@ -3,6 +3,7 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import {
   agentReadiness,
   applyTranscriptAnswer,
+  attentionNotice,
   approvalAnswerProblem,
   approvalButtons,
   CHAT_TRANSCRIPT_LIMIT,
@@ -139,6 +140,18 @@ describe("agentReadiness", () => {
     expect(agentReadiness(failed)).toBe("idle");
     expect(promptAdmission(failed, { whileWorking: false, unseen: false })).toBe("idle");
     expect(agentReadiness(runtime({ attention: "error", programStatus: "blocked" }))).toBe("attention");
+  });
+
+  it("says what the agent raised above the composer, a failed turn included", () => {
+    expect(attentionNotice(runtime({ attention: "error" }))).toBe("error");
+    expect(attentionNotice(runtime({ attention: "error", programStatus: "blocked" }))).toBe("error");
+    expect(attentionNotice(runtime({ attention: "approval_required" }))).toBe("asking");
+    expect(attentionNotice(runtime({ attention: "input_required" }))).toBe("asking");
+    expect(attentionNotice(runtime({ programStatus: "blocked" }))).toBe("asking");
+    expect(attentionNotice(runtime())).toBeUndefined();
+    expect(attentionNotice(runtime({ activity: "working" }))).toBeUndefined();
+    expect(attentionNotice(runtime({ lifecycle: "exited" }))).toBeUndefined();
+    expect(attentionNotice(undefined)).toBeUndefined();
   });
 
   it("sends at once only when the agent takes it with nothing queued", () => {

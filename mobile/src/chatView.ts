@@ -49,6 +49,7 @@ import {
 import {
   type ApprovalAnswer,
   agentReadiness,
+  attentionNotice,
   applyTranscriptAnswer,
   approvalAnswerProblem,
   approvalButtons,
@@ -571,11 +572,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintAttention = () => {
     paintApproval();
-    // A failed turn is still news beside a composer that sends.
-    const showing = (readiness() === "attention" || runtime?.attention === "error") && approval.hidden;
-    attention.hidden = !showing;
-    attentionText.textContent = runtime?.attention === "error"
-      ? t("chat.attention.error") : t("chat.attention.asking");
+    const notice = attentionNotice(runtime);
+    attention.hidden = notice === undefined || !approval.hidden;
+    attentionText.textContent = notice === "error" ? t("chat.attention.error") : t("chat.attention.asking");
   };
 
   const paintComposer = () => {
