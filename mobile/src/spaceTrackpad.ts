@@ -99,7 +99,7 @@ export const PAD_COLS = 81;
  * Ideographic space: one full em wide, so a cell is as tall as it is wide, and
  * nothing to see if the field is ever visible.
  */
-export const PAD_CHAR = "　";
+const PAD_CHAR = "　";
 /** The pad's text, as the field holds it. */
 export const PAD_TEXT = Array.from({ length: PAD_ROWS }, () => PAD_CHAR.repeat(PAD_COLS)).join("\n");
 /** Caret offset of the centre cell. */
@@ -112,7 +112,7 @@ export const GESTURE_GAP_MS = 400;
  * settles at two and a half cells of memory: one stray sideways cell does not
  * turn a vertical run, two in a row do.
  */
-export const RECENT_DECAY = 0.6;
+const RECENT_DECAY = 0.6;
 /** Cells of travel along the axis per step of gain. */
 export const GAIN_STEP = 8;
 export const MAX_GAIN = 3;
@@ -123,7 +123,7 @@ export const FAST_GAIN = 2;
  * being placed (focus, a tap on the field) — and it is re-centred, not sent.
  * A phone's width in cells, so no drag inside the box can reach it.
  */
-export const MAX_CELLS_PER_MOVE = 24;
+const MAX_CELLS_PER_MOVE = 24;
 /**
  * The first move of a drag that is this far from where the caret rested is
  * the floating cursor being *put down* somewhere else, not a finger crossing
@@ -137,7 +137,7 @@ export const PLACEMENT_CELLS = 3;
  * floating cursor without dispatching it — nothing on this phone has proved
  * it does, and a missed move here is the whole gesture doing nothing.
  */
-export const POLL_MS = 50;
+const POLL_MS = 50;
 /** So a single event cannot flood the session. */
 export const MAX_PRESSES_PER_MOVE = 40;
 /** This close to the pad's border the caret is brought back to the middle. */
@@ -148,7 +148,7 @@ export const DRAG_ATTRIBUTE = "data-space-drag";
  * A finger held past the box's edge repeats one cell this often at gain 1.
  * The gain divides it.
  */
-export const EDGE_REPEAT_MS = 180;
+const EDGE_REPEAT_MS = 180;
 /** The pad's cell, in CSS pixels, when the stylesheet cannot be asked. */
 const DEFAULT_CELL = 16;
 

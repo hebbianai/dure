@@ -108,6 +108,7 @@ impl StoreState {
                 description_markdown,
                 revision: Revision::INITIAL,
                 created_at_ms: now_ms,
+                sender: None,
             },
             purpose: MessagePurpose::Update,
         };

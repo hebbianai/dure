@@ -6,7 +6,6 @@ import {
   ClaudeStructuredRuntimeBundleError,
   claudeStructuredRuntimeArguments,
   resolveBundledClaudeStructuredRuntime,
-  sameClaudeStructuredRuntimePayload,
 } from "../cli/lib/claude-structured-runtime.mjs";
 
 const temporaryRoots = [];
@@ -105,7 +104,7 @@ describe("bundled Claude structured runtime", () => {
     expect(fs.statSync(runtime.runtimeRoot).mode & 0o077).toBe(0);
   });
 
-  it("compares runtime payloads independently of their install path", () => {
+  it("digests runtime payloads independently of their install path", () => {
     const firstRoot = temporaryRoot();
     const secondRoot = temporaryRoot();
     const firstBundle = writeBundle(firstRoot);
@@ -121,7 +120,7 @@ describe("bundled Claude structured runtime", () => {
       appRoot: path.join(secondRoot, "dure"),
       cliScriptPath: secondBundle.cliScriptPath,
     });
-    expect(sameClaudeStructuredRuntimePayload(first, copied)).toBe(true);
+    expect(copied.payloadDigest).toBe(first.payloadDigest);
 
     fs.appendFileSync(
       path.join(secondBundle.driverRoot, "runtime-helper.mjs"),
@@ -131,9 +130,7 @@ describe("bundled Claude structured runtime", () => {
       appRoot: path.join(secondRoot, "dure"),
       cliScriptPath: secondBundle.cliScriptPath,
     });
-    expect(sameClaudeStructuredRuntimePayload(first, updated)).toBe(false);
-    expect(sameClaudeStructuredRuntimePayload(null, null)).toBe(true);
-    expect(sameClaudeStructuredRuntimePayload(first, null)).toBe(false);
+    expect(updated.payloadDigest).not.toBe(first.payloadDigest);
 
     const relayUpdatedBundle = writeBundle(temporaryRoot());
     const relayUpdatedRoot = path.resolve(
@@ -151,7 +148,7 @@ describe("bundled Claude structured runtime", () => {
       appRoot: relayUpdatedRoot,
       cliScriptPath: relayUpdatedBundle.cliScriptPath,
     });
-    expect(sameClaudeStructuredRuntimePayload(first, relayUpdated)).toBe(false);
+    expect(relayUpdated.payloadDigest).not.toBe(first.payloadDigest);
   });
 
   it("keeps source checkouts without a bundled driver terminal-only", () => {

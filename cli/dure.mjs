@@ -4432,7 +4432,9 @@ Options:
   --backend ID      Use a specific backend profile
   --json            Output structured JSON instead of formatted text
 
-The transcript includes conversation turns, agent responses, and tool calls.
+The transcript includes conversation turns, agent responses, and tool calls. A chat
+session that did not end cleanly shows as "Session ended" with its exit status or the
+reason Dure ended it.
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
 Backend transcripts use the agent's backend profile unless --backend is specified.`;
 
@@ -4945,7 +4947,7 @@ async function main() {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
         const backend = await sendTargetBackend(agent);
-        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle });
+        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
       sendDelivery: async (agent) => {
         const [{ sendTargetDelivery }, { performBackendProfileRequest }] = await Promise.all([

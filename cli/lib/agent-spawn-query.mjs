@@ -18,22 +18,23 @@ import {
   worktreeDirectoryName,
 } from "./contracts/agent-spawn-worktree.mjs";
 
-export const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
-export const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
+const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
+const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
 export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = 185_000;
 // Preview and status are reads; apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
-export const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
+const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
 export const MAX_AGENT_SPAWN_APPLY_DEADLINE_MS = 300_000;
-export const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
-export const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
+const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
+const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
   "agent_spawn.presentation_project.v1";
 export const AGENT_SPAWN_PARENT_LINK_CAPABILITY = "agent_spawn.parent_link.v1";
 export const AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY =
   "agent_spawn.conversation_observation.v1";
 export const AGENT_SPAWN_PARENT_AGENT_CAPABILITY = "agent_spawn.parent_agent.v1";
 export const AGENT_SPAWN_SEND_DELIVERY_CAPABILITY = "agent_spawn.send_delivery.v1";
+const AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY = "agent_spawn.existing_checkout_path.v1";
 /** How dure send may reach a Run's Agent (send-delivery.mjs). */
 export const AGENT_SPAWN_SEND_DELIVERIES = Object.freeze(["inbox"]);
 
@@ -904,10 +905,6 @@ function workspaceProjection(plan, evidence) {
     : null;
 }
 
-export function agentSpawnWorkspaceProjection(plan, evidence) {
-  return agentSpawnLaunchProjection(plan, evidence)?.workspace ?? null;
-}
-
 export function agentSpawnLaunchProjection(plan, evidence) {
   if (
     !validPlan(plan) ||
@@ -1095,6 +1092,11 @@ function previewRequestMatches(plan, expectedRequest) {
   if (expected.worktree?.kind === "existing_checkout" && actual.worktree?.kind === "existing_checkout") {
     if (JSON.stringify(canonicalJson(expected.worktree.reference)) !==
         JSON.stringify(canonicalJson(selectedCheckoutReference(actual.worktree)))) return false;
+    expected.worktree = actual.worktree;
+  }
+  // The backend owns the folder's canonical form and observes its checkout,
+  // as it resolves a dedicated worktree's base commit.
+  if (expected.worktree?.kind === "existing_checkout_path" && actual.worktree?.kind === "existing_checkout") {
     expected.worktree = actual.worktree;
   }
   if (
@@ -1454,6 +1456,9 @@ export async function collectAgentSpawnQuery({
               ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
               ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
               ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
+              ...(request.worktree.kind === "existing_checkout_path"
+                ? [AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY]
+                : []),
             ]
           : [`agent_spawn.${action}`],
         body: action === "preview"

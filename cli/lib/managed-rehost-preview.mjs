@@ -3,11 +3,13 @@ import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import {
   classifySourceSession, hostAbsentOperationId, readSourceSession, supportsHostAbsentStart,
 } from "./managed-rehost-source-host.mjs";
 import { collectManagedRehostStatus, observeManagedRehostSource } from "./managed-rehost-status.mjs";
 import {
+  agentConversationResumeArgs,
   agentRuntimeChatBinding,
   agentRuntimeRepairTarget,
   agentRuntimeRestartableClosedSource,
@@ -254,14 +256,12 @@ export async function collectManagedRehostPreview({
   });
   if (hostAbsent?.missing) {
     // Without its record Hmux can neither stop nor replace the source.
-    const providerId = observation.receipt?.providerId;
+    const resume = agentConversationResumeArgs(hostAbsent.conversationId, observation.projectionContext);
     return failure({ code: "rehost_source_session_missing",
       message: `Hmux has no record of this Agent's session ${sourceSessionId} in workspace ${sourceWorkspaceId}, ` +
         "so it cannot be restarted in place. Nothing was started." +
-        (hostAbsent.conversationId && providerId
-          ? ` Continue its conversation in a new Agent with dure runs resume --conversation ${hostAbsent.conversationId} ` +
-            `--provider ${providerId}.`
-          : "") }, { agentId, observation });
+        (resume ? ` Continue its conversation in a new Agent with ${dureCommandLine(resume)}` : "") },
+    { agentId, observation });
   }
   if (hostAbsent && !hostAbsent.conversationId) {
     return failure({ code: "rehost_conversation_unknown",
@@ -301,10 +301,6 @@ export async function collectManagedRehostPreview({
   };
 }
 
-/** Quote every token: names and backend identity must never become shell syntax. */
-export const rehostCommandLine = (args) =>
-  "dure " + args.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
-
 /** Recoveries the backend runs, by continuation kind: what it recovers, what
  * the command does, and the command's label. `transition` recoveries apply
  * one revision-fenced runtime switch. Native rehost has none of these. */
@@ -342,19 +338,19 @@ export function formatManagedRecoveryCommands(continuation) {
           : continuation.sourceHost === "absent"
             ? `This Agent's Hmux Host is gone, for example after a reboot. The restart starts a replacement on conversation ${continuation.expectedConversationId} once Hmux proves the old Host is gone; it never contacts that Host.`
             : "Retain these exact commands for this attempt; another name request proposes a different operation.",
-    ...(continuation.finish ? [`Finish: ${rehostCommandLine(continuation.finish)}`] : []),
+    ...(continuation.finish ? [`Finish: ${dureCommandLine(continuation.finish)}`] : []),
     // A held operation's start is its retry; print it once.
-    ...(held ? [] : [`${backend?.label ?? "Start"}: ${rehostCommandLine(continuation.start)}`]),
-    `Status: ${rehostCommandLine(continuation.status)}`,
-    `Retry the original request after inspection: ${rehostCommandLine(continuation.retry)}`,
-    ...(continuation.publish ? [`Publish: ${rehostCommandLine(continuation.publish)}`] : []),
+    ...(held ? [] : [`${backend?.label ?? "Start"}: ${dureCommandLine(continuation.start)}`]),
+    `Status: ${dureCommandLine(continuation.status)}`,
+    `Retry the original request after inspection: ${dureCommandLine(continuation.retry)}`,
+    ...(continuation.publish ? [`Publish: ${dureCommandLine(continuation.publish)}`] : []),
   ];
 }
 
 export function formatNameCandidates(candidates = []) {
   return candidates.flatMap((candidate) => [
     `  ${candidate.agentId}\t${candidate.name}\t${candidate.project ?? "-"}\t${candidate.providerId ?? "-"}\t${candidate.sessionId ?? "-"}`,
-    `    ${rehostCommandLine(candidate.retry)}`,
+    `    ${dureCommandLine(candidate.retry)}`,
   ]);
 }
 

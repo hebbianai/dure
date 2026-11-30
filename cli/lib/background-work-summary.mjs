@@ -7,7 +7,7 @@ import { record } from "./contracts/wire-validation.mjs";
  * descriptions and schedules, never commands or prompts, so they are bounded
  * and stripped of control characters here at the boundary. A malformed
  * summary is dropped whole. */
-export const MAX_BACKGROUND_WORK_ITEMS = 16;
+const MAX_BACKGROUND_WORK_ITEMS = 16;
 const MAX_LABEL_LENGTH = 120;
 const ID = /^[\w.:+-]{1,128}$/;
 const KINDS = ["subagent", "workflow", "shell", "monitor"];

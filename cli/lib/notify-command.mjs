@@ -1,11 +1,11 @@
 import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
 
-export const NOTIFY_CAPABILITY = "agent.notify_v1";
+const NOTIFY_CAPABILITY = "agent.notify_v1";
 const MAX_CODE_POINTS = 280;
 const MAX_SESSION_ID_LENGTH = 512;
 
-export const NOTIFY_HELP = `dure notify <message...> [--json]
+const NOTIFY_HELP = `dure notify <message...> [--json]
 
 Show the person one short message as a desktop notification from the running
 Dure app on this computer. Inside an agent's pane it is titled with that agent
@@ -24,7 +24,7 @@ off, rate limited, failed, or no running app), 2 for a usage error.
 
 /** The app's admission rules, checked first so a mistake is reported at
  *  once. The app applies them again and its answer is the one that counts. */
-export function noticeTextProblem(text) {
+function noticeTextProblem(text) {
   const characters = [...text];
   if (text.trim() === "") return { reason: "empty", message: "The message is empty." };
   if (characters.length > MAX_CODE_POINTS) {
@@ -59,7 +59,7 @@ function surface({ status, reason }) {
 }
 
 /** One line for a person reading the terminal. */
-export function describeNotifyReceipt(receipt) {
+function describeNotifyReceipt(receipt) {
   if (receipt.status === "rate_limited") {
     const seconds = Math.max(1, Math.ceil((receipt.retryAfterMs ?? 0) / 1000));
     return `Rate limited; nothing was shown. Try again in ${seconds} s.`;

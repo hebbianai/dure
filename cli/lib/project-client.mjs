@@ -6,11 +6,11 @@ import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs"
 import { validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 
-export const PROJECT_CLIENT_SCHEMA_VERSION = 1;
-export const DEFAULT_PROJECT_COMMAND_DEADLINE_MS = 2_500;
-export const MAX_PROJECT_COMMAND_DEADLINE_MS = 10_000;
-export const MAX_PROJECT_COMMAND_ITEMS = 128;
-export const MAX_PROJECT_COMMAND_OUTPUT_BYTES = 256 * 1024;
+const PROJECT_CLIENT_SCHEMA_VERSION = 1;
+const DEFAULT_PROJECT_COMMAND_DEADLINE_MS = 2_500;
+const MAX_PROJECT_COMMAND_DEADLINE_MS = 10_000;
+const MAX_PROJECT_COMMAND_ITEMS = 128;
+const MAX_PROJECT_COMMAND_OUTPUT_BYTES = 256 * 1024;
 
 const ROOT_IDENTITY = /^root_[a-f0-9]{32}$/;
 const REPOSITORY_IDENTITY = /^repo_[a-f0-9]{32}$/;

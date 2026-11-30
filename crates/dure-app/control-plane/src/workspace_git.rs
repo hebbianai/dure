@@ -20,7 +20,10 @@ use destination::dedicated_path;
 use destination::{
     ensure_worktree_root, prepare_workspace_destination, resolve_workspace_destination,
 };
-pub(crate) use existing_checkout::capture_existing_checkout;
+pub(crate) use existing_checkout::{
+    capture_existing_checkout, capture_existing_checkout_at, frozen_checkout_reference,
+    frozen_checkout_root_is,
+};
 use process::{git_output, git_output_bound};
 
 #[derive(Clone, Debug)]

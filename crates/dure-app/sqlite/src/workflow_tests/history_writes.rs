@@ -45,6 +45,7 @@ fn worker_update(context: &DispatchContextReceipt, index: usize) -> OpenInteract
             },
             purpose: MessagePurpose::Update,
         },
+        sender: None,
     }
 }
 

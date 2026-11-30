@@ -17,7 +17,7 @@ import { listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
 import { ACTION_REQUIRED_CHILD_STATES, SETTLED_CHILD_STATES, childrenObserver } from "./run-children.mjs";
 
-export const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
+const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
   dure wait <agent-or-session> [--workspace ID] [--after-turn N --terminal-epoch ID]
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]

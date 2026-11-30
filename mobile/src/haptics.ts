@@ -6,7 +6,7 @@
  * (or fail on it) merely by drawing a key.
  */
 
-export type ImpactStyle = "light" | "medium" | "heavy" | "soft" | "rigid";
+type ImpactStyle = "light" | "medium" | "heavy" | "soft" | "rigid";
 /** The plugin's `impactFeedback`, or a fake standing in for it. */
 export type Impact = (style: ImpactStyle) => Promise<unknown>;
 

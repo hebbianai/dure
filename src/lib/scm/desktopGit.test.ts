@@ -184,7 +184,7 @@ describe("the git commands each verb runs", () => {
 			{ amend: true },
 			[
 				["add", "-A"],
-				["commit", "--amend"],
+				["commit", "--amend", "--no-edit"],
 			],
 		],
 		[
@@ -295,6 +295,26 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		expect(git(root, "show", "--name-only", "--format=", "HEAD")).toBe("a.txt");
 		expect(git(root, "status", "--porcelain")).toBe("?? loose.txt");
 	});
+
+	it.each([
+		["with no editor", null],
+		["without running the configured editor", "false"],
+	] as const)(
+		"amends every change and keeps the commit's message %s",
+		async (_name, editor) => {
+			const { root } = repository();
+			if (editor) git(root, "config", "core.editor", editor);
+			writeFileSync(join(root, "a.txt"), "after\n");
+			writeFileSync(join(root, "new.txt"), "new\n");
+
+			const result = await commitChanges(project(root), { amend: true });
+
+			expect(gitFailure(result)).toBeNull();
+			expect(git(root, "log", "--format=%s")).toBe("base");
+			expect(git(root, "show", "HEAD:a.txt")).toBe("after");
+			expect(git(root, "status", "--porcelain")).toBe("");
+		},
+	);
 
 	it("amends with a new message and signs it off", async () => {
 		const { root } = repository();

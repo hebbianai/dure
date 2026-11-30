@@ -7,7 +7,7 @@ import {
   validSpawnParentAgent,
 } from "./agent-spawn-query.mjs";
 
-export class RunParentError extends Error {
+class RunParentError extends Error {
   constructor(code, message) {
     super(message);
     this.name = "RunParentError";
@@ -39,7 +39,7 @@ export function callerParent(environment = process.env) {
 }
 
 /** Whether the backend records this parent: a Session link, or an Agent. */
-export function backendSupportsParentLink(backend, parent) {
+function backendSupportsParentLink(backend, parent) {
   const capability = validSpawnParentAgent(parent)
     ? AGENT_SPAWN_PARENT_AGENT_CAPABILITY
     : AGENT_SPAWN_PARENT_LINK_CAPABILITY;

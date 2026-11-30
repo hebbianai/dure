@@ -18,6 +18,8 @@ pub const MAX_AUDIENCE_MEMBERS: usize = 64;
 pub const MAX_ROLES_PER_PARTICIPANT: usize = 16;
 pub const MAX_CAPABILITIES_PER_PARTICIPANT: usize = 16;
 pub const MAX_SELECT_OPTIONS: usize = 64;
+/// A sender's label is at most 64 characters of up to four bytes each.
+pub const MAX_SENDER_LABEL_BYTES: usize = 256;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidationError {
@@ -92,6 +94,7 @@ bounded_reference!(RunnerInstanceRef, "session.runnerInstance");
 bounded_reference!(ChannelEpochRef, "session.channelEpoch");
 bounded_reference!(HostInstanceRef, "session.hostInstanceId");
 bounded_reference!(TerminalEpochRef, "session.terminalEpoch");
+bounded_reference!(SenderAgentRef, "sender.agent");
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -659,6 +662,35 @@ pub enum DecisionState {
     Answered { receipt: AnswerRecord },
 }
 
+/// Who an interaction was sent for, as the hosting service recorded it. The
+/// author stays the participant the inbox addresses. `agent` is the Agent the
+/// service resolved from the Session the sender reported, never a value a
+/// request names; `label` is the sender's own text. Neither is an
+/// authenticated identity: a process can report any Session.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionSender {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<SenderAgentRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl InteractionSender {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.agent.is_none() && self.label.is_none() {
+            return Err(invalid("sender", "empty"));
+        }
+        if let Some(agent) = &self.agent {
+            agent.validate()?;
+        }
+        if let Some(label) = &self.label {
+            validate_plain_text("sender.label", label, MAX_SENDER_LABEL_BYTES, false)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionCommon {
@@ -670,6 +702,8 @@ pub struct InteractionCommon {
     pub description_markdown: String,
     pub revision: Revision,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<InteractionSender>,
 }
 
 impl InteractionCommon {
@@ -682,6 +716,9 @@ impl InteractionCommon {
         validate_plain_text("title", &self.title, MAX_TITLE_BYTES, false)?;
         validate_markdown("descriptionMarkdown", &self.description_markdown)?;
         validate_timestamp("createdAtMs", self.created_at_ms)?;
+        if let Some(sender) = &self.sender {
+            sender.validate()?;
+        }
         Ok(())
     }
 }
@@ -710,6 +747,32 @@ impl InteractionRecord {
         match self {
             Self::Message { common, .. } | Self::Decision { common, .. } => common,
         }
+    }
+
+    /// Whether this Message repeats `earlier`: the same sender, with an Agent
+    /// the service resolved from its Session, sent the same title and body to
+    /// the same Dispatch. A sender with a label alone never repeats.
+    pub fn repeats(&self, earlier: &Self) -> bool {
+        let (
+            Self::Message { common, purpose },
+            Self::Message {
+                common: earlier_common,
+                purpose: earlier_purpose,
+            },
+        ) = (self, earlier)
+        else {
+            return false;
+        };
+        common
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.agent.is_some())
+            && common.sender == earlier_common.sender
+            && common.id != earlier_common.id
+            && purpose == earlier_purpose
+            && common.target == earlier_common.target
+            && common.title == earlier_common.title
+            && common.description_markdown == earlier_common.description_markdown
     }
 
     pub fn validate(&self) -> Result<(), ValidationError> {

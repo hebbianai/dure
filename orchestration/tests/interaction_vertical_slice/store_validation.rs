@@ -25,6 +25,7 @@ fn worker_update(context: &DispatchContextReceipt, id: &str) -> OpenInteractionR
             },
             purpose: MessagePurpose::Update,
         },
+        sender: None,
     }
 }
 

@@ -49,15 +49,15 @@ export function gitFailure(result: ExecResult): string | null {
 	return (result.stderr || result.stdout).trim() || `exit ${result.code}`;
 }
 
-export interface CommitRequest {
-	/** Left out only by an amend, which then asks for an editor the app does
-	 *  not have (#1085). */
-	message?: string;
+export type CommitRequest = {
 	/** Stage every change (`add -A`) first. Defaults to true. */
 	stageAll?: boolean;
-	amend?: boolean;
 	signoff?: boolean;
-}
+} & (
+	| { amend?: false; message: string }
+	/** An amend with no message keeps the commit's own. */
+	| { amend: true; message?: string }
+);
 
 /** Commit, staging every change first unless told otherwise. */
 export async function commitChanges(
@@ -70,7 +70,10 @@ export async function commitChanges(
 	const args = ["commit"];
 	if (amend) args.push("--amend");
 	if (signoff) args.push("--signoff");
-	if (message !== undefined) args.push("-m", message);
+	// git runs here with no terminal, so it must never be asked to open an
+	// editor for the message: with none it fails, and a configured one would
+	// block the command until closed (#1085).
+	args.push(...(message === undefined ? ["--no-edit"] : ["-m", message]));
 	return gitExec(project, args);
 }
 

@@ -28,10 +28,7 @@ export interface HubAgentSettingDispatch {
 /**
  * Why a setting was not applied. Mirrors `AgentSettingRefusal`; a reason a
  * newer desktop adds reaches this side as `unknown`. The phone words each
- * one (`mobile/src/agentSettings.ts`), outside this project's unused-export
- * scan.
- *
- * @public
+ * one (`mobile/src/agentSettings.ts`).
  */
 export type HubAgentSettingRefusal =
 	| "invalid_request"

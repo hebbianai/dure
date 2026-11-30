@@ -21,6 +21,12 @@ pub(super) enum AgentSpawnPreviewWorktree {
     ExistingCheckout {
         reference: GitCheckoutReferenceV1,
     },
+    /// An existing linked worktree named only by its root folder, as the CLI,
+    /// which does not observe Git, names it. The plan freezes the backend's
+    /// observation of it exactly as it freezes a reference selection.
+    ExistingCheckoutPath {
+        path: String,
+    },
 }
 
 fn deserialize_optional_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -38,33 +44,32 @@ pub(super) async fn normalize_agent_spawn_worktree(
 ) -> Result<AgentSpawnWorktreePolicyV1, String> {
     match worktree {
         AgentSpawnPreviewWorktree::ProjectRoot => Ok(AgentSpawnWorktreePolicyV1::ProjectRoot),
+        // Recover the admitted observation from the same durable journal.
+        // Re-observing Git here would reject ordinary edits on a retry or
+        // silently select a new incarnation at the same path.
         AgentSpawnPreviewWorktree::ExistingCheckout { reference } => {
-            // Recover the admitted observation from the same durable journal.
-            // Re-observing Git here would reject ordinary edits on a retry or
-            // silently select a new incarnation at the same path.
-            if let Some(receipt) = state
-                .store
-                .agent_spawn_receipt_by_idempotency_key(idempotency_key)
-                .await
-                .map_err(agent_spawn_support::store_error)?
-            {
-                let policy = receipt.plan.request.worktree;
-                if let AgentSpawnWorktreePolicyV1::ExistingCheckout {
-                    instance,
-                    branch,
-                    base_commit_sha,
-                } = &policy
-                    && reference.canonical_path == instance.canonical_path
-                    && reference.git_common_dir == instance.git_common_dir
-                    && reference.git_dir == instance.git_dir
-                    && reference.branch == *branch
-                    && reference.head == *base_commit_sha
+            match planned_worktree(state, idempotency_key).await? {
+                Some(policy)
+                    if workspace_git::frozen_checkout_reference(&policy).as_ref()
+                        == Some(&reference) =>
                 {
-                    return Ok(policy);
+                    Ok(policy)
                 }
-                return Err("agent_spawn_idempotency_conflict".into());
+                Some(_) => Err("agent_spawn_idempotency_conflict".into()),
+                None => workspace_git::capture_existing_checkout(project.root(), reference).await,
             }
-            workspace_git::capture_existing_checkout(project.root(), reference).await
+        }
+        AgentSpawnPreviewWorktree::ExistingCheckoutPath { path } => {
+            if !valid_project_path(&path) {
+                return Err("agent_spawn_request_invalid".into());
+            }
+            match planned_worktree(state, idempotency_key).await? {
+                Some(policy) if workspace_git::frozen_checkout_root_is(&policy, &path) => {
+                    Ok(policy)
+                }
+                Some(_) => Err("agent_spawn_idempotency_conflict".into()),
+                None => workspace_git::capture_existing_checkout_at(project.root(), &path).await,
+            }
         }
         AgentSpawnPreviewWorktree::Dedicated {
             base_commit_sha,
@@ -130,4 +135,17 @@ pub(super) async fn normalize_agent_spawn_worktree(
             })
         }
     }
+}
+
+/// The worktree an earlier preview under this idempotency key planned.
+async fn planned_worktree(
+    state: &ServiceState,
+    idempotency_key: &str,
+) -> Result<Option<AgentSpawnWorktreePolicyV1>, String> {
+    Ok(state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(idempotency_key)
+        .await
+        .map_err(agent_spawn_support::store_error)?
+        .map(|receipt| receipt.plan.request.worktree))
 }

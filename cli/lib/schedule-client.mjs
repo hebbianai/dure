@@ -10,12 +10,12 @@ import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDU
 // A schedule that records the interface its runs start on (`native_cli`).
 const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_preference_v1";
 
-export const SCHEDULE_CLIENT_SCHEMA_VERSION = 1;
-export const DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS = 2_500;
-export const MAX_SCHEDULE_COMMAND_DEADLINE_MS = 10_000;
-export const MAX_SCHEDULE_ITEMS = 128;
+const SCHEDULE_CLIENT_SCHEMA_VERSION = 1;
+const DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS = 2_500;
+const MAX_SCHEDULE_COMMAND_DEADLINE_MS = 10_000;
+const MAX_SCHEDULE_ITEMS = 128;
 export const MAX_SCHEDULE_OCCURRENCES = 256;
-export const MAX_SCHEDULE_OUTPUT_BYTES = 256 * 1024;
+const MAX_SCHEDULE_OUTPUT_BYTES = 256 * 1024;
 
 const PERMISSION_MODES = new Set(["default", "skip_permissions"]);
 const LAUNCH_STATES = new Set(["pending", "started", "failed"]);

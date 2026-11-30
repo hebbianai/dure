@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { collectManagedRehostNamed, MANAGED_REHOST_RUNNING_GUIDANCE } from "./managed-rehost-named.mjs";
-import { formatManagedRecoveryCommands, rehostCommandLine } from "./managed-rehost-preview.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
+import { formatManagedRecoveryCommands } from "./managed-rehost-preview.mjs";
 import { nativeTargetExited } from "./managed-rehost-source-host.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage } from "./registered-account-profiles.mjs";
 import { agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason } from "./contracts/agent-runtime.mjs";
@@ -122,7 +123,7 @@ function restartLines(report) {
   return report.state === "running"
     ? [MANAGED_REHOST_RUNNING_GUIDANCE, ...formatManagedRecoveryCommands(report.restart.continuation)]
     : ["The provider exited as it started on the new account, and nothing is running now.",
-      `Resume: ${rehostCommandLine(report.continuation.resume)}`];
+      `Resume: ${dureCommandLine(report.continuation.resume)}`];
 }
 
 /** What a preview's Apply does to its source, by `report.source`. */
@@ -141,12 +142,12 @@ export function formatRunAccountSwitch(report) {
     ...(report.error ? [`${refusalLabel(report.error)}: ${report.error.message ?? "Account switch failed"}`] : []),
     ...(report.restart ? restartLines(report) : []),
     ...(report.continuation?.resume && !report.restart ? [
-      `Resume: ${rehostCommandLine(report.continuation.resume)}`,
-      `Status: ${rehostCommandLine(report.continuation.status)}`,
+      `Resume: ${dureCommandLine(report.continuation.resume)}`,
+      `Status: ${dureCommandLine(report.continuation.status)}`,
     ] : []),
     ...(report.continuation && !report.continuation.resume && !report.restart ? [
-      `${report.state === "preview" ? "Apply" : "Retry"}: ${rehostCommandLine(report.continuation.start)}`,
-      `Status: ${rehostCommandLine(report.continuation.status)}`,
+      `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.start)}`,
+      `Status: ${dureCommandLine(report.continuation.status)}`,
       report.state === "refused"
         ? "Retry this exact command once the session is idle; do not repeat a name-based switch."
         : "After an uncertain response, inspect status and retain the exact retry command; do not repeat a name-based switch.",

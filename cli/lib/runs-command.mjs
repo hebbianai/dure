@@ -23,8 +23,8 @@ export const RUNS_HELP = `Usage:
   dure runs show <agent-id|operation-id|name> [--backend ID] [--json]
   dure runs open <agent-id|operation-id|name> --space ID [--backend ID] [--json]
   dure runs resume <agent-id|operation-id|name> [--confirm-restart] [--backend ID] [--json]
-  dure runs resume --conversation ID --provider ID [--project ID | --path PATH] [--name NAME]
-                   [--account ACCOUNT_ID|default] [--idempotency-key KEY]
+  dure runs resume --conversation ID --provider ID [--project ID | --path PATH] [--worktree PATH]
+                   [--name NAME] [--account ACCOUNT_ID|default] [--idempotency-key KEY]
                    [--confirm-restart] [--backend ID] [--json]
   dure runs move <agent-id|operation-id|name> --project ID [--backend ID] [--json]
   dure runs move <agent-id> --project ID --move-plan PLAN --confirm-restart [--backend ID] [--json]
@@ -88,12 +88,15 @@ Resume --conversation starts a new Agent on an exact provider conversation when
 no Agent the backend holds can resume it, for example after the Agent was removed.
 --provider names the provider that owns the conversation. --project or --path
 selects the registered project; without either the current directory selects it.
-It runs as a terminal session in the project's root folder, which must be the
-folder the conversation started in. --account selects the account that owns the
-conversation, as for dure run. The preview records the plan and returns an exact
-Apply command; --confirm-restart starts the Agent and prints its Agent ID. A
-conversation another session still holds is refused, and that session keeps
-running. Keep the Apply command: it is also the retry after an uncertain response.
+It runs as a terminal session in the project's root folder, or with --worktree in
+the project's existing Git worktree rooted at PATH, which also selects the project
+unless --project is given. That folder must be the one the conversation started
+in; dure runs resume AGENT_ID names it for a removed Agent. --account selects the
+account that owns the conversation, as for dure run. The preview records the plan
+and returns an exact Apply command; --confirm-restart starts the Agent and prints
+its Agent ID. A conversation another session still holds is refused, and that
+session keeps running. Keep the Apply command: it is also the retry after an
+uncertain response.
 
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and
@@ -137,7 +140,7 @@ export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,
     options: { backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
       project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
-      conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" },
+      conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, json: { type: "boolean" } } });
   // Parent takes only its own options, and no other action takes them.
@@ -182,7 +185,7 @@ export async function collectRunsCommand({
       registry: loadRegistry(), descriptor: typeof descriptor === "function" ? descriptor() : descriptor });
     return { ...base, ...managerChoice };
   }
-  if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined ||
+  if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
       !["list", "show", "open", "resume", "switch-account", "move", "notify", "response"].includes(action) ||
       (action === "notify" ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !CHILD_RESULT_NOTIFY_MODES.includes(opts.rest[2]))
@@ -286,6 +289,7 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
+      (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
   }
@@ -294,15 +298,16 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
     const remote = backend.profile.transport?.kind === "ssh";
-    if (opts.project === undefined && opts.path === undefined && remote) {
+    if (opts.project === undefined && opts.path === undefined && opts.worktree === undefined && remote) {
       return failure({ code: "runs_request_invalid",
-        message: "Select the project on this SSH backend with --project ID or an absolute --path." });
+        message: "Select the project on this SSH backend with --project ID, an absolute --path or an absolute --worktree." });
     }
-    // Local paths resolve from here; an SSH backend resolves its own absolute path.
-    const projectPath = opts.project !== undefined ? undefined
-      : remote ? opts.path : resolvePath(currentDirectory(), opts.path ?? ".");
+    // Local paths resolve from here; an SSH backend resolves its own absolute paths.
+    const folder = (path) => remote ? path : resolvePath(currentDirectory(), path);
+    const worktreePath = opts.worktree === undefined ? undefined : folder(opts.worktree);
+    const projectPath = opts.project !== undefined ? undefined : worktreePath ?? folder(opts.path ?? ".");
     const conversationResume = await collectRunConversationResume({
-      conversationId: opts.conversation, providerId: opts.provider, projectId: opts.project, projectPath,
+      conversationId: opts.conversation, providerId: opts.provider, projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, requestBackend,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,

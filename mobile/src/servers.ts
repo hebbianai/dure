@@ -80,7 +80,7 @@ export interface ServerDraft {
   attachKeyConfinement?: string;
 }
 
-export const DEFAULT_SSH_PORT = 22;
+const DEFAULT_SSH_PORT = 22;
 
 /** russh가 호스트 키를 `SHA256:<base64>`로 렌더링한다. 다른 형식은 절대 맞지 않는다. */
 const FINGERPRINT_PREFIX = "SHA256:";
