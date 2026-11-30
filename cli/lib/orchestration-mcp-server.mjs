@@ -121,7 +121,7 @@ const tools = [
   {
     name: "orchestration_events_read",
     description:
-      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it. To triage a large backlog, set order to newest_first or sender to one sender's selector; such a read never acknowledges.",
+      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it. To triage a large backlog, set order to newest_first or sender to one sender's selector. Such a read never acknowledges or moves your position: its nextCursor stays at your acknowledged cursor, and an acknowledgement is refused while an earlier Event is still unread, so acknowledge with an ordinary in-order read.",
     inputSchema: {
       type: "object",
       properties: {
