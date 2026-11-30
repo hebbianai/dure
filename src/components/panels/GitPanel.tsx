@@ -17,7 +17,8 @@ import { usePaneFirstReveal } from "@/components/workspace/usePaneFirstReveal";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
-import { gitExec, gitInfo, gitRemoteUrl, type GitInfo } from "@/lib/scm/history/git";
+import { gitInfo, gitRemoteUrl, type GitInfo } from "@/lib/scm/history/git";
+import { commitChanges, runGitVerb, type GitVerb } from "@/lib/scm/desktopGit";
 import { openBrowserPanelOn } from "@/lib/workspace/dock/openBrowserPanel";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -50,11 +51,11 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     setLog({ ok: r.code === 0, text: (`${r.stdout}\n${r.stderr}`).trim() || (r.code === 0 ? t("common.done") : t("common.failed")) });
   };
 
-  const run = async (key: string, args: string[]) => {
-    setBusy(key);
+  const run = async (verb: GitVerb) => {
+    setBusy(verb);
     setLog(null);
     try {
-      show(await gitExec(project, args));
+      show(await runGitVerb(project, verb));
       await refresh();
     } finally {
       setBusy(null);
@@ -66,12 +67,11 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     setBusy("commit");
     setLog(null);
     try {
-      await gitExec(project, ["add", "-A"]);
-      const c = await gitExec(project, ["commit", "-m", msg.trim()]);
+      const c = await commitChanges(project, { message: msg.trim() });
       show(c);
       if (c.code === 0) {
         setMsg("");
-        if (push) show(await gitExec(project, ["push"]));
+        if (push) show(await runGitVerb(project, "push"));
       }
       await refresh();
     } finally {
@@ -138,9 +138,9 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-b px-3 py-2">
-        <Btn k="fetch" onClick={() => run("fetch", ["fetch", "--all", "--prune"])} icon={DownloadCloud} label="Fetch" />
-        <Btn k="pull" onClick={() => run("pull", ["pull"])} icon={ArrowDownToLine} label="Pull" />
-        <Btn k="push" onClick={() => run("push", ["push"])} icon={ArrowUpFromLine} label="Push" />
+        <Btn k="fetch" onClick={() => run("fetch")} icon={DownloadCloud} label="Fetch" />
+        <Btn k="pull" onClick={() => run("pull")} icon={ArrowDownToLine} label="Pull" />
+        <Btn k="push" onClick={() => run("push")} icon={ArrowUpFromLine} label="Push" />
         <Btn k="github" onClick={() => openGitHub(false)} icon={ExternalLink} label="GitHub" />
         <Btn k="pr" onClick={() => openGitHub(true)} icon={GitPullRequestArrow} label={t("panels.git.createPr")} />
       </div>
