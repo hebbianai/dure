@@ -77,8 +77,6 @@ vi.mock("@/lib/ipc/dureAgentRun", async (importOriginal) => ({
 
 import {
 	prepareCanonicalAddAgentRun,
-	runCanonicalAddAgent,
-	runCanonicalAddAgentInBackground,
 	runCanonicalAddAgentPresenting,
 	runPreparedCanonicalAddAgentPresenting,
 	supportsCanonicalAddAgentRun,
@@ -102,7 +100,9 @@ beforeEach(() => {
 	vi.mocked(presentStructuredRunInBackground).mockClear();
 });
 
-describe("runCanonicalAddAgent", () => {
+const paneTarget = { spaceId: "space-1", windowLabel: "main" };
+
+describe("canonical Run request", () => {
 	it("freezes the selected existing branch instead of repository HEAD", async () => {
 		vi.mocked(gitExecLocal).mockImplementationOnce(async (_path, args) => ({
 			stdout: (args[2] === "refs/heads/feature-existing^{commit}"
@@ -185,33 +185,34 @@ describe("runCanonicalAddAgent", () => {
 	);
 
 	it("forwards prompt and model into the transport request", async () => {
-		await runCanonicalAddAgent({
-			project: {
-				id: "p1",
-				name: "P",
-				path: "/tmp/p",
-				kind: "local",
-				isRepo: true,
+		await runCanonicalAddAgentPresenting(
+			{
+				project: {
+					id: "p1",
+					name: "P",
+					path: "/tmp/p",
+					kind: "local",
+					isRepo: true,
+				},
+				actionId: "run-action-1",
+				agentName: "fix-x",
+				provider: "claude",
+				accountId: null,
+				useWorktree: true,
+				worktreePlan: {
+					branch: "agent/fix-x",
+					action: "create-new-branch",
+					worktreePath: "/tmp/p/.worktrees/fix-x",
+					mode: "new-branch",
+					branchExists: false,
+				},
+				setupCommand: null,
+				prompt: "fix the flicker",
+				model: "gpt-5.6-sol",
+				effort: "xhigh",
 			},
-			actionId: "run-action-1",
-			agentName: "fix-x",
-			provider: "claude",
-			accountId: null,
-			useWorktree: true,
-			worktreePlan: {
-				branch: "agent/fix-x",
-				action: "create-new-branch",
-				worktreePath: "/tmp/p/.worktrees/fix-x",
-				mode: "new-branch",
-				branchExists: false,
-			},
-			setupCommand: null,
-			spaceId: "space-1",
-			windowLabel: "main",
-			prompt: "fix the flicker",
-			model: "gpt-5.6-sol",
-			effort: "xhigh",
-		} as never);
+			paneTarget,
+		);
 		expect(run).toHaveBeenCalledWith(
 			expect.objectContaining({
 				prompt: "fix the flicker",
@@ -228,29 +229,30 @@ describe("runCanonicalAddAgent", () => {
 
 	it("registers a selected credential and leaves projection to the backend", async () => {
 		run.mockClear();
-		await runCanonicalAddAgent({
-			project: {
-				id: "p1",
-				name: "P",
-				path: "/tmp/p",
-				kind: "local",
-				isRepo: true,
-			},
-			actionId: "run-account-1",
-			agentName: "fix-account",
-			provider: "codex",
-			accountId: "account-work",
-			account: {
-				id: "account-work",
+		await runCanonicalAddAgentPresenting(
+			{
+				project: {
+					id: "p1",
+					name: "P",
+					path: "/tmp/p",
+					kind: "local",
+					isRepo: true,
+				},
+				actionId: "run-account-1",
+				agentName: "fix-account",
 				provider: "codex",
-				name: "Work",
-				dir: "/home/user/.dure/accounts/codex-work",
+				accountId: "account-work",
+				account: {
+					id: "account-work",
+					provider: "codex",
+					name: "Work",
+					dir: "/home/user/.dure/accounts/codex-work",
+				},
+				useWorktree: false,
+				setupCommand: null,
 			},
-			useWorktree: false,
-			setupCommand: null,
-			spaceId: "space-1",
-			windowLabel: "main",
-		} as never);
+			paneTarget,
+		);
 
 		expect(registerCredential).toHaveBeenCalledWith(
 			{
@@ -476,8 +478,8 @@ describe("project admission on preview miss", () => {
 	it("registers the project and retries once when the preview misses it", async () => {
 		run.mockClear();
 		run.mockRejectedValueOnce(notFound());
-		const result = await runCanonicalAddAgentInBackground(policy as never);
-		expect(result.agentId).toBe("agent-1");
+		const result = await runCanonicalAddAgentPresenting(policy as never, null);
+		expect(result.run.agentId).toBe("agent-1");
 		expect(backendRequest).toHaveBeenCalledWith(
 			"projects.register",
 			expect.objectContaining({ displayName: "P", root: "/tmp/p" }),
@@ -494,8 +496,8 @@ describe("project admission on preview miss", () => {
 				code: "backend_project_registration_conflict",
 			}),
 		);
-		const result = await runCanonicalAddAgentInBackground(policy as never);
-		expect(result.agentId).toBe("agent-1");
+		const result = await runCanonicalAddAgentPresenting(policy as never, null);
+		expect(result.run.agentId).toBe("agent-1");
 		expect(run).toHaveBeenCalledTimes(2);
 	});
 
@@ -507,42 +509,46 @@ describe("project admission on preview miss", () => {
 			}),
 		);
 		await expect(
-			runCanonicalAddAgentInBackground(policy as never),
+			runCanonicalAddAgentPresenting(policy as never, null),
 		).rejects.toThrow("agent_spawn_idempotency_conflict");
 		expect(backendRequest).not.toHaveBeenCalled();
 		expect(run).toHaveBeenCalledTimes(1);
 	});
 });
 
-describe("runCanonicalAddAgentInBackground", () => {
+describe("canonical Run without a pane target", () => {
 	it("forwards prompt/model into the transport and presents in the background, never through the pane path", async () => {
 		run.mockClear();
 		vi.mocked(presentManagedRun).mockClear();
 		vi.mocked(presentManagedRunInBackground).mockClear();
-		await runCanonicalAddAgentInBackground({
-			project: {
-				id: "p1",
-				name: "P",
-				path: "/tmp/p",
-				kind: "local",
-				isRepo: true,
+		const result = await runCanonicalAddAgentPresenting(
+			{
+				project: {
+					id: "p1",
+					name: "P",
+					path: "/tmp/p",
+					kind: "local",
+					isRepo: true,
+				},
+				actionId: "background-action-1",
+				agentName: "fix-x",
+				provider: "claude",
+				accountId: null,
+				useWorktree: true,
+				worktreePlan: {
+					branch: "agent/fix-x",
+					action: "create-new-branch",
+					worktreePath: "/tmp/p/.worktrees/fix-x",
+					mode: "new-branch",
+					branchExists: false,
+				},
+				setupCommand: null,
+				prompt: "fix the flicker",
+				model: "opus",
 			},
-			actionId: "background-action-1",
-			agentName: "fix-x",
-			provider: "claude",
-			accountId: null,
-			useWorktree: true,
-			worktreePlan: {
-				branch: "agent/fix-x",
-				action: "create-new-branch",
-				worktreePath: "/tmp/p/.worktrees/fix-x",
-				mode: "new-branch",
-				branchExists: false,
-			},
-			setupCommand: null,
-			prompt: "fix the flicker",
-			model: "opus",
-		} as never);
+			null,
+		);
+		expect(result.disposition).toBe("background");
 		expect(run).toHaveBeenCalledWith(
 			expect.objectContaining({ prompt: "fix the flicker", model: "opus" }),
 			routeAuthority,
@@ -581,21 +587,24 @@ describe("runCanonicalAddAgentInBackground", () => {
 			interactionSessionId: "interaction-chat-1",
 		});
 
-		await runCanonicalAddAgentInBackground({
-			project: {
-				id: "p1",
-				name: "P",
-				path: "/tmp/p",
-				kind: "local",
-				isRepo: true,
+		await runCanonicalAddAgentPresenting(
+			{
+				project: {
+					id: "p1",
+					name: "P",
+					path: "/tmp/p",
+					kind: "local",
+					isRepo: true,
+				},
+				actionId: "background-action-2",
+				agentName: "fix-x",
+				provider: "claude",
+				accountId: null,
+				useWorktree: false,
+				setupCommand: null,
 			},
-			actionId: "background-action-2",
-			agentName: "fix-x",
-			provider: "claude",
-			accountId: null,
-			useWorktree: false,
-			setupCommand: null,
-		} as never);
+			null,
+		);
 
 		expect(presentStructuredRunInBackground).toHaveBeenCalledWith(
 			expect.objectContaining({ interactionSessionId: "interaction-chat-1" }),
@@ -821,16 +830,6 @@ describe("runCanonicalAddAgentPresenting", () => {
 			expect.objectContaining({ agentId: "agent-history-1" }),
 			{ projectPath: "/tmp/p", presentationWorktree },
 		);
-	});
-
-	it("projects in the background directly when no target is available", async () => {
-		run.mockClear();
-		vi.mocked(presentManagedRun).mockClear();
-		vi.mocked(presentManagedRunInBackground).mockClear();
-		const result = await runCanonicalAddAgentPresenting(policy as never, null);
-		expect(result.disposition).toBe("background");
-		expect(presentManagedRun).not.toHaveBeenCalled();
-		expect(presentManagedRunInBackground).toHaveBeenCalled();
 	});
 
 	it("retries background projection with the same prepared action after the run succeeds", async () => {

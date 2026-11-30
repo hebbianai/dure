@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CanonicalAddAgentRunInput } from "@/lib/agents/addAgentCanonicalRun";
+import type { CanonicalAddAgentRunPolicy } from "@/lib/agents/addAgentCanonicalRun";
 import type { Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
-	runCanonicalAddAgent: vi.fn(),
+	runCanonicalAddAgentPresenting: vi.fn(),
 	ensureManagedAgentRuntime: vi.fn(),
 	openAgentPanel: vi.fn(),
 	resolveOwnership: vi.fn(),
@@ -24,8 +24,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 	getCurrentWebviewWindow: () => ({ label: "main-window" }),
 }));
 vi.mock("@/lib/agents/addAgentCanonicalRun", () => ({
-	runCanonicalAddAgent: mocks.runCanonicalAddAgent,
-	runCanonicalAddAgentPresenting: mocks.runCanonicalAddAgent,
+	runCanonicalAddAgentPresenting: mocks.runCanonicalAddAgentPresenting,
 }));
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanel: mocks.openAgentPanel,
@@ -207,7 +206,7 @@ function stableNativeProjection(source: Agent) {
 }
 
 async function presentCanonicalRun(
-	input: CanonicalAddAgentRunInput,
+	input: CanonicalAddAgentRunPolicy,
 	disposition: "pane" | "background" = "pane",
 ): Promise<{
 	run: { agentId: string };
@@ -221,7 +220,7 @@ async function presentCanonicalRun(
 	if (!source || !input.existingWorkspace) {
 		throw new Error("missing existing workspace source");
 	}
-	const id = `agent-history-${mocks.runCanonicalAddAgent.mock.calls.length}`;
+	const id = `agent-history-${mocks.runCanonicalAddAgentPresenting.mock.calls.length}`;
 	const launched: Agent = {
 		...source,
 		id,
@@ -287,7 +286,7 @@ beforeEach(() => {
 			.agents.find((agent) => agent.id === "agent-source")!;
 		return stableNativeProjection(current);
 	});
-	mocks.runCanonicalAddAgent.mockImplementation(presentCanonicalRun);
+	mocks.runCanonicalAddAgentPresenting.mockImplementation(presentCanonicalRun);
 });
 
 describe("managed conversation history launch", () => {
@@ -405,7 +404,7 @@ describe("managed conversation history launch", () => {
 			target: { kind: "id", id: "conversation-history" },
 		});
 
-		expect(mocks.runCanonicalAddAgent).toHaveBeenCalledWith(
+		expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledWith(
 			expect.objectContaining({
 				project: expect.objectContaining({ id: "project-1", kind: "local" }),
 				provider: "codex",
@@ -442,7 +441,7 @@ describe("managed conversation history launch", () => {
 	});
 
 	it("does not alias different exact conversations before either projects", async () => {
-		mocks.runCanonicalAddAgent.mockRejectedValue(
+		mocks.runCanonicalAddAgentPresenting.mockRejectedValue(
 			new Error("launch unavailable"),
 		);
 
@@ -456,8 +455,8 @@ describe("managed conversation history launch", () => {
 			).rejects.toThrow("launch unavailable");
 		}
 
-		const actionIds = mocks.runCanonicalAddAgent.mock.calls.map(
-			([input]) => (input as CanonicalAddAgentRunInput).actionId,
+		const actionIds = mocks.runCanonicalAddAgentPresenting.mock.calls.map(
+			([input]) => (input as CanonicalAddAgentRunPolicy).actionId,
 		);
 		expect(actionIds).toHaveLength(2);
 		expect(actionIds[0]).not.toBe(actionIds[1]);
@@ -468,8 +467,8 @@ describe("managed conversation history launch", () => {
 	});
 
 	it("surfaces a background recovery without spawning again or losing its unopened projection", async () => {
-		mocks.runCanonicalAddAgent.mockImplementationOnce(
-			(input: CanonicalAddAgentRunInput) =>
+		mocks.runCanonicalAddAgentPresenting.mockImplementationOnce(
+			(input: CanonicalAddAgentRunPolicy) =>
 				presentCanonicalRun(input, "background"),
 		);
 
@@ -484,7 +483,7 @@ describe("managed conversation history launch", () => {
 			code: "managed_conversation_presented_in_background",
 		});
 
-		expect(mocks.runCanonicalAddAgent).toHaveBeenCalledOnce();
+		expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledOnce();
 		expect(useStore.getState().agents).toEqual([
 			expect.objectContaining({ id: "agent-source" }),
 			expect.objectContaining({ id: "agent-history-1" }),
@@ -501,7 +500,7 @@ describe("managed conversation history launch", () => {
 		});
 
 		expect(mocks.inspectSelectedProjection).toHaveBeenCalledWith(native.id);
-		expect(mocks.runCanonicalAddAgent).toHaveBeenCalledOnce();
+		expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledOnce();
 		expect(launched.interactionProfile?.kind).toBe("structured_protocol");
 		expect(mocks.ensureManagedAgentRuntime).not.toHaveBeenCalled();
 	});
@@ -519,7 +518,7 @@ describe("managed conversation history launch", () => {
 			position,
 		});
 
-		expect(mocks.runCanonicalAddAgent).toHaveBeenCalledWith(
+		expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledWith(
 			expect.any(Object),
 			expect.objectContaining({ position }),
 		);
@@ -532,8 +531,8 @@ describe("managed conversation history launch", () => {
 		});
 
 		expect(
-			vi.mocked(mocks.runCanonicalAddAgent).mock.calls[0]?.[0].existingWorkspace
-				?.providerConversationRef,
+			vi.mocked(mocks.runCanonicalAddAgentPresenting).mock.calls[0]?.[0]
+				.existingWorkspace?.providerConversationRef,
 		).toBeNull();
 		expect(launched.conversationId).toBeUndefined();
 	});
@@ -557,7 +556,7 @@ describe("managed conversation history launch", () => {
 				...(conversationId ? { conversationId } : {}),
 			});
 
-			expect(mocks.runCanonicalAddAgent).toHaveBeenCalledWith(
+			expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledWith(
 				expect.objectContaining({ permissionOverride: "auto_edit" }),
 				expect.objectContaining({ spaceId: "desktop-1" }),
 			);
@@ -572,8 +571,8 @@ describe("managed conversation history launch", () => {
 		});
 
 		expect(
-			vi.mocked(mocks.runCanonicalAddAgent).mock.calls[0]?.[0].existingWorkspace
-				?.providerConversationRef,
+			vi.mocked(mocks.runCanonicalAddAgentPresenting).mock.calls[0]?.[0]
+				.existingWorkspace?.providerConversationRef,
 		).toBe("threads/2026-08-30:turn_1");
 	});
 
@@ -603,7 +602,7 @@ describe("managed conversation history launch", () => {
 				conversationId: "conversation-history",
 			}),
 		).resolves.toMatchObject({ conversationId: "conversation-history" });
-		expect(mocks.runCanonicalAddAgent).toHaveBeenCalledOnce();
+		expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledOnce();
 	});
 
 	it.each([
@@ -672,7 +671,7 @@ describe("managed conversation history launch", () => {
 					conversationId: "conversation-history",
 				}),
 			).rejects.toThrow("source changed");
-			expect(mocks.runCanonicalAddAgent).not.toHaveBeenCalled();
+			expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
 		},
 	);
 
@@ -694,7 +693,7 @@ describe("managed conversation history launch", () => {
 		).rejects.toThrow("not a local project agent");
 		expect(mocks.resolveOwnership).not.toHaveBeenCalled();
 		expect(mocks.inspectStructuredProjectionContext).not.toHaveBeenCalled();
-		expect(mocks.runCanonicalAddAgent).not.toHaveBeenCalled();
+		expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
 	});
 
 	it("refuses duplicate live ownership and can return the verified owner", async () => {
@@ -715,7 +714,7 @@ describe("managed conversation history launch", () => {
 				existingOwner: "return",
 			}),
 		).resolves.toBe(owner);
-		expect(mocks.runCanonicalAddAgent).not.toHaveBeenCalled();
+		expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
 	});
 
 	it("rejects unsafe and implicit-latest conversation identities before spawning", async () => {
@@ -733,7 +732,7 @@ describe("managed conversation history launch", () => {
 				target: { kind: "continue" },
 			}),
 		).rejects.toThrow("managed_exact_or_fresh_conversation_required");
-		expect(mocks.runCanonicalAddAgent).not.toHaveBeenCalled();
+		expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
 	});
 
 	it("keeps pane-scoped exited recovery on its exact replacement path", async () => {
@@ -749,7 +748,7 @@ describe("managed conversation history launch", () => {
 			}),
 		).resolves.toBe("conversation-live");
 		expect(mocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce();
-		expect(mocks.runCanonicalAddAgent).not.toHaveBeenCalled();
+		expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
 	});
 
 	it("records a failed pane-scoped exact Resume without changing its error", async () => {
@@ -813,7 +812,7 @@ describe("managed conversation history launch", () => {
 		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledTimes(2);
 		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenNthCalledWith(2, agent, { columns: 120, rows: 30 });
 		expect(mocks.startFreshManagedAgentPane).not.toHaveBeenCalled();
-		expect(mocks.runCanonicalAddAgent).not.toHaveBeenCalled();
+		expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([agent]);
 	});
 

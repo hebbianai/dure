@@ -42,7 +42,7 @@ import type { AccountProfile, Project, Provider } from "@/types";
 
 const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export interface CanonicalAddAgentRunInput {
+export interface CanonicalAddAgentRunPolicy {
 	project: Project;
 	agentName: string;
 	provider: Provider;
@@ -52,8 +52,6 @@ export interface CanonicalAddAgentRunInput {
 	worktreePlan?: WorktreePlan;
 	permissionOverride?: DureAgentRunPermissionOverrideV1;
 	setupCommand: string | null;
-	spaceId: string;
-	windowLabel: string;
 	existingCheckout?: ExistingWorktreeRef;
 	prompt?: string;
 	model?: string;
@@ -61,7 +59,6 @@ export interface CanonicalAddAgentRunInput {
 	/** The shared preference resolver pins Terminal unless Pro opts into Chat. */
 	interactionPreference?: "native_cli";
 	actionId: string;
-	referencePanelId?: string;
 	existingWorkspace?: {
 		sourceAgentId: string;
 		workspaceId: string;
@@ -71,11 +68,6 @@ export interface CanonicalAddAgentRunInput {
 		routeAuthority: DureBackendRouteAuthorityV1;
 	};
 }
-
-export type CanonicalAddAgentRunPolicy = Omit<
-	CanonicalAddAgentRunInput,
-	"spaceId" | "windowLabel"
->;
 
 export function supportsCanonicalAddAgentRun(
 	input: CanonicalAddAgentRunPolicy,
@@ -185,7 +177,7 @@ async function resolveCanonicalWorktree(
 }
 
 /** Single authority for the transport wire request shared by the pane and
- * background canonical runners. */
+ * background presentations of a canonical Run. */
 async function buildCanonicalRunRequest(
 	input: CanonicalAddAgentRunPolicy,
 	routeAuthority: DureBackendRouteAuthorityV1,
@@ -363,51 +355,6 @@ async function executePreparedCanonicalAddAgentRun(
 	};
 }
 
-async function executeCanonicalAddAgentRun(
-	input: CanonicalAddAgentRunPolicy,
-): Promise<ExecutedCanonicalAddAgentRun> {
-	return executePreparedCanonicalAddAgentRun(
-		await prepareCanonicalAddAgentRun(input),
-	);
-}
-
-export async function runCanonicalAddAgent(
-	input: CanonicalAddAgentRunInput,
-): Promise<DureAgentRunResultV1> {
-	const { run, presentationWorktree } =
-		await executeCanonicalAddAgentRun(input);
-	const target = {
-		projectPath: input.project.path,
-		presentationWorktree,
-		spaceId: input.spaceId,
-		windowLabel: input.windowLabel,
-		...(input.referencePanelId
-			? { referencePanelId: input.referencePanelId }
-			: {}),
-	};
-	if (run.interactionProfile === "structured_protocol") {
-		await presentStructuredRun(run, target);
-	} else {
-		await presentManagedRun(localAgentRunPresentationRequest(run, target));
-	}
-	return run;
-}
-
-/** Same canonical Run as `runCanonicalAddAgent`, but presents the agent into
- * the store only — no pane, space mount, or attachment wait. Kept for callers
- * that must never touch the window (and as the fallback of
- * `runCanonicalAddAgentPresenting`). */
-export async function runCanonicalAddAgentInBackground(
-	input: CanonicalAddAgentRunPolicy & { prompt?: string; model?: string },
-): Promise<DureAgentRunResultV1> {
-	return (
-		await runPreparedCanonicalAddAgentPresenting(
-			await prepareCanonicalAddAgentRun(input),
-			null,
-		)
-	).run;
-}
-
 /** Where a canonical run should open its pane: a space plus the window that
  * hosts it, both resolved at presentation time. */
 export interface CanonicalRunPaneTarget {
@@ -445,11 +392,12 @@ class CanonicalAddAgentProjectionError extends Error {
 	}
 }
 
-/** Canonical Run that opens the agent's pane in the target space. Any
- * presentation failure (window changed, space gone, attachment timeout)
- * falls back to the pane-less store projection so a pane problem can never
- * fail an already-successful spawn — the agent then appears in the Spaces
- * navigator's unopened list instead. Used by quick-dispatch. */
+/** Canonical Run that opens the agent's pane in the target space, or with a
+ * null target projects it into the store only (no pane, space mount or
+ * attachment wait). Any presentation failure (window changed, space gone,
+ * attachment timeout) falls back to that pane-less projection so a pane
+ * problem can never fail an already-successful spawn — the agent then appears
+ * in the Spaces navigator's unopened list instead. */
 export async function runCanonicalAddAgentPresenting(
 	input: CanonicalAddAgentRunPolicy,
 	paneTarget: CanonicalRunPaneTarget | null,
