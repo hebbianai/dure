@@ -30,7 +30,7 @@ import type {
 	NativeAgentViewV1,
 } from "@/lib/agents/chatHandover";
 import { t } from "@/lib/i18n";
-import { isRecord } from "@/lib/payloadGuards";
+import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import type { AgentSessionChatPaneResult } from "./agentSessionWindowChatPane";
 import type { AgentSessionLaunchSelectionResult } from "./agentSessionWindowLaunchSelection";
@@ -202,7 +202,7 @@ function commandRefusal(value: unknown): AgentSessionWindowCommandRefusal {
 	if (!value || typeof value !== "object") return {};
 	const { code, submitted } = value as Record<string, unknown>;
 	return {
-		...(nonEmptyString(code, 256) ? { code } : {}),
+		...(boundedNonEmptyString(code, 256) ? { code } : {}),
 		...(submitted === false ? { submitted } : {}),
 	};
 }
@@ -249,22 +249,19 @@ const backend: AgentSessionWindowCommandBackend = {
 		),
 };
 
-function nonEmptyString(value: unknown, maximumLength = 512): value is string {
-	return (
-		typeof value === "string" &&
-		value.length > 0 &&
-		value.length <= maximumLength
-	);
+/** Generations and agent, pane owner and credential ids in command payloads. */
+function commandId(value: unknown): value is string {
+	return boundedNonEmptyString(value, 512);
 }
 
 function parseCommand(value: unknown): CommandPayload | undefined {
 	if (!value || typeof value !== "object") return undefined;
 	const payload = value as Record<string, unknown>;
 	if (
-		!nonEmptyString(payload.generation) ||
-		!nonEmptyString(payload.agentId) ||
-		!nonEmptyString(payload.sourcePaneOwnerId) ||
-		!nonEmptyString(payload.replyWindowLabel, 128) ||
+		!commandId(payload.generation) ||
+		!commandId(payload.agentId) ||
+		!commandId(payload.sourcePaneOwnerId) ||
+		!boundedNonEmptyString(payload.replyWindowLabel, 128) ||
 		typeof payload.expiresAtMs !== "number" ||
 		!Number.isFinite(payload.expiresAtMs)
 	) {
@@ -313,7 +310,7 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 			: undefined;
 	}
 	if (payload.action === "present_fork") {
-		return nonEmptyString(payload.forkedAgentId)
+		return commandId(payload.forkedAgentId)
 			? (payload as unknown as CommandPayload)
 			: undefined;
 	}
@@ -342,7 +339,7 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 	if (payload.action === "switch") {
 		if (
 			payload.targetCredentialId !== null &&
-			!nonEmptyString(payload.targetCredentialId)
+			!commandId(payload.targetCredentialId)
 		) {
 			return undefined;
 		}
@@ -380,7 +377,7 @@ function parseDraftAppend(
 	for (const file of value.attachments) {
 		if (
 			!isRecord(file) ||
-			!nonEmptyString(file.fileName, 4096) ||
+			!boundedNonEmptyString(file.fileName, 4096) ||
 			typeof file.dataB64 !== "string"
 		)
 			return undefined;
@@ -398,7 +395,7 @@ function parseDraftAppend(
 function parseResult(value: unknown): ResultPayload | undefined {
 	if (!value || typeof value !== "object") return undefined;
 	const payload = value as Record<string, unknown>;
-	if (!nonEmptyString(payload.generation) || typeof payload.ok !== "boolean") {
+	if (!commandId(payload.generation) || typeof payload.ok !== "boolean") {
 		return undefined;
 	}
 	if (payload.ok) {
@@ -409,7 +406,7 @@ function parseResult(value: unknown): ResultPayload | undefined {
 	return {
 		generation: payload.generation,
 		ok: false,
-		error: nonEmptyString(payload.error, 4_096)
+		error: boundedNonEmptyString(payload.error, 4_096)
 			? payload.error
 			: "source window command failed",
 		...commandRefusal(payload),
