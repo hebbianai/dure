@@ -71,25 +71,6 @@ export function hitTerminalSelectionPoint(
 	};
 }
 
-export function terminalSelectionText(
-	rows: readonly TerminalRow[],
-	tables: TerminalTables,
-	selection: TerminalSelection | null,
-): string {
-	const normalized = normalizeSelection(rows, selection);
-	if (!normalized) return "";
-	let currentLine: bigint | null = null;
-	let text = "";
-	for (const row of rows) {
-		const range = terminalSelectionRangeForRow(row, normalized);
-		if (!range) continue;
-		if (currentLine !== null && currentLine !== row.logicalLineId) text += "\n";
-		currentLine = row.logicalLineId;
-		text += rowTextInRange(row, tables, range);
-	}
-	return text;
-}
-
 /** Materializes one complete Host viewport without retaining its frame-local
  * grapheme table. The resulting rows can safely survive later complete frames
  * while a local drag crosses the viewport boundary. */
@@ -267,27 +248,4 @@ function normalizeSelection(
 		endLine: anchorFirst ? focusLine : anchorLine,
 		lineOrder,
 	};
-}
-
-function rowTextInRange(
-	row: TerminalRow,
-	tables: TerminalTables,
-	range: TerminalSelectionRowRange,
-): string {
-	let column = 0;
-	let text = "";
-	for (const cell of row.cells) {
-		const grapheme = tables.graphemes[cell.graphemeIndex];
-		if (!grapheme || grapheme.displayWidth === 0) continue;
-		const end = column + grapheme.displayWidth;
-		if (end > range.startColumn && column < range.endColumn) {
-			text += grapheme.text || " ".repeat(grapheme.displayWidth);
-		}
-		column = end;
-		if (column >= range.endColumn) break;
-	}
-	if (column < range.endColumn) {
-		text += " ".repeat(range.endColumn - Math.max(column, range.startColumn));
-	}
-	return text;
 }

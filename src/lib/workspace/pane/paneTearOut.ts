@@ -22,20 +22,6 @@ export interface ScreenRect {
   height: number;
 }
 
-/** 스크린 좌표가 모든 창 사각형 밖인가 — tear-out 판정 (순수).
- *  경계선 위(모서리 정확히)는 안쪽으로 본다: 창끝에서 놓친 드롭이 의도치
- *  않은 분리를 만들지 않게. 창 목록이 비면(조회 실패) 분리하지 않는다. */
-export function isOutsideAllWindows(
-  point: { x: number; y: number },
-  windows: readonly ScreenRect[],
-): boolean {
-  if (windows.length === 0) return false;
-  return windows.every(
-    (w) =>
-      point.x < w.x || point.x > w.x + w.width || point.y < w.y || point.y > w.y + w.height,
-  );
-}
-
 /** 모든 앱 창의 스크린 사각형(logical px) — DragEvent.screenX/Y와 같은 좌표계.
  *  Tauri는 physical을 주므로 각 창의 scaleFactor로 나눈다. */
 export async function appWindowRects(): Promise<LabeledScreenRect[]> {

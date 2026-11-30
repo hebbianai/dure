@@ -1,9 +1,9 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { TerminalQaBufferState } from "@/components/terminal/TerminalView";
-import { hmuxDiagnosticWebviewIdentity } from "@/lib/hmux/identity/hmuxConnectionDiagnostics";
 import { reportWindowFocusQa } from "@/lib/ipc/windowFocusQa";
 import { listenWhenReady as listen } from "@/lib/platform/tauriBridge";
+import { currentWebviewInstanceIdentity } from "@/lib/platform/webviewInstanceIdentity";
 import {
   TerminalResizeFrameIntegrity,
   type TerminalResizeFrameIntegritySnapshot,
@@ -540,7 +540,7 @@ export class WindowFocusReporter implements TerminalWindowFocusProbe {
 
   private report(force = false) {
     if (this.disposed) return;
-    const webviewIdentity = hmuxDiagnosticWebviewIdentity();
+    const webviewIdentity = currentWebviewInstanceIdentity();
     const terminalInput = document.querySelector<HTMLTextAreaElement>(
       '[data-testid="structured-terminal-presentation"] textarea',
     );

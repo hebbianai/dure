@@ -3,13 +3,9 @@ import {
 	beginLargeViewReturnToWindow,
 	type LargeViewReturnLifecycleRequestBackend,
 	type LargeViewReturnLifecycleSourceBackend,
-	type LargeViewReturnRequestBackend,
-	type LargeViewReturnSourceBackend,
-	prepareLargeViewReturn,
-	prepareLargeViewReturnToWindow,
 	subscribeLargeViewReturnLifecycleRequests,
-	subscribeLargeViewReturnPreparation,
 } from "./largeViewReturnHandoff";
+import { LargeViewReturnSourceCoordinator } from "./largeViewReturnSourceCoordinator";
 import { LargeViewReturnSourceTransaction } from "./largeViewReturnTransaction";
 
 const identity = { workspaceId: "workspace-1", sessionId: "session-1" };
@@ -18,32 +14,103 @@ const exactIdentity = {
 	sourcePaneOwnerId: "desktop-2:agent:1",
 };
 
+type PreparePayload = Parameters<
+	LargeViewReturnLifecycleRequestBackend["emitPrepare"]
+>[1];
+
+function acknowledgement(payload: PreparePayload) {
+	return {
+		workspaceId: payload.workspaceId,
+		sessionId: payload.sessionId,
+		generation: payload.generation,
+		...(payload.sourcePaneOwnerId
+			? { sourcePaneOwnerId: payload.sourcePaneOwnerId }
+			: {}),
+	};
+}
+
+/** A requester whose source acknowledges every prepare after `delayMs`. */
+function acknowledgedRequest(delayMs = 0) {
+	let ready: ((payload: unknown) => void) | undefined;
+	const stop = vi.fn();
+	const backend = {
+		listenReady: vi.fn(async (listener: (payload: unknown) => void) => {
+			ready = listener;
+			return stop;
+		}),
+		emitPrepare: vi.fn(async (_targetWindowLabel: string, payload: PreparePayload) => {
+			if (delayMs === 0) ready?.(acknowledgement(payload));
+			else setTimeout(() => ready?.(acknowledgement(payload)), delayMs);
+		}),
+		emitRetired: vi.fn(async () => {}),
+	} satisfies LargeViewReturnLifecycleRequestBackend;
+	return { backend, stop };
+}
+
+/** A requester whose ready listener installs only when the test releases it. */
+function stalledRequest() {
+	let release!: (stop: () => void) => void;
+	const backend = {
+		listenReady: vi.fn(
+			() =>
+				new Promise<() => void>((resolve) => {
+					release = resolve;
+				}),
+		),
+		emitPrepare: vi.fn(async () => {}),
+		emitRetired: vi.fn(async () => {}),
+	} satisfies LargeViewReturnLifecycleRequestBackend;
+	return { backend, release: (stop: () => void) => release(stop) };
+}
+
+/** A window-level source backend whose prepare events the test delivers. */
+function windowSource(
+	emitReady: LargeViewReturnLifecycleSourceBackend["emitReady"] = async () => {},
+) {
+	let prepareListener: ((payload: unknown) => void) | undefined;
+	const backend = {
+		listenRetired: vi.fn(async () => () => {}),
+		listenPrepare: vi.fn(async (listener: (payload: unknown) => void) => {
+			prepareListener = listener;
+			return vi.fn();
+		}),
+		emitReady: vi.fn(emitReady),
+	} satisfies LargeViewReturnLifecycleSourceBackend;
+	return {
+		backend,
+		listening: () => prepareListener !== undefined,
+		deliverPrepare: (payload: unknown) => prepareListener?.(payload),
+	};
+}
+
+/** The production source composition: one window listener routed by pane. */
+function coordinatedSource(
+	coordinator: LargeViewReturnSourceCoordinator,
+	backend: LargeViewReturnLifecycleSourceBackend,
+) {
+	return subscribeLargeViewReturnLifecycleRequests(
+		{
+			prepare: (request) => coordinator.prepare(request),
+			retired: (request) => coordinator.retired(request),
+		},
+		backend,
+	);
+}
+
 describe("large-view return handoff", () => {
 	afterEach(() => vi.useRealTimers());
 
 	it("waits for the matching source acknowledgement", async () => {
-		let ready: ((payload: unknown) => void) | undefined;
-		const stop = vi.fn();
-		const backend: LargeViewReturnRequestBackend = {
-			listenReady: vi.fn(async (listener) => {
-				ready = listener;
-				return stop;
-			}),
-			emitPrepare: vi.fn(async (_targetWindowLabel, payload) => {
-				ready?.({
-					workspaceId: payload.workspaceId,
-					sessionId: payload.sessionId,
-					generation: payload.generation,
-					...(payload.sourcePaneOwnerId
-						? { sourcePaneOwnerId: payload.sourcePaneOwnerId }
-						: {}),
-				});
-			}),
-		};
+		const { backend, stop } = acknowledgedRequest();
 
 		await expect(
-			prepareLargeViewReturn(identity, "win-session-agent-1", backend),
-		).resolves.toBe(true);
+			beginLargeViewReturnToWindow(
+				identity,
+				"win-session-agent-1",
+				"main",
+				backend,
+			),
+		).resolves.toMatchObject({ generation: expect.any(String) });
 		expect(stop).toHaveBeenCalledOnce();
 		expect(backend.emitPrepare).toHaveBeenCalledWith(
 			"main",
@@ -56,32 +123,16 @@ describe("large-view return handoff", () => {
 	});
 
 	it("targets the non-main workspace that opened the large view", async () => {
-		let ready: ((payload: unknown) => void) | undefined;
-		const backend: LargeViewReturnRequestBackend = {
-			listenReady: vi.fn(async (listener) => {
-				ready = listener;
-				return vi.fn();
-			}),
-			emitPrepare: vi.fn(async (_targetWindowLabel, payload) => {
-				ready?.({
-					workspaceId: payload.workspaceId,
-					sessionId: payload.sessionId,
-					generation: payload.generation,
-					...(payload.sourcePaneOwnerId
-						? { sourcePaneOwnerId: payload.sourcePaneOwnerId }
-						: {}),
-				});
-			}),
-		};
+		const { backend } = acknowledgedRequest();
 
 		await expect(
-			prepareLargeViewReturnToWindow(
+			beginLargeViewReturnToWindow(
 				exactIdentity,
 				"win-session-agent-1",
 				"win-workspace-2",
 				backend,
 			),
-		).resolves.toBe(true);
+		).resolves.toBeDefined();
 		expect(backend.emitPrepare).toHaveBeenCalledWith(
 			"win-workspace-2",
 			expect.objectContaining({
@@ -174,79 +225,68 @@ describe("large-view return handoff", () => {
 	});
 
 	it("conceals, acknowledges, and completes only the exact opener pane", async () => {
-		const listeners: Array<(payload: unknown) => void> = [];
-		const backend: LargeViewReturnSourceBackend = {
-			listenPrepare: vi.fn(async (listener) => {
-				listeners.push(listener);
-				return vi.fn();
-			}),
-			emitReady: vi.fn(async () => {}),
-		};
+		const sourceWindow = windowSource();
 		const firstVisibility = { conceal: vi.fn(), reveal: vi.fn() };
 		const openerVisibility = { conceal: vi.fn(), reveal: vi.fn() };
 		const first = new LargeViewReturnSourceTransaction(firstVisibility);
 		const opener = new LargeViewReturnSourceTransaction(openerVisibility);
-		const stopFirst = subscribeLargeViewReturnPreparation(
-			{ ...identity, sourcePaneOwnerId: "desktop-2:agent:replica" },
-			(generation) => first.prepare(generation),
-			backend,
-		);
-		const stopOpener = subscribeLargeViewReturnPreparation(
-			exactIdentity,
-			(generation) => opener.prepare(generation),
-			backend,
-		);
-		await vi.waitFor(() => expect(listeners).toHaveLength(2));
+		const coordinator = new LargeViewReturnSourceCoordinator(() => true);
+		coordinator.register({
+			...exactIdentity,
+			legacyEligible: () => true,
+			prepare: (generation) => opener.prepare(generation),
+		});
+		// The newest same-session registration is not the opener.
+		coordinator.register({
+			...identity,
+			sourcePaneOwnerId: "desktop-2:agent:replica",
+			legacyEligible: () => true,
+			prepare: (generation) => first.prepare(generation),
+		});
+		const stop = coordinatedSource(coordinator, sourceWindow.backend);
+		await vi.waitFor(() => expect(sourceWindow.listening()).toBe(true));
 
-		for (const listener of listeners) {
-			listener({
-				...exactIdentity,
-				generation: "return-exact",
-				replyWindowLabel: "win-session-agent-1",
-				expiresAtMs: Date.now() + 1_000,
-			});
-		}
+		sourceWindow.deliverPrepare({
+			...exactIdentity,
+			generation: "return-exact",
+			replyWindowLabel: "win-session-agent-1",
+			expiresAtMs: Date.now() + 1_000,
+		});
 
+		await vi.waitFor(() =>
+			expect(sourceWindow.backend.emitReady).toHaveBeenCalledOnce(),
+		);
 		expect(firstVisibility.conceal).not.toHaveBeenCalled();
 		expect(first.currentGeneration()).toBeUndefined();
 		expect(openerVisibility.conceal).toHaveBeenCalledOnce();
 		expect(opener.currentGeneration()).toBe("return-exact");
-		expect(backend.emitReady).toHaveBeenCalledOnce();
-		expect(backend.emitReady).toHaveBeenCalledWith("win-session-agent-1", {
-			...exactIdentity,
-			generation: "return-exact",
-		});
+		expect(sourceWindow.backend.emitReady).toHaveBeenCalledWith(
+			"win-session-agent-1",
+			{ ...exactIdentity, generation: "return-exact" },
+		);
 		expect(first.complete("return-exact")).toBe(false);
 		expect(opener.complete("return-exact")).toBe(true);
 		expect(firstVisibility.reveal).not.toHaveBeenCalled();
 		expect(openerVisibility.reveal).toHaveBeenCalledOnce();
-		stopFirst();
-		stopOpener();
+		stop();
+		coordinator.dispose();
 	});
 
 	it("fails open and retires a late subscription", async () => {
 		vi.useFakeTimers();
-		let resolveListen!: (stop: () => void) => void;
 		const stop = vi.fn();
-		const backend: LargeViewReturnRequestBackend = {
-			listenReady: vi.fn(
-				() =>
-					new Promise<() => void>((resolve) => {
-						resolveListen = resolve;
-					}),
-			),
-			emitPrepare: vi.fn(async () => {}),
-		};
-		const result = prepareLargeViewReturn(
+		const { backend, release } = stalledRequest();
+		const result = beginLargeViewReturnToWindow(
 			identity,
 			"win-session-agent-1",
+			"main",
 			backend,
 			100,
 		);
 
 		await vi.advanceTimersByTimeAsync(100);
-		await expect(result).resolves.toBe(false);
-		resolveListen(stop);
+		await expect(result).resolves.toBeUndefined();
+		release(stop);
 		await vi.runAllTimersAsync();
 		expect(stop).toHaveBeenCalledOnce();
 		expect(backend.emitPrepare).not.toHaveBeenCalled();
@@ -255,56 +295,30 @@ describe("large-view return handoff", () => {
 	it("keeps the source expiry tied to the requester's original deadline", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(1_000);
-		let resolveListen!: (stop: () => void) => void;
-		const backend: LargeViewReturnRequestBackend = {
-			listenReady: vi.fn(
-				() =>
-					new Promise<() => void>((resolve) => {
-						resolveListen = resolve;
-					}),
-			),
-			emitPrepare: vi.fn(async () => {}),
-		};
-		const result = prepareLargeViewReturn(
+		const { backend, release } = stalledRequest();
+		const result = beginLargeViewReturnToWindow(
 			identity,
 			"win-session-agent-1",
+			"main",
 			backend,
 			100,
 		);
 
 		await vi.advanceTimersByTimeAsync(90);
-		resolveListen(vi.fn());
+		release(vi.fn());
 		await Promise.resolve();
 		expect(backend.emitPrepare).toHaveBeenCalledWith(
 			"main",
 			expect.objectContaining({ expiresAtMs: 1_100 }),
 		);
 		await vi.advanceTimersByTimeAsync(10);
-		await expect(result).resolves.toBe(false);
+		await expect(result).resolves.toBeUndefined();
 	});
 
 	it("allows an inactive source pane one close budget to remount", async () => {
 		vi.useFakeTimers();
-		let ready: ((payload: unknown) => void) | undefined;
-		const backend: LargeViewReturnRequestBackend = {
-			listenReady: vi.fn(async (listener) => {
-				ready = listener;
-				return vi.fn();
-			}),
-			emitPrepare: vi.fn(async (_targetWindowLabel, payload) => {
-				setTimeout(() => {
-					ready?.({
-						workspaceId: payload.workspaceId,
-						sessionId: payload.sessionId,
-						generation: payload.generation,
-						...(payload.sourcePaneOwnerId
-							? { sourcePaneOwnerId: payload.sourcePaneOwnerId }
-							: {}),
-					});
-				}, 500);
-			}),
-		};
-		const result = prepareLargeViewReturnToWindow(
+		const { backend } = acknowledgedRequest(500);
+		const result = beginLargeViewReturnToWindow(
 			exactIdentity,
 			"win-session-agent-1",
 			"win-workspace-2",
@@ -312,57 +326,59 @@ describe("large-view return handoff", () => {
 		);
 
 		await vi.advanceTimersByTimeAsync(500);
-		await expect(result).resolves.toBe(true);
+		await expect(result).resolves.toBeDefined();
 	});
 
 	it("acknowledges only the matching eligible source", async () => {
-		let prepareListener: ((payload: unknown) => void) | undefined;
-		const backend: LargeViewReturnSourceBackend = {
-			listenPrepare: vi.fn(async (listener) => {
-				prepareListener = listener;
-				return vi.fn();
-			}),
-			emitReady: vi.fn(async () => {}),
-		};
+		const sourceWindow = windowSource();
 		const prepare = vi.fn(() => true);
-		subscribeLargeViewReturnPreparation(identity, prepare, backend);
-		await vi.waitFor(() => expect(prepareListener).toBeTypeOf("function"));
+		const coordinator = new LargeViewReturnSourceCoordinator(() => true);
+		coordinator.register({
+			...identity,
+			sourcePaneOwnerId: "desktop-1:agent:1",
+			legacyEligible: () => true,
+			prepare,
+		});
+		coordinatedSource(coordinator, sourceWindow.backend);
+		await vi.waitFor(() => expect(sourceWindow.listening()).toBe(true));
 
-		prepareListener?.({
+		sourceWindow.deliverPrepare({
 			workspaceId: "other-workspace",
 			sessionId: "session-1",
 			generation: "return-wrong",
 			replyWindowLabel: "win-session-agent-1",
 			expiresAtMs: Date.now() + 1_000,
 		});
-		prepareListener?.({
+		sourceWindow.deliverPrepare({
 			...identity,
 			generation: "return-1",
 			replyWindowLabel: "win-session-agent-1",
 			expiresAtMs: Date.now() + 1_000,
 		});
 
+		await vi.waitFor(() =>
+			expect(sourceWindow.backend.emitReady).toHaveBeenCalledOnce(),
+		);
 		expect(prepare).toHaveBeenCalledOnce();
-		expect(backend.emitReady).toHaveBeenCalledWith("win-session-agent-1", {
-			...identity,
-			generation: "return-1",
-		});
+		expect(prepare).toHaveBeenCalledWith("return-1");
+		expect(sourceWindow.backend.emitReady).toHaveBeenCalledWith(
+			"win-session-agent-1",
+			{ ...identity, generation: "return-1" },
+		);
+		coordinator.dispose();
 	});
 
 	it("ignores a prepare event that arrives after the requester deadline", async () => {
-		let prepareListener: ((payload: unknown) => void) | undefined;
-		const backend: LargeViewReturnSourceBackend = {
-			listenPrepare: vi.fn(async (listener) => {
-				prepareListener = listener;
-				return vi.fn();
-			}),
-			emitReady: vi.fn(async () => {}),
-		};
+		const sourceWindow = windowSource();
 		const prepare = vi.fn(() => true);
-		subscribeLargeViewReturnPreparation(identity, prepare, backend, () => 500);
-		await vi.waitFor(() => expect(prepareListener).toBeTypeOf("function"));
+		subscribeLargeViewReturnLifecycleRequests(
+			{ prepare, retired: vi.fn() },
+			sourceWindow.backend,
+			() => 500,
+		);
+		await vi.waitFor(() => expect(sourceWindow.listening()).toBe(true));
 
-		prepareListener?.({
+		sourceWindow.deliverPrepare({
 			...identity,
 			generation: "return-too-late",
 			replyWindowLabel: "win-session-agent-1",
@@ -370,33 +386,28 @@ describe("large-view return handoff", () => {
 		});
 
 		expect(prepare).not.toHaveBeenCalled();
-		expect(backend.emitReady).not.toHaveBeenCalled();
+		expect(sourceWindow.backend.emitReady).not.toHaveBeenCalled();
 	});
 
 	it("rolls back concealment when the acknowledgement cannot be delivered", async () => {
-		let prepareListener: ((payload: unknown) => void) | undefined;
-		const backend: LargeViewReturnSourceBackend = {
-			listenPrepare: vi.fn(async (listener) => {
-				prepareListener = listener;
-				return vi.fn();
-			}),
-			emitReady: vi.fn(async () => {
-				throw new Error("reply window closed");
-			}),
-		};
+		const sourceWindow = windowSource(async () => {
+			throw new Error("reply window closed");
+		});
 		const visibility = { conceal: vi.fn(), reveal: vi.fn() };
 		const transaction = new LargeViewReturnSourceTransaction(visibility);
-		subscribeLargeViewReturnPreparation(
-			identity,
-			(generation) => {
-				if (!transaction.prepare(generation)) return false;
-				return () => transaction.complete(generation);
+		subscribeLargeViewReturnLifecycleRequests(
+			{
+				prepare: ({ generation }) => {
+					if (!transaction.prepare(generation)) return false;
+					return () => transaction.complete(generation);
+				},
+				retired: vi.fn(),
 			},
-			backend,
+			sourceWindow.backend,
 		);
-		await vi.waitFor(() => expect(prepareListener).toBeTypeOf("function"));
+		await vi.waitFor(() => expect(sourceWindow.listening()).toBe(true));
 
-		prepareListener?.({
+		sourceWindow.deliverPrepare({
 			...identity,
 			generation: "return-orphaned",
 			replyWindowLabel: "closed-window",

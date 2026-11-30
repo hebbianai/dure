@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
 	autoSplitPosition,
 	pickAutoSplit,
-	pickGridSplit,
 	rightRailPosition,
 } from "@/lib/workspace/dock/gridPanePlacement";
 
@@ -137,7 +136,6 @@ describe("agent readability targets", () => {
 		(width) => {
 			const candidates = [{ id: "invalid", width, height: 900 }];
 			expect(pickAutoSplit(candidates, "invalid", minimumSize)).toBeUndefined();
-			expect(pickGridSplit(candidates)).toBeUndefined();
 		},
 	);
 	it("excludes hidden, floating and popout groups even when they are the preferred pane", () => {
@@ -164,65 +162,6 @@ describe("agent readability targets", () => {
 	});
 });
 
-describe("pickGridSplit", () => {
-	it("가로로 넓은 단일 그룹은 오른쪽으로 쪼갠다 (2번째 pane → 좌우)", () => {
-		expect(pickGridSplit([{ id: "a", width: 1600, height: 900 }])).toEqual({
-			referenceGroupId: "a",
-			direction: "right",
-		});
-	});
-
-	it("세로가 긴 그룹은 아래로 쪼갠다 (3번째 pane부터 격자가 된다)", () => {
-		// 1600×900을 좌우로 나눈 뒤: 각 800×900 — 세로가 길어 below.
-		expect(
-			pickGridSplit([
-				{ id: "left", width: 800, height: 900 },
-				{ id: "right", width: 790, height: 900 },
-			]),
-		).toEqual({ referenceGroupId: "left", direction: "below" });
-	});
-
-	it("가장 큰 그룹을 고른다 — 이미 쪼개진 작은 칸이 아니라", () => {
-		// 2×1 + 아래 반칸 상태: 오른쪽 온전한 기둥이 가장 크다.
-		expect(
-			pickGridSplit([
-				{ id: "top-left", width: 800, height: 450 },
-				{ id: "bottom-left", width: 800, height: 450 },
-				{ id: "right", width: 800, height: 900 },
-			]),
-		).toEqual({ referenceGroupId: "right", direction: "below" });
-	});
-
-	it("정사각형은 가로 분할 — 내용이 가로로 긴 매체다", () => {
-		expect(
-			pickGridSplit([{ id: "a", width: 900, height: 900 }])?.direction,
-		).toBe("right");
-	});
-
-	it("크기를 모르는(0) 그룹뿐이면 undefined — 호출부 폴백", () => {
-		expect(pickGridSplit([{ id: "a", width: 0, height: 0 }])).toBeUndefined();
-		expect(pickGridSplit([])).toBeUndefined();
-	});
-
-	it("연속 추가 시뮬레이션: 1→4개가 2×2로 수렴한다", () => {
-		// 각 분할이 균등하다고 가정하고 판정만 따라간다.
-		const first = pickGridSplit([{ id: "g1", width: 1600, height: 900 }]);
-		expect(first?.direction).toBe("right"); // 2개: 좌|우
-		const second = pickGridSplit([
-			{ id: "g1", width: 800, height: 900 },
-			{ id: "g2", width: 800, height: 900 },
-		]);
-		expect(second?.direction).toBe("below"); // 3개: 한 기둥이 위/아래
-		const third = pickGridSplit([
-			{ id: "g1", width: 800, height: 450 },
-			{ id: "g3", width: 800, height: 450 },
-			{ id: "g2", width: 800, height: 900 },
-		]);
-		// 4개째: 남은 온전한 기둥을 아래로 → 2×2 완성
-		expect(third).toEqual({ referenceGroupId: "g2", direction: "below" });
-	});
-});
-
 describe("pickAutoSplit", () => {
 	const grid = [
 		{ id: "small", width: 800, height: 450 },
@@ -246,6 +185,12 @@ describe("pickAutoSplit", () => {
 			referenceGroupId: "a",
 			direction: "below",
 		});
+	});
+
+	it("정사각형은 가로 분할 — 내용이 가로로 긴 매체다", () => {
+		expect(
+			pickAutoSplit([{ id: "a", width: 900, height: 900 }], "a")?.direction,
+		).toBe("right");
 	});
 
 	it("두 축 모두 하한 미달이면 가장 큰 그룹 규칙으로 폴백한다", () => {

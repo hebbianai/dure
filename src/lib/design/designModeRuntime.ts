@@ -7,7 +7,6 @@
  */
 
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
-import { lastInputAgentId } from "@/lib/agents/agentInputRecency";
 import type { CapturedElement } from "@/lib/design/designModeCapture";
 import { deliverCaptureToAgent } from "@/lib/agents/captureDraftDelivery";
 import {
@@ -112,10 +111,7 @@ function acceptCapturedElement(
 		text,
 		attachment: attachment.attachment,
 		attachmentError: attachment.attachmentError,
-		choice: chooseAgentTarget({
-			candidates: agentCandidates(),
-			lastInputAgentId: lastInputAgentId(),
-		}),
+		choice: chooseAgentTarget({ candidates: agentCandidates() }),
 	});
 }
 

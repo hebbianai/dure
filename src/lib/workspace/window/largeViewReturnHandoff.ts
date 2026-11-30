@@ -40,32 +40,24 @@ export interface LargeViewReturnRetirementRequest
 	generation: string;
 }
 
-export interface LargeViewReturnRequestBackend {
+export interface LargeViewReturnLifecycleRequestBackend {
 	listenReady(listener: (payload: unknown) => void): Promise<() => void>;
 	emitPrepare(
 		targetWindowLabel: string,
 		payload: LargeViewReturnPreparePayload,
 	): Promise<void>;
-}
-
-export interface LargeViewReturnLifecycleRequestBackend
-	extends LargeViewReturnRequestBackend {
 	emitRetired(
 		targetWindowLabel: string,
 		payload: LargeViewReturnRetirementRequest,
 	): Promise<void>;
 }
 
-export interface LargeViewReturnSourceBackend {
+export interface LargeViewReturnLifecycleSourceBackend {
 	listenPrepare(listener: (payload: unknown) => void): Promise<() => void>;
 	emitReady(
 		windowLabel: string,
 		payload: LargeViewReturnReadyPayload,
 	): Promise<void>;
-}
-
-export interface LargeViewReturnLifecycleSourceBackend
-	extends LargeViewReturnSourceBackend {
 	listenRetired(listener: (payload: unknown) => void): Promise<() => void>;
 }
 
@@ -158,33 +150,14 @@ function parseReadyPayload(
 	};
 }
 
-function sameSession(
-	left: LargeViewReturnIdentity,
-	right: LargeViewReturnIdentity,
-): boolean {
-	return (
-		left.workspaceId === right.workspaceId && left.sessionId === right.sessionId
-	);
-}
-
 function sameRequestIdentity(
 	left: LargeViewReturnIdentity,
 	right: LargeViewReturnIdentity,
 ): boolean {
 	return (
-		sameSession(left, right) &&
+		left.workspaceId === right.workspaceId &&
+		left.sessionId === right.sessionId &&
 		left.sourcePaneOwnerId === right.sourcePaneOwnerId
-	);
-}
-
-function matchesSourcePane(
-	subscriber: LargeViewReturnIdentity,
-	request: LargeViewReturnIdentity,
-): boolean {
-	return (
-		sameSession(subscriber, request) &&
-		(request.sourcePaneOwnerId === undefined ||
-			subscriber.sourcePaneOwnerId === request.sourcePaneOwnerId)
 	);
 }
 
@@ -199,8 +172,8 @@ async function requestLargeViewReturnGeneration(
 	identity: LargeViewReturnIdentity,
 	replyWindowLabel: string,
 	targetWindowLabel: string,
-	backend: LargeViewReturnRequestBackend = requestBackend,
-	timeoutMs = LARGE_VIEW_RETURN_PREPARE_TIMEOUT_MS,
+	backend: LargeViewReturnLifecycleRequestBackend,
+	timeoutMs: number,
 ): Promise<string | undefined> {
 	const generation = createGeneration();
 	const expiresAtMs = Date.now() + timeoutMs;
@@ -257,25 +230,6 @@ async function requestLargeViewReturnGeneration(
 	}
 }
 
-/** Waits until the exact source terminal has concealed itself before reveal. */
-export async function prepareLargeViewReturnToWindow(
-	identity: LargeViewReturnIdentity,
-	replyWindowLabel: string,
-	targetWindowLabel: string,
-	backend: LargeViewReturnRequestBackend = requestBackend,
-	timeoutMs = LARGE_VIEW_RETURN_PREPARE_TIMEOUT_MS,
-): Promise<boolean> {
-	return (
-		(await requestLargeViewReturnGeneration(
-			identity,
-			replyWindowLabel,
-			targetWindowLabel,
-			backend,
-			timeoutMs,
-		)) !== undefined
-	);
-}
-
 export interface PreparedLargeViewReturn {
 	readonly generation: string;
 	markLargeSurfaceRetired(): Promise<void>;
@@ -310,26 +264,10 @@ export async function beginLargeViewReturnToWindow(
 	};
 }
 
-/** Backward-compatible main-window return used by older secondary surfaces. */
-export function prepareLargeViewReturn(
-	identity: LargeViewReturnIdentity,
-	replyWindowLabel: string,
-	backend: LargeViewReturnRequestBackend = requestBackend,
-	timeoutMs = LARGE_VIEW_RETURN_PREPARE_TIMEOUT_MS,
-): Promise<boolean> {
-	return prepareLargeViewReturnToWindow(
-		identity,
-		replyWindowLabel,
-		"main",
-		backend,
-		timeoutMs,
-	);
-}
-
 function acknowledgePreparedSource(
 	payload: LargeViewReturnPreparePayload,
 	prepared: LargeViewReturnPreparationResult,
-	backend: LargeViewReturnSourceBackend,
+	backend: LargeViewReturnLifecycleSourceBackend,
 	now: () => number,
 ): void {
 	if (!prepared) return;
@@ -357,8 +295,8 @@ function subscribeLargeViewReturnPreparationRequests(
 	) =>
 		| LargeViewReturnPreparationResult
 		| Promise<LargeViewReturnPreparationResult>,
-	backend: LargeViewReturnSourceBackend = sourceBackend,
-	now: () => number = Date.now,
+	backend: LargeViewReturnLifecycleSourceBackend,
+	now: () => number,
 ): () => void {
 	let disposed = false;
 	let stop: (() => void) | undefined;
@@ -441,21 +379,4 @@ export function subscribeLargeViewReturnLifecycleRequests(
 		stopPrepare?.();
 		stopRetired?.();
 	};
-}
-
-/** Installs one source-side listener and acknowledges only an eligible pane. */
-export function subscribeLargeViewReturnPreparation(
-	identity: LargeViewReturnIdentity,
-	prepare: (generation: string) => LargeViewReturnPreparationResult,
-	backend: LargeViewReturnSourceBackend = sourceBackend,
-	now: () => number = Date.now,
-): () => void {
-	return subscribeLargeViewReturnPreparationRequests(
-		(request) =>
-			matchesSourcePane(identity, request)
-				? prepare(request.generation)
-				: false,
-		backend,
-		now,
-	);
 }

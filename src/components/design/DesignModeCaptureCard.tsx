@@ -1,9 +1,9 @@
-// 캡처 직후의 대상 선택 카드 (Design Mode 슬라이스 2).
+// The target-choice card shown right after a capture (Design Mode slice 2).
 //
-// 왜 즉시 보내지 않고 카드를 띄우나: 기본 대상이 "마지막으로 입력한 에이전트"라
-// 근거가 약한 경우(최근 입력이 없거나 그 pane이 닫힌 경우)가 있고, 그때 조용히
-// 첫 번째 pane으로 보내면 사용자는 엉뚱한 곳에 붙은 뒤에야 안다. 대상이 하나로
-// 확실할 때는 카드가 곧바로 그것을 보여주므로 클릭 한 번이면 끝난다.
+// Why a card instead of sending at once: with several agents open the default
+// is only the first one, and sending there silently would show the person the
+// wrong pane only after the text landed. When one agent is open the card
+// already shows it, so one click finishes.
 import { Clipboard, PenTool, Send, X } from "lucide-react";
 import { useState } from "react";
 import { FLOATING_CARD } from "@/components/ui/alert";
@@ -81,11 +81,9 @@ export function DesignModeCaptureCard({
 			{hasTarget ? (
 				<>
 					<p className="mt-2 text-xs text-muted-foreground">
-						{choice.reason === "last_input"
-							? t("design.capture.target.lastAgent")
-							: choice.reason === "only_candidate"
-								? t("design.capture.target.openAgent")
-								: t("design.capture.target.noRecentConversation")}
+						{choice.reason === "only_candidate"
+							? t("design.capture.target.openAgent")
+							: t("design.capture.target.noRecentConversation")}
 					</p>
 					{/* The app's Select, not a bare <select>: the card wears the
 					    system's chrome outside and inside (owner, 2026-09-13). The

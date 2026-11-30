@@ -20,7 +20,7 @@ import type {
   WorkspaceSurfaceRenderPressure,
   WorkspaceTransitionSample,
 } from "@/lib/workspace/performance/workspacePerformance";
-import { emptyStructuredTerminalPresentationSnapshot } from "@/lib/workspace/performance/structuredTerminalPresentationPerformance";
+import { StructuredTerminalPresentationPerformanceTracker } from "@/lib/workspace/performance/structuredTerminalPresentationPerformance";
 
 function performanceSnapshot(
   overrides: Partial<WorkspacePerformanceSnapshot> = {},
@@ -47,7 +47,7 @@ function performanceSnapshot(
       maxRecentWriteLatencyMs: 0,
       perSurface: [],
     },
-    terminalPresentation: emptyStructuredTerminalPresentationSnapshot(),
+    terminalPresentation: new StructuredTerminalPresentationPerformanceTracker().snapshot(),
     ...overrides,
   };
 }

@@ -48,9 +48,3 @@ export function terminalStablePresentationBlockers(
 	}
 	return blockers;
 }
-
-export function terminalStablePresentationReady(
-	state: TerminalStablePresentationReadinessState,
-): boolean {
-	return terminalStablePresentationBlockers(state).length === 0;
-}

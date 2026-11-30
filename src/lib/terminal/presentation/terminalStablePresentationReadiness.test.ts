@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	terminalStablePresentationBlockers,
-	terminalStablePresentationReady,
 	type TerminalStablePresentationReadinessState,
 } from "./terminalStablePresentationReadiness";
 
@@ -22,17 +21,16 @@ const ready: TerminalStablePresentationReadinessState = {
 
 describe("terminal stable presentation readiness", () => {
 	it("accepts a visible, hydrated, settled presentation", () => {
-		expect(terminalStablePresentationReady(ready)).toBe(true);
 		expect(terminalStablePresentationBlockers(ready)).toEqual([]);
 	});
 
 	it("does not wait for background WebGL promotion", () => {
 		expect(
-			terminalStablePresentationReady({
+			terminalStablePresentationBlockers({
 				...ready,
 				rendererActivationPending: true,
 			}),
-		).toBe(true);
+		).toEqual([]);
 	});
 
 	it("waits when WebGL was explicitly selected as the final backend", () => {
