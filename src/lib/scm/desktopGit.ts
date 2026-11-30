@@ -44,10 +44,18 @@ export function runGitVerb(
 	return gitExec(project, [...VERB_ARGS[verb]]);
 }
 
-/** What a failed git command said, or null when it succeeded. */
+/** What a failed git command said, as one line, or null when it succeeded.
+ *  git's `hint:` lines are left out: they advise a terminal user (`git merge
+ *  --no-ff`, `git config set advice…`) and bury what failed in a narrow pane. */
 export function gitFailure(result: ExecResult): string | null {
 	if (result.code === 0) return null;
-	return (result.stderr || result.stdout).trim() || `exit ${result.code}`;
+	const said = (result.stderr || result.stdout)
+		.split("\n")
+		.filter((line) => !line.startsWith("hint:"))
+		.join(" ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return said || `exit ${result.code}`;
 }
 
 export interface CommitRequest {
@@ -83,8 +91,8 @@ const SYNC_STEPS = [
 ] as const satisfies readonly { verb: GitVerb; action: string }[];
 
 /** Fast-forward pull, then push. The push runs even when the pull fails.
- *  Returns every failed step in run order, each led by its action's name and
- *  starting on a new line, or null when the sync went through. */
+ *  Returns every failed step in run order, one line each led by its action's
+ *  name, or null when the sync went through. */
 export async function syncBranch(project: Project): Promise<string | null> {
 	const failures: string[] = [];
 	for (const { verb, action } of SYNC_STEPS) {

@@ -133,6 +133,35 @@ describe("gitFailure", () => {
 		);
 		expect(gitFailure({ code: 128, stdout: "", stderr: "" })).toBe("exit 128");
 	});
+
+	it("says it in one line and leaves out git's hints", () => {
+		expect(
+			gitFailure({
+				code: 1,
+				stdout: "",
+				stderr: [
+					"hint: Diverging branches can't be fast-forwarded, you need to either:",
+					"hint:",
+					"hint: \tgit merge --no-ff",
+					"fatal: Not possible to fast-forward, aborting.",
+					"",
+				].join("\n"),
+			}),
+		).toBe("fatal: Not possible to fast-forward, aborting.");
+		expect(
+			gitFailure({
+				code: 1,
+				stdout: "",
+				stderr:
+					"remote: main is protected        \nTo origin.git\n ! [remote rejected] main -> main\n",
+			}),
+		).toBe(
+			"remote: main is protected To origin.git ! [remote rejected] main -> main",
+		);
+		expect(
+			gitFailure({ code: 1, stdout: "", stderr: "hint: only advice\n" }),
+		).toBe("exit 1");
+	});
 });
 
 describe("the git commands each verb runs", () => {
@@ -380,14 +409,15 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		git(root, "commit", "-qam", "local");
 		const local = git(root, "rev-parse", "HEAD");
 
-		const failure = (await syncBranch(project(root))) ?? "";
+		const report = (await syncBranch(project(root))) ?? "";
 
-		const push = failure.indexOf(syncStepFailure("scm.actions.push", ""));
-		expect(failure.startsWith(syncStepFailure("scm.actions.pull", ""))).toBe(
-			true,
-		);
-		expect(failure.slice(0, push)).toMatch(/fast-forward/i);
-		expect(failure.slice(push)).toMatch(/rejected/);
+		const [pull, push, ...more] = report.split("\n");
+		expect(more).toEqual([]);
+		expect(pull.startsWith(syncStepFailure("scm.actions.pull", ""))).toBe(true);
+		expect(pull).toMatch(/fast-forward/i);
+		expect(push.startsWith(syncStepFailure("scm.actions.push", ""))).toBe(true);
+		expect(push).toMatch(/rejected/);
+		expect(report).not.toMatch(/hint:/);
 		expect(git(root, "rev-parse", "HEAD")).toBe(local);
 		expect(git(origin, "rev-parse", "main")).toBe(published);
 	});

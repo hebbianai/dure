@@ -365,7 +365,7 @@ export function CommitGraph({
             <DropdownMenuContent align="end" className="w-52">
               {actionErr && (
                 <>
-                  <DropdownMenuLabel className="text-meta break-all text-destructive">
+                  <DropdownMenuLabel className="text-meta break-words whitespace-pre-line text-destructive">
                     {actionErr}
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />

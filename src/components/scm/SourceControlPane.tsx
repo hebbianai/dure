@@ -340,7 +340,8 @@ function RepoCard({
           })}
         </div>
       )}
-      {err && <div className="px-4 pb-1 text-meta break-all text-destructive">{err}</div>}
+      {/* A sync puts each failed step on its own line; long paths still wrap. */}
+      {err && <div className="px-4 pb-1 text-meta break-words whitespace-pre-line text-destructive">{err}</div>}
       </>
       )}
     </div>
