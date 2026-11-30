@@ -865,6 +865,32 @@ describe("Run account switching", () => {
     expect(text).toContain("Retry: dure 'runtime' 'switch'");
   });
 
+  it("names the session cron job that keeps an idle session busy and how to clear it", async () => {
+    const f = accountFixture("claude");
+    const request = f.requestBackend.getMockImplementation();
+    const backgroundWork = {
+      items: [], counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 }, truncated: false,
+      scheduled: [
+        { id: "e5a8992b", schedule: "41 * * * *", recurring: true, createdUnixMs: 7 },
+        { id: "d6a2387a", schedule: "7 12 26 10 *", recurring: false, createdUnixMs: 6 },
+      ],
+    };
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation !== "agent_runtime.transition") return request(backend, r);
+      throw new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_runtime_source_busy", disposition: "retry_same", reasonCode: "agent_background_work",
+        backgroundWork } });
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report.accountSwitch).toMatchObject({ state: "refused", error: { backgroundWork } });
+    const text = formatRunsCommand(report);
+    expect(text).not.toContain("Still running in the session");
+    expect(text).toContain("Scheduled in the session (1 recurring, 1 one-time):\n" +
+      "  cron e5a8992b: 41 * * * * (recurring)\n  cron d6a2387a: 7 12 26 10 * (one-time)");
+    expect(text).toContain("CronDelete");
+    expect(text).toContain("Retry: dure 'runtime' 'switch'");
+  });
+
   it("refuses a Chat-mode switch while background work runs, without the terminal-only hint", async () => {
     const f = accountFixture("claude", "local", "structured_protocol");
     const request = f.requestBackend.getMockImplementation();
