@@ -597,9 +597,12 @@ function interactiveQuery(observed) {
 						interruptRelease = resolve;
 					});
 				} else if (turnInput === "provider turn first") {
-					// The prompt arrived while Claude ran a turn of its own; the
-					// CLI queued it and answers it once that turn's result is out.
+					// The prompt arrived while Claude ran a turn of its own with no
+					// tool boundary left; the CLI queued it and begins a turn for it
+					// once that turn's result is out.
+					output.push(commandLifecycle(message.uuid, "queued"));
 					pushProviderInitiatedTurn(output, observed.bindings.at(-1), "background task finished");
+					output.push(commandLifecycle(message.uuid, "started"));
 				} else if (turnInput.startsWith("background ")) {
 					// The CLI's level signal: every live background task after a change.
 					const count = Number(turnInput.slice("background ".length));
@@ -2286,6 +2289,120 @@ test("steers that reach Claude after it ended the turn are answered inside that 
 	);
 	await controller.close();
 });
+
+// hebbianai/dure#1075: a host prompt that reaches Claude while it runs a turn
+// of its own, with a tool boundary still ahead, is folded into that turn, as
+// the pinned CLI shows. That turn's one result names Claude's origin and no
+// prompt, and no later result comes, so it answers the host turn.
+test("a host prompt Claude folds into a turn of its own ends with that turn's result", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			const prompt = inputs.at(-1).uuid;
+			if (inputs.length > 1) {
+				output.push(successResult(prompt));
+				return;
+			}
+			output.push(commandLifecycle(prompt, "queued"));
+			output.push(commandLifecycle(prompt, "started"));
+			pushProviderInitiatedTurn(output, observed.bindings.at(-1), "answered inside Claude's turn");
+			output.push(commandLifecycle(prompt, "completed"));
+		}),
+	);
+
+	const result = await controller.startTurn({ clientMessageId: "folded-prompt-message-1", input: "go" });
+	assert.equal(result.durationMs, 99, "Claude's own turn answered the prompt");
+	assert.equal(result.sdkUserMessageId, observed.inputs[0].uuid);
+	assert.deepEqual(
+		observed.events
+			.filter(({ kind }) => kind === "provider_turn_result")
+			.map(({ payload }) => payload.durationMs),
+		[99],
+	);
+	assert.ok(
+		observed.events.some(
+			({ kind, payload }) =>
+				kind === "assistant_delta" && payload.text === "answered inside Claude's turn",
+		),
+	);
+
+	const next = await controller.startTurn({ clientMessageId: "folded-prompt-message-2", input: "hello" });
+	assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
+	assert.deepEqual(observed.terminals, []);
+	assert.equal(observed.closeCalls, 0);
+	await controller.close();
+});
+
+// The plain case of hebbianai/dure#1075, with no turn of Claude's own: a
+// steer lands in a running turn, then two inputs queued behind it start one
+// after the other, each as soon as the turn ahead of it has ended. The steer
+// is folded in at a tool boundary, or, with none left, answered in a turn of
+// its own after the turn's result, as the pinned CLI shows.
+for (const [steerTiming, steeredDurationMs] of [["folded in", 11], ["answered on its own", 22]]) {
+	test(`inputs queued behind a plain turn with a steer ${steerTiming} each start once the turn ahead ends`, { timeout: 5_000 }, async () => {
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const [prompt, steer] = inputs.map(({ uuid }) => uuid);
+				const latest = inputs.at(-1).uuid;
+				if (inputs.length === 1) {
+					output.push(commandLifecycle(prompt, "queued"));
+					output.push(commandLifecycle(prompt, "started"));
+					pushAssistantMessage(output, { delta: "working", providerMessageId: "message-1", toolUse: true });
+					return;
+				}
+				if (inputs.length === 2 && steerTiming === "folded in") {
+					output.push(commandLifecycle(steer, "queued"));
+					output.push(commandLifecycle(steer, "started"));
+					pushAssistantMessage(output, { delta: "answered with the steer", providerMessageId: "message-2" });
+					output.push(successResult(prompt, "answered with the steer"));
+					return;
+				}
+				if (inputs.length === 2) {
+					output.push(commandLifecycle(steer, "queued"));
+					pushAssistantMessage(output, { delta: "first answer", providerMessageId: "message-2" });
+					output.push(successResult(prompt, "first answer"));
+					output.push(commandLifecycle(steer, "started"));
+					pushAssistantMessage(output, { delta: "steered answer", providerMessageId: "message-3" });
+					output.push({ ...successResult(steer, "steered answer"), duration_ms: 22 });
+					return;
+				}
+				output.push(commandLifecycle(latest, "queued"));
+				output.push(commandLifecycle(latest, "started"));
+				pushAssistantMessage(output, { delta: `queued answer ${inputs.length}`, providerMessageId: `message-${inputs.length + 2}` });
+				output.push({ ...successResult(latest, `queued answer ${inputs.length}`), duration_ms: 30 + inputs.length });
+			}),
+		);
+
+		const running = controller.startTurn({ clientMessageId: `plain-${steeredDurationMs}-message-1`, input: "work" });
+		await waitForCondition(() => observed.inputs.length === 1);
+		controller.steerTurn({ clientMessageId: `plain-${steeredDurationMs}-message-2`, input: "also this" });
+		const steered = await running;
+		assert.equal(steered.durationMs, steeredDurationMs);
+		assert.equal(steered.sdkUserMessageId, observed.inputs[0].uuid);
+		// What the conversation queue does at each turn's end: start the next.
+		for (const [index, durationMs] of [[3, 33], [4, 34]]) {
+			const queued = await controller.startTurn({ clientMessageId: `plain-${steeredDurationMs}-message-${index}`, input: `queued ${index}` });
+			assert.equal(queued.durationMs, durationMs);
+			assert.equal(queued.sdkUserMessageId, observed.inputs[index - 1].uuid);
+		}
+		assert.deepEqual(
+			observed.events
+				.filter(({ kind }) => kind === "provider_turn_result")
+				.map(({ payload }) => payload.durationMs),
+			[steeredDurationMs, 33, 34],
+		);
+		assert.deepEqual(observed.terminals, []);
+		assert.equal(observed.closeCalls, 0);
+		await controller.close();
+	});
+}
 
 test("a result naming a prompt the turn never sent still fails the stream", async () => {
 	const prepared = binding();
