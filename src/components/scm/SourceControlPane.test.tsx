@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   gitLog: vi.fn(),
   gitBranches: vi.fn(),
   openSourceControlWindow: vi.fn(),
+  openGitPanel: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -35,7 +36,7 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 }));
 vi.mock("@/lib/scm/scmDetailRelay", () => ({ openScmDetailInWindow: vi.fn() }));
 vi.mock("@/lib/workspace/dock/openScmPanel", () => ({
-  openGitPanel: vi.fn(),
+  openGitPanel: mocks.openGitPanel,
 }));
 
 import { SourceControlPane } from "@/components/scm/SourceControlPane";
@@ -56,6 +57,12 @@ function openMenu(el: HTMLElement) {
 /** 레포 줄의 ⋯ — 이 패널의 세 ⋯ 중 유일하게 "Git 액션"으로 불린다. */
 function repoOverflow(): HTMLElement {
   return screen.getByLabelText("Git 액션");
+}
+
+/** The graph toolbar's ⋯ — the last of the two named "More". */
+function graphOverflow(): HTMLElement {
+  const more = screen.getAllByLabelText(t("scm.pane.more"));
+  return more[more.length - 1];
 }
 
 type Reply = { stdout?: string; stderr?: string; code?: number };
@@ -107,6 +114,7 @@ beforeEach(() => {
   mocks.gitLog.mockReset();
   mocks.gitBranches.mockReset();
   mocks.openSourceControlWindow.mockReset();
+  mocks.openGitPanel.mockReset();
   // rev-parse --show-toplevel(리포 판정)과 이후 커밋 명령이 모두 여기로 온다.
   mocks.gitExec.mockResolvedValue({ stdout: "/repo\n", stderr: "", code: 0 });
   mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 0, behind: 0, files: [] });
@@ -116,7 +124,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useStore.setState({ focusCtx: null });
+  useStore.setState({ focusCtx: null, projects: [] });
 });
 
 describe("SourceControlPane — 시안 2391:49612", () => {
@@ -387,5 +395,71 @@ describe("SourceControlPane — 시안 2391:49612", () => {
     expect(sync.textContent).toContain("2↑");
     // 메시지가 비어 있어도 동기화는 눌린다 — 커밋과 달리 초안이 필요 없다.
     expect(sync.disabled).toBe(false);
+  });
+});
+
+describe("Show Git Output (#1086)", () => {
+  const registered = {
+    id: "proj-repo",
+    name: "Dure",
+    path: "/repo",
+    kind: "local" as const,
+    isRepo: true,
+  };
+
+  /** Both ⋯ menus that carry the item — the repository row's and the graph
+   *  toolbar's — each with an entry that shows the menu has opened. */
+  const menus = [
+    { open: repoOverflow, opened: () => t("scm.actions.fetch") },
+    { open: graphOverflow, opened: () => t("scm.view.asList") },
+  ];
+
+  async function showGitOutputItems(): Promise<(HTMLElement | null)[]> {
+    const items: (HTMLElement | null)[] = [];
+    for (const menu of menus) {
+      openMenu(menu.open());
+      await screen.findByText(menu.opened());
+      items.push(screen.queryByText(t("scm.actions.showGitOutput")));
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+    return items;
+  }
+
+  it("opens the Git panel of the registered project the sidebar is showing", async () => {
+    useStore.setState({ focusCtx: focus, projects: [registered], activeSpaceId: "space-1" });
+    render(<SourceControlPane />);
+    await screen.findByText("변경 내용");
+
+    for (const menu of menus) {
+      mocks.openGitPanel.mockClear();
+      openMenu(menu.open());
+      fireEvent.click(await screen.findByText(t("scm.actions.showGitOutput")));
+      expect(mocks.openGitPanel).toHaveBeenCalledExactlyOnceWith("space-1", "proj-repo", "Dure");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+  });
+
+  it("is not offered for a linked worktree or a folder that is not a registered project", async () => {
+    // A linked worktree of the registered repository: its own checkout, so the
+    // project's Git panel would show a different branch than the sidebar.
+    mocks.gitExec.mockResolvedValue({ stdout: "/repo/.worktrees/fix\n", stderr: "", code: 0 });
+    useStore.setState({
+      focusCtx: { ...focus, cwd: "/repo/.worktrees/fix" },
+      projects: [registered],
+    });
+    render(<SourceControlPane />);
+    await screen.findByText("변경 내용");
+
+    expect(await showGitOutputItems()).toEqual([null, null]);
+    expect(mocks.openGitPanel).not.toHaveBeenCalled();
+  });
+
+  it("is not offered in the separate source-control window, which has no Workspace", async () => {
+    useStore.setState({ projects: [registered] });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+
+    expect(await showGitOutputItems()).toEqual([null, null]);
   });
 });

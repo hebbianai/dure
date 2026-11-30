@@ -21,7 +21,10 @@ import {
   type GitAction,
   type GitActionFailure,
 } from "@/lib/scm/desktopGit";
-import { projectForFocus } from "@/lib/scm/repositoryProject";
+import {
+  projectForFocus,
+  registeredRepositoryProject,
+} from "@/lib/scm/repositoryProject";
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
@@ -37,6 +40,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { openSourceControlWindow } from "@/lib/workspace/window/windows";
+import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import { openScmDetailInWindow } from "@/lib/scm/scmDetailRelay";
 import { GitActionsMenu } from "@/components/scm/GitActionsMenu";
 import { CommitGraph } from "@/components/scm/CommitGraph";
@@ -59,6 +63,7 @@ function RepoCard({
   collapseSignal = 0,
   refreshSignal = 0,
   onSelectFile,
+  onShowGitOutput,
 }: {
   project: Project;
   narrow: boolean;
@@ -68,6 +73,7 @@ function RepoCard({
   refreshSignal?: number;
   /** 별도 창의 상세(diff) 영역 — 파일 행 클릭 시 (없으면 클릭 무동작) */
   onSelectFile?: (project: Project, path: string) => void;
+  onShowGitOutput?: () => void;
 }) {
   const [info, setInfo] = useState<GitInfo | null>(null);
   const [msg, setMsg] = useState("");
@@ -189,7 +195,11 @@ function RepoCard({
               {/* 커밋 변형은 예전에 기본 버튼에 붙은 셰브런이 열었는데, 시안의
                   버튼은 쪼개져 있지 않다. 초안 메시지를 아는 건 이 카드뿐이라
                   항목은 여기서 만들어 넘긴다. */}
-              <GitActionsMenu project={project} onDone={() => void refresh()}>
+              <GitActionsMenu
+                project={project}
+                onDone={() => void refresh()}
+                onShowGitOutput={onShowGitOutput}
+              >
                 {/* Lock everything while running. The chevron that used to open these
                     items had `disabled={!!busy}`, and that guard was lost when they moved
                     into a submenu — `run()` has no reentrancy guard, so pressing "Undo
@@ -378,7 +388,10 @@ export function SourceControlPane({
   /** 외부(별도 창의 주기 fetch)에서 값이 바뀌면 그래프·리포 정보를 재조회 */
   refreshSignal?: number;
 } = {}) {
-  const focus = useStore((s) => (ctxOverride !== undefined ? ctxOverride : s.focusCtx));
+  // The separate window injects its own context. Only the sidebar shares a
+  // window with the Workspace, where panes open.
+  const inSidebar = ctxOverride === undefined;
+  const focus = useStore((s) => (inSidebar ? s.focusCtx : ctxOverride));
   const git = useGitAvailability(focus?.source === "ssh" ? focus.hostId ?? "" : null, !!focus);
   // 사이드바(핸들러 미주입)에서는 행 클릭이 소스 제어 창을 열어 상세를 띄운다.
   const defaultSelectFile = useCallback(
@@ -401,6 +414,25 @@ export function SourceControlPane({
   const focusProject = useMemo(
     () => (focus ? projectForFocus(focus, repoRoot || undefined) : null),
     [focus, repoRoot],
+  );
+  // A Git panel belongs to a registered project, so Show Git Output opens the
+  // one whose checkout this is. An unregistered folder or a linked worktree
+  // has none to open, and the separate window has no Workspace to open it in.
+  const gitPanelProject = useStore((s) =>
+    inSidebar && focusProject
+      ? registeredRepositoryProject(s.projects, focusProject)
+      : undefined,
+  );
+  const showGitOutput = useMemo(
+    () =>
+      gitPanelProject &&
+      (() =>
+        openGitPanel(
+          useStore.getState().activeSpaceId,
+          gitPanelProject.id,
+          gitPanelProject.name,
+        )),
+    [gitPanelProject],
   );
 
   // 포커스가 바뀌면 이전 저장소의 카드를 즉시 내린다 — 다음 rev-parse가 끝날
@@ -511,7 +543,7 @@ export function SourceControlPane({
                 <span className="text-xs">{t("common.refresh")}</span>
               </DropdownMenuItem>
               {/* 별도 창(미러)에서는 다시 열기가 무의미 — 사이드바 호스팅일 때만 */}
-              {ctxOverride === undefined && (
+              {inSidebar && (
                 <DropdownMenuItem onClick={() => void openSourceControlWindow()}>
                   <span className="text-xs">{t("common.openInNewWindow")}</span>
                 </DropdownMenuItem>
@@ -604,6 +636,7 @@ export function SourceControlPane({
                 collapseSignal={collapseSignal}
                 refreshSignal={reloadKey}
                 onSelectFile={onSelectFile ?? defaultSelectFile}
+                onShowGitOutput={showGitOutput}
               />
             )}
           </SidebarScrollArea>
@@ -637,6 +670,7 @@ export function SourceControlPane({
               viewAsTree={viewAsTree}
               onViewAsTree={setViewAsTree}
               onSelectCommit={onSelectCommit ?? defaultSelectCommit}
+              onShowGitOutput={showGitOutput}
             />
           )}
         </div>

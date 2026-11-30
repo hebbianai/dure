@@ -13,8 +13,6 @@ import {
   RefreshCw,
   Target,
 } from "lucide-react";
-import { useStore } from "@/store";
-import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
@@ -163,6 +161,7 @@ export function CommitGraph({
   viewAsTree,
   onViewAsTree,
   onSelectCommit,
+  onShowGitOutput,
 }: {
   project: Project;
   width: number;
@@ -170,6 +169,9 @@ export function CommitGraph({
   onViewAsTree: (v: boolean) => void;
   /** 별도 창의 상세 영역 — 커밋 행 클릭 시 (없으면 클릭 무동작) */
   onSelectCommit?: (project: Project, hash: string) => void;
+  /** Opens this repository's Git panel. The item is offered only when the
+   *  host surface can open one. */
+  onShowGitOutput?: () => void;
 }) {
   const [commits, setCommits] = useState<GitCommit[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -410,14 +412,14 @@ export function CommitGraph({
                   <span className="text-xs">{t("scm.view.asTree")}</span>
                 </DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() =>
-                  openGitPanel(useStore.getState().activeSpaceId, project.id, project.name)
-                }
-              >
-                <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
-              </DropdownMenuItem>
+              {onShowGitOutput && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={onShowGitOutput}>
+                    <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           </div>
