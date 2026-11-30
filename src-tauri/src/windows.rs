@@ -165,8 +165,8 @@ fn write_text_file(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn read_file(path: String) -> Result<crate::files::FileContent, String> {
-    crate::files::read_local(&path)
+fn read_file(path: String, max_bytes: Option<u64>) -> Result<crate::files::FileContent, String> {
+    crate::files::read_local(&path, max_bytes)
 }
 
 #[tauri::command(async)]

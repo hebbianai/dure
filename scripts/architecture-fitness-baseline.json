@@ -15,7 +15,6 @@
     "src/lib/scm/git.ts": 1,
     "src/lib/hmux/hmuxConnectionDiagnostics.ts": 1,
     "src/lib/settings/notify.ts": 1,
-    "src/lib/agents/providerConfig.ts": 2,
     "src/lib/persistence/registry.ts": 1,
     "src/lib/sessions/sessionLifecycle.ts": 2,
     "src/lib/platform/share.ts": 1,
@@ -30,7 +29,6 @@
     "src/lib/cli/cliServer.ts": 3,
     "src/lib/agents/fork.ts": 1,
     "src/lib/sessions/managedAgentRuntime.ts": 1,
-    "src/lib/agents/providerConfig.ts": 4,
     "src/lib/agents/providerCredentials.ts": 1,
     "src/lib/agents/providers.ts": 1
   },
