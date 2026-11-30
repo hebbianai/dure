@@ -4,7 +4,6 @@
 // LazyQuickDispatchOverlay.tsx must not import "@/store" themselves — every
 // value they need from global state routes through here.
 
-import type { ShortcutOverride } from "@/lib/settings/shortcutBindings";
 import { useStore } from "@/store";
 
 export function useQuickDispatch() {
@@ -37,11 +36,4 @@ export function useQuickDispatch() {
  *  WorktreeAgentDialog. */
 export function useActiveSpaceId(): string {
 	return useStore((s) => s.activeSpaceId);
-}
-
-/** Deferred read for the launcher's capture-phase keydown handler — sampled
- *  at keypress time, matching LazyNativeSearchDialog's own inline read of
- *  the same field. */
-export function readShortcutOverrides(): Record<string, ShortcutOverride> {
-	return useStore.getState().shortcutOverrides;
 }

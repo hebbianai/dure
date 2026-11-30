@@ -1,10 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { t } from "@/lib/i18n";
+import { lazy, Suspense, useCallback, useEffect } from "react";
+import { LazyOverlayFallback } from "@/components/common/LazyOverlayFallback";
 import { onOpenNativeSearch } from "@/lib/search/nativeSearchBus";
-import { matchesChord, shortcutChord } from "@/lib/settings/shortcutBindings";
-import { shouldYieldToTerminal } from "@/lib/settings/shortcutPriority";
-import { useStore } from "@/store";
-import type { NativeSearchDialogRequest } from "@/components/search/NativeSearchDialog";
+import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
+import { useOverlayActivation } from "@/lib/ui/overlayActivation";
 
 const NativeSearchDialog = lazy(() =>
 	import("@/components/search/NativeSearchDialog").then((module) => ({
@@ -16,40 +14,22 @@ const NativeSearchDialog = lazy(() =>
  * This tiny launcher owns every activation path so an event cannot disappear
  * while the dialog chunk is still loading. */
 export function LazyNativeSearchDialog() {
-	const revision = useRef(0);
-	const [request, setRequest] = useState<NativeSearchDialogRequest>();
-	const activate = useCallback((initialQuery: string) => {
-		revision.current += 1;
-		setRequest({ revision: revision.current, initialQuery });
-	}, []);
+	const { activation: request, open } = useOverlayActivation<{
+		initialQuery: string;
+	}>();
+	const activate = useCallback(
+		(initialQuery: string) => open({ initialQuery }),
+		[open],
+	);
 
 	useEffect(() => onOpenNativeSearch(activate), [activate]);
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			const chord = shortcutChord(
-				"native-search",
-				useStore.getState().shortcutOverrides,
-			);
-			if (!matchesChord(chord, event) || shouldYieldToTerminal()) return;
-			event.preventDefault();
-			activate("");
-		};
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [activate]);
+	useCatalogShortcuts("capture", [
+		{ id: "native-search", yieldTo: ["terminal-first"], run: () => activate("") },
+	]);
 
 	if (!request) return null;
 	return (
-		<Suspense
-			fallback={
-				<div
-					role="status"
-					className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] text-xs text-muted-foreground"
-				>
-					{t("common.loading")}
-				</div>
-			}
-		>
+		<Suspense fallback={<LazyOverlayFallback />}>
 			<NativeSearchDialog request={request} />
 		</Suspense>
 	);

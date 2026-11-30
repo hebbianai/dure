@@ -47,5 +47,4 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.hideSidebar": "사이드바 숨기기",
 	"sidebar.rail.showSidebar": "사이드바 보이기",
 	"sidebar.recentFiles.title": "최근 파일",
-	"sidebar.resizeHandle.hint": "드래그해서 크기 조절 · 더블클릭 시 기본값",
 };

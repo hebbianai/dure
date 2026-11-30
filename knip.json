@@ -7,8 +7,7 @@
 				"src/qa.ts",
 				"src/qa/**/*.{ts,tsx}",
 				"scripts/**/*.mjs",
-				"tools/media-capture/**/*.mjs",
-				"cli/**/*.mjs"
+				"tools/media-capture/**/*.mjs"
 			],
 			"project": [
 				"src/**/*.{ts,tsx,css}",
@@ -47,6 +46,34 @@
 				"flock",
 				"dpkg-deb",
 				"readelf"
+			]
+		},
+		"cli": {
+			"entry": [
+				"lib/dure-cli-bootstrap.mjs",
+				"lib/dure-cli-channel-launcher.mjs",
+				"lib/github-read-client.mjs",
+				"lib/github-read-remote.mjs",
+				"lib/orchestration-client.mjs",
+				"lib/orchestration-lifecycle.mjs",
+				"lib/orchestration-mcp-server.mjs",
+				"lib/**/*.test.mjs"
+			],
+			"project": [
+				"**/*.mjs"
+			],
+			"includeEntryExports": true
+		},
+		"mobile": {
+			"entry": [
+				"qa/*.ts",
+				"push-service/main.mjs",
+				"push-service/verify-native.mjs"
+			],
+			"project": [
+				"src/**/*.ts",
+				"qa/**/*.{ts,mjs}",
+				"push-service/**/*.mjs"
 			]
 		},
 		"tools/media-capture/compositor/remotion": {

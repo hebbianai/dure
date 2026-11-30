@@ -228,7 +228,7 @@ export function terminalKey(id: string): TerminalKey | undefined {
  * which is how somebody takes back a press they did not mean — and pressing the
  * other modifier replaces it, because only one can ride the next key.
  */
-export type KeyIntent =
+type KeyIntent =
   | {
       readonly kind: "key";
       readonly key: string;

@@ -1,24 +1,15 @@
+import { asNonEmptyString, asRecord } from "@/lib/payloadGuards";
 import type { SshCredentialClaimV1, SshHostConfig } from "@/types";
 
 const OWNED_CREDENTIAL_ACCOUNT_V1 = /^ssh-[A-Za-z0-9_-]{32}$/;
 const MAX_CREDENTIAL_HOST_ID_BYTES = 1_024;
 const MAX_CREDENTIAL_GENERATION_BYTES = 128;
 
-function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
-	return value !== null && typeof value === "object" && !Array.isArray(value)
-		? (value as Readonly<Record<string, unknown>>)
-		: undefined;
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-	return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 function boundedClaimReference(
 	value: unknown,
 	maximumBytes: number,
 ): string | undefined {
-	const parsed = nonEmptyString(value);
+	const parsed = asNonEmptyString(value);
 	return parsed && new TextEncoder().encode(parsed).length <= maximumBytes
 		? parsed
 		: undefined;
@@ -28,9 +19,9 @@ function boundedClaimReference(
 export function parseSshCredentialClaimV1(
 	value: unknown,
 ): SshCredentialClaimV1 | undefined {
-	const candidate = record(value);
+	const candidate = asRecord(value);
 	if (candidate?.schemaVersion !== 1) return undefined;
-	const id = nonEmptyString(candidate.id);
+	const id = asNonEmptyString(candidate.id);
 	const hostId = boundedClaimReference(
 		candidate.hostId,
 		MAX_CREDENTIAL_HOST_ID_BYTES,
@@ -72,7 +63,7 @@ export function sshHostCredentialClaim(
 ): SshCredentialClaimV1 | undefined {
 	if (!host) return undefined;
 	const claim = parseSshCredentialClaimV1(host.credential);
-	const compatibilityId = nonEmptyString(host.secretId);
+	const compatibilityId = asNonEmptyString(host.secretId);
 	return claim &&
 		claim.hostId === host.id &&
 		claim.registrationGeneration === host.registrationGeneration &&
@@ -85,7 +76,7 @@ export function sshHostCredentialClaim(
 export function sshHostSecretId(
 	host: SshHostConfig | undefined,
 ): string | undefined {
-	return sshHostCredentialClaim(host)?.id ?? nonEmptyString(host?.secretId);
+	return sshHostCredentialClaim(host)?.id ?? asNonEmptyString(host?.secretId);
 }
 
 /**
@@ -101,11 +92,11 @@ export function normalizeSshHostCredential(host: SshHostConfig): SshHostConfig {
 			secretId: claim.id,
 		};
 	}
-	const candidateId = nonEmptyString(record(host.credential)?.id);
+	const candidateId = asNonEmptyString(asRecord(host.credential)?.id);
 	return {
 		...host,
 		credential: undefined,
-		secretId: nonEmptyString(host.secretId) ?? candidateId,
+		secretId: asNonEmptyString(host.secretId) ?? candidateId,
 	};
 }
 

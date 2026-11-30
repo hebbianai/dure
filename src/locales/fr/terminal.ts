@@ -1,6 +1,4 @@
 export const terminal: Record<string, string> = {
-	"terminal.reconnect.rehostPending": "La récupération de la session n’est pas terminée. Terminez-la sur l’ordinateur, puis reconnectez-vous.",
-	"terminal.reconnect.updateRequired": "Mettez à jour Dure sur l’ordinateur qui exécute cette session pour vous reconnecter après un changement d’hôte.",
 	"terminal.chrome.scrollToBottom": "Aller en bas",
 	"terminal.find.label": "Rechercher dans le terminal",
 	"terminal.find.placeholder": "Rechercher",

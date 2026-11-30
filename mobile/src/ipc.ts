@@ -42,7 +42,7 @@ export interface ServerRow extends ServerEntry {
  * 경우다. 목록에서 조용히 빼지 않는다 — 사라진 서버는 없는 서버로 읽히고,
  * 사용자가 책상까지 온 이유였던 그 기계가 바로 실패한 기계다.
  */
-export interface RefusedHost {
+interface RefusedHost {
   label: string;
   host: string;
   port: number;
@@ -200,7 +200,7 @@ export interface SessionAccountChoice {
   separate_limits?: SessionAccountSeparateLimit[] | null;
 }
 
-export type SessionAccountOutcomeKind =
+type SessionAccountOutcomeKind =
   | "listed"
   | "switched"
   | "scheduled"
@@ -321,7 +321,7 @@ export interface AgentPromptAnswer {
 }
 
 /** Rust `AgentChatRefusal`: why the computer did not answer a chat-owned agent's request. */
-export type AgentChatRefusal =
+type AgentChatRefusal =
   | "agent_not_found"
   | "remote_unsupported"
   | "invalid_request"
@@ -395,7 +395,7 @@ export interface AgentChatActionAnswer {
 }
 
 /** The phone's answer to a pending request. */
-export type AgentChatAnswer =
+type AgentChatAnswer =
   | { kind: "permission"; allow: boolean }
   | { kind: "question"; answers: Record<string, string> };
 
@@ -614,7 +614,7 @@ export interface FileDiffOutcome {
 }
 
 /** 리뷰의 체크 요약. 시안(3050:81530)의 "체크 2/2 통과". */
-export interface SourceControlChecks {
+interface SourceControlChecks {
   total: number;
   passed: number;
   failed: number;
@@ -705,7 +705,7 @@ export interface HubLayout {
  * (`HubCatalogEntry::failure`): only what the shared needs-person authority
  * reads. A stop someone asked for leaves none.
  */
-export interface HubSessionFailure {
+interface HubSessionFailure {
   code: string;
   /** The process it describes; an earlier epoch's record says nothing now. */
   terminal_epoch: string;
@@ -787,7 +787,7 @@ export interface SshHostAdded {
   listing: ServerListing;
 }
 
-export interface LimitationReport {
+interface LimitationReport {
   kind: string;
   message: string;
 }

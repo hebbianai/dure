@@ -88,7 +88,6 @@ export const usage: Record<string, string> = {
 	"usage.source.refreshFailedSessionRecord": "更新失敗・最近のセッション記録",
 	"usage.source.sessionRecord": "最近のセッション記録",
 	"usage.source.statusLine": "statusLine で計測",
-	"usage.source.statusLineCaptured": "statusLine で計測 · {ago}前に取得",
 	"usage.source.statusLineCapturedDetail": "statusLine 実測 ・{ago} 前に収集 — それ以降の使用量は次回の Claude 応答に反映されます",
 	"usage.stats.sessionsTurns": "{s} セッション・{t} ターン",
 	"usage.status.checkFailed": "使用量を確認できません",

@@ -93,6 +93,42 @@ describe("parseAgentRuntimeRecord", () => {
     ).toBeUndefined();
   });
 
+  /** #1036: the Host's wait for messages unsent text holds, with its count. */
+  it("reads the held messages and the Host's reason for its input wait, and drops them when malformed", () => {
+    const held = {
+      ...FULL_PAYLOAD,
+      attention: "input_required",
+      attention_id: "attention-6",
+      input_reason: "held_prompts",
+      held_prompts: { count: "624", since_unix_ms: "1700000000000" },
+    };
+    expect(parseAgentRuntimeRecord(runtimeRecord(held))).toMatchObject({
+      inputReason: "held_prompts",
+      heldPrompts: { count: 624 },
+    });
+    // A count only, below the grace: no reason, still the count.
+    const counted = parseAgentRuntimeRecord(
+      runtimeRecord({ ...held, attention: "none", attention_id: undefined, input_reason: undefined }),
+    );
+    expect(counted?.inputReason).toBeUndefined();
+    expect(counted?.heldPrompts).toEqual({ count: 624 });
+    // A malformed count is no count, so the reason it rides beside goes too.
+    for (const count of [624, "0", "06", "x"]) {
+      const malformed = parseAgentRuntimeRecord(
+        runtimeRecord({ ...held, held_prompts: { count, since_unix_ms: "1" } }),
+      );
+      expect(malformed?.heldPrompts).toBeUndefined();
+      expect(malformed?.inputReason).toBeUndefined();
+      expect(malformed?.attention).toBe("input_required");
+    }
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...held, input_reason: "terminal_dialog" }))?.inputReason,
+    ).toBe("terminal_dialog");
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...held, input_reason: "signed_out" }))?.inputReason,
+    ).toBeUndefined();
+  });
+
   /** The chat sends during a turn only on the program's own word that it works. */
   it("reads the program's reported state, and anything else as no report", () => {
     const working = { ...FULL_PAYLOAD, activity: "working", attention: "none" };

@@ -25,7 +25,7 @@ import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import "./toast.css";
 
-export type ToastTone = "neutral" | "destructive";
+type ToastTone = "neutral" | "destructive";
 
 export interface ToastModel {
   readonly tone: ToastTone;

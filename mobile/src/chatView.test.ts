@@ -549,6 +549,24 @@ describe("the chat view", () => {
     expect(options.openTerminal).toHaveBeenCalled();
   });
 
+  it("says how many messages unsent text in the terminal holds, not that the agent asks", () => {
+    const { container } = open();
+    controller?.observe(
+      runtime({
+        attention: "input_required",
+        attentionId: "attention-6",
+        inputReason: "held_prompts",
+        heldPrompts: { count: 624 },
+      }),
+    );
+    const attention = container.querySelector<HTMLElement>(".chat__attention");
+    expect(attention?.hidden).toBe(false);
+    expect(attention?.textContent).toContain(t("chat.attention.heldPrompts.other", { n: 624 }));
+    expect(attention?.textContent).not.toContain(t("chat.attention.asking"));
+    controller?.observe(runtime({ revision: "2", attention: "input_required", attentionId: "attention-7" }));
+    expect(attention?.textContent).toContain(t("chat.attention.asking"));
+  });
+
   it("sends after a turn that ended on a provider error, and still says the agent reported it", async () => {
     const { options, container } = open();
     controller?.observe(runtime({ attention: "error", attentionId: "attention-7" }));

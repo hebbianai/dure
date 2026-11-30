@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
 import { readUtf8Input } from "./text-input.mjs";
 
-export const QUICK_COMMANDS_HELP = `dure quick-commands list [--json]
+const QUICK_COMMANDS_HELP = `dure quick-commands list [--json]
 dure quick-commands put <id> --label <label> (--text <text> | --file <path>) [--append-enter] [--json]
 dure quick-commands remove <id> [--json]
 

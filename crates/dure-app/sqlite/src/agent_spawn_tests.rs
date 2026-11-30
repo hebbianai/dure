@@ -19,11 +19,11 @@ use sqlx::Connection;
 use tempfile::TempDir;
 use tokio::sync::Barrier;
 
-use super::SqliteDomainStore;
 use super::schema::{
     V11_SCHEMA_STATEMENTS, downgrade_workflow_launch_fixture_to_v31, execute_statements,
     writable_connect_options,
 };
+use super::{AgentSpawnListing, SqliteDomainStore};
 
 fn database_path(temp_dir: &TempDir) -> std::path::PathBuf {
     temp_dir.path().join("domain.sqlite")
@@ -837,10 +837,13 @@ async fn durable_run_catalog_survives_reopen_and_pages_without_client_or_runtime
     }
     store.close().await;
     let store = SqliteDomainStore::open(&path).await.unwrap();
-    let first = store.list_agent_spawn_receipts(None, None).await.unwrap();
+    let first = store
+        .list_agent_spawn_receipts(None, AgentSpawnListing::All)
+        .await
+        .unwrap();
     assert_eq!(first.len(), 65); // the service consumes one lookahead row
     let second = store
-        .list_agent_spawn_receipts(Some(&first[63].operation_id), None)
+        .list_agent_spawn_receipts(Some(&first[63].operation_id), AgentSpawnListing::All)
         .await
         .unwrap();
     assert_eq!(second.len(), 2);
@@ -851,21 +854,21 @@ async fn durable_run_catalog_survives_reopen_and_pages_without_client_or_runtime
             .all(|r| r.state == AgentSpawnJournalStateV1::Succeeded)
     );
     let selected = store
-        .list_agent_spawn_receipts(None, Some("agent-catalog-003"))
+        .list_agent_spawn_receipts(None, AgentSpawnListing::Selected("agent-catalog-003"))
         .await
         .unwrap();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0], first[3]);
     assert_eq!(
         store
-            .list_agent_spawn_receipts(None, Some("catalog-003"))
+            .list_agent_spawn_receipts(None, AgentSpawnListing::Selected("catalog-003"))
             .await
             .unwrap(),
         selected
     );
     assert_eq!(
         store
-            .list_agent_spawn_receipts(None, Some("codex-agent"))
+            .list_agent_spawn_receipts(None, AgentSpawnListing::Selected("codex-agent"))
             .await
             .unwrap()
             .len(),
@@ -873,7 +876,7 @@ async fn durable_run_catalog_survives_reopen_and_pages_without_client_or_runtime
     );
     assert!(
         store
-            .list_agent_spawn_receipts(None, Some("missing"))
+            .list_agent_spawn_receipts(None, AgentSpawnListing::Selected("missing"))
             .await
             .unwrap()
             .is_empty()
@@ -887,14 +890,14 @@ async fn durable_run_catalog_survives_reopen_and_pages_without_client_or_runtime
     .unwrap();
     assert!(
         store
-            .list_agent_spawn_receipts(None, Some("catalog-003"))
+            .list_agent_spawn_receipts(None, AgentSpawnListing::Selected("catalog-003"))
             .await
             .is_err()
     );
 }
 
 #[tokio::test]
-async fn parent_linked_operations_list_only_succeeded_runs_with_a_parent_session_or_agent() {
+async fn runs_are_listed_by_their_recorded_parent_session_or_agent() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteDomainStore::open(database_path(&root)).await.unwrap();
     let linked = |id: &str| {
@@ -959,4 +962,41 @@ async fn parent_linked_operations_list_only_succeeded_runs_with_a_parent_session
         .await
         .unwrap();
     assert_eq!(rest, all[1..]);
+
+    // A parent's own listing holds every Run that recorded it, also one
+    // still launching, and nothing another parent started.
+    let children = |listing| {
+        let store = &store;
+        async move {
+            store
+                .list_agent_spawn_receipts(None, listing)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|receipt| receipt.operation_id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    let parent = dure_app::AgentSpawnParentV1 {
+        session_id: "parent-session".into(),
+        workspace_id: "parent-workspace".into(),
+    };
+    assert_eq!(
+        children(AgentSpawnListing::ChildrenOfSession(&parent)).await,
+        ["child-a", "child-b", "child-c"]
+    );
+    let elsewhere = dure_app::AgentSpawnParentV1 {
+        workspace_id: "other-workspace".into(),
+        ..parent.clone()
+    };
+    assert!(
+        children(AgentSpawnListing::ChildrenOfSession(&elsewhere))
+            .await
+            .is_empty()
+    );
+    let coordinator = AgentIdV1::new("agent-coordinator").unwrap();
+    assert_eq!(
+        children(AgentSpawnListing::ChildrenOfAgent(&coordinator)).await,
+        ["child-ab"]
+    );
 }

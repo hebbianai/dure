@@ -17,7 +17,6 @@ export const github: Record<string, string> = {
 	"github.workspace.filter.mine": "自分",
 	"github.workspace.filter.needsReview": "レビュー待ち",
 	"github.workspace.filter.all": "すべて",
-	"github.workspace.filter.label": "フィルター",
 	"github.workspace.toolbar.navigation": "表示とリポジトリ",
 	"github.workspace.toolbar.query": "検索とフィルター",
 	"github.workspace.repository": "リポジトリ",

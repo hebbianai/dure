@@ -4,7 +4,7 @@ import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import "./settingsChoiceView.css";
 
-export interface SettingsChoiceOption<T> {
+interface SettingsChoiceOption<T> {
 	readonly value: T;
 	readonly label: string;
 	readonly detail?: string;

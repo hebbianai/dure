@@ -7,7 +7,7 @@ import {
 import { testBackendProfile } from "./backend-profile-preflight.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 
-export const CONTROL_PLANE_NOT_DEPLOYED_REASON =
+const CONTROL_PLANE_NOT_DEPLOYED_REASON =
   "control_plane_not_deployed";
 
 const OUTDATED_TRANSPORT_ERRORS = new Set([

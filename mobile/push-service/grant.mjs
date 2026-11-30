@@ -23,7 +23,7 @@ const MAX_SIGNATURE_BYTES = 80;
 /** `PushGrantClaims` declaration order. `nonce` is last and optional. */
 const CLAIMS_ORDER = ["version", "token", "environment", "hub", "preference", "epoch", "issuedAt", "expiresAt", "nonce"];
 
-export class GrantRefused extends Error {}
+class GrantRefused extends Error {}
 const refuse = () => { throw new GrantRefused("Refused push grant"); };
 const plainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const count = (value) => Number.isSafeInteger(value) && value >= 0;

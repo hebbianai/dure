@@ -207,6 +207,13 @@ const ROOT_SHARED_INPUTS = new Set([
   "vitest.config.ts",
 ]);
 
+// `hmux mobile-gateway` links these crates/dure-app crates by path, so a change
+// there can break the Hmux workspace without touching a file inside it.
+const HMUX_LINKED_DURE_APP_PREFIXES = [
+  "crates/dure-app/provider-transcript/",
+  "crates/dure-app/source-control/",
+];
+
 // The control plane and session runtime in crates/dure-app link these Hmux
 // crates by path, so their changes also need the app core gate.
 const DURE_APP_HMUX_PREFIXES = [
@@ -407,7 +414,11 @@ function scopesForKnownPath(path) {
   }
 
   if (path.startsWith("crates/dure-app/")) {
-    return ["app-core", "desktop", "frontend"];
+    const scopes = ["app-core", "desktop", "frontend"];
+    if (HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+      scopes.push("hmux-core");
+    }
+    return scopes;
   }
   if (path.startsWith("crates/hebbian-bounded-process/")) {
     return [

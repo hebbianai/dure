@@ -533,7 +533,9 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
       for (const confirmRestart of [false, true]) {
         const report = await f.resume(confirmRestart);
         expect(report).toMatchObject({ ok: false, error: { code: "rehost_source_session_missing" } });
-        expect(report.error.message).toContain("dure runs resume --conversation conversation-before-reboot --provider");
+        const { agent, project } = f.runtime.projectionContext;
+        expect(report.error.message).toContain("dure 'runs' 'resume' '--conversation' 'conversation-before-reboot' " +
+          `'--provider' '${agent.providerId}' '--project' '${project.projectId}'`);
       }
       expect(f.started).toEqual([]);
     });
@@ -1436,7 +1438,8 @@ describe("Closed Agents", () => {
     expect(resume).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
     expect(resume.error.message).toContain("stopped and removed, for example by dure stop, so it cannot restart in place");
     expect(resume.error.message).toContain(
-      `dure runs resume --conversation conversation-closed --provider claude --project ${f.entry.projectId}`);
+      `dure 'runs' 'resume' '--conversation' 'conversation-closed' '--provider' 'claude' '--project' '${f.entry.projectId}'`);
+    expect(resume.error.message).not.toContain("--worktree");
     expect(formatRunsCommand(resume)).not.toContain("Restart: dure 'runtime' 'switch'");
     const accountSwitch = await collectRunsCommand({ ...f, opts: { rest: ["switch-account", f.entry.name], account: "work", confirmRestart: true } });
     expect(accountSwitch).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
@@ -1446,6 +1449,17 @@ describe("Closed Agents", () => {
     delete f.closed.providerConversationRef;
     const unresumable = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
     expect(unresumable.error.message).toContain("It retained no provider conversation to continue.");
+  });
+
+  it("names the worktree a removed Agent ran in, so its conversation continues in that folder", async () => {
+    const f = closedFixture();
+    const worktree = "/repo/.worktrees/it's-worker";
+    f.closed.projectionContext = structuredClone(f.closed.projectionContext);
+    f.closed.projectionContext.workspace.rootPath = worktree;
+    Object.assign(f.closed, { closedBy: "agent_removal", providerConversationRef: "conversation-closed" });
+    const resume = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
+    expect(resume).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
+    expect(resume.error.message).toContain(`'--project' '${f.entry.projectId}' '--worktree' '/repo/.worktrees/it'\\''s-worker'`);
   });
 
   it("still restarts a close the runtime stop owns", async () => {
@@ -1703,9 +1717,10 @@ describe("Resume from a provider conversation ID", () => {
   const CONFLICT = "hmux_managed_conversation_writer_conflict";
 
   /** Receipts the backend returns for the exact resume request the CLI sends. */
-  function conversationFixture({ apply = "succeeded", previewState = "applying", transport = "local", plannedConversation = CONVERSATION } = {}) {
+  function conversationFixture({ apply = "succeeded", previewState = "applying", transport = "local",
+    plannedConversation = CONVERSATION, plannedWorktree = { kind: "project_root" } } = {}) {
     const planned = canonicalNativeReceipt(spawnRequest({ idempotencyKey: "resume-key-1", agentName: "claude-resume",
-      providerId: "claude", worktree: { kind: "project_root" }, interactionPreference: "native_cli",
+      providerId: "claude", worktree: plannedWorktree, interactionPreference: "native_cli",
       providerConversationRef: plannedConversation, promptDigest: null }));
     const plan = planned.plan;
     const launchInputs = { stage: "runtime_launch", agent_id: plan.agentId, workspace_id: plan.workspaceId,
@@ -1819,9 +1834,46 @@ describe("Resume from a provider conversation ID", () => {
     expect(remote.requestBackend).not.toHaveBeenCalled();
   });
 
+  const WORKTREE = "/work/dure/.worktrees/worker";
+  const CHECKOUT = { kind: "existing_checkout", branch: "agent/worker", base_commit_sha: "a".repeat(40),
+    instance: { schemaVersion: 1, canonicalPath: WORKTREE, gitCommonDir: "/work/dure/.git",
+      gitDir: "/work/dure/.git/worktrees/worker", instanceToken: `dwt1_${"a".repeat(32)}` } };
+
+  it("runs in the worktree --worktree names, which also selects the project, and keeps it in the Apply", async () => {
+    const f = conversationFixture({ plannedWorktree: CHECKOUT });
+    const { project: _project, ...withoutProject } = f.opts;
+    const report = await collectRunsCommand({ ...f, opts: { ...withoutProject, worktree: ".worktrees/worker" } });
+    expect(report).toMatchObject({ ok: true, conversationResume: { state: "preview", projectId: "dure", worktreePath: WORKTREE } });
+    const [, previewRequest] = f.requestBackend.mock.calls[0];
+    expect(previewRequest.body).toMatchObject({ projectPath: WORKTREE,
+      worktree: { kind: "existing_checkout_path", path: WORKTREE } });
+    expect(previewRequest.body.projectId).toBeUndefined();
+    expect(previewRequest.requiredCapabilities).toContain("agent_spawn.existing_checkout_path.v1");
+    const apply = report.conversationResume.continuation.apply;
+    expect(apply.slice(0, 11)).toEqual(["runs", "resume", "--conversation", CONVERSATION,
+      "--provider", "claude", "--project", "dure", "--worktree", WORKTREE, "--name"]);
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`in project dure, worktree ${WORKTREE}`);
+    expect(text).toContain(`on this conversation in the worktree ${WORKTREE}, with account default`);
+
+    // The printed Apply sends the same selection by project ID.
+    await collectRunsCommand({ ...f, opts: parseRunsOptions(apply.slice(1)) });
+    expect(f.requestBackend.mock.calls[1][1].body).toMatchObject({ projectId: "dure",
+      worktree: { kind: "existing_checkout_path", path: WORKTREE } });
+  });
+
+  it("passes an SSH backend's absolute --worktree through for that host to resolve", async () => {
+    const f = conversationFixture({ transport: "ssh", plannedWorktree: CHECKOUT });
+    const { project: _project, ...withoutProject } = f.opts;
+    await collectRunsCommand({ ...f, opts: { ...withoutProject, worktree: "/srv/dure/.worktrees/worker" } });
+    expect(f.requestBackend.mock.calls[0][1].body).toMatchObject({ projectPath: "/srv/dure/.worktrees/worker",
+      worktree: { kind: "existing_checkout_path", path: "/srv/dure/.worktrees/worker" } });
+  });
+
   it.each([
     { provider: undefined }, { rest: ["resume", "worker"] }, { rest: ["show"] }, { cwd: "/work" },
     { path: "/work", project: "dure" }, { space: "desk" }, { conversation: "bad conversation" },
+    { worktree: "" }, { worktree: "/work/dure/.worktrees/worker", path: "/work/dure", project: undefined },
   ])("refuses an incomplete or mixed request before contacting the backend: %j", async (change) => {
     const f = conversationFixture();
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, ...change } });
@@ -1837,10 +1889,11 @@ describe("Resume from a provider conversation ID", () => {
       .toThrow(expect.objectContaining({ code: "conversation_project_move_unsupported" }));
   });
 
-  it("refuses conversation options on other Run actions", async () => {
-    const f = fixture();
-    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, provider: "claude" } });
-    expect(report).toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
-    expect(f.requestBackend).not.toHaveBeenCalled();
-  });
+  it.each([{ provider: "claude" }, { worktree: "/work/dure/.worktrees/worker" }])(
+    "refuses conversation options on other Run actions: %j", async (option) => {
+      const f = fixture();
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, ...option } });
+      expect(report).toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
+      expect(f.requestBackend).not.toHaveBeenCalled();
+    });
 });

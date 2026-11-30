@@ -717,6 +717,84 @@ async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
 
+/// `provider_recovery.get` serves what this host observes about each
+/// registered login, by the rules recovery acts on, only to a caller that
+/// asks behind its capability, and never names the profile directory.
+#[tokio::test]
+async fn recovery_get_serves_each_login_observation_when_asked() {
+    let (_root, state, _, _) = recovery_pool_fixture(&["signed-out", "spare"], &[], |_, home| {
+        let now_s = now_ms().unwrap() / 1000;
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            serde_json::to_vec(&json!({"schemaVersion": 1, "snapshots": [
+                {"credentialId": "signed-out", "capturedAt": null, "attemptedAt": now_s - 10,
+                    "error": "codex_usage_not_signed_in", "rateLimits": []},
+                {"credentialId": "spare", "capturedAt": now_s - 60, "attemptedAt": now_s - 60,
+                    "error": null, "rateLimits": [{"limitId": "codex", "usedPercent": 12.0,
+                    "resetsAt": now_s + 600, "usedPercentWeekly": 30.0,
+                    "weeklyResetsAt": now_s + 6000}]},
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let get = json!({ "schemaVersion": 1, "providerId": "codex" });
+    let listed = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.get",
+        "account_recovery.v1",
+        get.clone(),
+    )
+    .await;
+    assert!(listed["result"].get("logins").is_none(), "{listed}");
+    let mut asked = get;
+    asked["observeLogins"] = json!(true);
+    let observed = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.get",
+        "account_recovery.login_observation.v1",
+        asked,
+    )
+    .await;
+    let result = &observed["result"];
+    let generation = |reference: &str| {
+        result["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["referenceId"] == reference)
+            .unwrap()["credentialGeneration"]
+            .clone()
+    };
+    let login = |reference: &str| {
+        result["logins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|login| login["credentialGeneration"] == generation(reference))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(result["logins"].as_array().unwrap().len(), 2);
+    let signed_out = login("signed-out");
+    assert_eq!(signed_out["signedIn"], false);
+    assert_eq!(
+        signed_out["usage"]["lastCheck"]["error"],
+        "codex_usage_not_signed_in"
+    );
+    let spare = login("spare");
+    assert!(spare["signedIn"].is_null());
+    assert_eq!(spare["usage"]["fiveHour"]["usedPercent"], 12.0);
+    assert_eq!(spare["usage"]["weekly"]["usedPercent"], 30.0);
+    assert_eq!(
+        spare["usage"]["weekly"]["capturedAtMs"],
+        spare["usage"]["capturedAtMs"]
+    );
+    assert!(!observed.to_string().contains("codex-spare"));
+}
+
 #[tokio::test]
 async fn independent_clients_observe_the_same_retained_recovery_and_canonical_send_receipt() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;

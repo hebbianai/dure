@@ -1,7 +1,7 @@
 import { readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { evaluateJev, JevError, JEV_REQUEST_BYTES, jevErrorReport } from "./jev.mjs";
 
-export const JEV_HELP = `dure jev — evaluate typed questions with TypeSafe Jev
+const JEV_HELP = `dure jev — evaluate typed questions with TypeSafe Jev
 
 Usage:
   dure jev evaluate <request.json|-> [--json]

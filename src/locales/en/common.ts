@@ -31,7 +31,6 @@ export const commonEnglishTranslations = {
 	"common.commit": "Commit",
 	"common.conflict": "Conflict",
 	"common.connected": "Connected",
-	"common.disconnected": "Disconnected",
 	"common.connecting": "Connecting",
 	"common.continueInNewPane": "Continue in a new pane",
 	"common.conversationFork": "Fork conversation",

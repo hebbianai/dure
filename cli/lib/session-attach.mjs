@@ -3,8 +3,8 @@ import { runBoundedCommand } from "./bounded-command.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 
-export const MANAGED_ATTACH_HMUX_CAPABILITY = "managed_interactive_attach_v1";
-export const SSH_MANAGED_ATTACH_HMUX_CAPABILITY =
+const MANAGED_ATTACH_HMUX_CAPABILITY = "managed_interactive_attach_v1";
+const SSH_MANAGED_ATTACH_HMUX_CAPABILITY =
   "ssh_managed_interactive_attach_v1";
 const CAPABILITY_TIMEOUT_MS = 2_500;
 const CAPABILITY_OUTPUT_BYTES = 64 * 1024;
@@ -25,7 +25,7 @@ const ATTACH_ERROR_MESSAGES = Object.freeze({
     "the selected backend transport cannot carry an Hmux attachment",
 });
 
-export class SessionAttachError extends Error {
+class SessionAttachError extends Error {
   constructor(code, options = {}) {
     super(ATTACH_ERROR_MESSAGES[code] ?? "the Hmux attachment failed", options);
     this.code = code;

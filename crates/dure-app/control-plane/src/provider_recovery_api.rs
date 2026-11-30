@@ -14,6 +14,10 @@ use crate::{BackendDispatchError, ServiceState, now_ms};
 struct Get {
     schema_version: u16,
     provider_id: ProviderIdV1,
+    /// Also observe each registered login on this host. That asks the
+    /// provider about every login, so only a caller that shows it asks.
+    #[serde(default)]
+    observe_logins: bool,
 }
 
 #[derive(Deserialize)]
@@ -76,12 +80,25 @@ pub(crate) async fn invoke(
                 .provider_recovery_signed_out(&request.provider_id)
                 .await
                 .map_err(store_error)?;
-            Ok(json!({
+            let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
                 "profiles": profiles,
                 "signedOut": signed_out,
-            }))
+            });
+            if request.observe_logins {
+                result["logins"] = json!(
+                    state
+                        .credential_profiles
+                        .observe_registered_logins(
+                            &request.provider_id,
+                            &profiles,
+                            now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                        )
+                        .await
+                );
+            }
+            Ok(result)
         }
         "provider_recovery.put" => {
             let request: ProviderRecoveryPolicyPutV1 = serde_json::from_value(body.clone())

@@ -1,15 +1,13 @@
+import { isDecimalU64 } from "@/lib/decimalString";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { RemoteHmuxCatalogSessionV1 } from "@/lib/hmux/remote/remoteHmuxBroker";
-import { hasOnlyKeys } from "@/lib/payloadGuards";
+import { hasOnlyKeys, safeOpaqueId } from "@/lib/payloadGuards";
 import type {
 	RemoteHmuxStandalonePaneBindingV1,
 	TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
 
 const OSC_PREFIX = "dure-hmux-command-bridge-v1;";
-const SAFE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
-const DECIMAL_U64 = /^(0|[1-9][0-9]*)$/;
-const MAX_U64 = 18_446_744_073_709_551_615n;
 const MAX_OSC_PAYLOAD = 8_192;
 
 export interface RemoteHmuxManagedStartedMarkerV1 {
@@ -36,18 +34,6 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object"
 		? (value as Record<string, unknown>)
 		: undefined;
-}
-
-function safeId(value: unknown): value is string {
-	return typeof value === "string" && SAFE_ID.test(value);
-}
-
-function decimalU64(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		DECIMAL_U64.test(value) &&
-		BigInt(value) <= MAX_U64
-	);
 }
 
 function decodeBase64Url(value: string): string | undefined {
@@ -91,19 +77,19 @@ export function parseRemoteHmuxCommandBridgeOsc(
 		!target ||
 		marker.schemaVersion !== 1 ||
 		marker.event !== "managed_started" ||
-		!safeId(marker.bridgeNonce) ||
-		!safeId(marker.sourceSessionId) ||
-		!safeId(marker.sourceWorkspaceId) ||
-		!safeId(target.sessionId) ||
-		!safeId(target.workspaceId) ||
+		!safeOpaqueId(marker.bridgeNonce) ||
+		!safeOpaqueId(marker.sourceSessionId) ||
+		!safeOpaqueId(marker.sourceWorkspaceId) ||
+		!safeOpaqueId(target.sessionId) ||
+		!safeOpaqueId(target.workspaceId) ||
 		target.sessionClass !== "managed" ||
 		target.lifecycle !== "ready" ||
 		(target.providerId !== "claude" && target.providerId !== "codex") ||
-		!safeId(target.runnerPrincipal) ||
-		!safeId(target.runnerInstance) ||
-		!decimalU64(target.channelEpoch) ||
-		!safeId(target.hostInstanceId) ||
-		!safeId(target.terminalEpoch) ||
+		!safeOpaqueId(target.runnerPrincipal) ||
+		!safeOpaqueId(target.runnerInstance) ||
+		!isDecimalU64(target.channelEpoch) ||
+		!safeOpaqueId(target.hostInstanceId) ||
+		!safeOpaqueId(target.terminalEpoch) ||
 		!hasOnlyKeys(marker, [
 			"schemaVersion",
 			"event",

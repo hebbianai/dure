@@ -17,7 +17,6 @@ export const github: Record<string, string> = {
 	"github.workspace.filter.mine": "내 작업",
 	"github.workspace.filter.needsReview": "리뷰 필요",
 	"github.workspace.filter.all": "전체",
-	"github.workspace.filter.label": "필터",
 	"github.workspace.toolbar.navigation": "보기 및 저장소",
 	"github.workspace.toolbar.query": "검색 및 필터",
 	"github.workspace.repository": "저장소",

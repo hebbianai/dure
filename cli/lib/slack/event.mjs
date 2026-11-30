@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isProviderModelSelection, isProviderEffortSelection } from "../contracts/provider-launch-selection.mjs";
 import { buildPromptWithAttachments, splitPromptAttachments } from "../contracts/prompt-attachments.mjs";
+import { isDureDomainIdV1 } from "../contracts/protocol-identity.mjs";
 
 export function slackKey(...parts) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -19,7 +20,7 @@ export function validateSlackConfig(value) {
         ["objective", "instructions", "backend", "space"].some((key) => route[key] !== undefined && typeof route[key] !== "string") ||
         (route.model !== undefined && !isProviderModelSelection(route.model)) ||
         (route.effort !== undefined && !isProviderEffortSelection(route.effort)) ||
-        (route.accountId !== undefined && (typeof route.accountId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(route.accountId))) ||
+        (route.accountId !== undefined && !isDureDomainIdV1(route.accountId)) ||
         (route.permissionOverride !== undefined && !["require_approvals", "auto_edit", "bypass_approvals"].includes(route.permissionOverride))) {
       throw new Error("Each Slack channel needs a unique channelId, projectId and providerId.");
     }

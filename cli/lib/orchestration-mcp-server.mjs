@@ -27,6 +27,7 @@ import {
 } from "./orchestration-next-work.mjs";
 
 import { dispatchDeadlineSetSchema, dispatchDeadlineGetSchema } from "./contracts/dispatch-deadline.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 const identitySchema = { type: "string", minLength: 1 };
 const sessionFields = ["sessionId", "workspaceId", "providerId", "runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"];
@@ -316,10 +317,6 @@ const HELD_WAKE_NOTICE_METHODS = new Set([
 // Only a read that a stale fence can make fail is retried with the current one.
 const STALE_FENCE_CODES = new Set(["orchestration_record_not_found", "orchestration_capability_denied"]);
 
-function plainRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 /** The endpoint fence of this process's own current Dispatch context, when the
  * copied fence names that same endpoint, generation, participant and
  * capabilities. Only the session identity, which every restart or account
@@ -330,7 +327,7 @@ async function currentWorkerFence(body, environment, dependencies) {
   const context = await currentDispatchContext(environment, dependencies);
   const current = context.endpointFence;
   if (
-    !plainRecord(current) ||
+    !record(current) ||
     typeof current.sessionIdentity !== "string" ||
     context.participant !== body.participant ||
     context.target?.authority?.workspaceId !== body.authority?.workspaceId ||
@@ -349,8 +346,8 @@ async function readInteraction({ method, body, environment, dependencies, endpoi
       createOrchestrationRequest({ method, body: requestBody }),
       { authorization: environment.DURE_ORCHESTRATION_AUTHORIZATION, environment },
     );
-  const fence = plainRecord(body) ? body.endpointFence : undefined;
-  if (!plainRecord(fence)) return { receipt: await send(body) };
+  const fence = record(body) ? body.endpointFence : undefined;
+  if (!record(fence)) return { receipt: await send(body) };
   if (fence.sessionIdentity === undefined) {
     const current = await currentWorkerFence(body, environment, dependencies);
     if (!current) {
@@ -443,8 +440,8 @@ const EVENT_INTERACTION_FIELDS = ["interactionId", "decisionId", "messageId"];
 function eventInteractionIds(events) {
   const ids = new Set();
   for (const event of Array.isArray(events) ? events : []) {
-    const kind = plainRecord(event) ? event.kind : undefined;
-    if (!plainRecord(kind)) continue;
+    const kind = record(event) ? event.kind : undefined;
+    if (!record(kind)) continue;
     for (const field of EVENT_INTERACTION_FIELDS) {
       if (typeof kind[field] === "string" && kind[field].length > 0) ids.add(kind[field]);
     }

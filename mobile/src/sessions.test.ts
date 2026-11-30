@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type RemoteSession, currentSession, sessionSubtitle, sessionTitle, sortSessions } from "./sessions";
+import { type RemoteSession, currentSession, sessionTitle, sortSessions } from "./sessions";
 
 function session(overrides: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -35,12 +35,6 @@ describe("sessionTitle", () => {
 
   it("공백뿐인 이름은 없는 것으로 본다", () => {
     expect(sessionTitle(session({ session_name: "   ", session_id: "sess-9" }))).toBe("sess-9");
-  });
-});
-
-describe("sessionSubtitle", () => {
-  it("워크스페이스와 제공자를 한 줄로 합친다", () => {
-    expect(sessionSubtitle(session())).toBe("ws-1 · claude");
   });
 });
 

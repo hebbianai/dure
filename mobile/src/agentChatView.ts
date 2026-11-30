@@ -93,7 +93,7 @@ const WAIT_TEXT: Record<AgentChatWait, string> = {
   unknown: "agentChat.wait.unknown",
 };
 
-export const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
+const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_desktop: "agentChat.fallback.updateDesktop",
   update_phone: "agentChat.fallback.updatePhone",
 };

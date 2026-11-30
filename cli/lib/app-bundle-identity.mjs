@@ -15,7 +15,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 
 /** Retained copies of earlier app bundles, relative to the user's home. */
-export const RETAINED_APP_BACKUP_SEGMENTS = Object.freeze([
+const RETAINED_APP_BACKUP_SEGMENTS = Object.freeze([
   "Library", "Application Support", "Dure", "App Backups",
 ]);
 /** A retained bundle renamed with this suffix is a plain folder to LaunchServices. */
@@ -37,7 +37,7 @@ const BUNDLE_EXECUTABLE = new RegExp(
 );
 
 /** Shared hook scripts whose commands embed the publishing app's bundle path. */
-export const BUNDLE_INTEGRATION_FILES = Object.freeze([
+const BUNDLE_INTEGRATION_FILES = Object.freeze([
   "managed-claude-hook-v2.sh",
   "managed-codex-native.sh",
 ]);
@@ -240,7 +240,7 @@ function describeBundle(bundlePath, context, readFile) {
  * process whose direct parent runs from the same bundle is already part of
  * that parent's tree and is not listed again.
  */
-export function bundleProcessGroups(processes, context, { readFile = readFileSync } = {}) {
+function bundleProcessGroups(processes, context, { readFile = readFileSync } = {}) {
   const byPid = new Map((processes ?? []).map((entry) => [entry.pid, entry]));
   const groups = new Map();
   for (const entry of processes ?? []) {
@@ -323,7 +323,7 @@ export function inspectRetainedAppBackups({
  * The app rewrites them only when it starts, so after another copy ran they
  * can keep pointing into that copy, or at a path that no longer exists.
  */
-export function inspectIntegrationFiles({
+function inspectIntegrationFiles({
   controlDirectory,
   home,
   currentBundlePath = null,

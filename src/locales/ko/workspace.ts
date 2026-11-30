@@ -49,7 +49,6 @@ export const workspace: Record<string, string> = {
 	"workspace.paneRename.title": "Pane 제목 변경",
 	"workspace.paneMenu.rename": "Pane 제목 변경…",
 	"workspace.paneKind.ssh": "SSH 터미널",
-	"workspace.paneMenu.splitSameAsCurrent": "현재와 동일({name})",
 	"workspace.paneMenu.splitTargetSshGroup": "SSH",
 	"workspace.paneMenu.splitTargetRecent": "최근",
 	"workspace.paneMenu.hideHint": "Spaces에 유지",

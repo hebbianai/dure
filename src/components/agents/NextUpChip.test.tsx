@@ -332,6 +332,32 @@ describe("NextUpChip", () => {
 		);
 	});
 
+	it("lists an agent whose unsent text holds its messages and opens it in one click", () => {
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-working": runtime({
+					attention: "input_required",
+					attentionId: "attention-3",
+					inputReason: "held_prompts",
+					heldPrompts: { count: 6, sinceUnixMs: Date.now() - 18 * 3_600_000 },
+				}),
+			},
+		});
+		seed({ displayStates: { working: "input" } });
+		render(<NextUpChip />);
+		expect(chip().textContent).toBe(`${t("agents.nextUp.needsYou")}1`);
+		act(() => fireEvent.click(chip()));
+		const [held] = within(
+			screen.getByRole("region", { name: t("agents.nextUp.needsYou") }),
+		).getAllByRole("button");
+		expect(held.textContent).toContain("Agent working");
+		// One line says it: the agent asks nothing, so no "Awaiting input".
+		expect(held.textContent).toContain(t("agents.row.heldPrompts.other", { n: 6 }));
+		expect(held.textContent).not.toContain(activityLabel("input"));
+		act(() => fireEvent.click(held));
+		expect(navigation.revealAgent).toHaveBeenCalledWith("working");
+	});
+
 	it("brings the chosen agent forward and closes the list", () => {
 		seed({ displayStates: { approval: "blocked" } });
 		render(<NextUpChip />);

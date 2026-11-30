@@ -129,3 +129,109 @@ async fn a_claude_process_that_ends_by_itself_relaunches_on_the_same_conversatio
     wait_for_process_absence(&second.provider_process);
     second_guard.0 = None;
 }
+
+/// hebbianai/dure#1081 on the real stack: Dure's own Claude driver ends the
+/// session, here on a result it cannot attribute to any turn. The relay's
+/// Hmux session records that end as the session's provider failure, which is
+/// what `dure ls` and `dure inspect` show, and the conversation's exit row
+/// names the driver's error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires built Hmux, the pinned Node executable, and Claude driver dependencies"]
+async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
+    let stack = ProductionClaudeStack::new("dure-claude-driver-end-").await;
+    let service = Arc::clone(&stack.service);
+    let (registry, _host, manager) = stack.controller("backend-driver-end");
+    let opened = manager
+        .open(ClaudeStructuredOpenRequestV1 {
+            agent_id: AgentIdV1::new("agent-claude-managed-runtime").unwrap(),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: None,
+            permission_mode: dure_app::ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+    let session = stack.claude_sessions().remove(0);
+    let mut guard = ExactSessionGuard(Some(session.clone()));
+    let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
+    let interaction = opened.binding.interaction_session_id.clone();
+
+    let response = api
+        .dispatch(
+            START_TURN_OPERATION,
+            &start_turn_intent(&opened.binding, "driver-end", "stray-result-after-turn"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["receipt"]["state"], "accepted");
+    wait_for_assistant(&service, &interaction, "sdk-echo:stray-result-after-turn").await;
+    wait_for_process_absence(&session.provider_process);
+    guard.0 = None;
+
+    assert_eq!(
+        wait_for_session_exit(&service, &interaction).await,
+        serde_json::json!({ "reason": "sdk_stream_failed:result_without_turn" })
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let failure = loop {
+        let recorded = stack
+            .claude_sessions()
+            .into_iter()
+            .find(|descriptor| descriptor.session_id == session.session_id)
+            .and_then(|descriptor| descriptor.failure);
+        if let Some(failure) = recorded {
+            break failure;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Hmux recorded no failure for the relay session"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(failure.exit_code, Some(76), "{failure:?}");
+    // A first launch has no conversation identity on its relay session yet,
+    // so Hmux files the end under that phase (#1091).
+    assert_eq!(
+        failure.code, "provider_exited_before_conversation_identity",
+        "{failure:?}"
+    );
+}
+
+/// The detail of the conversation's `session_exited` row, once committed.
+async fn wait_for_session_exit(
+    service: &AgentConversationService<SqliteDomainStore>,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let read = service
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 32,
+            })
+            .await
+            .unwrap();
+        if let AgentTimelineReadV1::Page { page } = &read {
+            let detail = page.rows.iter().find_map(|row| match &row.item.body {
+                dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                    state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                    detail: Some(detail),
+                } => Some(detail.clone()),
+                _ => None,
+            });
+            if let Some(detail) = detail {
+                return serde_json::from_str(&detail).unwrap();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the session exit was not committed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

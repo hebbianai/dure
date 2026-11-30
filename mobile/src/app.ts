@@ -163,7 +163,7 @@ import {
 } from "./sessionInfo";
 import { renderSessionInfoSheet } from "./sessionInfoView";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
-import { glyph } from "./dom";
+import { element, glyph } from "./dom";
 import iconPlusLarge from "./assets/icon-plus-lg.svg";
 import packageMetadata from "../package.json";
 import { HELP_URL, feedbackUrl, openExternal } from "./openExternal";
@@ -647,18 +647,6 @@ function errorText(error: DraftFieldError): string {
     : t(DRAFT_ERROR_TEXT[error.code]);
 }
 
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-/** 오류는 코드까지 보여준다 — "연결 실패"만으로는 어디를 고쳐야 할지 알 수 없다. */
 /**
  * 쓰기가 거부됐지만 보기로는 붙었을 때, 그 이유를 사람이 읽는 말로.
  *

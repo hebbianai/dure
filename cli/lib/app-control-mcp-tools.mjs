@@ -5,6 +5,7 @@ import {
   clientPresentationRequestedCommand,
   runClientPresentationCommand,
 } from "./client-presentation-command.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 const id = { type: "string", minLength: 1, maxLength: 512 };
 const operations = {
@@ -97,7 +98,7 @@ export const appControlMcpTools = Object.entries(operations).map(([name, operati
 }));
 
 function validInput(input, operation) {
-  return input !== null && typeof input === "object" && !Array.isArray(input)
+  return record(input)
     && operation.required.every((key) => Object.hasOwn(input, key))
     && Object.entries(input).every(([key, value]) => {
       const schema = operation.properties[key];

@@ -9,6 +9,5 @@ export interface BrowserWorkspaceTarget {
   readonly revision: string;
   readonly current_resource: BrowserResourceIdentity | null;
 }
-export function parseBrowserWorkspaceTarget(value: unknown): BrowserWorkspaceTarget | null;
 export function parseBrowserWorkspaceCatalogTarget(value: unknown): BrowserWorkspaceTarget | null;
 export function browserWorkspaceSelectionResult(expected: BrowserWorkspaceTarget, resource: BrowserResourceIdentity, value: unknown): BrowserWorkspaceTarget | null;

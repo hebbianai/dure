@@ -52,7 +52,6 @@ export const workspaceEnglishTranslations = {
 	"workspace.paneRename.title": "Rename pane",
 	"workspace.paneMenu.rename": "Rename pane…",
 	"workspace.paneKind.ssh": "SSH Terminals",
-	"workspace.paneMenu.splitSameAsCurrent": "Same as current ({name})",
 	"workspace.paneMenu.splitTargetSshGroup": "SSH",
 	"workspace.paneMenu.splitTargetRecent": "Recent",
 	"workspace.paneMenu.hideHint": "Stay in Spaces",

@@ -17,9 +17,11 @@ mod execution_location;
 mod ghostty_core_proof;
 #[cfg(feature = "ghostty-core-proof")]
 mod ghostty_state_projection;
+mod held_prompts;
 #[cfg(feature = "ghostty-core-proof")]
 mod history_find;
 mod osc_scanner;
+mod person_wait;
 mod process_load;
 mod program_status;
 mod tab_stop_repaint;
@@ -46,12 +48,14 @@ use crate::local_protocol::{
 };
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
-    AgentPromptKey, AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
+    AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
     ControllerDraftEdit, ProgramStatusRead, SubmitWrite,
 };
-use agent_runtime::{ControllerDraft, HeldAgentPrompts, PendingControllerInput};
+use agent_runtime::{ControllerDraft, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
 pub use execution_location::ExecutionLocationObservation;
+pub use held_prompts::AgentPromptKey;
+use held_prompts::HeldAgentPrompts;
 pub use process_load::ProcessLoadObservation;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub use tab_stop_repaint::home_column_after_tab_stops;
@@ -523,12 +527,13 @@ pub struct TerminalReplay {
     agent_identity: Option<AgentIdentityProjection>,
     // What providers, controllers and the process lifecycle reported: the
     // projection the observation folds read and write. It never holds the
-    // attention the Host raises for a terminal dialog.
+    // attention the Host raises itself (see `person_wait`).
     agent_runtime_state: Option<AgentRuntimeStateProjection>,
-    // `agent_runtime_state` as published, with a dialog the program reports
-    // open raised over it (see `terminal_dialog`). Snapshots, quiescence,
-    // stop boundaries and key-input tracking read this one; prompt admission
-    // and attention responses read the observed one.
+    // `agent_runtime_state` as published, with a person-wait the Host raises
+    // over it: a dialog the program reports open, or prompts the person's
+    // unsent text holds (see `person_wait`). Snapshots, quiescence, stop
+    // boundaries and key-input tracking read this one; prompt admission and
+    // attention responses read the observed one.
     published_agent_runtime_state: Option<AgentRuntimeStateProjection>,
     // When a provider attention last cleared: a dialog the program still
     // reports then waits its grace again (see `terminal_dialog`).
@@ -562,6 +567,7 @@ pub struct TerminalReplay {
     unsubmitted_controller_draft: ControllerDraft,
     // Agent prompts that unsent input refused. Presentation-only: it never
     // admits or refuses anything itself, and the draft above releases it.
+    // Once due it raises a person-wait (see `held_prompts`).
     held_agent_prompts: HeldAgentPrompts,
     // A fresh prompt is one-shot within a terminal epoch. The first actual
     // non-empty PTY prefix consumes it through the common controller-input
@@ -1790,8 +1796,9 @@ impl TerminalReplay {
     /// This never inspects terminal output. A single Host-owned deadline is
     /// revision-fenced so refreshed observations and every later typed state
     /// win without spawning stale timer mutations. The same poll raises a
-    /// dialog the program has reported open for its grace (see
-    /// `terminal_dialog`).
+    /// person-wait once it is due: a dialog the program has reported open
+    /// for its grace, or prompts unsent text has held for theirs (see
+    /// `person_wait`).
     pub fn expire_agent_runtime_state(
         &mut self,
         now: Instant,
@@ -1832,7 +1839,8 @@ impl TerminalReplay {
         if let Some(projection) = self.expire_progress(now)? {
             return Ok(Some(projection));
         }
-        // A dialog the program reports open is raised once its grace is up.
+        // A dialog the program reports open, or prompts unsent text holds,
+        // is raised once its grace is up.
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }

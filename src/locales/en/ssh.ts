@@ -36,7 +36,6 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.projectBrowser.empty": "Empty",
 	"ssh.projectBrowser.hint": "The list updates live as you type a path. Click a folder to enter it, or pick the folder to open.",
 	"ssh.projectBrowser.openFolder": "Open this folder as project",
-	"ssh.projectBrowser.openPathFailed": "Cannot open path",
 	"ssh.projectBrowser.parentFolder": "Parent folder",
 	"ssh.projectBrowser.pathPlaceholder": "/home/user/projects (↓ to select from list)",
 	"ssh.projectBrowser.sessionPersistenceNote": "Remote sessions persist, so your workspace survives closing and reopening your laptop.",
@@ -50,6 +49,4 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.removeHost.confirmLabel": "Remove",
 	"ssh.removeHost.failedTitle": "Failed to remove SSH host",
 	"ssh.removeHost.keepsRemoteData": "Remote folders and worktrees are not deleted.",
-	"ssh.section.collapse": "Collapse section",
-	"ssh.section.expand": "Expand section",
 };

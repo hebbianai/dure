@@ -16,8 +16,36 @@ export function compareDecimalStrings(left: string, right: string): number {
 	);
 }
 
-export function isCanonicalDecimalString(value: unknown): value is string {
-	return typeof value === "string" && /^(0|[1-9]\d*)$/.test(value);
+const CANONICAL_DECIMAL = /^(0|[1-9]\d*)$/;
+const MAX_U64 = 18_446_744_073_709_551_615n;
+const MAX_U64_DIGITS = 20;
+
+type DecimalRule = { nonZero?: boolean };
+
+/** Unsigned decimal without a sign or leading zero; `nonZero` also refuses "0". */
+export function isCanonicalDecimalString(
+	value: unknown,
+	{ nonZero = false }: DecimalRule = {},
+): value is string {
+	return (
+		typeof value === "string" &&
+		CANONICAL_DECIMAL.test(value) &&
+		!(nonZero && value === "0")
+	);
+}
+
+/** The wire spelling of a Rust u64 (ids, epochs, revisions, sequences): a
+ *  canonical decimal no larger than u64::MAX. Longer strings are refused
+ *  before BigInt sees them. */
+export function isDecimalU64(
+	value: unknown,
+	rule: DecimalRule = {},
+): value is string {
+	return (
+		isCanonicalDecimalString(value, rule) &&
+		value.length <= MAX_U64_DIGITS &&
+		BigInt(value) <= MAX_U64
+	);
 }
 
 /** Return whether value is exactly previous + 1 without narrowing to a JS number. */

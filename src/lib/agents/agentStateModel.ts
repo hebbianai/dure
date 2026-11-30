@@ -7,6 +7,7 @@
 //   projection is unavailable; it never invents semantic attention or done.
 
 import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
+import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
 import type { AgentActivity } from "@/types";
 
@@ -84,9 +85,10 @@ export interface HmuxStateInput {
   turnCompletedCount?: string;
   /** The gate the provider is stopped at, beside `input_required`. */
   startupGate?: AgentStartupGate;
-  /** Why the Host itself waits on the person: a dialog the program shows in
-   * its terminal, which no provider report covers. */
-  inputReason?: "terminal_dialog";
+  /** Why the Host itself waits on the person, which no provider report
+   * covers: a dialog the program shows in its terminal, or prompts the
+   * person's unsent text holds. */
+  inputReason?: AgentInputReason;
 }
 
 /** Legacy presentation fallback before a runtime observation lifetime exists.

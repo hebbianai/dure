@@ -32,7 +32,6 @@ import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyb
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
-	agentSessionSourceFromSearch,
 	normalizeAgentSessionSourceWindowLabel,
 	normalizeAgentSessionSourcePaneOwnerId,
 	publishAgentSessionSource,
@@ -59,6 +58,10 @@ import {
 	popoutWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
 } from "@/lib/workspace/window/windowLabel";
+import {
+	currentWindowRole,
+	windowRoleUrl,
+} from "@/lib/workspace/window/windowRole";
 
 export { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
 export {
@@ -68,24 +71,16 @@ export {
 
 const LAST_MAIN_DESKTOP_KEY = "dure:last-main-desktop";
 
-/** URL의 ?desktop=<id> — 새 창이 처음 보여줄 데스크탑. 없으면 null. */
+/** The Desktop a full desktop window (?desktop) opened on; null elsewhere. */
 export function initialDesktopId(): string | null {
-  return new URLSearchParams(location.search).get("desktop");
+	const role = currentWindowRole();
+	return role.kind === "desktop" ? role.desktopId : null;
 }
 
-/** URL의 ?popout=<desktopId> — pane 분리(popout) 경량 창. 없으면 null. */
+/** The Desktop a pane popout window (?popout) shows; null elsewhere. */
 export function initialPopoutDesktopId(): string | null {
-  return new URLSearchParams(location.search).get("popout");
-}
-
-/** URL의 ?sessionWindow=<agentId> — Agent의 Terminal 또는 Chat을 크게 보는 단독 창. */
-export function initialAgentSessionWindowId(): string | null {
-  return new URLSearchParams(location.search).get("sessionWindow");
-}
-
-/** The workspace window that opened the detached Agent session surface. */
-export function initialAgentSessionSourceWindowLabel(): string {
-	return agentSessionSourceFromSearch(location.search).windowLabel;
+	const role = currentWindowRole();
+	return role.kind === "popout" ? role.desktopId : null;
 }
 
 /** 메인 창에서 마지막으로 보고 있던 데스크탑. 구조 상태와 분리해 저장하므로
@@ -110,17 +105,10 @@ export function rememberMainDesktopId(desktopId: string): void {
   }
 }
 
-/** 메인 창인가(백엔드 서비스·알림은 여기서만 1회 실행). 보조 창은 ?desktop /
- *  ?diff / ?popout / ?panel / ?sessionWindow 파라미터가 있으므로 구분된다. */
+/** Whether this is the main window, where backend services and notifications
+ *  run once. Every other window names its role in its URL. */
 export function isMainWindow(): boolean {
-  const search = new URLSearchParams(location.search);
-  return (
-    !search.get("desktop") &&
-    !search.get("diff") &&
-    !search.get("popout") &&
-    !search.get("panel") &&
-    !search.get("sessionWindow")
-  );
+	return currentWindowRole().kind === "main";
 }
 
 let counter = 0;
@@ -261,7 +249,7 @@ export async function openDesktopWindow(desktopId: string) {
     const label = `${SECONDARY_WINDOW_LABEL_PREFIX}${Date.now()}-${counter++}`;
     const w = new WebviewWindow(label, {
       ...(await webviewStorageOptions()),
-      url: `index.html?desktop=${encodeURIComponent(desktopId)}`,
+      url: windowRoleUrl({ kind: "desktop", desktopId }),
       title: d ? `Dure — ${d.name}` : "Dure",
       width: 1480,
       height: 940,
@@ -389,7 +377,7 @@ async function openOrFocusSecondaryWindow(
 export async function openAgentDiffWindow(agentId: string, title?: string) {
   await openOrFocusSecondaryWindow({
     label: `${SECONDARY_WINDOW_LABEL_PREFIX}diff-${agentId}`,
-    url: `index.html?diff=${encodeURIComponent(agentId)}`,
+    url: windowRoleUrl({ kind: "diff", agentId }),
     title: title ? `Diff — ${title}` : "Diff",
     frame: {
       width: 1100,
@@ -456,12 +444,9 @@ export async function openAgentSessionWindow(
 			return;
 		}
 		uncertainSessionWindows.delete(label);
-		const sourcePaneQuery = source.paneOwnerId
-			? `&sourcePane=${encodeURIComponent(source.paneOwnerId)}`
-			: "";
     const w = new WebviewWindow(label, {
       ...(await webviewStorageOptions()),
-      url: `index.html?sessionWindow=${encodeURIComponent(agentId)}&sourceWindow=${encodeURIComponent(source.windowLabel)}${sourcePaneQuery}`,
+      url: windowRoleUrl({ kind: "sessionWindow", agentId, source }),
       title: title ? `Dure — ${title}` : "Dure",
       width: 1180,
       height: 880,
@@ -504,7 +489,7 @@ export async function openAgentSessionWindow(
 export async function openPopoutWindow(desktopId: string, title?: string) {
   return openOrFocusSecondaryWindow({
     label: popoutWindowLabel(desktopId),
-    url: `index.html?popout=${encodeURIComponent(desktopId)}`,
+    url: windowRoleUrl({ kind: "popout", desktopId }),
     title: title || "Dure",
     frame: {
       ...POPOUT_WINDOW_GEOMETRY,
@@ -521,7 +506,7 @@ export async function openPopoutWindow(desktopId: string, title?: string) {
 export async function openSourceControlWindow() {
   await openOrFocusSecondaryWindow({
     label: `${SECONDARY_WINDOW_LABEL_PREFIX}source-control`,
-    url: "index.html?panel=source-control",
+    url: windowRoleUrl({ kind: "panel", panel: "source-control" }),
     title: t("common.sourceControl"),
     frame: {
       // 상세(diff) 영역이 오른쪽 컬럼으로 붙으므로 기본 폭을 넉넉히 (사용자 요청)
@@ -547,7 +532,7 @@ export async function openFilePresentationWindow(
   const monitor = await currentMonitor().catch(() => null);
   const opening = await revealOrCreateSecondaryWindow({
     label: FILE_PRESENTATION_WINDOW_LABEL,
-    url: "index.html?panel=presentation",
+    url: windowRoleUrl({ kind: "panel", panel: "presentation" }),
     title,
     frame: {
       ...presentationWindowGeometry(monitor),

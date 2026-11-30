@@ -133,6 +133,22 @@ describe("agentReadiness", () => {
     expect(agentReadiness(runtime({ lifecycle: "exited" }))).toBe("exited");
     expect(agentReadiness(undefined)).toBe("unknown");
   });
+});
+
+describe("attentionNotice", () => {
+  it("names what the agent raised in its terminal, with the messages unsent text holds", () => {
+    expect(
+      attentionNotice(runtime({ attention: "input_required", inputReason: "terminal_dialog" })),
+    ).toEqual({ kind: "asking" });
+    expect(
+      attentionNotice(
+        runtime({ attention: "input_required", inputReason: "held_prompts", heldPrompts: { count: 624 } }),
+      ),
+    ).toEqual({ kind: "held_prompts", count: 624 });
+    // A count within the grace raises nothing on its own.
+    expect(attentionNotice(runtime({ heldPrompts: { count: 2 } }))).toBeUndefined();
+    expect(attentionNotice(runtime({ lifecycle: "exited", attention: "error" }))).toBeUndefined();
+  });
 
   /** The Host admits a person's prompt after a failed turn: the provider is back at its prompt. */
   it("takes a message after a turn that ended on a provider error", () => {
@@ -143,11 +159,11 @@ describe("agentReadiness", () => {
   });
 
   it("says what the agent raised above the composer, a failed turn included", () => {
-    expect(attentionNotice(runtime({ attention: "error" }))).toBe("error");
-    expect(attentionNotice(runtime({ attention: "error", programStatus: "blocked" }))).toBe("error");
-    expect(attentionNotice(runtime({ attention: "approval_required" }))).toBe("asking");
-    expect(attentionNotice(runtime({ attention: "input_required" }))).toBe("asking");
-    expect(attentionNotice(runtime({ programStatus: "blocked" }))).toBe("asking");
+    expect(attentionNotice(runtime({ attention: "error" }))).toEqual({ kind: "error" });
+    expect(attentionNotice(runtime({ attention: "error", programStatus: "blocked" }))).toEqual({ kind: "error" });
+    expect(attentionNotice(runtime({ attention: "approval_required" }))).toEqual({ kind: "asking" });
+    expect(attentionNotice(runtime({ attention: "input_required" }))).toEqual({ kind: "asking" });
+    expect(attentionNotice(runtime({ programStatus: "blocked" }))).toEqual({ kind: "asking" });
     expect(attentionNotice(runtime())).toBeUndefined();
     expect(attentionNotice(runtime({ activity: "working" }))).toBeUndefined();
     expect(attentionNotice(runtime({ lifecycle: "exited" }))).toBeUndefined();

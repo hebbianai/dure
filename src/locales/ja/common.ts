@@ -28,7 +28,6 @@ export const common: Record<string, string> = {
 	"common.commit": "コミット",
 	"common.conflict": "競合",
 	"common.connected": "接続済み",
-	"common.disconnected": "切断",
 	"common.connecting": "接続中",
 	"common.continueInNewPane": "新しいペインで続ける",
 	"common.conversationFork": "会話をフォーク",

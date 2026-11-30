@@ -2,8 +2,6 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 
 /** Terminal, command, and usage copy. */
 export const terminalEnglishTranslations = {
-	"terminal.reconnect.rehostPending": "Session recovery has not finished. Complete it on the computer, then reconnect.",
-	"terminal.reconnect.updateRequired": "Update Dure on the computer running this session to reconnect after a host change.",
 	"terminal.chrome.scrollToBottom": "Scroll to bottom",
 	"terminal.find.label": "Find in terminal",
 	"terminal.find.placeholder": "Find",

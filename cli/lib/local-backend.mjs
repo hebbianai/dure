@@ -1538,7 +1538,7 @@ function isCanonicalManagedLocalProfile(profile, environment = process.env) {
   );
 }
 
-export function isManagedDefaultLocalProfile(profile, environment = process.env) {
+function isManagedDefaultLocalProfile(profile, environment = process.env) {
   return (
     isCanonicalManagedLocalProfile(profile, environment) &&
     LOCAL_CAPABILITIES.every((capability) =>

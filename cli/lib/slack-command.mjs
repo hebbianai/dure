@@ -12,7 +12,7 @@ import { SlackShares } from "./slack/share.mjs";
 import { SlackPoller } from "./slack/poll.mjs";
 import { SlackFiles } from "./slack/files.mjs";
 
-export const SLACK_HELP = `Dure · Slack connector
+const SLACK_HELP = `Dure · Slack connector
 
   dure slack manifest
   dure slack serve --config FILE [--backend ID] [--owner-lifetime stdin]
@@ -54,7 +54,7 @@ existing work and conversations remain in Dure. A service can pass
 the connector. Status reads the live connection when available, without
 claiming that a journal lock proves connectivity. Node.js 22+ is required.`;
 
-export function parseSlackCommand(args) {
+function parseSlackCommand(args) {
   const [action, ...rest] = args;
   if (!action || ["--help", "-h", "help"].includes(action)) return { action: "help" };
   if (action === "manifest" && rest.length === 0) return { action };

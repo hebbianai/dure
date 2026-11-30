@@ -27,3 +27,44 @@ export function backendRequestFailure(error, profile) {
   }
   return backendTransportErrorReport(error, profile).error;
 }
+
+/**
+ * The error envelope a backend-profile command client prints. Each client
+ * fixes its wire identity and limits once; `decorate` adds a client's own
+ * guidance to a backend failure's detail.
+ */
+export function backendCommandErrorReports({
+  schemaVersion,
+  apiVersion,
+  kind,
+  defaultDeadlineMs,
+  limits,
+}) {
+  function errorReport(action, code, observedAtMs, durationMs, details = {}) {
+    const { deadlineMs = defaultDeadlineMs, ...error } = details;
+    return {
+      schemaVersion,
+      apiVersion,
+      kind,
+      action,
+      complete: false,
+      observedAtMs,
+      durationMs,
+      source: { kind: "backend_profile", appDaemonRequired: false },
+      limits: { deadlineMs, ...limits },
+      error: { code, ...error },
+    };
+  }
+
+  function backendErrorReport(action, error, profile, startedAt, deadlineMs, decorate = (detail) => detail) {
+    const observedAtMs = Date.now();
+    const { code, ...detail } = backendRequestFailure(error, profile);
+    return errorReport(action, code, observedAtMs, Math.max(0, observedAtMs - startedAt), {
+      deadlineMs,
+      ...(profile ? { profileId: profile.id } : {}),
+      ...decorate(detail),
+    });
+  }
+
+  return { errorReport, backendErrorReport };
+}

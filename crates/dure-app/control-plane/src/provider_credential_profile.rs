@@ -17,7 +17,8 @@ use serde::Deserialize;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
-use crate::provider_login_observation::ProviderLoginObservationV1;
+use crate::provider_login_observation::{ProviderLoginObservationV1, RegisteredLoginObservationV1};
+use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
     new_credential_generation, observe_profile_directory, publish_profile_generation,
     read_profile_generation, reobserve_same_profile_directory,
@@ -117,6 +118,17 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         _provider_id: &'a ProviderIdV1,
         _environment: &'a ProviderStateEnvironment,
         _observed_at_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
+
+    /// Whether the provider has a login stored where a launch with this
+    /// environment looks, asked without reading the secret. `None` when
+    /// unknown.
+    fn stored_login<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _environment: &'a ProviderStateEnvironment,
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async { None })
     }
@@ -237,41 +249,124 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             if provider_id.as_str() != "claude" {
                 return None;
             }
-            use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
-            let executable =
-                crate::provider_executable::resolve_provider_executable("claude").ok()?;
-            let mut command = CommandSpec::new(executable);
-            command
-                .args(["auth", "status", "--json"])
-                .clear_env()
-                .on_output_limit(OutputLimitAction::TerminateProcessTree);
-            // Exactly the environment a launch with this login gets.
-            for (name, value) in std::env::vars_os() {
-                if name.to_str().is_none_or(|name| {
-                    !environment.removals().contains(name)
-                        && !environment.values().contains_key(name)
-                }) {
-                    command.env(name, value);
-                }
-            }
-            for (name, value) in environment.values() {
-                command.env(name, value);
-            }
-            let output = run_async(
-                &command,
-                std::time::Duration::from_secs(10),
-                64 * 1024,
-                tokio::time::sleep,
-            )
-            .await
-            .ok()?;
-            // Claude Code exits 1 when it is not logged in.
-            if !output.status.success() && output.status.code() != Some(1) {
-                return None;
-            }
-            crate::provider_login_observation::claude_auth_status(&output.stdout, observed_at_ms)
+            claude_auth_status(environment, observed_at_ms).await
         })
     }
+
+    fn stored_login<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a ProviderStateEnvironment,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async move {
+            if provider_id.as_str() != "claude" {
+                return None;
+            }
+            self.stored_claude_login(environment).await
+        })
+    }
+}
+
+impl NativeProviderCredentialProfileLaunchPreparer {
+    /// Whether Claude Code has a login stored where a launch with this
+    /// environment looks: its CLAUDE_CONFIG_DIR, or its default login in
+    /// `~/.claude` and the Keychain without one. A credential file answers
+    /// without asking the Keychain.
+    async fn stored_claude_login(&self, environment: &ProviderStateEnvironment) -> Option<bool> {
+        let config_root = environment
+            .values()
+            .get(CLAUDE_CONFIG_DIR)
+            .map(String::as_str);
+        let credential_root = match config_root {
+            Some(root) => PathBuf::from(root),
+            None => self.platform_home.as_deref()?.join(".claude"),
+        };
+        let file = claude_login::credential_file(
+            &credential_root.join(claude_login::CLAUDE_CREDENTIAL_FILE),
+        );
+        let keychain = match file {
+            StoredCredential::Present => None,
+            _ if cfg!(target_os = "macos") => Some(claude_keychain_item(config_root).await),
+            _ => None,
+        };
+        claude_login::stored_login(file, keychain)
+    }
+}
+
+/// Claude Code's variable for the directory it keeps a login in.
+const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
+/// The Keychain item Claude Code keeps a login under, asked only whether it
+/// exists, never for its secret, so the Keychain shows no access prompt.
+async fn claude_keychain_item(config_root: Option<&str>) -> StoredCredential {
+    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
+    let mut command = CommandSpec::new("/usr/bin/security");
+    command
+        .args([
+            "find-generic-password",
+            "-s",
+            &claude_login::claude_keychain_service(config_root),
+        ])
+        .on_output_limit(OutputLimitAction::TerminateProcessTree);
+    let output = run_async(
+        &command,
+        std::time::Duration::from_secs(5),
+        64 * 1024,
+        tokio::time::sleep,
+    )
+    .await;
+    claude_login::keychain_item(output.ok().and_then(|output| output.status.code()))
+}
+
+/// Claude Code's own answer to whether a launch with this environment finds
+/// a usable login. `None` when it gives none.
+async fn claude_auth_status(
+    environment: &ProviderStateEnvironment,
+    observed_at_ms: i64,
+) -> Option<bool> {
+    let executable = crate::provider_executable::resolve_provider_executable("claude").ok()?;
+    let ambient = std::env::vars_os().collect();
+    ask_claude_auth_status(&executable, ambient, environment, observed_at_ms).await
+}
+
+/// `claude auth status --json`, run with exactly the environment a launch
+/// with this login gets: the backend's own (`ambient`) with the login's
+/// selection applied.
+async fn ask_claude_auth_status(
+    executable: &Path,
+    ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    environment: &ProviderStateEnvironment,
+    observed_at_ms: i64,
+) -> Option<bool> {
+    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
+    let mut command = CommandSpec::new(executable);
+    command
+        .args(["auth", "status", "--json"])
+        .clear_env()
+        .on_output_limit(OutputLimitAction::TerminateProcessTree);
+    for (name, value) in ambient {
+        if name.to_str().is_none_or(|name| {
+            !environment.removals().contains(name) && !environment.values().contains_key(name)
+        }) {
+            command.env(name, value);
+        }
+    }
+    for (name, value) in environment.values() {
+        command.env(name, value);
+    }
+    let output = run_async(
+        &command,
+        std::time::Duration::from_secs(10),
+        64 * 1024,
+        tokio::time::sleep,
+    )
+    .await
+    .ok()?;
+    // Claude Code exits 1 when it is not logged in.
+    if !output.status.success() && output.status.code() != Some(1) {
+        return None;
+    }
+    crate::provider_login_observation::claude_auth_status(&output.stdout, observed_at_ms)
 }
 
 /// Durable backend registration identity for a provider that the native
@@ -905,7 +1000,7 @@ where
             else {
                 continue;
             };
-            if let Some((used_percent, observed_at_ms)) = login.usage {
+            if let Some((used_percent, observed_at_ms)) = login.limit_reading() {
                 pool.usage.push(ProviderRecoveryUsageV1 {
                     profile: account.profile.clone(),
                     used_percent,
@@ -933,7 +1028,7 @@ where
     ) -> Option<i64> {
         self.observe_profile_login(provider_id, profile, observed_at_ms)
             .await?
-            .limit_resets_at_ms
+            .limit_resets_at_ms()
     }
 
     /// When the login's used-up limit window resets, as this host's latest
@@ -978,7 +1073,22 @@ where
             AgentExecutionProfileV1::ProviderDefault => None,
             profile => Some(self.resolve(provider_id, profile).await.ok().flatten()?),
         };
-        let reference_ids = resolved.as_ref().map_or_else(Vec::new, |resolved| {
+        Some(self.observe_resolved_login(
+            provider_id,
+            registered,
+            resolved.as_ref(),
+            observed_at_ms,
+        ))
+    }
+
+    fn observe_resolved_login(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        resolved: Option<&ResolvedProviderCredentialProfileV1>,
+        observed_at_ms: i64,
+    ) -> ProviderLoginObservationV1 {
+        let reference_ids = resolved.map_or_else(Vec::new, |resolved| {
             registered
                 .iter()
                 .filter(|registered| {
@@ -987,16 +1097,99 @@ where
                 .map(|registered| registered.reference_id.clone())
                 .collect()
         });
-        Some(
-            self.launch_preparer.observe_login(
-                provider_id,
-                resolved
-                    .as_ref()
-                    .map(ResolvedProviderCredentialProfileV1::directory),
-                &reference_ids,
-                observed_at_ms,
-            ),
+        self.launch_preparer.observe_login(
+            provider_id,
+            resolved.map(ResolvedProviderCredentialProfileV1::directory),
+            &reference_ids,
+            observed_at_ms,
         )
+    }
+
+    /// What this host last recorded about each registered login, once per
+    /// credential generation, for clients to show: its use, and whether a
+    /// launch finds it signed in, by the rules recovery decides with. A login
+    /// whose profile directory does not resolve here is left out.
+    pub(crate) async fn observe_registered_logins(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        observed_at_ms: i64,
+    ) -> Vec<RegisteredLoginObservationV1> {
+        let mut logins: Vec<&ProviderCredentialProfileV1> = Vec::new();
+        for profile in registered {
+            if !logins
+                .iter()
+                .any(|login| login.credential_generation == profile.credential_generation)
+            {
+                logins.push(profile);
+            }
+        }
+        futures_util::future::join_all(logins.into_iter().map(|profile| {
+            self.observe_registered_login(provider_id, registered, profile, observed_at_ms)
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    async fn observe_registered_login(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        profile: &ProviderCredentialProfileV1,
+        observed_at_ms: i64,
+    ) -> Option<RegisteredLoginObservationV1> {
+        let execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id.clone(),
+            credential_generation: Some(profile.credential_generation.clone()),
+        };
+        let resolved = self
+            .resolve(provider_id, &execution_profile)
+            .await
+            .ok()
+            .flatten()?;
+        let login =
+            self.observe_resolved_login(provider_id, registered, Some(&resolved), observed_at_ms);
+        // A check that found the login signed out needs no question.
+        let signed_in = match login.signed_in {
+            Some(false) => Some(false),
+            _ => match native_provider_state_environment(provider_id, Some(&resolved)) {
+                Ok(environment) => {
+                    self.listed_sign_in(provider_id, &environment, observed_at_ms)
+                        .await
+                }
+                Err(_) => None,
+            },
+        };
+        Some(RegisteredLoginObservationV1 {
+            credential_generation: profile.credential_generation.clone(),
+            signed_in,
+            usage: Some(login.usage).filter(|usage| !usage.is_unknown()),
+        })
+    }
+
+    /// Whether the account listing shows a login launched with this
+    /// environment signed in; see `provider_login_observation::listed_sign_in`.
+    /// A confirmed-missing credential needs no question.
+    async fn listed_sign_in(
+        &self,
+        provider_id: &ProviderIdV1,
+        environment: &ProviderStateEnvironment,
+        observed_at_ms: i64,
+    ) -> Option<bool> {
+        let stored = self
+            .launch_preparer
+            .stored_login(provider_id, environment)
+            .await;
+        if stored == Some(false) {
+            return stored;
+        }
+        let status = self
+            .launch_preparer
+            .login_signed_in(provider_id, environment, observed_at_ms)
+            .await;
+        crate::provider_login_observation::listed_sign_in(stored, status)
     }
 
     /// Whether the provider says this account's login is signed out, asked
@@ -1905,6 +2098,395 @@ mod tests {
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::StaleGeneration
         );
+    }
+
+    /// Answers the provider's sign-in question from the launch's
+    /// CLAUDE_CONFIG_DIR and records each question, reports `stored` as every
+    /// login's stored credential, and reads usage natively.
+    struct AnsweringSignIn {
+        native: NativeProviderCredentialProfileLaunchPreparer,
+        stored: Option<bool>,
+        signed_in: BTreeMap<&'static str, bool>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for AnsweringSignIn {
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.native.prepare(provider_id, directory)
+        }
+
+        fn observe_login(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
+        ) -> ProviderLoginObservationV1 {
+            self.native
+                .observe_login(provider_id, directory, reference_ids, observed_at_ms)
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            _: &'a ProviderIdV1,
+            environment: &'a ProviderStateEnvironment,
+            _: i64,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+            let root = environment
+                .values()
+                .get("CLAUDE_CONFIG_DIR")
+                .or_else(|| environment.values().get("CODEX_HOME"))
+                .cloned()
+                .unwrap_or_default();
+            self.asked.lock().unwrap().push(root.clone());
+            let name = Path::new(&root).file_name().and_then(|name| name.to_str());
+            let answer = name.and_then(|name| self.signed_in.get(name).copied());
+            Box::pin(async move { answer })
+        }
+
+        fn stored_login<'a>(
+            &'a self,
+            _: &'a ProviderIdV1,
+            _: &'a ProviderStateEnvironment,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+            Box::pin(async move { self.stored })
+        }
+    }
+
+    /// Recovery sets a target aside on the provider's own "not logged in"
+    /// alone; the listing also weighs the stored credential. Both are pinned
+    /// for every pair of the two.
+    #[tokio::test]
+    async fn recovery_and_the_listing_read_sign_in_by_their_own_rules() {
+        const NOW_MS: i64 = 2_000_000_000_000;
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        owner_directory_at(&home.join(".claude"));
+        owner_directory_at(&home.join("accounts"));
+        owner_directory_at(&home.join("accounts/claude-pair"));
+        let store = Arc::new(
+            SqliteDomainStore::open(home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let registered = ProviderCredentialProfileRegistry::new(home.to_path_buf(), store.clone())
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "acc-pair".into(),
+                profile_directory_name: "claude-pair".into(),
+            })
+            .await
+            .unwrap();
+        let execution = AgentExecutionProfileV1::CredentialReference {
+            reference_id: registered.reference_id.clone(),
+            credential_generation: Some(registered.credential_generation.clone()),
+        };
+        for (stored, status, listed) in [
+            (Some(false), None, Some(false)),
+            (Some(false), Some(false), Some(false)),
+            (Some(false), Some(true), Some(false)),
+            (Some(true), None, Some(true)),
+            (Some(true), Some(false), Some(false)),
+            (Some(true), Some(true), Some(true)),
+            (None, None, None),
+            (None, Some(false), None),
+            (None, Some(true), Some(true)),
+        ] {
+            let case = format!("stored {stored:?}, provider {status:?}");
+            let preparer = Arc::new(AnsweringSignIn {
+                native: NativeProviderCredentialProfileLaunchPreparer::new(
+                    home.to_path_buf(),
+                    Some(home.to_path_buf()),
+                ),
+                stored,
+                signed_in: status
+                    .map(|status| BTreeMap::from([("claude-pair", status)]))
+                    .unwrap_or_default(),
+                asked: Default::default(),
+            });
+            let registry = ProviderCredentialProfileRegistry::with_launch_preparer(
+                home.to_path_buf(),
+                store.clone(),
+                preparer.clone(),
+            );
+            assert_eq!(
+                registry
+                    .login_signed_out(&provider, &execution, NOW_MS)
+                    .await,
+                status == Some(false),
+                "recovery, {case}"
+            );
+            let logins = registry
+                .observe_registered_logins(&provider, std::slice::from_ref(&registered), NOW_MS)
+                .await;
+            assert_eq!(logins.len(), 1, "{case}");
+            assert_eq!(logins[0].signed_in, listed, "listing, {case}");
+            // The listing needs no question for a confirmed-missing
+            // credential; recovery always asks.
+            assert_eq!(
+                preparer.asked.lock().unwrap().len(),
+                if stored == Some(false) { 1 } else { 2 },
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn each_registered_login_is_observed_once_by_the_rules_recovery_uses() {
+        const NOW_S: i64 = 2_000_000_000;
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        owner_directory_at(&home.join("accounts"));
+        for directory in ["claude-work", "claude-out", "claude-gone", "codex-out"] {
+            owner_directory_at(&home.join("accounts").join(directory));
+        }
+        let store = Arc::new(
+            SqliteDomainStore::open(home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let preparer = Arc::new(AnsweringSignIn {
+            native: NativeProviderCredentialProfileLaunchPreparer::new(
+                home.to_path_buf(),
+                Some(home.to_path_buf()),
+            ),
+            // Every login has a credential stored, so the provider decides.
+            stored: Some(true),
+            signed_in: BTreeMap::from([("claude-work", true), ("claude-out", false)]),
+            asked: Default::default(),
+        });
+        let registry = ProviderCredentialProfileRegistry::with_launch_preparer(
+            home.to_path_buf(),
+            store,
+            preparer.clone(),
+        );
+        let mut registered = Vec::new();
+        for (provider, reference, directory) in [
+            ("claude", "acc-work-a", "claude-work"),
+            ("claude", "acc-out", "claude-out"),
+            ("claude", "acc-work-b", "claude-work"),
+            ("claude", "acc-gone", "claude-gone"),
+            ("codex", "acc-codex-out", "codex-out"),
+        ] {
+            registered.push(
+                registry
+                    .register(RegisterProviderCredentialProfileBodyV1 {
+                        schema_version: 1,
+                        provider_id: provider.into(),
+                        reference_id: reference.into(),
+                        profile_directory_name: directory.into(),
+                    })
+                    .await
+                    .unwrap(),
+            );
+        }
+        // A login whose directory went away is not observed.
+        fs::rename(
+            home.join("accounts/claude-gone"),
+            home.join("accounts/retired"),
+        )
+        .unwrap();
+        fs::write(
+            home.join("claude-usage-snapshots.json"),
+            serde_json::to_vec(&serde_json::json!({"schemaVersion": 1, "snapshots": [
+                {"credentialId": "acc-work-b", "capturedAt": NOW_S - 60, "attemptedAt": NOW_S - 60,
+                    "error": null, "windows": [{"id": "w", "kind": "weekly", "model": null,
+                    "usedPercent": 40.0, "resetsAt": NOW_S + 600}]},
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            serde_json::to_vec(&serde_json::json!({"schemaVersion": 1, "snapshots": [
+                {"credentialId": "acc-codex-out", "capturedAt": null, "attemptedAt": NOW_S - 10,
+                    "error": "codex_usage_not_signed_in", "rateLimits": []},
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let claude = ProviderIdV1::new("claude").unwrap();
+        let claude_profiles = registered
+            .iter()
+            .filter(|profile| profile.provider_id == claude)
+            .cloned()
+            .collect::<Vec<_>>();
+        let logins = registry
+            .observe_registered_logins(&claude, &claude_profiles, NOW_S * 1000)
+            .await;
+        let generation = |reference: &str| {
+            registered
+                .iter()
+                .find(|profile| profile.reference_id == reference)
+                .unwrap()
+                .credential_generation
+                .clone()
+        };
+        // Both account IDs of one directory are one login, read by either ID.
+        assert_eq!(
+            logins
+                .iter()
+                .map(|login| (login.credential_generation.clone(), login.signed_in))
+                .collect::<Vec<_>>(),
+            [
+                (generation("acc-work-a"), Some(true)),
+                (generation("acc-out"), Some(false)),
+            ]
+        );
+        assert_eq!(
+            logins[0].usage.as_ref().and_then(|usage| usage.weekly),
+            Some(crate::provider_login_observation::UsageWindowV1 {
+                used_percent: 40.0,
+                resets_at_ms: Some((NOW_S + 600) * 1000),
+                captured_at_ms: (NOW_S - 60) * 1000,
+            })
+        );
+        // Nothing recorded about a login's use is no usage.
+        assert_eq!(logins[1].usage, None);
+        // The provider is asked once per login, with its own launch
+        // directory; the logins are observed concurrently.
+        let canonical = |directory: &str| {
+            home.join("accounts")
+                .join(directory)
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let mut asked = preparer.asked.lock().unwrap().clone();
+        asked.sort();
+        let mut expected = [canonical("claude-out"), canonical("claude-work")];
+        expected.sort();
+        assert_eq!(asked, expected);
+        // A check that found the login signed out needs no question.
+        let codex = ProviderIdV1::new("codex").unwrap();
+        let codex_logins = registry
+            .observe_registered_logins(&codex, &registered[4..], NOW_S * 1000)
+            .await;
+        assert_eq!(codex_logins.len(), 1);
+        assert_eq!(codex_logins[0].signed_in, Some(false));
+        assert_eq!(
+            codex_logins[0]
+                .usage
+                .as_ref()
+                .and_then(|usage| usage.last_check.as_ref())
+                .and_then(|check| check.error.as_deref()),
+            Some("codex_usage_not_signed_in")
+        );
+        assert_eq!(preparer.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn claude_code_is_asked_with_the_environment_a_launch_on_the_profile_gets() {
+        let temporary = tempfile::tempdir().unwrap();
+        let claude = temporary.path().join("claude");
+        // Logged in only for claude-in, and only once the ambient selectors
+        // were removed and both state roots name the profile.
+        crate::fixture_executable::write_fixture_executable(
+            &claude,
+            [
+                "#!/bin/sh",
+                r#"[ "$*" = "auth status --json" ] || exit 9"#,
+                r#"if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ "$ANTHROPIC_CONFIG_DIR" != "$CLAUDE_CONFIG_DIR" ]; then"#,
+                r#"  echo '{"loggedIn":true}'; exit 0"#,
+                "fi",
+                r#"case "$CLAUDE_CONFIG_DIR" in */claude-in) echo '{"loggedIn":true}'; exit 0;; esac"#,
+                r#"case "$CLAUDE_CONFIG_DIR" in */claude-broken) exit 2;; esac"#,
+                r#"echo '{"loggedIn":false,"authMethod":"none"}'"#,
+                "exit 1",
+                "",
+            ]
+            .join("\n"),
+        );
+        let ambient = || {
+            [
+                ("PATH", "/usr/bin:/bin"),
+                ("CLAUDE_CODE_OAUTH_TOKEN", "ambient-token"),
+                ("CLAUDE_CONFIG_DIR", "/elsewhere"),
+            ]
+            .map(|(name, value)| {
+                (
+                    std::ffi::OsString::from(name),
+                    std::ffi::OsString::from(value),
+                )
+            })
+            .to_vec()
+        };
+        let ask = |directory: &str| {
+            let directory = temporary.path().join(directory);
+            fs::create_dir_all(&directory).unwrap();
+            let environment = native_provider_state_environment(
+                &ProviderIdV1::new("claude").unwrap(),
+                Some(&ResolvedProviderCredentialProfileV1::for_test(
+                    "claude",
+                    "acc-claude",
+                    "credential-claude",
+                    directory,
+                )),
+            )
+            .unwrap();
+            let claude = claude.clone();
+            async move { ask_claude_auth_status(&claude, ambient(), &environment, 1_000).await }
+        };
+        assert_eq!(ask("claude-in").await, Some(true));
+        // Claude Code exits 1 when it is not logged in.
+        assert_eq!(ask("claude-out").await, Some(false));
+        // Any other exit is no answer.
+        assert_eq!(ask("claude-broken").await, None);
+    }
+
+    #[tokio::test]
+    async fn the_stored_claude_login_is_where_the_launch_points_claude_code() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        let preparer = NativeProviderCredentialProfileLaunchPreparer::new(
+            home.join(".dure"),
+            Some(home.into()),
+        );
+        let launch_on = |root: Option<&Path>| {
+            let mut values = BTreeMap::new();
+            if let Some(root) = root {
+                values.insert(
+                    CLAUDE_CONFIG_DIR.to_owned(),
+                    root.to_string_lossy().into_owned(),
+                );
+            }
+            ProviderStateEnvironment::from_mutations(values, Default::default()).unwrap()
+        };
+        let profile = home.join("claude-work");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join(".credentials.json"), b"{}").unwrap();
+        assert_eq!(
+            preparer
+                .stored_claude_login(&launch_on(Some(&profile)))
+                .await,
+            Some(true)
+        );
+        // Without CLAUDE_CONFIG_DIR, Claude Code uses ~/.claude.
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(home.join(".claude/.credentials.json"), b"{}").unwrap();
+        assert_eq!(
+            preparer.stored_claude_login(&launch_on(None)).await,
+            Some(true)
+        );
+        // Outside macOS the credential file is the only store.
+        if !cfg!(target_os = "macos") {
+            let empty = home.join("claude-empty");
+            fs::create_dir_all(&empty).unwrap();
+            assert_eq!(
+                preparer.stored_claude_login(&launch_on(Some(&empty))).await,
+                Some(false)
+            );
+        }
     }
 
     #[tokio::test]

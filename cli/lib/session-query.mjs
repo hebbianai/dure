@@ -2,6 +2,7 @@ export { loadSessionClientProjection } from "./client-registry.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import { exactKeys, record } from "./contracts/wire-validation.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import {
   findAgentPane,
@@ -15,22 +16,20 @@ import {
 } from "./session-cursor.mjs";
 import {
   GENERATION_FIELDS,
-  MAX_ID_BYTES,
   SESSION_QUERY_SCHEMA_VERSION,
   boundedString,
   decimal,
   isSignedOut,
   projectSession,
   projectedGeneration,
-  record,
   sameGeneration,
 } from "./session-runtime-projection.mjs";
 
 export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
-export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
-export const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
-export const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
-export const MAX_SESSION_QUERY_ITEMS = 128;
+const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
+const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
+const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
+const MAX_SESSION_QUERY_ITEMS = 128;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
 const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
@@ -344,14 +343,6 @@ function parsePayload(result, action) {
   return record(payload)
     ? { sessions: [payload] }
     : { error: "hmux_session_payload_invalid" };
-}
-
-function exactKeys(value, expected) {
-  return (
-    record(value) &&
-    Object.keys(value).length === expected.size &&
-    Object.keys(value).every((key) => expected.has(key))
-  );
 }
 
 const PROBE_LIVENESS_BY_STATUS = new Map([
@@ -969,7 +960,7 @@ export async function collectSessionQuery({
   return report;
 }
 
-export const MAX_ALIVE_SESSION_QUERY_PAGES = 16;
+const MAX_ALIVE_SESSION_QUERY_PAGES = 16;
 
 /** Filters the whole census, not only its first bounded page. After a restart
  * or account switch an exited predecessor keeps the first page's client-binding

@@ -1,3 +1,5 @@
+import { record } from "./contracts/wire-validation.mjs";
+
 /** The background work a busy refusal names: what the backend read from the
  * provider's own records for a session the Host reports busy, both the work
  * running in it and the cron jobs it scheduled to run later. It is advisory;
@@ -5,13 +7,12 @@
  * descriptions and schedules, never commands or prompts, so they are bounded
  * and stripped of control characters here at the boundary. A malformed
  * summary is dropped whole. */
-export const MAX_BACKGROUND_WORK_ITEMS = 16;
+const MAX_BACKGROUND_WORK_ITEMS = 16;
 const MAX_LABEL_LENGTH = 120;
 const ID = /^[\w.:+-]{1,128}$/;
 const KINDS = ["subagent", "workflow", "shell", "monitor"];
 const COUNTS = { subagent: "subagents", workflow: "workflows", shell: "shells", monitor: "monitors" };
 
-const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 
 function label(value) {
@@ -26,7 +27,7 @@ function normalizeScheduled(value = []) {
   if (!Array.isArray(value)) return undefined;
   const scheduled = [];
   for (const prompt of value.slice(0, MAX_BACKGROUND_WORK_ITEMS)) {
-    if (!isRecord(prompt) || typeof prompt.id !== "string" || !ID.test(prompt.id) ||
+    if (!record(prompt) || typeof prompt.id !== "string" || !ID.test(prompt.id) ||
         typeof prompt.recurring !== "boolean" || !count(prompt.createdUnixMs)) return undefined;
     scheduled.push({ id: prompt.id, schedule: label(prompt.schedule), recurring: prompt.recurring,
       createdUnixMs: prompt.createdUnixMs });
@@ -35,7 +36,7 @@ function normalizeScheduled(value = []) {
 }
 
 export function normalizeBackgroundWork(value) {
-  if (!isRecord(value) || !Array.isArray(value.items) || !isRecord(value.counts)) return undefined;
+  if (!record(value) || !Array.isArray(value.items) || !record(value.counts)) return undefined;
   const scheduled = normalizeScheduled(value.scheduled);
   if (!scheduled) return undefined;
   const counts = {};
@@ -45,7 +46,7 @@ export function normalizeBackgroundWork(value) {
   }
   const items = [];
   for (const item of value.items.slice(0, MAX_BACKGROUND_WORK_ITEMS)) {
-    if (!isRecord(item) || typeof item.id !== "string" || !ID.test(item.id) ||
+    if (!record(item) || typeof item.id !== "string" || !ID.test(item.id) ||
         !KINDS.includes(item.kind) || !count(item.startedUnixMs)) return undefined;
     items.push({ id: item.id, kind: item.kind, label: label(item.label), startedUnixMs: item.startedUnixMs });
   }

@@ -1,49 +1,28 @@
 import { validExecutionProfile } from "./agent-spawn-query.mjs";
 import { isProviderEffortSelection, isProviderModelSelection } from "./contracts/provider-launch-selection.mjs";
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendCommandErrorReports } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { validProjectId, validProjectPath } from "./project-contract.mjs";
+import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
+import { validProjectPath } from "./project-contract.mjs";
 import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 
 // A schedule that records the interface its runs start on (`native_cli`).
 const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_preference_v1";
 
-export const SCHEDULE_CLIENT_SCHEMA_VERSION = 1;
-export const DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS = 2_500;
-export const MAX_SCHEDULE_COMMAND_DEADLINE_MS = 10_000;
-export const MAX_SCHEDULE_ITEMS = 128;
+const SCHEDULE_CLIENT_SCHEMA_VERSION = 1;
+const DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS = 2_500;
+const MAX_SCHEDULE_COMMAND_DEADLINE_MS = 10_000;
+const MAX_SCHEDULE_ITEMS = 128;
 export const MAX_SCHEDULE_OCCURRENCES = 256;
-export const MAX_SCHEDULE_OUTPUT_BYTES = 256 * 1024;
+const MAX_SCHEDULE_OUTPUT_BYTES = 256 * 1024;
 
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const PERMISSION_MODES = new Set(["default", "skip_permissions"]);
 const LAUNCH_STATES = new Set(["pending", "started", "failed"]);
 
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function onlyKeys(value, keys) {
-  return (
-    record(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort())
-  );
-}
-
-function boundedText(value, maximumBytes, { multiline = false } = {}) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    Buffer.byteLength(value, "utf8") <= maximumBytes &&
-    ![...value].some((character) => {
-      const codePoint = character.codePointAt(0);
-      return (
-        (codePoint <= 0x1f && !(multiline && ["\n", "\t"].includes(character))) ||
-        (codePoint >= 0x7f && codePoint <= 0x9f)
-      );
-    })
-  );
-}
+// Schedule text also refuses C1 controls.
+const SCHEDULE_TEXT = Object.freeze({ rejectC1: true });
+const SCHEDULE_PROMPT = Object.freeze({ rejectC1: true, multiline: true });
 
 function nonNegativeInteger(value) {
   return Number.isSafeInteger(value) && value >= 0;
@@ -53,7 +32,7 @@ function validRunTemplate(value, { allowProjectPath = false } = {}) {
   if (!record(value)) return false;
   const selector = value.projectPath === undefined ? "projectId" : "projectPath";
   return (
-    onlyKeys(value, [selector, "providerId", "prompt",
+    exactKeys(value, [selector, "providerId", "prompt",
       ...(value.permissionMode === undefined ? [] : ["permissionMode"]),
       ...(value.model === undefined ? [] : ["model"]),
       ...(value.effort === undefined ? [] : ["effort"]),
@@ -62,10 +41,10 @@ function validRunTemplate(value, { allowProjectPath = false } = {}) {
       ...(value.interactionPreference === undefined ? [] : ["interactionPreference"]),
     ]) &&
     (selector === "projectId"
-      ? validProjectId(value.projectId)
+      ? isDureSlugV1(value.projectId)
       : allowProjectPath && validProjectPath(value.projectPath)) &&
-    TOKEN.test(value.providerId ?? "") &&
-    boundedText(value.prompt, 16 * 1024, { multiline: true }) &&
+    isDureDomainIdV1(value.providerId) &&
+    boundedText(value.prompt, 16 * 1024, SCHEDULE_PROMPT) &&
     (value.model === undefined || isProviderModelSelection(value.model)) &&
     (value.effort === undefined || isProviderEffortSelection(value.effort)) &&
     (value.permissionMode === undefined || PERMISSION_MODES.has(value.permissionMode)) &&
@@ -78,7 +57,7 @@ function validRunTemplate(value, { allowProjectPath = false } = {}) {
 function validSchedule(value, scheduleId) {
   const deletedKeys = value?.deletedAtMs === undefined ? [] : ["deletedAtMs"];
   return (
-    onlyKeys(value, [
+    exactKeys(value, [
       "schemaVersion",
       "scheduleId",
       "revision",
@@ -92,14 +71,14 @@ function validSchedule(value, scheduleId) {
       ...deletedKeys,
     ]) &&
     value.schemaVersion === SCHEDULE_CLIENT_SCHEMA_VERSION &&
-    TOKEN.test(value.scheduleId ?? "") &&
+    isDureDomainIdV1(value.scheduleId) &&
     (scheduleId === undefined || value.scheduleId === scheduleId) &&
     Number.isSafeInteger(value.revision) &&
     value.revision > 0 &&
-    boundedText(value.name, 256) &&
+    boundedText(value.name, 256, SCHEDULE_TEXT) &&
     typeof value.enabled === "boolean" &&
-    boundedText(value.expression, 256) &&
-    boundedText(value.timezone, 128) &&
+    boundedText(value.expression, 256, SCHEDULE_TEXT) &&
+    boundedText(value.timezone, 128, SCHEDULE_TEXT) &&
     validRunTemplate(value.runTemplate) &&
     nonNegativeInteger(value.createdAtMs) &&
     nonNegativeInteger(value.updatedAtMs) &&
@@ -111,39 +90,39 @@ function validSchedule(value, scheduleId) {
 }
 
 function validWorkspacePolicy(value) {
-  return value === undefined || (onlyKeys(value, ["kind"]) && value.kind === "project_root") || (
-    onlyKeys(value, ["kind", ...(value?.baseCommitSha === undefined ? [] : ["baseCommitSha"])]) &&
+  return value === undefined || (exactKeys(value, ["kind"]) && value.kind === "project_root") || (
+    exactKeys(value, ["kind", ...(value?.baseCommitSha === undefined ? [] : ["baseCommitSha"])]) &&
     value.kind === "dedicated" && (value.baseCommitSha === undefined || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.baseCommitSha))
   );
 }
 
 function validRun(value) {
   return value === undefined || (
-    onlyKeys(value, ["runId", "taskId", "dispatchId", "generation", "workspaceId", "completed",
+    exactKeys(value, ["runId", "taskId", "dispatchId", "generation", "workspaceId", "completed",
       ...(value?.blockedBy === undefined ? [] : ["blockedBy"])]) &&
-    [value.runId, value.taskId, value.dispatchId, value.workspaceId].every((id) => TOKEN.test(id ?? "")) &&
+    [value.runId, value.taskId, value.dispatchId, value.workspaceId].every(isDureDomainIdV1) &&
     Number.isSafeInteger(value.generation) && value.generation > 0 &&
     typeof value.completed === "boolean" &&
-    (value.blockedBy === undefined || (!value.completed && TOKEN.test(value.blockedBy)))
+    (value.blockedBy === undefined || (!value.completed && isDureDomainIdV1(value.blockedBy)))
   );
 }
 
 function validOccurrence(value, scheduleId) {
   return (
-    onlyKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
+    exactKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
       ...(value?.operationId === undefined ? [] : ["operationId"]),
       ...(value?.errorCode === undefined ? [] : ["errorCode"]),
       ...(value?.run === undefined ? [] : ["run"]),
       ...(value?.runtime === undefined ? [] : ["runtime"]), "createdAtMs", "updatedAtMs"]) &&
-    value.schemaVersion === 2 && TOKEN.test(value.scheduleId ?? "") &&
+    value.schemaVersion === 2 && isDureDomainIdV1(value.scheduleId) &&
     (scheduleId === undefined || value.scheduleId === scheduleId) &&
     Number.isSafeInteger(value.scheduleRevision) && value.scheduleRevision > 0 &&
-    (onlyKeys(value.trigger, ["kind"]) && value.trigger.kind === "manual" ||
-      onlyKeys(value.trigger, ["kind", "scheduledForMs"]) && value.trigger.kind === "scheduled" &&
+    (exactKeys(value.trigger, ["kind"]) && value.trigger.kind === "manual" ||
+      exactKeys(value.trigger, ["kind", "scheduledForMs"]) && value.trigger.kind === "scheduled" &&
       nonNegativeInteger(value.trigger.scheduledForMs) && value.trigger.scheduledForMs % 60_000 === 0) &&
-    TOKEN.test(value.idempotencyKey ?? "") && LAUNCH_STATES.has(value.launchState) &&
-    (value.operationId === undefined || TOKEN.test(value.operationId)) &&
-    (value.errorCode === undefined || TOKEN.test(value.errorCode)) &&
+    isDureDomainIdV1(value.idempotencyKey) && LAUNCH_STATES.has(value.launchState) &&
+    (value.operationId === undefined || isDureDomainIdV1(value.operationId)) &&
+    (value.errorCode === undefined || isDureDomainIdV1(value.errorCode)) &&
     (value.launchState === "pending" ? value.errorCode === undefined : value.launchState === "started"
       ? value.operationId !== undefined && value.errorCode === undefined : value.errorCode !== undefined) &&
     validRun(value.run) && (value.runtime === undefined || isScheduleRuntime(value.runtime)) && nonNegativeInteger(value.createdAtMs) &&
@@ -157,7 +136,7 @@ function parseBackendPayload(value, action, scheduleId) {
   }
   if (action === "list") {
     if (
-      !onlyKeys(value, ["schemaVersion", "complete", "schedules"]) ||
+      !exactKeys(value, ["schemaVersion", "complete", "schedules"]) ||
       typeof value.complete !== "boolean" ||
       !Array.isArray(value.schedules) ||
       value.schedules.length > MAX_SCHEDULE_ITEMS ||
@@ -171,7 +150,7 @@ function parseBackendPayload(value, action, scheduleId) {
     return { complete: value.complete, schedules: value.schedules };
   }
   if (action === "run_once" || action === "inspect") {
-    if (!onlyKeys(value, ["schemaVersion", "occurrence", ...(action === "inspect" ? ["resultMarkdown"] : [])]) ||
+    if (!exactKeys(value, ["schemaVersion", "occurrence", ...(action === "inspect" ? ["resultMarkdown"] : [])]) ||
         !validOccurrence(value.occurrence, scheduleId) ||
         (action === "inspect" && value.resultMarkdown !== null &&
           (typeof value.resultMarkdown !== "string" || !value.occurrence.run?.completed))) {
@@ -181,7 +160,7 @@ function parseBackendPayload(value, action, scheduleId) {
   }
   if (action === "occurrences") {
     if (
-      !onlyKeys(value, ["schemaVersion", "occurrences"]) ||
+      !exactKeys(value, ["schemaVersion", "occurrences"]) ||
       !Array.isArray(value.occurrences) ||
       value.occurrences.length > MAX_SCHEDULE_OCCURRENCES ||
       value.occurrences.some((item) => !validOccurrence(item, scheduleId))
@@ -191,7 +170,7 @@ function parseBackendPayload(value, action, scheduleId) {
     return { occurrences: value.occurrences };
   }
   if (
-    !onlyKeys(value, ["schemaVersion", "schedule"]) ||
+    !exactKeys(value, ["schemaVersion", "schedule"]) ||
     !validSchedule(value.schedule, scheduleId) ||
     (action === "delete" && value.schedule.deletedAtMs === undefined) ||
     (action !== "delete" && value.schedule.deletedAtMs !== undefined)
@@ -201,42 +180,18 @@ function parseBackendPayload(value, action, scheduleId) {
   return { schedule: value.schedule };
 }
 
-export function errorReport(action, code, observedAtMs, durationMs, details = {}) {
-  const { deadlineMs = DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS, ...error } = details;
-  return {
-    schemaVersion: SCHEDULE_CLIENT_SCHEMA_VERSION,
-    apiVersion: "dure.schedules/v1",
-    kind: "dure.schedules.error",
-    action,
-    complete: false,
-    observedAtMs,
-    durationMs,
-    source: { kind: "backend_profile", appDaemonRequired: false },
-    limits: {
-      deadlineMs,
-      maxItems: MAX_SCHEDULE_ITEMS,
-      maxOccurrences: MAX_SCHEDULE_OCCURRENCES,
-      maxOutputBytes: MAX_SCHEDULE_OUTPUT_BYTES,
-    },
-    error: { code, ...error },
-  };
-}
-
-function backendErrorReport(action, error, profile, startedAt, deadlineMs) {
-  const observedAtMs = Date.now();
-  const { code, ...detail } = backendRequestFailure(error, profile);
-  return errorReport(
-    action,
-    code,
-    observedAtMs,
-    Math.max(0, observedAtMs - startedAt),
-    {
-      deadlineMs,
-      ...(profile ? { profileId: profile.id } : {}),
-      ...detail,
-    },
-  );
-}
+const { errorReport, backendErrorReport } = backendCommandErrorReports({
+  schemaVersion: SCHEDULE_CLIENT_SCHEMA_VERSION,
+  apiVersion: "dure.schedules/v1",
+  kind: "dure.schedules.error",
+  defaultDeadlineMs: DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS,
+  limits: {
+    maxItems: MAX_SCHEDULE_ITEMS,
+    maxOccurrences: MAX_SCHEDULE_OCCURRENCES,
+    maxOutputBytes: MAX_SCHEDULE_OUTPUT_BYTES,
+  },
+});
+export { errorReport };
 
 function validCommand(options) {
   const {
@@ -263,27 +218,27 @@ function validCommand(options) {
   ) {
     return false;
   }
-  if (action === "inspect") return TOKEN.test(idempotencyKey ?? "");
+  if (action === "inspect") return isDureDomainIdV1(idempotencyKey);
   if (action === "list") return scheduleId === undefined;
   if (action === "occurrences") {
-    return scheduleId === undefined || TOKEN.test(scheduleId);
+    return scheduleId === undefined || isDureDomainIdV1(scheduleId);
   }
-  if (!TOKEN.test(scheduleId ?? "")) return false;
+  if (!isDureDomainIdV1(scheduleId)) return false;
   if (action === "show") return true;
   if (action === "delete" || action === "run_once") {
     return (
       Number.isSafeInteger(expectedRevision) &&
       expectedRevision > 0 &&
-      TOKEN.test(idempotencyKey ?? "")
+      isDureDomainIdV1(idempotencyKey)
     );
   }
   return (
     nonNegativeInteger(expectedRevision) &&
-    TOKEN.test(idempotencyKey ?? "") &&
-    boundedText(name, 256) &&
+    isDureDomainIdV1(idempotencyKey) &&
+    boundedText(name, 256, SCHEDULE_TEXT) &&
     typeof enabled === "boolean" &&
-    boundedText(expression, 256) &&
-    boundedText(timezone, 128) &&
+    boundedText(expression, 256, SCHEDULE_TEXT) &&
+    boundedText(timezone, 128, SCHEDULE_TEXT) &&
     (projectId === undefined) !== (projectPath === undefined) &&
     validRunTemplate(
       {

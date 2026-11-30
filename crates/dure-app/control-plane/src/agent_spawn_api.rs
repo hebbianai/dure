@@ -9,7 +9,7 @@ use dure_app::{
     OperationIdV1, ProjectIdV1, RuntimeKindIdV1, WorkspaceIdV1, WorkspaceRecordV1,
     validate_agent_spawn_plan_intent_v1,
 };
-use dure_app_sqlite::SqliteDomainStore;
+use dure_app_sqlite::{AgentSpawnListing, SqliteDomainStore};
 use serde::Deserialize;
 
 pub(crate) mod agent_name;
@@ -57,8 +57,23 @@ pub(crate) async fn list(
     {
         return Err("agent_spawn_list_request_invalid".into());
     }
+    let listing = body
+        .selector
+        .as_deref()
+        .map_or(AgentSpawnListing::All, AgentSpawnListing::Selected);
+    let (receipts, next_cursor) = run_page(store, body.after.as_ref(), listing).await?;
+    let runs: Vec<_> = receipts.iter().map(run_entry).collect();
+    Ok(serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor }))
+}
+
+/// One page of at most 64 Run records and the cursor of the next, if any.
+pub(crate) async fn run_page(
+    store: &SqliteDomainStore,
+    after: Option<&OperationIdV1>,
+    listing: AgentSpawnListing<'_>,
+) -> Result<(Vec<AgentSpawnJournalReceiptV1>, Option<OperationIdV1>), String> {
     let mut receipts = store
-        .list_agent_spawn_receipts(body.after.as_ref(), body.selector.as_deref())
+        .list_agent_spawn_receipts(after, listing)
         .await
         .map_err(store_error)?;
     let more = receipts.len() > 64;
@@ -68,42 +83,41 @@ pub(crate) async fn list(
     } else {
         None
     };
-    let runs: Vec<_> = receipts
-        .iter()
-        .map(|receipt| {
-            let mut run = serde_json::json!({
-                "operationId": receipt.operation_id,
-                "agentId": receipt.plan.agent_id,
-                "name": receipt.plan.request.agent_name,
-                // Whether clients title the Agent by that name.
-                "agentNameSupplied": agent_name::agent_name_supplied(&receipt.plan.request),
-                "providerId": receipt.plan.request.provider_id,
-                "workspaceId": receipt.plan.workspace_id,
-                "projectId": receipt.plan.authority.project_id,
-                "launchState": receipt.state,
-                "createdAtMs": receipt.created_at_ms,
-                "updatedAtMs": receipt.updated_at_ms,
-            });
-            // The planned terminal Session and the starting agent (its
-            // Session, or its Agent when it has none) let a parent find and
-            // observe its children from one listing.
-            if let AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &receipt.plan.launch {
-                run["sessionId"] = serde_json::json!(session_id);
-            }
-            if let Some(parent) = &receipt.plan.request.parent {
-                run["parent"] = serde_json::json!(parent);
-            }
-            if let Some(parent_agent) = &receipt.plan.request.parent_agent {
-                run["parentAgent"] = serde_json::json!(parent_agent);
-            }
-            // How `dure send` reaches the Agent, read before every send.
-            if let Some(delivery) = &receipt.plan.request.send_delivery {
-                run["sendDelivery"] = serde_json::json!(delivery);
-            }
-            run
-        })
-        .collect();
-    Ok(serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor }))
+    Ok((receipts, next_cursor))
+}
+
+/// A Run record as a listing shows it.
+pub(crate) fn run_entry(receipt: &AgentSpawnJournalReceiptV1) -> serde_json::Value {
+    let mut run = serde_json::json!({
+        "operationId": receipt.operation_id,
+        "agentId": receipt.plan.agent_id,
+        "name": receipt.plan.request.agent_name,
+        // Whether clients title the Agent by that name.
+        "agentNameSupplied": agent_name::agent_name_supplied(&receipt.plan.request),
+        "providerId": receipt.plan.request.provider_id,
+        "workspaceId": receipt.plan.workspace_id,
+        "projectId": receipt.plan.authority.project_id,
+        "launchState": receipt.state,
+        "createdAtMs": receipt.created_at_ms,
+        "updatedAtMs": receipt.updated_at_ms,
+    });
+    // The planned terminal Session and the starting agent (its Session, or
+    // its Agent when it has none) let a parent find and observe its children
+    // from one listing.
+    if let AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &receipt.plan.launch {
+        run["sessionId"] = serde_json::json!(session_id);
+    }
+    if let Some(parent) = &receipt.plan.request.parent {
+        run["parent"] = serde_json::json!(parent);
+    }
+    if let Some(parent_agent) = &receipt.plan.request.parent_agent {
+        run["parentAgent"] = serde_json::json!(parent_agent);
+    }
+    // How `dure send` reaches the Agent, read before every send.
+    if let Some(delivery) = &receipt.plan.request.send_delivery {
+        run["sendDelivery"] = serde_json::json!(delivery);
+    }
+    run
 }
 
 #[derive(Clone)]
