@@ -16,7 +16,7 @@ afterEach(async () => {
 
 const structuredProfile = { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "interaction-1" };
 
-async function fixture({ refused = false, refusal = { code: "stale_generation", message: "stale_generation" }, structured = false, wrongReceipt = false, panelId = "agent:agent-1", lostResponse = false, omitPaneId = false, inputPatch = {}, appCapabilities = ["hmux.input.draft_guard_v1"], unguardedHost = false, otherAgents = [] } = {}) {
+async function fixture({ refused = false, refusal = { code: "stale_generation", message: "stale_generation" }, structured = false, wrongReceipt = false, panelId = "agent:agent-1", lostResponse = false, omitPaneId = false, inputPatch = {}, appCapabilities = ["hmux.input.draft_guard_v1"], unguardedHost = false, otherAgents = [], environment = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-input-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const requests = [];
@@ -61,7 +61,7 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
     const child = spawn(process.execPath, [cli, command, ...args], {
       env: { PATH: process.env.PATH, HOME: root, DURE_HOME: root,
         DURE_APP_CHANNEL: "stable", DURE_HMUX_BIN: join(root, "no-hmux"),
-        HMUX_DISCOVERY_ROOT: join(root, "discovery") },
+        HMUX_DISCOVERY_ROOT: join(root, "discovery"), ...environment },
       stdio: ["pipe", "pipe", "pipe"], timeout: 10_000,
     });
     let stdout = "", stderr = "";
@@ -332,6 +332,39 @@ describe("scriptable dure send input", () => {
     expect(requests[0].payload.draftGuardWaitMs).toBe(3_000);
   });
 
+  // An old record in another project shares the live Agent's name (#1112).
+  const binding = (sessionId, workspaceId) => ({ runtime: "hmux_managed_v1", source: "local", hostId: "local", sessionId, workspaceId });
+  const namesake = { id: "agent-stale", name: "worker", project: "other", sessionId: "agent-stale",
+    runtimeBinding: binding("agent-stale", "proj-other") };
+  const lead = { id: "agent-lead", name: "lead", project: "fixture", sessionId: "session-lead",
+    runtimeBinding: binding("session-lead", "workspace-lead") };
+
+  it("refuses a name Agents in several projects share, and its last line says so", async () => {
+    const { run, requests } = await fixture({ otherAgents: [namesake] });
+    const result = await run(["worker", "hello"]);
+    expect(result).toMatchObject({ code: 1, stdout: "" });
+    expect(result.stderr.trimEnd().split("\n")).toEqual([
+      "'worker' matches multiple Agents:",
+      "  fixture/worker (session-1)",
+      "  other/worker (agent-stale)",
+      "No Agent was selected. Name one as project/name or by its Session ID.",
+    ]);
+    expect(requests).toEqual([]);
+  });
+
+  it("sends a name Agents in several projects share to the sending Agent's own project", async () => {
+    const { run, enter, requests } = await fixture({ otherAgents: [namesake, lead],
+      environment: { HMUX_SESSION_ID: "session-lead", HMUX_WORKSPACE_ID: "workspace-lead" } });
+    const result = await run(["worker", "hello"]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("fixture/worker · written to PTY + Enter");
+    expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1"]);
+    expect(requests[0].payload.text).toBe("[dure send · from lead] hello");
+    const submitted = await enter(["worker"]);
+    expect(submitted).toMatchObject({ code: 0, stderr: "" });
+    expect(requests.map((request) => request.payload.target.sessionId)).toEqual(["session-1", "session-1"]);
+  });
+
   it("does not turn a refused delivery into success or retry it", async () => {
     const { run, requests } = await fixture({ refused: true });
     const result = await run(["worker", "--stdin", "--json"], "hello");
@@ -350,7 +383,7 @@ describe("dure enter", () => {
     const { enter, requests } = await fixture();
     const result = await enter(["worker", "--idempotency-key", "enter-1"]);
     expect(result).toMatchObject({ code: 0, stderr: "" });
-    expect(result.stdout).toContain("Sent Enter to worker");
+    expect(result.stdout).toContain("Sent Enter to fixture/worker");
     expect(requests).toEqual([{ path: "/hmux/input", authorization: "Bearer fixture-token", payload: {
       target: TARGET, text: "", enter: true, idempotencyKey: "enter-1", draftGuardWaitMs: 30_000,
     } }]);
