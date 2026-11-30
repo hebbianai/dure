@@ -171,6 +171,11 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaShellLead")) {
 		void import("./qa/shellLead").then((probe) => probe.runShellLeadProbe());
 	}
+	if (qaParams.has("qaCliRehostWindow")) {
+		void import("./qa/cliRehostWindow").then((probe) =>
+			probe.runCliRehostWindowProbe(),
+		);
+	}
 	if (qaParams.has("qaRunNameTitles")) {
 		void import("./qa/runNameTitles").then((probe) =>
 			probe.runRunNameTitlesProbe(),

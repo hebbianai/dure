@@ -674,9 +674,9 @@ pub(crate) async fn apply_resume(
             retain_replacement_authority: true,
             retired_replacement_authority: None,
         });
-    let committed = state
-        .store
-        .commit_agent_runtime_native_rehost(&AgentRuntimeNativeRehostCommitV1 {
+    publish(
+        state,
+        &AgentRuntimeNativeRehostCommitV1 {
             schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
             operation_id: body.operation_id,
             request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&authority),
@@ -692,15 +692,9 @@ pub(crate) async fn apply_resume(
             // latter from Hmux, so it must remain unknown.
             target_provider_launch_reference: None,
             committed_at_ms,
-        })
-        .await
-        .map_err(|error| Stage::Publication.store_error(error))?;
-    super::agent_runtime_transition_apply::native_rehost_receipt(
-        &committed.selection,
-        &committed.authority,
-        &committed.receipt,
+        },
     )
-    .map_err(|_| conflict())
+    .await
 }
 
 pub(crate) async fn apply(
@@ -844,9 +838,9 @@ async fn publish_verified_locked(
         terminal_epoch: body.target.terminal_epoch().into(),
         updated_at_ms: committed_at_ms,
     };
-    let committed = state
-        .store
-        .commit_agent_runtime_native_rehost(&AgentRuntimeNativeRehostCommitV1 {
+    publish(
+        state,
+        &AgentRuntimeNativeRehostCommitV1 {
             schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
             operation_id: body.operation_id.clone(),
             request_source: AgentRuntimeNativeRehostSourceV1 {
@@ -875,9 +869,26 @@ async fn publish_verified_locked(
                 .transpose()
                 .map_err(|error| Stage::Publication.store_error(error))?,
             committed_at_ms,
-        })
+        },
+    )
+    .await
+}
+
+/// Commits one native rehost or Resume publication, announces the Agent's new
+/// runtime, and answers with the committed receipt.
+async fn publish(
+    state: &ServiceState,
+    commit: &AgentRuntimeNativeRehostCommitV1,
+) -> Result<
+    super::agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+    BackendDispatchError,
+> {
+    let committed = state
+        .store
+        .commit_agent_runtime_native_rehost(commit)
         .await
         .map_err(|error| Stage::Publication.store_error(error))?;
+    crate::agent_runtime_changes::announce(state, &committed.selection.agent_id).await;
     super::agent_runtime_transition_apply::native_rehost_receipt(
         &committed.selection,
         &committed.authority,

@@ -27,6 +27,7 @@
       "agent_checkpoint.observe",
       "agent_checkpoint.read",
       "agent_checkpoint.write",
+      "agent_runtime.changes.v1",
       "agent_runtime.hibernate",
       "agent_runtime.idle.configure",
       "agent_runtime.idle.inspect",
