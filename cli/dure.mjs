@@ -2283,7 +2283,9 @@ Run from inside an agent's terminal pane on the local backend, the new Run recor
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
 tool shell, it records that agent's ID (summary.parentAgent). --no-parent records none.
 --parent links another agent on the same backend by name, Agent ID or Session ID through
-the app's Agent list; with --parent-workspace it takes an exact Session ID. An explicit
+the app's Agent list; with --parent-workspace it takes an exact Session ID. The backend
+records the parent Agent beside the Session its own records bind it to now, even when the
+app hasn't shown a rehost yet (an older backend records what the caller names). An explicit
 parent the backend can't record is refused before anything starts. The parent waits for
 its children with dure wait --children all|any. Each time a child finishes a turn, needs
 input or approval, stops on an error, exits or is stopped, the backend also tells the parent

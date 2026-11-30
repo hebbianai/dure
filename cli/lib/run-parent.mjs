@@ -2,9 +2,12 @@ import { selectAgents } from "./client-registry.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
 import {
   AGENT_SPAWN_PARENT_AGENT_CAPABILITY,
+  AGENT_SPAWN_PARENT_CLAIM_CAPABILITY,
   AGENT_SPAWN_PARENT_LINK_CAPABILITY,
+  reportedSpawnParent,
   validSpawnParent,
   validSpawnParentAgent,
+  validSpawnParentClaim,
 } from "./agent-spawn-query.mjs";
 
 class RunParentError extends Error {
@@ -29,21 +32,33 @@ export function callerSessionParent(environment = process.env) {
   return validSpawnParent(parent) ? parent : null;
 }
 
-/** The calling agent. A Chat agent's structured runtime names its Agent in
- * DURE_AGENT_ID; inside that runtime HMUX_SESSION_ID, when set, is the
- * runtime's own managed Session rather than a terminal the agent owns, so
- * the Agent comes first. Otherwise the exact Hmux Session, or none. */
-export function callerParent(environment = process.env) {
+/** What this process knows about the calling agent (a parent claim). A Chat
+ * agent's structured runtime names its Agent in DURE_AGENT_ID; inside that
+ * runtime HMUX_SESSION_ID, when set, is the runtime's own managed Session
+ * rather than a terminal the agent owns, so the Agent comes first. Otherwise
+ * the exact Hmux Session, or none. */
+function callerParentClaim(environment) {
   const agent = { agentId: environment[CALLER_AGENT_ID_ENVIRONMENT] };
-  return validSpawnParentAgent(agent) ? agent : callerSessionParent(environment);
+  if (validSpawnParentAgent(agent)) return agent;
+  const session = callerSessionParent(environment);
+  return session ? { session } : null;
 }
 
-/** Whether the backend records this parent: a Session link, or an Agent. */
-function backendSupportsParentLink(backend, parent) {
-  const capability = validSpawnParentAgent(parent)
+/** The calling agent as a parent is named when reading its Runs: its Agent,
+ * or its exact Session. */
+export function callerParent(environment = process.env) {
+  const claim = callerParentClaim(environment);
+  return claim && reportedSpawnParent(claim);
+}
+
+/** Whether the backend records this parent claim: as a claim, or as the
+ * Session link or Agent an older backend records it as. */
+function backendRecordsParent(backend, claim) {
+  const capabilities = backend?.profile?.expected?.capabilities ?? [];
+  if (capabilities.includes(AGENT_SPAWN_PARENT_CLAIM_CAPABILITY)) return true;
+  return capabilities.includes(validSpawnParentAgent(reportedSpawnParent(claim))
     ? AGENT_SPAWN_PARENT_AGENT_CAPABILITY
-    : AGENT_SPAWN_PARENT_LINK_CAPABILITY;
-  return backend?.profile?.expected?.capabilities?.includes(capability) === true;
+    : AGENT_SPAWN_PARENT_LINK_CAPABILITY);
 }
 
 function localBackend(backend) {
@@ -77,10 +92,12 @@ export function registryAgent(selector, registry, { code = "run_parent", alterna
   return matches[0];
 }
 
-/** Resolve an Agent name, project/name, Agent ID or Session ID through the
- * app's Agent list to the exact Session it runs in on this backend, or to
- * the Agent itself when it is a Chat agent with no terminal Session. */
-export function registryParent(selector, registry, backend) {
+/** What the app's Agent list says about the agent an Agent name,
+ * project/name, Agent ID or Session ID names on this backend (a parent
+ * claim): a Chat agent's Agent ID, or a terminal agent's Agent ID with the
+ * Session the list shows it in. The list may not have followed a rehost yet,
+ * so a backend that takes claims records the Session from its own binding. */
+function registryParentClaim(selector, registry, backend) {
   const agent = registryAgent(selector, registry, { alternative: "--parent SESSION_ID --parent-workspace ID" });
   const mismatch = () => fail(
     "run_parent_backend_mismatch",
@@ -96,13 +113,20 @@ export function registryParent(selector, registry, backend) {
     return parentAgent;
   }
   const binding = agent.runtimeBinding;
-  const parent = { sessionId: binding?.sessionId, workspaceId: binding?.workspaceId };
-  if (!validSpawnParent(parent)) {
+  const session = { sessionId: binding?.sessionId, workspaceId: binding?.workspaceId };
+  if (!validSpawnParent(session)) {
     fail("run_parent_not_found", `${selector} has no terminal Session or chat runtime to link to.`);
   }
   const source = backend?.profile?.transport?.kind === "ssh" ? "ssh" : "local";
   if (binding.source !== source || binding.hostId !== backendProfileId(backend)) mismatch();
-  return parent;
+  return validSpawnParentAgent(parentAgent) ? { ...parentAgent, session } : { session };
+}
+
+/** Resolve an Agent name, project/name, Agent ID or Session ID through the
+ * app's Agent list to the exact Session it runs in on this backend, or to
+ * the Agent itself when it is a Chat agent with no terminal Session. */
+export function registryParent(selector, registry, backend) {
+  return reportedSpawnParent(registryParentClaim(selector, registry, backend));
 }
 
 /**
@@ -112,8 +136,11 @@ export function registryParent(selector, registry, backend) {
  * - Otherwise the calling agent is recorded when this process runs inside
  *   one on the local backend and the backend supports the link: a Chat
  *   agent by its Agent ID, a terminal agent by its own Session.
- * Returns { parent, source }, where parent is an exact Session, an Agent
- * ({ agentId }), or undefined when none is sent.
+ * Returns { parent, source }, where parent is the parent claim to send
+ * ({ agentId?, session? }), or undefined when none is sent. A backend with
+ * agent_spawn.parent_claim.v1 records the claimed Agent with the Session
+ * its own binding names, and a claimed Session with the one Agent bound to
+ * it.
  */
 export function resolveRunParent({
   selector,
@@ -127,12 +154,12 @@ export function resolveRunParent({
   if (noParent || backend?.error) return { parent: undefined, source: "none" };
   if (selector !== undefined) {
     const parent = workspaceId !== undefined
-      ? { sessionId: selector, workspaceId }
-      : registryParent(selector, registry, backend);
-    if (!validSpawnParent(parent) && !validSpawnParentAgent(parent)) {
+      ? { session: { sessionId: selector, workspaceId } }
+      : registryParentClaim(selector, registry, backend);
+    if (!validSpawnParentClaim(parent)) {
       fail("run_parent_invalid", "The parent Session or workspace ID is invalid.");
     }
-    if (!backendSupportsParentLink(backend, parent)) {
+    if (!backendRecordsParent(backend, parent)) {
       fail(
         "run_parent_unsupported",
         "The selected backend can't record a parent link. Update Dure on that host, or drop --parent.",
@@ -140,12 +167,12 @@ export function resolveRunParent({
     }
     return { parent, source: "explicit" };
   }
-  const caller = callerParent(environment);
+  const caller = callerParentClaim(environment);
   // The Hmux Session or Agent in this environment belongs to this machine's
   // backend, so it is a parent only for Runs on the local backend.
   if (!caller || !localBackend(backend)) return { parent: undefined, source: "none" };
-  if (!backendSupportsParentLink(backend, caller)) {
+  if (!backendRecordsParent(backend, caller)) {
     return { parent: undefined, source: "unsupported" };
   }
-  return { parent: caller, source: validSpawnParentAgent(caller) ? "caller_agent" : "caller_session" };
+  return { parent: caller, source: caller.agentId !== undefined ? "caller_agent" : "caller_session" };
 }

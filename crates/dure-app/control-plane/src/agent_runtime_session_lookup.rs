@@ -58,6 +58,18 @@ pub(super) async fn resolve(
     }))
 }
 
+/// The one Agent whose current binding names this exact Hmux Session. None
+/// when no Agent or several do, or the store cannot say.
+pub(crate) async fn session_agent(
+    state: &ServiceState,
+    session_id: &str,
+    workspace_id: &str,
+) -> Option<AgentIdV1> {
+    let owners = session_owners(state, session_id, Some(workspace_id), 2).await?;
+    let [owner] = <[_; 1]>::try_from(owners).ok()?;
+    Some(owner.binding.agent_id)
+}
+
 /// The binding authorities of the Agents whose current binding names this
 /// Hmux Session, at most `limit`; `None` when the store cannot say.
 pub(crate) async fn session_owners(

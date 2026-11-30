@@ -57,6 +57,7 @@
       "agent_spawn.existing_checkout_path.v1",
       "agent_spawn.list",
       "agent_spawn.parent_agent.v1",
+      "agent_spawn.parent_claim.v1",
       "agent_spawn.parent_link.v1",
       "agent_spawn.presentation_project.v1",
       "agent_spawn.preview.v2",

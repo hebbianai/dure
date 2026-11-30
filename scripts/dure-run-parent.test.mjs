@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY,
   AGENT_SPAWN_PARENT_AGENT_CAPABILITY,
+  AGENT_SPAWN_PARENT_CLAIM_CAPABILITY,
   AGENT_SPAWN_PARENT_LINK_CAPABILITY,
   backendObservesRunConversations,
   collectAgentSpawnQuery,
@@ -32,6 +33,7 @@ const CHAT_CALLER_ENV = {
   HMUX_WORKSPACE_ID: "workspace-runtime",
 };
 const BOTH_LINKS = [AGENT_SPAWN_PARENT_LINK_CAPABILITY, AGENT_SPAWN_PARENT_AGENT_CAPABILITY];
+const CLAIMS = [...BOTH_LINKS, AGENT_SPAWN_PARENT_CLAIM_CAPABILITY];
 
 function backend({ kind = "local", capabilities = [AGENT_SPAWN_PARENT_LINK_CAPABILITY] } = {}) {
   return {
@@ -54,7 +56,7 @@ describe("dure run records its parent", () => {
   it("records the calling agent's exact Session on the local backend", () => {
     expect(callerSessionParent(CALLER_ENV)).toEqual(PARENT);
     expect(resolveRunParent({ environment: CALLER_ENV, backend: backend() }))
-      .toEqual({ parent: PARENT, source: "caller_session" });
+      .toEqual({ parent: { session: PARENT }, source: "caller_session" });
   });
 
   it("records nothing outside an agent, with --no-parent, or for another backend", () => {
@@ -84,10 +86,11 @@ describe("dure run records its parent", () => {
       runtimeBinding: { source: "local", hostId: "local", ...PARENT },
     }];
     expect(resolveRunParent({ selector: "session-x", workspaceId: "workspace-x", environment: CALLER_ENV, backend: backend() }))
-      .toEqual({ parent: { sessionId: "session-x", workspaceId: "workspace-x" }, source: "explicit" });
+      .toEqual({ parent: { session: { sessionId: "session-x", workspaceId: "workspace-x" } }, source: "explicit" });
+    // The app's list names the Agent and the Session it shows the Agent in.
     for (const selector of ["lead", "agent-lead", PARENT.sessionId]) {
       expect(resolveRunParent({ selector, registry: registry(agents), backend: backend() }))
-        .toEqual({ parent: PARENT, source: "explicit" });
+        .toEqual({ parent: { agentId: "agent-lead", session: PARENT }, source: "explicit" });
     }
     expect(() => resolveRunParent({ selector: "missing", registry: registry(agents), backend: backend() }))
       .toThrow(expect.objectContaining({ code: "run_parent_not_found" }));
@@ -101,7 +104,8 @@ describe("dure run records its parent", () => {
     const report = await collectAgentSpawnQuery({
       action: "preview",
       ...request({ worktree: value.plan.request.worktree }),
-      parent: PARENT,
+      // A backend without claims records the Session the caller names.
+      parent: { agentId: "agent-lead", session: PARENT },
       prompt,
       backend: backend({ kind: "ssh" }),
       requestBackend: async (_profile, sent) => {
@@ -111,6 +115,7 @@ describe("dure run records its parent", () => {
     });
     expect(report.kind, JSON.stringify(report)).toBe("dure.agent_spawn.preview");
     expect(calls[0].body.parent).toEqual(PARENT);
+    expect("parentAgent" in calls[0].body || "parentClaim" in calls[0].body).toBe(false);
     expect(calls[0].requiredCapabilities).toContain(AGENT_SPAWN_PARENT_LINK_CAPABILITY);
     expect(runReceiptSummary(report).parent).toEqual(PARENT);
   });
@@ -121,12 +126,100 @@ describe("dure run records its parent", () => {
       const report = await collectAgentSpawnQuery({
         action: "preview",
         ...request({ worktree: value.plan.request.worktree }),
-        parent: PARENT,
+        parent: { session: PARENT },
         prompt,
         backend: backend({ kind: "ssh" }),
         requestBackend: async () => ({ backend: { id: "remote-a-backend", generation: "g1", protocol: { major: 1, minor: 0 }, capabilities: [] }, result: { schemaVersion: 1, receipt: value } }),
       });
       expect(report).toMatchObject({ kind: "dure.agent_spawn.error", error: { code: "backend_agent_spawn_identity_mismatch" } });
+    }
+  });
+});
+
+describe("dure run on a backend that takes parent claims", () => {
+  // #1107: the app's Agent list still shows the lead on its launch Session
+  // after a CLI rehost; the backend binds it to rehost 1's Session.
+  const LAUNCH = { sessionId: "session-lead-launch", workspaceId: PARENT.workspaceId };
+  const CURRENT = { sessionId: "session-lead-rehost-1", workspaceId: PARENT.workspaceId };
+  const LEAD = { agentId: "agent-lead" };
+  const staleLead = {
+    id: LEAD.agentId, name: "lead", sessionId: LAUNCH.sessionId,
+    runtimeBinding: { source: "local", hostId: "local", ...LAUNCH },
+  };
+
+  function previewWith(parent, recorded) {
+    const calls = [];
+    const value = receipt(request(recorded));
+    const report = collectAgentSpawnQuery({
+      action: "preview",
+      ...request({ worktree: value.plan.request.worktree }),
+      parent,
+      prompt,
+      backend: backend({ capabilities: [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] }),
+      requestBackend: async (_profile, sent) => {
+        calls.push(sent);
+        return { backend: { id: "local-backend", generation: "g1", protocol: { major: 1, minor: 0 }, capabilities: [] }, result: { schemaVersion: 1, receipt: value } };
+      },
+    });
+    return { calls, report };
+  }
+
+  it("names the lead's Agent and lets the backend record the Session it binds now", async () => {
+    const { parent } = resolveRunParent({
+      selector: "lead", registry: registry([staleLead]),
+      backend: backend({ capabilities: [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] }),
+    });
+    expect(parent).toEqual({ ...LEAD, session: LAUNCH });
+    const { calls, report: pending } = previewWith(parent, { parent: CURRENT, parentAgent: LEAD });
+    const report = await pending;
+    expect(report.kind, JSON.stringify(report)).toBe("dure.agent_spawn.preview");
+    expect(calls[0].body.parentClaim).toEqual({ ...LEAD, session: LAUNCH });
+    expect(["parent", "parentAgent"].some((key) => key in calls[0].body)).toBe(false);
+    expect(calls[0].requiredCapabilities).toContain(AGENT_SPAWN_PARENT_CLAIM_CAPABILITY);
+    expect(calls[0].requiredCapabilities).not.toContain(AGENT_SPAWN_PARENT_LINK_CAPABILITY);
+    expect(runReceiptSummary(report)).toMatchObject({ parent: CURRENT, parentAgent: LEAD });
+  });
+
+  it("sends a pane's own Session, which the backend records with the Agent bound to it", async () => {
+    const { parent, source } = resolveRunParent({
+      environment: CALLER_ENV, backend: backend({ capabilities: [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] }),
+    });
+    expect({ parent, source }).toEqual({ parent: { session: PARENT }, source: "caller_session" });
+    const { calls, report } = previewWith(parent, { parent: PARENT, parentAgent: LEAD });
+    expect(runReceiptSummary(await report)).toMatchObject({ parent: PARENT, parentAgent: LEAD });
+    expect(calls[0].body.parentClaim).toEqual({ session: PARENT });
+  });
+
+  it("accepts what the backend records for an Agent it has no record of", async () => {
+    // The claim as an older backend records it: the Session, or the Agent.
+    for (const [claim, recorded] of [
+      [{ ...LEAD, session: LAUNCH }, { parent: LAUNCH }],
+      [LEAD, { parentAgent: LEAD }],
+    ]) {
+      const { report } = previewWith(claim, recorded);
+      expect((await report).kind).toBe("dure.agent_spawn.preview");
+    }
+  });
+
+  it("refuses a receipt that records another parent than the one claimed", async () => {
+    for (const [claim, recorded] of [
+      [{ ...LEAD, session: LAUNCH }, { parent: CURRENT, parentAgent: { agentId: "agent-other" } }],
+      [{ ...LEAD, session: LAUNCH }, { parent: CURRENT }],
+      [{ ...LEAD, session: LAUNCH }, {}],
+      [{ session: PARENT }, { parent: CURRENT, parentAgent: LEAD }],
+      [{ session: PARENT }, { parentAgent: LEAD }],
+    ]) {
+      const { report } = previewWith(claim, recorded);
+      expect(await report, JSON.stringify({ claim, recorded }))
+        .toMatchObject({ kind: "dure.agent_spawn.error", error: { code: "backend_agent_spawn_identity_mismatch" } });
+    }
+  });
+
+  it("is refused locally when the claim is malformed", async () => {
+    for (const claim of [{}, { agentId: "has space" }, { session: { sessionId: "s" } }, { ...LEAD, label: "x" }]) {
+      const { calls, report } = previewWith(claim, {});
+      expect(await report).toMatchObject({ kind: "dure.agent_spawn.error", error: { code: "agent_spawn_request_invalid" } });
+      expect(calls).toEqual([]);
     }
   });
 });
@@ -146,6 +239,8 @@ describe("dure run from a Chat agent records its Agent", () => {
     expect(callerParent(CALLER_ENV)).toEqual(PARENT);
     expect(callerParent({ DURE_AGENT_ID: "has space" })).toBeNull();
     expect(resolveRunParent({ environment: CHAT_CALLER_ENV, backend: backend({ capabilities: BOTH_LINKS }) }))
+      .toEqual({ parent: PARENT_AGENT, source: "caller_agent" });
+    expect(resolveRunParent({ environment: CHAT_CALLER_ENV, backend: backend({ capabilities: [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] }) }))
       .toEqual({ parent: PARENT_AGENT, source: "caller_agent" });
   });
 

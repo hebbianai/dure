@@ -102,6 +102,7 @@ mod slack_spawn_smoke;
 mod spawn_children_tests;
 mod spawn_destination_tests;
 mod spawn_parent_agent_tests;
+mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;
 mod work_claim_tests;
 
