@@ -20,7 +20,6 @@ const DIRECT_TAURI_CORE_DEBT = [
 	"^src/components/ssh/SshPane\\.tsx$",
 	"^src/lib/agents/automations\\.ts$",
 	"^src/lib/agents/providerConfig\\.ts$",
-	"^src/lib/hmux/hmuxConnectionDiagnostics\\.ts$",
 	"^src/lib/persistence/registry\\.ts$",
 	"^src/lib/platform/share\\.ts$",
 	"^src/lib/scm/git\\.ts$",
