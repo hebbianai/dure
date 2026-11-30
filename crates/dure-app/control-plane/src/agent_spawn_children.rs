@@ -1,0 +1,63 @@
+//! `agent_spawn.children`: the Runs that record one parent, each with where
+//! it stands now. A parent that waits for its children (`dure wait
+//! --children`) reads this instead of observing each child itself, so a
+//! child settles by the same rule as the Messages its parent is sent.
+use dure_app::{
+    AgentSpawnJournalStateV1, AgentSpawnParentAgentV1, AgentSpawnParentV1, OperationIdV1,
+};
+use dure_app_sqlite::AgentSpawnListing;
+use futures_util::future::join_all;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::agent_spawn_api::{run_entry, run_page};
+use crate::{BackendDispatchError, ServiceState, child_result_delivery, valid_token};
+
+pub(crate) const OPERATION: &str = "agent_spawn.children";
+
+/// Names the parent as the Run records it: its exact Session, or its Agent.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Body {
+    schema_version: u16,
+    #[serde(default)]
+    after: Option<OperationIdV1>,
+    #[serde(default)]
+    parent: Option<AgentSpawnParentV1>,
+    #[serde(default)]
+    parent_agent: Option<AgentSpawnParentAgentV1>,
+}
+
+/// One page of the parent's Runs, as `agent_spawn.list` shows them. A
+/// launched Run also carries its child's `settlement`.
+pub(crate) async fn list(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let invalid = || BackendDispatchError::terminal("agent_spawn_children_request_invalid");
+    let body: Body = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
+    if body.schema_version != 1 {
+        return Err(invalid());
+    }
+    let listing = match (&body.parent, &body.parent_agent) {
+        (Some(parent), None)
+            if valid_token(&parent.session_id) && valid_token(&parent.workspace_id) =>
+        {
+            AgentSpawnListing::ChildrenOfSession(parent)
+        }
+        (None, Some(parent)) => AgentSpawnListing::ChildrenOfAgent(&parent.agent_id),
+        _ => return Err(invalid()),
+    };
+    let (receipts, next_cursor) = run_page(&state.store, body.after.as_ref(), listing).await?;
+    // The children are read together, so a page takes as long as its slowest.
+    let runs = join_all(receipts.iter().map(|receipt| async move {
+        let mut run = run_entry(receipt);
+        if receipt.state == AgentSpawnJournalStateV1::Succeeded {
+            run["settlement"] =
+                child_result_delivery::settlement(state, &receipt.plan.agent_id).await;
+        }
+        run
+    }))
+    .await;
+    Ok(json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor }))
+}
