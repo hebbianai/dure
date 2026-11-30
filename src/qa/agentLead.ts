@@ -1,7 +1,9 @@
+import { managedBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import { t } from "@/lib/i18n";
 import { type HmuxControlPlaneCensus, homeDir, readFile } from "@/lib/ipc";
+import { readAgentRunParents } from "@/lib/ipc/dureAgentRunParents";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
@@ -14,7 +16,7 @@ import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView (#1054): the client starts a lead Agent
  * on a recorded conversation and rehosts it once through the backend. It then
- * starts workers whose Runs record the lead's rehosted Session as their
+ * starts workers whose Runs record one of the lead's Sessions as their
  * parent, and rehosts the lead twice more. The workers must stay under the
  * lead throughout.
  * The probe then forgets the workers' Run parents, the way Agents presented
@@ -199,6 +201,38 @@ function nestedUnderLead(started: Started) {
 	);
 }
 
+/** What the workers' backend answers the Run parent sync now: the backend
+ * each one is asked on, and its answer or failure. */
+async function backendRunParents(started: Started) {
+	const profiles = Object.fromEntries(
+		started.agentIds.map((id) => {
+			const agent = useStore.getState().agents.find((each) => each.id === id);
+			return [id, agent ? (managedBackendProfileId(agent) ?? null) : "absent"];
+		}),
+	);
+	const profile = Object.values(profiles).find(
+		(value): value is string => typeof value === "string" && value !== "absent",
+	);
+	if (!profile) return { profiles };
+	try {
+		const read = await readAgentRunParents(profile, started.agentIds);
+		return {
+			profiles,
+			parents: Object.fromEntries(read.parents),
+			unread: [...read.unread],
+		};
+	} catch (error) {
+		const code = (error as { code?: unknown })?.code;
+		return {
+			profiles,
+			error: {
+				code,
+				message: error instanceof Error ? error.message : String(error),
+			},
+		};
+	}
+}
+
 function atTopLevel(started: Started) {
 	const facts = relationFacts(started);
 	lastFacts = facts;
@@ -347,12 +381,23 @@ async function afterReload(
 		);
 		report("roots", relationFacts(started));
 	} else {
-		await settle(
-			"The Run parent sync did not bring the workers back under the lead",
-			() => nestedUnderLead(started),
-			180_000,
-		);
-		report("restored", relationFacts(started));
+		try {
+			await settle(
+				"The Run parent sync did not bring the workers back under the lead",
+				() => nestedUnderLead(started),
+				180_000,
+			);
+		} catch (error) {
+			lastFacts = {
+				...relationFacts(started),
+				backend: await backendRunParents(started),
+			};
+			throw error;
+		}
+		report("restored", {
+			...relationFacts(started),
+			backend: await backendRunParents(started),
+		});
 	}
 
 	for (const theme of THEMES) {
@@ -412,8 +457,10 @@ async function run(
 	);
 	watchRuntime();
 	await prepare(report);
-	if (await readText(`${home}/reload`)) await afterReload(home, stage, report);
-	else await startAndReplace(home, report);
+	// The client's markers are empty files: one that exists was written.
+	if ((await readText(`${home}/reload`)) !== undefined) {
+		await afterReload(home, stage, report);
+	} else await startAndReplace(home, report);
 }
 
 export async function runAgentLeadProbe() {
