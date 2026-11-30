@@ -1,6 +1,8 @@
 #[cfg(feature = "provider-conformance-test-support")]
 use crate::UnixPreExecBarrier;
-use crate::supervisor::{OutputStream, ReadState, SupervisedProcess, supervise};
+use crate::supervisor::{
+    OutputStream, PROCESS_POLL_INTERVAL, ReadState, SupervisedProcess, supervise,
+};
 use crate::{
     CommandFailure, CommandOutput, CommandSpec, UnixBoundCommandFailure, UnixDirectoryAnchor,
 };
@@ -204,6 +206,8 @@ fn spawn_unix_bound_command(
             return UnixBoundCommandFailure::PreExecBarrierUnavailable;
             #[cfg(not(feature = "provider-conformance-test-support"))]
             unreachable!();
+        } else if error.kind() == io::ErrorKind::NotFound {
+            UnixBoundCommandFailure::Command(CommandFailure::ProgramNotFound)
         } else {
             UnixBoundCommandFailure::Command(CommandFailure::Spawn)
         }
@@ -414,12 +418,18 @@ fn output_file(pipe: impl Into<OwnedFd>, stream: OutputStream) -> Result<File, C
     Ok(file)
 }
 
+/// The first wait for a leader whose output has already ended.
+const EXIT_WAIT_START: Duration = Duration::from_micros(100);
+
 struct OwnedUnixProcess {
     child: Child,
     stdout: Option<File>,
     stderr: Option<File>,
     process_group: u32,
     reaped: bool,
+    /// The next wait once both streams have ended; doubles up to the poll
+    /// interval.
+    exit_wait: Duration,
 }
 
 impl OwnedUnixProcess {
@@ -430,6 +440,7 @@ impl OwnedUnixProcess {
             stdout: None,
             stderr: None,
             reaped: false,
+            exit_wait: EXIT_WAIT_START,
         }
     }
 
@@ -454,6 +465,17 @@ impl SupervisedProcess for OwnedUnixProcess {
     }
 
     fn wait_for_output(&mut self, duration: Duration) -> Result<(), CommandFailure> {
+        if self.stdout.is_none() && self.stderr.is_none() {
+            // Both streams have ended, so only the leader's exit is left, and
+            // it usually follows its pipes' closure within microseconds.
+            // Polling two closed descriptors would sleep the whole interval
+            // and charge every short command up to that much after its last
+            // byte. Growing slices keep that wait short and still settle at
+            // the interval for a leader that outlives its output.
+            std::thread::sleep(self.exit_wait.min(duration));
+            self.exit_wait = (self.exit_wait * 2).min(PROCESS_POLL_INTERVAL);
+            return Ok(());
+        }
         // Small pipe buffers can make a fixed sleep per refill dominate an SDK
         // command's deadline (notably adb PNG captures on macOS). Wake as soon
         // as either pipe can be drained, but still poll the leader's exit when

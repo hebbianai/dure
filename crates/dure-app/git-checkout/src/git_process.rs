@@ -47,7 +47,9 @@ fn git_command(repository: &Path) -> CommandSpec {
 fn command_failure(args: &[&str], cause: CommandFailure) -> GitCheckoutInstanceError {
     GitCheckoutInstanceError::new(
         match cause {
-            CommandFailure::Spawn | CommandFailure::StdinPrepare => "worktree_git_unavailable",
+            CommandFailure::Spawn
+            | CommandFailure::ProgramNotFound
+            | CommandFailure::StdinPrepare => "worktree_git_unavailable",
             CommandFailure::OutputLimit => "worktree_git_output_too_large",
             _ => "worktree_git_failed",
         },
