@@ -191,7 +191,12 @@ async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(failure.exit_code, Some(76), "{failure:?}");
-    assert!(failure.code.starts_with("provider_exited"), "{failure:?}");
+    // A first launch has no conversation identity on its relay session yet,
+    // so Hmux files the end under that phase (#1091).
+    assert_eq!(
+        failure.code, "provider_exited_before_conversation_identity",
+        "{failure:?}"
+    );
 }
 
 /// The detail of the conversation's `session_exited` row, once committed.

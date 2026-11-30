@@ -2001,6 +2001,56 @@ test("the pinned SDK consumes a persistent fake stream-json CLI without network 
 	assert.equal(stderr, "");
 });
 
+test("through the pinned SDK, a result no turn accounts for ends the session with its reason", async () => {
+	const runtime = await loadPinnedClaudeSdkRuntime();
+	const executable = path.resolve(
+		path.dirname(fileURLToPath(import.meta.url)),
+		"../../tests/fixtures/fake-claude-agent-sdk-cli",
+	);
+	const prepared = Object.freeze({
+		...binding(7, null),
+		cwd: process.cwd(),
+		env: Object.freeze({
+			CLAUDE_CONFIG_DIR: "/private/tmp/dure-fake-agent-sdk-config",
+			HOME: process.env.HOME ?? "/private/tmp",
+			PATH: process.env.PATH ?? "/usr/bin:/bin",
+		}),
+		process: Object.freeze({ ...binding(7, null).process, command: executable }),
+	});
+	const observed = observations(prepared);
+	const hostFailures = [];
+	const factory = createClaudeAgentSdkQueryFactory({
+		claudeCodeVersion: runtime.metadata.claudeCodeVersion,
+		createRelaySpawner: () => (options) => {
+			const child = spawn(options.command, options.args, {
+				cwd: options.cwd,
+				env: options.env,
+				shell: false,
+				stdio: ["pipe", "pipe", "ignore"],
+			});
+			child.recordHostFailure = (reason) => hostFailures.push(reason);
+			return child;
+		},
+		runtimeArtifact,
+		sdkVersion: runtime.metadata.sdkVersion,
+		startup: runtime.startup,
+	});
+	const controller = await factory({
+		binding: prepared,
+		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		signal: new AbortController().signal,
+		terminal: (value) => observed.terminals.push(value),
+	});
+	await controller.startTurn({
+		clientMessageId: "pinned-sdk-stray-result-message-1",
+		input: "stray-result-after-turn",
+	});
+	await waitForCondition(() => observed.terminals.length === 1);
+	const reason = "sdk_stream_failed:result_without_turn";
+	assert.deepEqual(observed.terminals, [{ reason }]);
+	assert.deepEqual(hostFailures, [reason]);
+});
+
 // What the pinned CLI reports for each uuid-stamped prompt it queues: queued
 // on arrival, started once folded into the running turn or begun as a turn
 // of its own, completed after the turn that answered it.

@@ -1206,26 +1206,38 @@ export function createClaudeAgentSdkQueryFactory({
 			throw error;
 		}
 
+		// The driver ends the session on a stream it cannot follow. Leaving
+		// the stream loop closes Claude's input, and Claude may exit before
+		// the loop has unwound, so the timeline and the relay learn the
+		// reason first, inside the loop.
+		const failStream = (error) => {
+			rejectActiveTurn(adapterError("stream_failed"));
+			const reason = `sdk_stream_failed:${errorReason(error)}`;
+			recordHostFailure(reason);
+			if (!terminalDelivered) deliverTerminal({ reason });
+			abortController.abort(error);
+			try {
+				sdkQuery.close();
+			} catch {
+				// The typed stream failure remains authoritative.
+			}
+		};
 		const pump = (async () => {
 			try {
 				for await (const message of sdkQuery) {
 					if (terminalDelivered) break;
-					handleMessage(message);
+					try {
+						handleMessage(message);
+					} catch (error) {
+						failStream(error);
+						return;
+					}
 				}
 				if (!closing && !terminalDelivered) {
 					throw adapterError(initialized ? "stream_ended" : "initialize_stream_ended");
 				}
 			} catch (error) {
-				rejectActiveTurn(adapterError("stream_failed"));
-				const reason = `sdk_stream_failed:${errorReason(error)}`;
-				recordHostFailure(reason);
-				if (!terminalDelivered) deliverTerminal({ reason });
-				abortController.abort(error);
-				try {
-					sdkQuery.close();
-				} catch {
-					// The typed stream failure remains authoritative.
-				}
+				failStream(error);
 			}
 		})();
 
