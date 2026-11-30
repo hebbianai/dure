@@ -22,15 +22,22 @@ export function agentRunParentsUnsupported(error: unknown): boolean {
 	return dureBackendCapabilityMissing(error, CAPABILITY);
 }
 
+/** One answer of the Run registry: each Agent's recorded Run parent, keyed
+ * by Agent id, and the Agents whose Run record it could not read now. An
+ * Agent in neither has no Run record, or its Run recorded no parent. */
+export interface AgentRunParentsReadV1 {
+	readonly parents: ReadonlyMap<string, AgentRunParentV1>;
+	readonly unread: ReadonlySet<string>;
+}
+
 /** Each of these Agents' recorded Run parent, as this backend's Run registry
- * reads it now, keyed by Agent id. A parent Session carries the lead Agent
- * the backend recorded on it. An Agent without a Run record, or whose Run
- * recorded no parent, is absent. */
+ * reads it now. A parent Session carries the lead Agent the backend recorded
+ * on it. */
 export async function readAgentRunParents(
 	profileId: string,
 	agentIds: readonly string[],
 	invokeCommand?: DureBackendInvoke,
-): Promise<ReadonlyMap<string, AgentRunParentV1>> {
+): Promise<AgentRunParentsReadV1> {
 	const request = createDureBackendRequester({
 		profileId,
 		invokeCommand,
@@ -46,25 +53,29 @@ export async function readAgentRunParents(
 		{ schemaVersion: 1, agentIds: [...agentIds] },
 		{ kind: "complete_selected_snapshot" },
 	);
-	const parents = parseRunParents(response.result, new Set(agentIds));
-	if (!parents) {
+	const read = parseRunParents(response.result, new Set(agentIds));
+	if (!read) {
 		throw new DureBackendRequestError(
 			"agent_spawn_parents_response_invalid",
 			t("ipc.dureRun.invalidResponse"),
 			{ kind: "contract" },
 		);
 	}
-	return parents;
+	return read;
 }
 
-/** Exactly one parent per requested Agent at most; anything else is not
+/** Exactly one answer per requested Agent at most; anything else is not
  * this read's answer. */
 function parseRunParents(
 	value: unknown,
 	requested: ReadonlySet<string>,
-): Map<string, AgentRunParentV1> | undefined {
+): AgentRunParentsReadV1 | undefined {
 	const result = asRecord(value);
-	if (result?.schemaVersion !== 1 || !Array.isArray(result.runParents)) {
+	if (
+		result?.schemaVersion !== 1 ||
+		!Array.isArray(result.runParents) ||
+		!Array.isArray(result.unread)
+	) {
 		return undefined;
 	}
 	const parents = new Map<string, AgentRunParentV1>();
@@ -84,5 +95,17 @@ function parseRunParents(
 		}
 		parents.set(agentId, runParent);
 	}
-	return parents;
+	const unread = new Set<string>();
+	for (const agentId of result.unread) {
+		if (
+			typeof agentId !== "string" ||
+			!requested.has(agentId) ||
+			parents.has(agentId) ||
+			unread.has(agentId)
+		) {
+			return undefined;
+		}
+		unread.add(agentId);
+	}
+	return { parents, unread };
 }

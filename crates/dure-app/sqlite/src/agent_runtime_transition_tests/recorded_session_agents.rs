@@ -139,7 +139,7 @@ async fn recorded(store: &SqliteDomainStore, sessions: &[&str]) -> Vec<(String, 
 /// Issue #1054: a lead's Session is replaced by two restarts in a row, an
 /// account switch and another restart. Each Session it ran in still names
 /// the same Agent. The latest rehost receipt keeps only the last restart's
-/// two ends, so the first Session stays named through the Session history.
+/// two ends; the Session history keeps the rest.
 #[tokio::test]
 async fn every_session_a_lead_was_moved_through_still_names_it() {
     let root = TempDir::new().unwrap();
@@ -197,4 +197,61 @@ async fn every_session_a_lead_was_moved_through_still_names_it() {
             .is_empty()
     );
     assert!(recorded(&store, &[]).await.is_empty());
+}
+
+/// Review of #1062: a lead that already moved before the upgrade to schema
+/// 58 sits on a Session nothing but the old journals name. After two more
+/// restarts the rehost receipt no longer names its earlier Sessions, so the
+/// migration must have seeded them into the history.
+#[tokio::test]
+async fn sessions_named_before_the_upgrade_still_name_their_lead_after_two_restarts() {
+    let root = TempDir::new().unwrap();
+    let path = database_path(&root);
+    let store = initialized_store(&path).await;
+    let first = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let first_authority = native(&native_authority()).clone();
+    let (switched, switched_authority) = switch_account(&store, &first, &first_authority).await;
+    let (restarted, restarted_authority) =
+        rehost(&store, "rehost-1", &switched, &switched_authority, 150).await;
+    // The store as schema 57 left it: the same journals, and no history.
+    for statement in [
+        "DROP TABLE agent_runtime_session_history",
+        "UPDATE store_metadata SET schema_version = 57",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    let (restarted, restarted_authority) =
+        rehost(&store, "rehost-2", &restarted, &restarted_authority, 160).await;
+    rehost(&store, "rehost-3", &restarted, &restarted_authority, 170).await;
+    let receipt = store
+        .agent_runtime_native_rehost_receipt(&first.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.source.session_id, "rehost-2");
+
+    let switched_session = switched_authority.binding.session_id.clone();
+    let sessions = [
+        "session-1",
+        switched_session.as_str(),
+        "rehost-1",
+        "rehost-2",
+        "rehost-3",
+    ];
+    let mut expected: Vec<(String, String)> = sessions
+        .iter()
+        .map(|session| ((*session).to_owned(), "agent-1".to_owned()))
+        .collect();
+    expected.sort();
+    assert_eq!(recorded(&store, &sessions).await, expected);
 }

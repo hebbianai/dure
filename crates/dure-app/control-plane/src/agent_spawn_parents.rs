@@ -36,7 +36,8 @@ enum RecordedParent {
 
 /// The parent of each requested Agent that has a Run record with one, once
 /// per Agent. An Agent without a Run, or a Run started with no parent, is
-/// left out.
+/// left out. An Agent whose Run record can't be read now is listed in
+/// `unread`, so one bad record never hides the others' answers.
 pub(crate) async fn read(
     store: &SqliteDomainStore,
     body: AgentSpawnParentsBodyV1,
@@ -45,17 +46,19 @@ pub(crate) async fn read(
         return Err("agent_spawn_parents_request_invalid".into());
     }
     let mut recorded = Vec::new();
+    let mut unread = Vec::new();
     let mut asked = BTreeSet::new();
     for agent_id in body.agent_ids {
         if !asked.insert(agent_id.as_str().to_owned()) {
             continue;
         }
-        let Some(receipt) = store
-            .agent_spawn_receipt_by_agent_id(&agent_id)
-            .await
-            .map_err(store_error)?
-        else {
-            continue;
+        let receipt = match store.agent_spawn_receipt_by_agent_id(&agent_id).await {
+            Ok(Some(receipt)) => receipt,
+            Ok(None) => continue,
+            Err(_) => {
+                unread.push(agent_id);
+                continue;
+            }
         };
         // An Agent parent is the Run's direct parent, as child result
         // delivery reads it; a request carries one or the other.
@@ -109,7 +112,7 @@ pub(crate) async fn read(
             json!({ "agentId": agent_id, "runParent": run_parent })
         })
         .collect();
-    Ok(json!({ "schemaVersion": 1, "runParents": run_parents }))
+    Ok(json!({ "schemaVersion": 1, "runParents": run_parents, "unread": unread }))
 }
 
 fn session_key(session: &AgentSpawnParentV1) -> (String, String) {

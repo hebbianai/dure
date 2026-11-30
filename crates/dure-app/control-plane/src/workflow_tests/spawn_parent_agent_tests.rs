@@ -61,13 +61,82 @@ async fn parent_agent_crosses_the_preview_wire_and_is_listed_with_the_run() {
     assert!(listed["runs"][0].get("parent").is_none());
 }
 
+/// A lead bound to `session-lead` in `workspace-lead`, as the store records
+/// any Agent whose runtime it bound.
+async fn bind_lead(state: &ServiceState) -> AgentIdV1 {
+    use dure_app::DomainStore as _;
+    let agent_id = AgentIdV1::new("agent-lead").unwrap();
+    let workspace_id = WorkspaceIdV1::new("workspace-lead").unwrap();
+    let project_id = ProjectIdV1::new("project-lead").unwrap();
+    state
+        .store
+        .upsert_project(&dure_app::ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: "/workspace/lead".into(),
+            display_name: "Lead".into(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&dure_app::WorkspaceRecordV1 {
+            workspace_id: workspace_id.clone(),
+            project_id,
+            root_path: "/workspace/lead".into(),
+            base_commit_sha: None,
+            created_at_ms: 20,
+            updated_at_ms: 20,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_agent(&dure_app::AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id,
+            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+            display_name: "Lead".into(),
+            created_at_ms: 30,
+            updated_at_ms: 30,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
+            schema_version: dure_app::AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+            binding: dure_app::SessionBindingRecordV1 {
+                agent_id: agent_id.clone(),
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: "session-lead".into(),
+                provider_conversation_id: None,
+                credential_reference_id: None,
+                binding_generation: 1,
+                bound_at_ms: 40,
+            },
+            runtime_workspace_id: "workspace-lead".into(),
+            runner_principal: "runner-principal".into(),
+            runner_instance: "runner-instance".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host-lead".into(),
+            terminal_epoch: "terminal-lead".into(),
+            updated_at_ms: 40,
+        })
+        .await
+        .unwrap();
+    agent_id
+}
+
 /// Issue #1054: the Run registry answers each Agent's recorded Run parent in
 /// the shape a client records it. A parent Session names the Agent the store
-/// recorded on it — here a lead that is itself a Run, through its planned
-/// launch Session — and an Agent parent is its own lead.
+/// recorded on it, and an Agent parent is its own lead. A Run record that
+/// can't be read is listed apart, and the others still answer.
 #[tokio::test]
 async fn run_parents_name_the_lead_the_store_recorded_on_the_parent_session() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
+    let lead = bind_lead(&state).await;
     let repository = crate::workspace_git::tests::repository().await;
     register_project(
         &state.projects_catalog_path,
@@ -106,11 +175,7 @@ async fn run_parents_name_the_lead_the_store_recorded_on_the_parent_session() {
             preview_agent_spawn(state, authority, &body).await.unwrap()["receipt"]["plan"].clone()
         }
     };
-    let lead = preview("lead", Value::Null).await;
-    let session = json!({
-        "sessionId": lead["launch"]["sessionId"],
-        "workspaceId": lead["workspaceId"],
-    });
+    let session = json!({ "sessionId": "session-lead", "workspaceId": "workspace-lead" });
     let worker = preview("worker", json!({ "parent": session })).await;
     let chat_worker = preview(
         "chat-worker",
@@ -131,7 +196,7 @@ async fn run_parents_name_the_lead_the_store_recorded_on_the_parent_session() {
         "agentIds": [
             worker["agentId"],
             chat_worker["agentId"],
-            lead["agentId"],
+            lead.as_str(),
             orphan["agentId"],
             "agent-without-a-run",
             worker["agentId"],
@@ -139,7 +204,7 @@ async fn run_parents_name_the_lead_the_store_recorded_on_the_parent_session() {
     });
     let read = dispatch(&state, &wire).await.unwrap();
     let mut lead_parent = session.clone();
-    lead_parent["leadAgentId"] = lead["agentId"].clone();
+    lead_parent["leadAgentId"] = json!(lead);
     assert_eq!(
         read,
         json!({
@@ -155,8 +220,26 @@ async fn run_parents_name_the_lead_the_store_recorded_on_the_parent_session() {
                     "runParent": { "sessionId": "gone-session", "workspaceId": "gone-workspace" },
                 },
             ],
+            "unread": [],
         })
     );
+
+    // One Run record that no longer reads back is listed apart.
+    let fault_pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_spawn_events SET body_json = '{}' WHERE agent_id = ?1")
+        .bind(orphan["agentId"].as_str().unwrap())
+        .execute(&fault_pool)
+        .await
+        .unwrap();
+    fault_pool.close().await;
+    let read = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(read["runParents"].as_array().unwrap().len(), 2);
+    assert_eq!(read["runParents"][0]["runParent"], lead_parent);
+    assert_eq!(read["unread"], json!([orphan["agentId"]]));
 
     wire.body = json!({ "schemaVersion": 1, "agentIds": [] });
     assert!(dispatch(&state, &wire).await.is_err());

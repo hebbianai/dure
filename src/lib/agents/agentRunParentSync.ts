@@ -15,15 +15,18 @@ import {
 import { managedBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
 	AGENT_RUN_PARENTS_BATCH,
+	type AgentRunParentsReadV1,
 	agentRunParentsUnsupported,
 	readAgentRunParents,
 } from "@/lib/ipc/dureAgentRunParents";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** A read that failed is tried again on this backstop, or sooner when the
- * Agents change. One that succeeded is never repeated in the app session. */
-const RUN_PARENT_RETRY_MS = 60_000;
+/** How often the backstop retries the Agents whose read failed. */
+const RETRY_TICK_MS = 60_000;
+/** An Agent's first retry waits one tick; each failure after doubles that,
+ * up to this. */
+const RETRY_MAX_MS = 16 * RETRY_TICK_MS;
 
 export interface AgentRunParentSyncDependencies {
 	readAgents(): readonly Agent[];
@@ -32,8 +35,9 @@ export interface AgentRunParentSyncDependencies {
 	read(
 		backendProfileId: string,
 		agentIds: readonly string[],
-	): Promise<ReadonlyMap<string, AgentRunParentV1>>;
+	): Promise<AgentRunParentsReadV1>;
 	record(reported: ReadonlyMap<string, AgentRunParentV1>): void;
+	now(): number;
 	setInterval(
 		listener: () => void,
 		intervalMs: number,
@@ -54,6 +58,7 @@ const defaultDependencies: AgentRunParentSyncDependencies = {
 			const agents = withReportedAgentRunParents(state.agents, reported);
 			return agents === state.agents ? state : { agents: [...agents] };
 		}),
+	now: () => Date.now(),
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
 };
@@ -67,42 +72,55 @@ function runBackendProfileId(agent: Agent): string | undefined {
 		: managedBackendProfileId(agent);
 }
 
-/** The Agents not yet answered for, by the backend to ask. */
-function pendingByBackend(
-	agents: readonly Agent[],
-	answered: ReadonlySet<string>,
-	unsupported: ReadonlySet<string>,
-): Map<string, string[]> {
-	const pending = new Map<string, string[]>();
-	for (const agent of agents) {
-		const profileId = runBackendProfileId(agent);
-		if (
-			!profileId ||
-			unsupported.has(profileId) ||
-			answered.has(answerKey(profileId, agent.id))
-		) {
-			continue;
-		}
-		const ids = pending.get(profileId);
-		if (ids) ids.push(agent.id);
-		else pending.set(profileId, [agent.id]);
-	}
-	return pending;
-}
-
 function answerKey(profileId: string, agentId: string): string {
 	return `${profileId}\u0000${agentId}`;
 }
 
-/** Records each Agent's Run parent from its backend's Run registry. */
+/** An Agent whose read failed, and when it may be asked again. */
+interface Failure {
+	readonly attempts: number;
+	readonly dueAt: number;
+}
+
+/** Records each Agent's Run parent from its backend's Run registry. A new
+ * Agent is asked as soon as the list changes; one whose read failed waits
+ * for the backstop, with backoff, so a failing backend is not asked again
+ * on every list change. */
 export function installAgentRunParentSync(
 	deps: AgentRunParentSyncDependencies = defaultDependencies,
 ): () => void {
 	let disposed = false;
 	let syncing = false;
 	let again = false;
+	let retryAgain = false;
 	const answered = new Set<string>();
+	const failed = new Map<string, Failure>();
 	const unsupported = new Set<string>();
+
+	const fail = (key: string) => {
+		const attempts = (failed.get(key)?.attempts ?? 0) + 1;
+		const wait = Math.min(RETRY_TICK_MS * 2 ** (attempts - 1), RETRY_MAX_MS);
+		failed.set(key, { attempts, dueAt: deps.now() + wait });
+	};
+
+	/** The Agents to ask now, by the backend to ask. */
+	const pending = (retryDue: boolean) => {
+		const now = deps.now();
+		const byBackend = new Map<string, string[]>();
+		for (const agent of deps.readAgents()) {
+			const profileId = runBackendProfileId(agent);
+			if (!profileId || unsupported.has(profileId)) continue;
+			const key = answerKey(profileId, agent.id);
+			const failure = failed.get(key);
+			if (answered.has(key) || (failure && !(retryDue && failure.dueAt <= now))) {
+				continue;
+			}
+			const ids = byBackend.get(profileId);
+			if (ids) ids.push(agent.id);
+			else byBackend.set(profileId, [agent.id]);
+		}
+		return byBackend;
+	};
 
 	const ask = async (profileId: string, agentIds: readonly string[]) => {
 		for (
@@ -111,47 +129,62 @@ export function installAgentRunParentSync(
 			offset += AGENT_RUN_PARENTS_BATCH
 		) {
 			const batch = agentIds.slice(offset, offset + AGENT_RUN_PARENTS_BATCH);
+			let read: AgentRunParentsReadV1;
 			try {
-				const reported = await deps.read(profileId, batch);
-				if (disposed) return;
-				deps.record(reported);
-				for (const agentId of batch) answered.add(answerKey(profileId, agentId));
+				read = await deps.read(profileId, batch);
 			} catch (error) {
-				// An unreachable or busy backend is asked again later; one that
-				// predates the read is not asked again this session.
-				if (agentRunParentsUnsupported(error)) unsupported.add(profileId);
-				return;
+				// A backend that predates the read is not asked again this app
+				// session; any other failure waits for its retry, and the next
+				// batch is still asked.
+				if (agentRunParentsUnsupported(error)) {
+					unsupported.add(profileId);
+					return;
+				}
+				for (const agentId of batch) fail(answerKey(profileId, agentId));
+				continue;
+			}
+			if (disposed) return;
+			deps.record(read.parents);
+			for (const agentId of batch) {
+				const key = answerKey(profileId, agentId);
+				if (read.unread.has(agentId)) {
+					fail(key);
+				} else {
+					answered.add(key);
+					failed.delete(key);
+				}
 			}
 		}
 	};
 
-	const sync = async () => {
+	const sync = async (retryDue: boolean) => {
 		if (disposed) return;
 		if (syncing) {
 			again = true;
+			retryAgain ||= retryDue;
 			return;
 		}
 		syncing = true;
 		try {
+			let retry = retryDue;
 			do {
 				again = false;
-				const pending = pendingByBackend(
-					deps.readAgents(),
-					answered,
-					unsupported,
-				);
+				retryAgain = false;
 				await Promise.all(
-					[...pending].map(([profileId, agentIds]) => ask(profileId, agentIds)),
+					[...pending(retry)].map(([profileId, agentIds]) =>
+						ask(profileId, agentIds),
+					),
 				);
+				retry = retryAgain;
 			} while (again && !disposed);
 		} finally {
 			syncing = false;
 		}
 	};
 
-	const unsubscribe = deps.subscribe(() => void sync());
-	const timer = deps.setInterval(() => void sync(), RUN_PARENT_RETRY_MS);
-	void sync();
+	const unsubscribe = deps.subscribe(() => void sync(false));
+	const timer = deps.setInterval(() => void sync(true), RETRY_TICK_MS);
+	void sync(false);
 
 	return () => {
 		if (disposed) return;

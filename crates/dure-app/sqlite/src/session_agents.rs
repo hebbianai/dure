@@ -1,14 +1,12 @@
 //! The Agents this store recorded on an exact runtime Session, at any time.
 //!
 //! An Agent outlives its Sessions: a rehost, an account or interface switch
-//! and a restart each replace the Session and keep the Agent. Since schema 58
-//! every binding authority write appends the Session it names to
-//! `agent_runtime_session_history`, so each Session an Agent ran in keeps
-//! naming it however often it moved since. Sessions replaced before that are
-//! still named by the journals that kept them: the current binding, the
-//! Agent's latest native rehost (source and target), every runtime
-//! transition's source and committed target, and each Run's planned launch
-//! Session. Nothing is inferred from Session or workspace names.
+//! and a restart each replace the Session and keep the Agent. Every binding
+//! authority write records both the Session it leaves and the Session it
+//! names in `agent_runtime_session_history`, so each Session an Agent ran in
+//! keeps naming it however often it moved since. Schema 58 seeded the history
+//! from every journal that already named a Session beside its Agent. Nothing
+//! is inferred from Session or workspace names.
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentSpawnParentV1, DomainStoreErrorV1,
 };
@@ -26,6 +24,50 @@ CREATE TABLE IF NOT EXISTS agent_runtime_session_history (
     first_bound_at_ms INTEGER NOT NULL CHECK (first_bound_at_ms >= 0),
     PRIMARY KEY (session_id, runtime_workspace_id, agent_id)
 )
+"#;
+
+/// The Sessions the journals of a schema-57 store name beside their Agent:
+/// the current binding, both ends of the latest native rehost, every runtime
+/// transition's source and committed target, and each Run's planned launch
+/// Session. A structured transition end names no Session, so its JSON path
+/// reads NULL and is skipped; an Agent the store no longer has is skipped.
+pub(crate) const SEED_SESSION_HISTORY: &str = r#"
+INSERT OR IGNORE INTO agent_runtime_session_history (
+    session_id, runtime_workspace_id, agent_id, first_bound_at_ms
+)
+SELECT session_id, workspace_id, agent_id, MIN(at_ms)
+FROM (
+    SELECT authority.session_id, authority.runtime_workspace_id AS workspace_id,
+           authority.agent_id, binding.bound_at_ms AS at_ms
+    FROM agent_checkpoint_binding_authorities AS authority
+    JOIN session_bindings AS binding ON binding.agent_id = authority.agent_id
+    UNION ALL
+    SELECT source_session_id, source_workspace_id, agent_id, committed_at_ms
+    FROM agent_runtime_native_rehost_receipts
+    UNION ALL
+    SELECT session_id, workspace_id, agent_id, committed_at_ms
+    FROM agent_runtime_native_rehost_receipts
+    UNION ALL
+    SELECT json_extract(record_json, '$.intent.sourceAuthority.authority.binding.sessionId'),
+           json_extract(record_json, '$.intent.sourceAuthority.authority.runtimeWorkspaceId'),
+           agent_id, created_at_ms
+    FROM agent_runtime_transitions
+    UNION ALL
+    SELECT json_extract(record_json, '$.targetAuthority.authority.binding.sessionId'),
+           json_extract(record_json, '$.targetAuthority.authority.runtimeWorkspaceId'),
+           agent_id, updated_at_ms
+    FROM agent_runtime_transitions
+    WHERE state = 'committed'
+    UNION ALL
+    SELECT json_extract(receipt_json, '$.plan.launch.sessionId'),
+           json_extract(receipt_json, '$.plan.workspaceId'),
+           json_extract(receipt_json, '$.plan.agentId'), created_at_ms
+    FROM agent_spawn_receipts
+)
+WHERE session_id IS NOT NULL
+  AND workspace_id IS NOT NULL
+  AND agent_id IN (SELECT agent_id FROM agents)
+GROUP BY session_id, workspace_id, agent_id
 "#;
 
 /// Records the Session this authority names for its Agent, in the same
@@ -52,56 +94,48 @@ pub(crate) async fn record_on(
     Ok(())
 }
 
-/// Every (Session, workspace, Agent) the history or a journal records for
-/// one of the requested Sessions. A Session is matched with its runtime workspace, the
-/// way Hmux identifies it. A structured transition end names no Session, so
-/// its JSON path reads NULL and never matches.
+/// Records the Session an Agent's current authority names before a write
+/// replaces it, so the Session it leaves stays named.
+pub(crate) async fn record_current_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        r#"
+        INSERT INTO agent_runtime_session_history (
+            session_id, runtime_workspace_id, agent_id, first_bound_at_ms
+        )
+        SELECT session_id, runtime_workspace_id, agent_id, updated_at_ms
+        FROM agent_checkpoint_binding_authorities
+        WHERE agent_id = ?1
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .bind(agent_id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("record_runtime_session_history", error))?;
+    Ok(())
+}
+
+/// Each requested Session's history rows, found by the primary key.
 const RECORDED_SESSION_AGENTS: &str = r#"
     WITH wanted(session_id, workspace_id) AS (
         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
         FROM json_each(?1)
-    ),
-    recorded(session_id, workspace_id, agent_id) AS (
-        SELECT session_id, runtime_workspace_id, agent_id
-        FROM agent_runtime_session_history
-        UNION
-        SELECT session_id, runtime_workspace_id, agent_id
-        FROM agent_checkpoint_binding_authorities
-        UNION
-        SELECT source_session_id, source_workspace_id, agent_id
-        FROM agent_runtime_native_rehost_receipts
-        UNION
-        SELECT session_id, workspace_id, agent_id
-        FROM agent_runtime_native_rehost_receipts
-        UNION
-        SELECT json_extract(record_json, '$.intent.sourceAuthority.authority.binding.sessionId'),
-               json_extract(record_json, '$.intent.sourceAuthority.authority.runtimeWorkspaceId'),
-               agent_id
-        FROM agent_runtime_transitions
-        UNION
-        SELECT json_extract(record_json, '$.targetAuthority.authority.binding.sessionId'),
-               json_extract(record_json, '$.targetAuthority.authority.runtimeWorkspaceId'),
-               agent_id
-        FROM agent_runtime_transitions
-        WHERE state = 'committed'
-        UNION
-        SELECT json_extract(receipt_json, '$.plan.launch.sessionId'),
-               json_extract(receipt_json, '$.plan.workspaceId'),
-               json_extract(receipt_json, '$.plan.agentId')
-        FROM agent_spawn_receipts
     )
-    SELECT DISTINCT recorded.session_id, recorded.workspace_id, recorded.agent_id
-    FROM recorded
-    JOIN wanted
-      ON recorded.session_id = wanted.session_id
-     AND recorded.workspace_id = wanted.workspace_id
-    ORDER BY recorded.session_id, recorded.workspace_id, recorded.agent_id
+    SELECT DISTINCT history.session_id, history.runtime_workspace_id, history.agent_id
+    FROM wanted
+    JOIN agent_runtime_session_history AS history
+      ON history.session_id = wanted.session_id
+     AND history.runtime_workspace_id = wanted.workspace_id
+    ORDER BY history.session_id, history.runtime_workspace_id, history.agent_id
 "#;
 
-/// Each Agent a journal records on one of these exact Sessions, as
-/// `(Session, Agent)` pairs. A Session no journal mentions has no pair; one
-/// several Agents ran in has a pair for each, and the caller decides what
-/// that means.
+/// Each Agent recorded on one of these exact Sessions (a Session with its
+/// runtime workspace, the way Hmux identifies it), as `(Session, Agent)`
+/// pairs. A Session nothing recorded has no pair; one several Agents ran in
+/// has a pair for each, and the caller decides what that means.
 pub(crate) async fn recorded_agents(
     pool: &SqlitePool,
     sessions: &[AgentSpawnParentV1],
@@ -134,38 +168,4 @@ pub(crate) async fn recorded_agents(
             ))
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::SqliteDomainStore;
-    use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStore};
-    use tempfile::TempDir;
-
-    /// A store from before the Session history gains the empty table; the
-    /// journals it already has keep naming the Sessions they recorded.
-    #[tokio::test]
-    async fn schema_fifty_seven_gains_the_session_history() {
-        let root = TempDir::new().unwrap();
-        let path = root.path().join("store.sqlite");
-        let store = SqliteDomainStore::open(&path).await.unwrap();
-        for statement in [
-            "DROP TABLE agent_runtime_session_history",
-            "UPDATE store_metadata SET schema_version = 57",
-        ] {
-            sqlx::query(statement).execute(&store.pool).await.unwrap();
-        }
-        store.close().await;
-
-        let migrated = SqliteDomainStore::open(&path).await.unwrap();
-        assert_eq!(
-            migrated.schema_info().schema_version,
-            CURRENT_STORE_SCHEMA_VERSION
-        );
-        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runtime_session_history")
-            .fetch_one(&migrated.pool)
-            .await
-            .unwrap();
-        assert_eq!(rows, 0);
-    }
 }

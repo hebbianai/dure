@@ -3209,13 +3209,17 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             57 => {
                 // Each Session an Agent's binding names stays recorded after
                 // the Agent moves on, so a Run parent keeps naming its lead.
+                // The history starts with every Session the journals name.
                 migrate_schema(
                     pool,
                     path,
                     metadata.migration,
                     57,
                     58,
-                    &[crate::session_agents::CREATE_SESSION_HISTORY],
+                    &[
+                        crate::session_agents::CREATE_SESSION_HISTORY,
+                        crate::session_agents::SEED_SESSION_HISTORY,
+                    ],
                     "migrate_v57_to_v58",
                 )
                 .await?;

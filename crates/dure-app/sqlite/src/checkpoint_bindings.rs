@@ -130,6 +130,8 @@ pub(crate) async fn update_authority(
     connection: &mut sqlx::SqliteConnection,
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<(), DomainStoreErrorV1> {
+    // The Session this write replaces stays named after it.
+    crate::session_agents::record_current_on(connection, &authority.binding.agent_id).await?;
     let updated = sqlx::query(
         r#"
         UPDATE agent_checkpoint_binding_authorities SET

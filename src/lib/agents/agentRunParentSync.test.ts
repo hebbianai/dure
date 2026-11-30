@@ -30,15 +30,19 @@ function capabilityMissing(): DureBackendRequestError {
 }
 
 const lead = { sessionId: "s-old", workspaceId: "ws", leadAgentId: "lead" };
+const MINUTE = 60_000;
 
 function fixture(agents: Agent[]) {
 	let current = agents;
+	let now = 0;
 	const listeners = new Set<() => void>();
 	let backstop: (() => void) | undefined;
 	const recorded: ReadonlyMap<string, AgentRunParentV1>[] = [];
 	const read = vi.fn<AgentRunParentSyncDependencies["read"]>(
-		async (_profileId, agentIds) =>
-			new Map(agentIds.map((agentId) => [agentId, lead])),
+		async (_profileId, agentIds) => ({
+			parents: new Map(agentIds.map((agentId) => [agentId, lead])),
+			unread: new Set<string>(),
+		}),
 	);
 	const deps: AgentRunParentSyncDependencies = {
 		readAgents: () => current,
@@ -50,6 +54,7 @@ function fixture(agents: Agent[]) {
 		record: (reported) => {
 			recorded.push(reported);
 		},
+		now: () => now,
 		setInterval: (listener) => {
 			backstop = listener;
 			return 0 as unknown as ReturnType<typeof setInterval>;
@@ -66,7 +71,13 @@ function fixture(agents: Agent[]) {
 			current = next;
 			for (const listener of listeners) listener();
 		},
-		retry: () => backstop?.(),
+		/** The backstop tick, `elapsed` after the previous one. */
+		tick: async (elapsed = MINUTE) => {
+			now += elapsed;
+			backstop?.();
+			await settle();
+		},
+		asked: () => read.mock.calls.map(([profile, ids]) => [profile, [...ids]]),
 		listening: () => listeners.size,
 	};
 }
@@ -83,66 +94,100 @@ describe("installAgentRunParentSync", () => {
 		]);
 		const stop = installAgentRunParentSync(f.deps);
 		await settle();
-		expect(f.read.mock.calls).toEqual([
+		expect(f.asked()).toEqual([
 			["local", ["worker-1", "worker-2"]],
 			["remote-a", ["chat-worker"]],
 		]);
 		expect(f.recorded).toHaveLength(2);
 		expect(f.recorded[0]?.get("worker-1")).toEqual(lead);
 
-		// An Agent list change asks only about an Agent it has not answered.
+		// A list change asks only about an Agent it has not answered.
 		f.setAgents([
 			managedAgentFixture({ id: "worker-1" }),
 			managedAgentFixture({ id: "worker-2" }),
 			managedAgentFixture({ id: "worker-3" }),
 		]);
 		await settle();
-		f.retry();
-		await settle();
-		expect(f.read.mock.calls.slice(2)).toEqual([["local", ["worker-3"]]]);
+		await f.tick();
+		expect(f.asked().slice(2)).toEqual([["local", ["worker-3"]]]);
 		stop();
 		expect(f.listening()).toBe(0);
 	});
 
-	it("asks again after a failed read, but never a backend that predates the read", async () => {
-		const f = fixture([
-			managedAgentFixture({ id: "worker-1" }),
-			chatAgent("chat-worker", "old-remote"),
-		]);
+	it("retries a failed read on the backstop only, with backoff", async () => {
+		const f = fixture([managedAgentFixture({ id: "worker-1" })]);
 		f.read
 			.mockRejectedValueOnce(new Error("backend restarting"))
-			.mockRejectedValueOnce(capabilityMissing());
+			.mockRejectedValueOnce(new Error("still restarting"));
 		const stop = installAgentRunParentSync(f.deps);
 		await settle();
-		expect(f.recorded).toEqual([]);
-		f.retry();
+		// A list change does not ask a failing Agent again.
+		f.setAgents([managedAgentFixture({ id: "worker-1", name: "renamed" })]);
 		await settle();
-		f.retry();
-		await settle();
-		expect(f.read.mock.calls).toEqual([
-			["local", ["worker-1"]],
-			["old-remote", ["chat-worker"]],
-			["local", ["worker-1"]],
-		]);
+		expect(f.read).toHaveBeenCalledTimes(1);
+		await f.tick(); // one minute: the first retry is due
+		expect(f.read).toHaveBeenCalledTimes(2);
+		await f.tick(); // the second retry waits two minutes
+		expect(f.read).toHaveBeenCalledTimes(2);
+		await f.tick();
+		expect(f.read).toHaveBeenCalledTimes(3);
 		expect(f.recorded).toHaveLength(1);
+		await f.tick(16 * MINUTE);
+		expect(f.read).toHaveBeenCalledTimes(3);
 		stop();
 	});
 
-	it("asks in batches the backend accepts", async () => {
+	it("never asks a backend that predates the read again", async () => {
+		const f = fixture([chatAgent("chat-worker", "old-remote")]);
+		f.read.mockRejectedValueOnce(capabilityMissing());
+		const stop = installAgentRunParentSync(f.deps);
+		await settle();
+		await f.tick(20 * MINUTE);
+		f.setAgents([chatAgent("chat-worker", "old-remote"), chatAgent("other", "old-remote")]);
+		await settle();
+		expect(f.read).toHaveBeenCalledTimes(1);
+		stop();
+	});
+
+	it("asks every batch even when one fails, and retries only what failed", async () => {
 		const agents = Array.from({ length: 130 }, (_, index) =>
 			managedAgentFixture({ id: `worker-${index}` }),
 		);
 		const f = fixture(agents);
+		f.read.mockRejectedValueOnce(new Error("busy"));
 		const stop = installAgentRunParentSync(f.deps);
 		await settle();
-		expect(f.read.mock.calls.map(([, ids]) => ids.length)).toEqual([128, 2]);
+		expect(f.asked().map(([, ids]) => ids.length)).toEqual([128, 2]);
+		expect(f.recorded).toHaveLength(1);
+		await f.tick();
+		expect(f.asked().map(([, ids]) => ids.length)).toEqual([128, 2, 128]);
+		stop();
+	});
+
+	it("retries an Agent whose Run record the backend could not read", async () => {
+		const f = fixture([
+			managedAgentFixture({ id: "worker-1" }),
+			managedAgentFixture({ id: "worker-2" }),
+		]);
+		f.read.mockResolvedValueOnce({
+			parents: new Map([["worker-1", lead]]),
+			unread: new Set(["worker-2"]),
+		});
+		const stop = installAgentRunParentSync(f.deps);
+		await settle();
+		expect(f.recorded[0]?.get("worker-1")).toEqual(lead);
+		await f.tick();
+		expect(f.asked()).toEqual([
+			["local", ["worker-1", "worker-2"]],
+			["local", ["worker-2"]],
+		]);
 		stop();
 	});
 
 	it("records nothing that arrives after it stopped", async () => {
 		const f = fixture([managedAgentFixture({ id: "worker-1" })]);
-		let answer: (value: ReadonlyMap<string, AgentRunParentV1>) => void = () =>
-			undefined;
+		let answer: (value: Awaited<ReturnType<AgentRunParentSyncDependencies["read"]>>) => void =
+			() => undefined;
 		f.read.mockImplementationOnce(
 			() =>
 				new Promise((resolve) => {
@@ -151,7 +196,7 @@ describe("installAgentRunParentSync", () => {
 		);
 		const stop = installAgentRunParentSync(f.deps);
 		stop();
-		answer(new Map([["worker-1", lead]]));
+		answer({ parents: new Map([["worker-1", lead]]), unread: new Set() });
 		await settle();
 		expect(f.recorded).toEqual([]);
 	});
