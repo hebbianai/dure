@@ -1042,6 +1042,14 @@ example when a script or a bot on another machine sends on someone's behalf. A
 provider command such as `/compact`, input whose first word is `/name`, is sent
 without the header and cannot take `--from`.
 
+A current backend also records who sent a `--track` message: the Agent the
+backend resolves from the Session the CLI runs in, and the `--from` label apart
+from it. Like the header, neither is an authenticated identity. When that Agent sends the same title and text again before the
+target reads the first, the older copy stays in the inbox and the newest takes
+over its held wake; `dure wait --message` on the older one reports its wake as
+`superseded_by_repeat`. A label alone, or a send from outside an Agent's
+Session, never collapses messages.
+
 The header marks input from an agent or a script. It is not a security control:
 a missing header does not prove that a person typed the text. Approvals for
 money, limits or credentials must come from the person in the app, not from

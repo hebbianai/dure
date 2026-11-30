@@ -1,6 +1,7 @@
 mod dispatch_deadline;
 mod event_reads;
 mod interaction_progress;
+mod repeats;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -407,6 +408,7 @@ impl StoreState {
             });
         }
 
+        let sender = request.sender;
         let (record, blocks_dispatch) = match request.interaction {
             InteractionDraft::Message { common, purpose } => {
                 if purpose == MessagePurpose::CompletionReport {
@@ -418,7 +420,7 @@ impl StoreState {
                 // task. Its live endpoint can still receive a follow-up message.
                 (
                     InteractionRecord::Message {
-                        common: common.into_record(request.opened_at_ms),
+                        common: common.into_record(request.opened_at_ms, sender),
                         purpose,
                     },
                     false,
@@ -436,7 +438,7 @@ impl StoreState {
                 }
                 (
                     InteractionRecord::Decision {
-                        common: common.into_record(request.opened_at_ms),
+                        common: common.into_record(request.opened_at_ms, sender),
                         response,
                         reply_capability,
                         state: DecisionState::Open,
@@ -457,7 +459,8 @@ impl StoreState {
             },
             request.opened_at_ms,
         )?;
-        let deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
+        let mut deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
+        self.supersede_repeats(&record, &mut deliveries, request.opened_at_ms);
         let mut events = vec![opened_event];
         if blocks_dispatch {
             let dispatch = &mut self.dispatches[dispatch_index];
@@ -682,6 +685,7 @@ impl StoreState {
                 description_markdown: request.result_markdown,
                 revision: Revision::INITIAL,
                 created_at_ms: request.completed_at_ms,
+                sender: None,
             },
             purpose: MessagePurpose::CompletionReport,
         };
@@ -765,11 +769,13 @@ impl StoreState {
             ),
             // A queued wake proved that nothing was written, so an
             // unacknowledged delivery may claim it again once its target can
-            // take a prompt.
+            // take a prompt. A superseded one leaves the wake to its repeat.
             DeliveryWakeTransition::Claim
                 if current.is_some_and(|wake| {
                     wake.state == DeliveryWakeState::Pending
-                        || (unacknowledged && wake.state == DeliveryWakeState::QueuedUntilNextTurn)
+                        || (unacknowledged
+                            && wake.state == DeliveryWakeState::QueuedUntilNextTurn
+                            && !wake.superseded())
                 }) =>
             {
                 Some(DeliveryWakeReceipt {

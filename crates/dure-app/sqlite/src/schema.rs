@@ -3205,6 +3205,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            57 => {
+                // An inbox Message can record who it was sent for. The table
+                // keeps its shape; the version tells an older host, which
+                // cannot read such a record, to refuse this store instead.
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    57,
+                    58,
+                    &[],
+                    "migrate_v57_to_v58",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

@@ -113,10 +113,12 @@ describe("dure send header", () => {
     const [, text, opts] = c.sendTracked.mock.calls[0];
     expect(text).toBe("hello");
     expect(opts.messageTitle).toBe("[dure send · from Review worker · label ci-bot]");
+    expect(opts.messageSender).toEqual({ session: { sessionId: "session-2", workspaceId: "workspace-1" }, label: "ci-bot" });
     const outside = collaborators();
     await runSendCommand(["lead", "--track", "/compact"], outside);
     expect(outside.sendTracked.mock.calls[0][1]).toBe("/compact");
     expect(outside.sendTracked.mock.calls[0][2].messageTitle).toBe("[dure send · unregistered]");
+    expect(outside.sendTracked.mock.calls[0][2].messageSender).toEqual({ session: null, label: undefined });
   });
 
   it.each(["/compact", "/compact\n", " /compact", "/model opus", "/project:review-pr 12",
@@ -203,7 +205,10 @@ describe("tracked message title", () => {
   const live = { session: { sessionId: "session", workspaceId: "workspace", provider: { id: "codex" }, liveness: { exactGeneration: true }, runtime: { sessionClass: "managed", generation } } };
   const context = { target: { authority: { workspaceId: "workspace" } }, coordinatorGrant: { participant: "author" }, interactionCapability: "secret-capability", endpointFence: { endpointRef: "endpoint" } };
 
-  async function openedTitle(options) {
+  const recordsSenders = { profile: { id: "local", expected: { capabilities: ["orchestration.interaction.sender_v1"] } } };
+  const sender = { session: { sessionId: "session-2", workspaceId: "workspace-1" }, label: "ci-bot" };
+
+  async function openedBody(options) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-send-sender-"));
     roots.push(root);
     const request = vi.fn(async (_, method) => method.startsWith("dispatch.context") ? context : { deliveries: [] });
@@ -213,10 +218,21 @@ describe("tracked message title", () => {
     const [, method, body] = request.mock.calls[1];
     expect(method).toBe("interaction.message.open.exact-session");
     expect(body.descriptionMarkdown).toBe("hello");
-    return body.title;
+    return body;
   }
 
   it("opens the message with the header as its title", async () => {
-    expect(await openedTitle({ title: "[dure send · unregistered · label ci-bot]" })).toBe("[dure send · unregistered · label ci-bot]");
+    expect((await openedBody({ title: "[dure send · unregistered · label ci-bot]" })).title).toBe("[dure send · unregistered · label ci-bot]");
+  });
+
+  it("names its Session and label to a backend that records senders", async () => {
+    expect((await openedBody({ backend: recordsSenders, sender })).sender).toEqual(sender);
+    expect((await openedBody({ backend: recordsSenders, sender: { session: null, label: "ci-bot" } })).sender)
+      .toEqual({ label: "ci-bot" });
+    expect(await openedBody({ backend: recordsSenders, sender: { session: null } })).not.toHaveProperty("sender");
+  });
+
+  it("names no sender to an older backend, which would refuse the field", async () => {
+    expect(await openedBody({ sender })).not.toHaveProperty("sender");
   });
 });

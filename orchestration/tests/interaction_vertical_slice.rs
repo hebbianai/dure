@@ -10,6 +10,9 @@ mod event_inspection;
 #[path = "interaction_vertical_slice/store_validation.rs"]
 mod store_validation;
 
+#[path = "interaction_vertical_slice/message_repeats.rs"]
+mod message_repeats;
+
 use agent_orchestration::contract::{
     AnswerDecisionRequest, CompleteDispatchRequest, CreateRunRequest, DeliveryWakeState,
     DeliveryWakeTransition, DispatchContextReceipt, EventAcknowledgement, GetInteractionRequest,
@@ -178,6 +181,7 @@ fn decision_request(target: &InteractionTarget) -> OpenInteractionRequest {
             },
             reply_capability: capability("capability.reply.decision-1"),
         },
+        sender: None,
     }
 }
 
@@ -619,6 +623,7 @@ async fn event_read_batch_is_ordered_isolated_paged_and_acknowledges_cumulativel
                 },
                 purpose: MessagePurpose::Update,
             },
+            sender: None,
         })
         .await
         .unwrap();
