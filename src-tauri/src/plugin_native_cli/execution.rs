@@ -28,9 +28,9 @@ pub(super) fn classify_execution(
         Err(CommandFailure::Timeout(_)) => execution(PluginNativeCommandOutcomeV2::TimedOut),
         Err(failure) => execution(PluginNativeCommandOutcomeV2::HostFailed {
             stage: match failure {
-                CommandFailure::Spawn | CommandFailure::StdinPrepare => {
-                    PluginNativeCommandHostFailureV2::Spawn
-                }
+                CommandFailure::Spawn
+                | CommandFailure::ProgramNotFound
+                | CommandFailure::StdinPrepare => PluginNativeCommandHostFailureV2::Spawn,
                 CommandFailure::StdoutUnavailable
                 | CommandFailure::StdoutConfigure
                 | CommandFailure::StdoutRead
@@ -74,6 +74,10 @@ mod tests {
     #[test]
     fn additional_io_stages_preserve_existing_plugin_outcomes() {
         for (cause, stage) in [
+            (
+                CommandFailure::ProgramNotFound,
+                PluginNativeCommandHostFailureV2::Spawn,
+            ),
             (
                 CommandFailure::StdinPrepare,
                 PluginNativeCommandHostFailureV2::Spawn,

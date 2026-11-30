@@ -50,6 +50,10 @@ impl TimeoutStage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandFailure {
     Spawn,
+    /// The program does not exist: not on the effective `PATH`, or not at the
+    /// path given. Kept apart from `Spawn` so a caller can tell "install it"
+    /// from "it would not start".
+    ProgramNotFound,
     StdinPrepare,
     StdoutUnavailable,
     StdoutConfigure,
@@ -68,6 +72,7 @@ impl CommandFailure {
     pub fn stage(self) -> &'static str {
         match self {
             Self::Spawn => "spawn",
+            Self::ProgramNotFound => "program_not_found",
             Self::StdinPrepare => "stdin_prepare",
             Self::StdoutUnavailable => "stdout_capture",
             Self::StdoutConfigure => "stdout_configure",

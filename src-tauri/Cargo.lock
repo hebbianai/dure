@@ -1634,6 +1634,7 @@ dependencies = [
 name = "dure-source-control"
 version = "0.1.0"
 dependencies = [
+ "hebbian-bounded-process",
  "serde",
 ]
 

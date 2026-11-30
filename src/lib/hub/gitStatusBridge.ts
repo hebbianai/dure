@@ -15,6 +15,7 @@
 import type { AgentDiffStat, DiffFileStat } from "@/lib/ipc/diffReview";
 import { t } from "@/lib/i18n";
 import type { GitStatus } from "@/types";
+import { gitReadErrorMessage } from "@/lib/scm/diff/gitReadFailure";
 
 /**
  * What the phone actually asked for.
@@ -475,7 +476,7 @@ async function replyFor(
 			// The backend's own sentence. Rewriting it here would erase the
 			// difference between "nothing uncommitted in that file" and "that
 			// branch name is not one git will write".
-			return { files: [], detail: reasonOf(error), code: "write_failed" };
+			return { files: [], detail: gitReadErrorMessage(error), code: "write_failed" };
 		}
 		// The answer is the state the repository is now in, read the same way
 		// the changes tab reads it — so the phone does not have to ask again
@@ -493,7 +494,7 @@ async function replyFor(
 				dispatch.remove,
 			);
 		} catch (error) {
-			return { files: [], detail: reasonOf(error), code: "write_failed" };
+			return { files: [], detail: gitReadErrorMessage(error), code: "write_failed" };
 		}
 		// Falls through to the pull-request read below, so the answer is the
 		// review as it now stands rather than a receipt the phone would have to
@@ -513,7 +514,7 @@ async function replyFor(
 		try {
 			detail = await deps.commitDetail(location.worktreePath, dispatch.commit);
 		} catch (error) {
-			return { files: [], detail: reasonOf(error) };
+			return { files: [], detail: gitReadErrorMessage(error) };
 		}
 		// 그 커밋 안에서는 전부 커밋된 것이다 — 고를 수 있는 줄이 아니다.
 		return {
@@ -559,7 +560,7 @@ async function replyFor(
 			try {
 				await deps.write(location.worktreePath, { kind: "push" });
 			} catch (error) {
-				return { files: [], ...facts, detail: reasonOf(error), code: "push_failed" };
+				return { files: [], ...facts, detail: gitReadErrorMessage(error), code: "push_failed" };
 			}
 		}
 		const answer =
@@ -596,7 +597,7 @@ async function replyFor(
 			...(repo === undefined ? {} : { ahead: repo.ahead, behind: repo.behind }),
 		};
 		if (reviewers.status === "rejected") {
-			return { files: [], ...facts, detail: reasonOf(reviewers.reason) };
+			return { files: [], ...facts, detail: gitReadErrorMessage(reviewers.reason) };
 		}
 		// `null` is the host refusing, not an empty repository. Reporting it as
 		// an empty list would offer a picker with nobody in it and no reason.
@@ -616,7 +617,7 @@ async function replyFor(
 			...(repo === undefined ? {} : { ahead: repo.ahead, behind: repo.behind }),
 		};
 		if (branches.status === "rejected") {
-			return { files: [], ...facts, detail: reasonOf(branches.reason) };
+			return { files: [], ...facts, detail: gitReadErrorMessage(branches.reason) };
 		}
 		return { files: [], ...facts, branches: branches.value, branches_read: true };
 	}
@@ -634,7 +635,7 @@ async function replyFor(
 			...(repo === undefined ? {} : { ahead: repo.ahead, behind: repo.behind }),
 		};
 		if (commits.status === "rejected") {
-			return { files: [], ...facts, detail: reasonOf(commits.reason) };
+			return { files: [], ...facts, detail: gitReadErrorMessage(commits.reason) };
 		}
 		// `commits_read` 는 목록이 비어도 참이다 — 물어봤고, 없다는 답을 얻었다.
 		// 길이로 가르면 base 에 그대로 앉은 워크트리가 폰에서 "아직 안 보냅니다"
@@ -655,12 +656,12 @@ async function replyFor(
 	};
 
 	if (stat.status === "rejected") {
-		return { files: [], ...branchFacts, detail: reasonOf(stat.reason) };
+		return { files: [], ...branchFacts, detail: gitReadErrorMessage(stat.reason) };
 	}
 	if (status.status === "rejected" && stat.value.files.length === 0) {
 		// Nothing was read at all. An empty list here would be drawn as "clean",
 		// which is a claim neither read supports.
-		return { files: [], detail: reasonOf(status.reason) };
+		return { files: [], detail: gitReadErrorMessage(status.reason) };
 	}
 	// Which of those files still have something to commit. The list itself is
 	// measured against the base branch, so a file committed on this branch is
@@ -683,10 +684,6 @@ async function replyFor(
 		...branchFacts,
 		...(stat.value.baseRef ? { baseRef: stat.value.baseRef } : {}),
 	};
-}
-
-function reasonOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /**

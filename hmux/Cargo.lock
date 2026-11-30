@@ -763,6 +763,7 @@ dependencies = [
 name = "dure-source-control"
 version = "0.1.0"
 dependencies = [
+ "hebbian-bounded-process",
  "serde",
 ]
 
@@ -1189,6 +1190,7 @@ dependencies = [
  "ed25519-dalek",
  "fs2",
  "getrandom 0.4.3",
+ "hebbian-bounded-process",
  "hmux-client",
  "hmux-host",
  "hmux-runtime-contract",

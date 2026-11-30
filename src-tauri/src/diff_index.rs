@@ -1,6 +1,19 @@
-use crate::gitx::{run_git, scrub_git_environment};
+use dure_source_control::GitReader;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+/// Patch headers stay aligned with the raw, NUL-delimited paths the listing
+/// gave, whatever the owner configured; diff's stat-only refresh does not
+/// honor optional-lock suppression, so it is turned off too.
+const DIFF_SHAPE: &[&str] = &[
+    "-c",
+    "diff.autoRefreshIndex=false",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicprefix=false",
+    "-c",
+    "core.quotepath=false",
+];
 
 /// Only a private snapshot admits intent-to-add. Advisory tracked-only reads
 /// borrow the real index without optional writes; reviews always take a copy.
@@ -10,11 +23,10 @@ pub(super) enum DiffIndex {
 }
 
 impl DiffIndex {
-    pub(super) fn observe(worktree: &str) -> Result<Self, String> {
-        let untracked = run_git(
-            worktree,
+    pub(super) fn observe(git: &GitReader) -> Result<Self, String> {
+        let untracked = super::read(
+            git,
             &[
-                "--no-optional-locks",
                 "ls-files",
                 "--others",
                 "--exclude-standard",
@@ -26,17 +38,17 @@ impl DiffIndex {
         if untracked.is_empty() {
             Ok(Self::Worktree)
         } else {
-            Self::create(worktree)
+            Self::create(git)
         }
     }
 
-    pub(super) fn create(worktree: &str) -> Result<Self, String> {
-        let real = run_git(worktree, &["rev-parse", "--git-path", "index"])?;
+    pub(super) fn create(git: &GitReader) -> Result<Self, String> {
+        let real = super::read(git, &["rev-parse", "--git-path", "index"])?;
         let real = real.trim();
         let real_path = if Path::new(real).is_absolute() {
             PathBuf::from(real)
         } else {
-            Path::new(worktree).join(real)
+            git.directory().join(real)
         };
         let temporary = tempfile::Builder::new()
             .prefix("dure-diff-index-")
@@ -54,39 +66,21 @@ impl DiffIndex {
             std::fs::remove_file(&temporary).map_err(|error| format!("empty index: {error}"))?;
         }
         let index = Self::Snapshot(temporary);
-        index.git(
-            worktree,
+        index.read(
+            git,
             &["add", "--intent-to-add", "--ignore-errors", "--", "."],
         )?;
         Ok(index)
     }
 
-    pub(super) fn git(&self, worktree: &str, args: &[&str]) -> Result<String, String> {
-        let mut command = Command::new("git");
-        command
-            .arg("--no-optional-locks")
-            .arg("-C")
-            .arg(worktree)
-            // diff's stat-only refresh does not honor optional-lock suppression.
-            .args(["-c", "diff.autoRefreshIndex=false"])
-            // Keep patch headers aligned with raw, NUL-delimited paths.
-            .args([
-                "-c",
-                "diff.noprefix=false",
-                "-c",
-                "diff.mnemonicprefix=false",
-                "-c",
-                "core.quotepath=false",
-            ])
-            .args(args);
-        scrub_git_environment(&mut command);
-        if let Self::Snapshot(path) = self {
-            command.env("GIT_INDEX_FILE", path);
+    /// Run `git <arguments>` against this index, in the diff's shape.
+    pub(super) fn read(&self, git: &GitReader, arguments: &[&str]) -> Result<String, String> {
+        let arguments: Vec<&str> = DIFF_SHAPE.iter().chain(arguments).copied().collect();
+        match self {
+            Self::Worktree => super::read(git, &arguments),
+            Self::Snapshot(index) => {
+                super::read(&git.with_index_file(index.to_path_buf()), &arguments)
+            }
         }
-        let output = command.output().map_err(|error| format!("git: {error}"))?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
