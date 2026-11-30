@@ -571,7 +571,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintAttention = () => {
     paintApproval();
-    const showing = readiness() === "attention" && approval.hidden;
+    // A failed turn is still news beside a composer that sends.
+    const showing = (readiness() === "attention" || runtime?.attention === "error") && approval.hidden;
     attention.hidden = !showing;
     attentionText.textContent = runtime?.attention === "error"
       ? t("chat.attention.error") : t("chat.attention.asking");

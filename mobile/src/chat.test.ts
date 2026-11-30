@@ -120,15 +120,25 @@ describe("offersServerChat", () => {
 });
 
 describe("agentReadiness", () => {
-  it("is idle only while running, waiting and without attention", () => {
+  it("is idle only while running, waiting and at a prompt that takes a message", () => {
     expect(agentReadiness(runtime())).toBe("idle");
     expect(agentReadiness(runtime({ activity: "working" }))).toBe("working");
     expect(agentReadiness(runtime({ attention: "approval_required" }))).toBe("attention");
     expect(agentReadiness(runtime({ attention: "input_required" }))).toBe("attention");
-    expect(agentReadiness(runtime({ attention: "error", activity: "working" }))).toBe("attention");
+    expect(agentReadiness(runtime({ attention: "input_required", startupGate: "login" }))).toBe("attention");
+    // A dialog the program reports open would take the text as its answer.
+    expect(agentReadiness(runtime({ programStatus: "blocked" }))).toBe("attention");
     expect(agentReadiness(runtime({ lifecycle: "starting" }))).toBe("starting");
     expect(agentReadiness(runtime({ lifecycle: "exited" }))).toBe("exited");
     expect(agentReadiness(undefined)).toBe("unknown");
+  });
+
+  /** The Host admits a person's prompt after a failed turn: the provider is back at its prompt. */
+  it("takes a message after a turn that ended on a provider error", () => {
+    const failed = runtime({ attention: "error", attentionId: "attention-7" });
+    expect(agentReadiness(failed)).toBe("idle");
+    expect(promptAdmission(failed, { whileWorking: false, unseen: false })).toBe("idle");
+    expect(agentReadiness(runtime({ attention: "error", programStatus: "blocked" }))).toBe("attention");
   });
 
   it("sends at once only when the agent takes it with nothing queued", () => {
