@@ -482,6 +482,7 @@ async fn open_message(
             description_markdown,
             opened_at_ms: now_ms()
                 .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+            sender: None,
         },
     )
     .await;
