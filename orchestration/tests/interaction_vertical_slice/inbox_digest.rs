@@ -71,6 +71,7 @@ async fn a_claimed_wake_reports_its_unacknowledged_backlog_by_sender() {
                     messages: 1,
                 },
             ],
+            named: newest.receipt_id.clone(),
         }),
         "the acknowledged message is not part of it"
     );
@@ -80,12 +81,15 @@ async fn a_claimed_wake_reports_its_unacknowledged_backlog_by_sender() {
 async fn a_written_digest_stands_for_the_held_wakes_it_counted() {
     let inbox = Inbox::new();
     let mut held = Vec::new();
+    let mut oldest = None;
     for (n, at) in [(1, 1_000), (2, 1_100), (3, 1_200)] {
         let id = format!("held-{n}");
         let delivery = inbox.send(&id, lead(), &format!("Update {n}."), at).await;
         inbox.hold(&delivery, at + 10).await;
+        oldest.get_or_insert(delivery.receipt_id);
         held.push(id);
     }
+    let oldest = oldest.unwrap();
     // An exact repeat already left its wake to its newer copy.
     let older = inbox.send("repeat-old", lead(), "Same.", 1_300).await;
     inbox.hold(&older, 1_310).await;
@@ -107,6 +111,10 @@ async fn a_written_digest_stands_for_the_held_wakes_it_counted() {
         .await;
     let backlog = claim.backlog.unwrap();
     assert_eq!(backlog.messages, 7);
+    assert_eq!(
+        backlog.named, oldest,
+        "the digest names the oldest held wake, whichever wake is claimed"
+    );
     // A message the digest did not count keeps its own wake.
     let later = inbox.send("later", lead(), "Update 6.", 2_100).await;
     inbox.hold(&later, 2_110).await;
@@ -136,7 +144,11 @@ async fn a_written_digest_stands_for_the_held_wakes_it_counted() {
             DeliveryProgressGuidance::AwaitInboxRead,
             "{id}"
         );
+        let named = (delivery.delivery.receipt_id != oldest).then(|| oldest.clone());
+        assert_eq!(delivery.wake_named_receipt_id, named, "{id}");
     }
+    let later_progress = inbox.progress("later").await;
+    assert_eq!(later_progress.deliveries[0].wake_named_receipt_id, None);
     assert_eq!(
         inbox.wake_reason("repeat-old").await.as_deref(),
         Some(SUPERSEDED_WAKE_REASON)

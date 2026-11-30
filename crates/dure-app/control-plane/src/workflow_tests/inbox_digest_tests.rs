@@ -10,11 +10,11 @@ fn held() -> DeliveryOutcome {
 }
 
 /// Opens one Message per sender claim to the same worker, each with its own
-/// text, and returns when the first was opened. The fake deliverer's
-/// outcomes decide whether unsent text holds each wake.
-async fn send_backlog(state: &ServiceState, senders: Vec<Value>) -> i64 {
+/// text, and returns the Dispatch context and when the first was opened. The
+/// fake deliverer's outcomes decide whether unsent text holds each wake.
+async fn send_backlog(state: &ServiceState, senders: Vec<Value>) -> (Value, i64) {
     seed_native_owner(state, "lead-agent", "lead-session", "lead-workspace").await;
-    let (_context, mut body) = prepare_exact_session_message(state).await;
+    let (context, mut body) = prepare_exact_session_message(state).await;
     let opened_at = crate::now_ms().unwrap();
     for (n, sender) in senders.into_iter().enumerate() {
         let id = format!("backlog-{n}");
@@ -25,7 +25,24 @@ async fn send_backlog(state: &ServiceState, senders: Vec<Value>) -> i64 {
         body["sender"] = sender;
         invoke_orchestration(state, &id, OPEN, body.clone()).await;
     }
-    opened_at
+    (context, opened_at)
+}
+
+/// The sender's view of one backlog message's only delivery.
+async fn delivery_progress(state: &ServiceState, context: &Value, n: usize) -> Value {
+    let progress = invoke_orchestration(
+        state,
+        &format!("progress-{n}"),
+        "interaction.progress",
+        json!({
+            "schemaVersion": 1, "authority": context["target"]["authority"],
+            "interactionId": format!("backlog-{n}"),
+            "participant": context["coordinatorGrant"]["participant"],
+            "readCapability": context["interactionCapability"],
+        }),
+    )
+    .await;
+    progress["receipt"]["deliveries"][0].clone()
 }
 
 async fn retry_at(state: &ServiceState, now: i64, attempted: &mut HashMap<String, i64>) {
@@ -45,7 +62,7 @@ async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
         "session": { "sessionId": "lead-session", "workspaceId": "lead-workspace" },
         "label": "dure lead",
     });
-    let opened_at = send_backlog(
+    let (context, opened_at) = send_backlog(
         &state,
         vec![
             lead.clone(),
@@ -63,8 +80,14 @@ async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
         "four messages keep a wake that names them"
     );
     let digest = requests[4].handoff.clone();
+    let named = crate::interaction_wake::named_reference(&digest);
+    assert_eq!(
+        named,
+        crate::interaction_wake::named_reference(&requests[0].handoff),
+        "the digest names the oldest held message, as Codex progress reads it: {digest}"
+    );
     assert!(
-        digest.starts_with("Dure inbox: 5 unread messages since "),
+        digest.contains("\nThis wake stands for 5 unread messages since "),
         "{digest}"
     );
     assert!(
@@ -100,6 +123,18 @@ async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
         .await
         .unwrap();
     assert!(queued.is_empty(), "the digest stands for every held wake");
+
+    // A sender waiting for its message's turn follows the digest's turn: each
+    // covered delivery reports the delivery the digest named.
+    let first = delivery_progress(&state, &context, 0).await;
+    assert!(first.get("wakeNamedReceiptId").is_none());
+    let first_receipt = first["delivery"]["receiptId"].as_str().unwrap().to_owned();
+    assert!(first_receipt.contains(named.unwrap()));
+    for n in 1..5 {
+        let covered = delivery_progress(&state, &context, n).await;
+        assert_eq!(covered["delivery"]["wake"]["state"], "triggered", "{n}");
+        assert_eq!(covered["wakeNamedReceiptId"], first_receipt.as_str(), "{n}");
+    }
 }
 
 #[tokio::test]
@@ -109,7 +144,7 @@ async fn a_backlog_under_five_keeps_a_wake_per_message() {
         .chain(std::iter::repeat_n(DeliveryOutcome::Succeed, 4));
     let (_root, state, _launcher, deliverer) =
         fixture_with_delivery(Vec::new(), outcomes.collect()).await;
-    let opened_at = send_backlog(&state, vec![Value::Null; 4]).await;
+    let (_context, opened_at) = send_backlog(&state, vec![Value::Null; 4]).await;
     retry_at(&state, opened_at + HOUR_MS, &mut HashMap::new()).await;
     let requests = deliverer.requests();
     assert_eq!(requests.len(), 8);

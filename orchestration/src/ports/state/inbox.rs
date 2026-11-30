@@ -3,7 +3,7 @@
 //! for once it is written.
 use super::*;
 use crate::contract::{InboxBacklog, SenderBacklog};
-use crate::domain::{InteractionId, SenderSelector, WakeEffectRef};
+use crate::domain::{DeliveryReceiptId, InteractionId, SenderSelector, WakeEffectRef};
 
 /// The sender of the Message each Event opened, looked up once per pass.
 /// Events that opened no Message, and Messages without a recorded sender,
@@ -77,10 +77,10 @@ impl StoreState {
 
     pub(super) fn inbox_backlog(&self, delivery_index: usize) -> InboxBacklog {
         let senders = Senders::new(self);
-        let cursors: Vec<_> = self
-            .backlog_of(&senders, delivery_index)
-            .into_iter()
-            .map(|index| self.deliveries[index].receipt.event_cursor)
+        let backlog = self.backlog_of(&senders, delivery_index);
+        let cursors: Vec<_> = backlog
+            .iter()
+            .map(|&index| self.deliveries[index].receipt.event_cursor)
             .collect();
         let mut counts = BTreeMap::<SenderSelector, usize>::new();
         for &cursor in &cursors {
@@ -91,6 +91,23 @@ impl StoreState {
             .map(|(sender, messages)| SenderBacklog { sender, messages })
             .collect();
         by_sender.sort_by_key(|entry| std::cmp::Reverse(entry.messages));
+        // The oldest delivery whose wake is held, or the one being claimed:
+        // the same set whichever of them is being claimed.
+        let named = backlog
+            .iter()
+            .copied()
+            .filter(|&index| {
+                self.deliveries[index]
+                    .receipt
+                    .wake
+                    .as_ref()
+                    .is_some_and(|wake| {
+                        wake.state == DeliveryWakeState::QueuedUntilNextTurn && !wake.superseded()
+                    })
+            })
+            .chain([delivery_index])
+            .min_by_key(|&index| self.deliveries[index].receipt.event_cursor)
+            .unwrap_or(delivery_index);
         InboxBacklog {
             messages: cursors.len(),
             oldest_recorded_at_ms: cursors
@@ -105,7 +122,34 @@ impl StoreState {
                 .max()
                 .unwrap_or(self.deliveries[delivery_index].receipt.event_cursor),
             senders: by_sender,
+            named: self.deliveries[named].receipt.receipt_id.clone(),
         }
+    }
+
+    /// The delivery a written digest wake named for `entry`, when that is
+    /// another one. The digest and the held wakes it covered share its
+    /// effect, and it named the oldest of them.
+    pub(super) fn wake_named(&self, entry: &DeliveryEntry) -> Option<DeliveryReceiptId> {
+        let wake = entry.receipt.wake.as_ref()?;
+        let effect = wake.effect_ref.as_ref()?;
+        if wake.state != DeliveryWakeState::Triggered {
+            return None;
+        }
+        let named = self
+            .deliveries
+            .iter()
+            .filter(|other| {
+                other.receipt.participant == entry.receipt.participant
+                    && other.delivery_capability == entry.delivery_capability
+                    && other.receipt.endpoint == entry.receipt.endpoint
+                    && other.receipt.wake.as_ref().is_some_and(|other| {
+                        other.state == DeliveryWakeState::Triggered
+                            && other.effect_ref.as_ref() == Some(effect)
+                    })
+            })
+            .min_by_key(|other| other.receipt.event_cursor)?;
+        (named.receipt.receipt_id != entry.receipt.receipt_id)
+            .then(|| named.receipt.receipt_id.clone())
     }
 
     /// Records the held wakes of the backlog a written digest counted as

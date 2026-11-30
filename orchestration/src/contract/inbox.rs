@@ -2,7 +2,7 @@
 //! reports.
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{EventCursor, SenderSelector, ValidationError};
+use crate::domain::{DeliveryReceiptId, EventCursor, SenderSelector, ValidationError};
 
 /// Which Events after the cursor a read returns, and in what order. Without
 /// one, a read returns every Event oldest first, the order an acknowledgement
@@ -43,6 +43,10 @@ pub struct InboxBacklog {
     pub oldest_recorded_at_ms: i64,
     pub through: EventCursor,
     pub senders: Vec<SenderBacklog>,
+    /// The delivery a digest of this backlog names: the oldest whose wake is
+    /// held or being claimed. Every attempt for the same backlog names the
+    /// same one, and so does every delivery the written digest covers.
+    pub named: DeliveryReceiptId,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

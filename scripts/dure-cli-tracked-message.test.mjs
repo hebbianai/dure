@@ -59,6 +59,19 @@ test("a wake turn that names the short receipt reference belongs to that deliver
   expect((await queryTrackedMessage(options)).receipt.wakeTurns).toEqual([{ delivery_receipt_id: "b9d71327b933", turn_id: "turn" }]);
 });
 
+test("a digest wake's turn starts the turn of every message it covered", async () => {
+  const covered = "delivery-5e1d2c3b4a59e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0";
+  const named = "delivery-0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab";
+  const tracking = { session: { ...generation, sessionId: "session", workspaceId: "workspace" }, backendId: "local", query: { interactionId: "message" } };
+  const receipt = { interactionId: "message", deliveries: [{ delivery: { receiptId: covered }, observedAtMs: null, acknowledgedAtMs: null }] };
+  const turns = [{ delivery_receipt_id: "0123456789ab", turn_id: "digest-turn" }];
+  const runtime = { ...live.session.runtime, agentRuntimeState: { progress: { report: { message_turns: turns } } } };
+  const options = { tracking, backend, request: async () => receipt, querySession: async () => ({ session: { ...live.session, runtime } }) };
+  expect((await queryTrackedMessage(options)).receipt.wakeTurnStarted).toBe(false);
+  receipt.deliveries[0].wakeNamedReceiptId = named;
+  expect((await queryTrackedMessage(options)).receipt).toMatchObject({ wakeTurnStarted: true, wakeTurns: turns });
+});
+
 test("message waits select one condition, time out without replay and never count an unrelated response", async () => {
   const options = parseWaitArguments(["--message", "/private/receipt.json", "--until", "observed", "--timeout", "1"]);
   let time = 0;
