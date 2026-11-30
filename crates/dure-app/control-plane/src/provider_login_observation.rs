@@ -10,7 +10,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 /// The Claude statusLine collector writes one cache per profile directory
@@ -39,7 +39,9 @@ pub(crate) struct UsageWindowV1 {
     pub(crate) captured_at_ms: i64,
 }
 
-/// A model's own weekly window, by the provider's name for the model.
+/// A model's own weekly window, by the provider's name for the model as it
+/// gives it; recovery matches that name, and only a name fit to show is
+/// served.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ModelUsageWindowV1 {
     pub(crate) model: String,
@@ -47,7 +49,8 @@ pub(crate) struct ModelUsageWindowV1 {
     pub(crate) window: UsageWindowV1,
 }
 
-/// A window Dure does not know, by the provider's name for it.
+/// A window Dure does not know, by the provider's name for it; only a name
+/// fit to show is served.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct OtherUsageWindowV1 {
     pub(crate) name: String,
@@ -76,9 +79,12 @@ pub(crate) struct UsageCheckV1 {
 pub(crate) struct LoginUsageV1 {
     /// When the reading behind the 5-hour and weekly windows was captured.
     pub(crate) captured_at_ms: Option<i64>,
+    /// The fullest 5-hour and weekly windows over every model.
     pub(crate) five_hour: Option<UsageWindowV1>,
     pub(crate) weekly: Option<UsageWindowV1>,
+    #[serde(serialize_with = "shown_model_windows")]
     pub(crate) model_weekly: Vec<ModelUsageWindowV1>,
+    #[serde(serialize_with = "shown_other_windows")]
     pub(crate) other_windows: Vec<OtherUsageWindowV1>,
     pub(crate) credits: Option<UsageCreditsV1>,
     /// How many usage resets the provider offers the account.
@@ -91,13 +97,13 @@ pub(crate) struct LoginUsageV1 {
 }
 
 impl LoginUsageV1 {
-    /// Whether nothing describes the login's use. A reading whose windows
-    /// have all reset since says no more than no reading.
+    /// Whether nothing served describes the login's use. A reading whose
+    /// windows have all reset since says no more than no reading.
     pub(crate) fn is_unknown(&self) -> bool {
         self.five_hour.is_none()
             && self.weekly.is_none()
-            && self.model_weekly.is_empty()
-            && self.other_windows.is_empty()
+            && !self.model_weekly.iter().any(ModelUsageWindowV1::is_shown)
+            && !self.other_windows.iter().any(OtherUsageWindowV1::is_shown)
             && self.credits.is_none()
             && self.usage_resets_available.is_none()
             && self.last_check.is_none()
@@ -280,17 +286,19 @@ pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<b
     Some(!expired)
 }
 
-/// Whether a launch finds a usable Claude login, from the login stored for
-/// it (`dure_provider_profile::claude_login::stored_login`) and Claude
-/// Code's `auth status` answer. A stored credential is not enough, so Claude
-/// Code's answer decides. An unreadable store can make Claude Code answer
-/// "not logged in" as well, so there only its "logged in" counts. Without an
-/// answer the stored credential decides.
-pub(crate) fn claude_signed_in(stored: Option<bool>, status: Option<bool>) -> Option<bool> {
+/// Whether the account listing shows a login signed in, from the login
+/// stored for it (`dure_provider_profile::claude_login::stored_login`) and
+/// the provider's own answer, as `dure recovery get` has shown it: a
+/// confirmed-missing credential is signed out without asking, a stored one
+/// is signed in unless the provider says otherwise, and with an unreadable
+/// store only the provider's "logged in" counts, since that store can be why
+/// it finds none. Recovery sets a target aside on the provider's answer
+/// alone.
+pub(crate) fn listed_sign_in(stored: Option<bool>, status: Option<bool>) -> Option<bool> {
     match (stored, status) {
-        (stored, None) => stored,
-        (None, Some(false)) => None,
-        (_, status) => status,
+        (Some(false), _) => Some(false),
+        (Some(true), status) => status.or(Some(true)),
+        (None, status) => status.filter(|signed_in| *signed_in),
     }
 }
 
@@ -318,29 +326,51 @@ fn text(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A provider's name for a model ("Fable 5.1"): a letter or digit, then
-/// letters, digits, spaces, dots, underscores or hyphens.
-fn model_name(value: Option<&Value>) -> Option<String> {
-    let name = value?.as_str()?;
+/// A provider's name for a model a client can show ("Fable 5.1"): a letter
+/// or digit, then letters, digits, spaces, dots, underscores or hyphens.
+fn shown_model_name(name: &str) -> bool {
     let mut characters = name.chars();
-    (characters.next()?.is_alphanumeric()
+    characters.next().is_some_and(char::is_alphanumeric)
         && name.chars().count() <= MAX_PROVIDER_NAME_CHARS
         && characters.all(|character| {
             character.is_alphanumeric() || matches!(character, ' ' | '.' | '_' | '-')
-        }))
-    .then(|| name.to_owned())
+        })
 }
 
-/// A provider's identifier for a window Dure does not know
-/// ("seven_day_lantern").
-fn window_name(value: Option<&Value>) -> Option<String> {
-    let name = value?.as_str()?;
-    (!name.is_empty()
+/// A provider's identifier for a window Dure does not know that a client
+/// can show ("seven_day_lantern").
+fn shown_window_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= MAX_PROVIDER_NAME_CHARS
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'))
-    .then(|| name.to_owned())
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+impl ModelUsageWindowV1 {
+    fn is_shown(&self) -> bool {
+        shown_model_name(&self.model)
+    }
+}
+
+impl OtherUsageWindowV1 {
+    fn is_shown(&self) -> bool {
+        shown_window_name(&self.name)
+    }
+}
+
+fn shown_model_windows<S: Serializer>(
+    windows: &[ModelUsageWindowV1],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
+}
+
+fn shown_other_windows<S: Serializer>(
+    windows: &[OtherUsageWindowV1],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
 }
 
 fn percent(value: Option<&Value>) -> Option<f64> {
@@ -473,8 +503,8 @@ fn check_window(
 
 /// The account usage request's windows, each `{kind, id, model, usedPercent,
 /// resetsAt}`, and its `extraUsage`, from one login's newest successful
-/// check: the first 5-hour and weekly windows over every model, each model's
-/// own weekly window, and the windows Dure does not know.
+/// check: the fullest 5-hour and weekly windows over every model, each
+/// model's own weekly window, and the windows Dure does not know.
 fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) -> LoginUsageV1 {
     let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
     let last_check = usage_check(attempt);
@@ -505,12 +535,12 @@ fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) ->
     };
     LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
-        five_hour: of_kind("fiveHour").next().and_then(current),
-        weekly: of_kind("weekly").next().and_then(current),
+        five_hour: fuller(of_kind("fiveHour").map(current)),
+        weekly: fuller(of_kind("weekly").map(current)),
         model_weekly: of_kind("modelWeekly")
             .filter_map(|window| {
                 Some(ModelUsageWindowV1 {
-                    model: model_name(window.get("model"))?,
+                    model: text(window.get("model"))?,
                     window: current(window)?,
                 })
             })
@@ -518,7 +548,7 @@ fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) ->
         other_windows: of_kind("other")
             .filter_map(|window| {
                 Some(OtherUsageWindowV1 {
-                    name: window_name(window.get("id"))?,
+                    name: text(window.get("id"))?,
                     window: current(window)?,
                 })
             })

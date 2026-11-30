@@ -114,7 +114,7 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
                 window_of("modelWeekly", json!("Opus"), 100.0, json!(NOW_S - 1)),
                 window_of("modelWeekly", json!("Sonnet"), 80.0, json!(NOW_S + 6000)),
                 window_of("modelWeekly", json!("Haiku"), 100.0, Value::Null),
-                // A name that is not a model's is neither shown nor matched.
+                // A name a client cannot show is kept for matching, not served.
                 window_of("modelWeekly", json!("\u{1b}[31mred"), 100.0, json!(NOW_S + 6000)),
                 entry("seven_day_lantern", "other", Value::Null, 100.0, json!(NOW_S + 6000)),
                 entry("Not A Name", "other", Value::Null, 3.0, json!(NOW_S + 6000)),
@@ -154,16 +154,19 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
                 ("Fable 5.1", 100.0, Some(NOW_S + 6000)),
                 ("Sonnet", 80.0, Some(NOW_S + 6000)),
                 ("Haiku", 100.0, None),
+                ("\u{1b}[31mred", 100.0, Some(NOW_S + 6000)),
             ]
             .map(|(model, used, reset)| ModelUsageWindowV1 {
                 model: model.into(),
                 window: window(used, reset, captured),
             })
             .to_vec(),
-            other_windows: vec![OtherUsageWindowV1 {
-                name: "seven_day_lantern".into(),
-                window: window(100.0, Some(NOW_S + 6000), captured),
-            }],
+            other_windows: [("seven_day_lantern", 100.0), ("Not A Name", 3.0)]
+                .map(|(name, used)| OtherUsageWindowV1 {
+                    name: name.into(),
+                    window: window(used, Some(NOW_S + 6000), captured),
+                })
+                .to_vec(),
             last_check: Some(UsageCheckV1 {
                 checked_at_ms: (NOW_S - 30) * 1000,
                 error: Some("claude_usage_login_expired".into()),
@@ -173,6 +176,20 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     );
     assert_eq!(work.limit_reading(), Some((Some(40.0), captured * 1000)));
     assert_eq!(work.limit_resets_at_ms(), Some((NOW_S + 6000) * 1000));
+    let served = serde_json::to_value(&work.usage).unwrap();
+    let names = |key: &str, name: &str| {
+        served[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|window| window[name].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names("modelWeekly", "model"),
+        ["Fable 5.1", "Sonnet", "Haiku"]
+    );
+    assert_eq!(names("otherWindows", "name"), ["seven_day_lantern"]);
     // Only a full model window that has not reset sets the login aside
     // for that model.
     assert!(work.exhausted_for_model(Some("fable")));
@@ -567,19 +584,115 @@ fn claude_auth_status_treats_a_logged_out_or_expired_login_as_signed_out() {
     assert_eq!(claude_auth_status(b"Not logged in", NOW_MS), None);
 }
 
+/// Recovery matches a used-up model by the name its provider gives,
+/// whatever its characters; only the names a client can show are served.
 #[test]
-fn claude_code_decides_sign_in_unless_its_store_is_unreadable() {
-    // Claude Code's answer decides: a stored credential it does not log
-    // in with is signed out, and a login it finds is signed in.
-    assert_eq!(claude_signed_in(Some(true), Some(false)), Some(false));
-    assert_eq!(claude_signed_in(Some(true), Some(true)), Some(true));
-    assert_eq!(claude_signed_in(Some(false), Some(false)), Some(false));
-    assert_eq!(claude_signed_in(Some(false), Some(true)), Some(true));
-    // An unreadable store can be why Claude Code finds no login.
-    assert_eq!(claude_signed_in(None, Some(false)), None);
-    assert_eq!(claude_signed_in(None, Some(true)), Some(true));
-    // Without an answer the stored credential decides.
-    assert_eq!(claude_signed_in(Some(true), None), Some(true));
-    assert_eq!(claude_signed_in(Some(false), None), Some(false));
-    assert_eq!(claude_signed_in(None, None), None);
+fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
+    let root = tempfile::tempdir().unwrap();
+    let application_home = root.path().join(".dure");
+    let window_of = |model: &str, used: f64| {
+        json!({"id": "w", "kind": "modelWeekly", "model": model, "usedPercent": used,
+            "resetsAt": NOW_S + 6000})
+    };
+    write(
+        &application_home.join(CLAUDE_USAGE_CHECK),
+        &json!({"schemaVersion": 1, "snapshots": [
+            {"credentialId": "acc-work", "capturedAt": NOW_S - 60, "attemptedAt": NOW_S - 60,
+                "error": null, "windows": [
+                window_of("Opus 4.1 (1M)", 100.0),
+                window_of("Sonnet 4.5+", 100.0),
+                window_of("Fable", 90.0),
+            ]},
+        ]}),
+    );
+    let login = observe(
+        "claude",
+        &ProviderLoginLocationV1 {
+            application_home: &application_home,
+            platform_home: root.path(),
+            profile_directory: Some(&application_home.join("accounts/claude-work")),
+            reference_ids: &["acc-work".into()],
+        },
+        NOW_MS,
+    );
+    assert!(login.exhausted_for_model(Some("opus")));
+    assert!(login.exhausted_for_model(Some("claude-opus-4-1")));
+    assert!(login.exhausted_for_model(Some("sonnet[1m]")));
+    assert!(!login.exhausted_for_model(Some("fable")));
+    let served = serde_json::to_value(&login.usage).unwrap();
+    assert_eq!(
+        served["modelWeekly"],
+        json!([{"model": "Fable", "usedPercent": 90.0, "resetsAtMs": (NOW_S + 6000) * 1000,
+            "capturedAtMs": (NOW_S - 60) * 1000}])
+    );
+}
+
+/// The window that limits a login is the fullest current 5-hour or weekly
+/// window the check reports, however many it reports of each kind.
+#[test]
+fn the_limiting_window_is_the_fullest_the_check_reports() {
+    let root = tempfile::tempdir().unwrap();
+    let application_home = root.path().join(".dure");
+    let window_of = |kind: &str, used: f64, reset: i64| json!({"id": "w", "kind": kind, "model": null, "usedPercent": used, "resetsAt": reset});
+    write(
+        &application_home.join(CLAUDE_USAGE_CHECK),
+        &json!({"schemaVersion": 1, "snapshots": [
+            {"credentialId": "acc-work", "capturedAt": NOW_S - 60, "attemptedAt": NOW_S - 60,
+                "error": null, "windows": [
+                window_of("fiveHour", 99.0, NOW_S - 1),
+                window_of("fiveHour", 30.0, NOW_S + 600),
+                window_of("weekly", 20.0, NOW_S + 6000),
+                window_of("weekly", 100.0, NOW_S + 3000),
+            ]},
+        ]}),
+    );
+    let login = observe(
+        "claude",
+        &ProviderLoginLocationV1 {
+            application_home: &application_home,
+            platform_home: root.path(),
+            profile_directory: Some(&application_home.join("accounts/claude-work")),
+            reference_ids: &["acc-work".into()],
+        },
+        NOW_MS,
+    );
+    assert_eq!(
+        login.usage.five_hour,
+        Some(window(30.0, Some(NOW_S + 600), NOW_S - 60))
+    );
+    assert_eq!(
+        login.usage.weekly,
+        Some(window(100.0, Some(NOW_S + 3000), NOW_S - 60))
+    );
+    assert_eq!(
+        login.limit_reading(),
+        Some((Some(100.0), (NOW_S - 60) * 1000))
+    );
+    assert_eq!(login.used_up_until(NOW_MS), Some((NOW_S + 3000) * 1000));
+}
+
+/// The listing shows sign-in as `dure recovery get` has: from the stored
+/// credential and the provider's answer, for every pair of them.
+#[test]
+fn the_listing_shows_sign_in_from_the_stored_login_and_the_provider() {
+    for (stored, status, listed) in [
+        // A confirmed-missing credential is signed out, whatever the answer.
+        (Some(false), None, Some(false)),
+        (Some(false), Some(false), Some(false)),
+        (Some(false), Some(true), Some(false)),
+        // A stored credential is signed in unless the provider says not.
+        (Some(true), None, Some(true)),
+        (Some(true), Some(false), Some(false)),
+        (Some(true), Some(true), Some(true)),
+        // An unreadable store can be why the provider finds no login.
+        (None, None, None),
+        (None, Some(false), None),
+        (None, Some(true), Some(true)),
+    ] {
+        assert_eq!(
+            listed_sign_in(stored, status),
+            listed,
+            "{stored:?} {status:?}"
+        );
+    }
 }

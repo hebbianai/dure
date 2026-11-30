@@ -111,14 +111,24 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         ProviderLoginObservationV1::default()
     }
 
-    /// Whether a launch with this environment finds a usable login, from the
-    /// login stored for it and the provider's own answer. `None` when
-    /// unknown.
+    /// The provider's own answer to whether a launch with this environment
+    /// finds a usable login. `None` when it gives none.
     fn login_signed_in<'a>(
         &'a self,
         _provider_id: &'a ProviderIdV1,
         _environment: &'a ProviderStateEnvironment,
         _observed_at_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
+
+    /// Whether the provider has a login stored where a launch with this
+    /// environment looks, asked without reading the secret. `None` when
+    /// unknown.
+    fn stored_login<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _environment: &'a ProviderStateEnvironment,
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async { None })
     }
@@ -239,9 +249,20 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             if provider_id.as_str() != "claude" {
                 return None;
             }
-            let stored = self.stored_claude_login(environment).await;
-            let status = claude_auth_status(environment, observed_at_ms).await;
-            crate::provider_login_observation::claude_signed_in(stored, status)
+            claude_auth_status(environment, observed_at_ms).await
+        })
+    }
+
+    fn stored_login<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a ProviderStateEnvironment,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async move {
+            if provider_id.as_str() != "claude" {
+                return None;
+            }
+            self.stored_claude_login(environment).await
         })
     }
 }
@@ -1135,8 +1156,7 @@ where
             Some(false) => Some(false),
             _ => match native_provider_state_environment(provider_id, Some(&resolved)) {
                 Ok(environment) => {
-                    self.launch_preparer
-                        .login_signed_in(provider_id, &environment, observed_at_ms)
+                    self.listed_sign_in(provider_id, &environment, observed_at_ms)
                         .await
                 }
                 Err(_) => None,
@@ -1147,6 +1167,29 @@ where
             signed_in,
             usage: Some(login.usage).filter(|usage| !usage.is_unknown()),
         })
+    }
+
+    /// Whether the account listing shows a login launched with this
+    /// environment signed in; see `provider_login_observation::listed_sign_in`.
+    /// A confirmed-missing credential needs no question.
+    async fn listed_sign_in(
+        &self,
+        provider_id: &ProviderIdV1,
+        environment: &ProviderStateEnvironment,
+        observed_at_ms: i64,
+    ) -> Option<bool> {
+        let stored = self
+            .launch_preparer
+            .stored_login(provider_id, environment)
+            .await;
+        if stored == Some(false) {
+            return stored;
+        }
+        let status = self
+            .launch_preparer
+            .login_signed_in(provider_id, environment, observed_at_ms)
+            .await;
+        crate::provider_login_observation::listed_sign_in(stored, status)
     }
 
     /// Whether the provider says this account's login is signed out, asked
@@ -2058,9 +2101,11 @@ mod tests {
     }
 
     /// Answers the provider's sign-in question from the launch's
-    /// CLAUDE_CONFIG_DIR and records each question; reads usage natively.
+    /// CLAUDE_CONFIG_DIR and records each question, reports `stored` as every
+    /// login's stored credential, and reads usage natively.
     struct AnsweringSignIn {
         native: NativeProviderCredentialProfileLaunchPreparer,
+        stored: Option<bool>,
         signed_in: BTreeMap<&'static str, bool>,
         asked: std::sync::Mutex<Vec<String>>,
     }
@@ -2105,6 +2150,94 @@ mod tests {
             let answer = name.and_then(|name| self.signed_in.get(name).copied());
             Box::pin(async move { answer })
         }
+
+        fn stored_login<'a>(
+            &'a self,
+            _: &'a ProviderIdV1,
+            _: &'a ProviderStateEnvironment,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+            Box::pin(async move { self.stored })
+        }
+    }
+
+    /// Recovery sets a target aside on the provider's own "not logged in"
+    /// alone; the listing also weighs the stored credential. Both are pinned
+    /// for every pair of the two.
+    #[tokio::test]
+    async fn recovery_and_the_listing_read_sign_in_by_their_own_rules() {
+        const NOW_MS: i64 = 2_000_000_000_000;
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        owner_directory_at(&home.join(".claude"));
+        owner_directory_at(&home.join("accounts"));
+        owner_directory_at(&home.join("accounts/claude-pair"));
+        let store = Arc::new(
+            SqliteDomainStore::open(home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let registered = ProviderCredentialProfileRegistry::new(home.to_path_buf(), store.clone())
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "acc-pair".into(),
+                profile_directory_name: "claude-pair".into(),
+            })
+            .await
+            .unwrap();
+        let execution = AgentExecutionProfileV1::CredentialReference {
+            reference_id: registered.reference_id.clone(),
+            credential_generation: Some(registered.credential_generation.clone()),
+        };
+        for (stored, status, listed) in [
+            (Some(false), None, Some(false)),
+            (Some(false), Some(false), Some(false)),
+            (Some(false), Some(true), Some(false)),
+            (Some(true), None, Some(true)),
+            (Some(true), Some(false), Some(false)),
+            (Some(true), Some(true), Some(true)),
+            (None, None, None),
+            (None, Some(false), None),
+            (None, Some(true), Some(true)),
+        ] {
+            let case = format!("stored {stored:?}, provider {status:?}");
+            let preparer = Arc::new(AnsweringSignIn {
+                native: NativeProviderCredentialProfileLaunchPreparer::new(
+                    home.to_path_buf(),
+                    Some(home.to_path_buf()),
+                ),
+                stored,
+                signed_in: status
+                    .map(|status| BTreeMap::from([("claude-pair", status)]))
+                    .unwrap_or_default(),
+                asked: Default::default(),
+            });
+            let registry = ProviderCredentialProfileRegistry::with_launch_preparer(
+                home.to_path_buf(),
+                store.clone(),
+                preparer.clone(),
+            );
+            assert_eq!(
+                registry
+                    .login_signed_out(&provider, &execution, NOW_MS)
+                    .await,
+                status == Some(false),
+                "recovery, {case}"
+            );
+            let logins = registry
+                .observe_registered_logins(&provider, std::slice::from_ref(&registered), NOW_MS)
+                .await;
+            assert_eq!(logins.len(), 1, "{case}");
+            assert_eq!(logins[0].signed_in, listed, "listing, {case}");
+            // The listing needs no question for a confirmed-missing
+            // credential; recovery always asks.
+            assert_eq!(
+                preparer.asked.lock().unwrap().len(),
+                if stored == Some(false) { 1 } else { 2 },
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2126,6 +2259,8 @@ mod tests {
                 home.to_path_buf(),
                 Some(home.to_path_buf()),
             ),
+            // Every login has a credential stored, so the provider decides.
+            stored: Some(true),
             signed_in: BTreeMap::from([("claude-work", true), ("claude-out", false)]),
             asked: Default::default(),
         });
