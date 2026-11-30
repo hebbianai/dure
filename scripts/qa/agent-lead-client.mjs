@@ -88,6 +88,8 @@ git("-c", "user.name=QA", "-c", "user.email=qa@example.test", "commit", "--allow
 const space = json("client", "space", "create", "--name", "Agent lead", "--select").space.spaceId;
 const project = json("client", "project", "add", repo, "--space-id", space, "--register-backend");
 record({ project });
+const projectName = project.registration?.project?.name;
+assert.ok(projectName, "the app names the project");
 
 function run(name, ...options) {
   const started = json("run", "--path", repo, "--space", space, "--name", name,
@@ -104,7 +106,7 @@ let session = leadShown.session;
 // The backend rehosts the lead: a new Session runs the same conversation.
 const rehosts = [];
 async function rehost(step) {
-  const result = json("hmux", "rehost", "--name", lead.agentId, "--confirm-restart");
+  const result = json("hmux", "rehost", "--name", `${projectName}/lead`, "--confirm-restart");
   mark(`rehosted-${step}`);
   const after = await receipt(`rehosted-${step}`);
   assert.notEqual(after.leadSession.sessionId, session.sessionId, `rehost ${step} gives the lead a new Session`);
