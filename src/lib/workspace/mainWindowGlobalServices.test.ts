@@ -225,8 +225,9 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		requestRuntimeProjection,
 	);
 
+	const started = calls.length;
 	stop();
-	expect(calls.slice(13)).toEqual([
+	expect(calls.slice(started)).toEqual([
 		"stop:registry",
 		"stop:low-disk-worktrees",
 		"stop:discovery-state-gc",
