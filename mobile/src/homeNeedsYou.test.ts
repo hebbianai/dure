@@ -309,6 +309,23 @@ describe("the Needs you section on home", () => {
 		]);
 	});
 
+	it("says how many messages unsent text holds and opens the terminal instead of replying", () => {
+		draw([
+			session("held", "input", { presentation: { heldPrompts: 6 } }),
+			session("one", "input", { presentation: { heldPrompts: 1 } }),
+		]);
+		const [many, one] = [...document.querySelectorAll(".needs-you__card")];
+		expect(many.querySelector(".needs-you__ask")?.textContent).toBe(
+			t("home.needsYou.heldPrompts.other", { n: 6 }),
+		);
+		expect(one.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.heldPrompts.one"));
+		for (const card of [many, one]) {
+			expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+				t("home.needsYou.open"),
+			]);
+		}
+	});
+
 	it("says the agent waits without inventing a request it was not given", () => {
 		draw([session("plan", "blocked")]);
 		const card = document.querySelector(".needs-you__card")!;

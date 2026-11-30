@@ -86,6 +86,13 @@ function activityText(activity: AgentRowActivity): {
 						})
 					: t("agents.row.approval", { tool: activity.toolName }),
 			};
+		case "held_prompts":
+			return {
+				text:
+					activity.count === 1
+						? t("agents.row.heldPrompts.one")
+						: t("agents.row.heldPrompts.other", { n: activity.count }),
+			};
 		case "terminal_wait": {
 			const copy = TERMINAL_WAIT_TEXT[activity.reason];
 			return {

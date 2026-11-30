@@ -145,15 +145,20 @@ impl HmuxSessionInspection {
             .is_some_and(AgentRuntimeState::is_signed_out)
     }
 
-    /// Whether the input the Host waits on is a dialog the program shows in
-    /// its terminal, which the provider never asked about: it is answered in
-    /// that terminal, and prompts wait until it closes.
-    pub(crate) fn has_terminal_dialog(&self) -> bool {
-        self.agent_runtime_state.as_ref().is_some_and(|state| {
-            state.attention == AgentRuntimeAttention::InputRequired
-                && state.input_reason.as_deref()
-                    == Some(hmux_session_protocol::AgentInputReason::TerminalDialog.as_str())
-        })
+    /// Why the Host itself waits on the person, when no provider asked: a
+    /// dialog the program shows in its terminal, or prompts the person's
+    /// unsent text holds. Either is resolved in that terminal, and prompts
+    /// wait until it is. A reason this backend does not know reads as none,
+    /// a plain input wait.
+    pub(crate) fn host_input_reason(&self) -> Option<hmux_session_protocol::AgentInputReason> {
+        let state = self.agent_runtime_state.as_ref()?;
+        if state.attention != AgentRuntimeAttention::InputRequired {
+            return None;
+        }
+        let token = serde_json::Value::String(state.input_reason.clone()?);
+        serde_json::from_value(token)
+            .ok()
+            .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
     }
 
     pub(crate) fn is_agent_quiescent(&self) -> bool {

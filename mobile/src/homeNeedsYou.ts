@@ -72,6 +72,21 @@ export function renderNeedsYou(
 }
 
 /**
+ * What an input wait its computer raised itself waits on, when it did: a
+ * dialog in the agent's terminal, or messages its unsent text holds. Either
+ * is resolved in that terminal, so the card opens it instead of a reply.
+ */
+function terminalWaitText(card: NeedsYouCard): string | undefined {
+	if (card.status !== "input") return undefined;
+	const { terminalDialog, heldPrompts } = card.view;
+	if (terminalDialog) return t("home.needsYou.dialog");
+	if (heldPrompts === undefined) return undefined;
+	return heldPrompts === 1
+		? t("home.needsYou.heldPrompts.one")
+		: t("home.needsYou.heldPrompts.other", { n: heldPrompts });
+}
+
+/**
  * The way from the card to the agent. A running agent opens, on Reply for a
  * question. An agent that exited has no session to attach to, so its card
  * shows the session's details, which say where it ran.
@@ -93,7 +108,7 @@ function cardAction(
 		"needs-you__action",
 		exited
 			? t("sessionInfo.action")
-			: card.status === "input" && !card.view.terminalDialog
+			: card.status === "input" && !terminalWaitText(card)
 				? t("home.needsYou.reply")
 				: t("home.needsYou.open"),
 	);
@@ -121,9 +136,7 @@ function renderCard(
 	const ask = element("p", "needs-you__ask");
 	ask.textContent = approval
 		? t("chat.approval.title", { tool: approval.request.toolName })
-		: card.status === "input" && view.terminalDialog
-			? t("home.needsYou.dialog")
-			: needsPersonText(card.status);
+		: (terminalWaitText(card) ?? needsPersonText(card.status));
 	const open = cardAction(card, actions);
 
 	// A card the person answers elsewhere is one line: what it waits for, and

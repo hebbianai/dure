@@ -204,7 +204,7 @@ describe("the activity line", () => {
 		}
 		// The Host's own dialog wait reads as one even without a report.
 		expect(
-			agentRowModel({ ...input, inputReason: "terminal_dialog" }).activity,
+			agentRowModel({ ...input, hostWait: { reason: "terminal_dialog" } }).activity,
 		).toEqual({ kind: "terminal_wait", reason: "dialog" });
 		// A failure keeps the program's words, attributed.
 		expect(
@@ -214,5 +214,17 @@ describe("the activity line", () => {
 				programNotice: { kind: "error", app: "Claude Code", message: "build failed" },
 			}).activity,
 		).toEqual({ kind: "program_failure", app: "Claude Code", message: "build failed" });
+	});
+
+	it("says how many messages unsent text holds, instead of the last prompt", () => {
+		const hostWait = { reason: "held_prompts", count: 6 } as const;
+		expect(
+			agentRowModel({ ...base, needsPerson: { reason: "input" }, hostWait }),
+		).toMatchObject({ status: "input", activity: { kind: "held_prompts", count: 6 } });
+		// Once the wait ends, a row without it says what was asked again.
+		expect(agentRowModel({ ...base, hostWait }).activity).toEqual({
+			kind: "asked",
+			text: "Fix the build",
+		});
 	});
 });

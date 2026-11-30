@@ -27,6 +27,8 @@ export const agents: Record<string, string> = {
 	"agents.row.approvalWithSummary": "允许 {tool}？{summary}",
 	"agents.row.programMessageFromApp": "代理终端中的 {app}：{message}",
 	"agents.row.programMessageFromProgram": "代理终端中的程序：{message}",
+	"agents.row.heldPrompts.one": "未发送的文本搁置了 1 条消息",
+	"agents.row.heldPrompts.other": "未发送的文本搁置了 {n} 条消息",
 	"agents.row.terminalWait.dialog": "代理终端中的 {app} 打开了一个对话框",
 	"agents.row.terminalWait.dialogUnnamed": "代理终端中打开了一个对话框",
 	"agents.row.terminalWait.permission": "代理终端中的 {app} 正在请求权限",

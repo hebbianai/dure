@@ -29,6 +29,7 @@ use dure_app::{
     ChildResultNotifyV1, DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
     WorkflowSessionGenerationV1,
 };
+use hmux_session_protocol::AgentInputReason;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::{Duration, MissedTickBehavior};
@@ -275,6 +276,10 @@ pub(crate) enum ChildOutcome {
     /// provider never asked about. It is answered in that terminal; prompts
     /// sent to the child wait until it closes.
     DialogOpen,
+    /// Unsent text at the child's prompt has held the prompts sent to it
+    /// long enough, or held enough of them. Only a person can send or clear
+    /// it in that terminal; prompts sent to the child wait until then.
+    HeldPrompts,
     ApprovalRequired,
     Error,
     Exited,
@@ -291,6 +296,23 @@ impl ChildOutcome {
         self != Self::TurnCompleted
     }
 
+    /// The input wait the child's Host raised itself, by its reason; a
+    /// reason this backend does not know is a plain input wait.
+    fn input_wait(reason: Option<AgentInputReason>) -> Self {
+        match reason {
+            Some(AgentInputReason::TerminalDialog) => Self::DialogOpen,
+            Some(AgentInputReason::HeldPrompts) => Self::HeldPrompts,
+            Some(AgentInputReason::Unknown) | None => Self::InputRequired,
+        }
+    }
+
+    /// Whether it is a wait in the child's terminal that the Host raises
+    /// after the turn before it ended. That turn is still the parent's
+    /// answer, so the parent hears it first.
+    fn follows_a_turn(self) -> bool {
+        matches!(self, Self::DialogOpen | Self::HeldPrompts)
+    }
+
     /// Whether a parent told under this policy hears about it.
     pub(crate) fn reported_under(self, notify: ChildResultNotifyV1) -> bool {
         match notify {
@@ -305,6 +327,7 @@ impl ChildOutcome {
             Self::TurnCompleted => "turn_completed",
             Self::InputRequired => "input_required",
             Self::DialogOpen => "dialog_open",
+            Self::HeldPrompts => "held_prompts",
             Self::ApprovalRequired => "approval_required",
             Self::Error => "error",
             Self::Exited => "exited",
@@ -651,10 +674,9 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
         return Some(ChildOutcome::Exited);
     }
     match runtime.attention {
-        AgentRuntimeAttention::InputRequired if inspection.has_terminal_dialog() => {
-            return Some(ChildOutcome::DialogOpen);
+        AgentRuntimeAttention::InputRequired => {
+            return Some(ChildOutcome::input_wait(inspection.host_input_reason()));
         }
-        AgentRuntimeAttention::InputRequired => return Some(ChildOutcome::InputRequired),
         AgentRuntimeAttention::ApprovalRequired => return Some(ChildOutcome::ApprovalRequired),
         AgentRuntimeAttention::Error => return Some(ChildOutcome::Error),
         AgentRuntimeAttention::None => {}
@@ -665,9 +687,10 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
 
 /// What the parent hears now, given the child's current `outcome` and the
 /// last finished turn it received. A turn that finished just before its
-/// program opened a dialog is still the parent's answer, so the parent hears
-/// that turn first, with its result, then the dialog. A turn it already
-/// heard, or a policy that reports no turns, goes straight to the dialog.
+/// program opened a dialog, or before its unsent text held prompts long
+/// enough, is still the parent's answer, so the parent hears that turn
+/// first, with its result, then the wait. A turn it already heard, or a
+/// policy that reports no turns, goes straight to the wait.
 fn heard_first(
     outcome: ChildOutcome,
     terminal_epoch: &str,
@@ -678,7 +701,7 @@ fn heard_first(
     let turn = ChildOutcome::TurnCompleted;
     let unheard_turn = inspection.turn_completed_count().unwrap_or(0) > 0
         && heard_turn != Some(outcome_marker(turn, terminal_epoch, inspection).as_str());
-    if outcome == ChildOutcome::DialogOpen && turns_reported && unheard_turn {
+    if outcome.follows_a_turn() && turns_reported && unheard_turn {
         turn
     } else {
         outcome
@@ -815,6 +838,10 @@ pub(crate) fn result_message(
             format!("{name} has a dialog open"),
             "has a dialog open in its terminal, which is answered there",
         ),
+        ChildOutcome::HeldPrompts => (
+            format!("{name} has unsent text holding messages"),
+            "has unsent text at its prompt that holds the messages sent to it; only a person can send or clear it in its terminal",
+        ),
         ChildOutcome::ApprovalRequired => (
             format!("{name} needs approval"),
             "is waiting for an approval",
@@ -867,6 +894,11 @@ pub(crate) fn result_message(
         // `--ignore-draft` answers it from outside the terminal.
         ChildOutcome::DialogOpen => format!(
             "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+        ),
+        // Every prompt sent now joins the ones the text holds; Dure never
+        // sends or clears a person's text for them.
+        ChildOutcome::HeldPrompts => format!(
+            "Read its {record} with `{command} {target}`. Messages sent with `dure send {name}` wait until that text is sent or cleared, so don't send them again; ask the user to send or clear it."
         ),
         _ => format!(
             "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."
@@ -1015,6 +1047,12 @@ mod tests {
             classify(&inspection("ready", dialog)),
             Some(ChildOutcome::DialogOpen)
         );
+        let mut held = runtime("waiting", "input_required", "1");
+        held["input_reason"] = json!("held_prompts");
+        assert_eq!(
+            classify(&inspection("ready", held)),
+            Some(ChildOutcome::HeldPrompts)
+        );
         let mut newer = runtime("waiting", "input_required", "1");
         newer["input_reason"] = json!("signed_out");
         assert_eq!(
@@ -1113,6 +1151,33 @@ mod tests {
         assert_eq!(
             outcome_marker(ChildOutcome::DialogOpen, "terminal", &dialog),
             "dialog_open:terminal:2:attention-5"
+        );
+    }
+
+    /// A child finishes its turn with unsent text at its prompt, and that
+    /// text then holds the parent's messages past the grace. The parent
+    /// hears the turn first, then that its messages wait on a person.
+    #[test]
+    fn a_turn_finished_before_unsent_text_held_prompts_is_heard_first() {
+        let mut state = runtime("waiting", "input_required", "3");
+        state["attention_id"] = json!("attention-8");
+        state["input_reason"] = json!("held_prompts");
+        let held = inspection("ready", state);
+        let turn = outcome_marker(ChildOutcome::TurnCompleted, "terminal", &held);
+        let heard = |heard_turn: Option<&str>| {
+            heard_first(
+                ChildOutcome::HeldPrompts,
+                "terminal",
+                &held,
+                heard_turn,
+                true,
+            )
+        };
+        assert_eq!(heard(None), ChildOutcome::TurnCompleted);
+        assert_eq!(heard(Some(&turn)), ChildOutcome::HeldPrompts);
+        assert_eq!(
+            outcome_marker(ChildOutcome::HeldPrompts, "terminal", &held),
+            "held_prompts:terminal:3:attention-8"
         );
     }
 
@@ -1312,6 +1377,11 @@ mod tests {
                 ChildOutcome::DialogOpen,
                 "fix-12 has a dialog open",
                 "has a dialog open in its terminal, which is answered there",
+            ),
+            (
+                ChildOutcome::HeldPrompts,
+                "fix-12 has unsent text holding messages",
+                "has unsent text at its prompt that holds the messages sent to it; only a person can send or clear it in its terminal",
             ),
             (
                 ChildOutcome::ApprovalRequired,

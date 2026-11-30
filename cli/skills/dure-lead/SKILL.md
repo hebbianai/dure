@@ -308,6 +308,12 @@ the tracking issue still shows that item as in progress.
   `needs:founder`, put the question in a comment, and continue with other
   items. Product decisions, scope changes and anything that spends money or
   touches users' data are never yours to decide.
+- **Unsent text holds your messages** (`heldPrompts` beside
+  `attention: input_required`, or a child Message with outcome
+  `held_prompts`). Someone typed at the worker's prompt and never sent it, so
+  it reads nothing you send. Don't send again: every message joins the held
+  ones. Ask the user to send or clear that text in its terminal; Dure and you
+  never do it for them.
 - **Worker's turn failed** (`attention: error`, such as the provider's API
   being unreachable, a rate limit or a server error). The provider does not
   retry that turn. Read the screen; once the cause has passed, send one

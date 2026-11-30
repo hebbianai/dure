@@ -220,6 +220,8 @@ export const ko: Record<string, string> = {
   "home.needsYou.input": "답을 기다리는 중",
   "notification.signedOut.body": "{session} 세션이 로그아웃되었습니다",
   "home.needsYou.dialog": "터미널에 대화상자가 열려 있음",
+  "home.needsYou.heldPrompts.one": "보내지 않은 텍스트가 메시지 1개를 보류 중",
+  "home.needsYou.heldPrompts.other": "보내지 않은 텍스트가 메시지 {n}개를 보류 중",
   "home.needsYou.approve": "이번만 허용",
   "home.needsYou.deny": "거부",
   "home.needsYou.reply": "답하기",

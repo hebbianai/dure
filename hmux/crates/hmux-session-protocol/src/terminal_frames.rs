@@ -199,6 +199,12 @@ pub enum AgentInputReason {
     /// until the person's Enter or Escape closing it settles. The person
     /// answers it in the terminal.
     TerminalDialog,
+    /// The person's unsent text at the prompt has held agent prompts back
+    /// (`held_prompts`) long enough, or held enough of them, that the
+    /// agent's messages wait on the person, while the agent itself waits at
+    /// its prompt. Only they can send or clear that text in the terminal;
+    /// the wait ends when they do.
+    HeldPrompts,
     /// A reason this build does not know yet: read it as a plain input wait.
     #[serde(other)]
     Unknown,
@@ -209,6 +215,7 @@ impl AgentInputReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TerminalDialog => "terminal_dialog",
+            Self::HeldPrompts => "held_prompts",
             Self::Unknown => "unknown",
         }
     }

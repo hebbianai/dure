@@ -414,8 +414,12 @@ fn launch_prompt_state(
     } else if state.activity == hmux_client::AgentRuntimeActivity::Working {
         LaunchPromptState::TurnStarted
     } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
-        // A reason this build does not know reads as a plain input wait.
-        && state.input_reason != Some(hmux_client::AgentInputReason::TerminalDialog)
+        // A wait the Host raises itself (a dialog in the terminal, prompts
+        // unsent text holds) is no sign-in gate. A reason this build does not
+        // know reads as a plain input wait.
+        && state
+            .input_reason
+            .is_none_or(|reason| reason == hmux_client::AgentInputReason::Unknown)
     {
         LaunchPromptState::Settled(LaunchPromptObservation::InputRequired)
     } else {
@@ -576,6 +580,12 @@ mod launch_prompt_tests {
             )
         };
         assert_eq!(read(&dialog), None);
+        // Nor is the wait for prompts the person's unsent text holds.
+        let held = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::HeldPrompts),
+            ..dialog.clone()
+        };
+        assert_eq!(read(&held), None);
         // A reason a newer Host adds is a plain input wait.
         let unknown = AgentRuntimeStateDescriptor {
             input_reason: Some(hmux_client::AgentInputReason::Unknown),
