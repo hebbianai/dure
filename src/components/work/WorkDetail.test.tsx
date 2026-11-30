@@ -496,6 +496,57 @@ describe("Work detail", () => {
 		).toBeTruthy();
 	});
 
+	it("keeps every agent it manages reachable when two-line rows overflow the cap, and fades where more follow", () => {
+		// A lead with seven workers; four carry a second line, what each was
+		// asked, as in the issue's capture.
+		const workers = ["w1", "w2", "w3", "w4", "w5", "w6", "w7"];
+		useStore.setState({
+			agents: [
+				...agents,
+				agent("lead"),
+				...workers.map((id) => agent(id, {}, "s-lead")),
+			],
+			sessionActivity: Object.fromEntries(
+				["w1", "w3", "w4", "w6"].map((id) => [
+					`s-${id}`,
+					{ text: `Ask ${id} to check the release`, at: Date.now() },
+				]),
+			),
+		});
+		useWorkViewStore.getState().select("lead");
+		render(<WorkMain />);
+		const managed = managedOf("lead") as HTMLElement;
+		const rows = within(managed).getAllByRole("button");
+		expect(
+			rows.map((row) => workers.find((id) => row.textContent?.includes(`Agent ${id}`))),
+		).toEqual(workers);
+		expect(
+			rows.filter((row) => row.textContent?.includes("check the release")),
+		).toHaveLength(4);
+
+		// The browser caps them: the first rows fit and the rest scroll, so
+		// the end where more follow says so.
+		const scroller = rows[0]?.closest("ul")?.parentElement as HTMLElement;
+		const layOut = (scrollTop: number) => {
+			for (const [key, value] of Object.entries({
+				clientHeight: 200,
+				scrollHeight: 322,
+				scrollTop,
+			})) {
+				Object.defineProperty(scroller, key, { configurable: true, value });
+			}
+			fireEvent.scroll(scroller);
+		};
+		layOut(0);
+		expect(scroller.dataset.moreBelow).toBe("true");
+		// Scrolled to the end, the last worker is reached and drills in.
+		layOut(122);
+		expect(scroller.dataset.moreBelow).toBeUndefined();
+		expect(scroller.dataset.moreAbove).toBe("true");
+		act(() => rows[6]?.click());
+		expect(useWorkViewStore.getState().selected).toBe("w7");
+	});
+
 	it("lists the other agents that manage it with where each fact comes from", () => {
 		useStore.setState({
 			agents: agents.map((candidate) =>

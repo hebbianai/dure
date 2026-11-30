@@ -11,7 +11,7 @@ import {
 	Disclosure,
 	type DisclosureOpenState,
 } from "@/components/ui/disclosure";
-import { rowSnappedHeight } from "@/lib/ui/rowSnappedHeight";
+import { type ScrollEdges, scrollEdges } from "@/lib/ui/scrollEdges";
 import { cn } from "@/lib/utils";
 
 /** One line of a pane under a hairline, at the pane's 12px inset: the box
@@ -59,9 +59,16 @@ type FoldLineProps = Omit<ComponentProps<"section">, "ref" | "children"> &
 		children: ReactNode;
 	};
 
+/** An end of the rows that hides more fades: 1rem at the top once they are
+ * scrolled, 1.5rem at the bottom while more follow. The next row shows
+ * through the fade, so a list cut short by its cap never reads as
+ * complete, and no row ends in a hard slice against the line below. */
+const EDGE_FADE =
+	"data-[more-above]:[--fold-fade-top:1rem] data-[more-below]:[--fold-fade-bottom:1.5rem] [mask-image:linear-gradient(to_bottom,transparent,black_var(--fold-fade-top,0px),black_calc(100%_-_var(--fold-fade-bottom,0px)),transparent)]";
+
 /** A part of a pane folded to its PaneLine: a dot and the words that sum the
- * part up, unfolding to its rows. The rows scroll under a cap that always
- * ends on a whole row, so the last one is never sliced by the line below. */
+ * part up, unfolding to its rows. The rows take their own height up to a
+ * cap, scroll under it, and fade at an end that hides more (EDGE_FADE). */
 export function FoldLine(props: FoldLineProps) {
 	const {
 		dot,
@@ -75,7 +82,7 @@ export function FoldLine(props: FoldLineProps) {
 		...section
 	} = props;
 	const rows = useRef<HTMLDivElement>(null);
-	const height = useRowSnappedHeight(rows);
+	const edges = useScrollEdges(rows);
 	return (
 		<PaneLine className={cn("text-muted-foreground", className)} {...section}>
 			<Disclosure
@@ -89,8 +96,9 @@ export function FoldLine(props: FoldLineProps) {
 			>
 				<div
 					ref={rows}
-					className={cn("max-h-48 overflow-y-auto", rowsClassName)}
-					style={height === undefined ? undefined : { height }}
+					data-more-above={edges.above || undefined}
+					data-more-below={edges.below || undefined}
+					className={cn("max-h-48 overflow-y-auto", EDGE_FADE, rowsClassName)}
 				>
 					{children}
 				</div>
@@ -106,14 +114,14 @@ function openStateOf(props: DisclosureOpenState): DisclosureOpenState {
 		: { open: props.open, onOpenChange: props.onOpenChange };
 }
 
-/** The height that ends `scroller`'s capped rows on a row boundary: its
- * CSS max-height is the cap, and its first child's children are the rows.
- * It follows the rows, the scroller and the window, since a cap relative to
- * a container changes with the window without the scroller resizing. */
-function useRowSnappedHeight(
+/** Which ends of `scroller` hide its rows (scrollEdges), following its
+ * scrolling, its size (a cap relative to a container changes with the
+ * window and with what stands below) and its rows: its first child holds
+ * them, mounted when the fold opens. */
+function useScrollEdges(
 	scroller: RefObject<HTMLElement | null>,
-): number | undefined {
-	const [height, setHeight] = useState<number>();
+): ScrollEdges {
+	const [edges, setEdges] = useState<ScrollEdges>(NO_EDGES);
 	useLayoutEffect(() => {
 		const element = scroller.current;
 		if (!element) return;
@@ -122,24 +130,21 @@ function useRowSnappedHeight(
 			const list = element.firstElementChild;
 			// Rows mount when the fold opens; observing again is a no-op.
 			if (list) observer.observe(list);
-			const top = element.getBoundingClientRect().top - element.scrollTop;
-			setHeight(
-				rowSnappedHeight(
-					Array.from(
-						list?.children ?? [],
-						(row) => row.getBoundingClientRect().bottom - top,
-					),
-					Number.parseFloat(getComputedStyle(element).maxHeight),
-				),
+			const next = scrollEdges(element);
+			// A scroll that keeps both ends as they were renders nothing.
+			setEdges((last) =>
+				last.above === next.above && last.below === next.below ? last : next,
 			);
 		};
 		observer.observe(element);
+		element.addEventListener("scroll", measure, { passive: true });
 		measure();
-		window.addEventListener("resize", measure);
 		return () => {
 			observer.disconnect();
-			window.removeEventListener("resize", measure);
+			element.removeEventListener("scroll", measure);
 		};
 	}, [scroller]);
-	return height;
+	return edges;
 }
+
+const NO_EDGES: ScrollEdges = { above: false, below: false };
