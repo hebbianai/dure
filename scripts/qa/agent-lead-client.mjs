@@ -116,7 +116,8 @@ function run(name, ...options) {
 // The lead resumes a known conversation, so its Host records one at launch
 // and a rehost can carry it over (a plain `dure run` of the fake provider
 // records none).
-const resumed = json("runs", "resume", "--conversation", randomUUID(), "--provider", "claude",
+const conversationId = randomUUID();
+const resumed = json("runs", "resume", "--conversation", conversationId, "--provider", "claude",
   "--path", repo, "--name", "lead", "--confirm-restart");
 assert.equal(resumed.conversationResume?.state, "completed", `the lead resumed: ${JSON.stringify(resumed).slice(0, 2000)}`);
 const lead = { agentId: resumed.conversationResume.agentId };
@@ -125,28 +126,29 @@ mark("lead-started.json", JSON.stringify({ leadAgentId: lead.agentId }));
 const leadShown = await receipt("lead");
 let session = leadShown.session;
 
-/** A rehost carries the lead's conversation over, so wait until the Host
- * knows it: the provider reports it through its hook after it boots. */
-async function conversationKnown(current) {
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    const listed = JSON.parse(cli(["ls", "--json"]));
-    const row = (listed.sessions ?? []).find((entry) =>
-      entry.sessionId === current.sessionId && entry.workspaceId === current.workspaceId);
-    if (row?.conversationId) return row.conversationId;
-    assert.ok(Date.now() < deadline, `the lead's conversation never reached its Host: ${JSON.stringify(row)?.slice(0, 2000)}`);
-    await delay(1_000);
-  }
+/** The conversation the lead's Host runs, from the Host itself: a rehost
+ * carries it over. (`dure ls` lists Sessions without asking their Hosts, so it
+ * never shows it.) */
+function hostConversation(current) {
+  const args = ["--discovery-root", process.env.HMUX_DISCOVERY_ROOT, "--json", "session", "show",
+    "--workspace", current.workspaceId, current.sessionId];
+  const shown = JSON.parse(execFileSync(process.env.DURE_HMUX_BIN, args, {
+    cwd: home, env: environment, encoding: "utf8", timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+  }));
+  const identity = shown.providerConversationIdentity ?? null;
+  record({ args: ["hmux", ...args], conversation: identity });
+  return identity?.conversation_id;
 }
 
 // The backend rehosts the lead: a new Session runs the same conversation.
 const rehosts = [];
 async function rehost(step) {
-  await conversationKnown(session);
+  assert.equal(hostConversation(session), conversationId, `before rehost ${step}: the lead's Host runs its conversation`);
   const result = json("hmux", "rehost", "--name", `${projectName}/lead`, "--confirm-restart");
   mark(`rehosted-${step}`);
   const after = await receipt(`rehosted-${step}`);
   assert.notEqual(after.leadSession.sessionId, session.sessionId, `rehost ${step} gives the lead a new Session`);
+  assert.equal(hostConversation(after.leadSession), conversationId, `rehost ${step}: the new Session runs the same conversation`);
   rehosts.push({ step, result, from: session, to: after.leadSession, managers: after.managers, sources: after.sources });
   session = after.leadSession;
   return after;
