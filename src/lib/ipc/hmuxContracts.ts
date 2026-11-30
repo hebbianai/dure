@@ -115,6 +115,20 @@ export interface HmuxProviderConversationIdentity
 	source: "launch_request" | "provider_event";
 }
 
+/** One connection observation for the Rust journal, which bounds, coalesces
+ *  and classifies incidents (`src-tauri/src/hmux_diagnostics.rs`). */
+export interface HmuxConnectionDiagnosticEvent {
+	timestamp: string;
+	event: string;
+	sessionId: string;
+	workspaceId?: string;
+	paneId: string;
+	runtime?: string;
+	state?: string;
+	code?: string;
+	details?: Record<string, unknown>;
+}
+
 export interface HmuxSessionRetirementPolicy {
 	kind: "after_graceful_last_client_departure_v1";
 	gracePeriodMs: number;

@@ -30,6 +30,7 @@ export * from "./hmuxContracts";
 
 import { backendSupports } from "./core";
 import type {
+	HmuxConnectionDiagnosticEvent,
 	HmuxControlPlaneCensus,
 	HmuxCurrentBuildChangeReceipt,
 	HmuxExactSessionInspectionResult,
@@ -274,8 +275,8 @@ export const hmux = {
 			observerId,
 			record: Array.from(record),
 		}),
-	/** 연결 진단 이벤트 append — 이벤트 shape 소유는 도메인(hmuxConnectionDiagnostics). */
-	appendConnectionDiagnostics: <T extends object>(events: T[]) =>
+	/** Appends events to the Rust-owned connection journal (`hmux_diagnostics.rs`). */
+	appendConnectionDiagnostics: (events: HmuxConnectionDiagnosticEvent[]) =>
 		invoke<void>("append_hmux_connection_diagnostics", { events }),
 	/** Hmux local-state GC (기본 보존 정책). 스케줄은 maintenance 서비스가,
 	 *  적격·보호·잠금 판정은 hmux-client가 소유한다. */

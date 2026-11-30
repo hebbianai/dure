@@ -6,7 +6,7 @@
 
 use dure_hub_protocol::session_file::SessionFileResult;
 use super::devices::{DeviceRegistry, PairedDevice};
-use super::identity::{self, DeviceToken};
+use super::identity;
 use super::file_diff::PendingFileDiff;
 use super::git_status::PendingGitStatus;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
@@ -341,18 +341,6 @@ pub fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, String> {
     app.state::<HubState>()
         .registry(&app)?
         .list()
-        .map_err(|error| error.to_string())
-}
-
-/// 기기를 하나 등록하고 그 토큰을 돌려준다.
-///
-/// 토큰이 프런트엔드로 나가는 유일한 자리다. 호출부는 이것을 페어링 페이로드에
-/// 실어 보내고 버려야 한다 — 다시 물어볼 방법은 없다.
-#[tauri::command]
-pub fn hub_device_register(app: tauri::AppHandle, label: String) -> Result<DeviceToken, String> {
-    app.state::<HubState>()
-        .registry(&app)?
-        .register(label)
         .map_err(|error| error.to_string())
 }
 
@@ -1431,13 +1419,6 @@ impl From<hmux_ssh_transport::FileDiffDocument> for RemoteFileDiff {
             },
         }
     }
-}
-
-/// 지금 들고 있는 배치. 화면이 자기가 보낸 것과 맞는지 확인할 때 쓴다.
-#[tauri::command]
-#[must_use]
-pub fn hub_sidebar_layout(state: tauri::State<'_, HubState>) -> SidebarLayout {
-    state.layout.get()
 }
 
 #[tauri::command]
