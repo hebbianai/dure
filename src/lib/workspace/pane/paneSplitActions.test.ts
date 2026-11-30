@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const openSplitTerminalPanel = vi.fn();
+const openTerminalPanel = vi.fn();
 const openSplitLauncherPanel = vi.fn();
 const paneSplitTargetForPanel = vi.fn(() => ({
 	kind: "ssh" as const,
@@ -9,10 +9,10 @@ const paneSplitTargetForPanel = vi.fn(() => ({
 }));
 
 vi.mock("@/lib/workspace/pane/paneSplit", () => ({
-	openSplitTerminalPanel,
 	openSplitLauncherPanel,
 	paneSplitTargetForPanel,
 }));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({ openTerminalPanel }));
 
 const { paneSplitActions } = await import(
 	"@/lib/workspace/pane/paneSplitActions"
@@ -28,7 +28,7 @@ const host = {
 };
 
 beforeEach(() => {
-	openSplitTerminalPanel.mockClear();
+	openTerminalPanel.mockClear();
 	openSplitLauncherPanel.mockClear();
 	paneSplitTargetForPanel.mockClear();
 });
@@ -50,7 +50,7 @@ describe("paneSplitActions", () => {
 				cwd: "/srv",
 			},
 		);
-		expect(openSplitTerminalPanel).not.toHaveBeenCalled();
+		expect(openTerminalPanel).not.toHaveBeenCalled();
 		expect(openSplitLauncherPanel).toHaveBeenCalledWith(
 			"space-1",
 			{ kind: "ssh", hostId: "inherited", cwd: "/srv" },
@@ -61,7 +61,7 @@ describe("paneSplitActions", () => {
 	it("터미널은 원격 pane에서도 로컬 셸이다", () => {
 		actions().splitTerminalPane("right");
 		expect(paneSplitTargetForPanel).not.toHaveBeenCalled();
-		expect(openSplitTerminalPanel).toHaveBeenCalledWith(
+		expect(openTerminalPanel).toHaveBeenCalledWith(
 			"space-1",
 			{ kind: "local" },
 			{ referencePanel: "terminal:pane-1", direction: "right" },
@@ -70,7 +70,7 @@ describe("paneSplitActions", () => {
 
 	it("호스트는 고른 방향으로 열린다 — 예전 SSH 분할은 right로 박혀 있었다", () => {
 		actions().splitSshPane("below", host);
-		expect(openSplitTerminalPanel).toHaveBeenCalledWith(
+		expect(openTerminalPanel).toHaveBeenCalledWith(
 			"space-1",
 			{ kind: "ssh", hostId: "h1" },
 			{ referencePanel: "terminal:pane-1", direction: "below" },
@@ -86,7 +86,7 @@ describe("paneSplitActions", () => {
 		detached.splitPane("right");
 		detached.splitTerminalPane("right");
 		detached.splitSshPane("right", host);
-		expect(openSplitTerminalPanel).not.toHaveBeenCalled();
+		expect(openTerminalPanel).not.toHaveBeenCalled();
 		expect(openSplitLauncherPanel).not.toHaveBeenCalled();
 	});
 });

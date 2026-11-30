@@ -11,14 +11,14 @@ vi.mock("@/components/usage/UsageBadge", () => ({
 vi.mock("@/lib/ipc/process", () => ({
 	runShell: vi.fn(async () => ({ stdout: "", stderr: "", code: 0 })),
 }));
-vi.mock("@/lib/workspace/dock", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@/lib/workspace/dock")>();
+vi.mock("@/lib/workspace/dock/terminalOpen", async (importOriginal) => {
+	const original = await importOriginal<typeof import("@/lib/workspace/dock/terminalOpen")>();
 	return { ...original, markDesktopStartsEmpty: vi.fn() };
 });
 
 import { NativeSearchDialog } from "@/components/search/NativeSearchDialog";
 import { DesktopBar } from "@/components/workspace/DesktopBar";
-import { markDesktopStartsEmpty } from "@/lib/workspace/dock";
+import { markDesktopStartsEmpty } from "@/lib/workspace/dock/terminalOpen";
 import { requestNewDesktop } from "@/lib/workspace/desktop/newDesktopActivation";
 import { setLang } from "@/lib/i18n";
 import { beginSpacesRowDrag, endSpacesRowDrag, spacesDragPayload } from "@/lib/spaces/spacesDrag";

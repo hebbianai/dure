@@ -44,11 +44,7 @@
     "src/lib/sessions/sessionLifecycle.ts": 1,
     "src/lib/terminal/terminalBinding.ts": 1
   },
-  "godFileLines": {
-    "src/qa.ts": 943,
-    "src/lib/workspace/dock.ts": 1065,
-    "src/qa/hmuxWindowFocus.tsx": 929
-  },
+  "godFileLines": {},
   "flatRootFiles": {
     "src/components": 3,
     "src/lib": 6

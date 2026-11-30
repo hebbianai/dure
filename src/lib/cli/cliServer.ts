@@ -12,7 +12,6 @@ import { durableAppStorage, useStore } from "@/store";
 import { dispatchCliSettingsRequest } from "@/lib/cli/cliSettingsCommands";
 import {
   createTerminalPaneRelativeToSession,
-  openHmuxTerminalPanel,
   openAgentPanel,
   movePaneToSpace,
   type PaneSplitDirection,
@@ -23,6 +22,7 @@ import {
 } from "@/lib/workspace/pane/paneCommandError";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openMobileSimulatorPanel } from "@/lib/workspace/dock/openMobileSimulatorPanel";
+import { openHmuxTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { publishedClientPaneBinding } from "@/lib/persistence/registry";
 import { hmux, type ProviderPreflight } from "@/lib/ipc";

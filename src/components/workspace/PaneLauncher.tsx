@@ -19,10 +19,8 @@ import { pathBasename } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { openAgentPanel } from "@/lib/workspace/dock";
-import {
-	openSplitTerminalPanel,
-	paneSplitTargetForPanel,
-} from "@/lib/workspace/pane/paneSplit";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
+import { paneSplitTargetForPanel } from "@/lib/workspace/pane/paneSplit";
 import type { PaneSplitPaneParams } from "@/lib/workspace/pane/paneSplitTarget";
 import type { Provider } from "@/types";
 
@@ -79,7 +77,7 @@ export function PaneLauncher(props: IDockviewPanelProps<PaneSplitPaneParams>) {
 		if (!desktopId || opening) return;
 		setOpening("terminal");
 		try {
-			await openSplitTerminalPanel(desktopId, target, position);
+			await openTerminalPanel(desktopId, target, position);
 		} finally {
 			setOpening(null);
 		}

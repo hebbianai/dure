@@ -30,9 +30,8 @@ vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceDurableLayoutCommit: () => mocks.commitLayout,
 }));
 vi.mock("@/lib/workspace/dock", () => ({ openAgentPanel: mocks.agent }));
-vi.mock("@/lib/workspace/pane/paneSplit", async (original) => ({
-	...(await original<typeof import("@/lib/workspace/pane/paneSplit")>()),
-	openSplitTerminalPanel: mocks.terminal,
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminalPanel: mocks.terminal,
 }));
 vi.mock("@/components/spaces/useRepositoryQuickAdd", () => ({
 	useRepositoryQuickAdd: (...args: unknown[]) => {

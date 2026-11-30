@@ -41,7 +41,7 @@ import {
   LazyOnboardingPanelLoader,
   LazyTokenInspectorPanelLoader,
 } from "@/components/workspace/LazyWorkspacePanels";
-import { openDesktopInitialTerminal } from "@/lib/workspace/dock";
+import { openDesktopInitialTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { getDragState } from "@/lib/workspace/pane/paneDragState";
 import { applyPendingPanelFocus } from "@/lib/workspace/dock/panelFocusHandoff";
 import {

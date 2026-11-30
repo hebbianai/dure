@@ -63,11 +63,13 @@ vi.mock("@/lib/ipc/dureAgentRuntime", async (importOriginal) => ({
 
 vi.mock("@/lib/workspace/dock", () => ({
 	createTerminalPaneRelativeToSession: vi.fn(),
-	openHmuxTerminalPanel: vi.fn(),
 	openAgentPanel: mocks.openAgentPanel,
 	movePaneToSpace: vi.fn(),
 	resolvePaneById: vi.fn(),
 	resolvePaneReference: mocks.resolvePaneReference,
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openHmuxTerminalPanel: vi.fn(),
 }));
 vi.mock(
 	"@/lib/workspace/pane/paneCloseCoordinator",

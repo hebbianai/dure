@@ -26,10 +26,10 @@ import type { AccountProfile, Agent, Project, Provider, SshHostConfig } from "@/
 import { PROVIDERS } from "@/types";
 import {
   openAgentPanelOnDesktop,
-  openRemoteSshTerminalOn,
   withDesktopDockview,
 } from "@/lib/workspace/dock";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { planSetupLaunch, setupShellCommand, type SetupLaunch } from "@/lib/agents/setupRun";
 import { loadRepoBranchState } from "@/lib/agents/repoBranchLoad";
@@ -121,15 +121,15 @@ function openSetupPane(desktopId: string, launch: SetupLaunch): void {
   const title = t("setup · {command}", { command: launch.command });
   withDesktopDockview(desktopId, (api) => {
     if (launch.host) {
-      openRemoteSshTerminalOn(
-        api,
-        launch.host.id,
-        launch.host.name,
-        launch.cwd,
-        undefined,
+      void openTerminal(api, {
+        kind: "ssh",
+        hostId: launch.host.id,
+        hostName: launch.host.name,
+        cwd: launch.cwd,
         // 실행은 node 핀 해석 프리앰블을 붙인 셸 명령 — 제목은 원 명령 그대로.
-        { commandLine: setupShellCommand(launch.command), title },
-      );
+        commandLine: setupShellCommand(launch.command),
+        title,
+      });
       return;
     }
     openCommandTerminalOn(api, {
@@ -664,7 +664,11 @@ export function AddAgentBody({
     try {
       const commandLine = await prepareRemoteAccountLogin(host, agent.worktreePath, account);
       withDesktopDockview(targetDesktopId, (api) => {
-        openRemoteSshTerminalOn(api, host.id, host.name, agent.worktreePath, undefined, {
+        void openTerminal(api, {
+          kind: "ssh",
+          hostId: host.id,
+          hostName: host.name,
+          cwd: agent.worktreePath,
           commandLine,
           title: t("common.loginWithName", { name: account.name }),
         });

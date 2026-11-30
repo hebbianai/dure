@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	rehydrate: vi.fn(),
 	waitForDesktopDockview: vi.fn(),
 	getDockview: vi.fn(),
+	track: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -23,6 +24,8 @@ vi.mock("@/lib/ipc", () => ({
 	remoteHmuxCommandInput: mocks.remoteHmuxCommandInput,
 	remoteHmuxDepartGracefully: mocks.departGracefully,
 }));
+
+vi.mock("@/lib/ipc/telemetry", () => ({ track: mocks.track }));
 
 vi.mock("@/lib/hmux/remote/remoteHmuxBroker", () => ({
 	planRemoteHmuxCatalogTarget: mocks.planRemoteHmuxCatalogTarget,
@@ -129,6 +132,7 @@ beforeEach(() => {
 		return true;
 	});
 	mocks.rehydrate.mockReset().mockResolvedValue(undefined);
+	mocks.track.mockReset();
 	useStore.setState({
 		spaces: [{ id: "desktop-1", name: "Main" }],
 		sshHosts: [
@@ -512,6 +516,30 @@ describe("openRemoteHmuxTerminal command panes", () => {
 			api.setActive.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
 		);
 		expect(api.addPanel).not.toHaveBeenCalled();
+	});
+
+	it("counts an SSH session only once its pane is mounted", async () => {
+		const api = fakeApi();
+		await openRemoteHmuxTerminal({
+			api,
+			desktopId: "desktop-1",
+			hostId: "host-1",
+		});
+		expect(mocks.track).toHaveBeenCalledExactlyOnceWith("ssh_session_opened");
+
+		mocks.track.mockClear();
+		mocks.remoteHmuxCommandInput.mockRejectedValue(
+			new Error("input unavailable"),
+		);
+		await expect(
+			openRemoteHmuxTerminal({
+				api,
+				desktopId: "desktop-1",
+				hostId: "host-1",
+				commandLine: "codex login",
+			}),
+		).rejects.toThrow("input unavailable");
+		expect(mocks.track).not.toHaveBeenCalled();
 	});
 
 	it("passes the split cwd into the remote Host creation plan", async () => {
