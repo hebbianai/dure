@@ -1373,25 +1373,16 @@ int hmux_ghostty_core_project_active(
                                    : HMUX_GHOSTTY_SHIM_ERROR;
 }
 
-int hmux_ghostty_core_scroll_viewport_row(HmuxGhosttyCore *core,
-                                          size_t row) {
-  if (core == NULL) return HMUX_GHOSTTY_SHIM_ERROR;
-  GhosttyTerminalScrollViewport behavior = {
-      .tag = GHOSTTY_SCROLL_VIEWPORT_ROW,
-      .value = {.row = row},
-  };
-  ghostty_terminal_scroll_viewport(core->terminal, behavior);
-  return ghostty_render_state_update(core->projector, core->terminal);
-}
-
-static int hmux_ghostty_core_logical_bounds(HmuxGhosttyCore *core,
-                                             GhosttyPoint point,
-                                             GhosttyPointTag output_tag,
-                                             uint32_t *point_row,
-                                             uint32_t *start_row) {
-  if (core == NULL || point_row == NULL || start_row == NULL) {
+int hmux_ghostty_core_viewport_logical_bounds(HmuxGhosttyCore *core,
+                                               uint32_t *screen_row,
+                                               uint32_t *start_row) {
+  if (core == NULL || screen_row == NULL || start_row == NULL) {
     return HMUX_GHOSTTY_SHIM_ERROR;
   }
+  GhosttyPoint point = {
+      .tag = GHOSTTY_POINT_TAG_VIEWPORT,
+      .value = {.coordinate = {.x = 0, .y = 0}},
+  };
   GhosttyGridRef reference = GHOSTTY_INIT_SIZED(GhosttyGridRef);
   GhosttyResult result =
       ghostty_terminal_grid_ref(core->terminal, point, &reference);
@@ -1399,9 +1390,9 @@ static int hmux_ghostty_core_logical_bounds(HmuxGhosttyCore *core,
 
   GhosttyPointCoordinate projected = {0};
   result = ghostty_terminal_point_from_grid_ref(
-      core->terminal, &reference, output_tag, &projected);
+      core->terminal, &reference, GHOSTTY_POINT_TAG_SCREEN, &projected);
   if (result != GHOSTTY_SUCCESS) return result;
-  *point_row = projected.y;
+  *screen_row = projected.y;
 
   // A non-NULL zero-length whitespace set disables trimming. We only need
   // Ghostty's canonical soft-wrap boundary, including blank segments.
@@ -1415,40 +1406,17 @@ static int hmux_ghostty_core_logical_bounds(HmuxGhosttyCore *core,
   GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
   result = ghostty_terminal_select_line(core->terminal, &options, &selection);
   if (result == GHOSTTY_NO_VALUE) {
-    *start_row = *point_row;
+    *start_row = *screen_row;
     return GHOSTTY_SUCCESS;
   }
   if (result != GHOSTTY_SUCCESS) return result;
 
   GhosttyPointCoordinate origin = {0};
   result = ghostty_terminal_point_from_grid_ref(
-      core->terminal, &selection.start, output_tag, &origin);
+      core->terminal, &selection.start, GHOSTTY_POINT_TAG_SCREEN, &origin);
   if (result != GHOSTTY_SUCCESS) return result;
   *start_row = origin.y;
   return GHOSTTY_SUCCESS;
-}
-
-int hmux_ghostty_core_history_logical_start(HmuxGhosttyCore *core,
-                                             uint32_t row,
-                                             uint32_t *start_row) {
-  GhosttyPoint point = {
-      .tag = GHOSTTY_POINT_TAG_HISTORY,
-      .value = {.coordinate = {.x = 0, .y = row}},
-  };
-  uint32_t projected_row = 0;
-  return hmux_ghostty_core_logical_bounds(
-      core, point, GHOSTTY_POINT_TAG_HISTORY, &projected_row, start_row);
-}
-
-int hmux_ghostty_core_viewport_logical_bounds(HmuxGhosttyCore *core,
-                                               uint32_t *screen_row,
-                                               uint32_t *start_row) {
-  GhosttyPoint point = {
-      .tag = GHOSTTY_POINT_TAG_VIEWPORT,
-      .value = {.coordinate = {.x = 0, .y = 0}},
-  };
-  return hmux_ghostty_core_logical_bounds(
-      core, point, GHOSTTY_POINT_TAG_SCREEN, screen_row, start_row);
 }
 
 int hmux_ghostty_core_track_history_row(HmuxGhosttyCore *core,
@@ -1485,23 +1453,6 @@ int hmux_ghostty_core_track_screen_row(HmuxGhosttyCore *core,
   return GHOSTTY_SUCCESS;
 }
 
-int hmux_ghostty_core_track_viewport_row(HmuxGhosttyCore *core,
-                                         uint16_t row,
-                                         void **output) {
-  if (core == NULL || output == NULL) return HMUX_GHOSTTY_SHIM_ERROR;
-  *output = NULL;
-  GhosttyPoint point = {
-      .tag = GHOSTTY_POINT_TAG_VIEWPORT,
-      .value = {.coordinate = {.x = 0, .y = row}},
-  };
-  GhosttyTrackedGridRef reference = NULL;
-  const GhosttyResult result =
-      ghostty_terminal_grid_ref_track(core->terminal, point, &reference);
-  if (result != GHOSTTY_SUCCESS) return result;
-  *output = reference;
-  return GHOSTTY_SUCCESS;
-}
-
 int hmux_ghostty_screen_anchor_row(void *anchor, uint32_t *row) {
   if (anchor == NULL || row == NULL) return HMUX_GHOSTTY_SHIM_ERROR;
   GhosttyPointCoordinate point = {0};
@@ -1514,20 +1465,6 @@ int hmux_ghostty_screen_anchor_row(void *anchor, uint32_t *row) {
 
 void hmux_ghostty_screen_anchor_free(void *anchor) {
   ghostty_tracked_grid_ref_free(anchor);
-}
-
-int hmux_ghostty_history_cursor_row(void *cursor, uint32_t *row) {
-  if (cursor == NULL || row == NULL) return HMUX_GHOSTTY_SHIM_ERROR;
-  GhosttyPointCoordinate point = {0};
-  const GhosttyResult result = ghostty_tracked_grid_ref_point(
-      cursor, GHOSTTY_POINT_TAG_HISTORY, &point);
-  if (result != GHOSTTY_SUCCESS) return result;
-  *row = point.y;
-  return GHOSTTY_SUCCESS;
-}
-
-void hmux_ghostty_history_cursor_free(void *cursor) {
-  ghostty_tracked_grid_ref_free(cursor);
 }
 
 static int hmux_project(HmuxGhosttyCore *core,
