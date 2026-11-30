@@ -38,8 +38,7 @@ function semanticInputReceipt(
 	const receipt = value as Record<string, unknown>;
 	if (
 		receipt.state !== "written_to_pty" ||
-		!isCanonicalDecimalString(receipt.recordId) ||
-		receipt.recordId === "0"
+		!isCanonicalDecimalString(receipt.recordId, { nonZero: true })
 	) {
 		invalidReceipt("input_receipt_invalid");
 	}
@@ -113,11 +112,10 @@ export function parseHmuxInitialAgentPromptReceipt(
 	const runtimeRevision = receipt.initialAgentRuntimeRevision;
 	if (
 		receipt.terminalEpoch !== expectedTerminalEpoch ||
-		!isCanonicalDecimalString(receipt.recordId) ||
-		receipt.recordId === "0" ||
+		!isCanonicalDecimalString(receipt.recordId, { nonZero: true }) ||
 		!isCanonicalDecimalString(receipt.inputBaselineOutputSequence) ||
 		(runtimeRevision !== undefined &&
-			(!isCanonicalDecimalString(runtimeRevision) || runtimeRevision === "0"))
+			!isCanonicalDecimalString(runtimeRevision, { nonZero: true }))
 	) {
 		invalidReceipt("hmux_initial_agent_prompt_receipt_invalid");
 	}

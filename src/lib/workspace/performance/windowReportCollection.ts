@@ -1,3 +1,4 @@
+import { boundedNonEmptyString } from "@/lib/payloadGuards";
 import {
 	collectWindowSamples,
 	type WindowSampleCollectorBackend,
@@ -10,6 +11,11 @@ export const WINDOW_REPORT_REQUEST_EVENT =
 	"dure://performance/window-report/request";
 export const WINDOW_REPORT_RESPONSE_EVENT =
 	"dure://performance/window-report/response";
+
+/** Ids and labels in window report messages: 1–256 UTF-16 code units. */
+export function windowReportId(value: unknown): value is string {
+	return boundedNonEmptyString(value, 256);
+}
 
 export interface WindowReportRequestPayload {
 	requestId: string;
@@ -25,12 +31,8 @@ export function parseWindowReportRequest(
 	const requestId = payload.requestId;
 	const replyWindowLabel = payload.replyWindowLabel;
 	if (
-		typeof requestId !== "string" ||
-		requestId.length === 0 ||
-		requestId.length > 256 ||
-		typeof replyWindowLabel !== "string" ||
-		replyWindowLabel.length === 0 ||
-		replyWindowLabel.length > 256 ||
+		!windowReportId(requestId) ||
+		!windowReportId(replyWindowLabel) ||
 		(payload.projection !== undefined &&
 			payload.projection !== "terminal-input")
 	) {

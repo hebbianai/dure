@@ -1,3 +1,4 @@
+import { isDecimalU64 } from "@/lib/decimalString";
 import { asRecord, nonEmptyString } from "@/lib/payloadGuards";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 
@@ -19,14 +20,6 @@ export interface HubTerminalWidthSnapshot {
 	}>;
 }
 
-function decimal(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		/^(0|[1-9]\d{0,19})$/.test(value) &&
-		BigInt(value) <= 18_446_744_073_709_551_615n
-	);
-}
-
 export function hubTerminalWidthSnapshot(
 	value: unknown,
 ): HubTerminalWidthSnapshot | undefined {
@@ -34,7 +27,7 @@ export function hubTerminalWidthSnapshot(
 	if (
 		!snapshot ||
 		!nonEmptyString(snapshot.generation) ||
-		!decimal(snapshot.revision) ||
+		!isDecimalU64(snapshot.revision) ||
 		!Array.isArray(snapshot.observations) ||
 		snapshot.observations.length > 64
 	)
@@ -57,7 +50,7 @@ export function hubTerminalWidthSnapshot(
 				"host_instance_id",
 				"terminal_epoch",
 			].every((key) => nonEmptyString(fence[key])) ||
-			!decimal(fence.channel_epoch) ||
+			!isDecimalU64(fence.channel_epoch) ||
 			!Number.isInteger(observation?.columns) ||
 			Number(observation?.columns) < 1 ||
 			Number(observation?.columns) > 1024

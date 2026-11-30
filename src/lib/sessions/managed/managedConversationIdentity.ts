@@ -1,4 +1,6 @@
+import { isDecimalU64 } from "@/lib/decimalString";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
+import { safeOpaqueId } from "@/lib/payloadGuards";
 import {
 	type ConversationIdentityReadiness,
 	readinessFromEvidence,
@@ -18,9 +20,6 @@ export interface ManagedConversationIdentityEvidence {
 	conversationId: string;
 }
 
-const SAFE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
-const DECIMAL_U64 = /^(0|[1-9][0-9]*)$/;
-const MAX_U64 = 18_446_744_073_709_551_615n;
 const PROVIDER_IDS = new Set(Object.keys(PROVIDERS));
 
 export type ProjectedConversationIdentity = Omit<
@@ -41,7 +40,7 @@ export function conversationIdentityFromHook(
 	const candidate = value.conversationId;
 	if (typeof candidate !== "string") return undefined;
 	const conversationId = candidate.trim();
-	return SAFE_ID.test(conversationId) ? conversationId : undefined;
+	return safeOpaqueId(conversationId) ? conversationId : undefined;
 }
 
 /**
@@ -52,7 +51,7 @@ export function applyManagedConversationIdentity(
 	agents: readonly Agent[],
 	evidence: ManagedConversationIdentityEvidence,
 ): readonly Agent[] {
-	if (!SAFE_ID.test(evidence.conversationId)) return agents;
+	if (!safeOpaqueId(evidence.conversationId)) return agents;
 	let changed = false;
 	const next = agents.map((agent) => {
 		const binding = agent.runtimeBinding;
@@ -147,25 +146,20 @@ function projectionMatchesRemoteStopFence(
 	return fence !== undefined && sameHmuxManagedGeneration(fence, projection);
 }
 
-function validDecimalU64(value: string, nonZero = false): boolean {
-	if (!DECIMAL_U64.test(value) || (nonZero && value === "0")) return false;
-	return BigInt(value) <= MAX_U64;
-}
-
 function validProjection(value: ProjectedConversationIdentity): boolean {
 	return (
-		SAFE_ID.test(value.sessionId) &&
-		SAFE_ID.test(value.workspaceId) &&
-		SAFE_ID.test(value.runnerPrincipal) &&
-		SAFE_ID.test(value.runnerInstance) &&
-		validDecimalU64(value.channelEpoch, true) &&
-		SAFE_ID.test(value.hostInstanceId) &&
-		SAFE_ID.test(value.terminalEpoch) &&
-		validDecimalU64(value.revision, true) &&
-		validDecimalU64(value.observedThroughOutputSeq) &&
-		SAFE_ID.test(value.providerId) &&
+		safeOpaqueId(value.sessionId) &&
+		safeOpaqueId(value.workspaceId) &&
+		safeOpaqueId(value.runnerPrincipal) &&
+		safeOpaqueId(value.runnerInstance) &&
+		isDecimalU64(value.channelEpoch, { nonZero: true }) &&
+		safeOpaqueId(value.hostInstanceId) &&
+		safeOpaqueId(value.terminalEpoch) &&
+		isDecimalU64(value.revision, { nonZero: true }) &&
+		isDecimalU64(value.observedThroughOutputSeq) &&
+		safeOpaqueId(value.providerId) &&
 		PROVIDER_IDS.has(value.providerId) &&
-		SAFE_ID.test(value.conversationId) &&
+		safeOpaqueId(value.conversationId) &&
 		(value.source === "launch_request" || value.source === "provider_event")
 	);
 }

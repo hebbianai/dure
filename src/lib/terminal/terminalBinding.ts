@@ -1,4 +1,5 @@
-import { hasOnlyKeys, nonEmptyString } from "@/lib/payloadGuards";
+import { isDecimalU64 } from "@/lib/decimalString";
+import { hasOnlyKeys, nonEmptyString, safeOpaqueId } from "@/lib/payloadGuards";
 import {
 	isHmuxManagedGenerationV1,
 	sameHmuxManagedGeneration,
@@ -115,22 +116,9 @@ export function recordedConversationEpoch(
 		: undefined;
 }
 
-const MAX_U64 = 18_446_744_073_709_551_615n;
-const SAFE_OPAQUE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 const SAFE_REMOTE_PROFILE_DIRECTORY =
 	/^\.dure\/accounts\/[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/;
 const PROVIDER_IDS = new Set(Object.keys(PROVIDERS));
-
-function decimalU64(value: unknown, nonZero = false): value is string {
-	if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) {
-		return false;
-	}
-	return (!nonZero || value !== "0") && BigInt(value) <= MAX_U64;
-}
-
-function safeOpaqueId(value: unknown): value is string {
-	return typeof value === "string" && SAFE_OPAQUE_ID.test(value);
-}
 
 /** Exact local managed launch binding equality used by presentation CAS paths.
  * Host-observed conversation projection revisions are intentionally excluded. */
@@ -168,11 +156,11 @@ function isConversationIdentityBinding(
 		safeOpaqueId(identity.workspaceId) &&
 		safeOpaqueId(identity.runnerPrincipal) &&
 		safeOpaqueId(identity.runnerInstance) &&
-		decimalU64(identity.channelEpoch, true) &&
+		isDecimalU64(identity.channelEpoch, { nonZero: true }) &&
 		safeOpaqueId(identity.hostInstanceId) &&
 		safeOpaqueId(identity.terminalEpoch) &&
-		decimalU64(identity.revision, true) &&
-		decimalU64(identity.observedThroughOutputSeq) &&
+		isDecimalU64(identity.revision, { nonZero: true }) &&
+		isDecimalU64(identity.observedThroughOutputSeq) &&
 		safeOpaqueId(identity.providerId) &&
 		PROVIDER_IDS.has(identity.providerId) &&
 		safeOpaqueId(identity.conversationId) &&
