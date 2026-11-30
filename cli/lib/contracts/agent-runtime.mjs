@@ -1,12 +1,9 @@
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
+import { record } from "./wire-validation.mjs";
 
 /** Transport-neutral runtime envelopes, shared by the desktop adapter and CLI.
  * Consumers decode the authority fields their projection needs. This contract
  * carries no admission, replacement, or replay policy. */
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 /** Retained policy observations are read-only, never cleanup or wake authority. */
 export function parseAgentRuntimeIdleInspection(value) {
   const nullableTime = (time) => time === null || (Number.isSafeInteger(time) && time >= 0);

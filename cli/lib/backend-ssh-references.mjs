@@ -6,6 +6,7 @@ import {
   readBackendSshCatalog,
   selectBackendSshMaterial,
 } from "./backend-ssh-material.mjs";
+import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 
 export const BACKEND_SSH_REFERENCES_SCHEMA_VERSION = 1;
 export const BACKEND_SSH_REFERENCES_KIND = "dure.backend_ssh_references";
@@ -14,7 +15,6 @@ export const MAX_BACKEND_SSH_REFERENCES_BYTES = 64 * 1024;
 export const MAX_BACKEND_SSH_REFERENCES = 64;
 
 const MAX_PATH_BYTES = 1024;
-const PROFILE_ID = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const KINDS = Object.freeze({
   "credential-profile:": "identity_file",
   "known-hosts-profile:": "known_hosts_file",
@@ -42,7 +42,7 @@ function parseReference(reference, kind) {
   if (
     prefix === undefined ||
     KINDS[prefix] !== kind ||
-    !PROFILE_ID.test(profileId)
+    !isDureBackendProfileIdV1(profileId)
   ) {
     unavailable();
   }
@@ -123,7 +123,7 @@ function resolveCatalogReferences({ auth, trust }, environment) {
 
 function resolveCompatibilityReferences({ auth, profileId }, environment) {
   if (
-    !PROFILE_ID.test(profileId ?? "") ||
+    !isDureBackendProfileIdV1(profileId) ||
     environment.DURE_BACKEND_SSH_REFERENCE_PROFILE !== profileId
   ) {
     unavailable();
@@ -148,7 +148,7 @@ export function resolveBackendSshReferencesFromEnvironment(
   if (
     !auth ||
     !trust ||
-    !PROFILE_ID.test(profileId ?? "") ||
+    !isDureBackendProfileIdV1(profileId) ||
     trust.kind !== "known_hosts" ||
     (auth.kind !== "ssh_agent" && auth.kind !== "identity_file")
   ) {

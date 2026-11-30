@@ -11,6 +11,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { MAX_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
+import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
+import { boundedText, record } from "./contracts/wire-validation.mjs";
 
 export const BACKEND_PROFILES_SCHEMA_VERSION = 1;
 export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
@@ -26,7 +28,6 @@ const MAX_PATH_LENGTH = 1_024;
 const DEFAULT_SSH_CONNECT_TIMEOUT_MS = 5_000;
 const CREDENTIAL_REFERENCE_PREFIX = "credential-profile:";
 const KNOWN_HOSTS_REFERENCE_PREFIX = "known-hosts-profile:";
-const PROFILE_ID = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const GENERATION = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?$/;
 const CAPABILITY = /^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/;
 const SSH_HOST = /^[A-Za-z0-9](?:[A-Za-z0-9.:-]{0,251}[A-Za-z0-9])?$/;
@@ -99,12 +100,8 @@ function fail(code, options) {
   throw new BackendProfileError(code, options);
 }
 
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function assertRecord(value, code) {
-  if (!isRecord(value)) fail(code);
+  if (!record(value)) fail(code);
 }
 
 function assertOnlyKeys(value, allowed) {
@@ -114,18 +111,13 @@ function assertOnlyKeys(value, allowed) {
 }
 
 function validBoundedString(value, maximum = MAX_SHORT_STRING_LENGTH) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= maximum &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  );
+  return boundedText(value, maximum, { unit: "utf16" });
 }
 
 export function parseProfileId(value, code = "backend_profiles_profile_id_invalid") {
   if (
     !validBoundedString(value, MAX_ID_LENGTH) ||
-    !PROFILE_ID.test(value)
+    !isDureBackendProfileIdV1(value)
   ) {
     fail(code);
   }
@@ -558,7 +550,7 @@ export function backendProfileAddCommand(hostId) {
     .replace(/[^a-z0-9._-]/gu, "-")
     .slice(0, MAX_ID_LENGTH)
     .replace(/^[^a-z0-9]+|[^a-z0-9]+$/gu, "");
-  return PROFILE_ID.test(profileId)
+  return isDureBackendProfileIdV1(profileId)
     ? `dure profiles add ${profileId} --host ${hostId}`
     : undefined;
 }
@@ -579,7 +571,7 @@ function failUnknownSelector(code, selector) {
 }
 
 function parseSelector(value) {
-  if (typeof value === "string" && !PROFILE_ID.test(value)) {
+  if (typeof value === "string" && !isDureBackendProfileIdV1(value)) {
     failUnknownSelector("backend_profiles_selector_invalid", value);
   }
   return parseProfileId(value, "backend_profiles_selector_invalid");

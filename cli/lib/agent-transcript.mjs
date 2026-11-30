@@ -1,4 +1,6 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 export const AGENT_TRANSCRIPT_SCHEMA_VERSION = 1;
 export const AGENT_TRANSCRIPT_ENTRY_LIMITS = Object.freeze([20, 50]);
@@ -8,7 +10,6 @@ const MAX_PAGES = 1_024;
 /** The most messages one provider read may hold to be projected. */
 export const AGENT_TRANSCRIPT_MAX_ENTRIES = 10_000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/;
 const encoder = new TextEncoder();
 
@@ -22,14 +23,6 @@ export class AgentTranscriptError extends Error {
 
 function fail(code, message) {
   throw new AgentTranscriptError(code, message);
-}
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function domainId(value) {
-  return typeof value === "string" && DOMAIN_ID.test(value);
 }
 
 function token(value) {
@@ -83,7 +76,7 @@ function transcriptEntry(row, epoch) {
     !record(row) ||
     !cursor(row.cursor, epoch) ||
     !record(row.item) ||
-    !domainId(row.item.itemId) ||
+    !isDureDomainIdV1(row.item.itemId) ||
     !Number.isSafeInteger(row.item.createdAtMs) ||
     row.item.createdAtMs < 0 ||
     !record(row.item.body) ||
@@ -183,8 +176,8 @@ function transcriptEntry(row, epoch) {
 function liveEntry(value, completedItemIds) {
   if (
     !record(value) ||
-    !domainId(value.streamId) ||
-    !domainId(value.itemId) ||
+    !isDureDomainIdV1(value.streamId) ||
+    !isDureDomainIdV1(value.itemId) ||
     !["assistant", "reasoning", "tool_input"].includes(value.kind) ||
     typeof value.text !== "string" ||
     !Number.isSafeInteger(value.updatedAtMs) ||
@@ -283,7 +276,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
   }
   const completedItemIds = new Set(
     page.rows.flatMap((row) =>
-      record(row.item) && domainId(row.item.itemId) ? [row.item.itemId] : [],
+      record(row.item) && isDureDomainIdV1(row.item.itemId) ? [row.item.itemId] : [],
     ),
   );
   const entries = page.rows
@@ -343,7 +336,7 @@ export function nativeTranscriptProvider(provider) {
 export function nativeAgentTranscriptSource(agent, runtimeBinding) {
   if (
     !record(agent) ||
-    !domainId(agent.id) ||
+    !isDureDomainIdV1(agent.id) ||
     !nativeTranscriptProvider(agent.provider)
   ) {
     return { kind: "unsupported" };
@@ -359,7 +352,7 @@ export function nativeAgentTranscriptSource(agent, runtimeBinding) {
       ? identity.conversationId
       : undefined
     : agent.conversationId;
-  if (!domainId(conversationId)) {
+  if (!isDureDomainIdV1(conversationId)) {
     return { kind: "identity_unavailable" };
   }
   return {
@@ -395,7 +388,7 @@ export function recordedConversationId(agent) {
 export function recordedAgentTranscriptSource(agent) {
   const source = nativeAgentTranscriptSource(agent);
   const conversationId = recordedConversationId(agent);
-  return source.kind === "identity_unavailable" && domainId(conversationId)
+  return source.kind === "identity_unavailable" && isDureDomainIdV1(conversationId)
     ? { kind: "local", agentId: agent.id, provider: agent.provider, conversationId }
     : source;
 }
@@ -453,9 +446,9 @@ export function agentTranscriptFromProvider({
   if (
     !record(source) ||
     source.kind !== "local" ||
-    !domainId(source.agentId) ||
-    !domainId(source.provider) ||
-    !domainId(source.conversationId) ||
+    !isDureDomainIdV1(source.agentId) ||
+    !isDureDomainIdV1(source.provider) ||
+    !isDureDomainIdV1(source.conversationId) ||
     !validLimit(entryLimit) ||
     !record(transcript) ||
     transcript.schemaVersion !== AGENT_TRANSCRIPT_SCHEMA_VERSION ||
@@ -521,9 +514,9 @@ export async function collectAgentTranscript({
   readPage,
 }) {
   if (
-    !domainId(agentId) ||
-    !domainId(providerId) ||
-    !domainId(interactionSessionId) ||
+    !isDureDomainIdV1(agentId) ||
+    !isDureDomainIdV1(providerId) ||
+    !isDureDomainIdV1(interactionSessionId) ||
     !validLimit(entryLimit) ||
     typeof readPage !== "function"
   ) {

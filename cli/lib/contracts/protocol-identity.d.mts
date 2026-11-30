@@ -1,4 +1,5 @@
 export function isDureDomainIdV1(value: unknown): value is string;
 export function isDureProviderConversationRefV1(value: unknown): value is string;
 export function isDureWireTokenV1(value: unknown): value is string;
+export function isDureSlugV1(value: unknown): value is string;
 export function isDureBackendProfileIdV1(value: unknown): value is string;
