@@ -2,8 +2,9 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ClipboardCopy, Send } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { FormField } from "@/components/common/FormField";
-import { KeyValueList, KeyValueRow } from "@/components/common/KeyValueList";
+import { FeedbackEnvelopeDetails } from "@/components/feedback/FeedbackEnvelopeDetails";
 import { useFeedbackLocale } from "@/components/feedback/useFeedbackLocale";
+import { useFeedbackSubmission } from "@/components/feedback/useFeedbackSubmission";
 import { Alert } from "@/components/ui/alert";
 import { ConfirmationButton } from "@/components/ui/button";
 import {
@@ -15,7 +16,6 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
-import { Disclosure } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
@@ -28,6 +28,7 @@ import {
 	type FeedbackEnvelope,
 	type FeedbackKind,
 } from "@/lib/feedback/envelope";
+import { envelopeEnvironmentRows } from "@/lib/feedback/envelopeDetails";
 import {
 	readRememberedFeedbackContact,
 	rememberFeedbackContact,
@@ -35,12 +36,7 @@ import {
 import { feedbackEnvelopeInput } from "@/lib/feedback/feedbackEnvelopeInput";
 import { renderFeedbackPreview } from "@/lib/feedback/feedbackPreview";
 import { t } from "@/lib/i18n";
-import {
-	type CapturedPng,
-	FeedbackSubmitError,
-	feedbackEnvironment,
-	submitFeedback,
-} from "@/lib/ipc/feedback";
+import { type CapturedPng, feedbackEnvironment } from "@/lib/ipc/feedback";
 import { errorMessage } from "@/lib/payloadGuards";
 import { configuredFrontendAppChannel } from "@/lib/platform/appChannel";
 import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObservation";
@@ -59,14 +55,20 @@ export type FeedbackCaptureResult =
 const SCREEN_RECORDING_PERMISSION_REASON = "screen_recording_permission";
 
 /** The three kinds a person picks from. `FeedbackEnvelope`'s "crash" kind is
- *  reserved for ErrorReportDialog's own future submit path (Task 8). */
+ *  ErrorReportDialog's. */
 type UiFeedbackKind = Exclude<FeedbackKind, "crash">;
 
-type SendStatus =
-	| { kind: "idle" }
-	| { kind: "sending" }
-	| { kind: "sent"; reference: string }
-	| { kind: "failed"; error: FeedbackSubmitError; retryAtMs?: number };
+/** A 413 naming an attachment is the screenshot's: dropping it fixes the
+ *  report, and the failure offers exactly that. */
+function attachmentRejected(field: string | undefined): boolean {
+	return field?.startsWith("attachment") === true;
+}
+
+/** The two rejections this draft can fix: drop the screenshot, or shorten
+ *  the contact and send again. */
+function fixableRejection(field: string | undefined): boolean {
+	return field === "contact" || attachmentRejected(field);
+}
 
 type CopyStatus = { kind: "success" | "error"; message: string };
 
@@ -85,8 +87,10 @@ export function FeedbackDialog({
 	const [body, setBody] = useState("");
 	const [contact, setContact] = useState(() => readRememberedFeedbackContact());
 	const [includeScreenshot, setIncludeScreenshot] = useState(capture.ok);
-	const [status, setStatus] = useState<SendStatus>({ kind: "idle" });
-	const [now, setNow] = useState(Date.now);
+	const submission = useFeedbackSubmission({
+		open,
+		isFixableRejection: fixableRejection,
+	});
 	const [copyStatus, setCopyStatus] = useState<CopyStatus | null>(null);
 	// A 64px object-cover thumbnail is not a review surface. The notice can
 	// only honestly say "this is what gets sent" if the capture can actually
@@ -173,47 +177,11 @@ export function FeedbackDialog({
 	// always posts `envelope` itself, never this string.
 	const preview = useMemo(() => renderFeedbackPreview(envelope), [envelope]);
 
-	const sending = status.kind === "sending";
-	const retryAtMs = status.kind === "failed" ? status.retryAtMs : undefined;
-	const retrySeconds =
-		retryAtMs === undefined
-			? 0
-			: Math.max(0, Math.ceil((retryAtMs - now) / 1000));
-	const waitingToRetry = retrySeconds > 0;
-	useEffect(() => {
-		if (!open || !waitingToRetry) return;
-		// Recompute from the deadline so sleep and throttled WebViews do not
-		// extend the server's delay by counting only delivered timer ticks.
-		const timer = window.setInterval(() => setNow(Date.now()), 1000);
-		return () => window.clearInterval(timer);
-	}, [open, waitingToRetry]);
 	const isPermissionFailure =
 		!capture.ok && capture.reason === SCREEN_RECORDING_PERMISSION_REASON;
 
 	async function send(envelopeToSend: FeedbackEnvelope) {
-		if (sending || waitingToRetry) return;
-		setStatus({ kind: "sending" });
-		try {
-			const result = await submitFeedback(envelopeToSend);
-			rememberFeedbackContact(contact);
-			setStatus({ kind: "sent", reference: result.reference });
-		} catch (error) {
-			const failure =
-				error instanceof FeedbackSubmitError
-					? error
-					: new FeedbackSubmitError("network", errorMessage(error));
-			const receivedAt = Date.now();
-			setNow(receivedAt);
-			setStatus({
-				kind: "failed",
-				error: failure,
-				retryAtMs:
-					failure.kind === "rate_limited" &&
-					failure.retryAfterSeconds !== undefined
-						? receivedAt + failure.retryAfterSeconds * 1000
-						: undefined,
-			});
-		}
+		if (await submission.send(envelopeToSend)) rememberFeedbackContact(contact);
 	}
 
 	const sendWithoutScreenshot = () => {
@@ -235,23 +203,6 @@ export function FeedbackDialog({
 					channel,
 				}),
 			),
-		);
-	};
-
-	// Any edit makes the next Send a different payload from the one that
-	// failed or succeeded, so the previous outcome no longer describes what
-	// Send would do. Without this, a 413 naming `contact` — the one
-	// rejection the user can actually fix — left the verdict standing even
-	// after they shortened it. `sending` is left alone: that request is
-	// still in flight and owns the status until it settles. Rate limits apply
-	// to the sender, so editing the draft must not clear their retry deadline.
-	const clearSendOutcome = () => {
-		setStatus((current) =>
-			current.kind === "idle" ||
-			current.kind === "sending" ||
-			(current.kind === "failed" && current.error.kind === "rate_limited")
-				? current
-				: { kind: "idle" },
 		);
 	};
 
@@ -278,28 +229,7 @@ export function FeedbackDialog({
 		{ value: "other", label: t("feedback.dialog.kind.other") },
 	];
 
-	const attachmentTooLarge =
-		status.kind === "failed" &&
-		status.error.kind === "rejected" &&
-		status.error.field?.startsWith("attachment") === true;
-	// A 413 naming `contact` is the user's to fix — shorten it and send
-	// again — so it is a rejection of this payload, not of this report.
-	const contactTooLong =
-		status.kind === "failed" &&
-		status.error.kind === "rejected" &&
-		status.error.field === "contact";
-	// The intake documents 400/413 as unretryable: it will never accept this
-	// exact payload. Two exceptions are payloads the user can change — the
-	// attachment case has its own button, and an over-long contact is fixed
-	// by editing the field. Everything else must not be offered a Retry that
-	// re-posts byte for byte and spends one of the device's five hourly
-	// submissions on a request already known to fail.
-	const unretryable =
-		status.kind === "failed" &&
-		status.error.kind === "rejected" &&
-		!attachmentTooLarge &&
-		!contactTooLong;
-	const sent = status.kind === "sent";
+	const attachmentTooLarge = attachmentRejected(submission.rejectedField);
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -317,7 +247,7 @@ export function FeedbackDialog({
 							value={kind}
 							onChange={(next) => {
 								setKind(next);
-								clearSendOutcome();
+								submission.draftChanged();
 							}}
 							options={kindOptions}
 						/>
@@ -332,7 +262,7 @@ export function FeedbackDialog({
 							value={body}
 							onChange={(event) => {
 								setBody(event.target.value);
-								clearSendOutcome();
+								submission.draftChanged();
 							}}
 						/>
 					</FormField>
@@ -402,36 +332,15 @@ export function FeedbackDialog({
 							value={contact}
 							onChange={(event) => {
 								setContact(event.target.value);
-								clearSendOutcome();
+								submission.draftChanged();
 							}}
 						/>
 					</FormField>
 
-					<Disclosure label={t("feedback.dialog.environment.summary")}>
-						<KeyValueList labelWidth="6rem">
-							<KeyValueRow label={t("feedback.dialog.environment.os")} mono>
-								{envelope.env.os}
-							</KeyValueRow>
-							<KeyValueRow label={t("feedback.dialog.environment.arch")} mono>
-								{envelope.env.arch}
-							</KeyValueRow>
-							<KeyValueRow label={t("feedback.dialog.environment.locale")} mono>
-								{envelope.env.locale}
-							</KeyValueRow>
-							<KeyValueRow label={t("feedback.dialog.environment.window")} mono>
-								{envelope.env.window}
-							</KeyValueRow>
-							<KeyValueRow label={t("feedback.dialog.environment.app")} mono>
-								{envelope.env.app}
-							</KeyValueRow>
-							<KeyValueRow
-								label={t("feedback.dialog.environment.channel")}
-								mono
-							>
-								{envelope.env.channel}
-							</KeyValueRow>
-						</KeyValueList>
-					</Disclosure>
+					<FeedbackEnvelopeDetails
+						summary={t("feedback.dialog.environment.summary")}
+						rows={envelopeEnvironmentRows(envelope.env)}
+					/>
 
 					<div className="rounded-md border border-border/70 bg-muted/30 p-2 text-[11px] leading-relaxed text-muted-foreground">
 						<p className="font-medium text-foreground">
@@ -469,31 +378,19 @@ export function FeedbackDialog({
 						</p>
 					)}
 
-					{status.kind === "sent" && (
+					{submission.sentReference !== null && (
 						<p className="text-xs text-status-run" role="status">
-							{t("feedback.dialog.sentNotice", { reference: status.reference })}
+							{t("feedback.dialog.sentNotice", {
+								reference: submission.sentReference,
+							})}
 						</p>
 					)}
 
-					{status.kind === "failed" && (
+					{submission.failureMessage !== null && (
 						<Alert tone="destructive">
-							{status.error.kind === "rejected"
-								? attachmentTooLarge
-									? t("feedback.dialog.error.attachmentTooLarge")
-									: t("feedback.dialog.error.rejected", {
-											message: status.error.message,
-										})
-								: status.error.kind === "rate_limited"
-									? waitingToRetry
-										? t("feedback.dialog.error.rateLimitedWait", {
-												seconds: retrySeconds,
-											})
-										: retryAtMs !== undefined
-											? t("feedback.dialog.error.rateLimitedReady")
-											: t("feedback.dialog.error.rateLimited")
-									: status.error.kind === "temporary"
-										? t("feedback.dialog.error.temporary")
-										: t("feedback.dialog.error.network")}
+							{attachmentTooLarge
+								? t("feedback.dialog.error.attachmentTooLarge")
+								: submission.failureMessage}
 							{attachmentTooLarge && (
 								<ConfirmationButton
 									variant="glass"
@@ -509,13 +406,13 @@ export function FeedbackDialog({
 
 				<DialogFooter>
 					<DialogClose asChild>
-						<ConfirmationButton variant="glass" disabled={sending}>
+						<ConfirmationButton variant="glass" disabled={submission.sending}>
 							{t("common.close")}
 						</ConfirmationButton>
 					</DialogClose>
 					<ConfirmationButton
 						variant="glass"
-						disabled={sending}
+						disabled={submission.sending}
 						onClick={() => void copyReport()}
 					>
 						<ClipboardCopy className="size-3.5" />
@@ -523,23 +420,14 @@ export function FeedbackDialog({
 					</ConfirmationButton>
 					<ConfirmationButton
 						disabled={
-							sending ||
-							waitingToRetry ||
-							sent ||
-							unretryable ||
+							!submission.canSend ||
 							body.trim().length === 0 ||
 							environment === null
 						}
 						onClick={() => void send(envelope)}
 					>
 						<Send className="size-3.5" />
-						{sent
-							? t("feedback.dialog.sent")
-							: sending
-								? t("feedback.dialog.sending")
-								: status.kind === "failed" && !unretryable
-									? t("feedback.dialog.retry")
-									: t("feedback.dialog.send")}
+						{submission.sendLabel}
 					</ConfirmationButton>
 				</DialogFooter>
 			</DialogContent>
