@@ -23,11 +23,13 @@ interface Fixture {
 		answer: string;
 	};
 	approval: { prompt: string; typed: string };
-	/** `terminal-dialog` runs only the dialog check (#882). */
-	scenario?: string;
+	failure: { prompt: string; retry: string; answer: string };
+	/** A scenario that runs on its own part (`SCENARIOS`). */
+	scenario?: keyof typeof SCENARIOS;
 }
 
 type Report = (phase: string, facts?: object) => void;
+type Step = (facts: object) => Promise<void>;
 
 function check(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(message);
@@ -223,10 +225,7 @@ function personWait(agentId: string) {
  * "Auto mode can't check actions…". The Host raises it as the agent's wait
  * for the person once its grace is up, every view reads that wait, and it
  * ends when the person answers the dialog in the terminal (#882). */
-async function runTerminalDialog(
-	agentId: string,
-	step: (facts: object) => Promise<void>,
-) {
+async function runTerminalDialog(agentId: string, step: Step) {
 	await waitFor(
 		"The program's dialog did not become the agent's wait for the person",
 		() =>
@@ -283,6 +282,67 @@ async function runTerminalDialog(
 	}));
 	await step({ done: true });
 }
+
+/** A turn that ended on an API error is over: Claude Code is back at its
+ * prompt, so the Work detail's composer stays open, and the message the
+ * person sends from it continues the conversation (#1035). */
+async function runTurnFailure(agentId: string, step: Step, fixture: Fixture) {
+	const facts = () => ({
+		attention: runtimeOf(agentId)?.attention ?? null,
+		display: useAgentAttention.getState().displayStates[agentId] ?? null,
+		status: column(agentId).status ?? null,
+		sendDisabled: column(agentId).send?.disabled ?? null,
+		answered: column(agentId).transcript.includes(fixture.failure.answer),
+	});
+	await waitFor(
+		"The failed turn did not become the agent's error",
+		() =>
+			runtimeOf(agentId)?.attention === "error" &&
+			useAgentAttention.getState().displayStates[agentId] === "error" &&
+			Boolean(column(agentId).input),
+		300_000,
+		() => describe(agentId),
+	);
+	const submit = type(agentId, fixture.failure.retry, "click");
+	await waitFor(
+		"The composer did not offer Send after the failed turn",
+		() => column(agentId).send?.disabled === false && !column(agentId).status,
+		30_000,
+		() => describe(agentId),
+	);
+	await captureBoth(step, "failed", facts);
+	submit();
+	await waitFor(
+		"The message sent after the failed turn was not answered",
+		() =>
+			!working(agentId) &&
+			runtimeOf(agentId)?.attention === "none" &&
+			facts().answered,
+		180_000,
+		() => describe(agentId),
+	);
+	await captureBoth(step, "retried", facts);
+	await step({ done: true });
+}
+
+/** The scenarios that run on their own once the agent starts: the brief it
+ * starts with, and their part. */
+const SCENARIOS = {
+	"terminal-dialog": {
+		brief: (fixture: Fixture) => fixture.approval.prompt,
+		run: runTerminalDialog,
+	},
+	"turn-failure": {
+		brief: (fixture: Fixture) => fixture.failure.prompt,
+		run: runTurnFailure,
+	},
+} satisfies Record<
+	string,
+	{
+		brief: (fixture: Fixture) => string;
+		run: (agentId: string, step: Step, fixture: Fixture) => Promise<void>;
+	}
+>;
 
 function describe(agentId: string) {
 	const { transcript, composer, status, send } = column(agentId);
@@ -365,11 +425,7 @@ function stepper(home: string, report: Report) {
 }
 
 /** Holds one state for a light and a dark capture. */
-async function captureBoth(
-	step: (facts: object) => Promise<void>,
-	phase: string,
-	facts: () => object,
-) {
+async function captureBoth(step: Step, phase: string, facts: () => object) {
 	for (const theme of ["light", "dark"] as const) {
 		await holdTheme(theme);
 		await step({
@@ -419,6 +475,7 @@ async function run(report: Report) {
 	await holdTheme("light");
 	// The Add Agent dialog's own Run, so the backend owns the agent's runtime
 	// as it does for every agent a person starts, with its pane in the Space.
+	const scenario = fixture.scenario ? SCENARIOS[fixture.scenario] : undefined;
 	const presented = await runCanonicalAddAgentPresenting(
 		{
 			project,
@@ -429,10 +486,7 @@ async function run(report: Report) {
 			useWorktree: false,
 			setupCommand: null,
 			interactionPreference: "native_cli",
-			prompt:
-				fixture.scenario === "terminal-dialog"
-					? fixture.approval.prompt
-					: fixture.working.prompt,
+			prompt: scenario?.brief(fixture) ?? fixture.working.prompt,
 		},
 		{ spaceId: useStore.getState().activeSpaceId, windowLabel: "main" },
 	);
@@ -458,8 +512,8 @@ async function run(report: Report) {
 		},
 	});
 	const step = stepper(home, report);
-	if (fixture.scenario === "terminal-dialog") {
-		await runTerminalDialog(id, step);
+	if (scenario) {
+		await scenario.run(id, step, fixture);
 		return;
 	}
 	const queuedCaption = t("agents.chat.queuedInput");

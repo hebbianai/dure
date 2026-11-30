@@ -22,8 +22,10 @@ export interface FileContent {
 	stream?: string;
 }
 
-export const readFile = (path: string) =>
-	invoke<FileContent>("read_file", { path });
+/** Reads a local file for the viewer. `maxBytes` lowers the native read cap:
+ * a larger file comes back `truncated` after at most that many bytes. */
+export const readFile = (path: string, maxBytes?: number) =>
+	invoke<FileContent>("read_file", { path, maxBytes: maxBytes ?? null });
 
 /** The presentation window's read: a video or PDF returns a stream token and
  * no bytes; any other file is the ordinary inline read. */

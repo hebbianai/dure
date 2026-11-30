@@ -1,19 +1,16 @@
 //! Goal intent and event-driven continuation over the common conversation API.
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStatusV1,
-    AgentGoalStore, AgentGoalTurnRequestV1, AgentIdV1, AgentInteractionProfileV1,
-    AgentRuntimeTransitionStore, AgentStartTurnIntentV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1,
-    AgentTurnIdV1,
+    AgentClientMessageIdV1, AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStore,
+    AgentGoalTurnRequestV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeTransitionStore,
+    AgentStartTurnIntentV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms, pro_features,
-};
+use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms};
 
 /// Refusal for an agent whose current runtime cannot carry a goal.
 const INTERACTION_PROFILE_UNSUPPORTED: &str = "agent_goal_interaction_profile_unsupported";
@@ -44,9 +41,6 @@ pub(crate) async fn invoke(
     } else {
         let request: AgentGoalPutRequestV1 =
             serde_json::from_value(body.clone()).map_err(|_| "agent_goal_request_invalid")?;
-        if request.status == AgentGoalStatusV1::Active && !pro_features::available() {
-            return Err(BackendDispatchError::terminal("pro_required"));
-        }
         reject_unsupported_interaction_profile(state, &request.agent_id).await?;
         let goal = state
             .store
@@ -130,9 +124,6 @@ pub(crate) async fn advance(
 ) -> Result<(), &'static str> {
     if !state.is_mutation_authority() {
         return Ok(());
-    }
-    if !pro_features::available() {
-        return Err("pro_required");
     }
     let binding = state
         .store

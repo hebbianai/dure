@@ -302,8 +302,8 @@ impl ProductionClaudeStack {
             .join("shared-sdk-host-entrypoint.mjs")
             .canonicalize()
             .unwrap();
-        let installer = driver
-            .join("claude-runtime-install.mjs")
+        let installer = manifest_root
+            .join("tests/fixtures/claude-runtime-install.mjs")
             .canonicalize()
             .unwrap();
         let fake_claude = manifest_root
@@ -460,8 +460,8 @@ async fn replacement_manager_reconciles_one_hmux_relay_and_replaces_one_credenti
         .join("shared-sdk-host-entrypoint.mjs")
         .canonicalize()
         .unwrap();
-    let installer = driver
-        .join("claude-runtime-install.mjs")
+    let installer = manifest_root
+        .join("tests/fixtures/claude-runtime-install.mjs")
         .canonicalize()
         .unwrap();
     let fake_claude = manifest_root

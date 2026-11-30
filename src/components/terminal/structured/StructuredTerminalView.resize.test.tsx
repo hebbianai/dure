@@ -25,9 +25,6 @@ import {
 	decodeTerminalStateRecord,
 } from "@/lib/terminal/protocol/terminalStateProtocol";
 import {
-	structuredTerminalAttachmentRetired,
-} from "@/lib/terminal/structuredTerminalAttachPreparation";
-import {
 	closedRecord,
 	inputReceiptRecord,
 	resizeAppliedReceiptRecord,
@@ -117,14 +114,11 @@ afterEach(() => {
 });
 
 describe("StructuredTerminalView resize transaction", () => {
-	it("uses the fractional drawing box for launch and resize instead of rounded client dimensions", async () => {
-		const ensure = vi.fn(async () => undefined);
+	it("uses the fractional drawing box for resize instead of rounded client dimensions", async () => {
 		const onRecords = installAttachMock();
-		const view = renderTerminalView({ ensure });
+		const view = renderTerminalView();
 		sizeStructuredHost(view, 799.75, 399.75);
 
-		await waitFor(() => expect(ensure).toHaveBeenCalledOnce());
-		expect(ensure).toHaveBeenCalledWith(79, 19);
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 		await deliverViewportFrame(onRecords[0], { texts: Array(20).fill("x") });
 		expectSingleSemanticResize(79, 19);
@@ -136,36 +130,6 @@ describe("StructuredTerminalView resize transaction", () => {
 			columns: 79,
 			rows: 19,
 		});
-	});
-
-	it("silently retires an attach whose preparation replaced the pane binding", async () => {
-		const ensure = vi.fn(async () =>
-			structuredTerminalAttachmentRetired("binding_replaced"),
-		);
-		const view = renderTerminalView({ ensure });
-		sizeStructuredHost(view, 800, 400);
-
-		await waitFor(() => expect(ensure).toHaveBeenCalledOnce());
-
-		expect(mocks.attach).not.toHaveBeenCalled();
-		expect(
-			view.queryByText(/structured_terminal_attach_retired/),
-		).toBeNull();
-	});
-
-	it("silently retires an attach whose source was proven absent", async () => {
-		const ensure = vi.fn(async () =>
-			structuredTerminalAttachmentRetired("source_absent"),
-		);
-		const view = renderTerminalView({ ensure });
-		sizeStructuredHost(view, 800, 400);
-
-		await waitFor(() => expect(ensure).toHaveBeenCalledOnce());
-
-		expect(mocks.attach).not.toHaveBeenCalled();
-		expect(
-			view.queryByText(/structured_terminal_attach_retired/),
-		).toBeNull();
 	});
 
 	it("reuses ResizeObserver dimensions instead of forcing layout for every output frame", async () => {
@@ -362,10 +326,9 @@ describe("StructuredTerminalView resize transaction", () => {
 	});
 
 	it("keeps the exact attachment live through a failed resize and a newer generation", async () => {
-		const ensure = vi.fn(async () => undefined);
 		const { probe, qaSurface } = createWindowFocusProbe(vi.fn());
 		const onRecords = installAttachMock();
-		const view = renderTerminalView({ ensure, windowFocusProbe: probe });
+		const view = renderTerminalView({ windowFocusProbe: probe });
 		let width = 800;
 		sizeStructuredHost(view, () => width, 400);
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
@@ -409,7 +372,6 @@ describe("StructuredTerminalView resize transaction", () => {
 		);
 		expect(mocks.attach).toHaveBeenCalledOnce();
 		expect(mocks.detach).not.toHaveBeenCalled();
-		expect(ensure).toHaveBeenCalledOnce();
 		mocks.send.mockClear();
 		await flushFrames();
 		expect(semanticResizeCalls()).toHaveLength(0);

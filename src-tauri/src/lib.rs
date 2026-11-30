@@ -1185,10 +1185,10 @@ fn save_temp_image(data_b64: String, ext: String) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// 로컬 파일 읽기 (뷰어용). 종류/크기 판별, 상한 25MB.
+/// 로컬 파일 읽기 (뷰어용). 종류/크기 판별, 상한 25MB(`max_bytes`로 더 낮출 수 있다).
 #[tauri::command(async)]
-fn read_file(path: String) -> Result<files::FileContent, String> {
-    files::read_local(&path)
+fn read_file(path: String, max_bytes: Option<u64>) -> Result<files::FileContent, String> {
+    files::read_local(&path, max_bytes)
 }
 
 /// 원격 파일 읽기 — 저장된 host 옵션의 일회성 연결. (interactive 세션 경유와

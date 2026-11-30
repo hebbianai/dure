@@ -845,6 +845,54 @@ describe("native conversation composer", () => {
 		).toEqual({ kind: "ready" });
 	});
 
+	it("stays open after a turn that ended on a provider error, as the Host admits it", () => {
+		// An API or network error, an overload or a limit ended the turn: the
+		// provider is back at its own prompt, so a message continues it.
+		const failed = {
+			runtime: { ...idle, attention: "error" },
+			state: "error",
+			sending: false,
+			pending: undefined,
+		} as const;
+		expect(nativeAgentChatComposerState(failed)).toEqual({ kind: "ready" });
+		expect(nativeAgentChatComposerReason({ kind: "ready" })).toBeNull();
+		expect(nativeAgentChatIdle(failed)).toBe(true);
+		// A sent prompt still waits to be seen, and a send in flight still
+		// holds the next one.
+		expect(nativeAgentChatComposerState({ ...failed, pending: {} })).toEqual({
+			kind: "disabled",
+			reason: "pending",
+		});
+		expect(nativeAgentChatComposerState({ ...failed, sending: true })).toEqual({
+			kind: "disabled",
+			reason: "sending",
+		});
+		// A dialog the program opened since would take the text as its answer.
+		expect(
+			nativeAgentChatComposerState({
+				...failed,
+				runtime: { ...failed.runtime, programStatus: { state: "blocked" } },
+			}),
+		).toEqual({ kind: "disabled", reason: "attention" });
+		// Waits that take typed text as their answer or hold the keys still
+		// close it, with the reasons they show.
+		for (const [attention, state, approvalShown, reason] of [
+			["approval_required", "blocked", true, "approval"],
+			["approval_required", "blocked", false, "attention"],
+			["input_required", "input", false, "attention"],
+			["input_required", "signedOut", false, "attention"],
+		] as const) {
+			expect(
+				nativeAgentChatComposerState({
+					...failed,
+					runtime: { ...idle, attention },
+					state,
+					approvalShown,
+				}),
+			).toEqual({ kind: "disabled", reason });
+		}
+	});
+
 	it("takes a message while the agent works when its provider's prompt queues typed input", () => {
 		const working = {
 			runtime: { ...idle, programStatus: { state: "working" } },
@@ -993,7 +1041,17 @@ describe("native conversation composer", () => {
 			"attention",
 		],
 		[{ state: "input" }, "attention"],
-		[{ state: "error" }, "attention"],
+		[
+			{
+				runtime: {
+					...idle,
+					attention: "error",
+					programStatus: { state: "blocked" },
+				},
+				state: "error",
+			},
+			"attention",
+		],
 		[{ state: "working" }, "working"],
 		[{ state: "working", pending: {} }, "working"],
 		[{ state: "waiting", pending: {} }, "pending"],

@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { structuredTerminalAttachmentRetired } from "./structuredTerminalAttachPreparation";
 import { attachStructuredTerminalRecords } from "./structuredTerminalRecordAdapter";
 import { hmuxStandaloneBinding } from "./terminalBinding";
 
@@ -28,33 +27,30 @@ const request = () => ({
 });
 
 describe("native attach dispatch observation", () => {
-	it("does not count a preparation that retires before native dispatch", async () => {
+	it("does not count an attachment whose generation retired before native dispatch", async () => {
 		const onNativeAttachStarted = vi.fn();
 		await expect(
 			attachStructuredTerminalRecords({
 				...request(),
 				onNativeAttachStarted,
-				prepareAttach: async () =>
-					structuredTerminalAttachmentRetired("generation_retired"),
+				isCurrent: () => false,
 			}),
 		).rejects.toMatchObject({ code: "structured_terminal_attach_retired" });
 		expect(onNativeAttachStarted).not.toHaveBeenCalled();
 		expect(mocks.attach).not.toHaveBeenCalled();
 	});
 
-	it("does not count an attachment aborted during preparation", async () => {
+	it("does not count an attachment aborted before native dispatch", async () => {
 		const abort = new AbortController();
+		abort.abort();
 		const onNativeAttachStarted = vi.fn();
 		await expect(
 			attachStructuredTerminalRecords({
 				...request(),
 				onNativeAttachStarted,
 				signal: abort.signal,
-				prepareAttach: async () => {
-					abort.abort();
-				},
 			}),
-		).rejects.toBeDefined();
+		).rejects.toMatchObject({ code: "structured_terminal_attach_retired" });
 		expect(onNativeAttachStarted).not.toHaveBeenCalled();
 		expect(mocks.attach).not.toHaveBeenCalled();
 	});
@@ -69,15 +65,12 @@ describe("native attach dispatch observation", () => {
 		await expect(
 			attachStructuredTerminalRecords({
 				...request(),
-				prepareAttach: async () => {
-					order.push("prepared");
-				},
 				onNativeAttachStarted: () => {
 					order.push("dispatch");
 				},
 			}),
 		).rejects.toBe(cause);
-		expect(order).toEqual(["prepared", "dispatch", "native"]);
+		expect(order).toEqual(["dispatch", "native"]);
 		expect(mocks.attach).toHaveBeenCalledOnce();
 	});
 });

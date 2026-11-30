@@ -33,7 +33,6 @@ export interface TerminalViewProps extends TerminalKillActionProps {
 	/** Presentation-level user-input gate; output and scrollback stay readable. */
 	readonly inputDisabled?: boolean;
 	readonly paneApi?: IDockviewPanelProps["api"];
-	readonly ensure?: (columns: number, rows: number) => Promise<unknown>;
 	readonly onSplit?: (direction: "right" | "below") => void;
 	readonly onRemoteManagedStarted?: (
 		marker: RemoteHmuxManagedStartedMarkerV1,

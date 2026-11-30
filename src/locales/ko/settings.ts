@@ -479,7 +479,6 @@ export const settings: Record<string, string> = {
 	"settings.notifications.appIconBadge.title": "Dock 배지",
 	"settings.notifications.appIconBadge.desc": "알림을 꺼 두어도 주의가 필요한 agent 수를 Dock의 Dure 아이콘에 표시합니다.",
 	"settings.providers.capability.resumeById": "특정 대화 재개",
-	"settings.appearance.scheme.import.readFailed": "파일을 읽을 수 없습니다",
 	"settings.appearance.scheme.import.readFailedCheckPath": "파일을 읽을 수 없습니다 — 경로를 확인해주세요",
 	"settings.general.minimap.desc": "파일을 편집할 때 미니맵 개요를 표시합니다.",
 	"settings.appearance.scheme.import.tooLarge": "파일이 너무 큽니다 (최대 64KB)",

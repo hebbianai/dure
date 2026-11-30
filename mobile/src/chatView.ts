@@ -49,6 +49,7 @@ import {
 import {
   type ApprovalAnswer,
   agentReadiness,
+  attentionNotice,
   applyTranscriptAnswer,
   approvalAnswerProblem,
   approvalButtons,
@@ -571,10 +572,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintAttention = () => {
     paintApproval();
-    const showing = readiness() === "attention" && approval.hidden;
-    attention.hidden = !showing;
-    attentionText.textContent = runtime?.attention === "error"
-      ? t("chat.attention.error") : t("chat.attention.asking");
+    const notice = attentionNotice(runtime);
+    attention.hidden = notice === undefined || !approval.hidden;
+    attentionText.textContent = notice === "error" ? t("chat.attention.error") : t("chat.attention.asking");
   };
 
   const paintComposer = () => {

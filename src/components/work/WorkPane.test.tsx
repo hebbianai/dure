@@ -21,7 +21,7 @@ import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import {
 	resetWindowBootForTest,
-	windowContentPainted,
+	WINDOW_CONTENT_PAINTED_EVENT,
 } from "@/lib/workspace/boot/windowBootState";
 import {
 	RESULTS_TODAY_FOLD_KEY,
@@ -1234,10 +1234,16 @@ describe("Work main area", () => {
 
 	it("ends the window's boot when Work is what it opens on", async () => {
 		resetWindowBootForTest();
-		render(<WorkMain />);
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		});
-		expect(windowContentPainted()).toBe(true);
+		const heard = vi.fn();
+		document.addEventListener(WINDOW_CONTENT_PAINTED_EVENT, heard);
+		try {
+			render(<WorkMain />);
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			});
+			expect(heard).toHaveBeenCalledOnce();
+		} finally {
+			document.removeEventListener(WINDOW_CONTENT_PAINTED_EVENT, heard);
+		}
 	});
 });

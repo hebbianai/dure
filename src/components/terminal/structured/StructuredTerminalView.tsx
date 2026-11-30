@@ -84,7 +84,6 @@ export function StructuredTerminalView({
 	inputDisabled = false,
 	paneApi,
 	presentationRole = "ungated",
-	ensure,
 	onSplit,
 	onRemoteManagedStarted,
 	onProviderConversationIdentity,
@@ -189,9 +188,6 @@ export function StructuredTerminalView({
 	const attachmentLifecycle = useStructuredTerminalAttachmentLifecycle({
 		surfaceId,
 		panelId: paneApi?.id,
-		ensure,
-		containerRef,
-		surfaceBox,
 		renderer: canvasRenderer,
 		fontFamily: resolvedFontFamily,
 		fontSize,
@@ -202,7 +198,6 @@ export function StructuredTerminalView({
 		resetResizePresentation,
 	});
 	const {
-		prepareAttach,
 		onAttached,
 		onAttachmentRetired,
 		recordTerminalAttachPhase,
@@ -260,7 +255,6 @@ export function StructuredTerminalView({
 		presentationRole,
 		hasRetainedInteraction,
 		recoveryAdmission,
-		prepareAttach,
 		onAttachPhase: recordTerminalAttachPhase,
 		onAttached,
 		onEvent: onTerminalEvent,

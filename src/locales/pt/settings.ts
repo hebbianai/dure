@@ -480,7 +480,6 @@ export const settings: Record<string, string> = {
 	"settings.notifications.appIconBadge.title": "Indicador no Dock",
 	"settings.notifications.appIconBadge.desc": "Mostra no ícone do Dure no Dock quantos agentes precisam de atenção, mesmo com as notificações desativadas.",
 	"settings.providers.capability.resumeById": "Retomar uma conversa",
-	"settings.appearance.scheme.import.readFailed": "Não foi possível ler o arquivo",
 	"settings.appearance.scheme.import.readFailedCheckPath": "Não foi possível ler o arquivo — verifique o caminho",
 	"settings.general.minimap.desc": "Exibe uma visão geral em minimapa ao editar arquivos.",
 	"settings.appearance.scheme.import.tooLarge": "O arquivo é muito grande (máximo de 64KB)",

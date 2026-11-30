@@ -549,6 +549,24 @@ describe("the chat view", () => {
     expect(options.openTerminal).toHaveBeenCalled();
   });
 
+  it("sends after a turn that ended on a provider error, and still says the agent reported it", async () => {
+    const { options, container } = open();
+    controller?.observe(runtime({ attention: "error", attentionId: "attention-7" }));
+    controller?.setVisible(true);
+    await flush();
+    const attention = container.querySelector<HTMLElement>(".chat__attention");
+    expect(attention?.hidden).toBe(false);
+    expect(attention?.textContent).toContain(t("chat.attention.error"));
+
+    type(container, "retry");
+    await flush();
+    expect(options.send).toHaveBeenCalledWith("retry", {
+      terminalEpoch: "terminal-2",
+      conversationId: "conversation-1",
+    });
+    expect(container.querySelector(".chat__row--sent")?.textContent).toContain("retry");
+  });
+
   it("shows a pending approval with what it asks, and answers it once", async () => {
     const answers: ((answer: AgentPromptAnswer | undefined) => void)[] = [];
     const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(

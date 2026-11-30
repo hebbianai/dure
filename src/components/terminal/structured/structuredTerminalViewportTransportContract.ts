@@ -163,7 +163,6 @@ export interface UseStructuredTerminalViewportTransportOptions {
 	readonly presentationRole: TerminalPresentationRole;
 	readonly hasRetainedInteraction: () => boolean;
 	readonly recoveryAdmission?: StructuredTerminalRecoveryAdmission;
-	readonly prepareAttach?: () => Promise<unknown>;
 	readonly onAttachPhase?: (event: TerminalAttachTimingEvent) => void;
 	readonly onAttached: (attachmentId: string) => void;
 	readonly onEvent: (

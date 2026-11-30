@@ -179,7 +179,6 @@ if (controlPlaneSource) {
         join(repositoryRoot, "crates", "dure-app", "Cargo.toml"),
         "--package",
         "dure-control-plane",
-        ...(development ? ["--features", "browser-development"] : []),
       ],
     );
     execFileSync(build.command, build.args, {

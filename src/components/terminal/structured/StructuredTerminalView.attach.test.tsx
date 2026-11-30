@@ -4,7 +4,6 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
 import { t } from "@/lib/i18n";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { useStore } from "@/store";
 import {
@@ -687,45 +686,6 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(onRemoteManagedStarted).toHaveBeenCalledExactlyOnceWith(
 			remoteManagedStartedMarker,
 		);
-	});
-
-	it("prepares the exact managed session before opening its terminal stream", async () => {
-		const calls: string[] = [];
-		const ensure = vi.fn(async () => {
-			calls.push("prepare");
-		});
-		mocks.attach.mockImplementation(async () => {
-			calls.push("attach");
-			return attachReceipt();
-		});
-
-		renderTerminalView({ ensure });
-
-		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
-		expect(ensure).toHaveBeenCalledOnce();
-		expect(calls).toEqual(["prepare", "attach"]);
-	});
-
-	it("keeps retrying a retry-same backend preparation until the existing service recovers", async () => {
-		const ensure = vi.fn(async () => {
-			if (ensure.mock.calls.length <= 2) {
-				throw new DureBackendRequestError(
-					"agent_runtime_native_rehost_unavailable",
-					"credential registry is temporarily unavailable",
-					{ kind: "operation", disposition: "retry_same" },
-				);
-			}
-		});
-		mocks.attach.mockResolvedValue(attachReceipt());
-		const view = renderTerminalView({ ensure });
-
-		await waitFor(() => expect(ensure).toHaveBeenCalledTimes(3), {
-			timeout: 3_000,
-		});
-		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
-		expect(
-			view.queryByText(/credential registry is temporarily unavailable/),
-		).toBeNull();
 	});
 
 	it("recovers a Host close that declares reconnect under a non-transport code", async () => {

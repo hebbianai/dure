@@ -50,7 +50,7 @@ if (scenario !== "terminal-dialog") {
 // What the stand-in API answers, step by step, and what the probe sends and
 // looks for in the Work detail. The first turn takes a message sent while it
 // works and answers it; the second asks to run a command, which Claude Code
-// asks the person to approve.
+// asks the person to approve. A scenario runs its own part instead.
 const read = (file) => ({ name: "Read", input: { file_path: path.join(project, file) } });
 writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringify({
   project,
@@ -72,6 +72,13 @@ writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringif
     text: "Running the build script.",
     typed: "skip it and keep going",
     done: "The build script ran.",
+  },
+  // The turn-failure scenario: the first turn's connection drops, the person
+  // asks again from the composer, and the agent answers.
+  failure: {
+    prompt: "Summarize what the README says about releases.",
+    retry: "The connection is back. Try that again.",
+    answer: "Releases run scripts/release.sh, which builds, tags and uploads the archive.",
   },
   ...(scenario ? { scenario } : {}),
 }), { mode: 0o600 });

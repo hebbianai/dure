@@ -5,6 +5,7 @@ import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
+import { sessionExitedError } from "./send-target-exited.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
 
@@ -53,7 +54,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   const report = await querySession({ action: "show", ...target, backend, hmuxCommand });
   const live = report.session;
   // An exited Session keeps its exact generation but can no longer resolve a message context.
-  if (!report.error && live?.liveness?.state === "exited") throw Object.assign(new Error(`Session ${live.sessionId} has exited. Nothing was sent.`), { code: "dure_send_session_exited", sessionId: live.sessionId });
+  if (!report.error && live?.liveness?.state === "exited") throw sessionExitedError(live.sessionId);
   if (report.error || !live?.liveness?.exactGeneration || live.runtime?.sessionClass !== "managed") throw new Error("Tracked send requires an observable exact managed Session. Nothing was sent.");
   const session = { sessionId: live.sessionId, workspaceId: live.workspaceId, providerId: live.provider.id, ...live.runtime.generation };
   let context;
