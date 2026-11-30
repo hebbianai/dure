@@ -11,6 +11,9 @@ type StoreState = ReturnType<typeof useStore.getState>;
 
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 5 * 60_000;
+/** How long a subscription must stay open before its failures are forgiven:
+ * a link that drops right after each open keeps backing off. */
+export const BACKEND_FEED_STABLE_MS = 30_000;
 
 interface BackendFeedSubscription {
 	close(): Promise<void>;
@@ -49,8 +52,11 @@ function watchProfile<Event extends { kind: string }>(
 	let failures = 0;
 	let attempt = 0;
 	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	let stableTimer: ReturnType<typeof setTimeout> | undefined;
 	let subscription: BackendFeedSubscription | undefined;
 	const release = () => {
+		clearTimeout(stableTimer);
+		stableTimer = undefined;
 		const closing = subscription;
 		subscription = undefined;
 		void closing?.close().catch(() => {});
@@ -96,7 +102,10 @@ function watchProfile<Event extends { kind: string }>(
 				return;
 			}
 			subscription = opened;
-			failures = 0;
+			stableTimer = setTimeout(() => {
+				stableTimer = undefined;
+				if (isCurrent()) failures = 0;
+			}, BACKEND_FEED_STABLE_MS);
 			feed.opened?.(profileId);
 		} catch {
 			if (isCurrent()) fail();

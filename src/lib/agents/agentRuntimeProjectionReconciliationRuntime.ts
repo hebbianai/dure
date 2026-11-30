@@ -20,6 +20,7 @@ import {
 import type { HmuxControlPlaneCensus, HmuxSessionSummary } from "@/lib/ipc";
 import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { assertExactDureBackendProjectTarget } from "@/lib/ipc/dureBackendRoute";
+import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -64,9 +65,10 @@ interface ActiveReconciliation {
  * - `settled`: projected, adopted, or nothing for this window to change.
  * - `unchanged`: the backend still names the source this window shows.
  * - `pending`: the backend is still transitioning, or a successor is pending.
- * Only `settled` ends the evidence early; a final `pending` stays unhandled so
- * equal evidence can ask again. */
-type ReconciliationRead = "settled" | "unchanged" | "pending";
+ * - `failed`: the read itself failed, such as a busy backend or transport.
+ * A final `settled` or `unchanged` handles the evidence; a final `pending` or
+ * `failed` leaves it unhandled so equal evidence can ask again. */
+type ReconciliationRead = "settled" | "unchanged" | "pending" | "failed";
 
 interface HandledEvidence {
 	readonly sourceKey: string;
@@ -97,17 +99,24 @@ const defaultDependencies: AgentRuntimeProjectionReconciliationDependencies = {
 };
 
 const PASSIVE_RUNTIME_INSPECTION_LIMIT = 8;
-/** Waits before each reread of an unsettled read, by who saw the evidence.
- * Another client publishes a native rehost only after the source Host exited
- * and the replacement launched (the CLI's `dure hmux rehost`), so a read
- * taken on Hmux's evidence can still name the retired source: about 60 s of
- * rereads. A backend announcement follows its commit. */
-const UNSETTLED_REREAD_DELAYS_MS: Record<
+/** Reads of one backend profile in flight at once. A resync asks for every
+ * Agent of a backend; the backend admits only a few requests at a time and
+ * an SSH profile opens a connection per overlapping read. */
+const PROFILE_READ_LIMIT = 4;
+/** Waits before each reread of an unsettled read: about 60 s in all. */
+const UNSETTLED_REREAD_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+/** Which reads are read again, by who saw the evidence. Another client
+ * publishes a native rehost only after the source Host exited and the
+ * replacement launched (the CLI's `dure hmux rehost`), so a read on Hmux's
+ * evidence can still name the retired source; a failed one is asked again by
+ * Hmux's next evidence. A backend announcement follows its commit, so its
+ * answer is final, but it is sent once: a read that failed is read again. */
+const REREAD_OUTCOMES: Record<
 	AgentRuntimeProjectionEvidenceOrigin,
-	readonly number[]
+	ReadonlySet<ReconciliationRead>
 > = {
-	hmux: [1_000, 2_000, 4_000, 8_000, 15_000, 30_000],
-	backend: [],
+	hmux: new Set(["unchanged", "pending"]),
+	backend: new Set(["failed"]),
 };
 
 function sourceForAgent(
@@ -293,15 +302,16 @@ function isCurrentNativeProjection(
  * census and semantic observer, and the backend's runtime change feed,
  * schedule an inspection. An unmanaged backend can adopt an already completed
  * Hmux successor; it cannot launch a replacement. Existing backend state
- * remains authoritative and uses the shared store projector. A read on Hmux's
- * evidence that leaves the suspect source in place is read again on a bounded
- * schedule: another client may not have published its successor yet. */
+ * remains authoritative and uses the shared store projector. Reads of one
+ * backend profile wait their turn; an unsettled read is read again on a
+ * bounded schedule, as `REREAD_OUTCOMES` says for its evidence. */
 export function installAgentRuntimeProjectionReconciliationRuntime(
 	dependencies: AgentRuntimeProjectionReconciliationDependencies = defaultDependencies,
 ): AgentRuntimeProjectionReconciler {
 	let disposed = false;
 	const active = new Map<string, ActiveReconciliation>();
 	const handledEvidence = new Map<string, HandledEvidence>();
+	const profileReads = createKeyedConcurrencyLimit(PROFILE_READ_LIMIT);
 
 	const isCurrent = (source: ProjectionSource) =>
 		!disposed &&
@@ -356,13 +366,17 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 		reconciliation: ActiveReconciliation,
 		attempt: number,
 	) => {
-		void readOnce(source)
+		let failure: unknown;
+		void profileReads(source.backendProfileId, () => readOnce(source))
+			.catch((error): ReconciliationRead => {
+				failure = error;
+				return "failed";
+			})
 			.then((outcome) => {
 				if (active.get(source.key) !== reconciliation) return;
-				const delay =
-					UNSETTLED_REREAD_DELAYS_MS[reconciliation.hint.origin][attempt];
+				const delay = UNSETTLED_REREAD_DELAYS_MS[attempt];
 				if (
-					outcome !== "settled" &&
+					REREAD_OUTCOMES[reconciliation.hint.origin].has(outcome) &&
 					delay !== undefined &&
 					reconciliation.pending === undefined &&
 					isCurrent(source)
@@ -377,16 +391,14 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 					}, delay);
 					return;
 				}
-				if (outcome !== "pending") {
+				if (outcome === "failed") {
+					if (isCurrent(source)) dependencies.warn(failure);
+				} else if (outcome !== "pending") {
 					handledEvidence.set(source.agentId, {
 						sourceKey: source.key,
 						evidence: reconciliation.hint.evidence,
 					});
 				}
-				finish(source, reconciliation);
-			})
-			.catch((error) => {
-				if (!disposed && isCurrent(source)) dependencies.warn(error);
 				finish(source, reconciliation);
 			});
 	};

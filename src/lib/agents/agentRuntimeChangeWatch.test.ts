@@ -1,13 +1,22 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
-import type { AgentRuntimeProjectionRefreshHintV1 } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
+import {
+	type AgentRuntimeProjectionRefreshHintV1,
+	installAgentRuntimeProjectionReconciliationRuntime,
+} from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
 import {
 	backendFeedRetryDelayMs,
 	type SubscribeBackendFeed,
 } from "@/lib/agents/backendProfileFeedWatch";
+import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import type { DureAgentRuntimeChangeEventV1 } from "@/lib/ipc/dureAgentRuntimeChanges";
 import { useStore } from "@/store";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import {
+	agentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent, Project } from "@/types";
 
 const project: Project = {
@@ -160,4 +169,111 @@ it("watches only the backends of Agents the reconciler reads", async () => {
 	useStore.setState({ agents: [nativeAgent("agent-1")] });
 	await flush();
 	expect(subscribe).toHaveBeenCalledWith("local", expect.any(Function));
+});
+
+/** What the backend committed for an Agent another client rehosted: the
+ * same Agent on a new Session. */
+function rehostedOnBackend(
+	agentId: string,
+): Extract<DureAgentRuntimeInspectResultV1, { state: "stable" }> {
+	const routeAuthority = testDureBackendRouteAuthority(
+		"backend-1",
+		"generation-1",
+	);
+	return {
+		state: "stable",
+		backend: routeAuthority.backend,
+		backendProfileId: "local",
+		routeAuthority,
+		agentId,
+		selectionRevision: 2,
+		providerId: "codex",
+		executionProfile: { kind: "provider_default" },
+		providerConversationRef: null,
+		interactionProfile: "native_cli",
+		sessionId: `rehosted-${agentId}`,
+		workspaceId: `workspace-${agentId}`,
+		launchIdempotencyKey: null,
+		stopFence: stopFenceFixture({ terminalEpoch: `rehosted-${agentId}` }),
+		launchSelection: { model: null, effort: null, permissionMode: "default" },
+	};
+}
+
+/** A backend that admits 16 reads at a time, as the control plane does, and
+ * refuses the rest as busy; `refuseFirst` also refuses an Agent's first read. */
+function busyBackend(refuseFirst: (agentId: string) => boolean = () => false) {
+	let inFlight = 0;
+	let mostInFlight = 0;
+	const reads = new Map<string, number>();
+	const inspect = vi.fn(async ({ agentId }: { agentId: string }) => {
+		inFlight += 1;
+		mostInFlight = Math.max(mostInFlight, inFlight);
+		const attempt = (reads.get(agentId) ?? 0) + 1;
+		reads.set(agentId, attempt);
+		try {
+			await new Promise((done) => setTimeout(done, 5));
+			if (inFlight > 16 || (attempt === 1 && refuseFirst(agentId))) {
+				throw new Error("backend_busy");
+			}
+			return rehostedOnBackend(agentId);
+		} finally {
+			inFlight -= 1;
+		}
+	});
+	return { inspect, mostInFlight: () => mostInFlight, reads };
+}
+
+async function resyncFortyAgents(backend: ReturnType<typeof busyBackend>) {
+	const agents = Array.from({ length: 40 }, (_, index) =>
+		nativeAgent(`agent-${index + 1}`),
+	);
+	useStore.setState({ agents });
+	const project = vi.fn();
+	const warn = vi.fn();
+	const reconciler = installAgentRuntimeProjectionReconciliationRuntime({
+		subscribeCensus: () => () => undefined,
+		snapshot: () => useStore.getState(),
+		inspect: backend.inspect,
+		project,
+		convergeUnmanaged: vi.fn(),
+		warn,
+	});
+	cleanups.push(reconciler.stop);
+	const { feeds } = (() => {
+		const backends = fakeBackends();
+		cleanups.push(
+			installAgentRuntimeChangeWatch(reconciler.request, backends.subscribe),
+		);
+		return backends;
+	})();
+	await flush();
+	// The backend restarted: every Agent it holds may have changed.
+	feeds.get("local")?.emit({ kind: "resync" });
+	await vi.runAllTimersAsync();
+	return { agents, project, warn };
+}
+
+it("settles all 40 Agents of a resync without overrunning the backend", async () => {
+	const backend = busyBackend();
+	const { agents, project, warn } = await resyncFortyAgents(backend);
+
+	expect(backend.mostInFlight()).toBeLessThanOrEqual(4);
+	expect(warn).not.toHaveBeenCalled();
+	expect(project.mock.calls.map(([agentId]) => agentId).sort()).toEqual(
+		agents.map((agent) => agent.id).sort(),
+	);
+});
+
+it("reads a refused backend announcement again until its Agent settles", async () => {
+	const refused = (agentId: string) => Number(agentId.split("-")[1]) % 3 === 0;
+	const backend = busyBackend(refused);
+	const { agents, project, warn } = await resyncFortyAgents(backend);
+
+	expect(warn).not.toHaveBeenCalled();
+	expect(project.mock.calls.map(([agentId]) => agentId).sort()).toEqual(
+		agents.map((agent) => agent.id).sort(),
+	);
+	for (const agent of agents) {
+		expect(backend.reads.get(agent.id)).toBe(refused(agent.id) ? 2 : 1);
+	}
 });
