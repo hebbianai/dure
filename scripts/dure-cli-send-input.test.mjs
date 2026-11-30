@@ -16,7 +16,7 @@ afterEach(async () => {
 
 const structuredProfile = { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "interaction-1" };
 
-async function fixture({ refused = false, refusal = { code: "stale_generation", message: "stale_generation" }, structured = false, wrongReceipt = false, panelId = "agent:agent-1", lostResponse = false, omitPaneId = false, inputPatch = {}, appCapabilities = ["hmux.input.draft_guard_v1"], unguardedHost = false } = {}) {
+async function fixture({ refused = false, refusal = { code: "stale_generation", message: "stale_generation" }, structured = false, wrongReceipt = false, panelId = "agent:agent-1", lostResponse = false, omitPaneId = false, inputPatch = {}, appCapabilities = ["hmux.input.draft_guard_v1"], unguardedHost = false, otherAgents = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-input-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const requests = [];
@@ -56,7 +56,7 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
     ...(structured ? { interactionProfile: structuredProfile } : {
       runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local",
         sessionId: "session-1", workspaceId: "workspace-1" },
-    }) }]);
+    }) }, ...otherAgents]);
   const runCommand = (command, args, stdin = "") => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, command, ...args], {
       env: { PATH: process.env.PATH, HOME: root, DURE_HOME: root,
@@ -175,6 +175,19 @@ describe("scriptable dure send input", () => {
     expect(result.code).not.toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("stale_generation");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("names the registration a chat Agent whose provider exited matched, and Agents with similar names", async () => {
+    const { run, requests } = await fixture({ structured: true, refused: true,
+      refusal: { code: "hmux_input_failed", message: "agent_chat_provider_exited" },
+      otherAgents: [{ id: "agent-2", name: "worker", project: "relay", sessionId: "session-2" },
+        { id: "agent-3", name: "docs", project: "fixture", sessionId: "session-3" }] });
+    const result = await run(["fixture/worker", "hello"]);
+    expect(result).toMatchObject({ code: 1, stdout: "", stderr:
+      "fixture/worker matched Session session-1, which has exited. Nothing was sent.\n" +
+      "Agents with similar names: relay/worker\n" +
+      "Find a live Agent with: dure ls --alive\n" });
     expect(requests).toHaveLength(1);
   });
 

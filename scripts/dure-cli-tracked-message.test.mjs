@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { sendTrackedMessage, readMessageTracking, queryTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
-import { formatDelivery, trackedSendFailureMessage } from "../cli/lib/send-command.mjs";
+import { formatDelivery } from "../cli/lib/send-command.mjs";
+import { sendFailureMessage, sessionExitedError } from "../cli/lib/send-target-exited.mjs";
 import { deferredWake } from "../cli/lib/deferred-wake.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 const roots = [];
@@ -111,13 +112,15 @@ test("an exited target names Agents with similar names and the live listing", ()
   const agent = (id, name, sessionId) => ({ id, name, project: "app", sessionId });
   const target = agent("1", "android-release", "session-1");
   const registry = { agents: [target, agent("2", "android-release-2", "session-2"), agent("3", "docs", "session-3"), agent("4", "ios-release", "session-4")] };
-  const error = Object.assign(new Error("exited"), { code: "dure_send_session_exited", sessionId: "session-1" });
-  const message = trackedSendFailureMessage(error, registry, target);
-  expect(message).toContain("android-release has exited (Session session-1). Nothing was sent.");
+  const error = sessionExitedError("session-1");
+  const message = sendFailureMessage(error, registry, target);
+  expect(message).toContain("app/android-release matched Session session-1, which has exited. Nothing was sent.");
   expect(message).toContain("app/android-release-2, app/ios-release");
   expect(message).not.toContain("docs");
   expect(message).toContain("dure ls --alive");
-  expect(trackedSendFailureMessage(new Error("other failure"), registry, target)).toBe("other failure");
+  expect(sendFailureMessage(error, registry, "session-1")).toBe(
+    "Session session-1 has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive");
+  expect(sendFailureMessage(new Error("other failure"), registry, target)).toBe("other failure");
 });
 
 test("a deferred wake explains why no prompt was written, without implying a resend", () => {

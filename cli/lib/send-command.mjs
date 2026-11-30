@@ -4,6 +4,7 @@ import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
+import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -37,6 +38,9 @@ Use --workspace to disambiguate. Remote input requires a registered Agent.
 When a local Agent's registered Session has exited after a restart or account switch,
 send asks the backend for the Agent's current Session and delivers there once; a note on
 stderr names both Sessions and --json reports the Session used in target.
+Without a current Session, or when a chat Agent's provider has exited, nothing is sent
+and the error names the registration and the exited Session the name matched; it does
+not show whether an Agent with that name runs elsewhere.
 Messages after the recipient may include literal --help or -h text.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
@@ -254,28 +258,6 @@ function printDelivery(agent, input, opts) {
   process.stdout.write(formatDelivery(agent, input, opts));
 }
 
-function nameWords(name) {
-  return String(name).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1);
-}
-
-/** Tracked-send failures are expected outcomes, so they print without a stack.
- * Names suggest where to resend; they do not prove the suggested Agent is alive. */
-export function trackedSendFailureMessage(error, registry, agent) {
-  const message = error instanceof Error ? error.message : String(error);
-  if (error?.code !== "dure_send_session_exited") return message;
-  const name = typeof agent === "string" ? agent : agentDisplayName(agent);
-  const words = new Set(nameWords(name));
-  const similar = (registry?.agents ?? []).filter((candidate) =>
-    candidate !== agent && candidate.sessionId !== error.sessionId &&
-    nameWords(agentDisplayName(candidate)).some((word) => words.has(word)))
-    .slice(0, 5).map((candidate) => `${candidate.project}/${agentDisplayName(candidate)}`);
-  return [
-    `${name} has exited (Session ${error.sessionId}). Nothing was sent.`,
-    ...(similar.length ? [`Agents with similar names: ${similar.join(", ")}`] : []),
-    "Find a live Agent with: dure ls --alive",
-  ].join("\n");
-}
-
 /** Whether a send goes through the durable inbox: an explicit --track, or a
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
@@ -300,8 +282,6 @@ async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery })
   return { inbox: true };
 }
 
-const SESSION_EXITED = "dure_send_session_exited";
-
 /** After a restart or account switch the app-written registry can still name
  * the exited predecessor until a running app re-projects it. Only a send that
  * the registered Session refused as exited, with nothing written, asks the
@@ -309,7 +289,7 @@ const SESSION_EXITED = "dure_send_session_exited";
  * bindings and idempotent broker input never follow; a failed lookup keeps
  * the original error. */
 async function successorAfterExit(error, agent, opts, findSuccessor) {
-  if (error?.code !== SESSION_EXITED || typeof agent === "string" ||
+  if (!isSessionExited(error) || typeof agent === "string" ||
     opts.idempotencyKey !== undefined || !findSuccessor) {
     return null;
   }
@@ -404,12 +384,12 @@ export async function runSendCommand(
       input = await sendTracked(agent, text, opts);
     } catch (error) {
       const successor = await successorAfterExit(error, agent, opts, findSuccessor);
-      if (!successor) return fail(trackedSendFailureMessage(error, registry, agent));
+      if (!successor) return fail(sendFailureMessage(error, registry, agent));
       // A tracked message stays a durable message with its tracking file.
       try {
         input = await sendTracked(successor.sessionId, text, { ...opts, workspace: successor.workspaceId });
       } catch (successorError) {
-        return fail(trackedSendFailureMessage(successorError, registry, successor.sessionId));
+        return fail(sendFailureMessage(successorError, registry, successor.sessionId));
       }
     }
     printDelivery(typeof agent === "string" ? { name: agent } : agent, input, opts);
@@ -440,7 +420,7 @@ export async function runSendCommand(
   } catch (error) {
     const successor = await successorAfterExit(error, agent, opts, findSuccessor);
     if (!successor) {
-      if (error?.code === SESSION_EXITED) return fail(error.message);
+      if (isSessionExited(error)) return fail(sendFailureMessage(error, registry, agent));
       throw error;
     }
     // The exact-Session path derives the input fence from the successor
@@ -474,7 +454,7 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, resolv
   try {
     input = await send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard);
   } catch (error) {
-    if (error?.code === SESSION_EXITED) return fail(error.message);
+    if (isSessionExited(error)) return fail(sendFailureMessage(error, registry, agent));
     throw error;
   }
   warnUnguarded("dure enter", agent, input, guard.draftGuard);
