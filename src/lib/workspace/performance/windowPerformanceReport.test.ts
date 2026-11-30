@@ -21,7 +21,7 @@ import {
 	paneDragPerformance,
 } from "./paneDragPerformance";
 import {
-	emptyStructuredTerminalPresentationSnapshot,
+	StructuredTerminalPresentationPerformanceTracker,
 	type TerminalPresentationRole,
 } from "./structuredTerminalPresentationPerformance";
 import { WINDOW_PERFORMANCE_SCHEMA_VERSION } from "./windowPerformanceDiagnostics";
@@ -43,7 +43,8 @@ function sample(
 	terminalModelBytes: number,
 	presentationRole: TerminalPresentationRole = "background",
 ): WindowPerformanceDiagnostics {
-	const terminalPresentation = emptyStructuredTerminalPresentationSnapshot();
+	const terminalPresentation =
+		new StructuredTerminalPresentationPerformanceTracker().snapshot();
 	if (terminalModelBytes > 0) {
 		terminalPresentation.total = { commits: 2, totalMs: 5, maxMs: 3 };
 		terminalPresentation.byRole[presentationRole] = {

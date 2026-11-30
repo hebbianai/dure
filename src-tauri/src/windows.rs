@@ -156,15 +156,6 @@ fn run_shell(command: String) -> crate::gitx::ExecOut {
 }
 
 #[tauri::command(async)]
-fn write_text_file(path: String, content: String) -> Result<(), String> {
-    let path = std::path::Path::new(&path);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    std::fs::write(path, content).map_err(|error| error.to_string())
-}
-
-#[tauri::command(async)]
 fn read_file(path: String, max_bytes: Option<u64>) -> Result<crate::files::FileContent, String> {
     crate::files::read_local(&path, max_bytes)
 }
@@ -384,7 +375,6 @@ pub fn run() {
             system_resources,
             volume_space,
             run_shell,
-            write_text_file,
             read_file,
             write_file,
             find_file_candidates,

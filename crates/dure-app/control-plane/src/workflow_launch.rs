@@ -1531,7 +1531,7 @@ fn prompt_failure(
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod prompt_delivery_integration_tests {
     use super::*;
     use crate::fixture_executable::write_fixture_executable;

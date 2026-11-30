@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dure_control_plane::browser_engine::{NativeBrowserEngineConfig, runtime::BrowserRuntime};
 use hmux_session_protocol::browser_resource::*;

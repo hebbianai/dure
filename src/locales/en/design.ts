@@ -14,7 +14,6 @@ export const designEnglishTranslations: Record<string, string> = {
 	"design.pinpoint.openMyApp": "Open my app and pinpoint…",
 	"design.browser.title": "Pick an element in my app",
 	"design.capture.target.noRecentConversation": "Check the target — no recent conversation",
-	"design.capture.target.lastAgent": "Sending to the agent you last talked to",
 	"design.capture.redesignAsMockup": "Redesign as mockup",
 	"design.mockupReview.title": "Mockup review",
 	"design.prompt.viewport": "viewport",

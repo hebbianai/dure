@@ -153,15 +153,6 @@ impl LayoutState {
             .unwrap_or_default()
     }
 
-    /// 이 세션이 사이드바 어디에 있는지. 없으면 사이드바에 없는 세션이다.
-    #[must_use]
-    pub fn placement_of(&self, session_id: &str) -> Option<SessionPlacement> {
-        self.layout
-            .lock()
-            .ok()
-            .and_then(|layout| layout.placements.get(session_id).cloned())
-    }
-
     /// The chat-owned agent the sidebar listed under this id, if any.
     #[must_use]
     pub fn chat_agent(&self, agent_id: &str) -> Option<ChatAgent> {
@@ -246,7 +237,7 @@ mod tests {
         layout.placements.insert("session".into(), seat);
         state.set(layout);
         assert_eq!(state.to_catalog_layout(), before);
-        assert!(state.placement_of("session").unwrap().presentation.is_some());
+        assert!(state.get().placements["session"].presentation.is_some());
     }
 
     fn placement(desktop: &str, project: &str, order: u32) -> SessionPlacement {
@@ -269,8 +260,8 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            state.placement_of("s-1"),
-            Some(placement("Workspace", "agent-ide", 0))
+            state.get().placements.get("s-1"),
+            Some(&placement("Workspace", "agent-ide", 0))
         );
     }
 
@@ -355,7 +346,7 @@ mod tests {
     fn a_session_the_sidebar_never_placed_has_no_seat() {
         let state = LayoutState::default();
         state.set(SidebarLayout::default());
-        assert_eq!(state.placement_of("s-unknown"), None);
+        assert_eq!(state.get().placements.get("s-unknown"), None);
     }
 
     /// 화면이 다시 내려보내면 통째로 갈린다. 합치지 않는 이유: 사이드바에서 지운
@@ -373,7 +364,7 @@ mod tests {
             desktop_order: vec!["Onchain".to_string()],
             ..Default::default()
         });
-        assert_eq!(state.placement_of("s-1"), None);
+        assert_eq!(state.get().placements.get("s-1"), None);
         assert_eq!(state.get().desktop_order, vec!["Onchain".to_string()]);
     }
 }

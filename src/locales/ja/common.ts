@@ -143,6 +143,5 @@ export const common: Record<string, string> = {
 	"common.worktree": "ワークツリー",
 	"common.removeAgent": "エージェントを削除",
 	"common.restarting": "再起動中…",
-	"common.cleanup.summary": "整理可能 {n} 個 ・保護中 {m} 個",
 	"common.on": "オン",
 };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { admitTerminalPresentation } from "@/lib/terminal/presentation/terminalPresentationQueue";
 import type { WorkspacePerformanceSnapshot } from "@/lib/workspace/performance/workspacePerformance";
-import { emptyStructuredTerminalPresentationSnapshot } from "@/lib/workspace/performance/structuredTerminalPresentationPerformance";
+import { StructuredTerminalPresentationPerformanceTracker } from "@/lib/workspace/performance/structuredTerminalPresentationPerformance";
 import { workspacePerformanceQuiescence } from "./quiescence";
 
 function snapshot(
@@ -24,7 +24,7 @@ function snapshot(
 			hmuxObservers: 15,
 		},
 		render: null,
-		terminalPresentation: emptyStructuredTerminalPresentationSnapshot(),
+		terminalPresentation: new StructuredTerminalPresentationPerformanceTracker().snapshot(),
 		...overrides,
 	};
 }

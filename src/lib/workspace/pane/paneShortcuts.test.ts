@@ -3,7 +3,7 @@
 import { createDockview, type DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
-import { applyPendingPanelFocus, peekPendingPanelFocus } from "@/lib/workspace/dock/panelFocusHandoff";
+import { applyPendingPanelFocus } from "@/lib/workspace/dock/panelFocusHandoff";
 import {
 	registerDockview,
 	unregisterDockview,
@@ -387,7 +387,6 @@ describe("pane focus shortcuts across Spaces", () => {
 
 		expect(useStore.getState().activeSpaceId).toBe(nextId);
 		expect(event.defaultPrevented).toBe(true);
-		expect(peekPendingPanelFocus(nextId)).toBe("term:next-right");
 		register(nextId, next);
 		expect(applyPendingPanelFocus(nextId)).toBe(true);
 		expect(nextRight.activePanel.api.setActive).toHaveBeenCalledOnce();
@@ -432,7 +431,6 @@ describe("pane focus shortcuts across Spaces", () => {
 		expect(dispatch("ArrowLeft").defaultPrevented).toBe(true);
 
 		expect(useStore.getState().activeSpaceId).toBe(previousId);
-		expect(peekPendingPanelFocus(previousId)).toBe("term:previous-left");
 		expect(applyPendingPanelFocus(previousId)).toBe(true);
 		expect(previousLeft.activePanel.api.setActive).toHaveBeenCalledOnce();
 		expect(previousRight.activePanel.api.setActive).not.toHaveBeenCalled();
@@ -488,7 +486,6 @@ describe("pane focus shortcuts across Spaces", () => {
 
 		expect(dispatch("ArrowRight").defaultPrevented).toBe(true);
 		expect(useStore.getState().activeSpaceId).toBe(nextId);
-		expect(peekPendingPanelFocus(nextId)).toBe(allHidden ? undefined : nextVisible.activePanel.id);
 		if (!mounted) register(nextId, next);
 		expect(applyPendingPanelFocus(nextId)).toBe(!allHidden);
 		expect(nextVisible.activePanel.api.setActive).toHaveBeenCalledTimes(allHidden ? 0 : 1);
@@ -556,7 +553,6 @@ describe("pane focus shortcuts across Spaces", () => {
 		expect(useStore.getState().activeSpaceId).toBe(currentId);
 		expect(current.focus).toHaveBeenCalledOnce();
 		expect(currentRight.activePanel.api.setActive).toHaveBeenCalledOnce();
-		expect(peekPendingPanelFocus(nextId)).toBeUndefined();
 	});
 
 	it("does not wrap the first or last Space and leaves vertical edges unchanged", () => {
@@ -625,7 +621,6 @@ describe("pane focus shortcuts across Spaces", () => {
 
 		expect(dispatch("ArrowRight").defaultPrevented).toBe(false);
 		expect(useStore.getState().activeSpaceId).toBe(mainId);
-		expect(peekPendingPanelFocus(nextId)).toBeUndefined();
 	});
 });
 

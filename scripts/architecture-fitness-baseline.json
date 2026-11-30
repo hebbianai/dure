@@ -13,7 +13,6 @@
     "src/components/terminal/TerminalView.tsx": 4,
     "src/lib/cli/cliServer.ts": 14,
     "src/lib/scm/git.ts": 1,
-    "src/lib/hmux/hmuxConnectionDiagnostics.ts": 1,
     "src/lib/settings/notify.ts": 1,
     "src/lib/persistence/registry.ts": 1,
     "src/lib/sessions/sessionLifecycle.ts": 2,

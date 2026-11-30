@@ -44,11 +44,6 @@ export function focusPanelContent(
   return true;
 }
 
-// peek(삭제 안 함) — StrictMode 이중 마운트가 모두 적용해야 하며 setActive는 멱등.
-export function peekPendingPanelFocus(desktopId: string): string | undefined {
-  return pendingPanelFocus.get(desktopId);
-}
-
 /**
  * 대기 중인 pane을 앞으로 가져온다. 적용했으면 true.
  *

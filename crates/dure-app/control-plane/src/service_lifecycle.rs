@@ -14,7 +14,6 @@ use tokio::task::JoinSet;
 use crate::agent_runtime_transition_apply::deferred::idle;
 use crate::hub_run_record::{HubLaunch, HubRun};
 
-#[cfg(unix)]
 use crate::managed_structured_runtime;
 
 use super::{
@@ -547,7 +546,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
             Arc::clone(&store),
         ),
     );
-    #[cfg(unix)]
     let claude_runtime = match options.claude_structured_runtime.as_ref() {
         Some(runtime) => Some(
             structured_provider_composition::prepare_claude_structured_runtime(
@@ -565,7 +563,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         ),
         None => None,
     };
-    #[cfg(unix)]
     let managed_runtimes = {
         let mut runtimes = Vec::new();
         for provider in [
@@ -594,7 +591,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversation_service,
         Arc::clone(&agent_conversation_runtimes),
     ));
-    #[cfg(unix)]
     let structured_runtimes = {
         let mut registry =
             structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
@@ -617,10 +613,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         }
         Arc::new(registry)
     };
-    #[cfg(unix)]
     let structured_providers = structured_runtimes.providers();
-    #[cfg(not(unix))]
-    let structured_providers = std::collections::BTreeSet::new();
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
         &options.home,
         structured_providers,
@@ -669,9 +662,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         projects_catalog_path,
         store,
         credential_profiles,
-        #[cfg(unix)]
         claude_runtime,
-        #[cfg(unix)]
         structured_runtimes,
         agent_conversation_runtimes,
         agent_conversations,

@@ -1,108 +1,76 @@
+// The control plane trusts owner-only Unix sockets, files and process groups
+// throughout. A port to another platform belongs behind the existing
+// platform adapters, not in fallbacks here.
+#[cfg(not(unix))]
+compile_error!("dure-control-plane builds only for Unix targets");
+
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
 mod agent_conversation_activity;
 pub mod agent_conversation_api;
 mod agent_conversation_history;
 mod agent_conversation_outcome;
-#[cfg(unix)]
 mod agent_conversation_recover;
-#[cfg(unix)]
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_operation_lock;
-#[cfg(unix)]
 mod agent_runtime_api;
-#[cfg(unix)]
 mod agent_runtime_checkout;
-#[cfg(unix)]
 mod agent_runtime_close_apply;
-#[cfg(unix)]
 mod agent_runtime_native_io;
-#[cfg(unix)]
 mod agent_runtime_native_rehost;
-#[cfg(unix)]
 mod agent_runtime_projection;
-#[cfg(unix)]
 mod agent_runtime_projection_context;
-#[cfg(unix)]
 mod agent_runtime_recovery;
-#[cfg(unix)]
 mod agent_runtime_remove_apply;
-#[cfg(unix)]
 mod agent_runtime_session_lookup;
-#[cfg(unix)]
 mod agent_runtime_stop_boundary;
-#[cfg(unix)]
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
-#[cfg(unix)]
 mod agent_goal;
-#[cfg(unix)]
 mod agent_recovery;
 mod agent_spawn_apply;
 mod agent_spawn_records;
-#[cfg(unix)]
 mod agent_spawn_structured;
 mod agent_spawn_support;
 mod backend_runtime_root;
-#[cfg(unix)]
 mod backend_scope;
-#[cfg(unix)]
 pub mod browser_engine;
-#[cfg(unix)]
 mod browser_service;
 mod child_result_delivery;
 mod child_result_policy;
-#[cfg(unix)]
 pub mod claude_conversation_host;
-#[cfg(unix)]
 pub mod claude_process_relay;
-#[cfg(unix)]
 pub mod claude_sdk_host_client;
-#[cfg(unix)]
 pub mod claude_sdk_host_supervisor;
-#[cfg(unix)]
 pub mod claude_structured_runtime;
-#[cfg(unix)]
 pub mod claude_timeline_bridge;
-#[cfg(unix)]
 mod codex_app_server_protocol;
-#[cfg(unix)]
 pub mod codex_connection_driver;
-#[cfg(unix)]
 mod codex_connection_driver_protocol;
-#[cfg(unix)]
 mod codex_structured_connection;
-#[cfg(unix)]
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod fixture_executable;
 mod hmux_session_inspection;
 mod hub_run_record;
 mod interaction_wake;
-#[cfg(unix)]
 mod json_rpc_socket_client;
-#[cfg(unix)]
 pub mod managed_claude_hook;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod managed_create_recovery_test_support;
-#[cfg(unix)]
 mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
-#[cfg(unix)]
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
-#[cfg(unix)]
 pub mod opencode_connection_driver;
-#[cfg(unix)]
 mod opencode_session_client;
-#[cfg(unix)]
 mod opencode_timeline_bridge;
 mod orchestration_context_batch;
 mod orchestration_event_batch;
@@ -110,13 +78,9 @@ mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
 mod owner_write_access;
-#[cfg(unix)]
 pub mod pi_connection_driver;
-#[cfg(unix)]
 mod pi_session_client;
-#[cfg(unix)]
 mod pi_timeline_bridge;
-#[cfg(unix)]
 mod primary_checkout;
 mod private_driver_socket;
 mod private_record;
@@ -127,37 +91,29 @@ mod provider_commands;
 pub mod provider_credential_profile;
 mod provider_executable;
 mod provider_login_observation;
-#[cfg(unix)]
 mod provider_recovery_api;
-#[cfg(unix)]
 mod slack_connector;
-#[cfg(unix)]
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
 mod provider_model_catalog;
 mod provider_permission;
-#[cfg(unix)]
 mod provider_timeline_journal;
-#[cfg(unix)]
 mod provider_turn_settings;
 mod request_execution;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod service_lifecycle;
-#[cfg(unix)]
 mod structured_provider_composition;
-#[cfg(unix)]
 mod structured_provider_runtime;
 mod work_claim;
 mod workspace_git;
 
-#[cfg(unix)]
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -312,7 +268,6 @@ pub struct ServeOptions {
     pub hmux_bin: PathBuf,
     pub hmux_runtime_bin: PathBuf,
     pub hmux_discovery_root: PathBuf,
-    #[cfg(unix)]
     pub claude_structured_runtime: Option<ClaudeStructuredRuntimeOptions>,
     pub launch_executable: Option<PathBuf>,
     pub expected_generation: Option<String>,
@@ -320,7 +275,6 @@ pub struct ServeOptions {
     pub staged: bool,
 }
 
-#[cfg(unix)]
 #[derive(Clone, Debug)]
 pub struct ClaudeStructuredRuntimeOptions {
     pub node_bin: PathBuf,
@@ -724,9 +678,7 @@ struct ServiceDescriptor {
 
 struct ServiceState {
     scope_id: String,
-    #[cfg(unix)]
     browser: browser_service::BrowserService,
-    #[cfg(unix)]
     slack: slack_connector::SlackConnectorService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
@@ -743,10 +695,8 @@ struct ServiceState {
     store: Arc<SqliteDomainStore>,
     credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
-    #[cfg(unix)]
     claude_runtime:
         Option<Arc<claude_structured_runtime::ClaudeStructuredRuntimeManager<SqliteDomainStore>>>,
-    #[cfg(unix)]
     structured_runtimes: Arc<structured_provider_runtime::StructuredProviderRuntimeRegistry>,
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
@@ -1094,6 +1044,12 @@ fn valid_replacement_hmux(identity: &HmuxToolchainIdentity) -> bool {
         && decimal_identity(&identity.discovery_inode)
 }
 
+/// Whether this process's user owns the entry and nobody else has any access
+/// to it.
+fn owner_only(metadata: &fs::Metadata) -> bool {
+    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
+}
+
 fn assert_owner_directory(path: &Path) -> Result<(), ControlPlaneError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -1101,14 +1057,10 @@ fn assert_owner_directory(path: &Path) -> Result<(), ControlPlaneError> {
             "backend root must be a non-symlink directory",
         ));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            return Err(ControlPlaneError::Invalid(
-                "backend root must be owner-only",
-            ));
-        }
+    if !owner_only(&metadata) {
+        return Err(ControlPlaneError::Invalid(
+            "backend root must be owner-only",
+        ));
     }
     Ok(())
 }
@@ -1119,7 +1071,6 @@ fn ensure_backend_root(
     backend_runtime_root::ensure(home)
 }
 
-#[cfg(unix)]
 fn ensure_owner_subdirectory(parent: &Path, name: &str) -> Result<PathBuf, ControlPlaneError> {
     let path = parent.join(name);
     match fs::DirBuilder::new().mode(0o700).create(&path) {
@@ -1145,14 +1096,10 @@ fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
             "backend file must be a regular file",
         ));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            return Err(ControlPlaneError::Invalid(
-                "backend file must be owner-only",
-            ));
-        }
+    if !owner_only(&metadata) {
+        return Err(ControlPlaneError::Invalid(
+            "backend file must be owner-only",
+        ));
     }
     Ok(file)
 }
@@ -1215,8 +1162,6 @@ struct ExecutableIdentity {
 }
 
 fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, ControlPlaneError> {
-    use std::os::unix::fs::MetadataExt;
-
     if !executable.is_absolute() {
         return Err(ControlPlaneError::Invalid(
             "executable identity paths must be absolute",
@@ -1265,8 +1210,6 @@ fn resolve_hmux_toolchain_identity(
     runtime_executable: &Path,
     discovery_root: &Path,
 ) -> Result<HmuxToolchainIdentity, ControlPlaneError> {
-    use std::os::unix::fs::MetadataExt;
-
     if !discovery_root.is_absolute() {
         return Err(ControlPlaneError::Invalid(
             "Hmux discovery root must be absolute",
@@ -1303,8 +1246,6 @@ fn resolve_hmux_toolchain_identity(
 fn hmux_toolchain_metadata_matches(
     identity: &HmuxToolchainIdentity,
 ) -> Result<bool, ControlPlaneError> {
-    use std::os::unix::fs::MetadataExt;
-
     let executable_path = fs::canonicalize(&identity.executable_path)?;
     let executable = fs::metadata(&executable_path)?;
     let runtime_executable_path = fs::canonicalize(&identity.runtime_executable_path)?;
@@ -1463,8 +1404,6 @@ fn read_replacement_intent(
     root: &Path,
     source_generation: &str,
 ) -> Result<PersistedReplacementIntent, BackendDispatchError> {
-    use std::os::unix::fs::MetadataExt;
-
     let intent_directory = root.join("replacement-intents");
     let path = intent_directory.join(format!("{source_generation}.json"));
     let mut file = OpenOptions::new()
@@ -1479,12 +1418,7 @@ fn read_replacement_intent(
     let before = file
         .metadata()
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    if !before.is_file()
-        || before.uid() != unsafe { libc::geteuid() }
-        || before.mode() & 0o077 != 0
-        || before.len() == 0
-        || before.len() > 16 * 1024
-    {
+    if !before.is_file() || !owner_only(&before) || before.len() == 0 || before.len() > 16 * 1024 {
         return Err("backend_shutdown_intent_invalid".into());
     }
     let mut source = Vec::with_capacity(before.len() as usize);
@@ -1545,14 +1479,10 @@ fn assert_owner_socket(path: &Path) -> Result<(), ControlPlaneError> {
             "gateway endpoint must be a Unix socket",
         ));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            return Err(ControlPlaneError::Invalid(
-                "gateway endpoint must be owner-only",
-            ));
-        }
+    if !owner_only(&metadata) {
+        return Err(ControlPlaneError::Invalid(
+            "gateway endpoint must be owner-only",
+        ));
     }
     Ok(())
 }
@@ -1657,14 +1587,10 @@ fn assert_owner_regular_file(path: &Path) -> Result<(), ControlPlaneError> {
             "backend database must be a regular file",
         ));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            return Err(ControlPlaneError::Invalid(
-                "backend database must be owner-only",
-            ));
-        }
+    if !owner_only(&metadata) {
+        return Err(ControlPlaneError::Invalid(
+            "backend database must be owner-only",
+        ));
     }
     Ok(())
 }
@@ -2227,7 +2153,6 @@ async fn apply_agent_spawn(
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let requires_external_context = agent_spawn_apply::requires_external_context(&receipt);
-    #[cfg(unix)]
     let structured_launcher = state
         .structured_runtimes
         .resolve(&receipt.plan.request.provider_id)
@@ -2297,17 +2222,10 @@ async fn apply_agent_spawn(
                 }
             }
             AgentSpawnLaunchPlanV1::StructuredProtocol => {
-                #[cfg(unix)]
-                {
-                    let launcher = structured_launcher
-                        .as_ref()
-                        .ok_or_else(|| "agent_spawn_structured_runtime_unavailable".to_string())?;
-                    agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol { launcher }
-                }
-                #[cfg(not(unix))]
-                {
-                    return Err("agent_spawn_structured_runtime_unavailable".into());
-                }
+                let launcher = structured_launcher
+                    .as_ref()
+                    .ok_or_else(|| "agent_spawn_structured_runtime_unavailable".to_string())?;
+                agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol { launcher }
             }
         };
         Some(agent_spawn_apply::AgentSpawnExecution {
@@ -3873,11 +3791,9 @@ async fn dispatch_authorized(
     authority: BackendRequestAuthority,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    #[cfg(unix)]
     if request.operation == slack_connector::OPERATION {
         return boxed_operation(|| state.slack.dispatch(&request.body)).await;
     }
-    #[cfg(unix)]
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
@@ -3891,7 +3807,6 @@ async fn dispatch_authorized(
         return result.map_err(agent_conversation_api_error);
     }
     match request.operation.as_str() {
-        #[cfg(unix)]
         "workspace_environment.invoke" => {
             boxed_operation(|| workspace_environment::invoke(state, &request.body)).await
         }
@@ -3996,7 +3911,6 @@ async fn dispatch_authorized(
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }
-        #[cfg(unix)]
         agent_conversation_api::RECOVER_OPERATION => {
             let body: agent_conversation_recover::AgentConversationRecoverBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {
@@ -4009,7 +3923,6 @@ async fn dispatch_authorized(
                 .map_err(agent_conversation_api_error)?;
             Ok(json!({ "schemaVersion": 1, "binding": binding }))
         }
-        #[cfg(unix)]
         "dispatch.stop.preview" => {
             let body: agent_dispatch_stop_apply::DispatchStopPreviewBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {
@@ -4018,7 +3931,6 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_dispatch_stop_apply::preview(state, &request.request_id, body))
                 .await
         }
-        #[cfg(unix)]
         "dispatch.stop.apply" => {
             let body: agent_dispatch_stop_apply::DispatchStopApplyBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {
@@ -4026,7 +3938,6 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::apply(state, body)).await
         }
-        #[cfg(unix)]
         "dispatch.stop.status" => {
             let body: agent_dispatch_stop_apply::DispatchStopStatusBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {
@@ -4034,7 +3945,6 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::status(state, body)).await
         }
-        #[cfg(unix)]
         "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
@@ -4056,7 +3966,6 @@ async fn dispatch_authorized(
         | "agent_runtime.wake" => {
             boxed_operation(|| agent_runtime_api::dispatch(state, request)).await
         }
-        #[cfg(unix)]
         "claude_conversation.open" => {
             let runtime = state.claude_runtime.as_ref().ok_or_else(|| {
                 BackendDispatchError::from("claude_conversation_runtime_unavailable")
@@ -4103,7 +4012,6 @@ async fn dispatch_authorized(
                 .map_err(claude_structured_runtime_error)?;
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
-        #[cfg(unix)]
         "claude_conversation.launch" => {
             let runtime = state.claude_runtime.as_ref().ok_or_else(|| {
                 BackendDispatchError::from("claude_conversation_runtime_unavailable")
@@ -4145,7 +4053,6 @@ async fn dispatch_authorized(
             .map_err(claude_structured_runtime_error)?;
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
-        #[cfg(unix)]
         "claude_conversation.stop" => {
             let body: claude_structured_runtime::ClaudeConversationStopBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {
@@ -4378,7 +4285,6 @@ fn agent_conversation_api_error(
     }
 }
 
-#[cfg(unix)]
 fn structured_provider_runtime_error(
     error: structured_provider_runtime::StructuredProviderRuntimeErrorV1,
 ) -> BackendDispatchError {
@@ -4427,7 +4333,6 @@ fn provider_credential_profile_error(
     }
 }
 
-#[cfg(unix)]
 fn claude_structured_runtime_error(
     error: claude_structured_runtime::ClaudeStructuredRuntimeErrorV1,
 ) -> BackendDispatchError {

@@ -83,8 +83,7 @@ export interface OnboardingImportLayoutPlan {
 type OnboardingImportDraftMutationError =
 	| "desktop_pane_limit"
 	| "desktop_not_found"
-	| "pane_not_found"
-	| "invalid_split";
+	| "pane_not_found";
 
 export interface OnboardingImportDraftMutation {
 	draft: OnboardingImportDraft;
@@ -379,81 +378,6 @@ export function moveOnboardingImportPane(
 			}),
 		},
 	};
-}
-
-export function mergeOnboardingImportDesktops(
-	draft: OnboardingImportDraft,
-	sourceDesktopId: string,
-	targetDesktopId: string,
-): OnboardingImportDraftMutation {
-	if (sourceDesktopId === targetDesktopId) return { draft };
-	const source = draft.desktops.find((desktop) => desktop.id === sourceDesktopId);
-	const target = draft.desktops.find((desktop) => desktop.id === targetDesktopId);
-	if (!source || !target) return { draft, error: "desktop_not_found" };
-	if (
-		selectedPaneCount(source) + selectedPaneCount(target) >
-		ONBOARDING_IMPORT_DESKTOP_PANE_LIMIT
-	) {
-		return { draft, error: "desktop_pane_limit" };
-	}
-	const targetKeys = new Set(target.panes.map((pane) => pane.key));
-	return {
-		draft: {
-			...draft,
-			desktops: draft.desktops
-				.filter((desktop) => desktop.id !== sourceDesktopId)
-				.map((desktop) =>
-					desktop.id === targetDesktopId
-						? {
-								...desktop,
-								panes: [
-									...desktop.panes,
-									...source.panes.filter((pane) => !targetKeys.has(pane.key)),
-								],
-							}
-						: desktop,
-				),
-		},
-	};
-}
-
-export function splitOnboardingImportDesktop(
-	draft: OnboardingImportDraft,
-	sourceDesktopId: string,
-	paneKeys: readonly string[],
-	name: string,
-): OnboardingImportDraftMutation {
-	const source = draft.desktops.find((desktop) => desktop.id === sourceDesktopId);
-	if (!source) return { draft, error: "desktop_not_found" };
-	const selectedKeys = new Set(paneKeys);
-	const moved = source.panes.filter((pane) => selectedKeys.has(pane.key));
-	if (moved.length === 0 || moved.length === source.panes.length) {
-		return { draft, error: "invalid_split" };
-	}
-	const seed = `${source.id}\0${moved.map((pane) => pane.key).join("\0")}`;
-	let nextId = `import-split-${stableHash(seed)}`;
-	let suffix = 2;
-	while (draft.desktops.some((desktop) => desktop.id === nextId)) {
-		nextId = `import-split-${stableHash(seed)}-${suffix}`;
-		suffix += 1;
-	}
-	const sourceIndex = draft.desktops.findIndex(
-		(desktop) => desktop.id === sourceDesktopId,
-	);
-	const nextDesktops = [...draft.desktops];
-	nextDesktops[sourceIndex] = {
-		...source,
-		panes: source.panes.filter((pane) => !selectedKeys.has(pane.key)),
-	};
-	nextDesktops.splice(sourceIndex + 1, 0, {
-		id: nextId,
-		sourceGroupIdentity: source.sourceGroupIdentity,
-		sourceGroupName: source.sourceGroupName,
-		name,
-		included: source.included,
-		panes: moved,
-	});
-	return { draft: { ...draft, desktops: nextDesktops } };
 }
 
 export function onboardingImportDraftReady(draft: OnboardingImportDraft): boolean {

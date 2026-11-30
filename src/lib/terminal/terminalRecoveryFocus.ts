@@ -1,14 +1,3 @@
-export interface TerminalRecoveryFocusContext {
-  requested: boolean;
-  documentFocused: boolean;
-  workspaceActive: boolean;
-  paneVisible: boolean;
-  paneActive: boolean;
-  geometryVisible: boolean;
-  focusTargetAvailable: boolean;
-  focusOwnershipUnchanged: boolean;
-}
-
 export class TerminalRecoveryFocusTracker {
   private revision = 0;
 
@@ -39,24 +28,4 @@ export function installTerminalRecoveryFocusTracking(target: Document) {
   const markFocusIntent = () => terminalRecoveryFocusTracker.markFocusIntent();
   target.addEventListener("pointerdown", markFocusIntent, true);
   target.addEventListener("focusin", markFocusIntent, true);
-}
-
-/**
- * Reacquire the controller only when the same pane still owns every local
- * focus signal. This preserves input across a renderer-only recovery without
- * stealing the Hmux lease from a pane or window the user selected meanwhile.
- */
-export function shouldRestoreTerminalRecoveryFocus(
-  context: TerminalRecoveryFocusContext,
-) {
-  return (
-    context.requested &&
-    context.documentFocused &&
-    context.workspaceActive &&
-    context.paneVisible &&
-    context.paneActive &&
-    context.geometryVisible &&
-    context.focusTargetAvailable &&
-    context.focusOwnershipUnchanged
-  );
 }
