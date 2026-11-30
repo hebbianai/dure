@@ -44,7 +44,6 @@ import {
 } from "@/lib/agents/sshHostRemovalScope";
 import {
 	captureSshHostRemovalLayouts,
-	planSshHostRemoval,
 	type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
 import { t } from "@/lib/i18n";
@@ -882,12 +881,4 @@ export async function executeSshHostRemoval(
 		);
 	}
 	return plan;
-}
-
-/** Immediate non-confirmation entry point. Confirmation UIs must retain and
- * execute the plan captured when consent was armed. */
-export function removeSshHostWithResources(
-	hostId: string,
-): Promise<SshHostRemovalPlan> {
-	return executeSshHostRemoval(planSshHostRemoval(hostId));
 }

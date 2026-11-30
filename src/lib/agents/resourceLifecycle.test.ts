@@ -131,12 +131,15 @@ import {
 	AgentRemovalScopeChangedError,
 	AgentRemovalWorktreeUnsupportedError,
 	executeAgentRemoval,
+	executeSshHostRemoval,
 	prepareAgentRemoval,
   removeAgentWithResources,
   removeProjectWithResources,
-	removeSshHostWithResources,
 } from "@/lib/agents/resourceLifecycle";
-import { sshHostRemovalSessionCount } from "@/lib/agents/sshHostRemovalPlan";
+import {
+	planSshHostRemoval,
+	sshHostRemovalSessionCount,
+} from "@/lib/agents/sshHostRemovalPlan";
 import { ManagedSessionAbsentError } from "@/lib/sessions/managed/managedAgentStop";
 import {
 	type SshCommandSource,
@@ -2911,7 +2914,7 @@ describe("resource lifecycle for managed Hmux agents", () => {
 			routeAuthority: remoteRoute,
 		});
 
-		await removeSshHostWithResources(host.id);
+		await executeSshHostRemoval(planSshHostRemoval(host.id));
 
 		expect(mocks.createCanonicalStopClient).toHaveBeenCalledWith({
 			profileId: host.id,
@@ -3040,7 +3043,9 @@ describe("resource lifecycle for managed Hmux agents", () => {
 			return canonicalStopReceipt("workspace_preserved");
 		});
 
-		await expect(removeSshHostWithResources(host.id)).rejects.toMatchObject({
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(host.id)),
+		).rejects.toMatchObject({
 			code: "pane_changed",
 		});
 
@@ -3064,7 +3069,9 @@ describe("resource lifecycle for managed Hmux agents", () => {
 		};
 		useStore.setState({ agents: [], projects: [], sshHosts: [host] });
 
-		await expect(removeSshHostWithResources(host.id)).resolves.toBeDefined();
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(host.id)),
+		).resolves.toBeDefined();
 
 		expect(mocks.durableRemove).toHaveBeenCalledOnce();
 		expect(mocks.durableRemove).toHaveBeenCalledWith(

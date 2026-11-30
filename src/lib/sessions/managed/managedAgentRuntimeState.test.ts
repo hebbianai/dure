@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ManagedAgentRecoveryResult } from "@/lib/sessions/managed/managedAgentRuntimeState";
 import {
-	applyManagedAgentRecovery,
 	managedBinding,
 	managedRecoveryIdentity,
+	managedRecoverySuccessorAgent,
 } from "@/lib/sessions/managed/managedAgentRuntimeState";
 import {
 	agentFixture,
@@ -28,25 +28,6 @@ function agent(patch: Partial<Agent> = {}): Agent {
 		sessionId: "session-old",
 		started: true,
 		pendingCmd: "codex resume old",
-		pendingCredentialSwitch: {
-			schemaVersion: 1,
-			requestId: "switch-1",
-			targetCredentialId: "credential-next",
-			targetCredentialDirectory: null,
-			sourceSessionId: "session-old",
-			sourceWorkspaceId: "workspace-1",
-			sourceConversationId: "conversation-1",
-			sourceCredentialId: null,
-			sourceCreateIdempotencyKey: "create-old",
-			sourceCredentialGeneration: null,
-			sourceTerminalEpoch: "terminal-old",
-			baselineRuntimeRevision: "3",
-			baselineTurnCompletedCount: "0",
-			completionTurnCompletedCount: "1",
-			completionReason: "user_requested",
-			panelId: "agent:agent-1",
-			requestedAtMs: 1,
-		},
 		runtimeBinding: managedBindingFixture({
 			sessionId: "session-old",
 			workspaceId: "workspace-1",
@@ -126,23 +107,30 @@ describe("managed agent runtime state", () => {
 		expect(first).toEqual({ recoveryId: first.recoveryId });
 	});
 
-	it("atomically installs the fenced successor and clears predecessor-only state", () => {
-		const source = agent();
-		const other = agent({ id: "agent-2", sessionId: "session-other" });
+	it("projects the fenced successor and clears predecessor-only state", () => {
+		const source = agent({
+			skipPermissions: true,
+			credentialId: "credential-old",
+			runtimeBinding: managedBindingFixture({
+				...managedBinding(agent()),
+				credentialId: "credential-old",
+				credentialGeneration: 7,
+			}),
+		});
 		const result = recoveryResult();
-		const recovered = applyManagedAgentRecovery(
-			[source, other],
-			source,
-			result,
-		);
+		const successor = managedRecoverySuccessorAgent(source, result);
 
-		expect(recovered[1]).toBe(other);
-		expect(recovered[0]).toMatchObject({
+		expect(successor).toMatchObject({
+			id: "agent-1",
+			provider: "codex",
 			sessionId: "session-new",
 			conversationId: "conversation-1",
+			conversationIdentity: undefined,
+			accountId: null,
+			credentialId: undefined,
+			skipPermissions: false,
 			started: true,
 			pendingCmd: undefined,
-			pendingCredentialSwitch: undefined,
 			runtimeBinding: {
 				sessionId: "session-new",
 				workspaceId: "workspace-1",
@@ -150,19 +138,29 @@ describe("managed agent runtime state", () => {
 				stopFence: result.replacement.stopFence,
 			},
 		});
-		expect(
-			recovered[0]?.runtimeBinding?.runtime === "hmux_managed_v1" &&
-				recovered[0].runtimeBinding.source === "local"
-				? recovered[0].runtimeBinding.conversationIdentity
-				: "invalid binding",
-		).toBeUndefined();
+		const successorBinding = managedBinding(successor);
+		expect(successorBinding.conversationIdentity).toBeUndefined();
+		expect(successorBinding.credentialGeneration).toBeUndefined();
+		expect(successorBinding.credentialId).toBeUndefined();
+
+		const bypassed = managedRecoverySuccessorAgent(source, {
+			...result,
+			permissionMode: "bypass_approvals",
+			credentialId: "credential-new",
+		});
+		expect(bypassed).toMatchObject({
+			skipPermissions: true,
+			accountId: "credential-new",
+			credentialId: "credential-new",
+		});
+		expect(managedBinding(bypassed).credentialId).toBe("credential-new");
 	});
 
 	it("refuses a successor without its durable stop fence", () => {
 		const source = agent();
 		expect(() =>
-			applyManagedAgentRecovery([source], source, recoveryResult(null)),
-		).toThrow("managed recovery replacement is missing its durable stop fence");
+			managedRecoverySuccessorAgent(source, recoveryResult(null)),
+		).toThrow("managed_rehost_successor_fence_missing");
 	});
 
 	it("refuses non-local-managed agents", () => {
