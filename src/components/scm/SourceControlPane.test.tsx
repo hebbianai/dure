@@ -58,6 +58,28 @@ function repoOverflow(): HTMLElement {
   return screen.getByLabelText("Git 액션");
 }
 
+/** git refuses the named subcommands with the given stderr; everything else,
+ *  the repository lookup included, succeeds. */
+function refuse(stderrBySubcommand: Record<string, string>) {
+  mocks.gitExec.mockImplementation(async (_project, args: string[]) =>
+    args[0] in stderrBySubcommand
+      ? { stdout: "", stderr: stderrBySubcommand[args[0]], code: 1 }
+      : { stdout: "/repo\n", stderr: "", code: 0 },
+  );
+}
+
+/** How a sync reports one failed step: the step's action, then git's text. */
+function stepFailure(action: string, error: string): string {
+  return t("scm.actions.failed", { action: t(action), error });
+}
+
+/** The card's primary button, which syncs while the branch is ahead or behind. */
+async function cardSyncButton(): Promise<HTMLElement> {
+  const button = (await screen.findByText("변경 내용 동기화")).closest("button");
+  if (!button) throw new Error("기본 버튼을 찾지 못했습니다");
+  return button;
+}
+
 beforeEach(() => {
   mocks.gitAvailability.mockReset().mockResolvedValue({ status: "available" });
   mocks.gitExec.mockReset();
@@ -204,26 +226,69 @@ describe("SourceControlPane — 시안 2391:49612", () => {
     );
   });
 
-  it("syncs by a fast-forward pull, then a push, and says under the card why the pull was refused", async () => {
+  it("syncs by a fast-forward pull, then a push, and says under the card why each step was refused", async () => {
     mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 1, files: [] });
-    mocks.gitExec.mockImplementation(async (_project, args: string[]) =>
-      args[0] === "pull"
-        ? { stdout: "", stderr: "fatal: Not possible to fast-forward, aborting.\n", code: 128 }
-        : args[0] === "push"
-          ? { stdout: "", stderr: " ! [rejected] main -> main (non-fast-forward)\n", code: 1 }
-          : { stdout: "/repo\n", stderr: "", code: 0 },
-    );
+    refuse({
+      pull: "fatal: Not possible to fast-forward, aborting.\n",
+      push: " ! [rejected] main -> main (non-fast-forward)\n",
+    });
     render(<SourceControlPane ctxOverride={focus} />);
-    const sync = (await screen.findByText("변경 내용 동기화")).closest("button");
-    if (!sync) throw new Error("기본 버튼을 찾지 못했습니다");
 
-    fireEvent.click(sync);
+    fireEvent.click(await cardSyncButton());
 
-    // Only the pull's failure, as on main: the refused push is #1087.
     const failure = await screen.findByText(/Not possible to fast-forward/);
-    expect(failure.textContent).toBe("fatal: Not possible to fast-forward, aborting.");
+    expect(failure.textContent).toBe(
+      [
+        stepFailure("scm.actions.pull", "fatal: Not possible to fast-forward, aborting."),
+        stepFailure("scm.actions.push", "! [rejected] main -> main (non-fast-forward)"),
+      ].join("\n"),
+    );
     const runs = mocks.gitExec.mock.calls.map(([, args]) => args.join(" "));
     expect(runs.slice(runs.indexOf("pull --ff-only"))).toEqual(["pull --ff-only", "push"]);
+  });
+
+  it("reports a push refused after a pull that went through, in the card and the graph alike", async () => {
+    mocks.gitInfo.mockResolvedValue({ branch: "topic", ahead: 1, behind: 0, files: [] });
+    refuse({ push: "fatal: The current branch topic has no upstream branch.\n" });
+    const pushFailure = stepFailure(
+      "scm.actions.push",
+      "fatal: The current branch topic has no upstream branch.",
+    );
+    render(<SourceControlPane ctxOverride={focus} />);
+
+    fireEvent.click(await cardSyncButton());
+    expect((await screen.findByText(/no upstream branch/)).textContent).toBe(pushFailure);
+
+    fireEvent.click(screen.getByRole("button", { name: "변경 내용 동기화" }));
+    await waitFor(() =>
+      expect(mocks.gitExec.mock.calls.filter(([, args]) => args[0] === "push")).toHaveLength(2),
+    );
+    // The graph toolbar's ⋯ is the last of the pane's "더보기" buttons.
+    const graphMenus = screen.getAllByLabelText("더보기");
+    openMenu(graphMenus[graphMenus.length - 1]);
+    const reports = await screen.findAllByText(/no upstream branch/);
+    expect(reports.map((report) => report.textContent)).toEqual([pushFailure, pushFailure]);
+  });
+
+  it("says under the card why Undo Last Commit failed", async () => {
+    refuse({
+      reset: "fatal: ambiguous argument 'HEAD~1': unknown revision or path not in the working tree.\n",
+    });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+
+    openMenu(repoOverflow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "커밋" }));
+    fireEvent.click(await screen.findByText("마지막 커밋 취소"));
+
+    expect((await screen.findByText(/HEAD~1/)).textContent).toBe(
+      "fatal: ambiguous argument 'HEAD~1': unknown revision or path not in the working tree.",
+    );
+    expect(mocks.gitExec).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo" }), [
+      "reset",
+      "--soft",
+      "HEAD~1",
+    ]);
   });
 
   it("분할선을 콘텐츠보다 크게 끌 수 없고, 더블클릭이 자동 높이로 되돌린다", async () => {

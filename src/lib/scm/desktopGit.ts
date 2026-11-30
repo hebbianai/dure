@@ -11,6 +11,7 @@
 // boundary: fixed argv, snapshot-validated paths, the commit message on stdin,
 // and no reset, merge, rebase or force (see lib/ipc/diffReview.ts).
 
+import { t } from "@/lib/i18n";
 import type { ExecResult } from "@/lib/ipc";
 import { gitExec } from "@/lib/scm/history/git";
 import type { Project } from "@/types";
@@ -74,17 +75,24 @@ export async function commitChanges(
 	return gitExec(project, args);
 }
 
-/** What each step of a sync reported as failed (null when it succeeded). */
-export interface SyncFailures {
-	pull: string | null;
-	push: string | null;
-}
+/** A sync's steps in the order they run, each with the action its failure is
+ *  reported under. */
+const SYNC_STEPS = [
+	{ verb: "pullFastForward", action: "scm.actions.pull" },
+	{ verb: "push", action: "scm.actions.push" },
+] as const satisfies readonly { verb: GitVerb; action: string }[];
 
-/** Fast-forward pull, then push. The push runs even when the pull fails. */
-export async function syncBranch(project: Project): Promise<SyncFailures> {
-	const pull = gitFailure(await runGitVerb(project, "pullFastForward"));
-	const push = gitFailure(await runGitVerb(project, "push"));
-	return { pull, push };
+/** Fast-forward pull, then push. The push runs even when the pull fails.
+ *  Returns every failed step in run order, each led by its action's name and
+ *  starting on a new line, or null when the sync went through. */
+export async function syncBranch(project: Project): Promise<string | null> {
+	const failures: string[] = [];
+	for (const { verb, action } of SYNC_STEPS) {
+		const error = gitFailure(await runGitVerb(project, verb));
+		if (error)
+			failures.push(t("scm.actions.failed", { action: t(action), error }));
+	}
+	return failures.length > 0 ? failures.join("\n") : null;
 }
 
 /** Check out a branch. A remote branch (`origin/x`) becomes local `x`

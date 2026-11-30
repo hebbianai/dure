@@ -110,14 +110,10 @@ function RepoCard({
   const commit = () => {
     if (draft) void commitWith({ message: draft });
   };
-  // The card reports neither a failed undo nor a refused push yet (#1087).
   const undoLast = () =>
-    run("commit", async () => {
-      await runGitVerb(project, "undoLastCommit");
-      return null;
-    });
+    run("commit", async () => gitFailure(await runGitVerb(project, "undoLastCommit")));
 
-  const sync = () => run("sync", async () => (await syncBranch(project)).pull);
+  const sync = () => run("sync", () => syncBranch(project));
 
   const dirty = (info?.files.length ?? 0) > 0;
   const ahead = info?.ahead ?? 0;

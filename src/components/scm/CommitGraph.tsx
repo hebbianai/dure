@@ -227,8 +227,7 @@ export function CommitGraph({
     await load();
   };
   const sync = async () => {
-    const failures = await syncBranch(project);
-    setActionErr(failures.push ?? failures.pull);
+    setActionErr(await syncBranch(project));
     await load();
   };
   /** HEAD(그래프 최상단) 커밋으로 스크롤 */

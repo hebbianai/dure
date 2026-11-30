@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../scripts/lib/git-environment.mjs";
+import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
 import {
 	checkoutBranch,
@@ -101,6 +102,11 @@ function repository(): { root: string; origin: string } {
 	git(root, "remote", "add", "origin", origin);
 	git(root, "push", "-q", "-u", "origin", "main");
 	return { root, origin };
+}
+
+/** How a sync reports one failed step: the step's action, then git's text. */
+function syncStepFailure(action: string, error: string): string {
+	return t("scm.actions.failed", { action: t(action), error });
 }
 
 /** Another clone of `origin` that publishes one commit. */
@@ -214,24 +220,24 @@ describe("the git commands each verb runs", () => {
 		]);
 	});
 
-	it("pushes after a failed pull and reports each step's failure apart", async () => {
-		const failing = (failed: string) =>
+	it("pushes after a failed pull and reports every failed step under its action", async () => {
+		const failing = (...failed: string[]) =>
 			ipc.local.mockImplementation(async (_path: string, args: string[]) =>
-				args[0] === failed
-					? { code: 1, stdout: "", stderr: `${failed} refused\n` }
+				failed.includes(args[0])
+					? { code: 1, stdout: "", stderr: `${args[0]} refused\n` }
 					: { code: 0, stdout: "", stderr: "" },
 			);
+		const pull = syncStepFailure("scm.actions.pull", "pull refused");
+		const push = syncStepFailure("scm.actions.push", "push refused");
+		failing();
+		expect(await syncBranch(project)).toBeNull();
 		failing("pull");
-		expect(await syncBranch(project)).toEqual({
-			pull: "pull refused",
-			push: null,
-		});
+		expect(await syncBranch(project)).toBe(pull);
 		expect(ipc.local).toHaveBeenLastCalledWith("/repo", ["push"]);
 		failing("push");
-		expect(await syncBranch(project)).toEqual({
-			pull: null,
-			push: "push refused",
-		});
+		expect(await syncBranch(project)).toBe(push);
+		failing("pull", "push");
+		expect(await syncBranch(project)).toBe(`${pull}\n${push}`);
 	});
 
 	it("checks out a local branch as is and a remote one as a tracking branch", async () => {
@@ -325,6 +331,16 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		expect(git(root, "diff", "--cached", "--name-only")).toBe("a.txt");
 	});
 
+	it("refuses to undo a repository's only commit and says why", async () => {
+		const { root } = repository();
+
+		expect(
+			gitFailure(await runGitVerb(project(root), "undoLastCommit")),
+		).toMatch(/HEAD~1/);
+
+		expect(git(root, "log", "--format=%s")).toBe("base");
+	});
+
 	it("stashes untracked changes and pops them back", async () => {
 		const { root } = repository();
 		writeFileSync(join(root, "loose.txt"), "loose\n");
@@ -341,7 +357,7 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		writeFileSync(join(root, "a.txt"), "after\n");
 		git(root, "commit", "-qam", "ahead");
 
-		expect(await syncBranch(project(root))).toEqual({ pull: null, push: null });
+		expect(await syncBranch(project(root))).toBeNull();
 
 		expect(git(origin, "rev-parse", "main")).toBe(
 			git(root, "rev-parse", "HEAD"),
@@ -352,7 +368,7 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		const { root, origin } = repository();
 		const published = publishElsewhere(origin);
 
-		expect(await syncBranch(project(root))).toEqual({ pull: null, push: null });
+		expect(await syncBranch(project(root))).toBeNull();
 
 		expect(git(root, "rev-parse", "HEAD")).toBe(published);
 	});
@@ -364,12 +380,33 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		git(root, "commit", "-qam", "local");
 		const local = git(root, "rev-parse", "HEAD");
 
-		const failures = await syncBranch(project(root));
+		const failure = (await syncBranch(project(root))) ?? "";
 
-		expect(failures.pull).toMatch(/fast-forward/i);
-		expect(failures.push).toMatch(/rejected/);
+		const push = failure.indexOf(syncStepFailure("scm.actions.push", ""));
+		expect(failure.startsWith(syncStepFailure("scm.actions.pull", ""))).toBe(
+			true,
+		);
+		expect(failure.slice(0, push)).toMatch(/fast-forward/i);
+		expect(failure.slice(push)).toMatch(/rejected/);
 		expect(git(root, "rev-parse", "HEAD")).toBe(local);
 		expect(git(origin, "rev-parse", "main")).toBe(published);
+	});
+
+	it("reports a push the remote refuses after a pull that went through", async () => {
+		const { root, origin } = repository();
+		const hook = join(origin, "hooks", "pre-receive");
+		writeFileSync(hook, "#!/bin/sh\necho 'main is protected' >&2\nexit 1\n", {
+			mode: 0o755,
+		});
+		writeFileSync(join(root, "a.txt"), "after\n");
+		git(root, "commit", "-qam", "ahead");
+
+		const failure = (await syncBranch(project(root))) ?? "";
+
+		expect(failure.startsWith(syncStepFailure("scm.actions.push", ""))).toBe(
+			true,
+		);
+		expect(failure).toMatch(/main is protected/);
 	});
 
 	it("checks out a remote branch as a local branch that tracks it", async () => {
