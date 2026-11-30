@@ -492,11 +492,14 @@ function resultSummary(message, sdkUserMessageId, assistantError, usageLimitPref
 	});
 }
 
-/** Whether a result ends a turn Claude started itself rather than the host's
- * turn. Claude runs such turns between the host's, chiefly when a background
- * task it started reports back; their result names that provenance (`origin`,
- * such as a task notification) and none of the host turn's prompts. The host
- * never stamps an origin on the prompts it sends. */
+/** Whether a result ends a turn Claude started itself and leaves the host's
+ * turn unanswered. Claude runs such turns between the host's, chiefly when a
+ * background task it started reports back; their result names that provenance
+ * (`origin`, such as a task notification) and none of the host turn's prompts.
+ * The host never stamps an origin on the prompts it sends. A host prompt that
+ * reaches Claude during such a turn waits for a turn of its own unless a tool
+ * boundary is still ahead; there Claude folds it into its own turn, whose
+ * result then answers the host turn too. */
 function providerInitiatedResult(message, turn) {
 	const origin = message.origin;
 	if (
@@ -508,7 +511,8 @@ function providerInitiatedResult(message, turn) {
 	) {
 		return false;
 	}
-	return turn?.promptIds.has(message.user_message_uuid) !== true;
+	if (!turn) return true;
+	return !turn.promptIds.has(message.user_message_uuid) && turn.waitingPromptIds.size > 0;
 }
 
 function mainToolResultBlocks(message) {
@@ -1023,18 +1027,18 @@ export function createClaudeAgentSdkQueryFactory({
 			}
 			// Claude reports each prompt it queued as started once it folds the
 			// prompt into the running turn or begins a turn for it, or as
-			// cancelled; either way that steer is no longer owed a turn of its own.
+			// cancelled; either way that prompt is no longer owed a turn of its own.
 			if (
 				message.type === "command_lifecycle" &&
 				activeTurn &&
 				message.state !== "queued"
 			) {
-				activeTurn.queuedSteerIds.delete(message.command_uuid);
+				activeTurn.waitingPromptIds.delete(message.command_uuid);
 			}
 			if (message.type === "result" && providerInitiatedResult(message, activeTurn)) {
-				// Claude's own turn ended; its result stays provider evidence. A
-				// host prompt sent meanwhile is queued by Claude and answered by a
-				// later result, so the active turn stays open.
+				// Claude's own turn ended before it took up every host prompt; its
+				// result stays provider evidence. Claude answers a prompt still
+				// queued in a later turn, so the active turn stays open.
 				if (activeTurn) awaitLaterAnswer(activeTurn);
 			} else if (message.type === "result") {
 				if (!activeTurn) throw adapterError("result_without_turn");
@@ -1045,6 +1049,9 @@ export function createClaudeAgentSdkQueryFactory({
 				) {
 					throw adapterError("result_message_identity_mismatch");
 				}
+				// Claude takes prompts up in order, and only its own turns run
+				// ahead of them: any other result comes after the turn's prompt.
+				turn.waitingPromptIds.delete(turn.sdkUserMessageId);
 				const summary = resultSummary(
 					message,
 					turn.sdkUserMessageId,
@@ -1075,7 +1082,7 @@ export function createClaudeAgentSdkQueryFactory({
 						});
 					}
 				}
-				if (turn.queuedSteerIds.size > 0) {
+				if (turn.waitingPromptIds.size > 0) {
 					// A steer that reached Claude after the turn's last tool
 					// boundary is answered in a turn Claude runs right after this
 					// result. It was sent into this host turn, so the turn stays
@@ -1301,7 +1308,7 @@ export function createClaudeAgentSdkQueryFactory({
 					}),
 				);
 				activeTurn.promptIds.add(sdkUserMessageId);
-				activeTurn.queuedSteerIds.add(sdkUserMessageId);
+				activeTurn.waitingPromptIds.add(sdkUserMessageId);
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 			},
 			startTurn({ clientMessageId, input: turnInput }) {
@@ -1318,9 +1325,9 @@ export function createClaudeAgentSdkQueryFactory({
 					// Every prompt sent into this turn, its own and each steer;
 					// Claude's results for the turn name one of them.
 					promptIds: new Set([sdkUserMessageId]),
-					// Steers Claude has not folded into the turn or begun yet. The
-					// turn ends at a result only once none is left.
-					queuedSteerIds: new Set(),
+					// The prompts Claude has not folded into a turn or begun one for
+					// yet. The turn ends at a result only once none is left.
+					waitingPromptIds: new Set([sdkUserMessageId]),
 					sdkUserMessageId,
 					tools: new Map(),
 				};
