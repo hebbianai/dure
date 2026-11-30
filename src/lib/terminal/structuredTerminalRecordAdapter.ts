@@ -1,6 +1,7 @@
 import { parseAgentProgress } from "@/lib/agents/agentProgress";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parseHeldPrompts } from "@/lib/agents/heldPrompts";
+import { parseInputReason } from "@/lib/agents/inputReason";
 import { parseStartupGate } from "@/lib/agents/startupGate";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
@@ -523,6 +524,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 			? parseHeldPrompts(value.heldPrompts)
 			: undefined;
 	const startupGate = parseStartupGate(value);
+	const inputReason = parseInputReason(value, heldPrompts);
 	return {
 		terminalEpoch: value.terminalEpoch,
 		revision: value.revision,
@@ -545,10 +547,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 		...(approvalRequest ? { approvalRequest } : {}),
 		...(heldPrompts ? { heldPrompts } : {}),
 		...(startupGate ? { startupGate } : {}),
-		...(value.attention === "input_required" &&
-		value.inputReason === "terminal_dialog"
-			? { inputReason: "terminal_dialog" as const }
-			: {}),
+		...(inputReason ? { inputReason } : {}),
 	};
 }
 

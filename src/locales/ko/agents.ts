@@ -27,6 +27,8 @@ export const agents: Record<string, string> = {
 	"agents.row.approvalWithSummary": "{tool} 사용을 허용할까요? {summary}",
 	"agents.row.programMessageFromApp": "에이전트 터미널의 {app}: {message}",
 	"agents.row.programMessageFromProgram": "에이전트 터미널의 프로그램: {message}",
+	"agents.row.heldPrompts.one": "보내지 않은 텍스트가 메시지 1개를 보류하고 있습니다",
+	"agents.row.heldPrompts.other": "보내지 않은 텍스트가 메시지 {n}개를 보류하고 있습니다",
 	"agents.row.terminalWait.dialog": "에이전트 터미널의 {app}에 대화상자가 열려 있습니다",
 	"agents.row.terminalWait.dialogUnnamed": "에이전트 터미널에 대화상자가 열려 있습니다",
 	"agents.row.terminalWait.permission": "에이전트 터미널의 {app}이(가) 권한을 요청합니다",

@@ -16,9 +16,14 @@ import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
 import { currentLanguage, t } from "./i18n";
 
 /** Why only a person can move the agent forward. "result" is not a wait. */
-export type NeedsPersonStatus = Exclude<AgentRowStatus, "result">;
+export type NeedsPersonStatus = Exclude<
+	AgentRowStatus,
+	{ readonly kind: "result" }
+>;
 
-const NEEDS_PERSON_TEXT: Readonly<Record<NeedsPersonStatus, string>> = {
+const NEEDS_PERSON_TEXT: Readonly<
+	Record<Exclude<NeedsPersonStatus["kind"], "held_prompts">, string>
+> = {
 	approval: "home.needsYou.approval",
 	input: "home.needsYou.input",
 	sign_in: "agents.status.signedOutGuidance",
@@ -28,7 +33,12 @@ const NEEDS_PERSON_TEXT: Readonly<Record<NeedsPersonStatus, string>> = {
 };
 
 export function needsPersonText(status: NeedsPersonStatus): string {
-	return t(NEEDS_PERSON_TEXT[status]);
+	if (status.kind === "held_prompts") {
+		return status.count === 1
+			? t("home.needsYou.heldPrompts.one")
+			: t("home.needsYou.heldPrompts.other", { n: status.count });
+	}
+	return t(NEEDS_PERSON_TEXT[status.kind]);
 }
 
 /** The agents above this one, outermost first, on one line. */

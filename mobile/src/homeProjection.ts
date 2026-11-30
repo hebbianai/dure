@@ -72,6 +72,10 @@ export interface HomeRow extends SpacesFacetSource {
 	/** The agent waits on a dialog its program shows in its terminal, as its
 	 * computer says: it is answered in that terminal, not with a reply. */
 	readonly terminalDialog?: true;
+	/** How many messages unsent text at the agent's prompt holds while its
+	 * computer waits on the person for that: the text is sent or cleared in
+	 * the terminal, and a reply would be held too. */
+	readonly heldPrompts?: number;
 	/**
 	 * Why only a person can move it forward, from the shared needs-person
 	 * authority; `needsPerson` is its reason, for the list's facets.
@@ -189,7 +193,12 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 	for (const view of rows) {
 		const need = view.need;
 		const status = view.agent?.status;
-		if (!need || !status || status === "result" || !view.row.source.reachable)
+		if (
+			!need ||
+			!status ||
+			status.kind === "result" ||
+			!view.row.source.reachable
+		)
 			continue;
 		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready)
 			continue;

@@ -65,7 +65,7 @@ describe("agentRowModel", () => {
 			hasResult: true,
 			sinceMs: 7,
 		});
-		expect(row.status).toBe("result");
+		expect(row.status).toEqual({ kind: "result" });
 		expect(row.dot).toEqual({ state: "waiting", unread: true });
 		expect(row.sinceMs).toBe(7);
 	});
@@ -78,7 +78,7 @@ describe("agentRowModel", () => {
 			hasResult: true,
 			unread: false,
 		});
-		expect(row.status).toBe("result");
+		expect(row.status).toEqual({ kind: "result" });
 		expect(row.dot).toEqual({ state: "waiting", unread: false });
 	});
 
@@ -106,7 +106,7 @@ describe("agentRowModel", () => {
 			needsPerson: { reason: "input" },
 			continuesAtMs: 9_000,
 		});
-		expect(asked.status).toBe("input");
+		expect(asked.status).toEqual({ kind: "input" });
 		expect(asked).not.toHaveProperty("continuesAtMs");
 	});
 });
@@ -127,17 +127,33 @@ describe("agentRowManagedState", () => {
 
 describe("agentRowStatus", () => {
 	it("names why the row is listed, needs-person first", () => {
-		expect(agentRowStatus({ reason: "approval" }, true)).toBe("approval");
-		expect(agentRowStatus({ reason: "input" }, false)).toBe("input");
-		expect(agentRowStatus({ reason: "error" }, undefined)).toBe("error");
-		expect(agentRowStatus({ reason: "unexpected_exit" }, undefined)).toBe(
-			"unexpected_exit",
-		);
+		expect(agentRowStatus({ reason: "approval" }, true)).toEqual({
+			kind: "approval",
+		});
+		expect(agentRowStatus({ reason: "input" }, false)).toEqual({
+			kind: "input",
+		});
+		expect(agentRowStatus({ reason: "error" }, undefined)).toEqual({
+			kind: "error",
+		});
+		expect(agentRowStatus({ reason: "unexpected_exit" }, undefined)).toEqual({
+			kind: "unexpected_exit",
+		});
 		expect(
 			agentRowStatus({ reason: "unexpected_exit", signIn: true }, undefined),
-		).toBe("sign_in_exit");
-		expect(agentRowStatus(undefined, true)).toBe("result");
+		).toEqual({ kind: "sign_in_exit" });
+		expect(agentRowStatus(undefined, true)).toEqual({ kind: "result" });
 		expect(agentRowStatus(undefined, false)).toBeUndefined();
+		// Messages unsent text holds are their own reason, with their count.
+		expect(
+			agentRowStatus({ reason: "input" }, false, {
+				reason: "held_prompts",
+				count: 6,
+			}),
+		).toEqual({ kind: "held_prompts", count: 6 });
+		expect(
+			agentRowStatus({ reason: "input" }, false, { reason: "terminal_dialog" }),
+		).toEqual({ kind: "input" });
 	});
 });
 
@@ -204,7 +220,7 @@ describe("the activity line", () => {
 		}
 		// The Host's own dialog wait reads as one even without a report.
 		expect(
-			agentRowModel({ ...input, inputReason: "terminal_dialog" }).activity,
+			agentRowModel({ ...input, hostWait: { reason: "terminal_dialog" } }).activity,
 		).toEqual({ kind: "terminal_wait", reason: "dialog" });
 		// A failure keeps the program's words, attributed.
 		expect(
@@ -214,5 +230,27 @@ describe("the activity line", () => {
 				programNotice: { kind: "error", app: "Claude Code", message: "build failed" },
 			}).activity,
 		).toEqual({ kind: "program_failure", app: "Claude Code", message: "build failed" });
+	});
+
+	it("lists held messages as their own status, with their count and no second line", () => {
+		const hostWait = { reason: "held_prompts", count: 6 } as const;
+		const held = agentRowModel({
+			...base,
+			needsPerson: { reason: "input" },
+			hostWait,
+		});
+		// The agent asks nothing: the row does not say it waits for input.
+		expect(held.status).toEqual({ kind: "held_prompts", count: 6 });
+		expect(held.activity).toBeUndefined();
+		// Only an input wait reads this way; an approval keeps its own status.
+		expect(
+			agentRowModel({ ...base, needsPerson: { reason: "approval" }, hostWait })
+				.status,
+		).toEqual({ kind: "approval" });
+		// Once the wait ends, a row without it says what was asked again.
+		expect(agentRowModel({ ...base, hostWait })).toMatchObject({
+			activity: { kind: "asked", text: "Fix the build" },
+		});
+		expect(agentRowModel({ ...base, hostWait }).status).toBeUndefined();
 	});
 });

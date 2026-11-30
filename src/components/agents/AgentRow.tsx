@@ -16,7 +16,10 @@ import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { cn } from "@/lib/utils";
 
-const STATUS_LABEL: Record<AgentRowStatus, () => string> = {
+const STATUS_LABEL: Record<
+	Exclude<AgentRowStatus["kind"], "held_prompts">,
+	() => string
+> = {
 	approval: () => activityLabel("blocked"),
 	input: () => activityLabel("input"),
 	sign_in: () => activityLabel("signedOut"),
@@ -27,7 +30,12 @@ const STATUS_LABEL: Record<AgentRowStatus, () => string> = {
 };
 
 function agentRowStatusLabel(status: AgentRowStatus): string {
-	return STATUS_LABEL[status]();
+	if (status.kind === "held_prompts") {
+		return status.count === 1
+			? t("agents.row.heldPrompts.one")
+			: t("agents.row.heldPrompts.other", { n: status.count });
+	}
+	return STATUS_LABEL[status.kind]();
 }
 
 /** What an agent's recovery does by itself, in the words every list of

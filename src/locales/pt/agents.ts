@@ -27,6 +27,8 @@ export const agents: Record<string, string> = {
 	"agents.row.approvalWithSummary": "Permitir {tool}? {summary}",
 	"agents.row.programMessageFromApp": "{app} no terminal dele: {message}",
 	"agents.row.programMessageFromProgram": "O programa do terminal dele: {message}",
+	"agents.row.heldPrompts.one": "Um texto não enviado está retendo 1 mensagem",
+	"agents.row.heldPrompts.other": "Um texto não enviado está retendo {n} mensagens",
 	"agents.row.terminalWait.dialog": "{app} tem uma caixa de diálogo aberta no terminal dele",
 	"agents.row.terminalWait.dialogUnnamed": "Há uma caixa de diálogo aberta no terminal dele",
 	"agents.row.terminalWait.permission": "{app} está pedindo permissão no terminal dele",

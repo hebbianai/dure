@@ -27,6 +27,8 @@ export const agents: Record<string, string> = {
 	"agents.row.approvalWithSummary": "{tool} を許可しますか？ {summary}",
 	"agents.row.programMessageFromApp": "エージェントのターミナルの {app}: {message}",
 	"agents.row.programMessageFromProgram": "エージェントのターミナルのプログラム: {message}",
+	"agents.row.heldPrompts.one": "未送信のテキストがメッセージ 1 件を保留しています",
+	"agents.row.heldPrompts.other": "未送信のテキストがメッセージ {n} 件を保留しています",
 	"agents.row.terminalWait.dialog": "エージェントのターミナルで {app} がダイアログを開いています",
 	"agents.row.terminalWait.dialogUnnamed": "エージェントのターミナルでダイアログが開いています",
 	"agents.row.terminalWait.permission": "エージェントのターミナルで {app} が許可を求めています",

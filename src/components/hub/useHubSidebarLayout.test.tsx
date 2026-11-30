@@ -190,6 +190,30 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(terminalDialog()).toBeUndefined();
 	});
 
+	/** #1036: the phone says how many messages unsent text holds while the
+	 * Host waits on the person for them, and drops it once that text is
+	 * sent or cleared. */
+	it("publishes the Host's wait for held messages with their count and drops it once released", () => {
+		const held = {
+			terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
+			lifecycle: "running", activity: "waiting", attention: "input_required",
+			attentionId: "attention-4", source: "provider_event", inputReason: "held_prompts",
+			heldPrompts: { count: 6, sinceUnixMs: 1_000 },
+		} as const;
+		useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: held } });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const presentation = () => lastSent(send).placements["hmux-1"].presentation;
+		expect(presentation()?.heldPrompts).toBe(6);
+		expect(presentation()?.terminalDialog).toBeUndefined();
+		act(() => useStore.setState({
+			sessionAgentRuntimeState: {
+				[agent.sessionId]: { ...held, revision: "5", attention: "none", attentionId: undefined, inputReason: undefined, heldPrompts: undefined },
+			},
+		}));
+		expect(presentation()?.heldPrompts).toBeUndefined();
+	});
+
 	/** #729: the phone honours the computer's mute for its own alerts, so the
 	 * row carries it while muted and drops it once unmuted. */
 	it("publishes the agent's notification mute for open and unopened rows", () => {

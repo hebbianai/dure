@@ -692,10 +692,15 @@ fn validate_agent_runtime_state_projection(
         return Err(inconsistent("agent_runtime_state.held_prompts"));
     }
     // A reason a newer Host adds may ride beside another state; only the
-    // one this build knows is checked.
-    if projection.input_reason == Some(crate::AgentInputReason::TerminalDialog)
+    // ones this build knows are checked. Held prompts are a wait only while
+    // the Host still counts some.
+    if projection
+        .input_reason
+        .is_some_and(|reason| reason != crate::AgentInputReason::Unknown)
         && (projection.lifecycle != AgentRuntimeLifecycle::Running
-            || projection.attention != AgentRuntimeAttention::InputRequired)
+            || projection.attention != AgentRuntimeAttention::InputRequired
+            || (projection.input_reason == Some(crate::AgentInputReason::HeldPrompts)
+                && projection.held_prompts.is_none()))
     {
         return Err(inconsistent("agent_runtime_state.input_reason"));
     }
@@ -2833,6 +2838,61 @@ mod tests {
                 frame(FrameBody::AgentRuntimeState(projection))
                     .validate(&FrameLimits::default())
                     .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_prompts_wait_rides_only_beside_the_prompts_it_counts() {
+        use crate::{AgentInputReason, HeldAgentPromptsProjection};
+
+        let held = AgentRuntimeStateProjection {
+            approval_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 2,
+            observed_through_output_seq: 4,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            attention_id: Some("attention-2".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            program_status: None,
+            background_work: false,
+            held_prompts: Some(HeldAgentPromptsProjection {
+                count: 3,
+                since_unix_ms: 1_000,
+            }),
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: Some(AgentInputReason::HeldPrompts),
+        };
+        assert!(
+            frame(FrameBody::AgentRuntimeState(held.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        assert_eq!(
+            serde_json::to_value(&held).unwrap()["input_reason"],
+            "held_prompts"
+        );
+        for projection in [
+            AgentRuntimeStateProjection {
+                held_prompts: None,
+                ..held.clone()
+            },
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                ..held.clone()
+            },
+        ] {
+            assert_eq!(
+                frame(FrameBody::AgentRuntimeState(projection)).validate(&FrameLimits::default()),
+                Err(FrameValidationError::Inconsistent {
+                    field: "agent_runtime_state.input_reason",
+                })
             );
         }
     }

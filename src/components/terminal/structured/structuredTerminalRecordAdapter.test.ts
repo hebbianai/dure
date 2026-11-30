@@ -460,11 +460,13 @@ describe("structured terminal record carrier", () => {
 		]);
 	});
 
-	it("carries the Host's terminal dialog reason only beside input it waits on", async () => {
+	it("carries the Host's own input reasons only beside input it waits on", async () => {
+		const held = { count: 5, sinceUnixMs: 1_700_000_000_000 };
 		const runtimeState = (
 			revision: string,
 			attention: string,
 			inputReason: unknown,
+			heldPrompts?: unknown,
 		) =>
 			new TextEncoder().encode(
 				JSON.stringify({
@@ -480,6 +482,7 @@ describe("structured terminal record carrier", () => {
 						source: "provider_event",
 						turnCompletedCount: "0",
 						inputReason,
+						heldPrompts,
 					},
 				}),
 			);
@@ -490,10 +493,12 @@ describe("structured terminal record carrier", () => {
 					runtimeState("8", "input_required", "signed_out"),
 					runtimeState("9", "approval_required", "terminal_dialog"),
 					runtimeState("10", "none", "terminal_dialog"),
+					runtimeState("11", "input_required", "held_prompts", held),
+					runtimeState("12", "input_required", "held_prompts", { count: 0 }),
 				]) {
 					request.onRecord(record.buffer as ArrayBuffer);
 				}
-				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 4 });
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 6 });
 			},
 		);
 
@@ -512,11 +517,21 @@ describe("structured terminal record carrier", () => {
 					? delivered.record.state
 					: undefined,
 			);
-		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9", "10"]);
+		expect(states.map((state) => state?.revision)).toEqual([
+			"7",
+			"8",
+			"9",
+			"10",
+			"11",
+			"12",
+		]);
 		expect(states.map((state) => state?.inputReason)).toEqual([
 			"terminal_dialog",
 			undefined,
 			undefined,
+			undefined,
+			"held_prompts",
+			// The held-prompts wait rides only beside the prompts it counts.
 			undefined,
 		]);
 	});

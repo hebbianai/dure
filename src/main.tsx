@@ -171,6 +171,11 @@ if (import.meta.env.DEV) {
 			probe.runAgentStatusMarksProbe(),
 		);
 	}
+	if (qaParams.has("qaHeldPromptsWait")) {
+		void import("./qa/heldPromptsWait").then((probe) =>
+			probe.runHeldPromptsWaitProbe(),
+		);
+	}
 	if (qaParams.has("qaShellLead")) {
 		void import("./qa/shellLead").then((probe) => probe.runShellLeadProbe());
 	}
