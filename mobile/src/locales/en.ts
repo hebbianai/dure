@@ -344,8 +344,7 @@ export const en: Record<string, string> = {
     "Connected to {box} as {device} · {count} session(s)",
   "잊어도 노트북의 기기 목록에는 남습니다 — 해지는 노트북에서 합니다.":
     "Forgetting here leaves the laptop's device list untouched — revoke it there.",
-  "이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다":
-    "This device was removed from the computer, so its connection was cleared",
+  "이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다": "This device was removed from the computer",
 
   // 컴퓨터 한 대의 세션 목록
   "연결 중…": "Connecting…",
