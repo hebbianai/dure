@@ -959,3 +959,38 @@ async fn parent_linked_operations_list_only_succeeded_runs_with_a_parent_session
         .unwrap();
     assert_eq!(rest, all[1..]);
 }
+
+/// A Run's planned launch Session belongs to the Run's Agent, so a worker
+/// started from a lead that is itself a Run names that lead (#1054).
+#[tokio::test]
+async fn a_runs_planned_launch_session_names_its_agent() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    let plan = spawn_plan("lead-run", "lead-run", false);
+    store
+        .append_agent_spawn_event(&planned(&plan))
+        .await
+        .unwrap();
+    let (session_id, _) = native_launch(&plan);
+    let launch = dure_app::AgentSpawnParentV1 {
+        session_id: session_id.into(),
+        workspace_id: plan.workspace_id.as_str().into(),
+    };
+    assert_eq!(
+        store
+            .recorded_session_agents(std::slice::from_ref(&launch))
+            .await
+            .unwrap(),
+        [(launch, plan.agent_id.clone())]
+    );
+    assert!(
+        store
+            .recorded_session_agents(&[dure_app::AgentSpawnParentV1 {
+                session_id: session_id.into(),
+                workspace_id: "another-workspace".into(),
+            }])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

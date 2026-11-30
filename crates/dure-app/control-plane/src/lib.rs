@@ -27,6 +27,7 @@ mod agent_runtime_session_lookup;
 mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
+mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
@@ -3889,6 +3890,14 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
             boxed_operation(|| agent_spawn_api::list(&state.store, body))
+                .await
+                .map_err(Into::into)
+        }
+        agent_spawn_parents::OPERATION => {
+            let body: agent_spawn_parents::AgentSpawnParentsBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_spawn_parents_request_invalid".to_string())?;
+            boxed_operation(|| agent_spawn_parents::read(&state.store, body))
                 .await
                 .map_err(Into::into)
         }

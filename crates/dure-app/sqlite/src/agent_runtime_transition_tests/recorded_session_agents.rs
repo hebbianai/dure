@@ -1,0 +1,196 @@
+use super::*;
+use dure_app::{
+    AgentRuntimeNativeRehostCommitV1, AgentRuntimeNativeRehostSourceV1, AgentSpawnParentV1,
+};
+
+fn session(session_id: &str) -> AgentSpawnParentV1 {
+    AgentSpawnParentV1 {
+        session_id: session_id.into(),
+        workspace_id: "workspace-1".into(),
+    }
+}
+
+fn native(authority: &AgentRuntimeBindingAuthorityV1) -> &AgentCheckpointBindingAuthorityV1 {
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority else {
+        panic!("expected a native authority")
+    };
+    authority
+}
+
+/// The Agent's authority on a new Session of the same runtime workspace.
+fn moved(
+    source: &AgentCheckpointBindingAuthorityV1,
+    session_id: &str,
+    at_ms: i64,
+) -> AgentCheckpointBindingAuthorityV1 {
+    let mut target = source.clone();
+    target.binding.session_id = session_id.into();
+    target.binding.binding_generation += 1;
+    target.binding.bound_at_ms = at_ms;
+    target.host_instance_id = format!("host-{session_id}");
+    target.terminal_epoch = format!("terminal-{session_id}");
+    target.updated_at_ms = at_ms;
+    target
+}
+
+/// Switches the Agent's account on the native interface: a committed
+/// runtime transition from its current Session to a new one.
+async fn switch_account(
+    store: &SqliteDomainStore,
+    source: &AgentRuntimeSelectionV1,
+    source_authority: &AgentCheckpointBindingAuthorityV1,
+) -> (AgentRuntimeSelectionV1, AgentCheckpointBindingAuthorityV1) {
+    let mut plan = intent("switch-account", "switch-account-key");
+    plan.source = source.clone();
+    plan.source_authority = AgentRuntimeBindingAuthorityV1::NativeCli {
+        authority: source_authority.clone(),
+    };
+    plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-home".into(),
+        credential_generation: Some("credential-v1".into()),
+    };
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    let identity = dure_app::agent_runtime_native_launch_identity_v1(&plan.operation_id);
+    let mut target = moved(source_authority, &identity.session_id, 130);
+    target.binding.credential_reference_id = Some("account-home".into());
+    store
+        .upsert_agent_checkpoint_binding_authority(&target)
+        .await
+        .unwrap();
+    store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            2,
+            AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: target.clone(),
+                }),
+                launch_idempotency_key: Some(identity.launch_idempotency_key),
+            },
+            130,
+        ))
+        .await
+        .unwrap();
+    let committed = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            3,
+            AgentRuntimeTransitionAdvanceV1::Committed,
+            140,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(committed.state, AgentRuntimeTransitionStateV1::Committed);
+    (plan.target_selection_at(140).unwrap(), target)
+}
+
+/// Restarts the Agent's provider in a new Session: a native rehost.
+async fn rehost(
+    store: &SqliteDomainStore,
+    operation: &str,
+    source: &AgentRuntimeSelectionV1,
+    source_authority: &AgentCheckpointBindingAuthorityV1,
+    at_ms: i64,
+) -> (AgentRuntimeSelectionV1, AgentCheckpointBindingAuthorityV1) {
+    let target = moved(source_authority, operation, at_ms);
+    let committed = store
+        .commit_agent_runtime_native_rehost(&AgentRuntimeNativeRehostCommitV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new(operation).unwrap(),
+            request_source: AgentRuntimeNativeRehostSourceV1::from_authority(source_authority),
+            source_selection: source.clone(),
+            source_authority: source_authority.clone(),
+            repair_transition: None,
+            target_authority: target.clone(),
+            target_execution_profile: source.execution_profile.clone(),
+            target_permission_mode: source.permission_mode.clone(),
+            target_launch_idempotency_key: OperationIdV1::new(format!("{operation}-launch"))
+                .unwrap(),
+            target_provider_launch_reference: None,
+            committed_at_ms: at_ms,
+        })
+        .await
+        .unwrap();
+    (committed.selection, target)
+}
+
+async fn recorded(store: &SqliteDomainStore, sessions: &[&str]) -> Vec<(String, String)> {
+    let sessions: Vec<_> = sessions.iter().map(|id| session(id)).collect();
+    store
+        .recorded_session_agents(&sessions)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(session, agent)| (session.session_id, agent.as_str().to_owned()))
+        .collect()
+}
+
+/// Issue #1054: a lead's Session is replaced by an account switch and then
+/// two restarts. Each Session it ran in still names the same Agent: the
+/// transition journal keeps the switch's two ends, and the rehost receipt
+/// the latest restart's.
+#[tokio::test]
+async fn sessions_a_switch_and_restarts_replaced_still_name_their_agent() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let first = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let first_authority = native(&native_authority()).clone();
+    assert_eq!(
+        recorded(&store, &["session-1"]).await,
+        [("session-1".into(), "agent-1".into())]
+    );
+
+    let (switched, switched_authority) = switch_account(&store, &first, &first_authority).await;
+    let (rehosted, rehosted_authority) =
+        rehost(&store, "rehost-1", &switched, &switched_authority, 150).await;
+    rehost(&store, "rehost-2", &rehosted, &rehosted_authority, 160).await;
+
+    let switched_session = switched_authority.binding.session_id.clone();
+    let mut expected: Vec<(String, String)> = [
+        "rehost-1",
+        "rehost-2",
+        "session-1",
+        switched_session.as_str(),
+    ]
+    .into_iter()
+    .map(|session| (session.to_owned(), "agent-1".to_owned()))
+    .collect();
+    expected.sort();
+    assert_eq!(
+        recorded(
+            &store,
+            &["session-1", &switched_session, "rehost-1", "rehost-2"]
+        )
+        .await,
+        expected
+    );
+
+    // A Session is exact within its runtime workspace, and an unknown one
+    // names nobody.
+    assert!(recorded(&store, &["unknown-session"]).await.is_empty());
+    assert!(
+        store
+            .recorded_session_agents(&[AgentSpawnParentV1 {
+                session_id: "session-1".into(),
+                workspace_id: "workspace-2".into(),
+            }])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(recorded(&store, &[]).await.is_empty());
+}

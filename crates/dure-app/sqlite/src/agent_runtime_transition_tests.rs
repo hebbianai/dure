@@ -24,6 +24,7 @@ use super::schema::downgrade_workflow_launch_fixture_to_v31;
 mod checkout_handoff;
 mod deferred;
 mod idle_candidates;
+mod recorded_session_agents;
 mod request_replay;
 mod workspace_move;
 

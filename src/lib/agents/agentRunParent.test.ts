@@ -6,6 +6,8 @@ import {
 	parseAgentRunParentV1,
 	parseRequestedAgentRunParent,
 	presentedAgentRunParent,
+	reconciledAgentRunParent,
+	withReportedAgentRunParents,
 } from "@/lib/agents/agentRunParent";
 import type { Agent } from "@/types";
 
@@ -195,5 +197,80 @@ describe("a Chat agent as a Run's parent", () => {
 		expect(agentRunParentKey({ agentId: "a" })).toBe(
 			agentRunParentKey({ agentId: "a" }),
 		);
+	});
+});
+
+describe("a Run parent the backend's Run registry reports (#1054)", () => {
+	const session = { sessionId: "s-lead-old", workspaceId: "ws" };
+
+	it("records a parent the Agent never got when its Run was presented", () => {
+		expect(
+			reconciledAgentRunParent(undefined, { ...session, leadAgentId: "lead" }),
+		).toEqual({ ...session, leadAgentId: "lead" });
+		expect(reconciledAgentRunParent(undefined, session)).toEqual(session);
+		expect(reconciledAgentRunParent(undefined, { agentId: "coordinator" })).toEqual(
+			{ agentId: "coordinator" },
+		);
+	});
+
+	it("takes the lead the registry names over the one recorded at presentation", () => {
+		expect(
+			reconciledAgentRunParent(
+				{ ...session, leadAgentId: "guess" },
+				{ ...session, leadAgentId: "lead" },
+			),
+		).toEqual({ ...session, leadAgentId: "lead" });
+		expect(
+			reconciledAgentRunParent(session, { ...session, leadAgentId: "lead" }),
+		).toEqual({ ...session, leadAgentId: "lead" });
+	});
+
+	it("keeps what is recorded when the registry agrees or can't name a lead", () => {
+		expect(
+			reconciledAgentRunParent(
+				{ ...session, leadAgentId: "lead" },
+				{ ...session, leadAgentId: "lead" },
+			),
+		).toBeUndefined();
+		expect(
+			reconciledAgentRunParent({ ...session, leadAgentId: "lead" }, session),
+		).toBeUndefined();
+		expect(reconciledAgentRunParent(session, session)).toBeUndefined();
+		expect(
+			reconciledAgentRunParent({ agentId: "coordinator" }, { agentId: "coordinator" }),
+		).toBeUndefined();
+	});
+
+	it("follows the registry when it records another parent", () => {
+		expect(
+			reconciledAgentRunParent(
+				{ ...session, leadAgentId: "guess" },
+				{ sessionId: "s-other", workspaceId: "ws" },
+			),
+		).toEqual({ sessionId: "s-other", workspaceId: "ws" });
+		expect(
+			reconciledAgentRunParent(session, { agentId: "coordinator" }),
+		).toEqual({ agentId: "coordinator" });
+	});
+
+	it("rewrites only the Agents whose parent changes", () => {
+		const unchanged = agent("work-1", "s-1", { ...session, leadAgentId: "lead" });
+		const missing = agent("work-2", "s-2");
+		const unreported = agent("work-3", "s-3");
+		const agents = [unchanged, missing, unreported];
+		const reported = new Map([
+			["work-1", { ...session, leadAgentId: "lead" }],
+			["work-2", { ...session, leadAgentId: "lead" }],
+		]);
+		const next = withReportedAgentRunParents(agents, reported);
+		expect(next).not.toBe(agents);
+		expect(next[0]).toBe(unchanged);
+		expect(next[1]).toEqual({
+			...missing,
+			runParent: { ...session, leadAgentId: "lead" },
+		});
+		expect(next[2]).toBe(unreported);
+		expect(withReportedAgentRunParents(next, reported)).toBe(next);
+		expect(withReportedAgentRunParents(agents, new Map())).toBe(agents);
 	});
 });
