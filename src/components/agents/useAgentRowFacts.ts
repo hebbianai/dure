@@ -39,6 +39,7 @@ export type AgentRowPlacement = Pick<
 	| "sinceMs"
 	| "branch"
 	| "spaceName"
+	| "projectNamedAbove"
 > & {
 	/** The agent the list sits under, as a manager's team line does: the
 	 * row's path then names only the managers below it. */
@@ -80,6 +81,20 @@ export function useAgentRowTitles(
 	);
 }
 
+/** The name of the project `agentId`'s agent belongs to; undefined for no
+ * agent, or one with no registered project. */
+export function useAgentProjectName(
+	agentId: string | undefined,
+): string | undefined {
+	const projectId = useIndexedAgent(agentId ?? "")?.projectId;
+	return useStore(
+		(state) =>
+			projectId === undefined
+				? undefined
+				: state.projects.find((project) => project.id === projectId)?.name,
+	);
+}
+
 export function useAgentRowFacts(
 	agentId: string,
 	{ below, ...placement }: AgentRowPlacement,
@@ -92,10 +107,7 @@ export function useAgentRowFacts(
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],
 	);
-	const projectName = useStore(
-		(state) =>
-			state.projects.find((project) => project.id === agent?.projectId)?.name,
-	);
+	const projectName = useAgentProjectName(agentId);
 	// Titles read provider-reported conversation titles too, so a new one
 	// re-renders the row.
 	const presentationRevision = useSyncExternalStore(

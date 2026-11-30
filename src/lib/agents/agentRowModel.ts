@@ -90,6 +90,11 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	/** When the wait or result began; absent when unseen. */
 	readonly sinceMs?: number;
 	readonly projectName?: string;
+	/** The project the row's surroundings already name: the heading of the
+	 * project group it is listed in, or the manager it is listed under. The
+	 * row does not say it again; a project of its own that differs, and every
+	 * row of a flat list, still shows. */
+	readonly projectNamedAbove?: string;
 	/** The checkout's branch, from a surface where the project alone does
 	 * not say which checkout the agent works in (a Space's status card). */
 	readonly branch?: string;
@@ -133,7 +138,9 @@ export interface AgentRowModel extends AgentRecoveryNote {
  * label, and every agent still gets a row. */
 export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 	const status = agentRowStatus(facts.needsPerson, facts.hasResult);
-	const context = [facts.projectName, facts.branch, facts.spaceName].filter(
+	const project =
+		facts.projectName === facts.projectNamedAbove ? undefined : facts.projectName;
+	const context = [project, facts.branch, facts.spaceName].filter(
 		(value): value is string => Boolean(value),
 	);
 	const activity = agentRowActivity(facts, status);

@@ -547,6 +547,32 @@ describe("Work detail", () => {
 		expect(useWorkViewStore.getState().selected).toBe("w7");
 	});
 
+	it("does not repeat the lead's project on the agents it manages, unless one is in another", () => {
+		useStore.setState({
+			agents: [
+				...agents,
+				agent("lead"),
+				agent("same", {}, "s-lead"),
+				agent("other", { projectId: "p-api" }, "s-lead"),
+			],
+		});
+		useWorkViewStore.getState().select("lead");
+		render(<WorkMain />);
+		const words = (row: HTMLElement) =>
+			Array.from(row.querySelectorAll("span"))
+				.filter((span) => span.children.length === 0)
+				.flatMap((span) => (span.textContent ?? "").split(" · "));
+		// The card says the lead's project; nothing above it does.
+		const card = column("lead").querySelector(
+			'header [data-slot="agent-row"]',
+		) as HTMLElement;
+		expect(words(card)).toContain("app");
+		const managed = managedOf("lead") as HTMLElement;
+		const [same, other] = within(managed).getAllByRole("button");
+		expect(words(same as HTMLElement)).not.toContain("app");
+		expect(words(other as HTMLElement)).toContain("api");
+	});
+
 	it("lists the other agents that manage it with where each fact comes from", () => {
 		useStore.setState({
 			agents: agents.map((candidate) =>
