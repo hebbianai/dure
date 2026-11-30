@@ -1,4 +1,5 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
@@ -159,9 +160,17 @@ function transcriptEntry(row, epoch) {
         );
       }
       return { ...base, kind: "history_boundary", text: body.reason };
-    // State markers carry no conversation text. A queued input's own text
-    // reaches the timeline as a user message when its turn is dispatched.
-    case "lifecycle":
+    case "lifecycle": {
+      if (typeof body.state !== "string" || (body.detail != null && typeof body.detail !== "string")) {
+        fail("agent_transcript_response_invalid", "A lifecycle row is invalid.");
+      }
+      // Only a session that did not end cleanly says something to act on, as
+      // in the desktop chat. Other state markers carry no conversation text.
+      const reason = body.state === "session_exited" ? sessionExitReason(body.detail) : null;
+      return reason === null ? null : { ...base, kind: "session_exited", text: reason };
+    }
+    // A queued input's own text reaches the timeline as a user message when
+    // its turn is dispatched.
     case "queued_input":
     case "provider_evidence":
       return null;
@@ -620,6 +629,8 @@ function formatEntry(entry) {
       return `## Error · ${entry.code}\n\n${entry.text}`;
     case "history_boundary":
       return `## History boundary\n\n> ${entry.text.replaceAll("\n", "\n> ")}`;
+    case "session_exited":
+      return `## Session ended\n\n${entry.text}`;
     default:
       fail(
         "agent_transcript_serialization_failed",

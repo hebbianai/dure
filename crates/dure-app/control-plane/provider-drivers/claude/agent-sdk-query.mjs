@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { createClaudeQueryInteractionBroker } from "./agent-sdk-interactions.mjs";
+import { errorReason } from "./error-reason.mjs";
 import {
 	attestClaudeRuntimeArtifact,
 	claudeRuntimeArtifactDescriptor,
@@ -448,7 +449,8 @@ function validateSpawnedProcess(value) {
 		!value.stdout ||
 		typeof value.kill !== "function" ||
 		typeof value.once !== "function" ||
-		typeof value.off !== "function"
+		typeof value.off !== "function" ||
+		typeof value.recordHostFailure !== "function"
 	) {
 		throw adapterError("spawned_process_invalid");
 	}
@@ -655,6 +657,10 @@ export function createClaudeAgentSdkQueryFactory({
 			deliverTerminal({ code, signal: exitSignal });
 		};
 		const processError = () => deliverTerminal({ reason: "relay_transport_error" });
+		// Dure's side ends the session on its own failure. The relay ends with
+		// a failure status that names it, so the session's record says why
+		// rather than reading as a stop the host asked for.
+		const recordHostFailure = (reason) => spawnedProcess?.recordHostFailure(reason);
 		const spawnClaudeCodeProcess = (options) => {
 			if (spawnedProcess) throw adapterError("spawn_repeated");
 			validateSpawnOptions(options, binding, environment, runtime);
@@ -1211,7 +1217,9 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 			} catch (error) {
 				rejectActiveTurn(adapterError("stream_failed"));
-				if (!terminalDelivered) deliverTerminal({ reason: "sdk_stream_failed" });
+				const reason = `sdk_stream_failed:${errorReason(error)}`;
+				recordHostFailure(reason);
+				if (!terminalDelivered) deliverTerminal({ reason });
 				abortController.abort(error);
 				try {
 					sdkQuery.close();
@@ -1221,8 +1229,11 @@ export function createClaudeAgentSdkQueryFactory({
 			}
 		})();
 
-		const stop = () => {
+		// A close is planned; an invalidation ends the session on the host's
+		// failure, which the relay records before Claude's input closes.
+		const stop = (failure) => {
 			if (stopPromise) return stopPromise;
+			if (failure !== undefined) recordHostFailure(failure);
 			stopPromise = (async () => {
 				closing = true;
 				interactions.cancelAll("query_close", { emitEvents: !signal.aborted });
@@ -1242,7 +1253,7 @@ export function createClaudeAgentSdkQueryFactory({
 
 		return Object.freeze({
 			answerInteraction: interactions.answerInteraction,
-			close: stop,
+			close: () => stop(),
 			async interruptTurn({ clientMessageId, interruptRequestId }) {
 				if (closing || terminalDelivered) throw adapterError("query_closed");
 				boundedString(clientMessageId, "client_message_id_invalid");
@@ -1273,7 +1284,7 @@ export function createClaudeAgentSdkQueryFactory({
 				return turn.interruptPromise;
 			},
 			backgroundTaskCount: () => backgroundTaskCount,
-			invalidate: stop,
+			invalidate: (reason) => stop(reason),
 			pendingInteractionCount: interactions.pendingInteractionCount,
 			pendingInteractions: interactions.pendingInteractions,
 			steerTurn({ clientMessageId, input: steerInput }) {

@@ -93,7 +93,13 @@ export type AgentTranscriptEntryV1 =
   | {
       id: string;
       createdAtMs: number;
-      kind: "reasoning" | "tool_input" | "history_boundary" | "goal_continuation" | "pending_answer";
+      kind:
+        | "reasoning"
+        | "tool_input"
+        | "history_boundary"
+        | "goal_continuation"
+        | "pending_answer"
+        | "session_exited";
       text: string;
     }
   | {

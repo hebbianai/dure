@@ -83,6 +83,11 @@ class FakeSpawnedProcess extends EventEmitter {
 		this.killed = false;
 		this.exitCode = null;
 		this.signalCode = null;
+		this.hostFailures = [];
+	}
+
+	recordHostFailure(reason) {
+		this.hostFailures.push(reason);
 	}
 
 	kill(signal) {
@@ -1915,6 +1920,17 @@ test("host abort reaches the SDK controller and invalidation closes exactly once
 	await controller.invalidate("host_failed");
 	await controller.invalidate("host_failed");
 	assert.equal(observed.closeCalls, 1);
+	// The relay is told once why the host ends the session.
+	assert.deepEqual(observed.children[0].hostFailures, ["host_failed"]);
+});
+
+test("a planned close names no host failure to the relay", async () => {
+	const prepared = binding(5, null);
+	const observed = observations(prepared);
+	const controller = await createController(prepared, observed, scriptedQuery(observed));
+	await controller.close();
+	assert.equal(observed.closeCalls, 1);
+	assert.deepEqual(observed.children[0].hostFailures, []);
 });
 
 test("the pinned SDK consumes a persistent fake stream-json CLI without network access", async () => {
@@ -1951,6 +1967,8 @@ test("the pinned SDK consumes a persistent fake stream-json CLI without network 
 			child.stderr.on("data", (chunk) => {
 				stderr += chunk;
 			});
+			// A plain child has no relay to tell why the host ends it.
+			child.recordHostFailure = () => {};
 			return child;
 		},
 		runtimeArtifact,
@@ -2234,7 +2252,33 @@ test("a result naming a prompt the turn never sent still fails the stream", asyn
 		controller.startTurn({ clientMessageId: "unknown-prompt-message-1", input: "hello" }),
 		/dure_claude_agent_sdk_stream_failed/u,
 	);
-	assert.deepEqual(observed.terminals, [{ reason: "sdk_stream_failed" }]);
+	const reason = "sdk_stream_failed:result_message_identity_mismatch";
+	assert.deepEqual(observed.terminals, [{ reason }]);
+	assert.deepEqual(observed.children[0].hostFailures, [reason]);
+});
+
+test("a stream failure between turns names its adapter error to the timeline and the relay", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			output.push(successResult(inputs[0].uuid));
+			// A result no turn and no provider origin accounts for: the
+			// driver fails closed and ends the session (#802, #1081).
+			const stray = successResult(undefined);
+			delete stray.user_message_uuid;
+			output.push(stray);
+		}),
+	);
+
+	await controller.startTurn({ clientMessageId: "stray-result-message-1", input: "hello" });
+	await waitForCondition(() => observed.terminals.length === 1);
+	const reason = "sdk_stream_failed:result_without_turn";
+	assert.deepEqual(observed.terminals, [{ reason }]);
+	assert.deepEqual(observed.children[0].hostFailures, [reason]);
+	assert.equal(observed.closeCalls, 1);
 });
 
 const SDK_USAGE_LIMIT_PREFIXES = Object.freeze(["You've hit your", "Fable 5 requires usage credits"]);

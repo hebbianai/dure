@@ -89,6 +89,7 @@ async function withNativeRelay(run, expectedExitCode = 0) {
 		assert.equal(code, expectedExitCode, relayStderr);
 		assert.equal(signal, null);
 		assert.equal(relayStderr.includes(launchCapability), false);
+		return relayStderr;
 	} finally {
 		if (relay.exitCode === null && relay.signalCode === null) relay.kill("SIGTERM");
 		if (relay.exitCode === null && relay.signalCode === null) await relayExit;
@@ -125,13 +126,14 @@ function nativeSpawn(endpoint, launchCapability, stateDirectory, options = {}) {
 	return { abortController, child, diagnostics };
 }
 
-function createEchoServer() {
+function createEchoServer(observeFrame = () => {}) {
 	return net.createServer((socket) => {
 		const decoder = new RelayFrameDecoder();
 		let relaySequence = 1;
 		let stdoutSequence;
 		socket.on("data", (chunk) => {
 			for (const frame of decoder.push(chunk)) {
+				observeFrame(frame);
 				if (frame.kind === RelayFrameKind.hello) {
 					socket.write(
 						encodeRelayFrame({
@@ -194,11 +196,11 @@ function createEchoServer() {
 	});
 }
 
-async function withEchoRelay(run) {
+async function withEchoRelay(run, observeFrame) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-node-"));
 	fs.chmodSync(root, 0o700);
 	const endpoint = path.join(root, "relay.sock");
-	const server = createEchoServer();
+	const server = createEchoServer(observeFrame);
 	server.listen(endpoint);
 	await once(server, "listening");
 	fs.chmodSync(endpoint, 0o600);
@@ -349,6 +351,42 @@ test("virtual SpawnedProcess handshakes and preserves one stdin/stdout byte sequ
 		child.stdin.end();
 		assert.deepEqual(await exited, [0, null]);
 	});
+});
+
+test("a host failure travels on the stop frame sent after it is recorded", { timeout: 2_000 }, async () => {
+	const frames = [];
+	await withEchoRelay(
+		async (endpoint) => {
+			const spawn = createClaudeRelaySpawner({
+				endpoint,
+				identity,
+				launchCapability: "failure-capability-0123456789",
+			});
+			const child = spawn({
+				command: process.execPath,
+				commandIdentity: nodeExecutableIdentity,
+				args: ["fake-claude"],
+				cwd: process.cwd(),
+				env: { DURE_RELAY_TEST: "1" },
+				signal: new AbortController().signal,
+			});
+			child.on("error", () => {});
+			assert.throws(
+				() => child.recordHostFailure("not a token"),
+				/dure_claude_process_relay_host_failure_invalid/u,
+			);
+			const exited = once(child, "exit");
+			// Input closes before the relay is ready; the failure recorded
+			// after that still reaches the relay with the stop it ends.
+			child.stdin.end();
+			child.recordHostFailure("sdk_stream_failed:result_without_turn");
+			child.recordHostFailure("host_server_closed");
+			assert.deepEqual(await exited, [0, null]);
+		},
+		(frame) => frames.push(frame),
+	);
+	const eof = frames.find(({ kind }) => kind === RelayFrameKind.stdinEof);
+	assert.equal(eof.metadata.failure, "sdk_stream_failed:result_without_turn");
 });
 
 test(
@@ -738,6 +776,30 @@ test(
 				child.stdout.resume();
 				assert.deepEqual(await once(child, "exit"), [exitCode, null]);
 			}, relayExitCode);
+		}
+	},
+);
+
+test(
+	"native relay exits with the host failure status when its host ends the child on a failure",
+	{ skip: !relayBinary, timeout: 10_000 },
+	async () => {
+		for (const action of ["input", "abort"]) {
+			const relayStderr = await withNativeRelay(async ({ endpoint, launchCapability, root }) => {
+				const stateDirectory = path.join(root, "child-state");
+				fs.mkdirSync(stateDirectory, { mode: 0o700 });
+				const runtime = nativeSpawn(endpoint, launchCapability, stateDirectory, {
+					mode: action === "input" ? "echo" : "wait",
+				});
+				runtime.child.stdout.resume();
+				await waitForPath(path.join(stateDirectory, "child.json"), "child_marker");
+				const exited = once(runtime.child, "exit");
+				runtime.child.recordHostFailure("sdk_stream_failed:result_without_turn");
+				if (action === "input") runtime.child.stdin.end();
+				else runtime.abortController.abort();
+				assert.deepEqual(await exited, action === "input" ? [0, null] : [null, "SIGTERM"]);
+			}, 76);
+			assert.match(relayStderr, /on a host failure: sdk_stream_failed:result_without_turn/u);
 		}
 	},
 );

@@ -6,6 +6,9 @@ export const MAX_RELAY_FRAME_BYTES = 256 * 1024;
 export const MAX_RELAY_METADATA_BYTES = 16 * 1024;
 export const MAX_RELAY_STREAM_BYTES = 64 * 1024;
 export const MAX_RELAY_STDERR_BYTES = 2 * 1024;
+/** The `failure` a stop frame (stdin EOF, signal or abort) may carry: the
+ * failure that makes the host end the session. */
+export const RELAY_HOST_FAILURE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 export const RELAY_SUPPORTED_SIGNALS = Object.freeze([
 	"SIGHUP",
 	"SIGINT",

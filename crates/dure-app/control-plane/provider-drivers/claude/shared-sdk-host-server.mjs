@@ -2,6 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
+import { errorReason } from "./error-reason.mjs";
 import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { createSharedClaudeSdkHost, hostContractError } from "./shared-sdk-host.mjs";
 
@@ -83,29 +84,6 @@ function positiveSequence(value, expected) {
 		throw serverError("request_sequence_invalid");
 	}
 	return value;
-}
-
-export function errorReason(error) {
-	if (typeof error?.message !== "string") return "internal_error";
-	for (const prefix of [
-		"dure_claude_sdk_host_",
-		"dure_claude_sdk_host_protocol_",
-		"dure_claude_sdk_host_server_",
-		"dure_claude_agent_sdk_",
-	]) {
-		if (error.message.startsWith(prefix)) {
-			const reason = error.message.slice(prefix.length);
-			if (/^[a-z0-9_]{1,64}$/u.test(reason)) return reason;
-		}
-	}
-	// An unrecognized exception still travels as a bounded token: masking it
-	// as a bare "internal_error" hides the one fact an operator needs.
-	const sanitized = error.message
-		.toLowerCase()
-		.replace(/[^a-z0-9_]+/gu, "_")
-		.replace(/^_+|_+$/gu, "")
-		.slice(0, 48);
-	return sanitized ? `internal_error_${sanitized}` : "internal_error";
 }
 
 function requestPayload(frame) {
