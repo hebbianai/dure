@@ -112,8 +112,6 @@ export const panels: Record<string, string> = {
 	"panels.browser.closeBrowser": "关闭浏览器",
 	"panels.browser.closeConfirmation":
 		"关闭此浏览器及其所有页面？未保存的更改可能丢失。",
-	"panels.browser.chooseBrowserHint":
-		"打开浏览器或连接到正在运行的浏览器。",
 	"panels.browser.releaseFailed":
 		"无法确认浏览器输入是否已释放。请重新连接并检查浏览器后再继续。",
 	"panels.agent.toolbar.control.conversationHistory": "会话历史",
@@ -127,12 +125,9 @@ export const panels: Record<string, string> = {
 	"panels.agent.window.openDiff": "在新窗口中查看更改 Diff",
 	"panels.agent.window.openSourceControl": "在新窗口中查看源代码管理",
 	"panels.browser.forward": "前进",
-	"panels.browser.openExternal": "在外部浏览器中打开（用于禁止嵌入的网站）",
 	"panels.browser.pickElement": "选取元素",
 	"panels.browser.pickInstructions":
 		"点击元素进行捕获。按 Enter 捕获当前聚焦的元素，按 Esc 取消。",
-	"panels.browser.pickElementHint": "选取元素 — 在窗口中打开此页面并发送给智能体",
-	"panels.browser.pickLocalhostOnly": "只能在 localhost 页面上选取",
 	"panels.diff.allFiles": "全部文件（{n}）",
 	"panels.diff.comments.addAtLine": "添加到 L{n}",
 	"panels.diff.comments.anchorHint": "锚定到光标所在的 Diff 行并添加（包含该行引用）",

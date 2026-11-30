@@ -1,8 +1,6 @@
 /** 터미널 경계의 한국어 카탈로그 — semantic ID가 키다. 원문은 en/terminal.ts
  *  의 같은 ID 항목이 정본이고, 이 파일은 ko 표시만 소유한다. */
 export const terminal: Record<string, string> = {
-	"terminal.reconnect.rehostPending": "세션 복구가 완료되지 않았습니다. 컴퓨터에서 복구를 마친 뒤 다시 연결하세요.",
-	"terminal.reconnect.updateRequired": "호스트가 변경된 세션에 다시 연결하려면 해당 컴퓨터의 Dure를 업데이트하세요.",
 	"terminal.chrome.scrollToBottom": "맨 아래로",
 	"terminal.find.label": "터미널에서 찾기",
 	"terminal.find.placeholder": "찾기",

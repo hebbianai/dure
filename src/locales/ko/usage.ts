@@ -88,7 +88,6 @@ export const usage: Record<string, string> = {
 	"usage.source.refreshFailedSessionRecord": "수집 실패 · 최근 세션 기록",
 	"usage.source.sessionRecord": "최근 세션 기록",
 	"usage.source.statusLine": "statusLine으로 측정",
-	"usage.source.statusLineCaptured": "statusLine으로 측정 · {ago} 전 수집",
 	"usage.source.statusLineCapturedDetail": "statusLine 실측 · {ago} 전 수집 — 이후 사용량은 다음 Claude 응답에 반영",
 	"usage.stats.sessionsTurns": "{s}개 세션 · {t} 턴",
 	"usage.status.checkFailed": "사용량 확인 실패",

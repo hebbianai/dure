@@ -9,7 +9,12 @@ import {
 } from "./provider-runtime-integration.mjs";
 import { validProjectId, validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
-import { validWorktree, selectedCheckoutReference, checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mjs";
+import {
+  checkoutRegistrationMatches,
+  selectedCheckoutReference,
+  validWorktree,
+  worktreeDirectoryName,
+} from "./contracts/agent-spawn-worktree.mjs";
 
 const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
 const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
@@ -746,18 +751,6 @@ function validStartupGate(value) {
     STARTUP_GATES.includes(value.kind) &&
     typeof value.launch_prompt_carried === "boolean"
   );
-}
-
-function worktreeDirectoryName(branch) {
-  const trimmed = branch.trim().replace(/\/+$/u, "");
-  const last = trimmed.slice(trimmed.lastIndexOf("/") + 1);
-  const sanitize = (value) =>
-    [...value]
-      .map((character) =>
-        /[\p{Alphabetic}\p{N}_-]/u.test(character) ? character : "-"
-      )
-      .join("");
-  return sanitize(last) || sanitize(trimmed);
 }
 
 function validWorkspaceLease(value, workspaceId, branch) {

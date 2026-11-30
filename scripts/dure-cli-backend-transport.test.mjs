@@ -835,6 +835,23 @@ describe("Dure backend profile transport", () => {
     ]) {
       expect(refusal(malformed)).not.toHaveProperty("backgroundWork");
     }
+    const none = { subagents: 0, workflows: 0, shells: 0, monitors: 0 };
+    const cron = { id: "e5a8992b", schedule: "41 * * * *\u001b[0m", recurring: true, createdUnixMs: 7,
+      prompt: "must-not-escape" };
+    const scheduledOnly = refusal({ items: [], counts: none, truncated: false, scheduled: [cron] });
+    expect(scheduledOnly.backgroundWork).toEqual({
+      items: [], counts: none, truncated: false,
+      scheduled: [{ id: "e5a8992b", schedule: "41 * * * * [0m", recurring: true, createdUnixMs: 7 }],
+    });
+    expect(JSON.stringify(scheduledOnly)).not.toContain("must-not-escape");
+    for (const scheduled of [
+      [{ ...cron, id: "../x" }],
+      [{ ...cron, recurring: "yes" }],
+      [{ ...cron, createdUnixMs: -1 }],
+      { 0: cron },
+    ]) {
+      expect(refusal({ items: [], counts: none, truncated: false, scheduled })).not.toHaveProperty("backgroundWork");
+    }
   });
 
   it("fails closed when SSH references or endpoint forwarding are unavailable", async () => {

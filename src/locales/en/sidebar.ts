@@ -47,5 +47,4 @@ export const sidebarEnglishTranslations: Record<string, string> = {
 	"sidebar.rail.hideSidebar": "Hide sidebar",
 	"sidebar.rail.showSidebar": "Show sidebar",
 	"sidebar.recentFiles.title": "Recent file",
-	"sidebar.resizeHandle.hint": "Drag to resize · double-click for default",
 };

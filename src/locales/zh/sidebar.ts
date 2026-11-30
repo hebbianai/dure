@@ -47,5 +47,4 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.hideSidebar": "隐藏侧边栏",
 	"sidebar.rail.showSidebar": "显示侧边栏",
 	"sidebar.recentFiles.title": "最近文件",
-	"sidebar.resizeHandle.hint": "拖动以调整大小 · 双击恢复默认值",
 };

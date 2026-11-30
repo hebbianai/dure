@@ -1,6 +1,6 @@
 import type { AgentRunReceiptWorktree } from "@/lib/agents/agentRunWorkspacePresentation";
 import { isRecord } from "@/lib/payloadGuards";
-import { worktreeDirName } from "@/lib/scm/worktrees/worktreePlan";
+import { worktreeDirectoryName } from "@/lib/scm/worktrees/worktreePlan";
 import { containsCliControlCharacter } from "./cliTextBoundary";
 
 function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]) {
@@ -69,7 +69,7 @@ export function parseRunPresentationWorktree(
 		directoryName === ".." ||
 		directoryName.includes("/") ||
 		directoryName.includes("\\") ||
-		directoryName !== worktreeDirName(branch) ||
+		directoryName !== worktreeDirectoryName(branch) ||
 		(rootPath !== undefined && !absolutePath(rootPath))
 	)
 		return null;

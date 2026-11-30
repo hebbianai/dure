@@ -1,6 +1,4 @@
 export const terminal: Record<string, string> = {
-	"terminal.reconnect.rehostPending": "セッションの復旧は完了していません。コンピューターで復旧を完了してから再接続してください。",
-	"terminal.reconnect.updateRequired": "ホスト変更後に再接続するには、このセッションを実行しているコンピューターのDureを更新してください。",
 	"terminal.chrome.scrollToBottom": "一番下へ",
 	"terminal.find.label": "ターミナル内を検索",
 	"terminal.find.placeholder": "検索",

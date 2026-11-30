@@ -113,8 +113,6 @@ export const panels: Record<string, string> = {
 	"panels.browser.closeBrowser": "Fermer le navigateur",
 	"panels.browser.closeConfirmation":
 		"Fermer ce navigateur et toutes ses pages ? Les modifications non enregistrées peuvent être perdues.",
-	"panels.browser.chooseBrowserHint":
-		"Ouvrez un navigateur ou connectez-vous à un navigateur déjà ouvert.",
 	"panels.browser.releaseFailed":
 		"La libération des entrées n’a pas été confirmée. Reconnectez-vous et vérifiez le navigateur avant de continuer.",
 	"panels.agent.toolbar.control.conversationHistory": "Historique de conversation",
@@ -128,12 +126,9 @@ export const panels: Record<string, string> = {
 	"panels.agent.window.openDiff": "Afficher le diff dans une nouvelle fenêtre",
 	"panels.agent.window.openSourceControl": "Afficher le contrôle de code source dans une nouvelle fenêtre",
 	"panels.browser.forward": "Avancer",
-	"panels.browser.openExternal": "Ouvrir dans le navigateur externe (pour les sites bloquant l'intégration)",
 	"panels.browser.pickElement": "Sélectionner un élément",
 	"panels.browser.pickInstructions":
 		"Cliquez sur un élément pour le capturer. Entrée capture l’élément ciblé ; Échap annule.",
-	"panels.browser.pickElementHint": "Sélectionner un élément — ouvre cette page dans une fenêtre et l'envoie à l'agent",
-	"panels.browser.pickLocalhostOnly": "Vous ne pouvez sélectionner que sur des pages localhost",
 	"panels.diff.allFiles": "Tous les fichiers ({n})",
 	"panels.diff.comments.addAtLine": "Ajouter à L{n}",
 	"panels.diff.comments.anchorHint": "Ajoute en s'ancrant à la ligne du diff sous le curseur (cite la ligne)",

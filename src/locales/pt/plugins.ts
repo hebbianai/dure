@@ -31,7 +31,6 @@ export const plugins: Record<string, string> = {
 
 	"plugins.slack.teamServer": "Servidor da equipe",
 	"plugins.slack.teamServerHint": "Escolha o servidor que sua equipe já usa. A conexão do Slack e as tarefas são compartilhadas.",
-	"plugins.slack.thisComputer": "Este computador",
 	"plugins.slack.teamTasks": "Tarefas da equipe",
 	"plugins.slack.teamTasksHint": "Continue o mesmo trabalho aqui ou no Slack. A execução usa o servidor e a conta do projeto.",
 	"plugins.slack.taskExecutionServer": "Servidor de execução",

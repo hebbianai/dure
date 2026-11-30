@@ -28,7 +28,6 @@ export const common: Record<string, string> = {
 	"common.commit": "Commit",
 	"common.conflict": "Conflit",
 	"common.connected": "Connecté",
-	"common.disconnected": "Déconnecté",
 	"common.connecting": "Connexion",
 	"common.continueInNewPane": "Continuer dans un nouveau volet",
 	"common.conversationFork": "Créer un fork de la conversation",

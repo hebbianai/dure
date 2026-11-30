@@ -49,7 +49,6 @@ export const workspace: Record<string, string> = {
 	"workspace.paneRename.title": "Renomear painel",
 	"workspace.paneMenu.rename": "Renomear painel…",
 	"workspace.paneKind.ssh": "Terminais SSH",
-	"workspace.paneMenu.splitSameAsCurrent": "Igual ao atual ({name})",
 	"workspace.paneMenu.splitTargetSshGroup": "SSH",
 	"workspace.paneMenu.splitTargetRecent": "Recente",
 	"workspace.paneMenu.hideHint": "Permanece em Spaces",
