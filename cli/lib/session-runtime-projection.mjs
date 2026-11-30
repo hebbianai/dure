@@ -21,11 +21,11 @@ export function decimal(value) {
   return boundedString(value, 32) && DECIMAL.test(value);
 }
 
-export function decimalAtMost(value, maximum) {
+function decimalAtMost(value, maximum) {
   return decimal(value) && decimal(maximum) && BigInt(value) <= BigInt(maximum);
 }
 
-export function workingDirectory(value, generation, outputSequence) {
+function workingDirectory(value, generation, outputSequence) {
   if (
     !record(value) ||
     value.terminal_epoch !== generation.terminalEpoch ||
@@ -96,7 +96,7 @@ export function isSignedOut(state) {
 }
 
 // Project the Host's observation; terminal output and client state never infer it.
-export function agentRuntimeState(value, generation, outputSequence) {
+function agentRuntimeState(value, generation, outputSequence) {
   if (
     !record(value) ||
     value.terminal_epoch !== generation.terminalEpoch ||

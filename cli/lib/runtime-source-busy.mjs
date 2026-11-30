@@ -36,7 +36,7 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile) {
     : error;
 }
 
-export function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork } = {}) {
+function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork } = {}) {
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
     "Nothing was stopped or switched.",

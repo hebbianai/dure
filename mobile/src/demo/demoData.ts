@@ -29,7 +29,7 @@ import type { RemoteSession } from "../sessions";
 
 const MINUTE = 60_000;
 
-export type DemoDisplayState = NonNullable<SessionPresentation["displayState"]>;
+type DemoDisplayState = NonNullable<SessionPresentation["displayState"]>;
 
 export interface DemoSession {
   readonly id: string;

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { inspectCliIdentity } from "./runtime-diagnostics.mjs";
 
-export const PROVIDER_CAPABILITIES_API_VERSION = "dure.provider-capabilities/v1";
+const PROVIDER_CAPABILITIES_API_VERSION = "dure.provider-capabilities/v1";
 
 const HELP = `Usage: dure providers capabilities [--json]
 
@@ -35,7 +35,7 @@ export function projectProviderCapabilities(catalog = PROVIDERS) {
   });
 }
 
-export function providerCapabilitiesReport(scriptPath) {
+function providerCapabilitiesReport(scriptPath) {
   // Only the adjacent source/package identity is relevant. Avoid PATH launcher
   // resolution, which belongs to runtime diagnostics rather than this export.
   const identity = inspectCliIdentity({ scriptPath, environment: { PATH: "" } });

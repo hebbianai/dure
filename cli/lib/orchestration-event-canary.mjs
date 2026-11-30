@@ -3,7 +3,7 @@ import { runOrchestrationInvokeFromCli } from "./orchestration-command.mjs";
 import { requestOrchestration } from "./orchestration-client.mjs";
 import { inspectCliIdentity } from "./runtime-diagnostics.mjs";
 
-export const EVENT_OBSERVATION_API_VERSION =
+const EVENT_OBSERVATION_API_VERSION =
   "dure.orchestration-event-observation/v1";
 const KIND = "dure.orchestration_event_observation";
 const METHOD = "events.inspect.exact-session";

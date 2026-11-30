@@ -24,7 +24,7 @@ import { relativeTime } from "./relativeTime";
 import { RUN_STATE_LABEL } from "./sessionRows";
 
 /** The last attach this phone saw refused, for one session. */
-export interface AttachFailure {
+interface AttachFailure {
   /** The sentence the banner showed. Not translated again — it may be the computer's. */
   readonly detail: string;
   readonly atUnixMs: number;
@@ -48,7 +48,7 @@ export function withoutAttachFailure(failures: AttachFailures, sessionId: string
   return rest;
 }
 
-export type SessionInfoFactId =
+type SessionInfoFactId =
   | "status"
   | "provider"
   | "account"

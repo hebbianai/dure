@@ -16,7 +16,7 @@ import {
 export const DELEGATE_ONCE_CONTRIBUTION_ID = "dure.core.delegate-once";
 /** Starting a worker launches a provider and delivers its prompt; the backend
  * finishes that journaled effect within its 180 s workflow deadline. */
-export const DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS = 185_000;
+const DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS = 185_000;
 export const MAX_TASK_INSTRUCTIONS_BYTES = 16 * 1024;
 
 const BINDING_DEADLINE_MS = 20_000;
@@ -107,7 +107,7 @@ export function normalizeDelegatedTask({ summary, instructions }) {
   return { summary: normalizedSummary, instructions: normalizedInstructions };
 }
 
-export function delegationIdempotency(
+function delegationIdempotency(
   idempotencyKey,
   { now = Date.now, random = () => randomBytes(8).toString("hex") } = {},
 ) {
@@ -130,7 +130,7 @@ export function delegationIdempotency(
 /** The app's Agent record names the coordinator. The registry only selects
  * the Agent; the environment and the live Session remain the generation
  * authority, and the backend binding verifies both. */
-export function registryCoordinator(registry, session) {
+function registryCoordinator(registry, session) {
   const agents =
     (registry?.state === "available" || registry?.state === "truncated") &&
     Array.isArray(registry.agents)
@@ -174,7 +174,7 @@ export function registryCoordinator(registry, session) {
   return { agentId: agent.id, displayName, worktreePath: agent.worktree };
 }
 
-export function delegationProvider(requested, coordinatorProvider) {
+function delegationProvider(requested, coordinatorProvider) {
   const providerId = requested ?? coordinatorProvider;
   if (
     typeof providerId !== "string" ||

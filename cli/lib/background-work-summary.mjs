@@ -3,7 +3,7 @@
  * the refusal itself rests on the Host's fact. Labels are model-written
  * descriptions, never commands, so they are bounded and stripped of control
  * characters here at the boundary. A malformed summary is dropped whole. */
-export const MAX_BACKGROUND_WORK_ITEMS = 16;
+const MAX_BACKGROUND_WORK_ITEMS = 16;
 const MAX_LABEL_LENGTH = 120;
 const ID = /^[\w.:+-]{1,128}$/;
 const KINDS = ["subagent", "workflow", "shell", "monitor"];

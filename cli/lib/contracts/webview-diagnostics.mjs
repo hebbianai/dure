@@ -4,10 +4,10 @@ export const WEBVIEW_DIAGNOSTIC_CODES = Object.freeze([
   "client_space_mount_timeout", "client_source_pane_changed", "client_space_changed",
   "client_presentation_not_authorized",
 ]);
-export const WEBVIEW_DIAGNOSTIC_SOURCES = Object.freeze([
+const WEBVIEW_DIAGNOSTIC_SOURCES = Object.freeze([
   "console", "window_error", "unhandled_rejection", "render_boundary", "entry_import",
 ]);
-export const MAX_WEBVIEW_DIAGNOSTIC_EVENTS = 256;
+const MAX_WEBVIEW_DIAGNOSTIC_EVENTS = 256;
 
 export function parseWebviewDiagnostics(value) {
   if (value?.schemaVersion !== 1 || !["available", "unavailable"].includes(value.state) ||

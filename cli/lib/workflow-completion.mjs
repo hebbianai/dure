@@ -6,7 +6,7 @@ import { collectSessionQuery } from "./session-query.mjs";
 
 export const WORKFLOW_COMPLETION_SCHEMA_VERSION = 1;
 export const WORKFLOW_COMPLETION_API_VERSION = "dure.workflow/v1";
-export const DEFAULT_WORKFLOW_COMPLETION_DEADLINE_MS = 2_500;
+const DEFAULT_WORKFLOW_COMPLETION_DEADLINE_MS = 2_500;
 
 const MAX_ID_BYTES = 160;
 const MAX_RESULT_BYTES = 16 * 1024;

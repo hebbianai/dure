@@ -1,6 +1,6 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 
-export const AGENT_TRANSCRIPT_SCHEMA_VERSION = 1;
+const AGENT_TRANSCRIPT_SCHEMA_VERSION = 1;
 export const AGENT_TRANSCRIPT_ENTRY_LIMITS = Object.freeze([20, 50]);
 
 const PAGE_ROWS = 128;
@@ -12,7 +12,7 @@ const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/;
 const encoder = new TextEncoder();
 
-export class AgentTranscriptError extends Error {
+class AgentTranscriptError extends Error {
   constructor(code, message) {
     super(message);
     this.code = code;
@@ -335,7 +335,7 @@ function transcriptResult(bindingValue, entries, entryLimit) {
 const NATIVE_TRANSCRIPT_PROVIDERS = Object.freeze(["claude", "codex", "pi"]);
 
 /** Whether `provider` keeps a native CLI transcript this module reads. */
-export function nativeTranscriptProvider(provider) {
+function nativeTranscriptProvider(provider) {
   return NATIVE_TRANSCRIPT_PROVIDERS.includes(provider);
 }
 

@@ -26,8 +26,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-export const LEGACY_DIR = ".hebbian";
-export const RENAMED_DIR = ".dure";
+const LEGACY_DIR = ".hebbian";
+const RENAMED_DIR = ".dure";
 const LOCK_DIR = ".dure-migrate.lock";
 const JOURNAL_FILE = ".dure-migrate-journal.json";
 const JOURNAL_SCHEMA = "dure-migrate-home-journal/v1";

@@ -30,7 +30,6 @@ import {
 } from "../cli/lib/orchestration-command.mjs";
 import {
   lifecycleContext,
-  lifecycleHookPayload,
   resolveCurrentDispatchContext,
   resolveLifecycleHookPayload,
 } from "../cli/lib/orchestration-lifecycle.mjs";
@@ -3554,7 +3553,7 @@ with open(lock_path, "a+") as lock:
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("keeps lifecycle hooks bounded to identity, checkpoint, and wakeup context", () => {
+  it("keeps lifecycle hooks bounded to identity, checkpoint, and wakeup context", async () => {
     const root = fixture();
     const checkpoint = path.join(root, "cursor.json");
     checkpointCursor(checkpoint, 21, "delivery-21");
@@ -3569,10 +3568,20 @@ with open(lock_path, "a+") as lock:
       generation: 7,
       lastAcknowledgedCursor: 21,
     });
-    expect(lifecycleHookPayload(environment).hookSpecificOutput.additionalContext).toContain(
-      "resume after acknowledged Event cursor 21",
-    );
-    expect(lifecycleHookPayload({})).toEqual({});
+    expect(
+      (await resolveLifecycleHookPayload(environment)).hookSpecificOutput.additionalContext,
+    ).toContain("resume after acknowledged Event cursor 21");
+    const integrationReceipt = {
+      schemaVersion: 1,
+      provider: "codex",
+      version: "fixture-v1",
+      digest: "a".repeat(64),
+      channel: "test",
+      capabilities: ["event_cursor_v1"],
+    };
+    await expect(
+      resolveLifecycleHookPayload({}, "session_start", { integrationReceipt }),
+    ).resolves.toEqual({});
   });
 
   it("negotiates an exact Session fence at startup without terminal input", async () => {

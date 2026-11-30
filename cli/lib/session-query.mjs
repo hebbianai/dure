@@ -27,10 +27,10 @@ import {
 } from "./session-runtime-projection.mjs";
 
 export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
-export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
-export const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
-export const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
-export const MAX_SESSION_QUERY_ITEMS = 128;
+const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
+const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
+const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
+const MAX_SESSION_QUERY_ITEMS = 128;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
 const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
@@ -969,7 +969,7 @@ export async function collectSessionQuery({
   return report;
 }
 
-export const MAX_ALIVE_SESSION_QUERY_PAGES = 16;
+const MAX_ALIVE_SESSION_QUERY_PAGES = 16;
 
 /** Filters the whole census, not only its first bounded page. After a restart
  * or account switch an exited predecessor keeps the first page's client-binding

@@ -23,7 +23,7 @@ import {
   registryParent,
 } from "./run-parent.mjs";
 
-export const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
+const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
   dure wait <agent-or-session> [--workspace ID] [--after-turn N --terminal-epoch ID]
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]

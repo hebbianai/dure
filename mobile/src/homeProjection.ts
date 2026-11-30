@@ -91,7 +91,7 @@ export interface HomeRow extends SpacesFacetSource {
 }
 
 /** One of a group's folds: rows home keeps closed until the person opens it. */
-export interface HomeFold {
+interface HomeFold {
 	/** What its open state is kept under, such as `idle:<group>`. */
 	readonly key: string;
 	readonly kind: TreeFold;

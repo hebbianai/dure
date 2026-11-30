@@ -1,5 +1,4 @@
 export const GIT_CHECKOUT_INSTANCE_SCHEMA_VERSION_V1: 1;
-export const GIT_CHECKOUT_USE_MAX_PATH_BYTES_V1: 8192;
 
 /** Provider-neutral identity for one exact linked Git checkout generation. */
 export interface GitCheckoutInstanceV1 {

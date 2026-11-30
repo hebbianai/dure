@@ -9,7 +9,7 @@ import { t } from "./i18n";
 import type { ServerDraft } from "./servers";
 import "./hostSettingsView.css";
 
-export interface HostSettingsItem {
+interface HostSettingsItem {
 	readonly id: string;
 	readonly label: string;
 	readonly endpoint: string;
@@ -32,7 +32,7 @@ export interface HostSettingsListActions {
  * learns the pin when it adds a host — and the fix is 제거 → 추가, which
  * learns it again. No retry button: nothing about waiting changes it.
  */
-export type HostConnectionStatus =
+type HostConnectionStatus =
 	| "connected"
 	| "retrying"
 	| "checking"
@@ -64,7 +64,7 @@ export interface HostSettingsDetailActions {
 	readonly openKeys: () => void;
 }
 
-export interface ComputerListItem {
+interface ComputerListItem {
 	readonly id: string;
 	readonly label: string;
 	readonly endpoint: string;

@@ -12,10 +12,10 @@
 import { type AgentApprovalRequest, parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { type AgentStartupGate, parseStartupGate } from "@/lib/agents/startupGate";
 
-export type AgentAttention = "none" | "input_required" | "approval_required" | "error";
+type AgentAttention = "none" | "input_required" | "approval_required" | "error";
 
 /** What the running program reports about itself (OSC 7501), as the Host relays it. */
-export type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error";
+type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error";
 
 export interface AgentRuntimeState {
   readonly lifecycle: "starting" | "running" | "exited";

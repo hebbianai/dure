@@ -223,7 +223,3 @@ export function hasRequiredRuntimeFields(
 export function agentRuntimeTransitionBody<ExecutionProfile>(
   intent: RuntimeTransitionIntent<ExecutionProfile>,
 ): Record<string, unknown>;
-
-export function runtimeLaunchSelectionBody(
-  selection: RuntimeLaunchSelectionTarget,
-): Record<string, unknown>;

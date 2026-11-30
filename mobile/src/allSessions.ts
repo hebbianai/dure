@@ -83,7 +83,7 @@ export interface UnifiedRow {
 }
 
 /** 한 데스크탑. */
-export interface UnifiedGroup {
+interface UnifiedGroup {
   readonly label: string;
   readonly rows: UnifiedRow[];
 }

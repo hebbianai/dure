@@ -341,7 +341,7 @@ export function agentRuntimeTransitionBody({
   };
 }
 
-export function runtimeLaunchSelectionBody(selection) {
+function runtimeLaunchSelectionBody(selection) {
   return {
     ...(selection.model === null ? {} : { model: selection.model }),
     ...(selection.effort === null ? {} : { effort: selection.effort }),
