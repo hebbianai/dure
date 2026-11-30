@@ -236,7 +236,6 @@ async function applyFixture(page, scenario, pageErrors) {
       installedAgents: fixture.installedAgents,
       agentActivity: fixture.agentActivity,
       gitStatuses: fixture.gitStatuses,
-      sshStates: fixture.sshStates,
       language: fixture.language,
       terminalFontSize: captureScenario.terminalFontSize ?? 11.5,
       uiPrefs: {

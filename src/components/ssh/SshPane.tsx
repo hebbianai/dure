@@ -8,13 +8,10 @@ import {
   ExternalLink,
   Folder,
   Monitor,
-  MonitorCheck,
   Pencil,
   Plus,
   Trash2,
 } from "lucide-react";
-import { StatusDot } from "@/components/ui/status-dot";
-import { SSH_CONNECTION_MARK } from "@/lib/ssh/sshConnectionMark";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SshConfigHost, SshConfigScan, SshHostConfig } from "@/types";
@@ -142,15 +139,13 @@ function GroupRow({
   );
 }
 
-/** SSH 탭 (Figma 326-10820) — 원격 탐색기: 호스트 목록·연결 상태·터미널 열기.
+/** SSH 탭 (Figma 326-10820) — 원격 탐색기: 호스트 목록·터미널 열기.
  *  호스트 관리(추가/편집/제거)는 설정에서 이 탭으로 이동.
  *  등록 호스트 아래에 ~/.ssh/config(+Include)에서 감지한 호스트를 파일별 폴더로 붙인다. */
 export function SshPane() {
   const {
     sshHosts,
     projects,
-    agents,
-    sshStates,
     activeDesktopId,
   } = useSshPaneState();
 
@@ -198,20 +193,6 @@ export function SshPane() {
     }
     return m;
   }, [projects]);
-
-  /** 호스트의 원격 에이전트 세션 중 하나라도 연결돼 있으면 연결됨 */
-  const hostState = (hostId: string): "connected" | "connecting" | null => {
-    let connecting = false;
-    for (const a of agents) {
-      if (a.sessionKind !== "ssh") continue;
-      const p = projects.find((pp) => pp.id === a.projectId);
-      if (p?.sshHostId !== hostId) continue;
-      const st = sshStates[a.sessionId];
-      if (st === "connected") return "connected";
-      if (st === "connecting" || st === "reconnecting") connecting = true;
-    }
-    return connecting ? "connecting" : null;
-  };
 
   /** 설정 파일 재스캔. 원격 에이전트는 hmux 런타임이 소유하므로 legacy SSH
    *  연결 상태 재조회는 데몬 은퇴(2026-08-16)와 함께 제거됐다. */
@@ -377,11 +358,9 @@ export function SshPane() {
         )}
         {!collapsedGroups.has(REGISTERED_GROUP) &&
           sshHosts.map((h) => {
-          const state = hostState(h.id);
           const hostProjects = projectsByHost.get(h.id) ?? [];
           const expandable = hostProjects.length > 0;
           const isOpen = expanded.has(h.id);
-          const MonIcon = state === "connected" ? MonitorCheck : Monitor;
           if (confirmingRemoveHost?.hostId === h.id) {
             // The armed host row swaps to the in-place confirm; the risk
             // summary (what gets cleaned up, what stays) joins the question.
@@ -446,12 +425,7 @@ export function SshPane() {
                     }}
                     onClick={() => openTerminal(h)}
                   >
-                    <MonIcon
-                      className={cn(
-                        "size-3.5 shrink-0",
-                        state === "connected" ? "text-sidebar-foreground" : "text-muted-foreground",
-                      )}
-                    />
+                    <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
                     <OverflowRevealText text={h.name}
                       className="min-w-0 text-xs leading-none text-sidebar-foreground" />
                     {/* The fold chevron stands after the name and shows while the row
@@ -470,18 +444,6 @@ export function SshPane() {
                       >
                         <DisclosureChevron hint open={isOpen} />
                       </button>
-                    )}
-                    {state && (
-                      <span className="flex shrink-0 items-center gap-1">
-                        <StatusDot
-                          tone={SSH_CONNECTION_MARK[state].tone}
-                          pulse={SSH_CONNECTION_MARK[state].pulse}
-                          className="size-[5px]"
-                        />
-                        <span className="text-[10px] leading-4 text-muted-foreground">
-                          {t(SSH_CONNECTION_MARK[state].labelKey)}
-                        </span>
-                      </span>
                     )}
                     <Button
                       type="button"

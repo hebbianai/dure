@@ -71,7 +71,6 @@ export function createOnboardingWalkthroughScenario({ schemaVersion, clock }) {
       gitStatuses: {},
       diffBadges: {},
       diffReviews: {},
-      sshStates: {},
       sshHosts: [
         {
           id: "host-studio",

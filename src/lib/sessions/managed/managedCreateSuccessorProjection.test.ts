@@ -52,14 +52,6 @@ function projectionState(agent = sourceAgent()) {
 			[sourceSessionId]: { text: "source prompt", at: 1 },
 		},
 		sessionAgentPin: { [sourceSessionId]: "codex" as const },
-		sshStates: {
-			[sourceSessionId]: "connected" as const,
-			"session-unrelated": "closed" as const,
-		},
-		sshMessages: {
-			[sourceSessionId]: "source message",
-			"session-unrelated": "unrelated message",
-		},
 		hmuxSessionMetadata: {
 			...hmuxSessionMetadataFixture({
 				sessionId: sourceSessionId,
@@ -108,8 +100,6 @@ describe("managedCreateSuccessorProjection", () => {
 			patch.sessionTitle,
 			patch.sessionActivity,
 			patch.sessionAgentPin,
-			patch.sshStates,
-			patch.sshMessages,
 		]) {
 			expect(record).not.toHaveProperty(sourceSessionId);
 		}
@@ -123,11 +113,8 @@ describe("managedCreateSuccessorProjection", () => {
 			"session-unrelated": "/unrelated",
 			[successorSessionId]: agent.worktreePath,
 		});
-		expect(patch.sshStates).toEqual({
-			"session-unrelated": "closed",
-		});
-		expect(patch.sshMessages).toEqual({
-			"session-unrelated": "unrelated message",
+		expect(patch.sessionTitle).toEqual({
+			"session-unrelated": "unrelated title",
 		});
 		// Projection is a pure patch: installing the successor never mutates the
 		// Zustand input snapshot.
@@ -179,7 +166,5 @@ describe("managedCreateSuccessorProjection", () => {
 		expect(next.sessionTitle).toBe(state.sessionTitle);
 		expect(next.sessionActivity).toBe(state.sessionActivity);
 		expect(next.sessionAgentPin).toBe(state.sessionAgentPin);
-		expect(next.sshStates).toBe(state.sshStates);
-		expect(next.sshMessages).toBe(state.sshMessages);
 	});
 });

@@ -1,6 +1,6 @@
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { SessionRuntimeStoreSlice } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import type { Agent, AgentRuntimeBindingV1, SshState } from "@/types";
+import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 
 type ManagedBinding = Extract<
 	AgentRuntimeBindingV1,
@@ -19,8 +19,6 @@ type ProjectionState = Pick<
 	| "sessionAgentPin"
 > & {
 	agents: Agent[];
-	sshStates: Record<string, SshState>;
-	sshMessages: Record<string, string>;
 };
 
 function withoutRecordKey<T>(record: Record<string, T>, key: string) {
@@ -76,7 +74,5 @@ export function managedCreateSuccessorProjection(
 		sessionTitle: withoutRecordKey(state.sessionTitle, current.sessionId),
 		sessionActivity: withoutRecordKey(state.sessionActivity, current.sessionId),
 		sessionAgentPin: withoutRecordKey(state.sessionAgentPin, current.sessionId),
-		sshStates: withoutRecordKey(state.sshStates, current.sessionId),
-		sshMessages: withoutRecordKey(state.sshMessages, current.sessionId),
 	};
 }

@@ -16,7 +16,7 @@ import { mergeHmuxSessionMetadata } from "@/lib/hmux/identity/hmuxSessionMetadat
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
 import { promptSummary } from "@/lib/agents/chat/messageImages";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
-import type { AgentActivity, Provider, SshState } from "@/types";
+import type { AgentActivity, Provider } from "@/types";
 
 export interface SessionAgentRuntimeObservation {
 	publish(state: HmuxAgentRuntimeState): void;
@@ -97,21 +97,14 @@ export interface SessionRuntimeStoreSlice {
 	forgetSessionRuntime: (sessionIds: readonly string[]) => void;
 }
 
-/** forgetSessionRuntime also clears the per-session SSH records, so the host
- *  store must carry them alongside this slice. */
-type SessionRuntimeHostState = SessionRuntimeStoreSlice & {
-	sshStates: Record<string, SshState>;
-	sshMessages: Record<string, string>;
-};
-
 type SliceSet = (
 	updater: (
-		state: SessionRuntimeHostState,
-	) => SessionRuntimeHostState | Partial<SessionRuntimeHostState>,
+		state: SessionRuntimeStoreSlice,
+	) => SessionRuntimeStoreSlice | Partial<SessionRuntimeStoreSlice>,
 ) => void;
 
 function projectAgentRuntimeState(
-	current: SessionRuntimeHostState,
+	current: SessionRuntimeStoreSlice,
 	sessionId: string,
 	state: HmuxAgentRuntimeState,
 ): Record<string, HmuxAgentRuntimeState> {
@@ -343,8 +336,6 @@ export function createSessionRuntimeStoreSlice(
 					sessionTitle: withoutSessions(st.sessionTitle),
 					sessionActivity: withoutSessions(st.sessionActivity),
 					sessionAgentPin: withoutSessions(st.sessionAgentPin),
-					sshStates: withoutSessions(st.sshStates),
-					sshMessages: withoutSessions(st.sshMessages),
 				};
 			}),
 	};

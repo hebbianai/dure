@@ -63,7 +63,7 @@ export function createProductTourScenarios({ baseScenario }) {
       runtimeBinding: { schemaVersion: 1, runtime: "hmux_managed_v1", sessionId: `tour-session-${provider}`,
         workspaceId: "workspace-project-launchpad", createIdempotencyKey: `tour-${provider}`, source: "local", hostId: "local" },
     })),
-    installedAgents: ["codex"], agentActivity: {}, gitStatuses: {}, diffBadges: {}, diffReviews: {}, sshStates: {}, sshHosts: [],
+    installedAgents: ["codex"], agentActivity: {}, gitStatuses: {}, diffBadges: {}, diffReviews: {}, sshHosts: [],
     terminalSnapshots: Object.fromEntries(Object.entries(TOUR_SCREENS).filter(([id]) => id !== "issue").map(([id, value]) => [`tour-session-${id}`, value])),
     terminalScreensByCwd: { "/workspace/launchpad": "$ " },
     productTour: { screens: TOUR_SCREENS, plugin: githubPlugin },

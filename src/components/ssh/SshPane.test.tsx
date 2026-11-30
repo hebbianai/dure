@@ -120,7 +120,6 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       sshHosts: [],
       projects: [],
       agents: [],
-      sshStates: {},
       activeDesktopId: "desktop-main",
     });
     await durableAppStorage.flush();

@@ -4,7 +4,6 @@
 import { omitRecordKeys } from "@/lib/persistence/storeCollections";
 import type { ScmReviewStoreSlice } from "@/lib/scm/review/scmReviewStoreSlice";
 import type { SessionRuntimeStoreSlice } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import type { SshState } from "@/types";
 
 /** The exact record keys every agent-removal cascade clears; consuming slices
  *  compose this into their cross-slice HostState so the host store must carry
@@ -21,13 +20,7 @@ export type RemovedAgentRecordsHost = Pick<
 	| "sessionActivity"
 	| "sessionAgentPin"
 > &
-	Pick<
-		ScmReviewStoreSlice,
-		"diffComments" | "gitStatuses" | "gitStatusErrors"
-	> & {
-		sshStates: Record<string, SshState>;
-		sshMessages: Record<string, string>;
-	};
+	Pick<ScmReviewStoreSlice, "diffComments" | "gitStatuses" | "gitStatusErrors">;
 
 /**
  * Shared cleanup for every agent-removal path (removeProject / removeSshHost /
@@ -62,7 +55,5 @@ export function omitRemovedAgentRecords(
 		sessionTitle: omitRecordKeys(s.sessionTitle, sessionIds),
 		sessionActivity: omitRecordKeys(s.sessionActivity, sessionIds),
 		sessionAgentPin: omitRecordKeys(s.sessionAgentPin, sessionIds),
-		sshStates: omitRecordKeys(s.sshStates, sessionIds),
-		sshMessages: omitRecordKeys(s.sshMessages, sessionIds),
 	};
 }

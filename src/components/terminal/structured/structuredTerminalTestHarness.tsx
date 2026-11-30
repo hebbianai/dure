@@ -117,8 +117,6 @@ export function storeMockFactory() {
 	});
 	const state = {
 		...runtimeSlice,
-		sshStates: {},
-		sshMessages: {},
 		activeSpaceId: "structured-focus-desktop",
 		setActiveSpace: (id: string) => {
 			state.activeSpaceId = id;

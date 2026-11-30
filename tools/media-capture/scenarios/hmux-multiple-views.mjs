@@ -114,7 +114,6 @@ export function createHmuxMultipleViewsScenario({
   fixture.diffReviews = {
     [agent.id]: structuredClone(sourceDiffReview),
   };
-  fixture.sshStates = {};
   fixture.terminalSnapshots = {
     [agent.sessionId]: baseScenario.fixture.terminalSnapshots["session-codex"],
     [reviewer.sessionId]:

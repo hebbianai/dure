@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
-import type { SshState } from "@/types";
 import { createSampledSessionAgentRuntimeObservations } from "./sampledSessionAgentRuntimeObservations";
 import {
 	createSessionRuntimeStoreSlice,
@@ -28,12 +27,7 @@ function harness() {
 	const host = {
 		noops: 0,
 		writes: 0,
-		state: { ...slice, sshStates: {}, sshMessages: {} } as ReturnType<
-			typeof createSessionRuntimeStoreSlice
-		> & {
-			sshStates: Record<string, SshState>;
-			sshMessages: Record<string, string>;
-		},
+		state: { ...slice } as ReturnType<typeof createSessionRuntimeStoreSlice>,
 	};
 	const observed = (sessionId: string) =>
 		hasSessionAgentRuntimeObservation(

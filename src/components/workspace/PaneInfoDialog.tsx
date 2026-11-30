@@ -55,7 +55,6 @@ const FIELD_LABELS: Record<PaneInfoFieldKey, () => string> = {
 	lifecycle: () => t("workspace.paneInfo.field.lifecycle"),
 	controlHealth: () => t("workspace.paneInfo.field.hostHealth"),
 	paneHealth: () => t("workspace.paneInfo.field.paneConnection"),
-	sshState: () => t("workspace.paneInfo.field.sshConnection"),
 	diagnostic: () => t("workspace.paneInfo.field.diagnostic"),
 	healthReason: () => t("workspace.paneInfo.field.healthReason"),
 	runtimeHost: () => t("Runtime host"),
@@ -165,14 +164,6 @@ function formatPaneInfoValue(field: PaneInfoField): string {
 				stale: () => t("workspace.health.notResponding"),
 				error: () => t("workspace.health.connectionError"),
 			});
-		case "ssh-state":
-			return translateCode(field.value, {
-				connecting: () => t("common.connecting"),
-				connected: () => t("workspace.health.healthy"),
-				reconnecting: () => t("workspace.health.reconnecting"),
-				error: () => t("workspace.health.connectionError"),
-				closed: () => t("common.exited"),
-			});
 		case "timestamp": {
 			const timestamp = Number(field.value);
 			return Number.isFinite(timestamp)
@@ -200,13 +191,6 @@ function statusTone(field: PaneInfoField) {
 	if (field.valueKind === "pane-health") {
 		if (field.value === "live") return "run" as const;
 		if (field.value === "connecting" || field.value === "recovering") {
-			return "warn" as const;
-		}
-		return "error" as const;
-	}
-	if (field.valueKind === "ssh-state") {
-		if (field.value === "connected") return "run" as const;
-		if (field.value === "connecting" || field.value === "reconnecting") {
 			return "warn" as const;
 		}
 		return "error" as const;

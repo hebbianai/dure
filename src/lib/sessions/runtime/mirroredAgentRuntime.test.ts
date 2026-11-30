@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
-import type { Agent, AgentActivity, SshState } from "@/types";
+import type { Agent, AgentActivity } from "@/types";
 import {
 	createMirroredAgentRuntimeObservations,
 	type MirroredAgentRuntime,
@@ -22,12 +22,10 @@ function windowStore(agents: Agent[] = []) {
 		if (next !== host.state) host.state = { ...host.state, ...next };
 	});
 	const host = {
-		state: { ...slice, agents, sshStates: {}, sshMessages: {} } as ReturnType<
+		state: { ...slice, agents } as ReturnType<
 			typeof createSessionRuntimeStoreSlice
 		> & {
 			agents: Agent[];
-			sshStates: Record<string, SshState>;
-			sshMessages: Record<string, string>;
 		},
 	};
 	const observed = (sessionId: string) =>

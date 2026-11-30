@@ -124,7 +124,6 @@ export function createSessionRecoveryScenario({ schemaVersion, clock }) {
       gitStatuses: {},
       diffBadges: {},
       diffReviews: {},
-      sshStates: {},
       terminalScreensByCwd: {},
       terminalSnapshots: {
         [sourceSessionId]: SOURCE_SCREEN,

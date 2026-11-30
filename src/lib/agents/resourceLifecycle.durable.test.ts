@@ -240,8 +240,6 @@ async function installBaseline(
 		sessionAgentRuntimeState: {},
 		sessionCwd,
 		sessionTitle: {},
-		sshMessages: {},
-		sshStates: {},
 	});
 	await durableAppStorage.flush();
 }

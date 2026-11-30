@@ -343,10 +343,6 @@ export function useNativeAgentPanelState(agent: Agent) {
 	const activity = useStore(
 		(state) => state.agentActivity[agentId] ?? "connecting",
 	);
-	const agentRuntimeState = useStore(
-		(state) => state.sessionAgentRuntimeState[agent.sessionId],
-	);
-	const sshError = useStore((state) => state.sshMessages[agent.sessionId]);
 	const setAgentActivity = useStore((state) => state.setAgentActivity);
 	const accounts = useStore((state) => state.accounts);
 	const sshHosts = useStore((state) => state.sshHosts);
@@ -369,17 +365,13 @@ export function useNativeAgentPanelState(agent: Agent) {
 		agentCwd,
 		terminalTitle,
 		activity,
-		agentRuntimeState,
 		exitedAtSignIn,
-		sshError,
 		setAgentActivity,
 		accounts,
 		sshHosts,
 		project,
 		getActiveSpaceId,
-		getAgentById,
 		getProjectSshHost,
-		getProjectSshHostId,
 	};
 }
 
@@ -443,10 +435,4 @@ function getProjectSshHost(projectId: string | undefined) {
 		(candidate) => candidate.id === projectId,
 	);
 	return state.sshHosts.find((host) => host.id === project?.sshHostId);
-}
-
-function getProjectSshHostId(projectId: string | undefined) {
-	return useStore
-		.getState()
-		.projects.find((project) => project.id === projectId)?.sshHostId;
 }

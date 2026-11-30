@@ -332,10 +332,3 @@ export interface GitStatus {
   unstaged: number;
   untracked: number;
 }
-
-export type SshState =
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | "error"
-  | "closed";
