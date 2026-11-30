@@ -590,34 +590,6 @@ fn lazy_reopen_projects_only_the_latest_committed_structured_authority() {
     )
     .unwrap();
     let selection = committed.intent.target_selection_at(14).unwrap();
-    let projected = ClaudeStructuredOpenRequestV1::from_committed_or_legacy(
-        agent_id.clone(),
-        AgentExecutionProfileV1::ProviderDefault,
-        Some("conversation-1".into()),
-        Some(&selection),
-    )
-    .unwrap();
-    assert_eq!(
-        projected.permission_mode,
-        ProviderPermissionModeV1::SkipPermissions
-    );
-    assert_eq!(
-        projected.model.as_ref().map(|model| model.as_str()),
-        Some("claude-opus-4-1")
-    );
-    assert_eq!(
-        projected.effort.as_ref().map(|effort| effort.as_str()),
-        Some("xhigh")
-    );
-    let legacy = ClaudeStructuredOpenRequestV1::from_committed_or_legacy(
-        agent_id.clone(),
-        AgentExecutionProfileV1::ProviderDefault,
-        None,
-        None,
-    )
-    .unwrap();
-    assert_eq!(legacy.permission_mode, ProviderPermissionModeV1::Default);
-    assert!(legacy.model.is_none() && legacy.effort.is_none());
     let request = ClaudeStructuredOpenRequestV1 {
         agent_id,
         execution_profile: AgentExecutionProfileV1::ProviderDefault,

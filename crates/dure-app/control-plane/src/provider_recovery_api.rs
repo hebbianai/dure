@@ -7,7 +7,7 @@ use dure_app::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{BackendDispatchError, ServiceState, now_ms, pro_features};
+use crate::{BackendDispatchError, ServiceState, now_ms};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -86,9 +86,6 @@ pub(crate) async fn invoke(
         "provider_recovery.put" => {
             let request: ProviderRecoveryPolicyPutV1 = serde_json::from_value(body.clone())
                 .map_err(|_| "provider_recovery_request_invalid")?;
-            if request.enabled && !pro_features::available() {
-                return Err(BackendDispatchError::terminal("pro_required"));
-            }
             let policy = state
                 .store
                 .put_provider_recovery_policy(

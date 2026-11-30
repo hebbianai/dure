@@ -6,9 +6,9 @@ import {
 	claudeRuntimeArtifactDescriptor,
 	claudeRuntimeTarget,
 	installClaudeRuntimeArtifact,
-} from "./claude-runtime-artifact.mjs";
-import { loadPinnedClaudeSdkRuntime } from "./sdk-runtime.mjs";
-import { runEntryPoint } from "./process-exit.mjs";
+} from "../../provider-drivers/claude/claude-runtime-artifact.mjs";
+import { loadPinnedClaudeSdkRuntime } from "../../provider-drivers/claude/sdk-runtime.mjs";
+import { runEntryPoint } from "../../provider-drivers/claude/process-exit.mjs";
 
 function argumentsFrom(values) {
 	if (values.length !== 4) throw new Error("dure_claude_runtime_install_arguments_invalid");

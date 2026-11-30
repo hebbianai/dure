@@ -68,7 +68,7 @@ const { dirname, join } = require("node:path");
 assert.deepEqual(process.argv.slice(2), [
   "build", "--release", "--locked", "--manifest-path",
   ${JSON.stringify(join(realpathSync(root), "crates/dure-app/Cargo.toml"))},
-  "--package", "dure-control-plane", "--features", "browser-development",
+  "--package", "dure-control-plane",
 ]);
 const release = join(process.env.CARGO_TARGET_DIR, "release");
 mkdirSync(release, { recursive: true });

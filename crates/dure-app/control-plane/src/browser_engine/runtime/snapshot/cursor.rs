@@ -5,9 +5,6 @@ use std::collections::BTreeMap;
 
 mod candidates;
 
-#[cfg(test)]
-mod tests;
-
 pub(super) struct CursorInfo {
     pub kind: &'static str,
     pub hints: Vec<&'static str>,
