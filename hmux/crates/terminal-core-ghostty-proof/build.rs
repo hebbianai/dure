@@ -1,3 +1,4 @@
+mod exact_pin_build;
 mod ghostty_proof_receipt;
 mod history_iterator_build;
 

@@ -2,6 +2,9 @@
 mod ghostty_proof_receipt;
 
 #[cfg(unix)]
+#[path = "../exact_pin_build.rs"]
+mod exact_pin_build;
+#[cfg(unix)]
 #[path = "../history_iterator_build.rs"]
 mod history_iterator_build;
 

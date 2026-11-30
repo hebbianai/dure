@@ -1,4 +1,7 @@
 #[cfg(feature = "supply-stage")]
+#[path = "../exact_pin_build.rs"]
+mod exact_pin_build;
+#[cfg(feature = "supply-stage")]
 pub mod supply;
 
 #[cfg(feature = "external-proof")]
