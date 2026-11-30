@@ -8,8 +8,7 @@ const mocks = vi.hoisted(() => ({
 	movePanelsToDesktop: vi.fn(),
 	openAgentPanel: vi.fn(),
 	openFileViewer: vi.fn(),
-	openLocalTerminalPanel: vi.fn(),
-	openSshTerminalPanel: vi.fn(),
+	openTerminalPanel: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: mocks.message }));
@@ -19,8 +18,9 @@ vi.mock("@/lib/workspace/dock", async (importOriginal) => ({
 	movePanelsToDesktop: mocks.movePanelsToDesktop,
 	openAgentPanel: mocks.openAgentPanel,
 	openAgentPanelOnDesktop: vi.fn(),
-	openLocalTerminalPanel: mocks.openLocalTerminalPanel,
-	openSshTerminalPanel: mocks.openSshTerminalPanel,
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminalPanel: mocks.openTerminalPanel,
 }));
 vi.mock("@/lib/workspace/pane/panePlacement", async (importOriginal) => ({
 	...(await importOriginal<

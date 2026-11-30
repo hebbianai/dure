@@ -5,18 +5,22 @@
 //! (`src-tauri/src/diff.rs`) for its own worktrees, and `hmux mobile-gateway`
 //! (`hmux/crates/hmux-cli/src/source_control.rs`) on a server. Each keeps its
 //! own orchestration — the desktop's private index and review targets, the
-//! gateway's per-tab budget. What they must agree on lives here once: the argv
-//! they ask git with, how git's answer is parsed, the guard on a revision a
+//! gateway's per-tab budget and untracked walk. What they must agree on lives
+//! here once: how git is run ([`GitReader`]: hardened, bounded, owned), the
+//! argv they ask it with, how its answer is parsed, the guard on a revision a
 //! caller supplies, and the limits on what travels. One screen must not render
-//! differently depending on which side answered.
+//! differently, or be safer, depending on which side answered.
 //!
-//! This crate never runs a program. It names the argv and reads the output;
-//! spawning git, and bounding it, stays with each caller.
+//! Each caller chooses its own [`Budget`]; how a [`ReadFailure`] reaches a
+//! person (a closed set of reasons on the phone, git's own words on the
+//! desktop) stays with the caller too.
 
 mod commits;
 mod numstat;
+mod reader;
 mod revision;
 
 pub use commits::{Commit, CommitLog, MAX_COMMITS, log_arguments, parse_log};
 pub use numstat::{FileChange, parse_raw_numstat};
+pub use reader::{Budget, GitReader, ReadFailure};
 pub use revision::is_argv_safe_sha;

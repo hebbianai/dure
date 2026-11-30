@@ -20,7 +20,7 @@ import {
   useDesktopBarState,
   useFontSizeControlState,
 } from "@/components/workspace/useDesktopBarState";
-import { markDesktopStartsEmpty } from "@/lib/workspace/dock";
+import { markDesktopStartsEmpty } from "@/lib/workspace/dock/terminalOpen";
 import { canDropPaneOnSpace, dropPanesOnSpace } from "@/lib/spaces/spacesPaneTabDrop";
 import { setDragState } from "@/lib/workspace/pane/paneDragState";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";

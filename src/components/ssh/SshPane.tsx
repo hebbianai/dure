@@ -26,7 +26,7 @@ import {
   sshConfigHostDraft,
 } from "@/lib/ssh/sshConfigRegistration";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
-import { openSshTerminalPanel } from "@/lib/workspace/dock";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
 import { useSshPaneState } from "@/components/ssh/useSshPaneState";
 import {
@@ -206,7 +206,12 @@ export function SshPane() {
   };
 
   const openTerminal = (h: SshHostConfig, cwd?: string) =>
-    openSshTerminalPanel(activeDesktopId, h.id, h.name, undefined, cwd);
+    openTerminalPanel(activeDesktopId, {
+      kind: "ssh",
+      hostId: h.id,
+      hostName: h.name,
+      cwd,
+    });
 
   /** 설정 파일 호스트를 등록 호스트 초안으로 바꾼다. */
   const draftFor = (h: SshConfigHost): SshConfigHostDraft =>

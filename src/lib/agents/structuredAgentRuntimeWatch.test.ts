@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import {
-	installStructuredAgentRuntimeWatch,
-	type SubscribeDureAgentActivity,
-	structuredAgentRuntimeRetryDelayMs,
-} from "@/lib/agents/structuredAgentRuntimeWatch";
+	backendFeedRetryDelayMs,
+	type SubscribeBackendFeed,
+} from "@/lib/agents/backendProfileFeedWatch";
+import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
 import type {
 	DureAgentActivityEventV1,
 	DureAgentActivityV1,
@@ -53,7 +53,7 @@ interface FakeSubscription {
 function fakeBackends(options?: { refuse?: Set<string> }) {
 	const subscriptions: FakeSubscription[] = [];
 	const snapshots = new Map<string, DureAgentActivityV1[]>();
-	const subscribe: SubscribeDureAgentActivity = vi.fn(
+	const subscribe: SubscribeBackendFeed<DureAgentActivityEventV1> = vi.fn(
 		async (profileId, onEvent) => {
 			if (options?.refuse?.has(profileId)) return null;
 			const subscription: FakeSubscription = {
@@ -232,7 +232,7 @@ describe("installStructuredAgentRuntimeWatch", () => {
 		expect(useStore.getState().structuredAgentRuntimeTiers).toEqual({});
 		expect(display("worker")).toBe("unknown");
 
-		await vi.advanceTimersByTimeAsync(structuredAgentRuntimeRetryDelayMs(0));
+		await vi.advanceTimersByTimeAsync(backendFeedRetryDelayMs(0));
 		await flush();
 		expect(backends.subscriptions).toHaveLength(2);
 		expect(display("worker")).toBe("waiting");
@@ -252,11 +252,11 @@ describe("installStructuredAgentRuntimeWatch", () => {
 		expect(display("paneless")).toBe("unknown");
 		expect(display("paned")).toBe("working");
 		expect(backends.subscribe).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(structuredAgentRuntimeRetryDelayMs(0));
+		await vi.advanceTimersByTimeAsync(backendFeedRetryDelayMs(0));
 		await flush();
 		expect(backends.subscribe).toHaveBeenCalledTimes(2);
 		// Backing off: the next ask waits twice as long.
-		await vi.advanceTimersByTimeAsync(structuredAgentRuntimeRetryDelayMs(0));
+		await vi.advanceTimersByTimeAsync(backendFeedRetryDelayMs(0));
 		await flush();
 		expect(backends.subscribe).toHaveBeenCalledTimes(2);
 	});

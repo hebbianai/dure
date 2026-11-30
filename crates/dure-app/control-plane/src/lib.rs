@@ -15,6 +15,7 @@ mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_operation_lock;
 mod agent_runtime_api;
+mod agent_runtime_changes;
 mod agent_runtime_checkout;
 mod agent_runtime_close_apply;
 mod agent_runtime_native_io;
@@ -63,6 +64,7 @@ mod hub_run_record;
 mod interaction_wake;
 mod json_rpc_socket_client;
 pub mod managed_claude_hook;
+pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
 mod managed_provider_connection;
@@ -701,6 +703,7 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
+    agent_runtime_changes: agent_runtime_changes::AgentRuntimeChanges,
     agent_runtime_recovery_wake: Notify,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
@@ -4404,6 +4407,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_conversation_activity::SUBSCRIBE_OPERATION {
             return agent_conversation_activity::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_runtime_changes::SUBSCRIBE_OPERATION {
+            return agent_runtime_changes::handle_subscription(state, reader, request).await;
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();

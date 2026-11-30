@@ -8,7 +8,9 @@ pub(super) fn external_cli_failure(failure: CommandFailure) -> String {
                 failure.stage()
             );
         }
-        CommandFailure::Spawn => "version-matched CLI did not start",
+        CommandFailure::Spawn | CommandFailure::ProgramNotFound => {
+            "version-matched CLI did not start"
+        }
         CommandFailure::StdinPrepare => "CLI input preparation failed",
         CommandFailure::OutputLimit => "CLI output exceeded its limit",
         CommandFailure::StdoutUnavailable | CommandFailure::StderrUnavailable => {
@@ -35,7 +37,7 @@ pub(super) fn bundled_runtime_failure(failure: CommandFailure) -> String {
                 failure.stage()
             );
         }
-        CommandFailure::Spawn => "build info probe did not start",
+        CommandFailure::Spawn | CommandFailure::ProgramNotFound => "build info probe did not start",
         CommandFailure::StdinPrepare => "build info input preparation failed",
         CommandFailure::OutputLimit => "build info output exceeded its limit",
         CommandFailure::StdoutUnavailable | CommandFailure::StderrUnavailable => {
@@ -64,6 +66,7 @@ mod tests {
     #[test]
     fn input_and_stderr_failures_keep_the_existing_error_families() {
         for failure in [
+            CommandFailure::ProgramNotFound,
             CommandFailure::StdinPrepare,
             CommandFailure::StderrUnavailable,
             CommandFailure::StderrConfigure,

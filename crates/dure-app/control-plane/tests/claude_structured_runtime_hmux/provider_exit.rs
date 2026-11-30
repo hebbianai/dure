@@ -134,7 +134,9 @@ async fn a_claude_process_that_ends_by_itself_relaunches_on_the_same_conversatio
 /// session, here on a result it cannot attribute to any turn. The relay's
 /// Hmux session records that end as the session's provider failure, which is
 /// what `dure ls` and `dure inspect` show, and the conversation's exit row
-/// names the driver's error.
+/// names the driver's error. A first launch's relay session learns Claude's
+/// session from its first turn, so Hmux files the end under the provider's
+/// runtime, as for a relaunch (#1091).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires built Hmux, the pinned Node executable, and Claude driver dependencies"]
 async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
@@ -156,6 +158,30 @@ async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
     let mut guard = ExactSessionGuard(Some(session.clone()));
     let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
     let interaction = opened.binding.interaction_session_id.clone();
+
+    let response = api
+        .dispatch(
+            START_TURN_OPERATION,
+            &start_turn_intent(&opened.binding, "driver-end-first", "hello"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["receipt"]["state"], "accepted");
+    wait_for_assistant(&service, &interaction, "sdk-echo:hello").await;
+    wait_for_turn_idle(&service, &interaction).await;
+    let recorded = service
+        .binding(&interaction)
+        .await
+        .unwrap()
+        .unwrap()
+        .provider_conversation_ref
+        .expect("Claude's first turn recorded its session");
+    assert_eq!(
+        wait_for_hmux_conversation(&stack, &session).await,
+        ("claude".to_string(), recorded),
+        "the relay session runs the conversation the timeline recorded"
+    );
 
     let response = api
         .dispatch(
@@ -191,12 +217,40 @@ async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(failure.exit_code, Some(76), "{failure:?}");
-    // A first launch has no conversation identity on its relay session yet,
-    // so Hmux files the end under that phase (#1091).
-    assert_eq!(
-        failure.code, "provider_exited_before_conversation_identity",
-        "{failure:?}"
-    );
+    assert_eq!(failure.code, "provider_exited", "{failure:?}");
+    assert_eq!(failure.phase, "provider_runtime", "{failure:?}");
+}
+
+/// The provider and conversation the live Hmux session holds, once it holds
+/// one.
+async fn wait_for_hmux_conversation(
+    stack: &ProductionClaudeStack,
+    session: &SessionDescriptor,
+) -> (String, String) {
+    let catalog = LocalSessionCatalog::new(&stack.discovery_root);
+    let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id.clone()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let observer =
+            LocalSessionObserver::connect(&catalog, &selector, ObserverAttachOptions::default())
+                .unwrap();
+        let identity = observer
+            .attachment()
+            .initial_snapshot
+            .provider_conversation_identity
+            .clone();
+        observer.detach().unwrap();
+        if let Some(identity) = identity {
+            assert_eq!(identity.session_id, session.session_id);
+            assert_eq!(identity.terminal_epoch, session.terminal_epoch);
+            return (identity.provider_id, identity.conversation_id);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the relay session never learned its conversation"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// The detail of the conversation's `session_exited` row, once committed.

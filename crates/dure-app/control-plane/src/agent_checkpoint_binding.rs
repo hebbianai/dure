@@ -400,6 +400,7 @@ pub(super) async fn ensure(state: &ServiceState, body: BindingEnsureBody) -> Res
             .await
             .map_err(authority_write_error)?;
     }
+    crate::agent_runtime_changes::announce(state, &body.agent_id).await;
     let binding = target_authority.binding;
     Ok(json!({
         "schemaVersion": 1,

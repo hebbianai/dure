@@ -5,11 +5,10 @@ import {
 	hmuxLocalBinding,
 	hmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
-import {
-	openHmuxManagedTerminalPanel,
-	openHmuxTerminalPanel,
-} from "@/lib/workspace/dock";
-import { registerDockview, unregisterDockview } from "./dockRegistry";
+import { openHmuxManagedTerminalOn } from "@/lib/sessions/managed/managedShellTerminal";
+import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
+import { getDockview, registerDockview, unregisterDockview } from "./dockRegistry";
+import { openHmuxTerminalPanel } from "./terminalOpen";
 
 const disposals: (() => void)[] = [];
 let sequence = 0;
@@ -41,7 +40,20 @@ describe.each([
 	{
 		kind: "managed",
 		binding: hmuxManagedBinding,
-		open: openHmuxManagedTerminalPanel,
+		open: (
+			desktopId: string,
+			sessionId: string,
+			workspaceId: string,
+			cwd: string,
+			position?: PanelPosition,
+		) =>
+			openHmuxManagedTerminalOn(
+				getDockview(desktopId)!,
+				sessionId,
+				workspaceId,
+				cwd,
+				position,
+			).id,
 	},
 	{ kind: "observer", binding: hmuxLocalBinding, open: openHmuxTerminalPanel },
 ])("$kind terminal presentation", ({ binding, open }) => {

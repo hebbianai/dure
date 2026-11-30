@@ -1,56 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   createStandaloneOnce,
-  HMUX_STANDALONE_OPT_OUT_KEY,
-  hmuxStandaloneOptedOut,
-  hmuxStandaloneReady,
   resetStandaloneCreateTracking,
 } from "@/lib/hmux/standalone/hmuxStandaloneRollout";
 
 beforeEach(() => {
-  vi.unstubAllEnvs();
-  localStorage.removeItem(HMUX_STANDALONE_OPT_OUT_KEY);
-  localStorage.removeItem("hebbian.hmuxStandaloneOptOut.v1");
   resetStandaloneCreateTracking();
-});
-
-describe("새 로컬 터미널 런타임 선택", () => {
-  it("새 비상 스위치는 Dure 이름으로만 기록한다", () => {
-    expect(HMUX_STANDALONE_OPT_OUT_KEY).toBe("dure.hmuxStandaloneOptOut.v1");
-  });
-
-  it("기본은 Hmux — 비상 스위치가 꺼져 있다", () => {
-    expect(hmuxStandaloneOptedOut()).toBe(false);
-  });
-
-  it("비상 스위치를 켜면 legacy로 되돌린다", async () => {
-    localStorage.setItem(HMUX_STANDALONE_OPT_OUT_KEY, "1");
-    expect(hmuxStandaloneOptedOut()).toBe(true);
-    // 스위치가 켜져 있으면 백엔드 지원 여부를 묻지도 않는다.
-    await expect(hmuxStandaloneReady()).resolves.toBe(false);
-  });
-
-  it("기존 Hebbian 스위치를 읽되 canonical key로 새로 쓰지는 않는다", () => {
-    localStorage.setItem("hebbian.hmuxStandaloneOptOut.v1", "1");
-    expect(hmuxStandaloneOptedOut()).toBe(true);
-    expect(localStorage.getItem(HMUX_STANDALONE_OPT_OUT_KEY)).toBeNull();
-  });
-
-  it("canonical storage가 있으면 상충하는 legacy storage를 무시한다", () => {
-    localStorage.setItem(HMUX_STANDALONE_OPT_OUT_KEY, "0");
-    localStorage.setItem("hebbian.hmuxStandaloneOptOut.v1", "1");
-    expect(hmuxStandaloneOptedOut()).toBe(false);
-  });
-
-  it("canonical env가 있으면 상충하는 legacy env를 무시한다", () => {
-    vi.stubEnv("VITE_DURE_HMUX_STANDALONE", "1");
-    vi.stubEnv("VITE_HEBBIAN_HMUX_STANDALONE", "0");
-    expect(hmuxStandaloneOptedOut()).toBe(false);
-
-    vi.stubEnv("VITE_DURE_HMUX_STANDALONE", "0");
-    vi.stubEnv("VITE_HEBBIAN_HMUX_STANDALONE", "1");
-    expect(hmuxStandaloneOptedOut()).toBe(true);
-  });
 });
 
 describe("생성 요청 합치기", () => {

@@ -3,8 +3,10 @@
 mod dispatch_deadline;
 pub use dispatch_deadline::*;
 mod event_inspection;
+mod inbox;
 mod interaction_progress;
 pub use event_inspection::InspectEventsRequest;
+pub use inbox::*;
 pub use interaction_progress::*;
 
 use std::collections::BTreeSet;
@@ -302,6 +304,8 @@ pub struct ReadEventsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledgement: Option<EventAcknowledgement>,
     pub limit: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<EventSelection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -505,6 +509,10 @@ pub struct ReadEventsReceipt {
     pub next_cursor: EventCursor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledgement: Option<Box<EventAcknowledgementReceipt>>,
+    /// Set for a read by order or sender. Its `nextCursor` stays at the
+    /// request's `after`: such a read never moves the reader's position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<EventSelection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -635,6 +643,15 @@ impl ReadEventsRequest {
                 return Err(ValidationError {
                     field: "target.authority",
                     code: "scope_mismatch",
+                });
+            }
+        }
+        if let Some(selection) = &self.selection {
+            selection.validate()?;
+            if self.acknowledgement.is_some() {
+                return Err(ValidationError {
+                    field: "acknowledgement",
+                    code: "selected_read_cannot_acknowledge",
                 });
             }
         }

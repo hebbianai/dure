@@ -2,6 +2,7 @@ import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifi
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
 import { installAgentRunParentSync } from "@/lib/agents/agentRunParentSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
+import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
 import {
 	type AgentRuntimeProjectionReconciler,
 	installAgentRuntimeProjectionReconciliationRuntime,
@@ -42,6 +43,9 @@ interface MainWindowGlobalServices {
 	installManagedAgentSemanticObserver(
 		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
 	): () => void;
+	installRuntimeChangeWatch(
+		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
+	): () => void;
 	installProviderConversationMetadata(): () => void;
 	installRunParentSync(): () => void;
 	installNotificationActivation(): () => void;
@@ -63,6 +67,8 @@ const defaultServices: MainWindowGlobalServices = {
 			undefined,
 			refreshRuntimeProjection,
 		),
+	installRuntimeChangeWatch: (refreshRuntimeProjection) =>
+		installAgentRuntimeChangeWatch(refreshRuntimeProjection),
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
 	installRunParentSync: () => installAgentRunParentSync(),
 	installNotificationActivation: installNotificationActivationHandler,
@@ -118,6 +124,9 @@ export function startMainWindowGlobalServices(
 			services.installManagedAgentSemanticObserver(
 				runtimeProjectionReconciler.request,
 			),
+		);
+		cleanups.push(
+			services.installRuntimeChangeWatch(runtimeProjectionReconciler.request),
 		);
 		cleanups.push(services.installProviderConversationMetadata());
 		cleanups.push(services.installRunParentSync());

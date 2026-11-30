@@ -15,12 +15,8 @@ import {
 	parseRecentSessionDragPayload,
 	RECENT_SESSION_DRAG_TYPE,
 } from "@/lib/sessions/recentSessionDrag";
-import {
-	movePanelsToDesktop,
-	openAgentPanel,
-	openLocalTerminalPanel,
-	openSshTerminalPanel,
-} from "@/lib/workspace/dock";
+import { movePanelsToDesktop, openAgentPanel } from "@/lib/workspace/dock";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { openFileViewer } from "@/lib/files/fileViewerPane";
 import { dropPosition, type PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { planSpacesPaneDrop } from "@/lib/sidebar/spacesPaneDrop";
@@ -60,7 +56,6 @@ export function handleSidebarDrop(
 		type: string;
 		agentId?: string;
 		hostId?: string;
-		hostName?: string;
 		path?: string;
 		isDir?: boolean;
 		source?: "local" | "ssh";
@@ -95,7 +90,7 @@ export function handleSidebarDrop(
 		if (spec.isDir) {
 			// 원격 폴더를 로컬 터미널 cwd로 열면 거짓 — 로컬만 터미널로.
 			if (spec.source === "ssh") return;
-			openLocalTerminalPanel(desktopId, spec.path, pos);
+			void openTerminalPanel(desktopId, { kind: "local", cwd: spec.path }, pos);
 		} else {
 			openFileViewer(
 				desktopId,
@@ -107,13 +102,9 @@ export function handleSidebarDrop(
 				pos,
 			);
 		}
-	} else if (spec.type === "terminal") {
-		openLocalTerminalPanel(desktopId, undefined, pos);
 	} else if (spec.type === "agent" && spec.agentId) {
 		const agent = useStore.getState().agents.find((a) => a.id === spec.agentId);
 		if (agent) openAgentPanel(desktopId, agent, pos);
-	} else if (spec.type === "ssh" && spec.hostId) {
-		openSshTerminalPanel(desktopId, spec.hostId, spec.hostName ?? "SSH", pos);
 	} else if (spec.type === RECENT_SESSION_DRAG_TYPE) {
 		const payload = parseRecentSessionDragPayload(spec);
 		if (!payload) return;

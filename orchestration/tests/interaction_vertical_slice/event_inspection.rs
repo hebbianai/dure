@@ -23,6 +23,7 @@ fn fixture() -> (StoreState, ReadEventsRequest) {
         after: EventCursor::BEGINNING,
         acknowledgement: None,
         limit: 1,
+        selection: None,
     };
     (state, read)
 }
@@ -118,6 +119,7 @@ fn inspection_preserves_delivery_scope_capability_and_generation_checks() {
         assert_eq!(
             InspectEventsRequest::try_from(ReadEventsRequest {
                 limit,
+                selection: None,
                 ..read.clone()
             })
             .unwrap_err()
@@ -150,6 +152,7 @@ async fn memory_adapter_does_not_acknowledge_an_inspected_queued_delivery() {
         after: EventCursor::BEGINNING,
         acknowledgement: None,
         limit: 1,
+        selection: None,
     };
     let result = service
         .inspect_events(InspectEventsRequest::try_from(read.clone()).unwrap())

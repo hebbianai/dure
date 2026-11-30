@@ -145,7 +145,7 @@ for (let i = 0; i < ids.length; i++) {
         });
       }
       for (let p = 0; p < terminalCount; p++) {
-        window.__DURE_DOCK__.openLocalTerminalPanel(id);
+        void window.__DURE_DOCK__.openTerminalPanel(id, { kind: "local" });
       }
       return before + fileCount + terminalCount;
     },

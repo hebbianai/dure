@@ -40,6 +40,7 @@ export async function collectRunConversationResume({
   const spawn = (action, extra) => collectAgentSpawnQuery({ action, backend, requestBackend, ...extra });
   const preview = await spawn("preview", {
     projectId, projectPath, providerId, agentName: name,
+    agentNameSupplied: agentName !== undefined,
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
     idempotencyKey: requestId,
@@ -62,7 +63,9 @@ export async function collectRunConversationResume({
       requestId,
       apply: ["runs", "resume", "--conversation", conversationId, "--provider", providerId,
         "--project", resolvedProject, ...(resolvedWorktree === null ? [] : ["--worktree", resolvedWorktree]),
-        "--name", name, "--account", resolvedAccount,
+        // A made-up name is derived from the retry key again, so only a
+        // given one is passed on, and the retry records the same fact.
+        ...(agentName === undefined ? [] : ["--name", name]), "--account", resolvedAccount,
         "--idempotency-key", requestId, "--confirm-restart", "--backend", backendId, "--json"],
       status: ["spawn", "status", "--operation-id", planned.operationId, "--backend", backendId, "--json"],
     },

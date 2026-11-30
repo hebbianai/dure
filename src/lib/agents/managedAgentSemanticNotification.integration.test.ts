@@ -648,6 +648,7 @@ it("records the Host's exit once a census taken after the answer agrees, and sto
 		expect(refreshRuntimeProjection).toHaveBeenCalledWith({
 			agentId: agent.id,
 			evidence: expect.stringContaining("semantic_source_retired"),
+			origin: "hmux",
 		});
 		// Until the census answers, the answer alone proves nothing.
 		expect(census.requests()).toBe(1);
@@ -866,6 +867,7 @@ it("uses the typed retry directive as the observer retry authority", async () =>
 	expect(refreshRuntimeProjection).toHaveBeenCalledWith({
 		agentId: agent.id,
 		evidence: expect.stringContaining("semantic_attach_resync_requested"),
+		origin: "hmux",
 	});
 	await vi.advanceTimersByTimeAsync(1_000);
 	await flushMicrotasks();
@@ -971,6 +973,7 @@ it("reconciles an SSH source whose managed generation was replaced", async () =>
 	expect(refreshRuntimeProjection).toHaveBeenCalledWith({
 		agentId: remoteAgent.id,
 		evidence: expect.stringContaining("semantic_source_retired"),
+		origin: "hmux",
 	});
 	await vi.advanceTimersByTimeAsync(120_000);
 	await flushMicrotasks();
@@ -1025,6 +1028,7 @@ it("publishes an exited native generation as a projection refresh hint", async (
 	expect(refreshRuntimeProjection).toHaveBeenCalledWith({
 		agentId: agent.id,
 		evidence: expect.stringContaining("semantic_runtime_exited"),
+		origin: "hmux",
 	});
 	stopRuntime();
 });

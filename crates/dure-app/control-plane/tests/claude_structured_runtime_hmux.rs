@@ -30,8 +30,8 @@ use dure_control_plane::claude_structured_runtime::{
 };
 use dure_control_plane::provider_credential_profile::ProviderCredentialProfileRegistry;
 use hmux_client::{
-    LocalProcessGenerationStatus, LocalSessionCatalog, ProcessDescriptor, SessionDescriptor,
-    probe_local_process_generation,
+    LocalProcessGenerationStatus, LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions,
+    ProcessDescriptor, SessionDescriptor, SessionSelector, probe_local_process_generation,
 };
 use sha2::{Digest, Sha256};
 

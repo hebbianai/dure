@@ -45,9 +45,10 @@ vi.mock("@/lib/agents/addAgentCanonicalRun", () => ({
 	supportsCanonicalAddAgentRun: (policy: { project: { kind: string } }) =>
 		policy.project.kind === "local",
 }));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminal: vi.fn(),
+}));
 vi.mock("@/lib/workspace/dock", () => ({
-	openLocalTerminalOn: vi.fn(),
-	openRemoteSshTerminalOn: vi.fn(),
 	withDesktopDockview: (_id: string, action: () => void) => action(),
 	openAgentPanel: mocks.openAgentPanel,
 }));

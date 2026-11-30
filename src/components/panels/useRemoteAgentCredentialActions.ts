@@ -10,7 +10,7 @@ import {
 } from "@/lib/agents/remoteAccountOverlay";
 import { t } from "@/lib/i18n";
 import { hostToOpts, sshCopyAccount } from "@/lib/ipc";
-import { openRemoteSshTerminalOn } from "@/lib/workspace/dock";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import type { AccountProfile, Agent, SshHostConfig } from "@/types";
 
 export function useRemoteAgentCredentialActions({
@@ -36,17 +36,13 @@ export function useRemoteAgentCredentialActions({
 					agent.worktreePath,
 					account,
 				);
-				openRemoteSshTerminalOn(
-					containerApi,
-					host.id,
-					host.name,
-					undefined,
-					undefined,
-					{
-						commandLine,
-						title: t("common.loginWithName", { name: account.name }),
-					},
-				);
+				void openTerminal(containerApi, {
+					kind: "ssh",
+					hostId: host.id,
+					hostName: host.name,
+					commandLine,
+					title: t("common.loginWithName", { name: account.name }),
+				});
 			} catch (error) {
 				await messageDialog(String(error), {
 					title: t("panels.agent.account.loginFailed"),

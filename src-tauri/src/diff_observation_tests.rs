@@ -1,4 +1,5 @@
-use super::{agent_diff_stat, run_git};
+use super::agent_diff_stat;
+use crate::gitx::run_git;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -209,7 +210,8 @@ fn untracked_binary_intent_to_add_and_ignored_files_keep_their_meaning() {
 fn reviews_keep_a_private_index_and_cleanup_does_not_remove_user_staging() {
     let (_root, worktree) = fixture(false);
     let path = worktree.to_str().unwrap();
-    let snapshot = super::index::DiffIndex::create(path).unwrap();
+    let git = super::reader(path);
+    let snapshot = super::index::DiffIndex::create(&git).unwrap();
     let temporary = match &snapshot {
         super::index::DiffIndex::Snapshot(path) => path.to_path_buf(),
         super::index::DiffIndex::Worktree => panic!("review lost its private index"),
@@ -220,7 +222,7 @@ fn reviews_keep_a_private_index_and_cleanup_does_not_remove_user_staging() {
     let index = index_path(&worktree);
     let staged = std::fs::read(&index).unwrap();
     assert!(!snapshot
-        .git(path, &["ls-files"])
+        .read(&git, &["ls-files"])
         .unwrap()
         .contains("later.txt"));
     drop(snapshot);

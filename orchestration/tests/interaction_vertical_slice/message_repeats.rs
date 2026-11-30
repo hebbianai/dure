@@ -1,10 +1,11 @@
 use super::*;
 use agent_orchestration::contract::{
-    DeliveryProgressGuidance, DeliveryReceipt, InteractionProgressReceipt, SUPERSEDED_WAKE_REASON,
+    DeliveryProgressGuidance, DeliveryReceipt, EventSelection, InteractionProgressReceipt,
+    SUPERSEDED_WAKE_REASON,
 };
 use agent_orchestration::domain::{InteractionSender, SenderAgentRef};
 
-fn sender(agent: Option<&str>, label: Option<&str>) -> Option<InteractionSender> {
+pub(super) fn sender(agent: Option<&str>, label: Option<&str>) -> Option<InteractionSender> {
     Some(InteractionSender {
         agent: agent.map(|agent| reference(agent, SenderAgentRef::new)),
         label: label.map(Into::into),
@@ -12,13 +13,13 @@ fn sender(agent: Option<&str>, label: Option<&str>) -> Option<InteractionSender>
 }
 
 /// A worker whose wake its Dispatch grants, and the Messages sent to it.
-struct Inbox {
-    service: InteractionService,
-    target: InteractionTarget,
+pub(super) struct Inbox {
+    pub(super) service: InteractionService,
+    pub(super) target: InteractionTarget,
 }
 
 impl Inbox {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let target = target();
         let mut dispatch = dispatch(&target);
         dispatch.worker_endpoint.wake_capability = Some(capability("capability.wake.worker"));
@@ -28,7 +29,7 @@ impl Inbox {
         }
     }
 
-    async fn send(
+    pub(super) async fn send(
         &self,
         id: &str,
         sender: Option<InteractionSender>,
@@ -66,7 +67,7 @@ impl Inbox {
         opened.deliveries[0].clone()
     }
 
-    async fn wake(
+    pub(super) async fn wake(
         &self,
         delivery: &DeliveryReceipt,
         transition: DeliveryWakeTransition,
@@ -88,7 +89,7 @@ impl Inbox {
 
     /// Requests and claims a wake that unsent text at the worker's prompt
     /// then holds, as the Host refuses it.
-    async fn hold(&self, delivery: &DeliveryReceipt, at_ms: i64) {
+    pub(super) async fn hold(&self, delivery: &DeliveryReceipt, at_ms: i64) {
         let held = DeliveryWakeTransition::QueuedUntilNextTurn {
             reason_code: reference("hmux_input_draft_pending", WakeReasonCode::new),
         };
@@ -101,11 +102,11 @@ impl Inbox {
         }
     }
 
-    async fn progress(&self, id: &str) -> InteractionProgressReceipt {
+    pub(super) async fn progress(&self, id: &str) -> InteractionProgressReceipt {
         self.service.progress(self.author_read(id)).await.unwrap()
     }
 
-    fn author_read(&self, id: &str) -> GetInteractionRequest {
+    pub(super) fn author_read(&self, id: &str) -> GetInteractionRequest {
         GetInteractionRequest {
             schema_version: INTERACTION_SCHEMA_VERSION,
             authority: self.target.authority.clone(),
@@ -116,7 +117,23 @@ impl Inbox {
         }
     }
 
-    async fn wake_reason(&self, id: &str) -> Option<String> {
+    /// The worker's read of its inbox from the start, without acknowledging.
+    pub(super) fn worker_read(&self, selection: Option<EventSelection>) -> ReadEventsRequest {
+        ReadEventsRequest {
+            schema_version: INTERACTION_SCHEMA_VERSION,
+            authority: self.target.authority.clone(),
+            target: Some(self.target.clone()),
+            participant: participant("participant.worker.reviewer"),
+            delivery_capability: capability("capability.inbox.worker"),
+            endpoint_fence: Some(endpoint_fence(&self.target)),
+            after: EventCursor::BEGINNING,
+            acknowledgement: None,
+            limit: 10,
+            selection,
+        }
+    }
+
+    pub(super) async fn wake_reason(&self, id: &str) -> Option<String> {
         let progress = self.progress(id).await;
         progress.deliveries[0]
             .delivery
@@ -205,17 +222,7 @@ async fn an_exact_repeat_takes_over_the_held_wake_of_the_copy_it_repeats() {
     // Nothing is deleted or marked read: the worker reads every copy.
     let read = inbox
         .service
-        .read_events(ReadEventsRequest {
-            schema_version: INTERACTION_SCHEMA_VERSION,
-            authority: inbox.target.authority.clone(),
-            target: Some(inbox.target.clone()),
-            participant: participant("participant.worker.reviewer"),
-            delivery_capability: capability("capability.inbox.worker"),
-            endpoint_fence: Some(endpoint_fence(&inbox.target)),
-            after: EventCursor::BEGINNING,
-            acknowledgement: None,
-            limit: 10,
-        })
+        .read_events(inbox.worker_read(None))
         .await
         .unwrap();
     assert_eq!(read.events.len(), 3);
@@ -365,17 +372,7 @@ async fn a_repeat_leaves_a_wake_that_may_have_written_and_a_read_copy_alone() {
     inbox.hold(&read, 1_010).await;
     inbox
         .service
-        .read_events(ReadEventsRequest {
-            schema_version: INTERACTION_SCHEMA_VERSION,
-            authority: inbox.target.authority.clone(),
-            target: Some(inbox.target.clone()),
-            participant: participant("participant.worker.reviewer"),
-            delivery_capability: capability("capability.inbox.worker"),
-            endpoint_fence: Some(endpoint_fence(&inbox.target)),
-            after: EventCursor::BEGINNING,
-            acknowledgement: None,
-            limit: 10,
-        })
+        .read_events(inbox.worker_read(None))
         .await
         .unwrap();
     inbox.send("after-read", lead(), "Ping.", 2_000).await;

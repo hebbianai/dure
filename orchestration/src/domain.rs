@@ -691,6 +691,41 @@ impl InteractionSender {
     }
 }
 
+/// Whose messages these are, for grouping and selecting an inbox: the
+/// resolved Agent when one was recorded, otherwise the sender's label,
+/// otherwise unknown. Like the sender, it names no authenticated identity.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SenderSelector {
+    Agent(SenderAgentRef),
+    Label(String),
+    Unknown,
+}
+
+impl SenderSelector {
+    pub fn of(sender: Option<&InteractionSender>) -> Self {
+        match sender {
+            Some(InteractionSender {
+                agent: Some(agent), ..
+            }) => Self::Agent(agent.clone()),
+            Some(InteractionSender {
+                label: Some(label), ..
+            }) => Self::Label(label.clone()),
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            Self::Agent(agent) => agent.validate(),
+            Self::Label(label) => {
+                validate_plain_text("sender.label", label, MAX_SENDER_LABEL_BYTES, false)
+            }
+            Self::Unknown => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionCommon {

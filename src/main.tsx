@@ -174,6 +174,16 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaAgentLead")) {
 		void import("./qa/agentLead").then((probe) => probe.runAgentLeadProbe());
 	}
+	if (qaParams.has("qaCliRehostWindow")) {
+		void import("./qa/cliRehostWindow").then((probe) =>
+			probe.runCliRehostWindowProbe(),
+		);
+	}
+	if (qaParams.has("qaRunNameTitles")) {
+		void import("./qa/runNameTitles").then((probe) =>
+			probe.runRunNameTitlesProbe(),
+		);
+	}
 	if (qaParams.has("qaWorkViewWindows")) {
 		void import("./qa/workViewWindows").then((probe) =>
 			probe.runWorkViewWindowsProbe(),

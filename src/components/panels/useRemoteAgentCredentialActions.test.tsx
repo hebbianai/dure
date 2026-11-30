@@ -22,8 +22,8 @@ vi.mock("@/lib/ipc", () => ({
 	hostToOpts: (host: { id: string }) => ({ hostId: host.id }),
 	sshCopyAccount: mocks.copy,
 }));
-vi.mock("@/lib/workspace/dock", () => ({
-	openRemoteSshTerminalOn: mocks.openTerminal,
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminal: mocks.openTerminal,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: mocks.message }));
 
@@ -59,14 +59,13 @@ describe("remote Agent credential actions", () => {
 		expect(mocks.prepareLogin).not.toHaveBeenCalled();
 		await act(async () => actions.result.current.openRemoteLogin(account));
 		expect(mocks.prepareLogin).toHaveBeenCalledWith(host, agent.worktreePath, account);
-		expect(mocks.openTerminal).toHaveBeenCalledWith(
-			containerApi,
-			host.id,
-			host.name,
-			undefined,
-			undefined,
-			expect.objectContaining({ commandLine: "profile-codex-login --device-auth" }),
-		);
+		expect(mocks.openTerminal).toHaveBeenCalledWith(containerApi, {
+			kind: "ssh",
+			hostId: host.id,
+			hostName: host.name,
+			commandLine: "profile-codex-login --device-auth",
+			title: expect.any(String),
+		});
 		expect(mocks.copy).not.toHaveBeenCalled();
 	});
 

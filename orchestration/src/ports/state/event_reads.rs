@@ -1,6 +1,8 @@
+use super::inbox::Senders;
 use super::*;
 use crate::contract::{
-    EventAcknowledgementReceipt, InspectEventsRequest, ReadEventsReceipt, ReadEventsRequest,
+    EventAcknowledgementReceipt, EventOrder, InspectEventsRequest, ReadEventsReceipt,
+    ReadEventsRequest,
 };
 use crate::ports::{ReadEventsStoreRequest, ReadEventsStoreResult};
 
@@ -64,6 +66,20 @@ impl StoreState {
                 .ok_or(StoreError::StateConflict {
                     code: "acknowledgement_cursor_unknown",
                 })?;
+            // An acknowledgement marks every Event through its cursor read, so
+            // one no read has returned yet blocks it: a read by order or
+            // sender may have passed it by. Reads in order never do.
+            if self.deliveries.iter().any(|delivery| {
+                delivery.receipt.participant == request.participant
+                    && delivery.delivery_capability == request.delivery_capability
+                    && delivery.receipt.event_cursor <= acknowledgement.through
+                    && delivery.receipt.state == DeliveryState::Queued
+                    && event_in_scope(&self.events, &delivery.receipt, &request)
+            }) {
+                return Err(StoreError::StateConflict {
+                    code: "acknowledgement_skips_unread_events",
+                });
+            }
             for delivery in &mut self.deliveries {
                 if delivery.receipt.participant == request.participant
                     && delivery.delivery_capability == request.delivery_capability
@@ -178,18 +194,29 @@ impl StoreState {
             return Err(StoreError::CapabilityDenied);
         }
 
+        let selection = request.selection.clone().unwrap_or_default();
+        let from = selection
+            .sender
+            .as_ref()
+            .map(|sender| (sender, Senders::new(self)));
         let mut selected = Vec::new();
         for delivery in &self.deliveries {
             if delivery.receipt.participant == request.participant
                 && delivery.delivery_capability == request.delivery_capability
                 && delivery.receipt.event_cursor > request.after
                 && event_in_scope(&self.events, &delivery.receipt, request)
+                && from.as_ref().is_none_or(|(sender, senders)| {
+                    senders.of(delivery.receipt.event_cursor) == **sender
+                })
             {
                 selected.push(delivery.receipt.event_cursor);
             }
         }
         selected.sort_unstable();
         selected.dedup();
+        if selection.order == EventOrder::NewestFirst {
+            selected.reverse();
+        }
         selected.truncate(request.limit);
         Ok(selected)
     }
@@ -216,12 +243,19 @@ impl StoreState {
                     .map(|delivery| delivery.receipt.clone())
             })
             .collect();
-        let next_cursor = selected.last().copied().unwrap_or(request.after);
+        // A read in order moves the reader to the last Event it returned. A
+        // read by order or sender may skip Events, so it leaves the reader
+        // where it was.
+        let next_cursor = match request.selection {
+            Some(_) => request.after,
+            None => selected.last().copied().unwrap_or(request.after),
+        };
         ReadEventsReceipt {
             events,
             deliveries,
             next_cursor,
             acknowledgement: None,
+            selection: request.selection.clone(),
         }
     }
 }

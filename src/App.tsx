@@ -15,6 +15,7 @@ import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { detectInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
@@ -322,6 +323,12 @@ export default function App() {
   useEffect(() => {
     if (!isMainWindow()) return;
     return installChatHandoverWatch();
+  }, []);
+  // Whether each Run was given its Agent's name, read once from its backend
+  // and kept on the Agent from the one main-window owner.
+  useEffect(() => {
+    if (!isMainWindow()) return;
+    return installAgentRunNameRuntime();
   }, []);
   // 구형 managed Host는 exact idle/off-screen generation만 메인 창 한 곳에서
   // journal-first로 점진 교체한다. credential switch와 visible pane은 제외된다.

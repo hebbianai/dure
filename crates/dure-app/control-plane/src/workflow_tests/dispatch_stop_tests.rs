@@ -420,6 +420,7 @@ async fn seed_dispatch_stop_with_runtime(
             parent: None,
             parent_agent: None,
             send_delivery: None,
+            agent_name_supplied: false,
         },
         agent_id: agent_id.clone(),
         workspace_id: workspace_id.clone(),

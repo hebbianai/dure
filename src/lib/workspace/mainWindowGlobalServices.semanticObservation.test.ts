@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => {
 	const setState = vi.fn();
 	const state = {
 		agents: [managedAgent],
+		projects: [],
 		sshHosts: [],
 		hmuxSessionMetadata: {},
 		setSessionAgentRuntimeState,

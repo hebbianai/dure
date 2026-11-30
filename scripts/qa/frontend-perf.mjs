@@ -135,7 +135,7 @@ results.switchFrames = await sampleDuring(2800, async () => {
     // attach, viewport hydration, and remount paint are measured together.
     const dock = window.__DURE_DOCK__;
     const api = await dock.waitForDesktopDockview(id);
-    if (api) dock.openLocalTerminalPanel(id);
+    if (api) void dock.openTerminalPanel(id, { kind: "local" });
     return id;
   });
   if (second) {

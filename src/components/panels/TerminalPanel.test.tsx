@@ -98,10 +98,9 @@ vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
 vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
   openBrowserPanelOn: vi.fn(),
 }));
-vi.mock("@/lib/workspace/dock", () => ({
-  openLocalTerminalOn: mocks.startTerminal,
-  openRemoteSshTerminalOn: mocks.startTerminal,
-  retargetHmuxStandaloneTerminalPanel: vi.fn(),
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+  openTerminal: mocks.startTerminal,
+  openTerminalPanel: mocks.startTerminal,
 }));
 vi.mock("@/lib/workspace/pane/paneCloseCoordinator", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace/pane/paneCloseCoordinator")>()),

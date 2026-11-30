@@ -251,6 +251,7 @@ fn coordinator_event_read(
         after,
         acknowledgement: None,
         limit: 10,
+        selection: None,
     }
 }
 

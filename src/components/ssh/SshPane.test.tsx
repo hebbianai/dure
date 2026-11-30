@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   sshCredentialClaimStage: vi.fn(),
   sshConfigHosts: vi.fn(),
   sshSecretSet: vi.fn(),
-  openSshTerminalPanel: vi.fn(),
+  openTerminalPanel: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -27,7 +27,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshConfigHosts: mocks.sshConfigHosts,
   sshSecretSet: mocks.sshSecretSet,
 }));
-vi.mock("@/lib/workspace/dock", () => ({ openSshTerminalPanel: mocks.openSshTerminalPanel }));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({ openTerminalPanel: mocks.openTerminalPanel }));
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
@@ -137,15 +137,12 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       }),
     );
 
-    await waitFor(() => expect(mocks.openSshTerminalPanel).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.openTerminalPanel).toHaveBeenCalledTimes(1));
     const [host] = useStore.getState().sshHosts;
     expect(host).toMatchObject({ name: "gate1", host: "10.0.0.1", user: "ubuntu" });
-    expect(mocks.openSshTerminalPanel).toHaveBeenCalledWith(
+    expect(mocks.openTerminalPanel).toHaveBeenCalledWith(
       "desktop-main",
-      host.id,
-      "gate1",
-      undefined,
-      undefined,
+      { kind: "ssh", hostId: host.id, hostName: "gate1", cwd: undefined },
     );
 
     fireEvent.click(
@@ -153,14 +150,11 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
         name: "연결",
       }),
     );
-    await waitFor(() => expect(mocks.openSshTerminalPanel).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.openTerminalPanel).toHaveBeenCalledTimes(2));
     expect(useStore.getState().sshHosts).toEqual([host]);
-    expect(mocks.openSshTerminalPanel).toHaveBeenLastCalledWith(
+    expect(mocks.openTerminalPanel).toHaveBeenLastCalledWith(
       "desktop-main",
-      host.id,
-      "gate1",
-      undefined,
-      undefined,
+      { kind: "ssh", hostId: host.id, hostName: "gate1", cwd: undefined },
     );
   });
 
@@ -184,13 +178,10 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       }),
     );
 
-    expect(mocks.openSshTerminalPanel).toHaveBeenCalledTimes(1);
-    expect(mocks.openSshTerminalPanel).toHaveBeenCalledWith(
+    expect(mocks.openTerminalPanel).toHaveBeenCalledTimes(1);
+    expect(mocks.openTerminalPanel).toHaveBeenCalledWith(
       "desktop-main",
-      host.id,
-      host.name,
-      undefined,
-      undefined,
+      { kind: "ssh", hostId: host.id, hostName: host.name, cwd: undefined },
     );
     expect(useStore.getState().sshHosts).toEqual([host]);
     expect(mocks.sshCredentialClaimStage).not.toHaveBeenCalled();
@@ -545,6 +536,6 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     await waitFor(() =>
       expect(useStore.getState().sshHosts.map((h) => h.name)).toEqual(["gate1"]),
     );
-    expect(mocks.openSshTerminalPanel).not.toHaveBeenCalled();
+    expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
   });
 });

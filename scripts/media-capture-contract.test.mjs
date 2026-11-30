@@ -2775,7 +2775,7 @@ describe("media capture scenarios", () => {
     // the real defining modules so external harness scripts keep one surface.
     expect(qa).toContain("exposeQaHarnessGlobals(");
     expect(qa).toContain(
-      "{ ...dock, ...dockRegistry, ...fileViewerPane, ...standaloneShellTerminal }",
+      "{ ...dock, ...dockRegistry, ...fileViewerPane, ...standaloneShellTerminal, ...terminalOpen }",
     );
     expect(qaGlobals).toContain("globals.__DURE_DOCK__ = dock");
     expect(qaGlobals).toContain("globals.__DURE_DIFF_BADGES__ = diffBadges");
