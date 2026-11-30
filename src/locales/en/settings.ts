@@ -536,7 +536,6 @@ export const settingsEnglishTranslations = {
 	"settings.notifications.appIconBadge.title": "Dock badge",
 	"settings.notifications.appIconBadge.desc": "Shows how many agents need you on Dure's Dock icon, even when notifications are off.",
 	"settings.providers.capability.resumeById": "Resume a conversation",
-	"settings.appearance.scheme.import.readFailed": "Could not read the file",
 	"settings.appearance.scheme.import.readFailedCheckPath": "Could not read the file — check the path",
 	"settings.general.minimap.desc": "Shows a minimap overview while editing files.",
 	"settings.appearance.scheme.import.tooLarge": "File is too large (64KB max)",

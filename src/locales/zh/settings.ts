@@ -533,7 +533,6 @@ export const settings: Record<string, string> = {
 	"settings.notifications.appIconBadge.title": "程序坞标记",
 	"settings.notifications.appIconBadge.desc": "即使关闭了通知，也会在程序坞的 Dure 图标上显示待处理的代理数量。",
 	"settings.providers.capability.resumeById": "恢复指定会话",
-	"settings.appearance.scheme.import.readFailed": "无法读取文件",
 	"settings.appearance.scheme.import.readFailedCheckPath": "无法读取文件 — 请检查路径",
 	"settings.general.minimap.desc": "编辑文件时显示缩略图概览。",
 	"settings.appearance.scheme.import.tooLarge": "文件过大（最大 64KB）",

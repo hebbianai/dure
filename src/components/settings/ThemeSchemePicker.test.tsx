@@ -1,21 +1,20 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import { DARK_TERMINAL_PALETTE } from "@/lib/theme/terminalTheme";
 import { useStore } from "@/store";
 
 const openFileDialogMock = vi.fn();
 const messageDialogMock = vi.fn();
-const readTextFileMock = vi.fn();
-const fileSizeBytesMock = vi.fn();
+const readFileMock = vi.fn();
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...args: unknown[]) => openFileDialogMock(...args),
   message: (...args: unknown[]) => messageDialogMock(...args),
 }));
-vi.mock("@/lib/agents/providerConfig", () => ({
-  readTextFile: (...args: unknown[]) => readTextFileMock(...args),
-  fileSizeBytes: (...args: unknown[]) => fileSizeBytesMock(...args),
+vi.mock("@/lib/ipc/files", () => ({
+  readFile: (...args: unknown[]) => readFileMock(...args),
 }));
 
 // 위 vi.mock은 호이스팅되므로 실제 import는 그 뒤에 온다.
@@ -34,6 +33,16 @@ const CUSTOM_THEME_JSON = JSON.stringify({
   terminal: DARK_TERMINAL_PALETTE,
 });
 
+/** What the native read returns for a picked .json file. */
+const jsonFile = (content: string, truncated = false) => ({
+  name: "theme.json",
+  path: "/tmp/theme.json",
+  kind: "text",
+  content,
+  size: content.length,
+  truncated,
+});
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -42,9 +51,6 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-  // 크기 검사는 content 검증과 별개 관심사라 기본값은 항상 상한 이내로 둔다
-  // — 크기 자체를 다루는 테스트만 명시적으로 덮어쓴다.
-  fileSizeBytesMock.mockResolvedValue(512);
   // 갤러리 자체를 보는 테스트들은 두 슬롯이 다 펼쳐져 있어야 한다. 펼침이
   // 테마에서 파생되므로(themeSchemeDisclosure) 시스템으로 맞춰 둔다 —
   // 펼침 규칙 자체는 아래 별도 describe에서 검증한다.
@@ -101,7 +107,7 @@ describe("ThemeSchemePicker", () => {
 
   it("유효한 JSON을 가져오면 커스텀 카드로 나타나고 즉시 선택할 수 있다", async () => {
     openFileDialogMock.mockResolvedValue("/tmp/my-custom.json");
-    readTextFileMock.mockResolvedValue(CUSTOM_THEME_JSON);
+    readFileMock.mockResolvedValue(jsonFile(CUSTOM_THEME_JSON));
     render(<ThemeSchemePicker />);
 
     fireEvent.click(screen.getByRole("button", { name: /커스텀 테마 JSON 가져오기/ }));
@@ -110,6 +116,8 @@ describe("ThemeSchemePicker", () => {
       expect(useStore.getState().customThemes.map((theme) => theme.id)).toEqual(["my-custom"]);
     });
     expect(messageDialogMock).not.toHaveBeenCalled();
+    // 크기 상한은 네이티브 읽기에 넘긴다 — 큰 파일이 IPC로 통째로 오지 않는다.
+    expect(readFileMock).toHaveBeenCalledWith("/tmp/my-custom.json", 64 * 1024);
 
     fireEvent.click(screen.getByRole("button", { name: /My Custom/ }));
     expect(useStore.getState().uiPrefs?.themeScheme?.dark).toBe("my-custom");
@@ -117,13 +125,15 @@ describe("ThemeSchemePicker", () => {
 
   it("id가 이미 쓰이고 있으면 가져오기를 거부하고 사유를 보여준다", async () => {
     openFileDialogMock.mockResolvedValue("/tmp/dracula-clone.json");
-    readTextFileMock.mockResolvedValue(
-      JSON.stringify({
-        id: "dracula", // 번들과 충돌
-        name: "Dracula Clone",
-        appearance: "dark",
-        terminal: DARK_TERMINAL_PALETTE,
-      }),
+    readFileMock.mockResolvedValue(
+      jsonFile(
+        JSON.stringify({
+          id: "dracula", // 번들과 충돌
+          name: "Dracula Clone",
+          appearance: "dark",
+          terminal: DARK_TERMINAL_PALETTE,
+        }),
+      ),
     );
     render(<ThemeSchemePicker />);
     fireEvent.click(screen.getByRole("button", { name: /커스텀 테마 JSON 가져오기/ }));
@@ -135,7 +145,7 @@ describe("ThemeSchemePicker", () => {
 
   it("형식이 잘못된 JSON은 검증 에러를 보여주고 store에 추가하지 않는다", async () => {
     openFileDialogMock.mockResolvedValue("/tmp/broken.json");
-    readTextFileMock.mockResolvedValue(JSON.stringify({ id: "x", name: "X" })); // appearance 누락
+    readFileMock.mockResolvedValue(jsonFile(JSON.stringify({ id: "x", name: "X" }))); // appearance 누락
     render(<ThemeSchemePicker />);
     fireEvent.click(screen.getByRole("button", { name: /커스텀 테마 JSON 가져오기/ }));
 
@@ -149,30 +159,34 @@ describe("ThemeSchemePicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /커스텀 테마 JSON 가져오기/ }));
 
     await waitFor(() => expect(openFileDialogMock).toHaveBeenCalledTimes(1));
-    expect(fileSizeBytesMock).not.toHaveBeenCalled();
-    expect(readTextFileMock).not.toHaveBeenCalled();
+    expect(readFileMock).not.toHaveBeenCalled();
     expect(useStore.getState().customThemes).toHaveLength(0);
   });
 
-  it("파일이 상한(64KB)보다 크면 내용을 읽지 않고 거부한다", async () => {
+  it("파일이 상한(64KB)보다 크면 잘린 읽기 결과를 파싱하지 않고 거부한다", async () => {
     openFileDialogMock.mockResolvedValue("/tmp/huge.json");
-    fileSizeBytesMock.mockResolvedValue(64 * 1024 + 1);
+    // 상한까지 읽은 앞부분이 그 자체로 유효한 JSON이어도 잘렸으면 거부한다.
+    readFileMock.mockResolvedValue(jsonFile(CUSTOM_THEME_JSON, true));
     render(<ThemeSchemePicker />);
     fireEvent.click(screen.getByRole("button", { name: /커스텀 테마 JSON 가져오기/ }));
 
     await waitFor(() => expect(messageDialogMock).toHaveBeenCalledTimes(1));
-    expect(readTextFileMock).not.toHaveBeenCalled();
+    expect(messageDialogMock.mock.calls[0][0]).toBe(t("settings.appearance.scheme.import.tooLarge"));
     expect(useStore.getState().customThemes).toHaveLength(0);
   });
 
-  it("크기 조회가 0이면(읽기 실패) 내용을 읽지 않고 거부한다", async () => {
+  it("파일을 읽지 못하면 경로 확인 안내와 함께 거부한다", async () => {
     openFileDialogMock.mockResolvedValue("/tmp/unreadable.json");
-    fileSizeBytesMock.mockResolvedValue(0);
+    readFileMock.mockRejectedValue("/tmp/unreadable.json: Permission denied (os error 13)");
     render(<ThemeSchemePicker />);
     fireEvent.click(screen.getByRole("button", { name: /커스텀 테마 JSON 가져오기/ }));
 
     await waitFor(() => expect(messageDialogMock).toHaveBeenCalledTimes(1));
-    expect(readTextFileMock).not.toHaveBeenCalled();
+    expect(messageDialogMock.mock.calls[0]).toEqual([
+      t("settings.appearance.scheme.import.readFailedCheckPath"),
+      { title: t("settings.appearance.scheme.import.failedTitle"), kind: "error" },
+    ]);
+    expect(useStore.getState().customThemes).toHaveLength(0);
   });
 
   it("커스텀 스킴 제거 버튼은 목록에서 지우고 선택돼 있었으면 슬롯도 비운다", () => {

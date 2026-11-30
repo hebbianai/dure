@@ -7,14 +7,15 @@ import { Check, ChevronDown, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
-import { fileSizeBytes, readTextFile } from "@/lib/agents/providerConfig";
+import { readFile } from "@/lib/ipc/files";
 import {
   DARK_TERMINAL_PALETTE,
   LIGHT_TERMINAL_PALETTE,
   type TerminalPalette,
 } from "@/lib/theme/terminalTheme";
 import { BUNDLED_THEMES } from "@/lib/theme/bundledThemes";
-import { parseThemeDefinition, ThemeIdCollisionError } from "@/lib/theme/themeDefinition";
+import { ThemeIdCollisionError } from "@/lib/theme/themeDefinition";
+import { MAX_THEME_FILE_BYTES, parseThemeFile } from "@/lib/theme/themeFile";
 import { BUILTIN_THEMES, canonicalThemeId } from "@/lib/theme/themeRegistry";
 import {
   defaultSchemeDisclosure,
@@ -29,10 +30,6 @@ import {
 } from "@/components/settings/useThemeSchemePickerState";
 
 const ANSI_DOTS: (keyof TerminalPalette)[] = ["red", "yellow", "green", "cyan", "blue", "magenta"];
-// 유저 JSON을 그대로 신뢰하지 않는다 — 파싱 전에 바이트 수부터 자른다
-// (codex 설계 검토 E "크기 제한"). 20슬롯+오버라이드를 가진 정상 테마
-// 파일은 몇 KB 안쪽이라 64KB면 여유롭다.
-const MAX_THEME_FILE_BYTES = 64 * 1024;
 
 /** 스킴 색만으로 그린 미니 터미널 타일. 카드용(70×32)과 접힌 헤더의
  *  인라인 요약용(56×26) 두 크기를 쓴다. 타일 배경은 앱 모드가 아니라 스킴
@@ -250,8 +247,11 @@ function SchemeSlot({
   );
 }
 
+const showImportError = (message: string) =>
+  messageDialog(message, { title: t("settings.appearance.scheme.import.failedTitle"), kind: "error" });
+
 /** 파일 하나를 골라 검증 후 store에 추가. 실패 사유는 그대로 대화상자에
- *  보여준다 — parseThemeDefinition의 에러 문자열이 이미 t()로 번역돼 있다. */
+ *  보여준다 — parseThemeFile의 에러 문자열이 이미 t()로 번역돼 있다. */
 async function importCustomTheme() {
   const picked = await openFileDialog({
     multiple: false,
@@ -261,54 +261,19 @@ async function importCustomTheme() {
   });
   if (typeof picked !== "string") return;
 
-  // 전체를 읽기 전에 크기부터 확인한다 — 잘못 고른 대용량 파일이 IPC로
-  // 통째로 넘어오는 것을 막는다(codex 설계 검토 E "크기 제한").
-  const size = await fileSizeBytes(picked);
-  if (size === 0 || size > MAX_THEME_FILE_BYTES) {
-    await messageDialog(
-      size === 0
-        ? t("settings.appearance.scheme.import.readFailedCheckPath")
-        : t("settings.appearance.scheme.import.tooLarge"),
-      { title: t("settings.appearance.scheme.import.failedTitle"), kind: "error" },
-    );
-    return;
-  }
-
-  let text: string;
-  try {
-    text = await readTextFile(picked);
-  } catch (error) {
-    await messageDialog(String(error), { title: t("settings.appearance.scheme.import.readFailed"), kind: "error" });
-    return;
-  }
-  if (!text) {
-    await messageDialog(t("settings.appearance.scheme.import.readFailedCheckPath"), {
-      title: t("settings.appearance.scheme.import.failedTitle"),
-      kind: "error",
-    });
-    return;
-  }
-
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    await messageDialog(t("settings.appearance.scheme.import.parseFailed"), { title: t("settings.appearance.scheme.import.failedTitle"), kind: "error" });
-    return;
-  }
-  const parsed = parseThemeDefinition(json);
+  // 상한까지만 읽는다 — 잘못 고른 대용량 파일은 truncated로 돌아와 거부되고
+  // IPC로 통째로 넘어오지 않는다. 읽기 실패(null)도 parseThemeFile이 판정한다.
+  const file = await readFile(picked, MAX_THEME_FILE_BYTES).catch(() => null);
+  const parsed = parseThemeFile(file);
   if (!parsed.theme) {
-    await messageDialog(parsed.error, { title: t("settings.appearance.scheme.import.failedTitle"), kind: "error" });
+    await showImportError(parsed.error);
     return;
   }
   try {
     addCustomThemeToStore(parsed.theme);
   } catch (error) {
     if (error instanceof ThemeIdCollisionError) {
-      await messageDialog(
-        t("settings.appearance.scheme.import.duplicateId", { id: error.id }),
-        { title: t("settings.appearance.scheme.import.failedTitle"), kind: "error" },
-      );
+      await showImportError(t("settings.appearance.scheme.import.duplicateId", { id: error.id }));
       return;
     }
     throw error;
