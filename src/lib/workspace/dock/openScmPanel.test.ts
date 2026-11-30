@@ -48,14 +48,55 @@ afterEach(() => {
 });
 
 describe("openGitPanel", () => {
+	const gitPanes = () =>
+		api.panels.filter((panel) => panel.api.component === "git");
+
 	it("offers git_panel_opened only when a new Git pane is created", () => {
 		vi.mocked(track).mockClear();
-		openGitPanel(desktopId, "project-1", "Dure");
-		openGitPanel(desktopId, "project-1", "Dure");
-		expect(
-			api.panels.filter((panel) => panel.api.component === "git"),
-		).toHaveLength(1);
+		openGitPanel(desktopId, { path: "/repo", kind: "local", name: "Dure" });
+		openGitPanel(desktopId, { path: "/repo", kind: "local", name: "Dure" });
+		expect(gitPanes()).toHaveLength(1);
 		expect(vi.mocked(track).mock.calls).toEqual([["git_panel_opened"]]);
+	});
+
+	it("names the checkout's location and titles it by its name or folder", () => {
+		openGitPanel(desktopId, { path: "/repo/.worktrees/fix-login/", kind: "local" });
+		expect(api.activePanel?.api.title).toBe("Git · fix-login");
+		expect(api.activePanel?.params).toEqual({
+			path: "/repo/.worktrees/fix-login",
+			source: "local",
+		});
+		openGitPanel(desktopId, {
+			path: "/srv/app",
+			kind: "ssh",
+			sshHostId: "host-a",
+			name: "App",
+		});
+		expect(api.activePanel?.api.title).toBe("Git · App");
+		expect(api.activePanel?.params).toEqual({
+			path: "/srv/app",
+			source: "ssh",
+			hostId: "host-a",
+		});
+	});
+
+	it("reuses the pane of the same root, whoever opens it", () => {
+		openGitPanel(desktopId, { path: "/repo", kind: "local", name: "Dure" });
+		const pane = api.activePanel;
+		api.getPanel("sibling")!.api.setActive();
+		// The sidebar reads the root as git prints it, with no trailing slash.
+		openGitPanel(desktopId, { path: "/repo/", kind: "local" });
+		expect(api.activePanel).toBe(pane);
+		expect(gitPanes()).toHaveLength(1);
+	});
+
+	it.each([
+		{ path: "/repo/.worktrees/fix", kind: "local" as const },
+		{ path: "/repo", kind: "ssh" as const, sshHostId: "host-a" },
+	])("opens a separate pane for another checkout ($path, $kind)", (other) => {
+		openGitPanel(desktopId, { path: "/repo", kind: "local" });
+		openGitPanel(desktopId, other);
+		expect(gitPanes()).toHaveLength(2);
 	});
 });
 
@@ -132,8 +173,9 @@ const targets = [
 		name: "Git",
 		component: "git",
 		legacyId: "git:target",
-		params: { projectId: "target" },
-		open: (spaceId = desktopId) => openGitPanel(spaceId, "target", "Target"),
+		params: { path: "/target", source: "local" },
+		open: (spaceId = desktopId) =>
+			openGitPanel(spaceId, { path: "/target", kind: "local", name: "Target" }),
 	},
 	{
 		name: "Agent Diff",

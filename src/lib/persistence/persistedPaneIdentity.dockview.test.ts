@@ -165,24 +165,40 @@ describe.each(["removal-first", "change-first"] as const)("Git %s", (order) => {
 		isRepo: true,
 	};
 	const other = { ...project, id: "project-current", path: "/current" };
+	const sshHost = {
+		id: "host-former",
+		name: "Former host",
+		host: "former.example.test",
+		port: 22,
+		user: "dure",
+		auth: "auto" as const,
+	};
 	const legacyId = `git:${project.id}`;
-	function projectState(id = legacyId) {
+	/** The Git pane of a checkout, local or on `sshHost`. */
+	function checkoutState(id: string, source: "local" | "ssh") {
+		const params =
+			source === "local"
+				? { path: project.path, source }
+				: { path: "/srv/app", source, hostId: sshHost.id };
 		return {
-			...state(layout(id, "git", { projectId: project.id })),
+			...state(layout(id, "git", params)),
 			projects: [project, other],
+			sshHosts: [sshHost],
 		};
 	}
-	function retire(base: PersistedAppState, closePanes = false): PersistedAppState {
-		return {
-			...remove(base, closePanes),
-			agents: base.agents,
-			projects: [other],
-		};
+	function retireProject(base: PersistedAppState): PersistedAppState {
+		return { ...remove(base), agents: base.agents, projects: [other] };
+	}
+	function retireHost(
+		base: PersistedAppState,
+		closePanes = false,
+	): PersistedAppState {
+		return { ...remove(base, closePanes), agents: base.agents, sshHosts: [] };
 	}
 	function converge(
 		base: PersistedAppState,
 		change: PersistedAppState,
-		removal = retire(base),
+		removal: PersistedAppState,
 	) {
 		return order === "removal-first"
 			? convergePersistedAppState(base, change, removal)
@@ -190,50 +206,39 @@ describe.each(["removal-first", "change-first"] as const)("Git %s", (order) => {
 	}
 
 	it.each(["pane-git", legacyId, "agent:unrelated"])(
-		"prunes only current Git references at %s",
+		"keeps the Git pane %s of a retired project's checkout",
 		(id) => {
-			const base = projectState(id);
-			const result = converge(base, base);
+			const base = checkoutState(id, "local");
+			const result = converge(base, base, retireProject(base));
+			expectRestored(result, base, id);
+			expect(result.projects).toEqual([other]);
+		},
+	);
+
+	it.each(["pane-git", legacyId, "agent:unrelated"])(
+		"prunes the Git pane %s of a checkout on a retired SSH Host",
+		(id) => {
+			const base = checkoutState(id, "ssh");
+			const result = converge(base, base, retireHost(base));
 			expect(panelsFromLayout(result.layouts.a).map((pane) => pane.id)).toEqual(
 				["sibling"],
 			);
 			expect(result.pinnedPanes[panePinKey("a", id)]).toBeUndefined();
-			expect(result.projects).toEqual([other]);
-		},
-	);
-
-	it.each([
-		{ component: "terminal", params: terminalParams },
-		{ component: "git", params: { projectId: other.id } },
-		{ component: "git", params: { projectId: null } },
-		{ component: "future-content", params: { projectId: project.id } },
-	])(
-		"retains same-slot $component replacement after project cleanup ($params)",
-		({ component, params }) => {
-			const base = projectState();
-			const change = replace(base, legacyId, component, params);
-			const result = converge(base, change, retire(base, true));
-			const expected = { ...change, projects: [other] };
-			expectRestored(result, expected, legacyId);
-			expect(result.projects).toEqual([other]);
-			expectRestored(converge(base, base, result), expected, legacyId);
-			expect(converge(base, change, result)).toEqual(result);
+			expect(result.sshHosts).toEqual([]);
 		},
 	);
 
 	it.each(["pane-git", legacyId])(
-		"protects successor Git %s only in its actual Space",
+		"protects the Git pane %s of an SSH Host successor only in its actual Space",
 		(id) => {
-			const base = projectState(id);
+			const base = checkoutState(id, "ssh");
 			base.layouts.b = layout(id, "terminal", terminalParams);
 			base.pinnedPanes[panePinKey("b", id)] = true;
-			const successor = { ...project, path: "/successor" };
-			const change = { ...base, projects: [successor, other] };
-			const result = converge(base, change, retire(base, true));
+			const successor = { ...sshHost, host: "successor.example.test" };
+			const change = { ...base, sshHosts: [successor] };
+			const result = converge(base, change, retireHost(base, true));
 			expectRestored(result, change, id);
-			expect(
-				[...result.projects].sort((a, b) => a.id.localeCompare(b.id)),
-			).toEqual([other, successor]);
+			expect(result.sshHosts).toEqual([successor]);
 			expect(panelsFromLayout(result.layouts.b).map((pane) => pane.id)).toEqual(
 				["sibling"],
 			);

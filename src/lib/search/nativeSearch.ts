@@ -1,5 +1,6 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AppCommandRequest } from "@/lib/commands/appCommands";
+import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
 
 const NATIVE_SEARCH_KINDS = [
 	"agent",
@@ -37,8 +38,7 @@ type NativeSearchAction =
 	  }
 	| {
 			type: "open-repository";
-			projectId: string;
-			name: string;
+			repository: RepositoryLocation;
 	  }
 	| {
 			type: "copy-command";

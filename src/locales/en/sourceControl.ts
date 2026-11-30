@@ -58,6 +58,7 @@ export const sourceControlEnglishTranslations = {
 	"scm.pane.resizeHeight": "Drag to resize height (double-click: auto)",
 	"scm.pane.selectPanelHint": "Select a panel (agent · terminal) to show its working folder's git repository here.",
 	"scm.status.noChanges": "No changes",
+	"scm.status.unreadable": "Git can't read this folder. It may have been moved or deleted.",
 	"scm.sync.diverged": "Your branch and the remote have both changed. Pull with merge or rebase, then sync again.",
 	"scm.sync.failed": "Sync failed.",
 	"scm.sync.remoteAhead": "The remote has commits you don't have yet. Pull them first, then push.",

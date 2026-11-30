@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { GitAvailabilityNotice } from "@/components/scm/GitAvailabilityNotice";
+import { GitFailureNote } from "@/components/scm/GitFailureNote";
 import { useGitAvailability } from "@/components/scm/useGitAvailability";
 import type { IDockviewPanelProps } from "dockview-react";
 import {
@@ -18,15 +19,28 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { gitInfo, gitRemoteUrl, type GitInfo } from "@/lib/scm/history/git";
-import { commitChanges, runGitVerb, type GitVerb } from "@/lib/scm/desktopGit";
+import {
+  actionFailure,
+  commitChanges,
+  runGitVerb,
+  type GitActionFailure,
+  type GitVerb,
+} from "@/lib/scm/desktopGit";
+import { gitPaneLocationFromParams } from "@/lib/scm/gitPaneTarget";
+import { repositoryProject } from "@/lib/scm/repositoryProject";
 import { openBrowserPanelOn } from "@/lib/workspace/dock/openBrowserPanel";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ExecResult } from "@/lib/ipc";
 
-export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
-  const project = useStore((s) => s.projects.find((p) => p.id === props.params.projectId));
+/** One checkout's Git panel, for the location its pane names. */
+export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
+  const project = useMemo(() => {
+    const location = gitPaneLocationFromParams(props.params);
+    return location ? repositoryProject(location) : undefined;
+  }, [props.params]);
   const [info, setInfo] = useState<GitInfo | null>(null);
+  const [unreadable, setUnreadable] = useState<GitActionFailure | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState<{ ok: boolean; text: string } | null>(null);
   const [msg, setMsg] = useState("");
@@ -35,7 +49,9 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
 
   const refresh = useCallback(async () => {
     if (!project || git.state.status !== "available") return;
-    setInfo(await gitInfo(project));
+    const read = await gitInfo(project);
+    setInfo("unreadable" in read ? null : read);
+    setUnreadable("unreadable" in read ? actionFailure("status", read.unreadable) : null);
   }, [project, git.state.status]);
 
   // 숨은 탭·오프스크린 데스크탑에서 마운트만으로 git을 스폰하지 않는다 —
@@ -44,6 +60,8 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     if (revealed) refresh();
   }, [revealed, refresh]);
 
+  // Only a pane saved under a project ID whose project is gone names no
+  // location (see locateSavedGitPanes).
   if (!project) return <div className="p-3 text-xs text-muted-foreground">{t("common.projectNotFound")}</div>;
   if (git.state.status !== "available") return <div className="p-3"><GitAvailabilityNotice {...git} /></div>;
 
@@ -120,22 +138,42 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     </Button>
   );
 
+  const header = (
+    <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
+      {/* A checkout git cannot read has no branch to show, not one still loading. */}
+      {!unreadable && (
+        <>
+          <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="font-mono text-xs text-muted-foreground">{info?.branch || "…"}</span>
+          {!!info?.ahead && <span className="text-xs text-vcs-added">↑{info.ahead}</span>}
+          {!!info?.behind && <span className="text-xs text-vcs-modified">↓{info.behind}</span>}
+        </>
+      )}
+      <IconButton
+        className="ml-auto size-5 rounded hover:bg-accent"
+        onClick={refresh}
+        title={t("common.refresh")}
+        showTooltip={false}
+      >
+        <RefreshCw className="size-3.5" />
+      </IconButton>
+    </div>
+  );
+
+  // A checkout that is gone has nothing to fetch or commit. Refresh stays,
+  // for a folder that comes back or a host that reconnects.
+  if (unreadable) {
+    return (
+      <div className="flex h-full flex-col">
+        {header}
+        <GitFailureNote className="px-3 py-2" failure={unreadable} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
-        <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="font-mono text-xs text-muted-foreground">{info?.branch || "…"}</span>
-        {!!info?.ahead && <span className="text-xs text-vcs-added">↑{info.ahead}</span>}
-        {!!info?.behind && <span className="text-xs text-vcs-modified">↓{info.behind}</span>}
-        <IconButton
-          className="ml-auto size-5 rounded hover:bg-accent"
-          onClick={refresh}
-          title={t("common.refresh")}
-          showTooltip={false}
-        >
-          <RefreshCw className="size-3.5" />
-        </IconButton>
-      </div>
+      {header}
 
       <div className="flex flex-wrap gap-1.5 border-b px-3 py-2">
         <Btn k="fetch" onClick={() => run("fetch")} icon={DownloadCloud} label="Fetch" />

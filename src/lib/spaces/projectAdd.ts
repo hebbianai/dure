@@ -4,7 +4,7 @@
  */
 
 import { nanoid } from "nanoid";
-import { pathBasename } from "@/lib/files/paths";
+import { pathBasename, withoutTrailingSlash } from "@/lib/files/paths";
 import {
 	codexTrustWorkspace,
 	gitExecLocal,
@@ -29,10 +29,10 @@ export function projectAtPath(
 	path: string,
 	sshHostId?: string,
 ): Project | undefined {
-	const normalized = path.replace(/\/+$/, "") || path;
+	const normalized = withoutTrailingSlash(path);
 	return projects.find(
 		(project) =>
-			(project.path.replace(/\/+$/, "") || project.path) === normalized &&
+			withoutTrailingSlash(project.path) === normalized &&
 			(sshHostId
 				? project.kind === "ssh" && project.sshHostId === sshHostId
 				: project.kind === "local"),

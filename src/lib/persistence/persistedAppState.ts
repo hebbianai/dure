@@ -31,6 +31,7 @@ import { normalizeSpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
 import { normalizePersistedThemeScheme } from "@/lib/theme/themeIdCompatibility";
 import { normalizePersistedPaneLayouts } from "@/lib/workspace/layout/persistedPaneLayout";
+import { locateSavedGitPanes } from "@/lib/scm/gitPaneTarget";
 import {
   normalizeSshHostCredential,
 } from "@/lib/ssh/sshCredentialClaim";
@@ -226,6 +227,7 @@ function normalizeCanonicalPersistedState(
     ? (raw.language as LangSetting)
     : "system";
 
+  const projects = Array.isArray(raw.projects) ? (raw.projects as Project[]) : [];
   const accounts = Array.isArray(raw.accounts) ? (raw.accounts as AccountProfile[]) : [];
   const activeAccounts = normalizePersistedActiveAccounts(raw.activeAccounts, accounts);
   // 저장분은 신뢰하지 않는 입력으로 취급한다 — parseThemeDefinition을 다시
@@ -260,7 +262,10 @@ function normalizeCanonicalPersistedState(
   return {
     ...(owns(raw, "chatSubmissions") ? { chatSubmissions: normalizeAgentChatSubmissions(raw.chatSubmissions) } : {}),
     spaces,
-    layouts: normalizePersistedPaneLayouts(recordValue(raw.layouts)),
+    layouts: locateSavedGitPanes(
+      normalizePersistedPaneLayouts(recordValue(raw.layouts)),
+      projects,
+    ),
     spaceVisits: numberRecord(
       owns(raw, "spaceVisits") ? raw.spaceVisits : raw.desktopVisits,
     ),
@@ -288,14 +293,11 @@ function normalizeCanonicalPersistedState(
       since: Date.now(),
       ...recordValue(raw.stats),
     } as AppStats,
-    projects: Array.isArray(raw.projects) ? (raw.projects as Project[]) : [],
+    projects,
     pinnedProjects: Array.isArray(raw.pinnedProjects)
       ? raw.pinnedProjects.filter((id): id is string => typeof id === "string")
       : [],
-    agents: normalizePersistedAgents(
-      raw.agents,
-      Array.isArray(raw.projects) ? (raw.projects as Project[]) : [],
-    ),
+    agents: normalizePersistedAgents(raw.agents, projects),
     sshHosts: Array.isArray(raw.sshHosts)
       ? (raw.sshHosts as SshHostConfig[]).map(normalizeSshHostCredential)
       : [],

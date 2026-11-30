@@ -1,9 +1,15 @@
-/** The source-control panes a Space can open: one Git panel per project and
+/** The source-control panes a Space can open: one Git panel per checkout and
  * one Diff Review per Agent worktree or standalone session. Each reuses the
  * pane already showing that target instead of opening a second one. */
 
+import { pathBasename } from "@/lib/files/paths";
 import { track } from "@/lib/ipc/telemetry";
-import { gitProjectIdFromPane } from "@/lib/scm/gitPaneTarget";
+import {
+	gitPaneKey,
+	gitPaneLocation,
+	gitPaneParams,
+} from "@/lib/scm/gitPaneTarget";
+import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
 import { newDiffReviewId } from "@/lib/scm/review/diffReviewTarget";
 import {
 	dockPanelParameters,
@@ -14,24 +20,25 @@ import { openOrFocusPanel } from "@/lib/workspace/dock/openOrFocusPanel";
 import { createPaneId } from "@/lib/workspace/pane/paneIdentity";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 
-/** 프로젝트별 Git 패널을 연다 (pull/push/commit/PR 등). */
-export function openGitPanel(
-	desktopId: string,
-	projectId: string,
-	name: string,
-) {
+/** Opens the Git panel of one checkout (branch, fetch/pull/push, changes,
+ * commit), or focuses the one already showing it. A registered project's
+ * root is the same checkout wherever it is opened from. The tab is titled
+ * by the location's name, or by its folder when it has none. */
+export function openGitPanel(desktopId: string, location: RepositoryLocation) {
 	const api = registry.get(desktopId);
 	if (!api) return;
-	const existing = api.panels.find(
-		(panel) => gitProjectIdFromPane(dockPanelReference(panel)) === projectId,
-	);
+	const key = gitPaneKey(location);
+	const existing = api.panels.find((panel) => {
+		const shown = gitPaneLocation(dockPanelReference(panel));
+		return shown !== undefined && gitPaneKey(shown) === key;
+	});
 	if (!existing) track("git_panel_opened");
 	openOrFocusPanel({
 		api,
 		panelId: existing?.id ?? createPaneId(),
 		component: "git",
-		title: `Git · ${name}`,
-		params: { projectId },
+		title: `Git · ${location.name ?? pathBasename(location.path)}`,
+		params: gitPaneParams(location),
 	});
 }
 

@@ -304,7 +304,7 @@ export function NativeSearchDialog({
 			return;
 		}
 		if (action.type === "open-repository") {
-			openGitPanel(current.activeSpaceId, action.projectId, action.name);
+			openGitPanel(current.activeSpaceId, action.repository);
 			return;
 		}
 		if (action.type === "copy-command") {

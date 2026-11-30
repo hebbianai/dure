@@ -71,6 +71,9 @@ const ACTION_FAILED = {
 	undo: "scm.commit.undoFailed",
 	sync: "scm.sync.failed",
 	checkout: "scm.graph.checkoutFailed",
+	/** Reading a checkout's status, which says nothing more specific when it
+	 *  fails because the folder is gone or is no longer a repository. */
+	status: "scm.status.unreadable",
 } as const;
 
 export type GitAction = keyof typeof ACTION_FAILED;

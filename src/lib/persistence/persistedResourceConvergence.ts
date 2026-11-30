@@ -31,7 +31,6 @@ import {
 } from "@/lib/terminal/paneHostIdentity";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
-import { gitProjectIdFromPane } from "@/lib/scm/gitPaneTarget";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 export interface PaneLayoutConvergenceContext {
@@ -373,8 +372,6 @@ function semanticPaneIdsBySpace(
 	resources: {
 		semanticAgentIds: ReadonlySet<string>;
 		survivingAgentIds: ReadonlySet<string>;
-		semanticProjectIds: ReadonlySet<string>;
-		survivingProjectIds: ReadonlySet<string>;
 		semanticHostIds: ReadonlySet<string>;
 		survivingHostIds: ReadonlySet<string>;
 		retiredHostIds: ReadonlySet<string>;
@@ -409,24 +406,6 @@ function semanticPaneIdsBySpace(
 				!resources.survivingAgentIds.has(previousAgentId)
 			) {
 				// Retiring the previous Agent cannot retire this pane's new content.
-				paneIds.add(pane.id);
-			}
-			const projectId = gitProjectIdFromPane(pane);
-			const previousProjectId = previous
-				? gitProjectIdFromPane(previous)
-				: undefined;
-			if (projectId !== undefined) {
-				if (
-					resources.survivingProjectIds.has(projectId) &&
-					(resources.semanticProjectIds.has(projectId) ||
-						projectId !== previousProjectId)
-				) {
-					paneIds.add(pane.id);
-				}
-			} else if (
-				previousProjectId !== undefined &&
-				!resources.survivingProjectIds.has(previousProjectId)
-			) {
 				paneIds.add(pane.id);
 			}
 			const referencedHostIds = terminalPaneReferencedHostIds(pane.params);
@@ -622,7 +601,6 @@ export function convergePersistedReferences(
 	}
 
 	const survivingAgentIds = new Set(agents.agents.map((agent) => agent.id));
-	const survivingProjectIds = new Set(projectsById.keys());
 	const survivingHostIds = new Set(hostsById.keys());
 	const paneIdsBySide = sides.map((side, sideIndex) => {
 		const oppositeHosts = keyedEntities(
@@ -638,8 +616,6 @@ export function convergePersistedReferences(
 		return semanticPaneIdsBySpace(base, side.state, {
 			semanticAgentIds: side.agentIds,
 			survivingAgentIds,
-			semanticProjectIds: side.protectedProjectIds,
-			survivingProjectIds,
 			semanticHostIds: side.directHostIds,
 			survivingHostIds,
 			retiredHostIds,

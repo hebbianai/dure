@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
 import type { Project } from "@/types";
-import { gitExec, gitInfo } from "./git";
+import { type GitInfo, gitExec, gitInfo } from "./git";
 
 const ipc = vi.hoisted(() => ({ local: vi.fn(), ssh: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
@@ -72,30 +72,40 @@ function result(command: string, args: string[]) {
 	};
 }
 
+/** A project for `root` whose git runs for real, locally or as the exact
+ *  remote shell command the product builds. No SSH host is contacted. */
+function realGitProject(root: string, kind: Project["kind"]): Project {
+	ipc.local.mockImplementation(async (path: string, args: string[]) =>
+		result("git", ["-C", path, ...args]),
+	);
+	ipc.ssh.mockImplementation(async (_host: unknown, command: string) =>
+		result("sh", ["-c", command]),
+	);
+	return {
+		id: "fixture",
+		name: "fixture",
+		path: root,
+		kind,
+		sshHostId: "host-a",
+	} as Project;
+}
+
+async function readStatus(project: Project): Promise<GitInfo> {
+	const read = await gitInfo(project);
+	if ("unreadable" in read) throw new Error(read.unreadable.stderr);
+	return read;
+}
+
 it.each(["local", "ssh"] as const)(
 	"%s status reports current changes without rewriting the index",
 	async (kind) => {
 		const root = fixture();
-		ipc.local.mockImplementation(async (path: string, args: string[]) =>
-			result("git", ["-C", path, ...args]),
-		);
-		// Execute the exact product-generated remote shell command against the
-		// disposable repository; no real SSH host or credential is contacted.
-		ipc.ssh.mockImplementation(async (_host: unknown, command: string) =>
-			result("sh", ["-c", command]),
-		);
-		const project = {
-			id: "fixture",
-			name: "fixture",
-			path: root,
-			kind,
-			sshHostId: "host-a",
-		} as Project;
+		const project = realGitProject(root, kind);
 		const index = join(root, ".git", "index");
 		const before = readFileSync(index);
 		const modified = statSync(index).mtimeMs;
 		for (let read = 0; read < 3; read++) {
-			const info = await gitInfo(project);
+			const info = await readStatus(project);
 			expect(info.branch).toBe("main");
 			expect(info.files).toEqual(
 				expect.arrayContaining([
@@ -110,9 +120,24 @@ it.each(["local", "ssh"] as const)(
 		}
 		// Explicit user writes still go through the normal mutation path.
 		expect((await gitExec(project, ["add", "dirty.txt"])).code).toBe(0);
-		expect((await gitInfo(project)).files).toContainEqual({
+		expect((await readStatus(project)).files).toContainEqual({
 			xy: "M.",
 			path: "dirty.txt",
 		});
+	},
+);
+
+it.each(["local", "ssh"] as const)(
+	"%s status of a checkout that is gone says git could not read it",
+	async (kind) => {
+		const root = fixture();
+		rmSync(root, { recursive: true, force: true });
+
+		const read = await gitInfo(realGitProject(root, kind));
+
+		expect(read).not.toHaveProperty("branch");
+		const { unreadable } = read as Extract<typeof read, { unreadable: unknown }>;
+		expect(unreadable.code).not.toBe(0);
+		expect(unreadable.stderr).toContain(root);
 	},
 );

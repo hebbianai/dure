@@ -31,10 +31,17 @@ export interface GitInfo {
   files: { xy: string; path: string }[];
 }
 
+/** Git could not read the checkout: its folder was moved or deleted, is no
+ *  longer a repository, or git refuses it. `unreadable` is what git said. */
+export interface UnreadableCheckout {
+  unreadable: ExecResult;
+}
+
 /** 브랜치/ahead·behind + 변경 파일 목록 */
-export async function gitInfo(project: Project): Promise<GitInfo> {
+export async function gitInfo(project: Project): Promise<GitInfo | UnreadableCheckout> {
   // Keep both local and SSH observations from refreshing the repository index.
   const r = await gitExec(project, ["--no-optional-locks", "status", "--porcelain=v2", "--branch"]);
+  if (r.code !== 0) return { unreadable: r };
   const info: GitInfo = { branch: "", ahead: 0, behind: 0, files: [] };
   for (const line of r.stdout.split("\n")) {
     if (line.startsWith("# branch.head ")) info.branch = line.slice(14).trim();
