@@ -97,8 +97,9 @@ pub enum Limitation {
 }
 
 impl Limitation {
-    /// Korean is the UI source language for this repo; the English strings
-    /// live in `mobile/src/locales/en.ts`, keyed by the Korean text.
+    /// Korean is the UI source language for this repo. No screen shows these
+    /// now; one that does adds their English to `mobile/src/locales/en.ts`,
+    /// keyed by the Korean text.
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
