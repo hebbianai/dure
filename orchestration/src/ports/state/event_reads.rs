@@ -1,6 +1,8 @@
+use super::inbox::Senders;
 use super::*;
 use crate::contract::{
-    EventAcknowledgementReceipt, InspectEventsRequest, ReadEventsReceipt, ReadEventsRequest,
+    EventAcknowledgementReceipt, EventOrder, InspectEventsRequest, ReadEventsReceipt,
+    ReadEventsRequest,
 };
 use crate::ports::{ReadEventsStoreRequest, ReadEventsStoreResult};
 
@@ -178,18 +180,29 @@ impl StoreState {
             return Err(StoreError::CapabilityDenied);
         }
 
+        let selection = request.selection.clone().unwrap_or_default();
+        let from = selection
+            .sender
+            .as_ref()
+            .map(|sender| (sender, Senders::new(self)));
         let mut selected = Vec::new();
         for delivery in &self.deliveries {
             if delivery.receipt.participant == request.participant
                 && delivery.delivery_capability == request.delivery_capability
                 && delivery.receipt.event_cursor > request.after
                 && event_in_scope(&self.events, &delivery.receipt, request)
+                && from.as_ref().is_none_or(|(sender, senders)| {
+                    senders.of(delivery.receipt.event_cursor) == **sender
+                })
             {
                 selected.push(delivery.receipt.event_cursor);
             }
         }
         selected.sort_unstable();
         selected.dedup();
+        if selection.order == EventOrder::NewestFirst {
+            selected.reverse();
+        }
         selected.truncate(request.limit);
         Ok(selected)
     }
@@ -216,7 +229,9 @@ impl StoreState {
                     .map(|delivery| delivery.receipt.clone())
             })
             .collect();
-        let next_cursor = selected.last().copied().unwrap_or(request.after);
+        // The newest Event returned, whatever the order: what an in-order
+        // read acknowledges through to cover them.
+        let next_cursor = selected.iter().max().copied().unwrap_or(request.after);
         ReadEventsReceipt {
             events,
             deliveries,

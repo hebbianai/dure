@@ -13,6 +13,9 @@ mod store_validation;
 #[path = "interaction_vertical_slice/message_repeats.rs"]
 mod message_repeats;
 
+#[path = "interaction_vertical_slice/inbox_selection.rs"]
+mod inbox_selection;
+
 use agent_orchestration::contract::{
     AnswerDecisionRequest, CompleteDispatchRequest, CreateRunRequest, DeliveryWakeState,
     DeliveryWakeTransition, DispatchContextReceipt, EventAcknowledgement, GetInteractionRequest,
@@ -270,6 +273,7 @@ fn coordinator_event_read(
         after,
         acknowledgement: None,
         limit,
+        selection: None,
     }
 }
 
@@ -284,6 +288,7 @@ fn worker_event_read(context: &DispatchContextReceipt, after: EventCursor) -> Re
         after,
         acknowledgement: None,
         limit: 10,
+        selection: None,
     }
 }
 
@@ -443,6 +448,7 @@ async fn run_creation_is_a_store_conformance_transition_with_durable_cursor_deli
             after: EventCursor::BEGINNING,
             acknowledgement: None,
             limit: 10,
+            selection: None,
         })
         .await
         .unwrap();
@@ -459,6 +465,7 @@ async fn run_creation_is_a_store_conformance_transition_with_durable_cursor_deli
         after: EventCursor::BEGINNING,
         acknowledgement: None,
         limit: 10,
+        selection: None,
     };
     let first_worker_delivery = service.read_events(worker_read.clone()).await.unwrap();
     let retried_worker_delivery = service.read_events(worker_read.clone()).await.unwrap();
@@ -1045,6 +1052,7 @@ async fn answer_and_completion_each_commit_canonical_state_and_events_together()
             after: EventCursor::BEGINNING,
             acknowledgement: None,
             limit: 10,
+            selection: None,
         })
         .await
         .unwrap();
@@ -1259,6 +1267,7 @@ fn worker_read(target: &InteractionTarget) -> ReadEventsRequest {
         after: EventCursor::BEGINNING,
         acknowledgement: None,
         limit: 10,
+        selection: None,
     }
 }
 
@@ -1361,6 +1370,7 @@ async fn endpoint_delivery_retries_after_disconnect_and_fences_session_generatio
         after: EventCursor::BEGINNING,
         acknowledgement: None,
         limit: 10,
+        selection: None,
     };
     assert_eq!(
         service
@@ -1647,6 +1657,7 @@ async fn a_queued_wake_is_claimed_again_until_its_delivery_is_acknowledged() {
         after: EventCursor::BEGINNING,
         acknowledgement: None,
         limit: 10,
+        selection: None,
     };
     service.read_events(read.clone()).await.unwrap();
     let observed = service
@@ -1769,6 +1780,7 @@ async fn run_conformance(
             after: EventCursor::BEGINNING,
             acknowledgement: None,
             limit: 10,
+            selection: None,
         })
         .await
         .unwrap();
@@ -1789,6 +1801,7 @@ async fn run_conformance(
                 acknowledgement_capability: capability("capability.ack.worker"),
             }),
             limit: 10,
+            selection: None,
         })
         .await
         .unwrap();

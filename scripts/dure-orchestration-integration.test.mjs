@@ -15,6 +15,7 @@ import {
 } from "../cli/lib/orchestration-integration.mjs";
 import { ORCHESTRATION_PAYLOAD_NAMES } from "../cli/lib/orchestration-integration-bundle.mjs";
 import {
+  ORCHESTRATION_CLIENT_CAPABILITIES,
   checkpointCursor,
   createOrchestrationRequest,
   loadCursor,
@@ -3531,11 +3532,57 @@ with open(lock_path, "a+") as lock:
     expect(eventRead.description).toContain("includeInteractions");
   });
 
+  it("reads newest first or by sender as one backend selection", async () => {
+    const root = fixture();
+    const { receiptPath, environment, context } = currentMcpContextFixture(root);
+    const request = vi.fn(async (_endpoint, operation) =>
+      operation.method === "dispatch.context.get"
+        ? { receipt: context }
+        : { method: "events.read", receipt: { events: [], deliveries: [], nextCursor: 0 } },
+    );
+    const read = (arguments_) =>
+      handleMcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "orchestration_events_read", arguments: arguments_ },
+        },
+        environment,
+        { receiptPath, request },
+      );
+    await read({ order: "newest_first", sender: { agent: "agent-lead" } });
+    await read({ sender: "unknown" });
+    await read({ order: "oldest_first" });
+    const selections = request.mock.calls
+      .map(([, operation]) => operation)
+      .filter((operation) => operation.method === "events.read")
+      .map((operation) => operation.body.selection);
+    expect(selections).toEqual([
+      { order: "newest_first", sender: { agent: "agent-lead" } },
+      { order: "oldest_first", sender: "unknown" },
+      undefined,
+    ]);
+
+    await expect(
+      read({ sender: { label: "nightly" }, acknowledgement: { through: 9, idempotencyKey: "ack-9" } }),
+    ).rejects.toThrow("cannot acknowledge");
+    const { tools } = await handleMcpRequest({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const eventRead = tools.find((tool) => tool.name === "orchestration_events_read");
+    expect(eventRead.inputSchema.properties.order.enum).toEqual(["oldest_first", "newest_first"]);
+    expect(eventRead.inputSchema.properties.sender.oneOf).toHaveLength(3);
+    expect(ORCHESTRATION_CLIENT_CAPABILITIES).toContain("event_read_selection_v1");
+  });
+
   it.each([
     { body: {} },
     { limit: 0 },
     { acknowledgement: { through: 1 } },
     { includeInteractions: "yes" },
+    { order: "sideways" },
+    { sender: "nobody" },
+    { sender: { agent: "agent-lead", label: "nightly" } },
+    { sender: { agent: 7 } },
   ])("rejects malformed Event read intent before transport", async (arguments_) => {
     const request = vi.fn();
     await expect(

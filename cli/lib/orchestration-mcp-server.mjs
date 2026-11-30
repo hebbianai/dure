@@ -121,7 +121,7 @@ const tools = [
   {
     name: "orchestration_events_read",
     description:
-      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it.",
+      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it. To triage a large backlog, set order to newest_first or sender to one sender's selector; such a read never acknowledges.",
     inputSchema: {
       type: "object",
       properties: {
@@ -144,6 +144,31 @@ const tools = [
             idempotencyKey: { type: "string", minLength: 1, maxLength: 256 },
           },
           additionalProperties: false,
+        },
+        order: {
+          type: "string",
+          enum: ["oldest_first", "newest_first"],
+          description:
+            "newest_first returns the newest Events first. Cannot be combined with acknowledgement.",
+        },
+        sender: {
+          description:
+            'Only Messages from one sender, as an inbox digest names it: {"agent": id} for the Agent Dure resolved, {"label": text} for a label alone, or "unknown". Neither is an authenticated identity. Cannot be combined with acknowledgement.',
+          oneOf: [
+            { type: "string", enum: ["unknown"] },
+            {
+              type: "object",
+              required: ["agent"],
+              properties: { agent: { type: "string", minLength: 1, maxLength: 256 } },
+              additionalProperties: false,
+            },
+            {
+              type: "object",
+              required: ["label"],
+              properties: { label: { type: "string", minLength: 1, maxLength: 256 } },
+              additionalProperties: false,
+            },
+          ],
         },
       },
       additionalProperties: false,
@@ -395,7 +420,30 @@ function withNotice(result, notice) {
     : { ...result, content: [...result.content, { type: "text", text: notice }] };
 }
 
-const EVENT_READ_KEYS = new Set(["limit", "includeInteractions", "acknowledgement"]);
+const EVENT_READ_KEYS = new Set([
+  "limit",
+  "includeInteractions",
+  "acknowledgement",
+  "order",
+  "sender",
+]);
+
+/** The backend's Event selection for order and sender, or undefined for an
+ * in-order read. The backend validates the sender itself. */
+function eventSelection(input) {
+  const order = input.order ?? "oldest_first";
+  if (order !== "oldest_first" && order !== "newest_first") return null;
+  const sender = input.sender;
+  const validSender =
+    sender === undefined ||
+    sender === "unknown" ||
+    (record(sender) &&
+      Object.keys(sender).length === 1 &&
+      (typeof sender.agent === "string" || typeof sender.label === "string"));
+  if (!validSender) return null;
+  if (order === "oldest_first" && sender === undefined) return undefined;
+  return { order, ...(sender === undefined ? {} : { sender }) };
+}
 
 function eventReadIntent(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -413,8 +461,19 @@ function eventReadIntent(input) {
   if (typeof includeInteractions !== "boolean") {
     throw new Error("orchestration Event read intent is invalid");
   }
+  const selection = eventSelection(input);
+  if (selection === null) {
+    throw new Error("orchestration Event read intent is invalid");
+  }
   const acknowledgement = input.acknowledgement;
-  if (acknowledgement === undefined) return { limit, includeInteractions };
+  if (acknowledgement === undefined) {
+    return { limit, includeInteractions, ...(selection ? { selection } : {}) };
+  }
+  if (selection) {
+    throw new Error(
+      "an orchestration Event read by order or sender cannot acknowledge; acknowledge with an in-order read",
+    );
+  }
   if (
     !acknowledgement ||
     typeof acknowledgement !== "object" ||
@@ -504,6 +563,7 @@ async function readCurrentEvents({
     endpointFence: context.endpointFence,
     after,
     limit: intent.limit,
+    ...(intent.selection ? { selection: intent.selection } : {}),
     ...(intent.acknowledgement
       ? {
           acknowledgement: {
