@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
@@ -1762,6 +1763,23 @@ describe("Resume from a provider conversation ID", () => {
     expect(text).toContain("Apply: dure 'runs' 'resume' '--conversation'");
     expect(text).toContain("never stops that session");
     expect(runsCommandExitCode(report)).toBe(0);
+  });
+
+  it("passes a given name on to the retry, and lets the retry key make up the same name again", async () => {
+    const f = conversationFixture();
+    f.backend.profile.expected = { capabilities: ["agent_spawn.agent_name_supplied.v1"] };
+    // The backend records what the request says.
+    f.planned.plan.request.agentNameSupplied = true;
+    const named = await collectRunsCommand(f);
+    expect(f.requestBackend.mock.calls[0][1].body).toMatchObject({ agentName: "claude-resume", agentNameSupplied: true });
+    expect(named.conversationResume.continuation.apply).toContain("--name");
+
+    delete f.planned.plan.request.agentNameSupplied;
+    f.planned.plan.request.agentName = defaultAgentRunName("claude-resume", "resume-key-1");
+    const { name: _name, ...unnamedOpts } = f.opts;
+    const unnamed = await collectRunsCommand({ ...f, opts: unnamedOpts });
+    expect(f.requestBackend.mock.calls[1][1].body).not.toHaveProperty("agentNameSupplied");
+    expect(unnamed.conversationResume.continuation.apply).not.toContain("--name");
   });
 
   it("confirmed resume applies that plan once and prints the new Agent and Session", async () => {

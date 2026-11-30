@@ -43,17 +43,21 @@ export function paneTitleFromObservedTitle(
   return observedTitle(runtimeTitle, opaqueConversationId) ?? fallback;
 }
 
-type TitledAgent = Pick<Agent, "name" | "displayName" | "runParent">;
+type TitledAgent = Pick<
+  Agent,
+  "name" | "displayName" | "runParent" | "nameSupplied"
+>;
 
 /** The title an Agent carries whatever its runtime reports: a name the user
- * chose, or a worker's Run name (`work-555`). A worker is a Run started from
- * another Agent's Session; a lead's workers share one provider, so their
- * terminal titles do not say which is which. Where this title stands, the
- * provider's title is secondary. */
+ * chose, the name its Run was given (`dure run --name lead-auth`), or a
+ * worker's Run name (`work-555`). A worker is a Run started from another
+ * Agent's Session; a lead's workers share one provider, so their terminal
+ * titles do not say which is which, even when Dure made their names up.
+ * Where this title stands, the provider's title is secondary. */
 export function chosenAgentTitle(agent: TitledAgent): string | undefined {
   return (
     normalizeAgentDisplayName(agent.name, agent.displayName) ??
-    (agent.runParent ? agent.name : undefined)
+    (agent.nameSupplied || agent.runParent ? agent.name : undefined)
   );
 }
 

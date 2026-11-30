@@ -1,5 +1,6 @@
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useState } from "react";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { Titled } from "@/components/ui/tooltip";
 import { DiffPanel } from "@/components/scm/DiffPanel";
@@ -8,14 +9,12 @@ import {
 	useSecondaryWindowBoot,
 	windowChromeDragHandler,
 } from "@/components/workspace/SecondaryWindowShell";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { t } from "@/lib/i18n";
 import { startDiffReviewTargetRetention } from "@/lib/scm/review/diffReviewRetention";
 import {
 	type DiffReviewPanelParams,
 	newDiffReviewId,
 } from "@/lib/scm/review/diffReviewTarget";
-import { agentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
 import { useStore } from "@/store";
 
@@ -43,22 +42,17 @@ function standaloneDiffProps(
 export function DiffWindowRoot({ agentId }: { agentId: string }) {
 	const [reviewId] = useState(newDiffReviewId);
 	const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
-	const agentCwd = useStore((s) =>
-		agent ? s.sessionCwd[agent.sessionId] : undefined,
-	);
+	// The pane header's title authority, for the heading and the native title
+	// (taskbar / window-switcher identity).
+	const title = useAgentTitle(agent);
 
 	// Shared secondary-window boot (dark class, language, keyboard focus,
-	// store sync) — the native title follows the agent name too (taskbar /
-	// window-switcher identity).
-	const lang = useSecondaryWindowBoot(
-		agent ? `Diff — ${agentDisplayName(agent)}` : "Diff",
-	);
+	// store sync) — the native title follows the agent's title too.
+	const lang = useSecondaryWindowBoot(title ? `Diff — ${title}` : "Diff");
 	useDurableWindowClose();
 	useEffect(() => startDiffReviewTargetRetention(), []);
 
-	const heading = agent
-		? agentPaneTitle(agentDisplayName(agent), agentCwd, agent.worktreePath)
-		: t("common.agentDeleted");
+	const heading = title ?? t("common.agentDeleted");
 
 	return (
 		<SecondaryWindowShell key={lang} className="overflow-hidden">

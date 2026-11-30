@@ -282,6 +282,7 @@ fn request() -> AgentSpawnPreviewIntentV1 {
         parent: None,
         parent_agent: None,
         send_delivery: None,
+        agent_name_supplied: false,
     }
 }
 

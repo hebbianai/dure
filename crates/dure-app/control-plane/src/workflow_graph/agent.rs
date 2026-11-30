@@ -95,7 +95,7 @@ pub(super) async fn execute(
         );
         let preview = crate::preview_agent_spawn(state, &authority, &json!({
             "schemaVersion": 1, "idempotencyKey": task.dispatch_id, "projectId": text("projectId"), "providerId": text("providerId"),
-            "agentName": format!("workflow-{}", &digest[..12]), "worktree": {"kind": "dedicated", "branch": format!("automation-{digest}")},
+            "agentName": crate::agent_spawn_api::agent_name::made_up_agent_name("workflow", task.dispatch_id.as_str()), "worktree": {"kind": "dedicated", "branch": format!("automation-{digest}")},
             "executionProfile": profile, "interactionPreference": interaction,
             "permissionOverride": permission.as_ref().map(ProviderLaunchPermissionOverrideV1::from_concrete), "promptDigest": AgentSpawnPromptDigestV1::sha256(&prompt),
         })).await.map_err(|_| failure("agent_preview_failed", false))?;
