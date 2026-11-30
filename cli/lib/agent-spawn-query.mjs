@@ -36,7 +36,7 @@ export const AGENT_SPAWN_PARENT_AGENT_CAPABILITY = "agent_spawn.parent_agent.v1"
 export const AGENT_SPAWN_SEND_DELIVERY_CAPABILITY = "agent_spawn.send_delivery.v1";
 /** The backend records `agentNameSupplied`: the caller gave the Run's Agent
  * name, so clients title the Agent with it ahead of its runtime's title. */
-export const AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY = "agent_spawn.agent_name_supplied.v1";
+const AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY = "agent_spawn.agent_name_supplied.v1";
 const AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY = "agent_spawn.existing_checkout_path.v1";
 /** How dure send may reach a Run's Agent (send-delivery.mjs). */
 export const AGENT_SPAWN_SEND_DELIVERIES = Object.freeze(["inbox"]);
