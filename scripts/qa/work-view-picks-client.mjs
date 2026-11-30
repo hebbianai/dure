@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
@@ -13,6 +14,7 @@ assert.ok(proof && evidence && stateRoot && home, "Run through work-view-picks-s
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 
 const LEAD = "qa-picks-lead";
+const IOS_LEAD = "qa-picks-ios-lead";
 const BATCH = Array.from({ length: 12 }, (_, index) => `qa-picks-batch-${index}`);
 const SCENES = ["none", "few", "many", "menu", "moved", "spaces"];
 
@@ -47,6 +49,27 @@ for (const theme of ["light", "dark"]) {
     writeFileSync(join(home, `work-view-picks-captured-${phase}`), "");
   }
 }
+
+/** `dure runs parent` against this app, as an agent runs it. */
+function runsParent(args) {
+  const result = spawnSync(process.execPath, [resolve("cli/dure.mjs"), "runs", "parent", ...args, "--json"], {
+    env: process.env, encoding: "utf8", timeout: 65_000,
+  });
+  if (result.error) throw result.error;
+  return { args, code: result.status, report: JSON.parse(result.stdout || result.stderr) };
+}
+await receipt("cli-ready");
+const cliRuns = [
+  runsParent(["corpus", "--no-parent"]),
+  runsParent(["video", "biz", "--parent", "Lead the iOS pass"]),
+  // The lead under a worker the menu moved under it would close a loop.
+  runsParent(["Lead the Catchtype batch", "--parent", "hanyeong"]),
+];
+writeFileSync(join(home, "work-view-picks-cli-sent"), "");
+results.cli = await receipt("cli");
+await delay(1_000);
+capture("cli.png");
+writeFileSync(join(home, "work-view-picks-captured-cli"), "");
 await receipt("done");
 
 const picked = (facts) => facts.rows.filter((row) => row.picked).map((row) => row.key);
@@ -126,8 +149,23 @@ for (const theme of ["light", "dark"]) {
     assert.deepEqual(at("spaces").spaces.map((entry) => entry.run), ["first", "middle", "last", undefined, "alone"]);
   });
 }
-const report = { result: failures.length === 0 ? "passed" : "failed", failures, images, results };
+try {
+  assert.deepEqual(cliRuns.map((run) => run.code), [0, 0, 2], JSON.stringify(cliRuns));
+  assert.deepEqual(cliRuns[0].report.agents, [{ agentId: BATCH[10], name: "corpus", changed: true, manager: null }]);
+  assert.deepEqual(cliRuns[1].report.agents.map((entry) => [entry.agentId, entry.manager?.agentId]),
+    [[BATCH[4], IOS_LEAD], [BATCH[5], IOS_LEAD]]);
+  assert.equal(cliRuns[2].report.error.code, "manager_below");
+  const facts = results.cli;
+  assert.deepEqual(facts.managerChoices[BATCH[10]], { topLevel: true });
+  for (const key of [BATCH[4], BATCH[5]]) assert.deepEqual(facts.managerChoices[key], { agentId: IOS_LEAD }, key);
+  assert.equal(facts.managerChoices[LEAD], undefined, "the refused move changed nothing");
+  assert.ok(row(facts, BATCH[10]), "corpus is back at the top level");
+  for (const key of [BATCH[4], BATCH[5]]) assert.equal(row(facts, key), undefined, `${key} left the top level`);
+} catch (error) {
+  failures.push(`cli: ${error.message}`);
+}
+const report = { result: failures.length === 0 ? "passed" : "failed", failures, images, results, cliRuns };
 writeFileSync(join(evidence, "work-view-picks.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "work-view-picks.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures, null, 2));
-console.log("PASS: Cmd- and Shift-click pick Work and Spaces rows, adjacent picks draw as one surface, and a picked row's menu moves all of them under the lead in one pick, in light and dark", { imageDir });
+console.log("PASS: Cmd- and Shift-click pick Work and Spaces rows, adjacent picks draw as one surface, a picked row's menu moves all of them under the lead in one pick, in light and dark, and dure runs parent moves agents through the app the same way", { imageDir });
