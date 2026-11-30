@@ -7,6 +7,9 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
+use dure_source_control::{
+    is_argv_safe_sha, log_arguments, parse_log, parse_raw_numstat, Commit, FileChange,
+};
 use serde::Serialize;
 
 use crate::gitx::run_git;
@@ -15,34 +18,21 @@ use crate::gitx::run_git;
 mod index;
 use index::DiffIndex;
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffFileStat {
-    pub path: String,
-    /// rename 시 이전 경로.
-    pub old_path: Option<String>,
-    /// None = binary.
-    pub added: Option<u32>,
-    pub deleted: Option<u32>,
-    /// git name-status 첫 글자: A/M/D/R/C/T/U. 알 수 없으면 "M".
-    pub status: String,
-}
-
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDiffStat {
     pub base_ref: String,
     pub merge_base: String,
     /// fork-point..HEAD의 커밋된 branch patch.
-    pub committed_files: Vec<DiffFileStat>,
+    pub committed_files: Vec<FileChange>,
     /// HEAD..working tree의 staged/unstaged/untracked patch.
-    pub worktree_files: Vec<DiffFileStat>,
+    pub worktree_files: Vec<FileChange>,
     /// HEAD에만 있는 commit 수.
     pub ahead: u32,
     /// base ref에만 있는 commit 수.
     pub behind: u32,
     /// fork-point..working tree의 기존 합산 view. Diff pane 호환 계약.
-    pub files: Vec<DiffFileStat>,
+    pub files: Vec<FileChange>,
 }
 
 /// 한 스냅샷(같은 DiffIndex)에서 나온 stat + full diff. 패널 새로고침용.
@@ -53,7 +43,7 @@ pub struct AgentDiffReview {
     pub worktree_path: String,
     pub base_ref: String,
     pub merge_base: String,
-    pub files: Vec<DiffFileStat>,
+    pub files: Vec<FileChange>,
     pub diff: String,
 }
 
@@ -216,71 +206,9 @@ fn resolve_base(worktree: &str, base_ref: Option<&str>) -> Result<(String, Strin
     }
 }
 
-#[derive(Debug, PartialEq)]
-struct NumstatRow {
-    added: Option<u32>,
-    deleted: Option<u32>,
-    old_path: Option<String>,
-    path: String,
-}
-
-/// `git diff --raw --numstat -z` 한 번의 호출 출력 파싱. raw 블록이 먼저
-/// (`:<modes> <shas> <status>\0PATH\0`, rename은 `R<score>\0OLD\0NEW\0`),
-/// 이어서 numstat 블록(`ADD\tDEL\tPATH\0`, rename `ADD\tDEL\t\0OLD\0NEW\0`,
-/// binary는 `-`). raw가 상태 문자를, numstat이 ±카운트를 준다.
-fn parse_raw_numstat_z(s: &str) -> Vec<DiffFileStat> {
-    let mut statuses: HashMap<String, String> = HashMap::new();
-    let mut rows: Vec<NumstatRow> = Vec::new();
-    let mut toks = s.split('\0');
-    while let Some(tok) = toks.next() {
-        if tok.is_empty() {
-            continue;
-        }
-        if let Some(meta) = tok.strip_prefix(':') {
-            let letter = meta
-                .split_whitespace()
-                .last()
-                .and_then(|f| f.chars().next())
-                .unwrap_or('M');
-            if letter == 'R' || letter == 'C' {
-                let _old = toks.next().unwrap_or("");
-                let new = toks.next().unwrap_or("");
-                statuses.insert(new.to_string(), letter.to_string());
-            } else {
-                let path = toks.next().unwrap_or("");
-                statuses.insert(path.to_string(), letter.to_string());
-            }
-        } else {
-            let mut parts = tok.splitn(3, '\t');
-            let added = parts.next().unwrap_or("").trim().parse::<u32>().ok();
-            let deleted = parts.next().unwrap_or("").trim().parse::<u32>().ok();
-            let path = parts.next().unwrap_or("");
-            if path.is_empty() {
-                // rename: 다음 두 토큰이 old, new.
-                let old = toks.next().unwrap_or("").to_string();
-                let new = toks.next().unwrap_or("").to_string();
-                if !new.is_empty() {
-                    rows.push(NumstatRow { added, deleted, old_path: Some(old), path: new });
-                }
-            } else {
-                rows.push(NumstatRow { added, deleted, old_path: None, path: path.to_string() });
-            }
-        }
-    }
-    rows.into_iter()
-        .map(|row| DiffFileStat {
-            status: statuses.get(&row.path).cloned().unwrap_or_else(|| "M".to_string()),
-            path: row.path,
-            old_path: row.old_path,
-            added: row.added,
-            deleted: row.deleted,
-        })
-        .collect()
-}
-
-fn stat_files(idx: &DiffIndex, worktree: &str, merge_base: &str) -> Result<Vec<DiffFileStat>, String> {
+fn stat_files(idx: &DiffIndex, worktree: &str, merge_base: &str) -> Result<Vec<FileChange>, String> {
     let out = idx.git(worktree, &["diff", "--raw", "--numstat", "-z", "-M", merge_base])?;
-    Ok(parse_raw_numstat_z(&out))
+    Ok(parse_raw_numstat(&out))
 }
 
 fn stat_files_between(
@@ -288,12 +216,12 @@ fn stat_files_between(
     worktree: &str,
     base: &str,
     head: &str,
-) -> Result<Vec<DiffFileStat>, String> {
+) -> Result<Vec<FileChange>, String> {
     let out = idx.git(
         worktree,
         &["diff", "--raw", "--numstat", "-z", "-M", base, head],
     )?;
-    Ok(parse_raw_numstat_z(&out))
+    Ok(parse_raw_numstat(&out))
 }
 
 fn branch_divergence(worktree: &str, base_ref: &str) -> Result<(u32, u32), String> {
@@ -338,58 +266,17 @@ pub fn agent_diff_stat(worktree: &str, base_ref: Option<&str>) -> Result<AgentDi
     })
 }
 
-/// 커밋 하나. 폰의 커밋 탭이 한 줄로 그린다.
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentCommit {
-    pub short_sha: String,
-    pub subject: String,
-    pub author: String,
-    /// 사람이 읽는 상대 시각. 여기서 만들어 보내는 이유는 폰이 시계 차이와
-    /// 시간대를 다시 계산하지 않게 하기 위해서다 — 같은 커밋이 두 화면에서
-    /// 다른 시각으로 보이는 것이 이 값으로 막힌다.
-    pub when: String,
-}
-
 /// 기준 브랜치 이후의 커밋들.
 ///
 /// `agent_diff_stat` 과 같은 기준(기본 브랜치와의 merge-base)을 쓴다. 다른
 /// 기준을 쓰면 "14개 변경" 과 "커밋 3개" 가 서로 다른 범위를 말하게 되고, 한
-/// 화면에서 그 둘이 나란히 서 있다.
-pub fn agent_commits(worktree: &str, base_ref: Option<&str>) -> Result<Vec<AgentCommit>, String> {
+/// 화면에서 그 둘이 나란히 서 있다. argv 와 해석은 게이트웨이와 같은
+/// `dure_source_control` 의 것이다.
+pub fn agent_commits(worktree: &str, base_ref: Option<&str>) -> Result<Vec<Commit>, String> {
     let (_, merge_base) = resolve_base(worktree, base_ref)?;
-    // 한 줄에 필드 넷, 단위 구분자로 나눈다 — 커밋 제목에 탭이나 파이프가 들어
-    // 있어도 갈라지지 않는다.
-    let out = run_git(
-        worktree,
-        &[
-            "log",
-            "--no-color",
-            "--date=relative",
-            "--max-count=200",
-            "--format=%h\x1f%s\x1f%an\x1f%ad",
-            &format!("{merge_base}..HEAD"),
-        ],
-    )?;
-    Ok(out
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\x1f');
-            let short_sha = fields.next()?.to_string();
-            let subject = fields.next()?.to_string();
-            let author = fields.next()?.to_string();
-            let when = fields.next()?.to_string();
-            if short_sha.is_empty() {
-                return None;
-            }
-            Some(AgentCommit {
-                short_sha,
-                subject,
-                author,
-                when,
-            })
-        })
-        .collect())
+    let range = format!("{merge_base}..HEAD");
+    let out = run_git(worktree, &log_arguments(&range))?;
+    Ok(parse_log(&out).commits)
 }
 
 /// full unified diff (파일별 표시는 프론트의 splitUnifiedDiff가 담당한다 —
@@ -430,7 +317,7 @@ pub struct AgentCommitDetail {
     /// 커밋과 "아직 안 읽었다" 는 화면에서 다른 모양이어야 한다.
     pub body: Option<String>,
     /// 이 커밋이 바꾼 파일들, 그 커밋 안에서의 ± 와 함께.
-    pub files: Vec<DiffFileStat>,
+    pub files: Vec<FileChange>,
 }
 
 /// 커밋 하나의 본문과 바뀐 파일들.
@@ -454,7 +341,7 @@ pub fn agent_commit_detail(worktree: &str, commit: &str) -> Result<AgentCommitDe
 
     let body = run_git(&worktree_path, &["log", "-1", "--no-color", "--format=%b", &short_sha])?;
     let body = body.trim_end();
-    let files = parse_raw_numstat_z(&run_git(
+    let files = parse_raw_numstat(&run_git(
         &worktree_path,
         &[
             "show",
@@ -494,15 +381,6 @@ pub struct AgentFileDiff {
     /// 목록이 센 값 그대로. 이진 파일이면 없다(0 이 아니다).
     pub added: Option<u32>,
     pub deleted: Option<u32>,
-}
-
-/// 짧은 sha 가 argv 가 되어도 되는 모양인지.
-///
-/// 16진수 하나뿐이다. 그 성질이 이 값을 받아도 되게 만든다 — 16진수는 `-` 로
-/// 시작할 수 없어 플래그가 못 되고, `/` 나 `..` 를 담을 수 없어 경로나 범위가
-/// 못 되며, 브랜치 이름이 될 수도 없다. 길이는 git 자신의 범위다.
-fn is_argv_safe_sha(revision: &str) -> bool {
-    (4..=40).contains(&revision.len()) && revision.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// 목록에 있는 파일 하나의 패치를 읽는다.
@@ -558,7 +436,7 @@ pub fn agent_file_diff(
     // 커밋 하나 안의 변경. `--format=` 은 메시지를 본문 밖에 둔다 — 화면은
     // 이미 목록에서 그것을 받았고, 여기 실으면 코드로 그려지는 자리 맨 위에
     // 저장소의 산문이 놓인다.
-    let listed = parse_raw_numstat_z(&run_git(
+    let listed = parse_raw_numstat(&run_git(
         &worktree_path,
         &[
             "show",
@@ -597,7 +475,7 @@ pub fn agent_file_diff(
 }
 
 /// 목록에서 그 경로를 찾는다. 없으면 거절, 이진 파일이면 `None`.
-fn pick_listed(listed: Vec<DiffFileStat>, path: &str) -> Result<Option<DiffFileStat>, String> {
+fn pick_listed(listed: Vec<FileChange>, path: &str) -> Result<Option<FileChange>, String> {
     let Some(file) = listed.into_iter().find(|file| file.path == path) else {
         return Err("That path is not present in this comparison".to_string());
     };
@@ -971,47 +849,6 @@ mod tests {
         let repo = test_repo();
         let stat = agent_diff_stat(wt(&repo), Some("main")).expect("stat");
         assert_eq!(stat.base_ref, "main");
-    }
-
-    #[test]
-    fn parse_raw_numstat_handles_plain_binary_and_rename() {
-        // 실제 `git diff --raw --numstat -z -M` 출력 형태: raw 블록 후 numstat 블록.
-        let s = ":100644 100644 422c2b7 de98044 M\x00src/a.rs\x00\
-                 :100644 100644 1111111 2222222 A\x00assets/logo.png\x00\
-                 :100644 100644 587be6b b77b4eb R050\x00old/name.rs\x00new/name.rs\x00\
-                 3\t1\tsrc/a.rs\x00-\t-\tassets/logo.png\x005\t0\t\x00old/name.rs\x00new/name.rs\x00";
-        let files = parse_raw_numstat_z(s);
-        assert_eq!(files.len(), 3);
-        assert_eq!(
-            files[0],
-            DiffFileStat {
-                path: "src/a.rs".to_string(),
-                old_path: None,
-                added: Some(3),
-                deleted: Some(1),
-                status: "M".to_string(),
-            }
-        );
-        assert_eq!(
-            files[1],
-            DiffFileStat {
-                path: "assets/logo.png".to_string(),
-                old_path: None,
-                added: None,
-                deleted: None,
-                status: "A".to_string(),
-            }
-        );
-        assert_eq!(
-            files[2],
-            DiffFileStat {
-                path: "new/name.rs".to_string(),
-                old_path: Some("old/name.rs".to_string()),
-                added: Some(5),
-                deleted: Some(0),
-                status: "R".to_string(),
-            }
-        );
     }
 
     #[test]

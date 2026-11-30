@@ -1,0 +1,19 @@
+[package]
+name = "dure-source-control"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Git read shapes shared by the Dure desktop and hmux mobile-gateway"
+
+# Deliberately lean: std and serde only. The desktop links this, and
+# `hmux mobile-gateway` links it on every server the phone reads a repository
+# from, so anything added here ships there too. Running git stays with each
+# caller.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

@@ -970,7 +970,10 @@ fn agent_pull_request_create(
 
 /// 기준 브랜치 이후의 커밋들. 폰의 커밋 탭이 읽는다.
 #[tauri::command(async)]
-fn agent_commits(path: String, base_ref: Option<String>) -> Result<Vec<diff::AgentCommit>, String> {
+fn agent_commits(
+    path: String,
+    base_ref: Option<String>,
+) -> Result<Vec<dure_source_control::Commit>, String> {
     diff::agent_commits(&path, base_ref.as_deref())
 }
 

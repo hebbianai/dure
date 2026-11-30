@@ -760,6 +760,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-source-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1178,6 +1185,7 @@ dependencies = [
  "dirs",
  "dure-hub-protocol",
  "dure-provider-transcript",
+ "dure-source-control",
  "ed25519-dalek",
  "fs2",
  "getrandom 0.4.3",

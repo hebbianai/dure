@@ -1460,6 +1460,7 @@ dependencies = [
  "dure-provider-profile",
  "dure-relay",
  "dure-session-runtime",
+ "dure-source-control",
  "fs2",
  "getrandom 0.4.3",
  "hebbian-bounded-process",
@@ -1627,6 +1628,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "dure-source-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
