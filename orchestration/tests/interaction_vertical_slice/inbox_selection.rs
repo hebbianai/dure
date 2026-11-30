@@ -36,13 +36,21 @@ async fn a_selected_read_returns_newest_first_or_one_senders_and_never_acknowled
         cursors(&newest),
         [anonymous.event_cursor, lead_2.event_cursor]
     );
-    assert_eq!(newest.next_cursor, anonymous.event_cursor);
+    assert_eq!(
+        newest.next_cursor,
+        EventCursor::BEGINNING,
+        "a selected read leaves the reader where it was"
+    );
+    assert_eq!(
+        newest.selection.as_ref().map(|s| s.order),
+        Some(EventOrder::NewestFirst)
+    );
     let from_lead = read(EventOrder::OldestFirst, Some(agent("agent-lead")), 10).await;
     assert_eq!(
         cursors(&from_lead),
         [lead_1.event_cursor, lead_2.event_cursor]
     );
-    assert_eq!(from_lead.next_cursor, lead_2.event_cursor);
+    assert_eq!(from_lead.next_cursor, EventCursor::BEGINNING);
     let labelled = read(
         EventOrder::NewestFirst,
         Some(SenderSelector::Label("nightly".into())),
@@ -73,6 +81,80 @@ async fn a_selected_read_returns_newest_first_or_one_senders_and_never_acknowled
         .await
         .unwrap();
     assert_eq!(everything.events.len(), 4, "nothing was acknowledged");
+}
+
+/// The lead's #1036 review case: 600 messages wait, a newest-first read shows
+/// the newest 128, and acknowledging through the newest would have marked the
+/// other 472 read unseen.
+#[tokio::test]
+async fn an_acknowledgement_never_skips_what_a_selected_read_passed_by() {
+    let inbox = Inbox::new();
+    let mut sent = Vec::new();
+    for n in 1..=600 {
+        let delivery = inbox
+            .send(
+                &format!("held-{n}"),
+                lead(),
+                &format!("Update {n}."),
+                1_000 + n,
+            )
+            .await;
+        sent.push(delivery.event_cursor);
+    }
+    let newest = sent[599];
+    let mut triage = inbox.worker_read(Some(EventSelection {
+        order: EventOrder::NewestFirst,
+        sender: None,
+    }));
+    triage.limit = 128;
+    let shown = inbox.service.read_events(triage).await.unwrap();
+    assert_eq!(
+        cursors(&shown),
+        sent[472..].iter().rev().copied().collect::<Vec<_>>()
+    );
+    assert_eq!(shown.next_cursor, EventCursor::BEGINNING);
+
+    let acknowledge = |idempotency_key: &str| {
+        let mut request = inbox.worker_read(None);
+        request.after = newest;
+        request.acknowledgement = Some(EventAcknowledgement {
+            through: newest,
+            idempotency_key: idempotency_key.into(),
+            acknowledgement_capability: endpoint_fence(&inbox.target).acknowledgement_capability,
+        });
+        request
+    };
+    assert_eq!(
+        inbox
+            .service
+            .read_events(acknowledge("ack-after-triage"))
+            .await,
+        Err(ServiceError::StateConflict {
+            code: "acknowledgement_skips_unread_events"
+        })
+    );
+
+    // Read in order, every message is still there from the first.
+    let mut read = Vec::new();
+    let mut after = EventCursor::BEGINNING;
+    loop {
+        let mut page = inbox.worker_read(None);
+        page.after = after;
+        page.limit = 128;
+        let receipt = inbox.service.read_events(page).await.unwrap();
+        if receipt.events.is_empty() {
+            break;
+        }
+        read.extend(cursors(&receipt));
+        after = receipt.next_cursor;
+    }
+    assert_eq!(read, sent);
+    let acknowledged = inbox
+        .service
+        .read_events(acknowledge("ack-in-order"))
+        .await
+        .unwrap();
+    assert_eq!(acknowledged.acknowledgement.unwrap().through, newest);
 }
 
 #[test]

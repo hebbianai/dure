@@ -509,6 +509,10 @@ pub struct ReadEventsReceipt {
     pub next_cursor: EventCursor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledgement: Option<Box<EventAcknowledgementReceipt>>,
+    /// Set for a read by order or sender. Its `nextCursor` stays at the
+    /// request's `after`: such a read never moves the reader's position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<EventSelection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -19,9 +19,11 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
 - To triage a large backlog, `orchestration_events_read` takes
   `order: "newest_first"`, or a `sender`: `{"agent": id}` for the Agent Dure
   resolved, `{"label": text}` for a label alone, or `"unknown"`. Such a read
-  never acknowledges. An acknowledgement marks every Event through its cursor
-  read, including those a selected read skipped, so acknowledge with an
-  in-order read once you have handled what you need.
+  never acknowledges or moves your position: its `nextCursor` stays where you
+  were. An acknowledgement marks every Event through its cursor read, so the
+  backend refuses it while an earlier Event is still unread
+  (`acknowledgement_skips_unread_events`). Acknowledge with an ordinary
+  in-order read once you have handled the backlog.
 - A Message is informational. A Decision blocks the exact dispatch generation
   until one Text or Select response is accepted.
 - Reuse the operation idempotency key after an uncertain result. Do not invent a
