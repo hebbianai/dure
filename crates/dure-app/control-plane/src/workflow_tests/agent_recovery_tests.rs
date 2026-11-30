@@ -1173,9 +1173,10 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         json!({ "schemaVersion": 1 }),
     )
     .await;
+    // A Chat Agent's sign-out is its failed turn, not a terminal to move.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait] })
+        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
@@ -1202,6 +1203,25 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     )
     .await;
     assert!(read["result"].get("wait").is_none(), "{read}");
+    // A process that lost authority does not know what the native scanner
+    // moves. It refuses for a retry instead of listing nothing, so a client
+    // keeps the lists it last read rather than calling a person.
+    let mut replacement = state.descriptor.clone();
+    replacement.generation = "local-v1-11111111111111111111111111111111".into();
+    write_descriptor(&state.canonical_descriptor_path, &replacement).unwrap();
+    assert!(!state.is_mutation_authority());
+    let refused = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.waits",
+        "account_recovery.waits.v1",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], "recovering", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["disposition"], "retry_same",
+        "{refused}"
+    );
 }
 
 #[tokio::test]

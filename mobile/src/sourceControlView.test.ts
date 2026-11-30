@@ -66,7 +66,7 @@ describe("renderSourceControl", () => {
 
   /**
    * 열 수 없으면 버튼이 아니다. 눌러도 아무 일이 없는 버튼은 앱이 멈춘 것처럼
-   * 읽힌다 — `dom.ts` 의 `cardRow` 가 같은 이유로 `disabled` 를 붙인다.
+   * 읽힌다.
    */
   it("열 수 없는 목록의 줄은 버튼이 아니다", () => {
     const screen = render({

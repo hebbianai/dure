@@ -116,6 +116,9 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	// Each Agent's backend wait to continue it after its usage limit resets:
 	// the phone's needs-person authority reads it beside the display state.
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
+	// The agents recovery is moving to another account, read as connecting:
+	// the phone's rows say so, as the desktop's do.
+	const switchingAccount = useAgentAttention((state) => state.switchingAccount);
 	const activity = useStore((state) => state.agentActivity);
 	// The Host's runtime state, for the approval a row waits on: the phone's
 	// home answers it beside the row's `displayState`.
@@ -190,6 +193,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					continuesAtMs: recoveryWaits[agent.id],
+					switchingAccount: switchingAccount[agent.id],
 					terminalDialog: runtimeStates[agent.sessionId]?.inputReason === "terminal_dialog",
 				}, diffBadges[agent.id] ? normalizeDiffBadge(diffBadges[agent.id]) : undefined,
 				sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
@@ -197,7 +201,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryWaits]);
+	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryWaits, switchingAccount]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -216,13 +220,14 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					// The backend's wait itself, not the row's words for it.
 					continuesAtMs: agent && recoveryWaits[agent.id],
+					switchingAccount: agent && switchingAccount[agent.id],
 					terminalDialog: agent !== undefined && runtimeStates[agent.sessionId]?.inputReason === "terminal_dialog",
 				}, space.agentId && diffBadges[space.agentId] ? normalizeDiffBadge(diffBadges[space.agentId]) : undefined,
 				agent && sessionAccountSummary(agent, accounts),
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryWaits],
+		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryWaits, switchingAccount],
 	);
 
 	useEffect(() => {

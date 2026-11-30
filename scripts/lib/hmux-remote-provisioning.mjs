@@ -5,11 +5,12 @@
 // connection. The IO lives in scripts/provision-hmux-remote.mjs.
 
 // Only the artifacts something actually publishes. The Linux entries are the
-// statically linked musl builds from `.github/workflows/hmux-linux-artifacts.yml`;
-// they are chosen over a glibc build precisely so the server's distribution and
-// libc version stop mattering. The Darwin entries are here because a Mac can be
-// a session box too, but nothing publishes them — a caller only gets one by
-// packaging it with scripts/package-hmux-prebuilt.sh first.
+// statically linked musl trees scripts/stage-hmux-remote-resources.sh stages
+// for every app build; they are chosen over a glibc build precisely so the
+// server's distribution and libc version stop mattering. The Darwin entries are
+// here because a Mac can be a session box too: an Apple silicon build stages its
+// own tree (scripts/stage-macos-remote-tools.mjs), and an Intel Mac tree exists
+// only when a caller packages it with scripts/package-hmux-prebuilt.sh.
 //
 // Deliberately a table with no default. A guessed triple that installs and then
 // fails to exec is the worst possible failure for this path: it happens after

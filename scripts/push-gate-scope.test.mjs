@@ -772,8 +772,6 @@ describe("push-gate-scope", () => {
       "src/contracts/generated/unknown-contract.ts",
       ".cargo/config.toml",
       ".githooks/pre-push",
-      "scripts/lib/hmux-artifact-impact.mjs",
-      "scripts/lib/hmux-background-smoke-scope.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
       "scripts/lib/script-test-projects.mjs",
       "scripts/lib/script-test-graph-paths.mjs",

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildUnifiedListing,
   flattenRows,
-  groupByProject,
   hubKnowing,
   mergeLayouts,
   notificationsMutedFor,
@@ -254,60 +253,6 @@ describe("buildUnifiedListing", () => {
       layout: layout({ "s-1": seat("Workspace") }, ["Workspace"]),
     });
     expect(groups[0].rows[0].state).toBe("unknown");
-  });
-});
-
-describe("groupByProject", () => {
-  const rows = (listing: ReturnType<typeof buildUnifiedListing>) => listing.groups[0].rows;
-
-  it("keeps one heading per project, in placement order", () => {
-    const listing = buildUnifiedListing({
-      census: [censusRow("s-1"), censusRow("s-2"), censusRow("s-3")],
-      hubs: [],
-      layout: layout(
-        {
-          "s-1": seat("Workspace", "agent-ide", 0),
-          "s-2": seat("Workspace", "Gate1", 1),
-          "s-3": seat("Workspace", "agent-ide", 2),
-        },
-        ["Workspace"],
-      ),
-    });
-
-    const projects = groupByProject(rows(listing));
-
-    // Two headings, not three: the second agent-ide row joins the first group
-    // rather than opening a repeat of a heading the sidebar shows once.
-    expect(projects.map((project) => project.label)).toEqual(["agent-ide", "Gate1"]);
-    expect(projects[0].rows.map((row) => row.sessionId)).toEqual(["s-1", "s-3"]);
-  });
-
-  /**
-   * A heading named for something the user never created reads as a folder
-   * they forgot making.
-   */
-  it("leaves rows with no project unlabelled instead of inventing a name", () => {
-    const projects = groupByProject([
-      {
-        sessionId: "s-1",
-        title: "s-1",
-        state: "run",
-        agent: "claude",
-        label: "claude-code",
-        project: "",
-        order: 0,
-        source: {
-          kind: "ssh",
-          serverId: "srv-1",
-          serverLabel: "Gate1",
-          reachable: true,
-          session: remote("s-1"),
-        },
-      },
-    ]);
-
-    expect(projects).toHaveLength(1);
-    expect(projects[0].label).toBe("");
   });
 });
 

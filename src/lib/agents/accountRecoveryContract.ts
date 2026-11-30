@@ -1,5 +1,10 @@
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
-import { asRecord, hasOnlyKeys, nonNegativeInteger } from "@/lib/payloadGuards";
+import {
+	asRecord,
+	hasOnlyKeys,
+	nonEmptyString,
+	nonNegativeInteger,
+} from "@/lib/payloadGuards";
 
 export interface RecoveryProfile {
 	schemaVersion: 1;
@@ -182,6 +187,64 @@ export interface RecoveryWait {
 	attemptId: string;
 	/** When the same account continues it (Unix ms). */
 	resumeAtMs: number;
+}
+
+/** A native terminal Agent the backend's recovery moves to another account
+ * if its sign-in expires in `terminalEpoch`, the Host generation recovery
+ * watches. The listing is a promise until recovery takes the episode:
+ * `movingAttentionId` is the sign-in episode there its unfinished attempt is
+ * moving, and `stoppedAttentionId` the one its last attempt stopped on
+ * without moving it, which waits for a person. */
+export interface SignedOutSwitch {
+	agentId: string;
+	terminalEpoch: string;
+	movingAttentionId?: string;
+	stoppedAttentionId?: string;
+}
+
+/** What one backend's recovery does for its Agents without a person. */
+export interface RecoveryWaits {
+	waits: RecoveryWait[];
+	signedOutSwitches: SignedOutSwitch[];
+}
+
+/** A backend's `signedOutSwitches`: empty when a backend that predates the
+ * list omits it, `undefined` when it is not a list. An entry without its
+ * shape is left out on its own, and fields a newer backend adds are ignored,
+ * so one entry never costs the rest of the read: that Agent reads as its
+ * Host shows it. */
+export function parseSignedOutSwitches(
+	value: unknown,
+): SignedOutSwitch[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	const switches: SignedOutSwitch[] = [];
+	for (const entry of value) {
+		const move = asRecord(entry);
+		if (
+			!move ||
+			!isDureDomainIdV1(move.agentId) ||
+			!nonEmptyString(move.terminalEpoch) ||
+			!optionalNonEmptyString(move.movingAttentionId) ||
+			!optionalNonEmptyString(move.stoppedAttentionId)
+		)
+			continue;
+		switches.push({
+			agentId: move.agentId,
+			terminalEpoch: move.terminalEpoch,
+			...(move.movingAttentionId === undefined
+				? {}
+				: { movingAttentionId: move.movingAttentionId as string }),
+			...(move.stoppedAttentionId === undefined
+				? {}
+				: { stoppedAttentionId: move.stoppedAttentionId as string }),
+		});
+	}
+	return switches;
+}
+
+function optionalNonEmptyString(value: unknown): boolean {
+	return value === undefined || nonEmptyString(value);
 }
 
 /** A backend's `agent_recovery.waits` list, or `undefined` when any entry

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
@@ -19,6 +20,20 @@ export interface AttentionBump {
   observedAtMs?: number;
 }
 
+/** What each Agent's backend recovery does without a person, as the Agent's
+ * own backend last reported it. */
+export interface AgentRecoveryFacts {
+  /** agentId → when the same account continues it after its usage limit
+   *  resets (Unix ms). */
+  readonly waits: Record<string, number>;
+  /** agentId → the terminal in which recovery moves its expired sign-in to
+   *  another account. */
+  readonly signedOutSwitches: Record<string, SignedOutSwitch>;
+  /** The Agents whose backend this window has not heard from yet, so what
+   *  its recovery does for them is not known: not known is not "nothing". */
+  readonly unknown: Record<string, true>;
+}
+
 interface AgentAttentionStore {
   /** agentId → attention 에피소드 단조 시퀀스 */
   episodes: Record<string, number>;
@@ -36,20 +51,30 @@ interface AgentAttentionStore {
   waitingSince: Record<string, number>;
   /** agentId → watcher가 해석한 현재 표시 상태 — dot/정렬의 단일 소스 */
   displayStates: Record<string, AgentDisplayState>;
+  /** The agents the watcher reads as connecting because their backend's
+   *  recovery is moving their expired sign-in to another account. */
+  switchingAccount: Record<string, true>;
   /** sessionId → 완료 알림 armed (사용자/위임 입력이 있었던 사이클) */
   armedCompletions: Record<string, true>;
   /** agentId → when the backend continues it on its own after its usage
    *  limit resets (Unix ms), as its backend's recovery last reported. */
-  recoveryWaits: Record<string, number>;
-  /** Recovery wait runtime only — the merged waits of every backend. Equal
-   *  content keeps the previous record, so readers keyed on it hold. */
-  setRecoveryWaits: (waits: Record<string, number>) => void;
+  recoveryWaits: AgentRecoveryFacts["waits"];
+  /** agentId → the terminal in which its backend's recovery moves its
+   *  expired sign-in; the state model reads it. */
+  signedOutSwitches: AgentRecoveryFacts["signedOutSwitches"];
+  /** The Agents whose recovery facts this window does not know yet; a
+   *  sign-out episode waits for them before it calls anyone. */
+  recoveryUnknown: AgentRecoveryFacts["unknown"];
+  /** Recovery wait runtime only — the merged facts of every backend. Equal
+   *  content keeps the previous records, so readers keyed on them hold. */
+  setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
   /** watcher 전용 — 해석 결과를 한 번의 set으로 반영한다. */
   applyAttentionResolution: (update: {
     displayStates: Record<string, AgentDisplayState>;
     bumps: readonly AttentionBump[];
     consumedArms: readonly string[];
     waitingSince?: Record<string, number>;
+    switchingAccount?: Record<string, true>;
   }) => void;
   ack: (agentId: string) => void;
   /** 사용자 키 입력·위임 입력이 세션에 들어감 — 완료 알림 1회를 arm */
@@ -57,14 +82,30 @@ interface AgentAttentionStore {
   prune: (aliveSessionIds: ReadonlySet<string>, aliveAgentIds: ReadonlySet<string>) => void;
 }
 
-function sameRecord(
-  left: Readonly<Record<string, number>>,
-  right: Readonly<Record<string, number>>,
+function sameRecord<T>(
+  left: Readonly<Record<string, T>>,
+  right: Readonly<Record<string, T>>,
 ): boolean {
   const keys = Object.keys(left);
   return (
     keys.length === Object.keys(right).length &&
     keys.every((key) => left[key] === right[key])
+  );
+}
+
+function sameSignedOutSwitches(
+  left: AgentRecoveryFacts["signedOutSwitches"],
+  right: AgentRecoveryFacts["signedOutSwitches"],
+): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        left[key].terminalEpoch === right[key]?.terminalEpoch &&
+        left[key].movingAttentionId === right[key]?.movingAttentionId &&
+        left[key].stoppedAttentionId === right[key]?.stoppedAttentionId,
+    )
   );
 }
 
@@ -84,14 +125,32 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodeAt: {},
   waitingSince: {},
   displayStates: {},
+  switchingAccount: {},
   armedCompletions: {},
   recoveryWaits: {},
-  setRecoveryWaits: (waits) =>
-    set((s) => (sameRecord(s.recoveryWaits, waits) ? s : { recoveryWaits: waits })),
-  applyAttentionResolution: ({ displayStates, bumps, consumedArms, waitingSince }) =>
+  signedOutSwitches: {},
+  recoveryUnknown: {},
+  setRecoveryFacts: ({ waits, signedOutSwitches, unknown }) =>
+    set((s) => {
+      const next: Partial<AgentAttentionStore> = {};
+      if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
+      if (!sameSignedOutSwitches(s.signedOutSwitches, signedOutSwitches)) {
+        next.signedOutSwitches = signedOutSwitches;
+      }
+      if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
+      return Object.keys(next).length === 0 ? s : next;
+    }),
+  applyAttentionResolution: ({
+    displayStates,
+    bumps,
+    consumedArms,
+    waitingSince,
+    switchingAccount,
+  }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = { displayStates };
       if (waitingSince) next.waitingSince = waitingSince;
+      if (switchingAccount) next.switchingAccount = switchingAccount;
       if (bumps.length > 0) {
         const episodes = { ...s.episodes };
         const episodeKinds = { ...s.episodeKinds };
@@ -141,7 +200,10 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         episodeAt: filterKeys(s.episodeAt, aliveAgentIds),
         waitingSince: filterKeys(s.waitingSince, aliveAgentIds),
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
+        switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
+        signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
+        recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,

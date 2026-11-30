@@ -811,7 +811,7 @@ mod native {
     use dure_app::{
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
         AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-        AgentTurnFailureReasonV1, WorkflowPromptDeliveryEvidenceV1,
+        AgentSignedOutSwitchV1, AgentTurnFailureReasonV1, WorkflowPromptDeliveryEvidenceV1,
     };
 
     fn agent() -> AgentIdV1 {
@@ -938,6 +938,35 @@ mod native {
             }
             None => None,
         }
+    }
+
+    /// A person's account switch admitted and still in flight: it owns the
+    /// Agent's runtime until it settles.
+    async fn admit_manual_switch(store: &SqliteDomainStore) {
+        let (operation_id, idempotency_key) =
+            agent_runtime_transition_identity("manual-switch").unwrap();
+        store
+            .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+                schema_version: 1,
+                operation_id,
+                idempotency_key,
+                source: selection(AgentInteractionProfileV1::NativeCli),
+                source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: authority(),
+                },
+                source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+                provider_conversation_ref: AgentProviderConversationPlanV1::resume(
+                    "conversation-1",
+                )
+                .unwrap(),
+                target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+                target_execution_profile: policy().accounts[2].execution_profile(),
+                target_launch_selection: None,
+                workspace_move: None,
+                requested_at_ms: 250,
+            })
+            .await
+            .unwrap();
     }
 
     async fn rows(store: &SqliteDomainStore, predicate: &str) -> i64 {
@@ -1112,6 +1141,174 @@ mod native {
         assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
     }
 
+    /// The episode an attempt took in the listed terminal, if any.
+    enum Taken<'a> {
+        Moving(&'a str),
+        Stopped(&'a str),
+    }
+
+    fn signed_out_switch(
+        terminal_epoch: &str,
+        taken: Option<Taken>,
+    ) -> Vec<AgentSignedOutSwitchV1> {
+        vec![AgentSignedOutSwitchV1 {
+            agent_id: agent(),
+            terminal_epoch: terminal_epoch.into(),
+            moving_attention_id: match taken {
+                Some(Taken::Moving(attention_id)) => Some(attention_id.into()),
+                _ => None,
+            },
+            stopped_attention_id: match taken {
+                Some(Taken::Stopped(attention_id)) => Some(attention_id.into()),
+                _ => None,
+            },
+        }]
+    }
+
+    /// The sign-out list promises a move before any attempt exists, names the
+    /// episode the owner's attempt takes while it moves the Agent, and the
+    /// episode an attempt stopped on, in the terminal it happened in.
+    #[tokio::test]
+    async fn a_native_agent_is_listed_while_recovery_would_move_its_sign_out() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("switches.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", None)
+        );
+
+        let sign_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        let moving = prepare_native(&store, &sign_out).await.unwrap();
+        // The owner took the episode: the list names it, so a client stops
+        // waiting for it to be taken.
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", Some(Taken::Moving("attention-3")))
+        );
+        // The move's own runtime change owns the Agent; it stays listed.
+        admit_manual_switch(&store).await;
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", Some(Taken::Moving("attention-3")))
+        );
+
+        // Once it stops, the runtime change is not its own: no promise.
+        store
+            .stop_agent_recovery(&moving.attempt_id, &AgentRecoveryStopV1::Exhausted)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+
+        let settled = native_store(
+            &root.path().join("settled.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let stopped = prepare_native(&settled, &sign_out).await.unwrap();
+        settled
+            .stop_agent_recovery(
+                &stopped.attempt_id,
+                &AgentRecoveryStopV1::Failed {
+                    code: "agent_recovery_target_signed_out".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            settled.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", Some(Taken::Stopped("attention-3"))),
+            "the stopped episode waits for a person; a later one is moved again"
+        );
+        // A later terminal makes the stopped episode history.
+        settled
+            .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                binding: SessionBindingRecordV1 {
+                    binding_generation: 2,
+                    ..authority().binding
+                },
+                terminal_epoch: "terminal-epoch-2".into(),
+                updated_at_ms: 400,
+                ..authority()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            settled.agent_signed_out_switches(400).await.unwrap(),
+            signed_out_switch("terminal-epoch-2", None)
+        );
+        // A delivered move stopped nothing.
+        let moved = native_store(
+            &root.path().join("moved.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let record = prepare_native(&moved, &sign_out).await.unwrap();
+        deliver(&moved, &record.attempt_id).await;
+        assert_eq!(
+            moved.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", None)
+        );
+    }
+
+    /// No promise where the owner would not move a sign-out: switching off,
+    /// no other login, a Chat Agent, or a runtime change it does not own.
+    #[tokio::test]
+    async fn a_sign_out_recovery_would_not_move_is_not_listed() {
+        let root = TempDir::new().unwrap();
+        let mut continue_only = policy();
+        continue_only.enabled = false;
+        continue_only.continue_after_reset = true;
+        for (name, profile, policy) in [
+            (
+                "continue-only",
+                AgentInteractionProfileV1::NativeCli,
+                continue_only,
+            ),
+            (
+                "alone",
+                AgentInteractionProfileV1::NativeCli,
+                only_the_source_account(),
+            ),
+            (
+                "chat",
+                AgentInteractionProfileV1::StructuredProtocol,
+                policy(),
+            ),
+        ] {
+            let store =
+                native_store(&root.path().join(format!("{name}.sqlite")), profile, policy).await;
+            assert_eq!(
+                store.agent_signed_out_switches(300).await.unwrap(),
+                Vec::new(),
+                "{name}"
+            );
+        }
+        let store = native_store(
+            &root.path().join("transitioning.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        admit_manual_switch(&store).await;
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+    }
+
     #[tokio::test]
     async fn native_failures_that_cannot_recover_write_no_attempt() {
         let root = TempDir::new().unwrap();
@@ -1166,30 +1363,7 @@ mod native {
             policy(),
         )
         .await;
-        let (operation_id, idempotency_key) =
-            agent_runtime_transition_identity("manual-switch").unwrap();
-        store
-            .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
-                schema_version: 1,
-                operation_id,
-                idempotency_key,
-                source: selection(AgentInteractionProfileV1::NativeCli),
-                source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
-                    authority: authority(),
-                },
-                source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
-                provider_conversation_ref: AgentProviderConversationPlanV1::resume(
-                    "conversation-1",
-                )
-                .unwrap(),
-                target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-                target_execution_profile: policy().accounts[2].execution_profile(),
-                target_launch_selection: None,
-                workspace_move: None,
-                requested_at_ms: 250,
-            })
-            .await
-            .unwrap();
+        admit_manual_switch(&store).await;
         assert_eq!(prepare_native(&store, &rate_limit).await, None);
         assert_eq!(rows(&store, "1").await, 0);
     }

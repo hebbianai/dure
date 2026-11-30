@@ -97,7 +97,7 @@ describe("home header", () => {
       failures: [{ serverId: "offline", serverLabel: "Offline server", message: "연결하지 못했습니다", detail: "connection refused" }],
     }), noActions);
     expect(screen.querySelector(".failures")).toBeNull();
-    expect(screen.textContent).not.toContain(t("대답하지 못한 서버 {count}대", { count: 1 }));
+    expect(screen.textContent).not.toContain("Offline server");
     expect(screen.textContent).not.toContain("connection refused");
     expect(screen.querySelectorAll(".list__open")).toHaveLength(1);
   });
@@ -232,7 +232,7 @@ describe("desktop tabs", () => {
         hubs: [
           { hubId: "h1", hubLabel: "맥북", reachable: false, sessions: [hubSession("s-9")] },
         ],
-        // 프로젝트 이름이 빈 자리 — `groupByProject` 가 라벨 없는 묶음을 만든다.
+        // 프로젝트 이름이 빈 자리 — 프로젝트 머리글 없이 그려진다.
         layout: layout({ "s-9": { desktop: "Workspace", project: "", order: 0 } }, ["Workspace"]),
       }),
       {

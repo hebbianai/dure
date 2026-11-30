@@ -15,6 +15,8 @@ use std::{
 mod accounts;
 mod backend_page;
 mod claude_local_command;
+#[cfg(feature = "hub")]
+pub mod hub;
 mod image_size;
 mod images;
 mod pi;

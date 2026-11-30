@@ -2,7 +2,6 @@
 
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { RemoteSession } from "./sessions";
-import { t } from "./i18n";
 import { sessionTitle } from "./sessions";
 
 /**
@@ -143,10 +142,10 @@ export function toRow(session: RemoteSession): SessionRow {
 export type RowFilter = "all" | "live" | "ended";
 
 /**
- * 필터·묶음·요약이 실제로 읽는 것의 전부.
+ * 필터와 묶음이 실제로 읽는 것의 전부.
  *
  * `SessionRow`를 통째로 요구하지 않는 이유는 [`lifecycleState`]와 같다 — 허브
- * 경로의 행도 같은 칩과 같은 묶음을 써야 하고, 그러려면 이 세 함수가 두 행
+ * 경로의 행도 같은 칩과 같은 묶음을 써야 하고, 그러려면 두 함수가 두 행
  * 타입의 공통분모만 알면 된다. 복제하면 "활성"의 뜻이 화면마다 갈린다.
  */
 export interface GroupableRow {
@@ -204,19 +203,4 @@ export function groupRows<Row extends GroupableRow>(rows: readonly Row[]): RowGr
     if (isLive(left) !== isLive(right)) return isLive(left) ? -1 : 1;
     return left.label.localeCompare(right.label, "ko");
   });
-}
-
-/**
- * 서버 줄의 두 번째 줄에 쓸 요약.
- *
- * 개수를 세어 말하는 것까지만 한다. 스크린샷에 있던 "워크트리 40개"는 이 앱이
- * 워크트리를 모르기 때문에 여기서 만들 수 없다 — 세션 수를 워크트리 수라고
- * 부르면 숫자는 그럴듯하고 뜻은 틀리다.
- */
-export function summarize(rows: readonly Pick<GroupableRow, "state">[]): string {
-  if (rows.length === 0) return t("세션 없음");
-  const live = rows.filter((row) => row.state === "run" || row.state === "warn").length;
-  return live > 0
-    ? t("세션 {total}개 · 활성 {live}개", { total: rows.length, live })
-    : t("세션 {total}개", { total: rows.length });
 }

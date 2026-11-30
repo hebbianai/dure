@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.79",
+  "version": "0.2.80",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": "24.15.0"
@@ -215,8 +215,8 @@
     "contracts:write": "cargo run --locked --quiet --manifest-path crates/dure-app/Cargo.toml --bin export-extension-contracts -- --write",
     "test:hmux-claude-query-retirement": "node scripts/run-with-build-storage.mjs full -- sh scripts/qa/claude-query-retirement-smoke.sh",
     "app:fmt": "cargo fmt --manifest-path crates/dure-app/Cargo.toml --all --check",
-    "app:test": "cargo test --locked --manifest-path crates/dure-app/Cargo.toml --workspace",
-    "app:clippy": "cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml --workspace --all-targets -- -D warnings",
+    "app:test": "cargo test --locked --manifest-path crates/dure-app/Cargo.toml --workspace && cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-provider-transcript --features hub",
+    "app:clippy": "cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml --workspace --all-targets -- -D warnings && cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml -p dure-provider-transcript --features hub --all-targets -- -D warnings",
     "app:driver:test": "corepack pnpm --dir crates/dure-app/control-plane/provider-drivers/claude install --frozen-lockfile --ignore-scripts && corepack pnpm --dir crates/dure-app/control-plane/provider-drivers/claude run test:gate",
     "app:verify": "pnpm contracts:check && pnpm app:fmt && pnpm app:test && pnpm app:clippy && pnpm app:driver:test",
     "process:fmt": "cargo fmt --manifest-path crates/hebbian-bounded-process/Cargo.toml --all --check",

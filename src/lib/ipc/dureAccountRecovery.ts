@@ -2,10 +2,11 @@ import {
 	parseRecoveryPolicy,
 	parseRecoveryProfile,
 	parseRecoveryWaits,
+	parseSignedOutSwitches,
 	type RecoveryAccount,
 	type RecoveryPolicy,
 	type RecoveryProfile,
-	type RecoveryWait,
+	type RecoveryWaits,
 } from "@/lib/agents/accountRecoveryContract";
 import { t } from "@/lib/i18n";
 import {
@@ -112,14 +113,22 @@ export function createAccountRecoveryClient(
 			return policy;
 		},
 		/** Every Agent this backend continues on its own once its usage limit
-		 * resets. A backend without the list fails with its capability. */
-		async waits(): Promise<RecoveryWait[]> {
+		 * resets, and every terminal Agent whose expired sign-in it moves to
+		 * another account. A backend without the list fails with its
+		 * capability. */
+		async waits(): Promise<RecoveryWaits> {
 			const response = await request(
 				"agent_recovery.waits",
 				{ schemaVersion: 1 },
 				{ kind: "complete_selected_snapshot" },
 			);
-			return parseRecoveryWaits(response.result.waits) ?? invalid();
+			const waits = parseRecoveryWaits(response.result.waits);
+			const signedOutSwitches = parseSignedOutSwitches(
+				response.result.signedOutSwitches,
+			);
+			return waits && signedOutSwitches
+				? { waits, signedOutSwitches }
+				: invalid();
 		},
 	};
 }
