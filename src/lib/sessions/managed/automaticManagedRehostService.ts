@@ -47,6 +47,7 @@ import {
 import {
 	type AutomaticManagedRebootRecoveryCandidate,
 	assessManagedRebootRecovery,
+	automaticManagedRebootRecoveryCandidates,
 	type ManagedRebootRecoveryAssessment,
 } from "@/lib/sessions/managed/managedRebootRecovery";
 import {
@@ -574,14 +575,10 @@ function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 				snapshot.agents,
 			),
 		);
-		const candidates = assessManagedRebootRecovery(
-			snapshot,
-			observation.visibleDesktopIds,
-		)
-			.flatMap((assessment) =>
-				assessment.outcome === "restorable" ? [assessment.candidate] : [],
-			)
-			.sort((left, right) => left.identity.localeCompare(right.identity));
+		const candidates = automaticManagedRebootRecoveryCandidates({
+			...snapshot,
+			visibleDesktopIds: observation.visibleDesktopIds,
+		}).sort((left, right) => left.identity.localeCompare(right.identity));
 		const now = Date.now();
 		for (const candidate of candidates) {
 			if ((cooldownUntil.get(candidate.identity) ?? 0) > now) continue;

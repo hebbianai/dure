@@ -1,7 +1,6 @@
 // Canonical provider declarations shared by the frontend and installed CLI.
 //
-// types.ts에서 빼냈다(god-file 라쳇). providerManifest.ts는 이 단일 표를
-// 그대로 다시 내보내는 deprecated facade다. 타입은 계약이고 이 표는 데이터인데,
+// types.ts에서 빼냈다(god-file 라쳇). 타입은 계약이고 이 표는 데이터인데,
 // 표가 늘 때마다 계약 파일이 같이 부풀었다. 여기 있는 값은 전부 실제 CLI의
 // `--help` 또는 공식 문서로 확인한 사실이어야 한다 — 짐작으로 채운 플래그는
 // 사용자의 실행 명령을 조용히 깨뜨린다(2026-08-11 codex forkFlag 사고).

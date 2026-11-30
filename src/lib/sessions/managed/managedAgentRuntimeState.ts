@@ -4,6 +4,7 @@ import type {
 } from "@/lib/ipc";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { fnv1a32Hex } from "@/lib/platform/hash";
+import { ManagedRecoveryRefusedError } from "@/lib/sessions/managed/managedAgentRuntimeErrors";
 import type { Agent, AgentRuntimeBindingV1, Provider } from "@/types";
 
 export type LocalManagedBinding = Extract<
@@ -56,45 +57,45 @@ export function managedRecoveryIdentity(
 	return { recoveryId };
 }
 
-export function applyManagedAgentRecovery(
-	agents: readonly Agent[],
-	source: Agent,
-	result: ManagedAgentRecoveryResult,
-): Agent[] {
-	const binding = managedBinding(source);
-	if (!result.replacement.stopFence) {
-		throw new Error(
-			"managed recovery replacement is missing its durable stop fence",
+/** The Agent a completed recovery leaves behind: the replacement session and
+ * its durable stop fence, with every predecessor-only identity and credential
+ * generation cleared. A replacement without its stop fence is refused. */
+export function managedRecoverySuccessorAgent(
+	agent: Agent,
+	completed: ManagedAgentRecoveryResult,
+): Agent {
+	const binding = managedBinding(agent);
+	const stopFence = completed.replacement.stopFence;
+	if (!stopFence) {
+		throw new ManagedRecoveryRefusedError(
+			"managed_rehost_successor_fence_missing",
 		);
 	}
-	const { conversationIdentity: _predecessorIdentity, ...successorBinding } =
-		binding;
-	return agents.map((candidate) =>
-		candidate.id === source.id &&
-		candidate.sessionId === binding.sessionId &&
-		candidate.runtimeBinding?.runtime === "hmux_managed_v1" &&
-		candidate.runtimeBinding.source === "local" &&
-		candidate.runtimeBinding.sessionId === binding.sessionId &&
-		candidate.runtimeBinding.workspaceId === binding.workspaceId
-			? {
-					...candidate,
-					provider: result.providerId ?? source.provider,
-					sessionId: result.replacement.sessionId,
-					accountId: result.credentialId ?? null,
-					credentialId: result.credentialId,
-					started: true,
-					pendingCmd: undefined,
-					pendingCredentialSwitch: undefined,
-					conversationId: result.conversationId,
-					runtimeBinding: {
-						...successorBinding,
-						sessionId: result.replacement.sessionId,
-						createIdempotencyKey: result.createIdempotencyKey,
-						credentialId: result.credentialId,
-						credentialGeneration: undefined,
-						stopFence: result.replacement.stopFence,
-					},
-				}
-			: candidate,
-	);
+	const {
+		conversationIdentity: _conversationIdentity,
+		credentialGeneration: _credentialGeneration,
+		credentialId: _credentialId,
+		...successorBinding
+	} = binding;
+	return {
+		...agent,
+		provider: completed.providerId ?? agent.provider,
+		sessionId: completed.replacement.sessionId,
+		conversationId: completed.conversationId,
+		conversationIdentity: undefined,
+		accountId: completed.credentialId ?? null,
+		credentialId: completed.credentialId,
+		skipPermissions: completed.permissionMode === "bypass_approvals",
+		started: true,
+		pendingCmd: undefined,
+		runtimeBinding: {
+			...successorBinding,
+			sessionId: completed.replacement.sessionId,
+			createIdempotencyKey: completed.createIdempotencyKey,
+			stopFence,
+			...(completed.credentialId
+				? { credentialId: completed.credentialId }
+				: {}),
+		},
+	};
 }

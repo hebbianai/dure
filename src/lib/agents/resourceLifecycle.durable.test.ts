@@ -68,7 +68,6 @@ import {
 	executeSshHostRemoval,
 	planProjectRemoval,
 	removeProjectWithResources,
-	removeSshHostWithResources,
 } from "@/lib/agents/resourceLifecycle";
 import { planSshHostRemoval } from "@/lib/agents/sshHostRemovalPlan";
 import { removeAgentProjectionDurably } from "@/lib/agents/durableAgentRemoval";
@@ -1350,7 +1349,7 @@ describe("durable Project and SSH-host removal", () => {
 
 		try {
 			await expect(
-				removeSshHostWithResources(targetHost.id),
+				executeSshHostRemoval(planSshHostRemoval(targetHost.id)),
 			).rejects.toMatchObject({ code: "pane_changed" });
 		} finally {
 			stopProjection();
@@ -1445,7 +1444,9 @@ describe("durable Project and SSH-host removal", () => {
 			"session-keep": "/srv/keep",
 		});
 
-		await expect(removeSshHostWithResources(targetHost.id)).resolves.toBeDefined();
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(targetHost.id)),
+		).resolves.toBeDefined();
 		await durableAppStorage.flush();
 
 		const final = readDurableState();
@@ -1474,7 +1475,9 @@ describe("durable Project and SSH-host removal", () => {
 		});
 		await installBaseline(baseline, { "session-orphan": "/srv/orphan" });
 
-		await expect(removeSshHostWithResources(targetHost.id)).resolves.toBeDefined();
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(targetHost.id)),
+		).resolves.toBeDefined();
 		await durableAppStorage.flush();
 
 		const final = readDurableState();
@@ -1685,7 +1688,9 @@ describe("durable Project and SSH-host removal", () => {
 			await remote.publish({ ...baseline, sshHosts: [successor] });
 		});
 
-		await expect(removeSshHostWithResources(sourceHost.id)).resolves.toBeDefined();
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(sourceHost.id)),
+		).resolves.toBeDefined();
 		await durableAppStorage.flush();
 
 		const final = readDurableState();
@@ -1762,7 +1767,7 @@ describe("durable Project and SSH-host removal", () => {
 		});
 
 		await expect(
-			removeSshHostWithResources(sourceHost.id),
+			executeSshHostRemoval(planSshHostRemoval(sourceHost.id)),
 		).resolves.toBeDefined();
 		await durableAppStorage.flush();
 
@@ -1824,7 +1829,9 @@ describe("durable Project and SSH-host removal", () => {
 			});
 		});
 
-		await expect(removeSshHostWithResources(sourceHost.id)).rejects.toMatchObject({
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(sourceHost.id)),
+		).rejects.toMatchObject({
 			code: "pane_changed",
 		});
 		await durableAppStorage.flush();
@@ -1881,7 +1888,9 @@ describe("durable Project and SSH-host removal", () => {
 		});
 		const transaction = vi.spyOn(durableAppStorage, "transact");
 
-		await expect(removeSshHostWithResources(sourceHost.id)).rejects.toThrow(
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(sourceHost.id)),
+		).rejects.toThrow(
 			"client_backend_host_mismatch: backend route and project SSH host disagree",
 		);
 		await durableAppStorage.flush();
@@ -1954,7 +1963,9 @@ describe("durable Project and SSH-host removal", () => {
 			});
 		});
 
-		await expect(removeSshHostWithResources(sourceHost.id)).rejects.toMatchObject({
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(sourceHost.id)),
+		).rejects.toMatchObject({
 			code: "pane_changed",
 		});
 		await durableAppStorage.flush();
@@ -1989,7 +2000,7 @@ describe("durable Project and SSH-host removal", () => {
 		expect(() => planSshHostRemoval(sourceHost.id)).not.toThrow();
 
 		await expect(
-			removeSshHostWithResources(sourceHost.id),
+			executeSshHostRemoval(planSshHostRemoval(sourceHost.id)),
 		).rejects.toMatchObject({ code: "pane_changed" });
 		await durableAppStorage.flush();
 
@@ -2016,7 +2027,9 @@ describe("durable Project and SSH-host removal", () => {
 		const remote = secondRealm(baseline);
 		await remote.publish({ ...baseline, projects: [successor] });
 
-		await expect(removeSshHostWithResources(sourceHost.id)).rejects.toMatchObject({
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(sourceHost.id)),
+		).rejects.toMatchObject({
 			code: "pane_changed",
 		});
 		await durableAppStorage.flush();

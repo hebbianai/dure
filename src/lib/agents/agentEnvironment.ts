@@ -302,12 +302,6 @@ export function parseAgentEnvironmentReport(
 	};
 }
 
-/** Number of required actions used by badges and summary copy. */
-export function missingDependencyCount(report: AgentEnvironmentReport): number {
-	if (report.cliState !== "ok") return 1; // The CLI is the first required dependency.
-	return report.dependencies.filter((dependency) => !dependency.ok).length;
-}
-
 // Both accessors below cast rather than narrow, because TypeScript cannot
 // infer a detail's element type from a sibling `id` check. The cast is sound
 // only because `parseAgentEnvironmentReport` is the single producer of an
