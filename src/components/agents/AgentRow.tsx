@@ -16,7 +16,10 @@ import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { cn } from "@/lib/utils";
 
-const STATUS_LABEL: Record<AgentRowStatus, () => string> = {
+const STATUS_LABEL: Record<
+	Exclude<AgentRowStatus["kind"], "held_prompts">,
+	() => string
+> = {
 	approval: () => activityLabel("blocked"),
 	input: () => activityLabel("input"),
 	sign_in: () => activityLabel("signedOut"),
@@ -27,7 +30,12 @@ const STATUS_LABEL: Record<AgentRowStatus, () => string> = {
 };
 
 function agentRowStatusLabel(status: AgentRowStatus): string {
-	return STATUS_LABEL[status]();
+	if (status.kind === "held_prompts") {
+		return status.count === 1
+			? t("agents.row.heldPrompts.one")
+			: t("agents.row.heldPrompts.other", { n: status.count });
+	}
+	return STATUS_LABEL[status.kind]();
 }
 
 /** What an agent's recovery does by itself, in the words every list of
@@ -85,13 +93,6 @@ function activityText(activity: AgentRowActivity): {
 							summary: activity.summary,
 						})
 					: t("agents.row.approval", { tool: activity.toolName }),
-			};
-		case "held_prompts":
-			return {
-				text:
-					activity.count === 1
-						? t("agents.row.heldPrompts.one")
-						: t("agents.row.heldPrompts.other", { n: activity.count }),
 			};
 		case "terminal_wait": {
 			const copy = TERMINAL_WAIT_TEXT[activity.reason];

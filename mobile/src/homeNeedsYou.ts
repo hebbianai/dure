@@ -77,7 +77,7 @@ export function renderNeedsYou(
  * is resolved in that terminal, so the card opens it instead of a reply.
  */
 function terminalWaitText(card: NeedsYouCard): string | undefined {
-	if (card.status !== "input") return undefined;
+	if (card.status.kind !== "input") return undefined;
 	const { terminalDialog, heldPrompts } = card.view;
 	if (terminalDialog) return t("home.needsYou.dialog");
 	if (heldPrompts === undefined) return undefined;
@@ -98,7 +98,8 @@ function cardAction(
 	const row = card.view.row;
 	const { info } = actions;
 	const exited =
-		card.status === "unexpected_exit" || card.status === "sign_in_exit";
+		card.status.kind === "unexpected_exit" ||
+		card.status.kind === "sign_in_exit";
 	const run = exited
 		? info && (() => info(row))
 		: () => actions.open(row.source);
@@ -108,7 +109,7 @@ function cardAction(
 		"needs-you__action",
 		exited
 			? t("sessionInfo.action")
-			: card.status === "input" && !terminalWaitText(card)
+			: card.status.kind === "input" && !terminalWaitText(card)
 				? t("home.needsYou.reply")
 				: t("home.needsYou.open"),
 	);

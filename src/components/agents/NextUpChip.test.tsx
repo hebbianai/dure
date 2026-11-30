@@ -351,7 +351,9 @@ describe("NextUpChip", () => {
 			screen.getByRole("region", { name: t("agents.nextUp.needsYou") }),
 		).getAllByRole("button");
 		expect(held.textContent).toContain("Agent working");
+		// One line says it: the agent asks nothing, so no "Awaiting input".
 		expect(held.textContent).toContain(t("agents.row.heldPrompts.other", { n: 6 }));
+		expect(held.textContent).not.toContain(activityLabel("input"));
 		act(() => fireEvent.click(held));
 		expect(navigation.revealAgent).toHaveBeenCalledWith("working");
 	});

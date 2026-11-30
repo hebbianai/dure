@@ -107,7 +107,7 @@ describe("needsYou", () => {
 			session("question", "input", { presentation: { activityAt: now - 1_000 } }),
 			session("errored", "error"),
 		]);
-		expect(cards.map((card) => [card.view.row.sessionId, card.status])).toEqual([
+		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind])).toEqual([
 			["errored", "error"],
 			["question", "input"],
 			["older-approval", "approval"],
@@ -125,7 +125,7 @@ describe("needsYou", () => {
 			session("approval", "blocked", waiting),
 			session("errored", "error"),
 		];
-		expect(cardsOf(sessions).map((card) => [card.view.row.sessionId, card.status])).toEqual([
+		expect(cardsOf(sessions).map((card) => [card.view.row.sessionId, card.status.kind])).toEqual([
 			["approval", "approval"],
 			["errored", "error"],
 			["question", "input"],
@@ -157,7 +157,7 @@ describe("needsYou", () => {
 			session("was-asking", "blocked", { ready: false, failure: exitOf("was-asking") }),
 			session("asking", "input"),
 		]);
-		expect(cards.map((card) => [card.view.row.sessionId, card.status])).toEqual([
+		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind])).toEqual([
 			["asking", "input"],
 			["crashed", "unexpected_exit"],
 			["signed-out", "sign_in_exit"],
@@ -195,7 +195,7 @@ describe("needsYou", () => {
 			{},
 		] as Partial<HubProbeSession>[]) {
 			const [card] = cardsOf([session("b", "blocked", patch)]);
-			expect(card.status).toBe("approval");
+			expect(card.status).toEqual({ kind: "approval" });
 			expect(card.approval).toBeUndefined();
 		}
 		// An approval rides only on the wait it names.

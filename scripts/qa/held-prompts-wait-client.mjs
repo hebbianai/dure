@@ -36,6 +36,9 @@ function verify(phase, facts) {
   for (const { id } of facts.raised) {
     assert.ok(facts.rows[id].nextUp?.includes(facts.copy[id]), `${phase}: Needs you does not say what ${id}'s text holds: ${facts.rows[id].nextUp}`);
     assert.ok(facts.rows[id].work?.includes(facts.copy[id]), `${phase}: the Work view row does not say what ${id}'s text holds: ${facts.rows[id].work}`);
+    for (const where of ["nextUp", "work"]) {
+      assert.ok(!facts.rows[id][where].includes(facts.inputWait), `${phase}: ${id}'s ${where} row says it waits for input: ${facts.rows[id][where]}`);
+    }
   }
 }
 

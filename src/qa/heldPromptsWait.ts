@@ -1,3 +1,4 @@
+import { activityLabel } from "@/components/agents/StatusBits";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
@@ -379,6 +380,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 							: t("agents.row.heldPrompts.other", { n: seat.held?.count ?? 0 }),
 					]),
 			),
+			// A held row says what holds; it does not say the agent waits for input.
+			inputWait: activityLabel("input"),
 			chip: words(nextUpChip()),
 			rows: rows(seats),
 		});
