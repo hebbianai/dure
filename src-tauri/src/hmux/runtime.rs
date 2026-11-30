@@ -2118,7 +2118,9 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
                 "expected-build",
                 FIXTURE_OPERATION_TIMEOUT,
             ),
-            Err(IndependentCliProbeFailure::Command(CommandFailure::Spawn))
+            Err(IndependentCliProbeFailure::Command(
+                CommandFailure::ProgramNotFound
+            ))
         );
         assert_eq!(
             probe(b"#!/bin/sh\nexit 7\n"),
