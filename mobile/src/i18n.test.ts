@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
-import { continuesText } from "./agentRowText";
+import { recoveryText } from "./agentRowText";
 import { currentLanguage, t } from "./i18n";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
@@ -60,7 +60,7 @@ describe("mobile message resolution", () => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
 		expect(currentLanguage()).toBe(language);
 		const atMs = new Date(2026, 10, 27, 15, 10).getTime();
-		const text = continuesText(atMs, atMs - 60_000);
+		const text = recoveryText({ continuesAtMs: atMs }, atMs - 60_000);
 		expect(text).toContain(words);
 		expect(text).toContain(continuationTimeLabel(atMs, language, atMs - 60_000));
 	});

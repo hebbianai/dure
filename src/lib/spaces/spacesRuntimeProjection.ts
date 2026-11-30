@@ -19,6 +19,7 @@ type AttentionRecords = {
 	episodes: Record<string, number>;
 	acks: Record<string, number>;
 	recoveryWaits: Record<string, number>;
+	switchingAccount: Record<string, true>;
 };
 
 /** Each store remains authoritative. Keep one projection of its referenced
@@ -78,5 +79,6 @@ export function createSpacesAttentionSelector(agentIds: readonly string[]) {
 		episodes: agentIds,
 		acks: agentIds,
 		recoveryWaits: agentIds,
+		switchingAccount: agentIds,
 	});
 }

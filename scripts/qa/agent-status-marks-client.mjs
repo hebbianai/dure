@@ -13,7 +13,7 @@ assert.ok(proof && evidence && stateRoot && home, "Run through agent-status-mark
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 
 const PHASES = ["work-light", "work-dark", "team-light", "team-dark", "motion-dark", "motion-light",
-  "signed-out-light", "signed-out-dark"];
+  "signed-out-light", "signed-out-dark", "recovery-moving-light", "recovery-moving-dark"];
 /** Frames a motion phase keeps, a third of the 2.8s breath apart. */
 const MOTION_FRAMES = 9;
 
@@ -105,8 +105,26 @@ for (const phase of PHASES) {
     assert.equal(reports[phase].dark, phase.endsWith("dark"), `${phase}: wrong theme`);
     verifyMarks(phase, reports[phase]);
     const facts = reports[phase];
-    if (!phase.startsWith("team"))
+    if (!phase.startsWith("team")) {
       assert.ok(facts.marks.some((mark) => mark.label === facts.signedOutLabel), `${phase}: no signed-out mark`);
+      // Sign-outs account recovery is moving start again on another
+      // account: they read as connecting, not as a wait for the person.
+      for (const agentId of facts.moving) {
+        const mark = facts.marks.find((entry) => entry.row === agentId);
+        assert.ok(mark, `${phase}: ${agentId} has no mark`);
+        assert.deepEqual([mark.label, mark.tone, mark.fill, mark.motion],
+          [facts.connectingLabel, "neutral", "half", "pulse"], `${phase}: ${agentId} recovery is moving does not read as connecting`);
+        // Its row says why, in its muted meta line.
+        assert.ok(facts.rows[agentId]?.includes(facts.switchingLabel), `${phase}: ${agentId}'s row does not say it is switching account`);
+      }
+      assert.ok(!facts.rows[facts.signedOutAgent]?.includes(facts.switchingLabel), `${phase}: a sign-out recovery is not moving says it is switching account`);
+    }
+    // Its detail calls nobody: no sign-in guidance in the composer's place.
+    if (phase.startsWith("recovery-moving")) {
+      assert.equal(facts.detail.held, null, `${phase}: the detail asks the person to sign in`);
+      assert.ok(!facts.detail.text?.includes(facts.signedOutLabel), `${phase}: the detail says signed out`);
+      assert.ok(facts.detail.text?.includes(facts.switchingLabel), `${phase}: the detail does not say it is switching account`);
+    }
     // The way out: the selected signed-out agent's detail names the state
     // and offers what opens its session, where the person signs in.
     if (phase.startsWith("signed-out")) {
@@ -123,4 +141,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "agent-status-marks.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "agent-status-marks.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: in the Work view working agents read green and breathe in step, a working team's summary is a still green mark, needs-you takes the accent and error red, in light and dark", { imageDir });
+console.log("PASS: in the Work view working agents read green and breathe in step, a working team's summary is a still green mark, needs-you takes the accent and error red, sign-outs recovery is moving read as connecting, in light and dark", { imageDir });

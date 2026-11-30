@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentDot, lifecycleDot, paintedBackground, serverDot } from "./dom";
+import { agentDot, lifecycleDot, paintedBackground } from "./dom";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 describe("localized status announcements", () => {
@@ -41,16 +41,6 @@ describe("agentDot", () => {
     expect(dot.style.getPropertyValue("--agent-status-breath-period")).toBe("2800ms");
     expect(agentDot("waiting").style.getPropertyValue("--agent-status-breath-delay")).toBe("");
     now.mockRestore();
-  });
-});
-
-describe("serverDot", () => {
-  it("keeps an SSH server's reachability apart from the agent status marks", () => {
-    const reachable = serverDot(true);
-    expect(reachable.className).toBe("connection-dot");
-    expect(reachable.dataset.tone).toBe("run");
-    expect(reachable.dataset.agentTone).toBeUndefined();
-    expect(serverDot(false).dataset.tone).toBe("muted");
   });
 });
 

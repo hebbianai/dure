@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.79"
+version = "0.2.80"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -65,7 +65,7 @@ dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
-dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
+dure-provider-profile = { path = "../crates/dure-app/provider-profile", features = ["hub"] }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
 # 폰과 이 앱이 주고받는 문서의 모양. 폰 쪽(`mobile/src-tauri`)도 같은 크레이트를
 # 링크한다 — 두 벌로 두면 필드 순서 하나가 갈려도 책상에서 폰을 들고서야 드러난다.

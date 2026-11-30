@@ -10,6 +10,7 @@ import { collectManagedRehostPreview, formatManagedRecoveryCommands, formatRecov
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
+import { collectAgentManagerChoice, formatAgentManagerChoice } from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
 import { exactRunRetry, formatRunCandidates, listRunRecords, resolveAgentWithoutRun, selectRunRecord } from "./run-agent-selection.mjs";
 import { collectRunConversationResume, formatRunConversationResume } from "./run-conversation-resume.mjs";
@@ -30,6 +31,7 @@ export const RUNS_HELP = `Usage:
                            [--confirm-restart] [--backend ID] [--json]
   dure runs notify <agent-id|operation-id|name> [all|attention|none] [--backend ID] [--json]
   dure runs response <agent-id|operation-id|name> [--backend ID] [--json]
+  dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent) [--json]
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 launchState describes the original launch, not current process liveness. List is
@@ -120,24 +122,42 @@ the child's next reading; an outcome held back reaches the parent if a later pol
 it while it is still the child's current one. Only a Run with a parent has a policy.
 Response prints an Agent's newest finished answer in full: a terminal Agent's from its
 provider's history, a chat Agent's from its conversation, also after it stopped. The
-Message a parent gets quotes only the answer's first paragraph and names this command.`;
+Message a parent gets quotes only the answer's first paragraph and names this command.
+
+Parent puts agents that already exist under another agent of their project in the app,
+as the Work view's Move under does, or with --no-parent at the top level, also out from
+under the parent their Run recorded. Each side is named as dure run --parent names it,
+through the app's Agent list, and needs the running app. The manager can't be one of
+the agents or below one of them. Only where the app and the phone show the agents
+changes: each Run keeps the parent it was started with, which dure wait --children and
+child results follow.`;
 
 export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,
     options: { backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
       project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" },
-      "idempotency-key": { type: "string" },
+      "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, json: { type: "boolean" } } });
+  // Parent takes only its own options, and no other action takes them.
+  if (positionals[0] === "parent"
+    ? Object.keys(values).some((option) => !PARENT_OPTIONS.has(option))
+    : values.parent !== undefined || values["no-parent"] !== undefined) {
+    throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
+  }
   // A conversation resume starts a new Agent, so the project selects where;
   // every other resume keeps its original workspace.
   if (positionals[0] !== "move" && values.conversation === undefined) assertNoConversationProjectOptions({ ...values,
     projectSpecified: Object.hasOwn(values, "project"), pathSpecified: Object.hasOwn(values, "path") });
   return { ...values, movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
+    noParent: values["no-parent"],
     confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
 }
 
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+const PARENT_OPTIONS = new Set(["parent", "no-parent", "json"]);
+// An Agent name, project/name, Agent ID or Session ID, as dure run --parent takes.
+const AGENT_SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 
 export async function collectRunsCommand({
   opts, resolveBackend, resolveTarget, descriptor, command,
@@ -150,6 +170,17 @@ export async function collectRunsCommand({
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error });
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, failure, resolveBackend, descriptor, requestBackend, currentDirectory });
+  }
+  if (action === "parent") {
+    const selectors = opts.rest.slice(1);
+    if (selectors.length === 0 || !selectors.every((value) => AGENT_SELECTOR.test(value)) ||
+        (opts.parent === undefined) === (opts.noParent !== true) ||
+        (opts.parent !== undefined && !AGENT_SELECTOR.test(opts.parent))) {
+      return failure({ code: "runs_request_invalid", message: RUNS_HELP });
+    }
+    const managerChoice = await collectAgentManagerChoice({ selectors, parent: opts.parent,
+      registry: loadRegistry(), descriptor: typeof descriptor === "function" ? descriptor() : descriptor });
+    return { ...base, ...managerChoice };
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined ||
       !["list", "show", "open", "resume", "switch-account", "move", "notify", "response"].includes(action) ||
@@ -302,6 +333,7 @@ export function formatRunsCommand(report) {
   ].join("\n");
   if (report.action === "resume") return formatRecovery(report.recovery);
   if (report.action === "notify") return formatChildResultPolicy(report.policy, report.run.name);
+  if (report.action === "parent") return formatAgentManagerChoice(report);
   if (report.action === "response") return formatFinalResponse(report.answer, (report.run ?? report.agent).name);
   if (report.action === "open") {
     const opened = report.run ?? report.agent;

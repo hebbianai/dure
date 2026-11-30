@@ -3,7 +3,10 @@ import {
   type AgentAttentionSource,
   deriveAttentionResolution,
 } from "@/lib/agents/agentAttentionWatch";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+  type AgentDisplayState,
+  SIGN_OUT_RECOVERY_GRACE_MS,
+} from "@/lib/agents/agentStateModel";
 
 const src = (
   agentId: string,
@@ -190,6 +193,161 @@ describe("deriveAttentionResolution", () => {
         expect.objectContaining({ agentId: "a", kind: "signIn" }),
       ]);
     }
+  });
+
+  it("calls nobody for sign-outs recovery moves, however many share the login", () => {
+    const signedOut = (agentId: string) =>
+      src(agentId, {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "input_required",
+          attentionId: `sign-in-${agentId}`,
+          startupGate: "login",
+        },
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+      });
+    const agents = ["a", "b", "c"];
+    const moving = deriveAttentionResolution(
+      prev({ a: "working", b: "working", c: "working" }),
+      agents.map(signedOut),
+      {},
+      { nowMs: 1_000 },
+    );
+    expect(moving.bumps).toEqual([]);
+    expect(moving.displayStates).toEqual({ a: "connecting", b: "connecting", c: "connecting" });
+    // Their rows say why they are connecting.
+    expect(moving.switchingAccount).toEqual({ a: true, b: true, c: true });
+    expect(moving.waitingSince.size).toBe(0);
+    // Recovery gives up on one of them: that one becomes the person's, now.
+    const gaveUp = {
+      ...signedOut("b"),
+      tiers: {
+        ...signedOut("b").tiers,
+        signedOutSwitch: { terminalEpoch: "epoch-1", stoppedAttentionId: "sign-in-b" },
+      },
+    };
+    const r = deriveAttentionResolution(
+      new Map(Object.entries(moving.displayStates)),
+      [signedOut("a"), gaveUp, signedOut("c")],
+      {},
+      { nowMs: 2_000, waitingSince: moving.waitingSince },
+    );
+    expect(r.bumps).toEqual([
+      expect.objectContaining({ agentId: "b", kind: "signIn", observedAtMs: 2_000 }),
+    ]);
+    expect(r.waitingSince).toEqual(new Map([["b", 2_000]]));
+    expect(r.switchingAccount).toEqual({ a: true, c: true });
+  });
+
+  /** #976 review: a listing is a promise until recovery takes the episode. */
+  it("gives a sign-out recovery has not taken one grace, then calls the person", () => {
+    const signedOut = (attentionId: string) =>
+      src("a", {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "input_required",
+          attentionId,
+          startupGate: "login",
+        },
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+      });
+    const first = deriveAttentionResolution(
+      prev({ a: "working" }),
+      [signedOut("sign-in-1")],
+      {},
+      { nowMs: 1_000 },
+    );
+    expect(first.displayStates.a).toBe("connecting");
+    expect(first.switchingAccount).toEqual({ a: true });
+    expect(first.recheckAtMs).toBe(1_000 + SIGN_OUT_RECOVERY_GRACE_MS);
+    // The grace runs from when this window first saw the episode.
+    const during = deriveAttentionResolution(
+      new Map(Object.entries(first.displayStates)),
+      [signedOut("sign-in-1")],
+      {},
+      { nowMs: 20_000, signOutsSeen: first.signOutsSeen },
+    );
+    expect(during.displayStates.a).toBe("connecting");
+    expect(during.recheckAtMs).toBe(1_000 + SIGN_OUT_RECOVERY_GRACE_MS);
+    const ended = deriveAttentionResolution(
+      new Map(Object.entries(during.displayStates)),
+      [signedOut("sign-in-1")],
+      {},
+      { nowMs: 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, signOutsSeen: during.signOutsSeen },
+    );
+    expect(ended.displayStates.a).toBe("signedOut");
+    expect(ended.switchingAccount).toEqual({});
+    expect(ended.recheckAtMs).toBeUndefined();
+    expect(ended.bumps).toEqual([
+      expect.objectContaining({ agentId: "a", kind: "signIn" }),
+    ]);
+    // A later episode gets its own grace.
+    const later = deriveAttentionResolution(
+      new Map(Object.entries(ended.displayStates)),
+      [signedOut("sign-in-2")],
+      {},
+      { nowMs: 100_000, signOutsSeen: ended.signOutsSeen },
+    );
+    expect(later.displayStates.a).toBe("connecting");
+    expect(later.recheckAtMs).toBe(100_000 + SIGN_OUT_RECOVERY_GRACE_MS);
+  });
+
+  /** #976 review: not known is not "no move". */
+  it("holds a sign-out's episode while the agent's recovery facts are not known", () => {
+    const host = {
+      terminalEpoch: "epoch-1",
+      lifecycle: "running" as const,
+      activity: "waiting" as const,
+      attention: "input_required" as const,
+      attentionId: "sign-in-1",
+      startupGate: "login" as const,
+    };
+    const held = deriveAttentionResolution(
+      prev({ a: "working" }),
+      [{ ...src("a", { hmux: host }), recoveryUnknown: true }],
+      {},
+      { nowMs: 1_000 },
+    );
+    expect(held.displayStates.a).toBe("signedOut");
+    expect(held.bumps).toEqual([]);
+    expect(held.heldSignOuts).toEqual(["a"]);
+    // A first round sets baselines and holds nothing.
+    const baseline = deriveAttentionResolution(
+      prev({}),
+      [{ ...src("a", { hmux: host }), recoveryUnknown: true }],
+      {},
+      { baseline: true },
+    );
+    expect(baseline.heldSignOuts).toEqual([]);
+  });
+
+  it("says nothing about a move for an agent that is only starting or has exited", () => {
+    const move = { signedOutSwitch: { terminalEpoch: "epoch-1" } };
+    const host = {
+      terminalEpoch: "epoch-1",
+      activity: "waiting" as const,
+      attention: "input_required" as const,
+      attentionId: "sign-in",
+      startupGate: "login" as const,
+    };
+    const r = deriveAttentionResolution(
+      prev({}),
+      [
+        src("starting", { hmux: { ...host, lifecycle: "starting" }, ...move }),
+        src("exited", {
+          hmux: { ...host, lifecycle: "running" },
+          hmuxLiveness: "exited",
+          ...move,
+        }),
+      ],
+      {},
+    );
+    expect(r.displayStates).toEqual({ starting: "connecting", exited: "exited" });
+    expect(r.switchingAccount).toEqual({});
   });
 
   it("announces a provider approval that replaces the Host's wait for a terminal dialog", () => {

@@ -1,8 +1,10 @@
 // Who a person can put agents under, read from the relation forest: the
 // other agents of their project, never one below any of them. Likely managers
 // come first, and each candidate carries what tells it apart from the others.
-// The module imports no store, i18n or React.
+// A choice named from outside the menu (`dure runs parent`) is checked by the
+// same rule. The module imports no store, i18n or React.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { pathBasename } from "@/lib/files/paths";
 
@@ -76,6 +78,47 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 		likely,
 		rest,
 	};
+}
+
+/** Why a choice the menu would never offer can't place these agents: one of
+ * them is no Agent, or the manager is no Agent, is one of them, works in
+ * another project or is below one of them. */
+export type AgentManagerChoiceRefusal =
+	| "agent_not_found"
+	| "manager_not_found"
+	| "manager_is_moving"
+	| "manager_other_project"
+	| "manager_below";
+
+/** Whether a person's choice places these agents by the rule the menu offers
+ * candidates by; undefined when it does. Every Agent can go to the top
+ * level. */
+export function agentManagerChoiceRefusal<A extends CandidateAgent>(
+	agentIds: readonly string[],
+	choice: AgentManagerChoiceV1,
+	agents: readonly A[],
+	relations: AgentRelations,
+): AgentManagerChoiceRefusal | undefined {
+	const { moving, likely, rest } = agentManagerCandidates(
+		agentIds,
+		agents,
+		relations,
+		{},
+	);
+	if (moving.length === 0 || moving.length < new Set(agentIds).size) {
+		return "agent_not_found";
+	}
+	if (!("agentId" in choice)) return undefined;
+	const manager = agents.find((agent) => agent.id === choice.agentId);
+	if (!manager) return "manager_not_found";
+	if (moving.includes(manager.id)) return "manager_is_moving";
+	if (likely.includes(manager) || rest.includes(manager)) return undefined;
+	return agents.some(
+		(agent) =>
+			moving.includes(agent.id) && agent.projectId !== manager.projectId,
+	)
+		? "manager_other_project"
+		: "manager_below";
 }
 
 /** What a candidate's row shows muted beside its title, to tell it apart:

@@ -4240,6 +4240,8 @@ Usage:
                                    Preview moving a stopped Codex conversation to another project
   dure runs switch-account <name-or-id> --account ACCOUNT_ID|default [--confirm-restart]
                                       Preview or apply a same-conversation account switch (Claude and Codex)
+  dure runs parent <name-or-id>... --parent AGENT | --no-parent
+                                      Show agents under another agent of their project in the app, or at the top level
   dure run [--project <id> | --path <path>] [--provider <id>] [--backend ID] <prompt>
                                       Start a backend Run; path defaults to cwd, --space ID|NAME
                                       --worktree NAME selects a dedicated checkout; otherwise use the project root

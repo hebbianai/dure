@@ -23,7 +23,7 @@ import { type ImageViewer, openImageViewer } from "./imageViewer";
 import type { ConversationImage } from "./ipc";
 
 export interface ChatImagesOptions {
-  /** How the chat asks the computer for an image; a server has none. */
+  /** How the chat asks the computer or server for an image. */
   readonly ask?: AskImage;
   /**
    * The chat's scroller, which a thumbnail nears before it is seen. A

@@ -1,6 +1,6 @@
 //! The phone's Chat for an agent on this server: `conversation_transcript`
-//! served by the real gateway binary for a real managed Host, reading the
-//! provider transcript from a disposable home.
+//! and `conversation_images` served by the real gateway binary for a real
+//! managed Host, reading the provider transcript from a disposable home.
 
 use super::*;
 use hmux_client::{
@@ -12,6 +12,8 @@ use hmux_client::{
 const SESSION: &str = "conversation-session";
 const WORKSPACE: &str = "conversation-workspace";
 const CONVERSATION: &str = "0b9c3c8e-7a51-4d4f-9a3e-5f0c2f3b1d01";
+/// A synthetic PNG: its signature and the header of a 960 × 540 image.
+const PNG_960_540: &str = "iVBORw0KGgoAAAANSUhEUgAAA8AAAAIcCAYAAAA=";
 
 struct AgentFixture {
     state: tempfile::TempDir,
@@ -63,25 +65,36 @@ impl AgentFixture {
     }
 
     fn write_transcript(&self, turns: &[&str]) {
+        let records: Vec<_> = turns
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                if index % 2 == 0 {
+                    serde_json::json!({ "type": "user", "message": { "content": text } })
+                } else {
+                    agent_record(text)
+                }
+            })
+            .collect();
+        self.write_records(&records);
+    }
+
+    /// Write the transcript, one record a line, and say where each starts.
+    fn write_records(&self, records: &[serde_json::Value]) -> Vec<u64> {
         let path = self
             .home()
             .join(".dure/accounts/claude-work/projects/-srv-project")
             .join(format!("{CONVERSATION}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut lines = String::new();
-        for (index, text) in turns.iter().enumerate() {
-            let record = if index % 2 == 0 {
-                serde_json::json!({ "type": "user", "message": { "content": text } })
-            } else {
-                serde_json::json!({
-                    "type": "assistant",
-                    "message": { "content": [{ "type": "text", "text": text }], "stop_reason": "end_turn" }
-                })
-            };
+        let mut offsets = Vec::new();
+        for record in records {
+            offsets.push(lines.len() as u64);
             lines.push_str(&record.to_string());
             lines.push('\n');
         }
         std::fs::write(path, lines).unwrap();
+        offsets
     }
 
     fn fence(&self) -> SessionFence {
@@ -105,21 +118,48 @@ impl AgentFixture {
         if let Some(after) = after {
             question["after"] = after.clone();
         }
+        self.request(serde_json::json!({
+            "gateway_request_version": 12,
+            "request": { "conversation_transcript": question },
+        }))
+    }
+
+    /// Ask for a message's images; the gateway's documents, in order.
+    fn ask_images(&self, conversation: &str, record: u64) -> std::process::Output {
         let home = self.home();
-        gateway_request_with_environment(
+        let output = gateway_request_output_with_environment(
             &self.discovery_root,
             serde_json::json!({
-                "gateway_request_version": 12,
-                "request": { "conversation_transcript": question },
+                "gateway_request_version": 13,
+                "request": { "conversation_images": {
+                    "expected_fence": self.fence(),
+                    "expected_conversation_id": conversation,
+                    "record": record,
+                } },
             }),
-            // The provider overrides are blanked so this process's own state
-            // root cannot answer for the disposable home.
-            &[
-                ("HOME", home.as_path()),
-                ("CLAUDE_CONFIG_DIR", Path::new("")),
-                ("CODEX_HOME", Path::new("")),
-            ],
-        )
+            &self.environment(&home),
+        );
+        assert!(
+            output.status.success(),
+            "mobile-gateway request failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    fn request(&self, document: serde_json::Value) -> serde_json::Value {
+        let home = self.home();
+        gateway_request_with_environment(&self.discovery_root, document, &self.environment(&home))
+    }
+
+    /// The disposable home. The provider overrides are blanked so this
+    /// process's own state root cannot answer for it.
+    fn environment<'a>(&self, home: &'a Path) -> [(&'static str, &'a Path); 3] {
+        [
+            ("HOME", home),
+            ("CLAUDE_CONFIG_DIR", Path::new("")),
+            ("CODEX_HOME", Path::new("")),
+        ]
     }
 
     fn ask(&self, after: Option<&serde_json::Value>) -> serde_json::Value {
@@ -177,6 +217,13 @@ impl Drop for AgentFixture {
     }
 }
 
+fn agent_record(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "assistant",
+        "message": { "content": [{ "type": "text", "text": text }], "stop_reason": "end_turn" }
+    })
+}
+
 fn texts(answer: &serde_json::Value) -> Vec<String> {
     answer["entries"]
         .as_array()
@@ -211,15 +258,105 @@ fn a_server_session_is_read_by_its_fence_from_an_account_profile() {
             "gateway_request_version": 12,
             "request": { "conversation_transcript": { "expected_fence": fixture.fence() } },
         }),
-        &[
-            ("HOME", home.as_path()),
-            ("CLAUDE_CONFIG_DIR", Path::new("")),
-            ("CODEX_HOME", Path::new("")),
-        ],
+        &fixture.environment(&home),
     );
     let decoded: serde_json::Value =
-        hmux_ssh_transport::conversation_transcript::read(&mut encoded.stdout.as_slice()).unwrap();
+        hmux_ssh_transport::conversation::read(&mut encoded.stdout.as_slice()).unwrap();
     assert_eq!(texts(&decoded), ["Fix the build", "Done."]);
+}
+
+/// A pasted image is named in the transcript by its place, never its bytes,
+/// and read back by that place from the conversation the answer was from.
+#[test]
+fn a_pasted_image_is_named_by_the_transcript_and_read_by_its_place() {
+    let fixture = AgentFixture::start();
+    let offsets = fixture.write_records(&[
+        serde_json::json!({
+            "type": "user",
+            "imagePasteIds": [1, 2],
+            "message": { "role": "user", "content": [
+                { "type": "text", "text": "[Image #1] [Image #2] [Image #9] what is this" },
+                { "type": "image", "source": {
+                    "type": "base64", "media_type": "image/png", "data": PNG_960_540,
+                } },
+                { "type": "image", "source": {
+                    "type": "base64", "media_type": "image/svg+xml", "data": "PHN2Zz4=",
+                } },
+            ] },
+        }),
+        agent_record("A chart."),
+    ]);
+    let answer = fixture.ask(None);
+    assert_eq!(answer["outcome"], "transcript", "{answer}");
+    // The words stay as written; the phone places the image for its token.
+    assert_eq!(
+        texts(&answer),
+        ["[Image #1] [Image #2] [Image #9] what is this", "A chart."]
+    );
+    assert_eq!(
+        answer["entries"][0]["images"],
+        serde_json::json!([
+            {
+                "record": offsets[0],
+                "index": 0,
+                "media_type": "image/png",
+                "byte_size": 29,
+                "width": 960,
+                "height": 540,
+                "paste_id": 1,
+            },
+            {
+                "record": offsets[0],
+                "index": 1,
+                "media_type": "image/svg+xml",
+                "byte_size": 5,
+                "paste_id": 2,
+            },
+        ])
+    );
+    assert!(answer["entries"][1].get("images").is_none(), "{answer}");
+
+    // Both images of the message, in their places, in one answer: the
+    // second's place holds a type the phone doesn't show.
+    let images = catalog_documents(&fixture.ask_images(CONVERSATION, offsets[0]).stdout);
+    assert_eq!(images.len(), 2, "{images:?}");
+    assert_eq!(images[0]["hub_conversation_version"], 1);
+    assert_eq!(images[0]["outcome"], "image");
+    assert_eq!(images[0]["media_type"], "image/png");
+    assert_eq!(images[0]["data_b64"], PNG_960_540);
+    assert_eq!(images[1]["outcome"], "unavailable");
+
+    // The shared native reader decodes the real gateway's answer.
+    let decoded: Vec<serde_json::Value> = hmux_ssh_transport::conversation::read_images(
+        &mut fixture
+            .ask_images(CONVERSATION, offsets[0])
+            .stdout
+            .as_slice(),
+        &hmux_ssh_transport::conversation::ImagesAnswerLimits {
+            document_bytes: dure_hub_protocol::conversation::MAX_IMAGE_RESULT_BYTES,
+            documents: dure_hub_protocol::conversation::MAX_ENTRY_IMAGES,
+            first_bytes_within: Duration::from_secs(1),
+            idle: Duration::from_secs(1),
+        },
+    )
+    .unwrap();
+    assert_eq!(decoded, images);
+
+    // Not the person's message, or not where a record starts.
+    for record in [offsets[1], offsets[0] + 1] {
+        let refused = catalog_documents(&fixture.ask_images(CONVERSATION, record).stdout);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0]["code"], "transcript_unavailable", "{refused:?}");
+        assert!(refused[0].get("data_b64").is_none());
+    }
+    // Another conversation's place is not read.
+    let moved = catalog_documents(
+        &fixture
+            .ask_images("4f1c2d3e-0000-4000-8000-000000000000", offsets[0])
+            .stdout,
+    );
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["code"], "identity_changed", "{moved:?}");
 }
 
 #[test]
@@ -300,8 +437,8 @@ fn a_missing_transcript_is_named_and_a_pinned_gateway_keeps_its_scope() {
         .take()
         .unwrap()
         .write_all(
-            &hmux_ssh_transport::conversation_transcript::request(
-                &hmux_ssh_transport::conversation_transcript::ConversationTranscriptRequest::<
+            &hmux_ssh_transport::conversation::transcript_request(
+                &hmux_ssh_transport::conversation::ConversationTranscriptRequest::<
                     serde_json::Value,
                 > {
                     expected_fence: fixture.fence(),

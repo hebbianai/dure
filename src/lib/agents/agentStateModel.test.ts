@@ -6,7 +6,18 @@ import {
   isAttentionTransition,
   parseHookEvent,
   resolveAgentState,
+  SIGN_OUT_RECOVERY_GRACE_MS,
 } from "@/lib/agents/agentStateModel";
+
+/** A Host stopped at its expired sign-in in terminal epoch-1. */
+const SIGNED_OUT = {
+  terminalEpoch: "epoch-1",
+  lifecycle: "running",
+  activity: "waiting",
+  attention: "input_required",
+  attentionId: "attention-7",
+  startupGate: "login",
+} as const;
 
 describe("resolveAgentState — 결정표", () => {
   // [heuristic, Host projection, expected]
@@ -85,6 +96,75 @@ describe("resolveAgentState — 결정표", () => {
         },
       },
       "signedOut",
+    ],
+    [
+      "a sign-out that account recovery moves → connecting",
+      { heuristic: "waiting", hmux: SIGNED_OUT, signedOutSwitch: { terminalEpoch: "epoch-1" } },
+      "connecting",
+    ],
+    [
+      "a sign-out recovery promised but has not taken within its grace → connecting",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS - 1,
+      },
+      "connecting",
+    ],
+    [
+      // #976 review: the owner declined it, or never saw it.
+      "a sign-out recovery still has not taken once its grace ended → signedOut",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
+      },
+      "signedOut",
+    ],
+    [
+      "a sign-out recovery's attempt took moves however long it takes → connecting",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1", movingAttentionId: "attention-7" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS * 10,
+      },
+      "connecting",
+    ],
+    [
+      "an attempt that took an earlier episode leaves this one its grace only",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1", movingAttentionId: "attention-6" },
+        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
+      },
+      "signedOut",
+    ],
+    [
+      "a sign-out in the episode recovery's last attempt stopped on → signedOut",
+      {
+        heuristic: "waiting",
+        hmux: SIGNED_OUT,
+        signedOutSwitch: { terminalEpoch: "epoch-1", stoppedAttentionId: "attention-7" },
+      },
+      "signedOut",
+    ],
+    [
+      "a sign-out in a terminal recovery does not watch → signedOut",
+      { heuristic: "waiting", hmux: SIGNED_OUT, signedOutSwitch: { terminalEpoch: "epoch-0" } },
+      "signedOut",
+    ],
+    [
+      "a question is a person's, whatever recovery would move",
+      {
+        heuristic: "waiting",
+        hmux: { ...SIGNED_OUT, startupGate: undefined, attentionId: "question-1" },
+        signedOutSwitch: { terminalEpoch: "epoch-1" },
+      },
+      "input",
     ],
     [
       // 표시 상태는 error로 분리한다(blocked=승인 필요, error=고장 — 대응이

@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentRow, agentContinuesText } from "@/components/agents/AgentRow";
+import { AgentRow, agentRecoveryText } from "@/components/agents/AgentRow";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
@@ -140,10 +140,42 @@ describe("AgentRow", () => {
 		);
 		const text = screen.getByRole("button").textContent ?? "";
 		expect(text).toContain(
-			[agentContinuesText(atMs), "repo"].join(" · "),
+			[agentRecoveryText({ continuesAtMs: atMs }), "repo"].join(" · "),
 		);
 		// It replaces the bare state a card would otherwise say.
 		expect(text).not.toContain(activityLabel("error"));
+	});
+
+	it("says why an agent recovery is moving to another account reads connecting", () => {
+		const moving = { agentId: "a", title: "API client retries", projectName: "repo" };
+		for (const variant of ["list", "card"] as const) {
+			render(
+				<AgentRow
+					row={agentRowModel({ ...moving, state: "connecting", switchingAccount: true })}
+					variant={variant}
+				/>,
+			);
+			const text = screen.getByRole("button").textContent ?? "";
+			expect(text).toContain(
+				[t("agents.row.switchingAccount"), "repo"].join(" · "),
+			);
+			expect(text).not.toContain(activityLabel("connecting"));
+			cleanup();
+		}
+		// Once recovery cannot move it, the row says why it needs a person.
+		render(
+			<AgentRow
+				row={agentRowModel({
+					...moving,
+					state: "signedOut",
+					needsPerson: { reason: "sign_in" },
+					switchingAccount: true,
+				})}
+			/>,
+		);
+		const text = screen.getByRole("button").textContent ?? "";
+		expect(text).toContain(activityLabel("signedOut"));
+		expect(text).not.toContain(t("agents.row.switchingAccount"));
 	});
 
 	it("names an exit by its cause", () => {

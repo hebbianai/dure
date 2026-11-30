@@ -197,6 +197,13 @@ pub struct SessionPresentation {
     /// desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_out: Option<bool>,
+    /// The agent reads connecting because its backend's recovery is moving
+    /// its expired sign-in to another account, as the desktop's attention
+    /// watcher resolved it. The phone's rows say so; nobody is called.
+    /// Absent otherwise and from older desktops; an older phone shows the
+    /// plain connecting row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_account: Option<bool>,
     /// The agent waits on a dialog its program shows in its terminal, which
     /// its provider never asked about (the Host's `input_required` with the
     /// reason `terminal_dialog`). It is answered in that terminal, not with
@@ -739,6 +746,29 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.signed_out, None);
+    }
+
+    /// A move to another account travels beside the connecting state older
+    /// phones show, under the name the phone's shared presentation type
+    /// reads.
+    #[test]
+    fn a_switching_account_rides_beside_the_connecting_state() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("connecting".into()),
+            switching_account: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "connecting", "switchingAccount": true })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"connecting"}"#).unwrap();
+        assert_eq!(older.switching_account, None);
     }
 
     /// The failure summary is optional both ways: an older desktop sends

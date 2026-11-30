@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { askable, createImageReads, MAX_CHAT_IMAGE_BYTES, presentImages } from "./chatImages";
+import { askable, askByRecord, createImageReads, MAX_CHAT_IMAGE_BYTES, presentImages } from "./chatImages";
 import type { ConversationImage, ConversationImageAnswer } from "./ipc";
 
 function image(index: number, overrides: Partial<ConversationImage> = {}): ConversationImage {
@@ -159,5 +159,59 @@ describe("createImageReads", () => {
     expect(reads.known("c", image(1))).toBeUndefined();
     expect(reads.known("c", image(0))).toBeDefined();
     expect(reads.known("c", image(2))).toBeDefined();
+  });
+});
+
+describe("askByRecord", () => {
+  const UNAVAILABLE: ConversationImageAnswer = { outcome: "unavailable" };
+  const REFUSED: ConversationImageAnswer = { outcome: "refused", code: "probe_timeout" };
+
+  it("reads a message's record once for all of its thumbnails", async () => {
+    const read = vi.fn(async () => [PNG, UNAVAILABLE]);
+    const ask = askByRecord(read);
+    const answers = await Promise.all([ask("c", image(0)), ask("c", image(1)), ask("c", image(0))]);
+    expect(answers).toEqual([PNG, UNAVAILABLE, PNG]);
+    // A place past what the record holds has nothing to show.
+    expect(await ask("c", image(5))).toEqual(UNAVAILABLE);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("c", 4_096);
+
+    // Another record, or the same place in another conversation, is read anew.
+    await ask("c", image(0, { record: 8_192 }));
+    await ask("d", image(0));
+    expect(read.mock.calls).toEqual([["c", 4_096], ["c", 8_192], ["d", 4_096]]);
+  });
+
+  it("answers every image with a refusal, and does not keep it or a failed read", async () => {
+    const read = vi
+      .fn<(conversationId: string, record: number) => Promise<readonly ConversationImageAnswer[]>>()
+      .mockResolvedValueOnce([REFUSED])
+      .mockRejectedValueOnce(new Error("unreachable"))
+      .mockResolvedValue([PNG]);
+    const ask = askByRecord(read);
+    const refused = await Promise.all([ask("c", image(0)), ask("c", image(1))]);
+    expect(refused).toEqual([REFUSED, REFUSED]);
+    await flush();
+    await expect(ask("c", image(0))).rejects.toThrow("unreachable");
+    await flush();
+    expect(await ask("c", image(0))).toEqual(PNG);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets go of a record's images once the rest of its thumbnails had time to ask", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async () => [PNG]);
+      const ask = askByRecord(read, { keptMs: 10_000 });
+      await ask("c", image(0));
+      await vi.advanceTimersByTimeAsync(9_000);
+      await ask("c", image(0));
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await ask("c", image(0));
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
