@@ -784,7 +784,7 @@ describe("AgentSessionWindowRoot", () => {
 		rendered.unmount();
 
 		useStore.setState({
-			agents: [{ ...named, name: "claude-04e78883141c", nameSupplied: false }],
+			agents: [{ ...named, name: "claude-f02f7327753c", nameSupplied: false }],
 		});
 		render(<AgentSessionWindowRoot agentId="agent-1" />);
 		expect(within(screen.getByRole("banner")).getByText("src")).toBeTruthy();

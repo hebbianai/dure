@@ -13,8 +13,8 @@
     },
     {
       "providerId": "Claude.Code:Beta",
-      "idempotencyKey": "ops-lead-cl-20261128",
-      "agentName": "claude-code-beta-2094f619c976"
+      "idempotencyKey": "lead-search-request-1",
+      "agentName": "claude-code-beta-a51bec1d6580"
     },
     {
       "providerId": "claude-resume",
@@ -23,8 +23,8 @@
     },
     {
       "providerId": "codex",
-      "idempotencyKey": "slack-e2504ec487c44254ea9942fadbfd9d223c9f4857360219cc101ace",
-      "agentName": "codex-b0bedddfa6c0"
+      "idempotencyKey": "slack-0123456789abcdef0123456789abcdef0123456789abcdef012345",
+      "agentName": "codex-8abc1bf72eb6"
     }
   ]
 }

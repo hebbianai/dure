@@ -115,13 +115,13 @@ describe("pane title policy", () => {
     // A name Dure made up leaves the title to the runtime, then the folder.
     expect(
       resolveAgentPaneTitle({
-        agent: { name: "claude-04e78883141c", nameSupplied: false },
+        agent: { name: "claude-f02f7327753c", nameSupplied: false },
         ...evidence,
       }),
     ).toBe("Claude Code");
     expect(
       resolveAgentPaneTitle({
-        agent: { name: "claude-04e78883141c", nameSupplied: false },
+        agent: { name: "claude-f02f7327753c", nameSupplied: false },
         directoryCandidates: ["/repo/dure"],
       }),
     ).toBe("dure");
@@ -132,11 +132,11 @@ describe("pane title policy", () => {
     // A worker keeps its Run name even when Dure made it up.
     expect(
       chosenAgentTitle({
-        name: "claude-04e78883141c",
+        name: "claude-f02f7327753c",
         nameSupplied: false,
         runParent: { sessionId: "s-lead", workspaceId: "ws" },
       }),
-    ).toBe("claude-04e78883141c");
+    ).toBe("claude-f02f7327753c");
   });
 
   it("includes a differing effective title in pane diagnostics without duplication", () => {

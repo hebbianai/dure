@@ -1,4 +1,5 @@
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
@@ -16,15 +17,24 @@ import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
 
-/** Inside the real App in WKWebView: the client starts two leads with
+/** Inside the real App in WKWebView: the client starts three leads with
  * `dure run --name` and one Run without a name, all top-level in one
  * project. Nothing here seeds a title or the name fact: the probe waits for
- * the app to read each Run's fact from the backend, then reports the titles
- * the pane headers, the Work rows, the Spaces rows and the large window
- * draw, and shows the Work view, the Spaces list and a lead's large window
- * in both themes. */
+ * the app to read each Run's fact from the backend, renames one lead as a
+ * person does, then reports the titles the pane headers, the Work rows, the
+ * Spaces rows and the large window draw, and shows the Work view, the
+ * Spaces list and the large windows of a named and the renamed lead in both
+ * themes. */
 
 const THEMES = ["light", "dark"] as const;
+
+/** The lead a person renames, and the name they give it. */
+const RENAMED = "lead-search";
+const RENAME = "Search lead";
+
+/** The large windows shown: a lead titled by its given name, and the
+ * renamed one. */
+const LARGE_WINDOWS = ["lead-auth", RENAMED] as const;
 
 function check(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(message);
@@ -153,19 +163,63 @@ function titleFacts(started: Started) {
 
 type Facts = ReturnType<typeof titleFacts>;
 
-/** The leads read as their names everywhere; the Run with a made-up name
- * reads as what it runs or its folder. */
-function titled(facts: Facts, surface: "pane" | "work" | "spaces") {
-	return Object.entries(facts).every(([given, entry]) =>
-		given === "made-up"
-			? entry.nameSupplied === false &&
+/** The leads read as their given names everywhere, the renamed one as the
+ * person's name once renamed; the Run with a made-up name reads as what it
+ * runs or its folder. */
+function titled(
+	facts: Facts,
+	surface: "pane" | "work" | "spaces",
+	renamed: boolean,
+) {
+	return Object.entries(facts).every(([given, entry]) => {
+		if (given === "made-up") {
+			return (
+				entry.nameSupplied === false &&
 				entry.name !== null &&
 				entry[surface] !== null &&
 				entry[surface] !== entry.name
-			: entry.nameSupplied === true &&
-				entry[surface] === given &&
-				entry.largeWindow === given,
+			);
+		}
+		const title = renamed && given === RENAMED ? RENAME : given;
+		return (
+			entry.nameSupplied === true &&
+			entry[surface] === title &&
+			entry.largeWindow === title
+		);
+	});
+}
+
+/** Open one lead's large window as a person does from the Work view, but
+ * off-screen and unfocusable, larger than the main window so the client
+ * finds it by size. Its theme follows the app's. */
+async function openLargeWindow(agentId: string) {
+	const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
+	const opened = new WebviewWindow(label, {
+		...(await webviewStorageOptions()),
+		url: `index.html?sessionWindow=${encodeURIComponent(agentId)}&sourceWindow=main`,
+		width: 1440,
+		height: 900,
+		x: -4000,
+		y: -2000,
+		visible: true,
+		focus: false,
+		focusable: false,
+	});
+	const large = await waitForSecondaryWindowCreation(opened, () =>
+		WebviewWindow.getByLabel(label),
 	);
+	// The window paints its heading from the synced store.
+	await new Promise((done) => setTimeout(done, 4_000));
+	return {
+		async close() {
+			await large.close();
+			const deadline = performance.now() + 30_000;
+			while (await WebviewWindow.getByLabel(label)) {
+				check(performance.now() < deadline, "The large window did not close");
+				await new Promise((done) => setTimeout(done, 100));
+			}
+		},
+	};
 }
 
 async function run(report: (phase: string, facts?: object) => void) {
@@ -203,13 +257,22 @@ async function run(report: (phase: string, facts?: object) => void) {
 		() => {
 			const facts = titleFacts(started);
 			lastFacts = facts;
-			return titled(facts, "pane") && titled(facts, "work");
+			return titled(facts, "pane", false) && titled(facts, "work", false);
 		},
 		300_000,
 	);
 	report("titled", { titles: titleFacts(started) });
 
-	let large: WebviewWindow | undefined;
+	// A person renames one lead, through the same action as the row menu.
+	renameAgentDisplayName(started.agentIds[RENAMED], RENAME);
+	await durableAppStorage.flush();
+	await settle("The rename never titled the lead", () => {
+		const facts = titleFacts(started);
+		lastFacts = facts;
+		return titled(facts, "pane", true) && titled(facts, "work", true);
+	});
+	report("renamed", { titles: titleFacts(started) });
+
 	for (const theme of THEMES) {
 		useStore.getState().setUiPrefs({ theme });
 		await durableAppStorage.flush();
@@ -225,7 +288,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		await settle(`The ${theme} Work view did not settle`, () => {
 			const facts = titleFacts(started);
 			lastFacts = facts;
-			return themed() && titled(facts, "work");
+			return themed() && titled(facts, "work", true);
 		});
 		await capture(home, report, `work-${theme}`, () => ({
 			dark: themed() && theme === "dark",
@@ -236,42 +299,23 @@ async function run(report: (phase: string, facts?: object) => void) {
 		await settle(`The ${theme} Spaces list did not settle`, () => {
 			const facts = titleFacts(started);
 			lastFacts = facts;
-			return themed() && titled(facts, "spaces");
+			return themed() && titled(facts, "spaces", true);
 		});
 		await capture(home, report, `spaces-${theme}`, () => ({
 			dark: themed() && theme === "dark",
 			titles: titleFacts(started),
 		}));
 
-		// The large window a person opens from the Work view, off-screen
-		// and unfocusable, larger than the main window so the client finds
-		// it by size. Its theme follows the app's.
-		if (!large) {
-			const id = started.agentIds["lead-auth"];
-			const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${id}`;
-			const opened = new WebviewWindow(label, {
-				...(await webviewStorageOptions()),
-				url: `index.html?sessionWindow=${encodeURIComponent(id)}&sourceWindow=main`,
-				width: 1440,
-				height: 900,
-				x: -4000,
-				y: -2000,
-				visible: true,
-				focus: false,
-				focusable: false,
-			});
-			large = await waitForSecondaryWindowCreation(opened, () =>
-				WebviewWindow.getByLabel(label),
-			);
+		for (const lead of LARGE_WINDOWS) {
+			const large = await openLargeWindow(started.agentIds[lead]);
+			await capture(home, report, `large-${lead}-${theme}`, () => ({
+				dark: theme === "dark",
+				lead,
+				titles: titleFacts(started),
+			}));
+			await large.close();
 		}
-		// The window paints its heading from the synced store.
-		await new Promise((done) => setTimeout(done, 4_000));
-		await capture(home, report, `large-${theme}`, () => ({
-			dark: theme === "dark",
-			titles: titleFacts(started),
-		}));
 	}
-	await large?.close();
 	report("done", { titles: titleFacts(started) });
 }
 

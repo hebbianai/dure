@@ -1275,7 +1275,7 @@ mod tests {
         let scheduled = agent_name::made_up_agent_name("scheduled", "schedule-run-0123");
         for (sequence, (key, name, supplied)) in [
             ("run-0a1b2c3d4e5f", "lead-billing", true),
-            ("ops-lead-cl-20261128", "ops-lead-cl", true),
+            ("lead-search-request-1", "lead-search", true),
             ("run-9f8e7d6c5b4a", "codex-af9cec785adf", false),
             ("schedule-run-0123", scheduled.as_str(), false),
             ("add-agent:action-1", "research", false),

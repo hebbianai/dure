@@ -107,7 +107,7 @@ describe("Run name facts", () => {
 		const h = harness(
 			[
 				agent("lead-auth", { canonicalSpawn: run("spawn-lead") }),
-				agent("claude-04e78883141c", { canonicalSpawn: run("spawn-made-up") }),
+				agent("claude-f02f7327753c", { canonicalSpawn: run("spawn-made-up") }),
 				// Read already, and no Run: nothing to ask.
 				agent("lead-billing", {
 					canonicalSpawn: run("spawn-billing"),

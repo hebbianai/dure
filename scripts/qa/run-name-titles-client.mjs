@@ -6,10 +6,15 @@ import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 
-// Two leads started with `dure run --name` and one Run started without a
+// Three leads started with `dure run --name` and one Run started without a
 // name, all top-level in one project. The leads must read as their names in
 // the pane headers, the Work and Spaces rows and the large window, not as
-// the project folder; the Run with a made-up name reads as it did before.
+// the project folder; the lead a person renames reads as the new name; the
+// Run with a made-up name reads as it did before.
+
+const RENAMED = "lead-search";
+const RENAME = "Search lead";
+const LEADS = ["lead-auth", "lead-billing", RENAMED];
 
 const proof = process.env.DURE_QA_RUN_NAME_TITLES_PROOF;
 const evidence = process.env.DURE_QA_EVIDENCE_DIR;
@@ -53,11 +58,7 @@ git("-c", "user.name=QA", "-c", "user.email=qa@example.test", "commit", "--allow
 const space = cli(["client", "space", "create", "--name", "Leads", "--select", "--json"]).space.spaceId;
 cli(["client", "project", "add", repo, "--space-id", space, "--register-backend", "--json"]);
 const agentIds = {};
-for (const [given, naming] of [
-  ["lead-auth", ["--name", "lead-auth"]],
-  ["lead-billing", ["--name", "lead-billing"]],
-  ["made-up", []],
-]) {
+for (const [given, naming] of [...LEADS.map((lead) => [lead, ["--name", lead]]), ["made-up", []]]) {
   const run = cli(["run", ...naming, "--provider", "claude", "--runtime", "terminal", "--path", repo,
     "--space", space, "--no-parent", "--json", "ok"]);
   agentIds[given] = run.summary.agentId;
@@ -67,11 +68,12 @@ for (const [given, naming] of [
 }
 writeFileSync(join(home, "runs-started.json"), JSON.stringify({ spaceId: space, agentIds }));
 
-function assertTitles(phase, titles, surfaces) {
-  for (const given of ["lead-auth", "lead-billing"]) {
+function assertTitles(phase, titles, surfaces, renamed = true) {
+  for (const given of LEADS) {
     assert.equal(titles[given].nameSupplied, true, `${phase}: ${given} was given its name`);
+    const title = renamed && given === RENAMED ? RENAME : given;
     for (const surface of surfaces) {
-      assert.equal(titles[given][surface], given, `${phase}: ${given} reads as its name in ${surface}`);
+      assert.equal(titles[given][surface], title, `${phase}: ${given} reads as ${title} in ${surface}`);
     }
   }
   const madeUp = titles["made-up"];
@@ -82,30 +84,33 @@ function assertTitles(phase, titles, surfaces) {
 }
 
 const titled = await receipt("titled", 360_000);
-assertTitles("titled", titled.titles, ["pane", "work", "largeWindow"]);
+assertTitles("titled", titled.titles, ["pane", "work", "largeWindow"], false);
+const renamed = await receipt("renamed");
+assertTitles("renamed", renamed.titles, ["pane", "work", "largeWindow"]);
 
-const results = { agentIds, titled };
+const results = { agentIds, titled, renamed };
 const images = [];
 let mainWindow;
-let largeWindow;
 for (const theme of ["light", "dark"]) {
-  for (const [surface, surfaces] of [["work", ["work"]], ["spaces", ["spaces"]], ["large", ["largeWindow"]]]) {
+  const phases = [["work", ["work"]], ["spaces", ["spaces"]],
+    ...["lead-auth", RENAMED].map((lead) => [`large-${lead}`, ["largeWindow"]])];
+  for (const [surface, surfaces] of phases) {
     const phase = `${surface}-${theme}`;
     const facts = await receipt(phase);
     assert.equal(facts.dark, theme === "dark", `${phase}: theme`);
     assertTitles(phase, facts.titles, surfaces);
     results[phase] = facts;
-    // The main window is the largest until the large window opens, larger.
-    const windowId = surface === "large"
-      ? (largeWindow ??= appWindowId())
-      : (mainWindow ??= appWindowId());
+    // The main window is the largest until a large window opens, larger;
+    // each large window is closed before the next opens.
+    mainWindow ??= appWindowId();
+    const windowId = surface.startsWith("large-") ? appWindowId() : mainWindow;
+    if (surface.startsWith("large-")) assert.notEqual(windowId, mainWindow, `${phase}: the large window is captured on its own`);
     captureAppWindow(windowId, join(evidence, `${phase}.png`));
     images.push(`${phase}.png`);
     writeFileSync(join(home, `captured-${phase}`), "");
   }
 }
-assert.notEqual(largeWindow, mainWindow, "the large window was captured on its own");
 
 await receipt("done");
 writeFileSync(join(evidence, "run-name-titles.json"), JSON.stringify({ result: "passed", results, images }, null, 2));
-console.log("PASS: Runs started with dure run --name read as their names in panes, Work and Spaces rows and the large window", images);
+console.log("PASS: Runs started with dure run --name read as their names, and a renamed one as its new name, in panes, Work and Spaces rows and the large window", images);
