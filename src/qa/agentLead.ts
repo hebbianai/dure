@@ -13,7 +13,7 @@ import {
 	getDockview,
 	mountedDockviewEntries,
 } from "@/lib/workspace/dock/dockRegistry";
-import { durableAppStorage, useStore } from "@/store";
+import { DURABLE_APP_STORE_NAME, durableAppStorage, useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** Inside the real App in WKWebView (#1054): the client starts a lead Agent
@@ -21,11 +21,13 @@ import type { Agent } from "@/types";
  * starts workers whose Runs record one of the lead's Sessions as their
  * parent, and rehosts the lead twice more. The workers must stay under the
  * lead throughout.
- * The probe then forgets the workers' Run parents, the way Agents presented
- * before the client kept parents never had one, and reloads the window. The
- * Run parent sync must bring them back under the lead from the backend's
- * Run registry; at `stage=before` nothing does, and they stay at the top
- * level. Captures show the Work view in both themes. */
+ * The probe then drops the workers' Run parents from the Agent list, and the
+ * sync must record the parents it holds again. It then saves the list without
+ * them, the way Agents presented before the client kept parents never had
+ * one, and reloads the window. The new app session's sync must bring them
+ * back under the lead from the backend's Run registry; at `stage=before`
+ * nothing does, and they stay at the top level. Captures show the Work view
+ * in both themes. */
 
 const THEMES = ["light", "dark"] as const;
 /** Rehosts after the workers started: their parent Session is replaced
@@ -131,10 +133,25 @@ function watchRuntime() {
 	traceRunParents();
 }
 
-/** Each change of an Agent's Run parent in this window, and each durable
- * rehydration, since the probe started: shows whether the sync recorded a
- * parent and what replaced it. */
+/** Each change of an Agent's Run parent in this window, with the code that
+ * wrote it, and each durable rehydration, since the probe started: shows
+ * whether the sync recorded a parent and what replaced it. */
 const runParentTrace: object[] = [];
+/** The Agents with a Run parent when the store finished hydrating: what the
+ * saved Agent list held. */
+let hydratedWithParent: string[] | undefined;
+
+/** The writer of a store update: the frames above the store's own. */
+function writerFrames(): string[] {
+	return (new Error().stack ?? "")
+		.split("\n")
+		.slice(2)
+		.map((frame) =>
+			frame.replace(/https?:\/\/[^/]+\//, "").replace(/\?[^:]*/, ""),
+		)
+		.filter((frame) => frame && !frame.includes("node_modules"))
+		.slice(0, 8);
+}
 
 function traceRunParents() {
 	const started = performance.now();
@@ -145,23 +162,33 @@ function traceRunParents() {
 	};
 	const parents = (agents: readonly Agent[]) =>
 		new Map(agents.map((agent) => [agent.id, agent.runParent]));
+	const withParent = (agents: readonly Agent[]) =>
+		agents.filter((agent) => agent.runParent).map((agent) => agent.id);
 	let previous = parents(useStore.getState().agents);
+	const hydrated = () => {
+		hydratedWithParent ??= withParent(useStore.getState().agents);
+	};
+	if (useStore.persist.hasHydrated()) hydrated();
 	push({
 		event: "start",
 		hydrated: useStore.persist.hasHydrated(),
-		withParent: [...previous].filter(([, parent]) => parent).length,
+		withParent: withParent(useStore.getState().agents),
 		agents: previous.size,
 	});
-	useStore.persist.onFinishHydration(() => push({ event: "hydrated" }));
+	useStore.persist.onFinishHydration(() => {
+		hydrated();
+		push({ event: "hydrated", withParent: hydratedWithParent });
+	});
 	window.addEventListener(DURABLE_STORE_REHYDRATED_EVENT, () =>
 		push({ event: "rehydrated" }),
 	);
 	useStore.subscribe((state, before) => {
 		if (state.agents === before.agents) return;
 		const next = parents(state.agents);
+		const writer = writerFrames();
 		for (const [id, parent] of next) {
 			if (parent === previous.get(id)) continue;
-			push({ event: "runParent", id, set: Boolean(parent) });
+			push({ event: "runParent", id, set: Boolean(parent), writer });
 		}
 		previous = next;
 	});
@@ -355,6 +382,7 @@ async function rehosted(
 
 async function startAndReplace(
 	home: string,
+	stage: string | null,
 	report: (phase: string, facts?: object) => void,
 ) {
 	const lead = JSON.parse(
@@ -383,21 +411,59 @@ async function startAndReplace(
 	report("nested", relationFacts(started));
 	for (const step of LATER_REHOSTS) await rehosted(home, step, started, report);
 
-	// Forget the workers' Run parents, as an Agent presented before the
-	// client kept parents never recorded one.
-	await waitForFile(`${home}/forget`, "Forgetting was not requested");
 	const workers = new Set(started.agentIds);
-	useStore.setState((state) => ({
-		agents: state.agents.map((agent) => {
+	const withoutParents = (agents: readonly Agent[]): Agent[] =>
+		agents.map((agent) => {
 			if (!workers.has(agent.id)) return agent;
 			const { runParent: _forgotten, ...rest } = agent;
 			return rest;
-		}),
-	}));
-	await durableAppStorage.flush();
-	await settle("The workers did not leave the lead", () => atTopLevel(started));
-	report("forgotten", relationFacts(started));
+		});
+	// A write of the Agent list that drops the workers' Run parents: the sync
+	// records again the answers it holds, without asking the backend.
+	await waitForFile(`${home}/forget`, "Forgetting was not requested");
+	useStore.setState((state) => ({ agents: withoutParents(state.agents) }));
+	if (stage === "before") {
+		await settle("The workers did not leave the lead", () =>
+			atTopLevel(started),
+		);
+	} else {
+		await settle(
+			"The sync did not record the dropped Run parents again",
+			() =>
+				nestedUnderLead(started) &&
+				started.agentIds.every(
+					(id) =>
+						useStore.getState().agents.find((agent) => agent.id === id)
+							?.runParent,
+				),
+		);
+	}
+	report("forgotten", { ...relationFacts(started), trace: runParentTrace });
 	await waitForFile(`${home}/reload`, "The reload was not requested");
+	// Agents saved before the client kept parents: the saved list has none,
+	// so the next app session must ask the backend for them.
+	await durableAppStorage.flush();
+	await durableAppStorage.transact(DURABLE_APP_STORE_NAME, (current) => {
+		check(current, "The app state was never saved");
+		return {
+			value: {
+				...current,
+				state: {
+					...current.state,
+					agents: withoutParents(current.state.agents),
+				},
+			},
+			result: undefined,
+		};
+	});
+	const saved = await durableAppStorage.read(
+		DURABLE_APP_STORE_NAME,
+		(value) =>
+			(value?.state.agents ?? []).filter(
+				(agent) => workers.has(agent.id) && agent.runParent,
+			).length,
+	);
+	check(saved === 0, "The saved Agent list kept the workers' Run parents");
 	location.reload();
 }
 
@@ -420,6 +486,14 @@ async function afterReload(
 		);
 		report("roots", relationFacts(started));
 	} else {
+		// What the saved Agent list gave the workers when this window loaded.
+		const saved = (hydratedWithParent ?? []).filter((id) =>
+			started.agentIds.includes(id),
+		);
+		check(
+			saved.length === 0,
+			`The saved Agent list still gave workers a Run parent: ${saved.join(", ")}`,
+		);
 		try {
 			await settle(
 				"The Run parent sync did not bring the workers back under the lead",
@@ -501,7 +575,7 @@ async function run(
 	// The client's markers are empty files: one that exists was written.
 	if ((await readText(`${home}/reload`)) !== undefined) {
 		await afterReload(home, stage, report);
-	} else await startAndReplace(home, report);
+	} else await startAndReplace(home, stage, report);
 }
 
 export async function runAgentLeadProbe() {

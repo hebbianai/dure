@@ -194,12 +194,21 @@ for (const step of [2, 3]) {
   for (const id of agentIds) assert.equal(after.managers[id], lead.agentId, `rehost ${step}: ${id} stays under the lead`);
 }
 
+// A write of the Agent list drops the workers' Run parents. With the sync,
+// it records the parents it already holds again; without it, they leave.
 mark("forget");
 const forgotten = await receipt("forgotten");
 for (const id of agentIds) {
-  assert.equal(forgotten.runParents[id], null, `${id} lost its Run parent`);
-  assert.equal(forgotten.managers[id], null, `${id} left the lead`);
+  if (stage === "before") {
+    assert.equal(forgotten.managers[id], null, `before: ${id} left the lead`);
+  } else {
+    assert.equal(forgotten.managers[id], lead.agentId, `${id} stays under the lead after its parent was dropped`);
+    assert.equal(forgotten.runParents[id]?.leadAgentId, lead.agentId, `${id} records its Run parent again`);
+  }
 }
+// The probe then saves the Agent list without the parents, as a list saved
+// before the client kept them, and reloads: the new app session must ask the
+// backend.
 mark("reload");
 const settled = await receipt(stage === "before" ? "roots" : "restored", 360_000);
 for (const id of agentIds) {
