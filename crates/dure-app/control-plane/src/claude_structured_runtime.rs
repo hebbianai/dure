@@ -19,10 +19,10 @@ use dure_app::{
 };
 use hmux_client::{
     LocalProcessGenerationStatus, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
-    ManagedCreateAdvanceResolution, ManagedCreateChainResolution, ManagedCreateFailureDisposition,
-    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedSessionCreator,
-    ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest, PermissionMode,
-    ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
+    ManagedAgentStateReporter, ManagedCreateAdvanceResolution, ManagedCreateChainResolution,
+    ManagedCreateFailureDisposition, ManagedCreateReconcileRequest, ManagedCreateRequest,
+    ManagedSessionCreator, ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest,
+    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
     probe_local_process_generation,
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,9 @@ use crate::claude_conversation_host::{
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
 use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::managed_conversation_identity::{
+    ManagedSessionConversationReporter, ProviderConversationObserver,
+};
 use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
@@ -1214,6 +1217,7 @@ where
                 .await?
         };
 
+        let conversation_observer = self.relay_conversation_observer(&descriptor);
         let attachment = self
             .host
             .attach(ClaudeConversationAttachmentV1 {
@@ -1226,6 +1230,7 @@ where
                 process,
                 relay_id: prepared.files.relay_id.clone(),
                 replacement_authority,
+                conversation_observer: Some(Arc::clone(&conversation_observer)),
             })
             .await;
         let attachment = match attachment {
@@ -1241,6 +1246,9 @@ where
         };
         let query_identity = attachment.identity;
         let binding = attachment.binding;
+        if reattaching {
+            tell_reattached_relay(conversation_observer.as_ref(), &binding);
+        }
         let receipt = ClaudeStructuredLaunchReceiptV1 {
             schema_version: 1,
             interaction_session_id: binding.interaction_session_id.clone(),
@@ -1376,9 +1384,10 @@ where
                 return self.recover_existing_context(context, launch_options).await;
             }
         }
-        prepared
+        let relay = prepared
             .journal
             .descriptor()
+            .cloned()
             .ok_or(ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
         if !self.attached_relay_is_live(&prepared).await? {
             drop(active);
@@ -1396,6 +1405,7 @@ where
             &self.configuration.environment,
             &prepared_profile.environment(),
         )?;
+        let conversation_observer = self.relay_conversation_observer(&relay);
         let attachment = self
             .host
             .attach(ClaudeConversationAttachmentV1 {
@@ -1408,6 +1418,7 @@ where
                 process: prepared.process_binding(),
                 relay_id: prepared.files.relay_id.clone(),
                 replacement_authority: None,
+                conversation_observer: Some(Arc::clone(&conversation_observer)),
             })
             .await;
         let attachment = match attachment {
@@ -1427,6 +1438,7 @@ where
         {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
+        tell_reattached_relay(conversation_observer.as_ref(), &attached_binding);
         let receipt = ClaudeStructuredLaunchReceiptV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: attached_binding.interaction_session_id.clone(),
@@ -1449,6 +1461,27 @@ where
             receipt,
         });
         Ok(attached_binding)
+    }
+
+    /// What tells the relay's Hmux session which Claude session it runs, so
+    /// Hmux files the relay's exit under the provider's runtime (#1091). The
+    /// relay starts before Claude names a new conversation; its timeline
+    /// records the name with Claude's first turn.
+    fn relay_conversation_observer(
+        &self,
+        relay: &SessionDescriptor,
+    ) -> Arc<dyn ProviderConversationObserver> {
+        // Like a stop, the report never runs in the project's directory,
+        // which may be gone.
+        let reporter = ManagedAgentStateReporter::new(
+            &self.configuration.hmux_runtime,
+            &self.configuration.state_root,
+        )
+        .with_discovery_root(&self.configuration.discovery_root);
+        Arc::new(ManagedSessionConversationReporter::new(
+            reporter,
+            relay.clone(),
+        ))
     }
 
     async fn recover_existing_context(
@@ -2702,6 +2735,19 @@ fn replacement_failure_is_quiescent(error: ClaudeStructuredRuntimeErrorV1) -> bo
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
             | ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
     )
+}
+
+/// A relay an earlier controller attached may never have been told its
+/// conversation, such as one a Dure version without the report started, so a
+/// reattach tells it the conversation its binding records. A new relay is
+/// created with that conversation, or learns it from Claude's first turn.
+fn tell_reattached_relay(
+    observer: &dyn ProviderConversationObserver,
+    binding: &AgentInteractionBindingV1,
+) {
+    if let Some(conversation) = binding.provider_conversation_ref.as_deref() {
+        observer.conversation_recorded(conversation);
+    }
 }
 
 fn relay_arguments(

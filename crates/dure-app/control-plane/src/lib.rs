@@ -62,6 +62,7 @@ mod hub_run_record;
 mod interaction_wake;
 mod json_rpc_socket_client;
 pub mod managed_claude_hook;
+pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
 mod managed_provider_connection;

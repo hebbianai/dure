@@ -126,6 +126,30 @@ impl SessionDescriptor {
             && self.terminal_epoch == fence.terminal_epoch
     }
 
+    /// The fence that reaches this exact Host generation and no other.
+    pub fn fence(&self) -> Result<SessionFence, ClientError> {
+        let channel_epoch = self
+            .channel_epoch
+            .parse::<u64>()
+            .ok()
+            .filter(|epoch| *epoch > 0)
+            .ok_or_else(|| {
+                ClientError::transport(
+                    "hmux_manifest_identity_invalid",
+                    "Hmux descriptor has an invalid channel epoch",
+                )
+            })?;
+        Ok(SessionFence {
+            workspace_id: self.workspace_id.clone(),
+            session_id: self.session_id.clone(),
+            runner_principal: self.runner_principal.clone(),
+            runner_instance: self.runner_instance.clone(),
+            channel_epoch,
+            host_instance_id: self.host_instance_id.clone(),
+            terminal_epoch: self.terminal_epoch.clone(),
+        })
+    }
+
     /// Whether `process_id` names the provider process this exact Host
     /// generation launched, while `generation_is_live` proves that exact
     /// process generation still runs, so the id belongs to no later process.
