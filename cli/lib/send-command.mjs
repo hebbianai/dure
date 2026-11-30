@@ -72,10 +72,11 @@ The header marks input that an agent or script sent through dure send. It is not
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
 Tracked messages require a managed Session and support 'dure wait --message <receiptPath>'.
-A current backend also records who sent a tracked message: the Agent whose Session runs
-the CLI, which the backend resolves itself, and the --from label apart from it. When that
+A current backend also records who sent a tracked message: the Agent the backend resolves
+from the Session the CLI runs in, and the --from label apart from it. Like the header,
+neither is an authenticated identity. When that
 Agent sends the same title and text again before the target reads the first, the older
-copy stays in the inbox and only the newest wakes the target.
+copy stays in the inbox and the newest takes over its held wake.
 Tracked send cannot be combined with --no-enter, --idempotency-key, --window-label,
 --draft-wait or --ignore-draft, which apply only to terminal input.
 An Agent whose Run was started with 'dure run --send-delivery inbox' takes dure send only

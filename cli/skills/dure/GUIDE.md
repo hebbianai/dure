@@ -1040,11 +1040,11 @@ example when a script or a bot on another machine sends on someone's behalf. A
 provider command such as `/compact`, input whose first word is `/name`, is sent
 without the header and cannot take `--from`.
 
-A current backend also records who sent a `--track` message: the Agent whose
-Session runs the CLI, which the backend resolves itself, and the `--from` label
-apart from it. When that Agent sends the same title and text again before the
-target reads the first, the older copy stays in the inbox and only the newest
-wakes the target; `dure wait --message` on the older one reports its wake as
+A current backend also records who sent a `--track` message: the Agent the
+backend resolves from the Session the CLI runs in, and the `--from` label apart
+from it. Like the header, neither is an authenticated identity. When that Agent sends the same title and text again before the
+target reads the first, the older copy stays in the inbox and the newest takes
+over its held wake; `dure wait --message` on the older one reports its wake as
 `superseded_by_repeat`. A label alone, or a send from outside an Agent's
 Session, never collapses messages.
 

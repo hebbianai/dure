@@ -1,5 +1,6 @@
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
+use agent_orchestration::domain::{InteractionSender, SenderAgentRef};
 
 const OPEN: &str = "interaction.message.open.exact-session";
 
@@ -14,7 +15,7 @@ fn wake_of(receipt: &Value) -> &Value {
 #[tokio::test]
 async fn a_tracked_message_records_its_resolved_sender_and_a_repeat_takes_over_its_wake() {
     let (_root, state, _launcher, deliverer) =
-        fixture_with_delivery(Vec::new(), vec![held(), held()]).await;
+        fixture_with_delivery(Vec::new(), vec![held()]).await;
     seed_native_owner(&state, "lead-agent", "lead-session", "lead-workspace").await;
     assert!(
         control_plane_capabilities().contains(&"orchestration.interaction.sender_v1".to_string())
@@ -40,8 +41,8 @@ async fn a_tracked_message_records_its_resolved_sender_and_a_repeat_takes_over_i
     body["openedAtMs"] = json!(1_200);
     let repeat = invoke_orchestration(&state, "sender-repeat", OPEN, body.clone()).await;
     assert_eq!(
-        repeat["receipt"]["deliveries"][0]["wake"]["reasonCode"], "hmux_input_draft_pending",
-        "the newest copy carries the wake"
+        repeat["receipt"]["deliveries"][0]["wake"], first["receipt"]["deliveries"][0]["wake"],
+        "the newest copy takes over the held wake as it is"
     );
     let progress = |label: &'static str, interaction_id: Value| {
         invoke_orchestration(
@@ -80,7 +81,11 @@ async fn a_tracked_message_records_its_resolved_sender_and_a_repeat_takes_over_i
         older["receipt"]["deliveries"][0]["guidance"],
         "await_inbox_read"
     );
-    assert_eq!(deliverer.requests().len(), 2);
+    assert_eq!(
+        deliverer.requests().len(),
+        1,
+        "a repeat writes no wake of its own while the held one waits"
+    );
 
     // A retry pass finds only the newest copy's wake.
     let queued = state
@@ -93,6 +98,78 @@ async fn a_tracked_message_records_its_resolved_sender_and_a_repeat_takes_over_i
         serde_json::to_value(&queued[0].delivery.receipt_id).unwrap(),
         repeat["receipt"]["deliveries"][0]["receiptId"]
     );
+}
+
+/// The lead's #1036 review case: a worker's wake is held by unsent text, a
+/// repeat is opened and its own wake step never runs (the control plane
+/// stops between the two), then the text is cleared. The held wake moved
+/// with the open, so exactly one wake still reaches the worker.
+#[tokio::test]
+async fn a_repeat_whose_own_wake_step_never_runs_still_wakes_the_worker_once() {
+    let (_root, state, _launcher, deliverer) =
+        fixture_with_delivery(Vec::new(), vec![held(), DeliveryOutcome::Succeed]).await;
+    seed_native_owner(&state, "lead-agent", "lead-session", "lead-workspace").await;
+    let (context, mut body) = prepare_exact_session_message(&state).await;
+    let opened_at = crate::now_ms().unwrap();
+    body["openedAtMs"] = json!(opened_at);
+    body["sender"] = json!({
+        "session": { "sessionId": "lead-session", "workspaceId": "lead-workspace" },
+        "label": "nightly",
+    });
+    invoke_orchestration(&state, "held-first", OPEN, body.clone()).await;
+    assert_eq!(deliverer.requests().len(), 1);
+
+    let context: DispatchContextReceipt = serde_json::from_value(context).unwrap();
+    let repeat = state
+        .store
+        .interaction_service()
+        .open(OpenInteractionRequest {
+            schema_version: 1,
+            idempotency_key: "held-repeat".into(),
+            write_capability: context.interaction_capability.clone(),
+            expected_dispatch_revision: context.dispatch_revision,
+            opened_at_ms: opened_at + 1_000,
+            interaction: InteractionDraft::Message {
+                common: InteractionDraftCommon {
+                    id: InteractionId::new("held-repeat").unwrap(),
+                    target: context.target.clone(),
+                    author: context.coordinator_grant.participant.clone(),
+                    audience: Audience {
+                        grants: vec![crate::worker_audience_grant(&context).unwrap()],
+                    },
+                    title: body["title"].as_str().unwrap().into(),
+                    description_markdown: body["descriptionMarkdown"].as_str().unwrap().into(),
+                },
+                purpose: MessagePurpose::Update,
+            },
+            sender: Some(InteractionSender {
+                agent: Some(SenderAgentRef::new("lead-agent").unwrap()),
+                label: Some("nightly".into()),
+            }),
+        })
+        .await
+        .unwrap();
+    let repeat_receipt = repeat.deliveries[0].receipt_id.as_str().to_owned();
+
+    let mut attempted = std::collections::HashMap::new();
+    let cleared = opened_at + 60 * 60_000;
+    crate::interaction_wake::retry_queued_wakes(&state, cleared, &mut attempted).await;
+    let requests = deliverer.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the held wake fires once the text is gone"
+    );
+    assert!(
+        requests[1]
+            .handoff
+            .contains(&repeat_receipt.strip_prefix("delivery-").unwrap()[..12]),
+        "it names the newest copy"
+    );
+    for later in [cleared + 60 * 60_000, cleared + 2 * 60 * 60_000] {
+        crate::interaction_wake::retry_queued_wakes(&state, later, &mut attempted).await;
+    }
+    assert_eq!(deliverer.requests().len(), 2, "and it fires exactly once");
 }
 
 #[tokio::test]

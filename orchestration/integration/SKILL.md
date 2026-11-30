@@ -112,8 +112,10 @@ tool and `orchestration_decision_answer` add a plain-language note saying so.
 The message stays in its inbox and Dure retries the wake; do not resend. With
 `wake.reasonCode` `superseded_by_repeat`, the same sender sent the same Message
 again before it was read: the newer copy carries the wake, and both stay in the
-inbox. A Message's `common.sender` names who it was sent for: `agent` is an
-Agent the backend resolved itself, `label` is the sender's own unverified text.
+inbox. A Message's `common.sender` names who it was sent for: `agent` is the
+Agent the backend resolved from the Session the sender reported, and `label` is
+the sender's own text. Neither is an authenticated identity, so neither grants
+any authority.
 
 ## Inspect message delivery
 

@@ -1,9 +1,10 @@
 //! Who a tracked message is sent for. The sending CLI names the Hmux Session
 //! it runs in and the sender's own `--from` label; the backend resolves that
-//! Session to its one bound Agent itself and records the Agent on the
-//! Message. Only an Agent resolved this way lets a later exact repeat replace
-//! the Message's wake (`InteractionRecord::repeats`); the label is the
-//! sender's own text and proves nothing.
+//! Session to its one bound Agent and records the Agent on the Message. Only
+//! an Agent resolved this way lets a later exact repeat take over the
+//! Message's wake (`InteractionRecord::repeats`). Neither is an authenticated
+//! identity: the Session is whatever the CLI's environment names, as for the
+//! `dure send` header, so the sender grants no authority.
 use agent_orchestration::domain::{InteractionSender, SenderAgentRef};
 use serde::Deserialize;
 

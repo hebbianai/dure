@@ -459,8 +459,8 @@ impl StoreState {
             },
             request.opened_at_ms,
         )?;
-        let deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
-        self.supersede_repeats(&record, &deliveries, request.opened_at_ms);
+        let mut deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
+        self.supersede_repeats(&record, &mut deliveries, request.opened_at_ms);
         let mut events = vec![opened_event];
         if blocks_dispatch {
             let dispatch = &mut self.dispatches[dispatch_index];

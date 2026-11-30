@@ -663,9 +663,10 @@ pub enum DecisionState {
 }
 
 /// Who an interaction was sent for, as the hosting service recorded it. The
-/// author stays the participant the inbox addresses. `agent` is an identity
-/// the service resolved itself and never takes from a request; `label` is the
-/// sender's own text and proves nothing.
+/// author stays the participant the inbox addresses. `agent` is the Agent the
+/// service resolved from the Session the sender reported, never a value a
+/// request names; `label` is the sender's own text. Neither is an
+/// authenticated identity: a process can report any Session.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionSender {
@@ -749,8 +750,8 @@ impl InteractionRecord {
     }
 
     /// Whether this Message repeats `earlier`: the same sender, with an Agent
-    /// the service resolved, sent the same title and body to the same
-    /// Dispatch. A sender known only by its own label never repeats.
+    /// the service resolved from its Session, sent the same title and body to
+    /// the same Dispatch. A sender with a label alone never repeats.
     pub fn repeats(&self, earlier: &Self) -> bool {
         let (
             Self::Message { common, purpose },

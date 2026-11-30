@@ -128,17 +128,25 @@ impl Inbox {
 }
 
 #[tokio::test]
-async fn an_exact_repeat_from_the_same_agent_takes_over_the_held_wake() {
+async fn an_exact_repeat_takes_over_the_held_wake_of_the_copy_it_repeats() {
     let inbox = Inbox::new();
     let lead = || sender(Some("agent-lead"), None);
     let first = inbox
         .send("status-1", lead(), "Still waiting.", 1_000)
         .await;
     inbox.hold(&first, 1_010).await;
+    let held = inbox.progress("status-1").await.deliveries[0]
+        .delivery
+        .wake
+        .clone();
 
     let repeat = inbox
         .send("status-2", lead(), "Still waiting.", 2_000)
         .await;
+    assert_eq!(
+        repeat.wake, held,
+        "the open itself moves the held wake, with its reason and last attempt"
+    );
     assert_eq!(
         inbox.wake_reason("status-1").await.as_deref(),
         Some(SUPERSEDED_WAKE_REASON)
@@ -165,8 +173,24 @@ async fn an_exact_repeat_from_the_same_agent_takes_over_the_held_wake() {
             .applied,
         "no retry writes a superseded wake"
     );
-    assert!(repeat.wake.is_none(), "the newest copy keeps its own wake");
-    inbox.hold(&repeat, 2_200).await;
+    assert!(
+        !inbox
+            .wake(&repeat, DeliveryWakeTransition::Request, 2_050)
+            .await
+            .applied,
+        "the newest copy already holds the wake"
+    );
+    assert!(
+        inbox
+            .wake(&repeat, DeliveryWakeTransition::Claim, 2_100)
+            .await
+            .applied,
+        "a retry claims the moved wake for the newest copy"
+    );
+    let still_held = DeliveryWakeTransition::QueuedUntilNextTurn {
+        reason_code: reference("hmux_input_draft_pending", WakeReasonCode::new),
+    };
+    assert!(inbox.wake(&repeat, still_held, 2_200).await.applied);
     let third = inbox
         .send("status-3", lead(), "Still waiting.", 3_000)
         .await;
@@ -174,12 +198,9 @@ async fn an_exact_repeat_from_the_same_agent_takes_over_the_held_wake() {
         inbox.wake_reason("status-2").await.as_deref(),
         Some(SUPERSEDED_WAKE_REASON)
     );
-    assert!(
-        inbox
-            .wake(&third, DeliveryWakeTransition::Request, 3_100)
-            .await
-            .applied
-    );
+    let moved = third.wake.unwrap();
+    assert_eq!(moved.state, DeliveryWakeState::QueuedUntilNextTurn);
+    assert_eq!(moved.updated_at_ms, 2_200);
 
     // Nothing is deleted or marked read: the worker reads every copy.
     let read = inbox
@@ -205,6 +226,49 @@ async fn an_exact_repeat_from_the_same_agent_takes_over_the_held_wake() {
         .unwrap();
     assert_eq!(record.common().sender, lead());
     assert_eq!(record.common().description_markdown, "Still waiting.");
+}
+
+#[tokio::test]
+async fn only_the_latest_held_wake_moves_and_another_stays_live() {
+    let inbox = Inbox::new();
+    let lead = || sender(Some("agent-lead"), None);
+    let in_flight = inbox.send("in-flight", lead(), "Ping.", 1_000).await;
+    for (step, at) in [
+        (DeliveryWakeTransition::Request, 1_010),
+        (DeliveryWakeTransition::Claim, 1_020),
+    ] {
+        assert!(inbox.wake(&in_flight, step, at).await.applied);
+    }
+    let second = inbox.send("second", lead(), "Ping.", 2_000).await;
+    assert!(
+        second.wake.is_none(),
+        "a claimed wake may be in flight and does not move"
+    );
+    inbox.hold(&second, 2_010).await;
+    let busy = DeliveryWakeTransition::QueuedUntilNextTurn {
+        reason_code: reference("workflow_prompt_provider_busy", WakeReasonCode::new),
+    };
+    assert!(inbox.wake(&in_flight, busy, 2_500).await.applied);
+
+    let third = inbox.send("third", lead(), "Ping.", 3_000).await;
+    assert_eq!(
+        third
+            .wake
+            .and_then(|wake| wake.reason_code)
+            .map(|reason| reason.as_str().to_owned())
+            .as_deref(),
+        Some("workflow_prompt_provider_busy"),
+        "the most recently attempted held wake moves"
+    );
+    assert_eq!(
+        inbox.wake_reason("in-flight").await.as_deref(),
+        Some(SUPERSEDED_WAKE_REASON)
+    );
+    assert_eq!(
+        inbox.wake_reason("second").await.as_deref(),
+        Some("hmux_input_draft_pending"),
+        "every other held wake stays as it was, so none is lost"
+    );
 }
 
 #[tokio::test]
@@ -266,7 +330,7 @@ async fn only_the_same_resolved_agent_with_the_same_text_repeats() {
     assert_eq!(
         inbox.wake_reason("label-only-again").await.as_deref(),
         Some("hmux_input_draft_pending"),
-        "a label is the sender's own claim and never collapses messages"
+        "a label alone never collapses messages"
     );
 }
 
@@ -281,12 +345,19 @@ async fn a_repeat_leaves_a_wake_that_may_have_written_and_a_read_copy_alone() {
     inbox
         .wake(&claimed, DeliveryWakeTransition::Claim, 1_020)
         .await;
-    inbox.send("after-claim", lead(), "Ping.", 2_000).await;
+    let after_claim = inbox.send("after-claim", lead(), "Ping.", 2_000).await;
     let progress = inbox.progress("claimed").await;
     assert_eq!(
         progress.deliveries[0].delivery.wake.as_ref().unwrap().state,
         DeliveryWakeState::Uncertain,
         "a claimed wake may already be typed"
+    );
+    assert!(
+        inbox
+            .wake(&after_claim, DeliveryWakeTransition::Request, 2_010)
+            .await
+            .applied,
+        "with nothing to take over, the newest copy requests its own wake"
     );
 
     let inbox = Inbox::new();

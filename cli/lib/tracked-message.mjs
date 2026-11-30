@@ -53,7 +53,8 @@ const MESSAGE_SENDER_CAPABILITY = "orchestration.interaction.sender_v1";
 
 /** Who the message is sent for, as this CLI knows it: the exact Session it
  * runs in and the --from label. A backend that records senders resolves the
- * Session to its Agent itself; an older one is sent neither. */
+ * Session to its Agent; an older one is sent neither. Like the header, this
+ * is not an authenticated identity. */
 function senderClaim(backend, { session, label } = {}) {
   if (backend?.profile?.expected?.capabilities?.includes(MESSAGE_SENDER_CAPABILITY) !== true) return undefined;
   const claim = { ...(session ? { session } : {}), ...(label !== undefined ? { label } : {}) };
