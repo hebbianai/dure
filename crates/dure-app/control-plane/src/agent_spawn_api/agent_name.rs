@@ -1,7 +1,7 @@
 //! Whether the caller gave a Run's Agent name, the fact clients title an
 //! Agent by, and the names Dure makes up itself.
 
-use dure_app::AgentSpawnPreviewRequestV1;
+use dure_app::{AgentSpawnPreviewIntentV1, AgentSpawnPreviewRequestV1};
 use sha2::{Digest, Sha256};
 
 /// The retry keys of Runs the app's Add Agent starts. It names the Agent
@@ -28,13 +28,35 @@ fn key_digest(idempotency_key: &str) -> String {
 /// the Run's key ends in that key's digest ([`made_up_agent_name`]), and
 /// the app's Add Agent names its Runs itself. Any other name was given.
 pub(super) fn agent_name_supplied(request: &AgentSpawnPreviewRequestV1) -> bool {
-    request.agent_name_supplied
-        || !(request
-            .idempotency_key
-            .starts_with(APP_ADD_AGENT_KEY_PREFIX)
-            || request
-                .agent_name
-                .ends_with(&format!("-{}", key_digest(&request.idempotency_key))))
+    name_supplied(
+        request.agent_name_supplied,
+        &request.idempotency_key,
+        &request.agent_name,
+    )
+}
+
+/// Whether an idempotent replay of `persisted` keeps its fact. A plan
+/// recorded before the field says it through its key and name, which the
+/// replay matches anyway, so a retry that now records the fact (the same
+/// `--name`, or an older continuation that passes the made-up name on)
+/// replays it. A plan that records the fact replays for a request that
+/// records it or shows it.
+pub(super) fn replay_keeps_agent_name_fact(
+    persisted: &AgentSpawnPreviewRequestV1,
+    request: &AgentSpawnPreviewIntentV1,
+) -> bool {
+    !persisted.agent_name_supplied
+        || name_supplied(
+            request.agent_name_supplied,
+            &request.idempotency_key,
+            &request.agent_name,
+        )
+}
+
+fn name_supplied(recorded: bool, idempotency_key: &str, agent_name: &str) -> bool {
+    recorded
+        || !(idempotency_key.starts_with(APP_ADD_AGENT_KEY_PREFIX)
+            || agent_name.ends_with(&format!("-{}", key_digest(idempotency_key))))
 }
 
 #[cfg(test)]

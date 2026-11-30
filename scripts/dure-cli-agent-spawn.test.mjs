@@ -655,6 +655,18 @@ describe("agent spawn query contract", () => {
     expect(calls[0].requiredCapabilities).toContain("agent_spawn.agent_name_supplied.v1");
     expect(report.receipt.plan.request.agentNameSupplied).toBe(true);
 
+    // A plan recorded before the fact replays without it.
+    const replayed = await collectAgentSpawnQuery({
+      ...options,
+      requestBackend: async (_profile, backendRequest) => {
+        calls.push(backendRequest);
+        const { agentNameSupplied: _recorded, ...before } = backendRequest.body;
+        return backendResult({ schemaVersion: 1, receipt: receipt(before) });
+      },
+    });
+    expect(replayed.error).toBeUndefined();
+    expect(replayed.receipt.plan.request).not.toHaveProperty("agentNameSupplied");
+
     // An older backend starts the Run all the same, without the fact; a
     // made-up name sends none.
     for (const overrides of [{ backend: { profile: profile() } }, { agentNameSupplied: false }]) {

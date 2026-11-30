@@ -781,6 +781,7 @@ describe("AgentSessionWindowRoot", () => {
 		useStore.setState({ agents: [named] });
 		const rendered = render(<AgentSessionWindowRoot agentId="agent-1" />);
 		expect(within(screen.getByRole("banner")).getByText("lead-auth")).toBeTruthy();
+		expect(mocks.setTitle).toHaveBeenCalledWith("Dure — lead-auth");
 		rendered.unmount();
 
 		useStore.setState({

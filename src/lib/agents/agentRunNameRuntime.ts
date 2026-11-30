@@ -14,9 +14,10 @@ import { asRecord } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** How long a backend whose read failed is left alone before its Agents are
- * read again. */
+/** How long an Agent whose read failed waits before it is read again. Each
+ * failure in a row doubles the wait, up to AGENT_RUN_NAME_MAX_RETRY_MS. */
 export const AGENT_RUN_NAME_RETRY_MS = 60_000;
+export const AGENT_RUN_NAME_MAX_RETRY_MS = 30 * 60_000;
 
 export interface AgentRunNameRuntimeDependencies {
 	readAgents: () => readonly Agent[];
@@ -32,6 +33,7 @@ export interface AgentRunNameRuntimeDependencies {
 		run: AgentCanonicalSpawnV1,
 		supplied: boolean,
 	) => void;
+	now: () => number;
 	setTimeout: (
 		listener: () => void,
 		delayMs: number,
@@ -103,12 +105,14 @@ const defaultDependencies: AgentRunNameRuntimeDependencies = {
 		}),
 	readNameSupplied: readRunNameSupplied,
 	record: recordRunNameSupplied,
+	now: () => Date.now(),
 	setTimeout: (listener, delayMs) => setTimeout(listener, delayMs),
 	clearTimeout: (timer) => clearTimeout(timer),
 };
 
 /** Reads one Agent at a time, so a backlog of Agents projected before the
- * fact existed is a short series of small reads, once. */
+ * fact existed is a short series of small reads, once. An Agent whose read
+ * fails waits its own backoff while the others are read. */
 export function installAgentRunNameRuntime(
 	deps: AgentRunNameRuntimeDependencies = defaultDependencies,
 ): () => void {
@@ -120,45 +124,79 @@ export function installAgentRunNameRuntime(
 	const asked = new Set<string>();
 	const askedKey = (agentId: string, run: AgentCanonicalSpawnV1) =>
 		`${agentId}\u0000${run.backendProfileId}\u0000${run.operationId}`;
-	// Backends whose last read failed, left alone until the retry.
-	const failing = new Set<string>();
+	// Agents whose last reads failed: how many in a row, and when the next
+	// one is due.
+	const failing = new Map<string, { failures: number; dueAtMs: number }>();
 
+	/** The next Agent to read, if one is due; Agents that no longer wait
+	 * for their fact stop waiting for a retry. */
 	const nextRun = () => {
+		const now = deps.now();
+		const waiting = new Set<string>();
+		let next: { agentId: string; run: AgentCanonicalSpawnV1 } | undefined;
 		for (const agent of deps.readAgents()) {
 			const run = agent.canonicalSpawn;
-			if (
-				run &&
-				agent.nameSupplied === undefined &&
-				!asked.has(askedKey(agent.id, run)) &&
-				!failing.has(run.backendProfileId)
-			) {
-				return { agentId: agent.id, run };
+			if (!run || agent.nameSupplied !== undefined) continue;
+			const key = askedKey(agent.id, run);
+			if (asked.has(key)) continue;
+			waiting.add(key);
+			if (!next && (failing.get(key)?.dueAtMs ?? now) <= now) {
+				next = { agentId: agent.id, run };
 			}
 		}
-		return undefined;
+		for (const key of failing.keys()) {
+			if (!waiting.has(key)) failing.delete(key);
+		}
+		return next;
+	};
+
+	/** Wake for the earliest Agent whose retry is due. */
+	const scheduleRetry = () => {
+		if (retry !== undefined) deps.clearTimeout(retry);
+		retry = undefined;
+		if (failing.size === 0) return;
+		const due = Math.min(
+			...Array.from(failing.values(), (entry) => entry.dueAtMs),
+		);
+		retry = deps.setTimeout(
+			() => {
+				retry = undefined;
+				read();
+			},
+			Math.max(0, due - deps.now()),
+		);
 	};
 
 	const read = () => {
 		if (disposed || reading) return;
 		const next = nextRun();
-		if (!next) return;
+		if (!next) {
+			scheduleRetry();
+			return;
+		}
+		const key = askedKey(next.agentId, next.run);
 		reading = true;
 		void Promise.resolve()
 			.then(() => deps.readNameSupplied(next.run))
 			.then(
 				(supplied) => {
-					asked.add(askedKey(next.agentId, next.run));
+					asked.add(key);
+					failing.delete(key);
 					if (supplied !== undefined && !disposed) {
 						deps.record(next.agentId, next.run, supplied);
 					}
 				},
 				() => {
-					failing.add(next.run.backendProfileId);
-					retry ??= deps.setTimeout(() => {
-						retry = undefined;
-						failing.clear();
-						read();
-					}, AGENT_RUN_NAME_RETRY_MS);
+					const failures = (failing.get(key)?.failures ?? 0) + 1;
+					failing.set(key, {
+						failures,
+						dueAtMs:
+							deps.now() +
+							Math.min(
+								AGENT_RUN_NAME_RETRY_MS * 2 ** (failures - 1),
+								AGENT_RUN_NAME_MAX_RETRY_MS,
+							),
+					});
 				},
 			)
 			.finally(() => {

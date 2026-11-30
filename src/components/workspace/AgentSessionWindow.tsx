@@ -1,4 +1,5 @@
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -9,7 +10,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import { PanelStatus } from "@/components/common/PanelStatus";
@@ -26,12 +26,6 @@ import {
   windowChromeDragHandler,
 } from "@/components/workspace/SecondaryWindowShell";
 import { WindowKeepOnTopToggle } from "@/components/workspace/WindowKeepOnTopToggle";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
-import { agentTitle } from "@/lib/agents/agentTitle";
-import {
-  conversationPresentationRevision,
-  subscribeConversationPresentation,
-} from "@/lib/agents/chat/conversationPresentationState";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { t } from "@/lib/i18n";
 import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload";
@@ -115,21 +109,11 @@ export function AgentSessionWindowRoot({
     state.agents.find((candidate) => candidate.id === agentId),
   );
   const agent = agentOverride ?? storedAgent;
+  // The pane header's title authority, for the heading and the native title.
+  const title = useAgentTitle(agent);
   // Shared secondary-window boot (dark class, language, keyboard focus,
-  // store sync) — the native title follows the agent name too.
-  const lang = useSecondaryWindowBoot(
-    agent ? `Dure — ${agentDisplayName(agent)}` : "Dure",
-  );
-  // The pane header's title authority; provider conversation titles live
-  // outside the store, so a new one re-renders the heading.
-  useSyncExternalStore(
-    subscribeConversationPresentation,
-    conversationPresentationRevision,
-    conversationPresentationRevision,
-  );
-  const title = useStore((state) =>
-    agent ? agentTitle(agent, state) : undefined,
-  );
+  // store sync) — the native title follows the agent's title too.
+  const lang = useSecondaryWindowBoot(title ? `Dure — ${title}` : "Dure");
   const target = agent ? agentSessionWindowTarget(agent) : undefined;
   const targetKey = agentSessionWindowTargetKey(target);
   const binding = target?.kind === "terminal" ? target.binding : undefined;

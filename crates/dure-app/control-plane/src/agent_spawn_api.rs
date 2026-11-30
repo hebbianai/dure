@@ -1260,14 +1260,11 @@ mod tests {
                 .any(|capability| capability == "agent_spawn.agent_name_supplied.v1")
         );
 
-        // The fact is recorded once: the same key without it is a different
-        // Run, so a retry can't drop it.
-        let mut unnamed = named;
-        unnamed.agent_name_supplied = false;
-        assert_eq!(
-            preview_with(unnamed, 2).await.unwrap_err(),
-            "agent_spawn_idempotency_conflict"
-        );
+        // A retry that doesn't record it, as an older CLI's, replays the
+        // recorded plan, so the fact stays.
+        let mut unrecorded = named;
+        unrecorded.agent_name_supplied = false;
+        assert_eq!(preview_with(unrecorded, 2).await.unwrap(), receipt);
 
         // A Run without the fact, as every Run started before it: a name
         // Dure made up ends in its key's digest, and the app's Add Agent names
@@ -1292,6 +1289,68 @@ mod tests {
                 "{name} under {key}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_plan_recorded_before_the_name_fact_replays_for_a_retry_that_records_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let (store, providers) = (&store, &providers);
+        let preview_with = move |request, sequence| {
+            preview(
+                store,
+                providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                request,
+                sequence,
+            )
+        };
+
+        // A named Run planned before this build, retried with the same
+        // --name, and an older `dure runs resume` whose Apply line passes its
+        // made-up name on as --name.
+        let resume_key = "resume-0a1b2c3d4e5f";
+        for (sequence, (key, name)) in [
+            ("lead-auth-request", "lead-auth".to_owned()),
+            (
+                resume_key,
+                agent_name::made_up_agent_name("codex-resume", resume_key),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sequence = 1 + 2 * sequence as i64;
+            let mut legacy = request(&name);
+            legacy.idempotency_key = key.into();
+            let receipt = preview_with(legacy.clone(), sequence).await.unwrap();
+            assert!(!receipt.plan.request.agent_name_supplied);
+            let mut retry = legacy;
+            retry.agent_name_supplied = true;
+            assert_eq!(
+                preview_with(retry, sequence + 1).await.unwrap(),
+                receipt,
+                "{name}"
+            );
+        }
+
+        // A plan that records the fact still refuses a retry whose made-up
+        // name shows it wasn't given.
+        let key = "run-0a1b2c3d4e5f";
+        let mut recorded = request(&agent_name::made_up_agent_name("codex", key));
+        recorded.idempotency_key = key.into();
+        recorded.agent_name_supplied = true;
+        preview_with(recorded.clone(), 5).await.unwrap();
+        recorded.agent_name_supplied = false;
+        assert_eq!(
+            preview_with(recorded, 6).await.unwrap_err(),
+            "agent_spawn_idempotency_conflict"
+        );
     }
 
     #[tokio::test]

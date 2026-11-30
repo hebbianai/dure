@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { AgentCanonicalSpawnV1 } from "@/lib/agents/agentCanonicalSpawn";
 import {
+	AGENT_RUN_NAME_MAX_RETRY_MS,
 	AGENT_RUN_NAME_RETRY_MS,
 	type AgentRunNameRuntimeDependencies,
 	installAgentRunNameRuntime,
@@ -31,8 +32,13 @@ function harness(
 	answer: (spawn: AgentCanonicalSpawnV1) => Promise<boolean | undefined>,
 ) {
 	let agents = initial;
+	let clock = 0;
 	const listeners = new Set<() => void>();
-	const timers: Array<() => void> = [];
+	const timers: Array<{
+		listener: () => void;
+		delayMs: number;
+		cleared: boolean;
+	}> = [];
 	const reads: string[] = [];
 	const deps: AgentRunNameRuntimeDependencies = {
 		readAgents: () => agents,
@@ -53,18 +59,35 @@ function harness(
 			);
 			for (const listener of listeners) listener();
 		},
+		now: () => clock,
 		setTimeout: (listener, delayMs) => {
-			expect(delayMs).toBe(AGENT_RUN_NAME_RETRY_MS);
-			timers.push(listener);
+			timers.push({ listener, delayMs, cleared: false });
 			return timers.length as unknown as ReturnType<typeof setTimeout>;
 		},
-		clearTimeout: vi.fn(),
+		clearTimeout: (timer) => {
+			timers[(timer as unknown as number) - 1].cleared = true;
+		},
 	};
 	return {
 		deps,
 		reads,
 		timers,
 		agents: () => agents,
+		/** The retry the runtime waits on now, if any. */
+		pendingRetry: () => {
+			const pending = timers.filter((timer) => !timer.cleared);
+			return pending[pending.length - 1];
+		},
+		/** Let the pending retry's delay pass and fire it. */
+		async elapse() {
+			const open = timers.filter((timer) => !timer.cleared);
+			const pending = open[open.length - 1];
+			if (!pending) throw new Error("No retry is pending");
+			pending.cleared = true;
+			clock += pending.delayMs;
+			pending.listener();
+			await settle();
+		},
 		set(next: Agent[]) {
 			agents = next;
 			for (const listener of listeners) listener();
@@ -152,16 +175,18 @@ describe("Run name facts", () => {
 		dispose();
 	});
 
-	it("leaves a failing backend alone until the retry, and reads the others meanwhile", async () => {
+	it("reads past an Agent whose read fails, and retries it on its own backoff", async () => {
 		let reachable = false;
 		const h = harness(
 			[
 				agent("remote-lead", { canonicalSpawn: run("spawn-remote", "team") }),
-				agent("remote-worker", { canonicalSpawn: run("spawn-worker", "team") }),
+				agent("remote-worker", {
+					canonicalSpawn: run("spawn-worker", "team"),
+				}),
 				agent("local-lead", { canonicalSpawn: run("spawn-local") }),
 			],
 			async (spawn) => {
-				if (spawn.backendProfileId === "team" && !reachable) {
+				if (spawn.operationId === "spawn-remote" && !reachable) {
 					throw new Error("unreachable");
 				}
 				return true;
@@ -169,19 +194,50 @@ describe("Run name facts", () => {
 		);
 		const dispose = installAgentRunNameRuntime(h.deps);
 		await settle();
-		expect(h.reads).toEqual(["spawn-remote", "spawn-local"]);
-		expect(h.timers).toHaveLength(1);
+		// The failing Agent blocks no other, on its backend or another.
+		expect(h.reads).toEqual(["spawn-remote", "spawn-worker", "spawn-local"]);
+		expect(h.agents().map((entry) => entry.nameSupplied)).toEqual([
+			undefined,
+			true,
+			true,
+		]);
+
+		// Each failure in a row doubles its wait, up to the cap.
+		const waits: number[] = [];
+		for (let failure = 0; failure < 7; failure += 1) {
+			waits.push(h.pendingRetry()?.delayMs ?? -1);
+			await h.elapse();
+		}
+		expect(waits).toEqual([
+			AGENT_RUN_NAME_RETRY_MS,
+			2 * AGENT_RUN_NAME_RETRY_MS,
+			4 * AGENT_RUN_NAME_RETRY_MS,
+			8 * AGENT_RUN_NAME_RETRY_MS,
+			16 * AGENT_RUN_NAME_RETRY_MS,
+			AGENT_RUN_NAME_MAX_RETRY_MS,
+			AGENT_RUN_NAME_MAX_RETRY_MS,
+		]);
 
 		reachable = true;
-		h.timers[0]();
+		await h.elapse();
+		expect(h.agents()[0].nameSupplied).toBe(true);
+		expect(h.pendingRetry()).toBeUndefined();
+		dispose();
+	});
+
+	it("stops retrying an Agent that no longer waits for its fact", async () => {
+		const h = harness(
+			[agent("remote-lead", { canonicalSpawn: run("spawn-remote", "team") })],
+			async () => {
+				throw new Error("unreachable");
+			},
+		);
+		const dispose = installAgentRunNameRuntime(h.deps);
 		await settle();
-		expect(h.reads).toEqual([
-			"spawn-remote",
-			"spawn-local",
-			"spawn-remote",
-			"spawn-worker",
-		]);
-		expect(h.agents().every((entry) => entry.nameSupplied === true)).toBe(true);
+		expect(h.pendingRetry()).toBeDefined();
+		h.set([]);
+		await settle();
+		expect(h.pendingRetry()).toBeUndefined();
 		dispose();
 	});
 

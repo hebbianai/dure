@@ -150,9 +150,11 @@ function titleFacts(started: Started) {
 							?.querySelector("span.truncate.text-foreground")
 							?.textContent?.trim() ?? null,
 					workText: workRow?.textContent?.trim() ?? null,
+					// The row's title line (SpacesRows); `data-row-line` marks
+					// its trailing column.
 					spaces:
 						spacesRow
-							?.querySelector('[data-row-line="title"]')
+							?.querySelector(".font-normal.text-sidebar-foreground")
 							?.textContent?.trim() ?? null,
 					largeWindow: agent ? agentTitle(agent, state) : null,
 				},

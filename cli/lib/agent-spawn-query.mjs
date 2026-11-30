@@ -1161,6 +1161,9 @@ function previewRequestMatches(plan, expectedRequest) {
             : actual.permissionMode,
   };
   delete expected.permissionOverride;
+  // A plan recorded before the backend recorded agentNameSupplied replays
+  // without it: its key and name, matched here, say the same.
+  if (actual.agentNameSupplied === undefined) delete expected.agentNameSupplied;
   if (expected.worktree?.kind === "existing_checkout" && actual.worktree?.kind === "existing_checkout") {
     if (JSON.stringify(canonicalJson(expected.worktree.reference)) !==
         JSON.stringify(canonicalJson(selectedCheckoutReference(actual.worktree)))) return false;

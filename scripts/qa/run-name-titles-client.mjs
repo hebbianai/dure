@@ -29,15 +29,18 @@ const environment = { ...process.env };
 delete environment.HMUX_SESSION_ID;
 delete environment.HMUX_WORKSPACE_ID;
 const transcript = [];
-function cli(args) {
+/** `accept` decides a nonzero exit: a Run whose fake provider stops at its
+ * folder-trust prompt exits 1 with a started Run and an open pane. */
+function cli(args, accept = () => false) {
   const result = spawnSync(process.execPath, [cliPath, ...args], {
     cwd: home, env: environment, encoding: "utf8", timeout: 240_000, maxBuffer: 4 * 1024 * 1024,
   });
   if (result.error) throw result.error;
   transcript.push({ args, code: result.status, stdout: result.stdout.slice(0, 4000), stderr: result.stderr.slice(0, 2000) });
   writeFileSync(join(evidence, "run-name-titles-transcript.json"), JSON.stringify(transcript, null, 2));
-  assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}\n${result.stdout}`);
-  return JSON.parse(result.stdout);
+  const output = result.stdout.trim() ? JSON.parse(result.stdout) : undefined;
+  assert.ok(result.status === 0 || accept(output), `${args.join(" ")}: ${result.stderr}\n${result.stdout}`);
+  return output;
 }
 
 function receipt(phase, timeoutMs = 300_000) {
@@ -60,7 +63,8 @@ cli(["client", "project", "add", repo, "--space-id", space, "--register-backend"
 const agentIds = {};
 for (const [given, naming] of [...LEADS.map((lead) => [lead, ["--name", lead]]), ["made-up", []]]) {
   const run = cli(["run", ...naming, "--provider", "claude", "--runtime", "terminal", "--path", repo,
-    "--space", space, "--no-parent", "--json", "ok"]);
+    "--space", space, "--no-parent", "--json", "ok"],
+  (output) => output?.summary?.startupGate === "workspace_trust" && output.presentation?.state === "opened");
   agentIds[given] = run.summary.agentId;
   assert.ok(agentIds[given], `dure run ${given} reported its Agent`);
   assert.equal(run.receipt.plan.request.agentNameSupplied, given === "made-up" ? undefined : true,
