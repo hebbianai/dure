@@ -3,7 +3,6 @@ export const app: Record<string, string> = {
 	"app.quit.message": "所有 Dure 窗口都将关闭。托管会话将继续运行。",
 	"app.quit.confirm": "退出",
 	"app.quit.cancel": "取消",
-	"app.confirm.removeNamed": "移除“{name}”？",
 	"app.errorReport.copied": "已复制诊断报告。",
 	"app.errorReport.copyDiagnostics": "复制诊断信息",
 	"app.errorReport.copyFailed": "无法复制诊断报告：{error}",

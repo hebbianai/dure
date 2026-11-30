@@ -3,7 +3,6 @@ export const app: Record<string, string> = {
 	"app.quit.message": "Toutes les fenêtres de Dure seront fermées. Les sessions gérées continueront de fonctionner.",
 	"app.quit.confirm": "Quitter",
 	"app.quit.cancel": "Annuler",
-	"app.confirm.removeNamed": "Supprimer '{name}' ?",
 	"app.errorReport.copied": "Rapport de diagnostic copié.",
 	"app.errorReport.copyDiagnostics": "Copier les diagnostics",
 	"app.errorReport.copyFailed": "Impossible de copier le rapport de diagnostic : {error}",

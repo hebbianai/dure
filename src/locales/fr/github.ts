@@ -17,7 +17,6 @@ export const github: Record<string, string> = {
 	"github.workspace.filter.mine": "Les miens",
 	"github.workspace.filter.needsReview": "À relire",
 	"github.workspace.filter.all": "Tous",
-	"github.workspace.filter.label": "Filtre",
 	"github.workspace.toolbar.navigation": "Vue et dépôt",
 	"github.workspace.toolbar.query": "Recherche et filtres",
 	"github.workspace.repository": "Dépôt",

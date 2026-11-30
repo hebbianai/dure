@@ -1,6 +1,4 @@
 export const terminal: Record<string, string> = {
-	"terminal.reconnect.rehostPending": "会话恢复尚未完成。请在电脑上完成恢复，然后重新连接。",
-	"terminal.reconnect.updateRequired": "主机变更后，请更新运行此会话的电脑上的 Dure，然后重新连接。",
 	"terminal.chrome.scrollToBottom": "滚动到底部",
 	"terminal.find.label": "在终端中查找",
 	"terminal.find.placeholder": "查找",
