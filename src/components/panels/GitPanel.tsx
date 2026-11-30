@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { GitAvailabilityNotice } from "@/components/scm/GitAvailabilityNotice";
-import { GitFailureNote } from "@/components/scm/GitFailureNote";
+import { GitFailureScreen } from "@/components/scm/GitFailureNote";
 import { useGitAvailability } from "@/components/scm/useGitAvailability";
 import type { IDockviewPanelProps } from "dockview-react";
 import {
@@ -138,42 +138,33 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
     </Button>
   );
 
-  const header = (
-    <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
-      {/* A checkout git cannot read has no branch to show, not one still loading. */}
-      {!unreadable && (
-        <>
-          <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="font-mono text-xs text-muted-foreground">{info?.branch || "…"}</span>
-          {!!info?.ahead && <span className="text-xs text-vcs-added">↑{info.ahead}</span>}
-          {!!info?.behind && <span className="text-xs text-vcs-modified">↓{info.behind}</span>}
-        </>
-      )}
-      <IconButton
-        className="ml-auto size-5 rounded hover:bg-accent"
-        onClick={refresh}
-        title={t("common.refresh")}
-        showTooltip={false}
-      >
-        <RefreshCw className="size-3.5" />
-      </IconButton>
-    </div>
-  );
-
-  // A checkout that is gone has nothing to fetch or commit. Refresh stays,
-  // for a folder that comes back or a host that reconnects.
+  // A checkout git cannot read has no branch to show and nothing to fetch or
+  // commit. Refresh reads it again, for a folder that comes back or a host
+  // that reconnects.
   if (unreadable) {
     return (
       <div className="flex h-full flex-col">
-        {header}
-        <GitFailureNote className="px-3 py-2" failure={unreadable} />
+        <GitFailureScreen failure={unreadable} onRefresh={refresh} />
       </div>
     );
   }
 
   return (
     <div className="flex h-full flex-col">
-      {header}
+      <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
+        <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="font-mono text-xs text-muted-foreground">{info?.branch || "…"}</span>
+        {!!info?.ahead && <span className="text-xs text-vcs-added">↑{info.ahead}</span>}
+        {!!info?.behind && <span className="text-xs text-vcs-modified">↓{info.behind}</span>}
+        <IconButton
+          className="ml-auto size-5 rounded hover:bg-accent"
+          onClick={refresh}
+          title={t("common.refresh")}
+          showTooltip={false}
+        >
+          <RefreshCw className="size-3.5" />
+        </IconButton>
+      </div>
 
       <div className="flex flex-wrap gap-1.5 border-b px-3 py-2">
         <Btn k="fetch" onClick={() => run("fetch")} icon={DownloadCloud} label="Fetch" />
