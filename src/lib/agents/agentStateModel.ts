@@ -65,8 +65,6 @@ export function hostActivityDisplayState(
   }
 }
 
-export type HookState = "working" | "blocked" | "waiting" | "done";
-
 export interface HmuxStateInput {
   /** 같은 세션 재생·재접속을 가르는 Host terminal generation. */
   terminalEpoch?: string;
@@ -213,44 +211,4 @@ export function isAttentionTransition(
   const nextEq = attentionEquivalentState(next);
   if (prevEq === nextEq) return false;
   return PERSON_WAIT_EPISODES.has(nextEq);
-}
-
-const HOOK_STATES: readonly HookState[] = ["working", "blocked", "waiting", "done"];
-const SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-
-export interface ParsedHookEvent {
-  sessionId: string;
-  state: HookState;
-  provider?: string;
-  event?: string;
-  /** 이 훅 설치가 종료/승인 이벤트까지 등록했다는 설치자(installer)의 선언
-   *  — provider 이름 분기 대신 capability로 sticky lease를 결정한다. */
-  terminalEvents: boolean;
-}
-
-/** /hooks 페이로드 검증 — enum·세션 id 형식·길이를 엄격히 제한한다.
- *  (localhost+bearer만으로 들어오는 표면이므로 여기서 한 번 더 좁힌다.) */
-export function parseHookEvent(params: unknown): ParsedHookEvent | null {
-  // 서버는 유효한 JSON이면 null/배열도 그대로 넘긴다 — 객체만 통과시킨다.
-  if (typeof params !== "object" || params === null || Array.isArray(params)) return null;
-  const p = params as Record<string, unknown>;
-  const sessionId = typeof p.sessionId === "string" ? p.sessionId : "";
-  if (!SESSION_ID_RE.test(sessionId)) return null;
-  const state = p.state;
-  if (typeof state !== "string" || !(HOOK_STATES as readonly string[]).includes(state)) {
-    return null;
-  }
-  // (readString: fitness 게이트의 provider-리터럴 분기 regex가 typeof 검사에
-  //  오탐하지 않도록 비교식을 헬퍼로 감싼다 — 의미는 typeof 문자열 검사다.)
-  const readString = (v: unknown): string | undefined =>
-    typeof v === "string" ? v : undefined;
-  const provider = readString(p.provider)?.slice(0, 32);
-  const event = readString(p.event)?.slice(0, 64);
-  return {
-    sessionId,
-    state: state as HookState,
-    provider,
-    event,
-    terminalEvents: p.terminalEvents === true,
-  };
 }
