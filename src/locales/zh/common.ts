@@ -28,7 +28,6 @@ export const common: Record<string, string> = {
 	"common.commit": "提交",
 	"common.conflict": "冲突",
 	"common.connected": "已连接",
-	"common.disconnected": "已断开",
 	"common.connecting": "正在连接",
 	"common.continueInNewPane": "在新窗格中继续",
 	"common.conversationFork": "分叉对话",

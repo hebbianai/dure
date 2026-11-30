@@ -36,7 +36,6 @@ export const ssh: Record<string, string> = {
 	"ssh.projectBrowser.empty": "Vazio",
 	"ssh.projectBrowser.hint": "A lista é atualizada em tempo real conforme você digita um caminho. Clique em uma pasta para entrar nela ou escolha a pasta a abrir.",
 	"ssh.projectBrowser.openFolder": "Abrir esta pasta como projeto",
-	"ssh.projectBrowser.openPathFailed": "Não é possível abrir o caminho",
 	"ssh.projectBrowser.parentFolder": "Pasta superior",
 	"ssh.projectBrowser.pathPlaceholder": "/home/user/projects (↓ para selecionar da lista)",
 	"ssh.projectBrowser.sessionPersistenceNote": "As sessões remotas são mantidas, então seu ambiente de trabalho é preservado mesmo fechando e abrindo o notebook novamente.",
@@ -50,6 +49,4 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmLabel": "Remover",
 	"ssh.removeHost.failedTitle": "Falha ao remover o host SSH",
 	"ssh.removeHost.keepsRemoteData": "Pastas remotas e worktrees não são excluídas.",
-	"ssh.section.collapse": "Recolher seção",
-	"ssh.section.expand": "Expandir seção",
 };

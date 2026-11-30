@@ -36,7 +36,6 @@ export const ssh: Record<string, string> = {
 	"ssh.projectBrowser.empty": "空",
 	"ssh.projectBrowser.hint": "パスを入力すると一覧がリアルタイムに更新されます。フォルダをクリックして移動するか、開くフォルダを選択してください。",
 	"ssh.projectBrowser.openFolder": "このフォルダをプロジェクトとして開く",
-	"ssh.projectBrowser.openPathFailed": "パスを開けません",
 	"ssh.projectBrowser.parentFolder": "親フォルダ",
 	"ssh.projectBrowser.pathPlaceholder": "/home/user/projects（↓ でリストから選択）",
 	"ssh.projectBrowser.sessionPersistenceNote": "リモートセッションは維持されるため、ノート PC を閉じて開いても作業環境が保持されます。",
@@ -50,6 +49,4 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmLabel": "削除",
 	"ssh.removeHost.failedTitle": "SSH ホストの削除に失敗しました",
 	"ssh.removeHost.keepsRemoteData": "リモートフォルダとワークツリーは削除されません。",
-	"ssh.section.collapse": "セクションを折りたたむ",
-	"ssh.section.expand": "セクションを展開",
 };

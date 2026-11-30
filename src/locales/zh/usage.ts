@@ -88,7 +88,6 @@ export const usage: Record<string, string> = {
 	"usage.source.refreshFailedSessionRecord": "刷新失败 · 最近会话记录",
 	"usage.source.sessionRecord": "最近会话记录",
 	"usage.source.statusLine": "通过 statusLine 实测",
-	"usage.source.statusLineCaptured": "通过 statusLine 实测 · {ago}前采集",
 	"usage.source.statusLineCapturedDetail": "statusLine 实测 · {ago}前采集 — 之后的用量将在下一次 Claude 响应中体现",
 	"usage.stats.sessionsTurns": "{s} 个会话 · {t} 轮",
 	"usage.status.checkFailed": "无法检查使用量",

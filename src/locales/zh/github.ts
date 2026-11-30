@@ -17,7 +17,6 @@ export const github: Record<string, string> = {
 	"github.workspace.filter.mine": "我的",
 	"github.workspace.filter.needsReview": "待审阅",
 	"github.workspace.filter.all": "全部",
-	"github.workspace.filter.label": "筛选",
 	"github.workspace.toolbar.navigation": "视图和仓库",
 	"github.workspace.toolbar.query": "搜索和筛选",
 	"github.workspace.repository": "仓库",

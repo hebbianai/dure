@@ -36,7 +36,6 @@ export const ssh: Record<string, string> = {
 	"ssh.projectBrowser.empty": "비어 있음",
 	"ssh.projectBrowser.hint": "경로를 입력하면 실시간으로 목록이 갱신됩니다. 폴더를 클릭해 들어가거나 열 폴더를 고르세요.",
 	"ssh.projectBrowser.openFolder": "이 폴더를 프로젝트로 열기",
-	"ssh.projectBrowser.openPathFailed": "경로를 열 수 없습니다",
 	"ssh.projectBrowser.parentFolder": "상위 폴더",
 	"ssh.projectBrowser.pathPlaceholder": "/home/user/projects (↓ 로 목록 선택)",
 	"ssh.projectBrowser.sessionPersistenceNote": "원격 세션이 유지되어, 노트북을 닫았다 열어도 작업 환경이 보존됩니다.",
@@ -50,6 +49,4 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmLabel": "제거",
 	"ssh.removeHost.failedTitle": "SSH 호스트 제거 실패",
 	"ssh.removeHost.keepsRemoteData": "원격 폴더와 워크트리는 삭제하지 않습니다.",
-	"ssh.section.collapse": "구획 접기",
-	"ssh.section.expand": "구획 펼치기",
 };

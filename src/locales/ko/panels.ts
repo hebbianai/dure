@@ -112,8 +112,6 @@ export const panels: Record<string, string> = {
 	"panels.browser.closeBrowser": "브라우저 종료",
 	"panels.browser.closeConfirmation":
 		"이 브라우저와 모든 페이지를 종료할까요? 저장하지 않은 변경 사항은 사라질 수 있습니다.",
-	"panels.browser.chooseBrowserHint":
-		"브라우저를 열거나 실행 중인 브라우저에 연결하세요.",
 	"panels.browser.releaseFailed":
 		"브라우저 입력 해제를 확인하지 못했습니다. 다시 연결해 브라우저 상태를 확인한 뒤 계속하세요.",
 	"panels.agent.toolbar.control.conversationHistory": "대화 히스토리",
@@ -127,12 +125,9 @@ export const panels: Record<string, string> = {
 	"panels.agent.window.openDiff": "변경사항 diff를 새 창에서 보기",
 	"panels.agent.window.openSourceControl": "소스 제어를 새 창에서 보기",
 	"panels.browser.forward": "앞으로",
-	"panels.browser.openExternal": "외부 브라우저로 열기 (임베드 차단 사이트용)",
 	"panels.browser.pickElement": "요소 집기",
 	"panels.browser.pickInstructions":
 		"요소를 클릭해 캡처하세요. Enter는 포커스된 요소를 캡처하고 Esc는 취소합니다.",
-	"panels.browser.pickElementHint": "요소 집기 — 이 페이지를 창으로 열어 에이전트에 보냅니다",
-	"panels.browser.pickLocalhostOnly": "localhost 페이지에서만 집을 수 있어요",
 	"panels.diff.allFiles": "전체 파일 ({n})",
 	"panels.diff.comments.addAtLine": "L{n}에 추가",
 	"panels.diff.comments.anchorHint": "커서가 있는 diff 라인에 앵커해서 추가 (라인 인용 포함)",
