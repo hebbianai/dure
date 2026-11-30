@@ -3,7 +3,7 @@ import { collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { defaultAgentRunName, resolveAgentRunAccount } from "./agent-run.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
-import { rehostCommandLine } from "./managed-rehost-preview.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
@@ -15,9 +15,11 @@ export const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_co
  * unchanged: the conversation reaches the provider's resume launch and the Hmux
  * create as its single-writer identity, so a conversation another live session
  * holds is refused there and that session is never stopped. The terminal
- * surface is pinned because only the Hmux create takes that reservation. */
+ * surface is pinned because only the Hmux create takes that reservation.
+ * It runs in the project's root folder, or in the existing linked worktree
+ * rooted at `worktreePath`: the folder the conversation started in. */
 export async function collectRunConversationResume({
-  conversationId, providerId, projectId, projectPath, agentName, account, idempotencyKey,
+  conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
   confirmRestart, backend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount,
 }) {
@@ -37,7 +39,8 @@ export async function collectRunConversationResume({
   }
   const spawn = (action, extra) => collectAgentSpawnQuery({ action, backend, requestBackend, ...extra });
   const preview = await spawn("preview", {
-    projectId, projectPath, providerId, agentName: name, worktree: { kind: "project_root" },
+    projectId, projectPath, providerId, agentName: name,
+    worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
     idempotencyKey: requestId,
   });
@@ -50,13 +53,16 @@ export async function collectRunConversationResume({
   // follow a changed directory or app account selection to another plan.
   const resolvedProject = planned.plan.request.projectId;
   const resolvedAccount = executionProfile.kind === "credential_reference" ? executionProfile.reference_id : "default";
+  const plannedWorktree = planned.plan.request.worktree;
+  const resolvedWorktree = plannedWorktree.kind === "existing_checkout" ? plannedWorktree.instance.canonicalPath : null;
   const prepared = {
     ...base, ok: true, state: "preview", agentId: planned.plan.agentId, operationId: planned.operationId,
-    projectId: resolvedProject, account: resolvedAccount,
+    projectId: resolvedProject, worktreePath: resolvedWorktree, account: resolvedAccount,
     continuation: {
       requestId,
       apply: ["runs", "resume", "--conversation", conversationId, "--provider", providerId,
-        "--project", resolvedProject, "--name", name, "--account", resolvedAccount,
+        "--project", resolvedProject, ...(resolvedWorktree === null ? [] : ["--worktree", resolvedWorktree]),
+        "--name", name, "--account", resolvedAccount,
         "--idempotency-key", requestId, "--confirm-restart", "--backend", backendId, "--json"],
       status: ["spawn", "status", "--operation-id", planned.operationId, "--backend", backendId, "--json"],
     },
@@ -91,16 +97,18 @@ export function formatRunConversationResume(report) {
   const head = `${report.providerId} conversation ${report.conversationId}: ${report.state}`;
   return [
     head,
-    ...(report.agentId ? [`Agent: ${report.agentId} (${report.agentName}) in project ${report.projectId}`] : []),
+    ...(report.agentId ? [`Agent: ${report.agentId} (${report.agentName}) in project ${report.projectId}` +
+      (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
-      "Apply starts a new terminal Agent on this conversation in the project's root folder, with account " +
+      `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
+        ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
     ] : []),
     ...(report.sessionId ? [`Session: ${report.sessionId}`, `Open: dure runs open ${report.agentId} --space <space-id>`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
     ...(report.continuation && report.state !== "completed" ? [
-      `${report.state === "preview" ? "Apply" : "Retry"}: ${rehostCommandLine(report.continuation.apply)}`,
-      `Status: ${rehostCommandLine(report.continuation.status)}`,
+      `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,
+      `Status: ${dureCommandLine(report.continuation.status)}`,
     ] : []),
   ].join("\n");
 }

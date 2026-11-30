@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
-import { rehostCommandLine, runtimeRepairCommand } from "./managed-rehost-preview.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
+import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** The backend previews and journals the move. This adapter carries the exact
@@ -61,9 +62,9 @@ export function formatAgentProjectMove(report) {
       `To: ${move.targetProject.projectId} — ${move.targetWorkspace.rootPath}`,
       `Conversation: ${report.plan.providerConversationRef}`, "Project files are preserved. This restarts an idle or stopped provider in the destination folder. Original checkout claims remain retained."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ${report.error.message ?? "Move refused"}`] : []),
-    ...(report.continuation ? [`Apply/retry: ${rehostCommandLine(report.continuation.apply)}`,
-      `Status: ${rehostCommandLine(report.continuation.status)}`,
-      `If status reports repair_required, resume in the source folder: ${rehostCommandLine(report.continuation.rollback)}`,
+    ...(report.continuation ? [`Apply/retry: ${dureCommandLine(report.continuation.apply)}`,
+      `Status: ${dureCommandLine(report.continuation.status)}`,
+      `If status reports repair_required, resume in the source folder: ${dureCommandLine(report.continuation.rollback)}`,
       "After response loss, inspect status and retain this exact plan; do not create another move."] : []),
   ].join("\n");
 }
