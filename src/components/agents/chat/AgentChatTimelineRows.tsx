@@ -93,7 +93,8 @@ function DureSendCaption({
 /** How a person's message sits: in a filled bubble, an outlined one while it
  * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
  * around a picture adds nothing. An earlier message is quieter until the
- * pointer is on it: its fill and words, never its pictures. */
+ * pointer is on it: its fill and words, never its pictures. A queued one is
+ * not settled yet, so every message still waiting keeps the queued tone. */
 const USER_BUBBLE_FRAME = {
 	sent: {
 		shape: "rounded-lg px-3 py-1.5 text-foreground",
@@ -141,12 +142,13 @@ function UserBubble({
 			? "pictures"
 			: "sent";
 	const { shape, fill, quietFill } = USER_BUBBLE_FRAME[frame];
-	const words = dimmed ? QUIET_WORDS : "";
+	const quiet = dimmed && !queued;
+	const words = quiet ? QUIET_WORDS : "";
 	return (
 		<article
 			data-selectable
 			data-frame={frame}
-			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${dimmed ? quietFill : fill}`}
+			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${quiet ? quietFill : fill}`}
 		>
 			{queued && (
 				<span className="mb-1 block text-[0.85em] text-muted-foreground">

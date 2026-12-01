@@ -1156,6 +1156,60 @@ describe("TranscriptContents", () => {
 		expect(view.getByText(t("agents.chat.streaming"))).toBeTruthy();
 	});
 
+	it("gives every message its agent still holds one tone, however early", () => {
+		const source = page();
+		const turn = { turnId: "turn-held", clientMessageId: "client-held" };
+		const row = (
+			sequence: number,
+			clientMessageId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `held-${sequence}`,
+				turnId: body.type === "message" ? turn.turnId : null,
+				clientMessageId,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		const user = (sequence: number, id: string, markdown: string) =>
+			row(sequence, id, { type: "message", role: "user", markdown });
+		const waiting = (sequence: number, id: string) =>
+			row(sequence, id, {
+				type: "provider_evidence",
+				namespace: "provider.claude",
+				kind: "prompt_state",
+				value: { state: "waiting" },
+			});
+		source.rows = [
+			user(2, turn.clientMessageId, "run the tests"),
+			user(3, "steer-1", "skip the slow ones"),
+			waiting(4, "steer-1"),
+			user(5, "steer-2", "then summarize"),
+			waiting(6, "steer-2"),
+		];
+		source.activeTurn = turn;
+		source.finalCursor = { epoch: "timeline-1", sequence: 6 };
+		const view = render(
+			<TranscriptContents
+				page={source}
+				active
+				shimmerTurn={turn}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const words = (text: string) => view.getByText(text);
+		for (const held of ["skip the slow ones", "then summarize"]) {
+			expect(words(held).closest("article")?.dataset.frame).toBe("queued");
+			expect(words(held).className).not.toContain("opacity-60");
+		}
+		// The turn's own message was taken up, so it is an earlier one.
+		expect(words("run the tests").className).toContain("opacity-60");
+	});
+
 	it("shows elapsed time since the live turn's user message while active", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(95_000);
