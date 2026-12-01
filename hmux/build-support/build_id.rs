@@ -47,6 +47,8 @@ fn rerun_if_sources_change() {
         "../hmux-runtime-contract/Cargo.toml",
         "../../../crates/hebbian-process-sampler/src",
         "../../../crates/hebbian-process-sampler/Cargo.toml",
+        "../../../crates/hebbian-process-sampler/agent-provider/src",
+        "../../../crates/hebbian-process-sampler/agent-provider/Cargo.toml",
         "../../Cargo.toml",
         "../../Cargo.lock",
         "../../build-support/build_id.rs",

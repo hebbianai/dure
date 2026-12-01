@@ -3,63 +3,50 @@ import { describe, expect, it } from "vitest";
 import { providerFromCommand } from "@/lib/agents/providers";
 import { PROVIDERS, type Provider } from "@/types";
 
-const SAMPLER_SOURCE = "crates/hebbian-process-sampler/src/lib.rs";
+/** The executables the process sampler looks for, by provider id. The
+ *  sampler's own table is held to the same vector by a Rust test, so the app
+ *  never sees an agent it cannot name, nor names one the sampler never finds. */
+const SAMPLER_EXECUTABLES = "crates/hebbian-process-sampler/testdata/agent-executables-v1.json";
 
-/** 프로세스 샘플러(로컬·원격 공통)가 프로세스 트리에서 찾는 실행 파일 목록.
- *  샘플러는 프로바이더 id를, 명령줄 경로에서는 실행 파일 이름을 넘겨주는데 앱이
- *  둘 다 매핑해야 한다 — 목록이 어긋나면 에이전트를 켜도 로고가 안 뜬다. */
-function samplerBinaries(): string[] {
-  const source = readFileSync(SAMPLER_SOURCE, "utf8");
-  const block = source.match(/const AGENT_BINARIES: &\[AgentBinary\] = &\[([\s\S]*?)\];/)?.[1];
-  if (!block) throw new Error(`AGENT_BINARIES를 ${SAMPLER_SOURCE}에서 찾지 못했습니다`);
-  // `binary_with(..., "acli", "rovodev")`의 세 번째 인자는 명령줄에서 함께 있어야 하는
-  // 토큰일 뿐 프로세스 이름이 아니다 — 실행 파일 이름(두 번째 인자)만 뽑는다.
-  const entries = [...block.matchAll(/binary(?:_with)?\(\s*AgentProvider::\w+\s*,\s*"([^"]+)"/g)];
-  if (entries.length === 0) throw new Error(`AGENT_BINARIES 항목을 해석하지 못했습니다`);
-  return entries.map((m) => m[1]);
+function samplerExecutables(): Record<string, string[]> {
+  const vector = JSON.parse(readFileSync(SAMPLER_EXECUTABLES, "utf8")) as {
+    schemaVersion: number;
+    providers: Record<string, string[]>;
+  };
+  expect(vector.schemaVersion).toBe(1);
+  return vector.providers;
 }
 
-/** 샘플러가 프레임에 싣는 프로바이더 id (`AgentProvider::as_str`). */
-function samplerProviderIds(): string[] {
-  const source = readFileSync(SAMPLER_SOURCE, "utf8");
-  const block = source.match(/pub fn as_str\(self\) -> &'static str \{([\s\S]*?)\n {4}\}/)?.[1];
-  if (!block) throw new Error(`as_str 매핑을 ${SAMPLER_SOURCE}에서 찾지 못했습니다`);
-  return [...block.matchAll(/=> "([^"]+)"/g)].map((m) => m[1]);
+/** What the app recognises for one provider: its launch command's first word
+ *  plus `detectNames`. */
+function appExecutables(provider: Provider): string[] {
+  const spec = PROVIDERS[provider];
+  return [...new Set([spec.cmd.split(" ")[0], ...(spec.detectNames ?? [])])].sort();
 }
 
-/** 앱이 아는 실행 파일 이름 — 실행 명령의 첫 낱말 + 추가 감지 이름. */
-function appBinaries(): { provider: Provider; name: string }[] {
-  return (Object.keys(PROVIDERS) as Provider[]).flatMap((provider) => {
-    const spec = PROVIDERS[provider];
-    return [spec.cmd.split(" ")[0], ...(spec.detectNames ?? [])].map((name) => ({
-      provider,
-      name,
-    }));
-  });
-}
-
-describe("프로세스 이름 → 프로바이더", () => {
-  it("샘플러가 찾는 실행 파일은 전부 프로바이더로 매핑된다", () => {
-    const unmapped = samplerBinaries().filter((name) => !providerFromCommand(name));
-    expect(unmapped).toEqual([]);
+describe("process name to provider", () => {
+  it("knows the same providers and executables as the sampler", () => {
+    const app = Object.fromEntries(
+      (Object.keys(PROVIDERS) as Provider[]).map((provider) => [provider, appExecutables(provider)]),
+    );
+    const sampler = Object.fromEntries(
+      Object.entries(samplerExecutables()).map(([provider, names]) => [provider, [...names].sort()]),
+    );
+    expect(app).toEqual(sampler);
   });
 
-  it("샘플러가 프레임에 싣는 프로바이더 id도 전부 매핑된다", () => {
-    const unmapped = samplerProviderIds().filter((id) => !providerFromCommand(id));
-    expect(unmapped).toEqual([]);
+  it("maps every sampled executable and provider id to that provider", () => {
+    for (const [provider, names] of Object.entries(samplerExecutables())) {
+      expect(providerFromCommand(provider), provider).toBe(provider);
+      for (const name of names) {
+        expect(providerFromCommand(name), name).toBe(provider);
+      }
+    }
   });
 
-  it("앱이 아는 실행 파일은 샘플러도 찾을 수 있다", () => {
-    // codex는 보조 실행 파일(codex-*)까지 잡으려고 샘플러가 접두사로 따로 처리한다.
-    const sampler = new Set([...samplerBinaries(), "codex"]);
-    const missing = appBinaries()
-      .filter(({ name }) => !sampler.has(name))
-      .map(({ provider, name }) => `${provider}:${name}`);
-    expect(missing).toEqual([]);
-  });
-
-  it("문서에서 확인한 실행 파일 이름으로 매핑된다", () => {
-    // 패키지 이름과 실행 파일이 다른 것들 — 여기서 틀리면 감지가 통째로 빗나간다.
+  it("maps the executable names confirmed in each CLI's documentation", () => {
+    // The package name and the executable differ for these; a mistake here
+    // misses detection entirely.
     expect(providerFromCommand("agy")).toBe("antigravity");
     expect(providerFromCommand("kilo")).toBe("kilocode");
     expect(providerFromCommand("omp")).toBe("oh-my-pi");
@@ -72,11 +59,11 @@ describe("프로세스 이름 → 프로바이더", () => {
     expect(PROVIDERS.kiro.cmd).toBe("kiro-cli");
   });
 
-  it("절대경로로 와도 파일명만 본다", () => {
+  it("reads only the file name of an absolute path", () => {
     expect(providerFromCommand("/opt/homebrew/bin/opencode")).toBe("opencode");
   });
 
-  it("셸이나 모르는 프로세스는 매핑하지 않는다", () => {
+  it("does not map shells or unknown processes", () => {
     expect(providerFromCommand("zsh")).toBeNull();
     expect(providerFromCommand("ssh")).toBeNull();
     expect(providerFromCommand("")).toBeNull();

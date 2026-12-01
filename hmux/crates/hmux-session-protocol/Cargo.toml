@@ -9,5 +9,6 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+hebbian-agent-provider = { path = "../../../crates/hebbian-process-sampler/agent-provider" }
 serde.workspace = true
 serde_json.workspace = true

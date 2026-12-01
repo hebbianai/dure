@@ -7,10 +7,19 @@ license = "Apache-2.0"
 publish = false
 description = "Host-local shared process sampler for Hebbian terminal runtimes"
 
+# The provider identity lives beside the sampler that detects agents, in its
+# own cross-platform crate, so the session protocol can link it on every
+# client without this Unix-only crate.
+[workspace]
+members = ["agent-provider"]
+
 [dependencies]
 fs2 = "0.4"
+hebbian-agent-provider = { path = "agent-provider" }
 hebbian-bounded-process = { path = "../hebbian-bounded-process" }
 libc = "0.2"
 
 [dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tempfile = "3"
