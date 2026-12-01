@@ -8,7 +8,8 @@ import {
   collectAgentSpawnQuery,
   readRunConversation,
 } from "../cli/lib/agent-spawn-query.mjs";
-import { callerParent, callerSessionParent, resolveRunParent } from "../cli/lib/run-parent.mjs";
+import { callerSession } from "../cli/lib/contracts/caller-session.mjs";
+import { callerParent, resolveRunParent } from "../cli/lib/run-parent.mjs";
 import {
   AGENT_SPAWN_CHILDREN_CAPABILITY,
   classifyChild,
@@ -54,7 +55,7 @@ function registry(agents) {
 
 describe("dure run records its parent", () => {
   it("records the calling agent's exact Session on the local backend", () => {
-    expect(callerSessionParent(CALLER_ENV)).toEqual(PARENT);
+    expect(callerSession(CALLER_ENV)).toEqual(PARENT);
     expect(resolveRunParent({ environment: CALLER_ENV, backend: backend() }))
       .toEqual({ parent: { session: PARENT }, source: "caller_session" });
   });

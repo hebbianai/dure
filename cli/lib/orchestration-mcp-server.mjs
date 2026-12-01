@@ -10,6 +10,7 @@ import {
   requestOrchestration,
 } from "./orchestration-client.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
+import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
@@ -153,7 +154,7 @@ const tools = [
         },
         sender: {
           description:
-            'Only Messages from one sender, as an inbox digest names it: {"agent": id} for the Agent Dure resolved, {"label": text} for a label alone, or "unknown". Neither is an authenticated identity. Cannot be combined with acknowledgement.',
+            'Only Messages, and answers to your Decisions, from one sender, as an inbox digest names it: {"agent": id} for the Agent Dure resolved, {"label": text} for a label alone, or "unknown". Neither is an authenticated identity. Cannot be combined with acknowledgement.',
           oneOf: [
             { type: "string", enum: ["unknown"] },
             {
@@ -660,7 +661,11 @@ export async function handleMcpRequest(
     method === "dispatch.complete"
       ? parseNextWorkCandidates(input.nextWorkCandidates)
       : undefined;
-  const request = createOrchestrationRequest({ method, body: input.body });
+  const request = withSenderClaim(
+    createOrchestrationRequest({ method, body: input.body }),
+    endpoint,
+    environment,
+  );
   const receipt = await withBackendRejectionDetails(() =>
     (dependencies.request ?? requestOrchestration)(endpoint, request, {
       authorization: environment.DURE_ORCHESTRATION_AUTHORIZATION,

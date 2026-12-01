@@ -1,5 +1,6 @@
 import { selectAgents } from "./client-registry.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
+import { callerSession } from "./contracts/caller-session.mjs";
 import {
   AGENT_SPAWN_PARENT_AGENT_CAPABILITY,
   AGENT_SPAWN_PARENT_CLAIM_CAPABILITY,
@@ -22,16 +23,6 @@ function fail(code, message) {
   throw new RunParentError(code, message);
 }
 
-/** The exact Hmux Session this process runs in, when its environment names
- * one. Agents started in a Dure terminal pane inherit these variables. */
-export function callerSessionParent(environment = process.env) {
-  const parent = {
-    sessionId: environment.HMUX_SESSION_ID,
-    workspaceId: environment.HMUX_WORKSPACE_ID,
-  };
-  return validSpawnParent(parent) ? parent : null;
-}
-
 /** What this process knows about the calling agent (a parent claim). A Chat
  * agent's structured runtime names its Agent in DURE_AGENT_ID; inside that
  * runtime HMUX_SESSION_ID, when set, is the runtime's own managed Session
@@ -40,7 +31,7 @@ export function callerSessionParent(environment = process.env) {
 function callerParentClaim(environment) {
   const agent = { agentId: environment[CALLER_AGENT_ID_ENVIRONMENT] };
   if (validSpawnParentAgent(agent)) return agent;
-  const session = callerSessionParent(environment);
+  const session = callerSession(environment);
   return session ? { session } : null;
 }
 
