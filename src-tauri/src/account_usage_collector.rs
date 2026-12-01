@@ -7,7 +7,10 @@
 //! (`codex_usage_collector`), Claude through the account usage request Claude
 //! Code's `/usage` view makes (`claude_usage_reader`). Each provider's latest
 //! successful reading per account is kept owner-only in the app home, and a
-//! failed check never erases it: the error describes only that attempt.
+//! failed check never erases it: the error describes only that attempt. A
+//! result is recorded only while the account still holds the login it was
+//! read under, so a request in flight when the person signs in again never
+//! lands on the new login.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -30,6 +33,8 @@ const CACHE_SCHEMA_VERSION: u32 = 1;
 const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MAX_POLL_JITTER: Duration = Duration::from_secs(60);
 const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
+/// One read, and one more when the login changed under the first.
+const READS_PER_CHECK: usize = 2;
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROFILES: usize = 64;
 const DEFAULT_CREDENTIAL_KEY: &str = "default";
@@ -57,11 +62,20 @@ pub(crate) trait AccountUsageReader: Send + Sync + 'static {
         + 'static;
     /// What one collection prepares once for all of this provider's accounts.
     type Context: Send + Sync;
+    /// Which login an account's directory holds. A sign-in, sign-out or
+    /// account switch changes it; it is compared, never stored.
+    type Login: PartialEq + Send;
 
     /// The provider's own state directory for its default login.
     fn default_directory(home: &Path) -> PathBuf;
 
     fn prepare(home: &Path) -> impl Future<Output = Result<Self::Context, &'static str>> + Send;
+
+    /// The login the account's directory holds now, read without its secret.
+    fn login<'a>(
+        account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> impl Future<Output = Self::Login> + Send + 'a;
 
     fn read<'a>(
         context: &'a Self::Context,
@@ -237,15 +251,33 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             if index > 0 {
                 tokio::time::sleep(INACTIVE_PROBE_STAGGER).await;
             }
-            let attempted_at = now_secs();
-            let result = match account.directory.as_deref() {
-                Some(directory) => R::read(&context, &home, account, directory).await,
-                None => Err(R::CREDENTIAL_UNAVAILABLE),
-            };
-            any_success |= result.is_ok();
-            self.record_result(account, attempted_at, result);
+            any_success |= self.check(&context, &home, account).await;
         }
         any_success
+    }
+
+    /// Read one account and record the result while the account still holds
+    /// the login the read was made under. A person who signs in again, signs
+    /// out or switches accounts during the read leaves a result about a login
+    /// the account no longer holds, so the account is read again under its
+    /// current one; if that changes too, the snapshot stays as it was.
+    /// Returns whether a reading was recorded.
+    async fn check(&self, context: &R::Context, home: &Path, account: &UsageAccount) -> bool {
+        let Some(directory) = account.directory.as_deref() else {
+            self.record_result(account, now_secs(), Err(R::CREDENTIAL_UNAVAILABLE));
+            return false;
+        };
+        for _ in 0..READS_PER_CHECK {
+            let attempted_at = now_secs();
+            let login = R::login(account, directory).await;
+            let result = R::read(context, home, account, directory).await;
+            if R::login(account, directory).await == login {
+                let read = result.is_ok();
+                self.record_result(account, attempted_at, result);
+                return read;
+            }
+        }
+        false
     }
 
     fn record_all_failures(&self, accounts: &[UsageAccount], code: &'static str) {
@@ -798,5 +830,146 @@ mod tests {
         assert_eq!(snapshot.captured_at, Some(300));
         assert_eq!(snapshot.error, None);
         assert_eq!(snapshot.reading, reading(40.0));
+    }
+
+    /// A reader whose login is the `login` file in the account's directory
+    /// and whose reading names the login it read when it started. Each read
+    /// waits for the test to let it return.
+    struct GatedUsage;
+
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+    struct GatedReading {
+        login: String,
+    }
+
+    struct Gate {
+        reading: tokio::sync::Notify,
+        finish: tokio::sync::Semaphore,
+    }
+
+    impl Default for Gate {
+        fn default() -> Self {
+            Self {
+                reading: tokio::sync::Notify::new(),
+                finish: tokio::sync::Semaphore::new(0),
+            }
+        }
+    }
+
+    impl AccountUsageReader for GatedUsage {
+        const PROVIDER: &'static str = "gated";
+        const CACHE_FILE_NAME: &'static str = "gated-usage-snapshots.json";
+        const HOME_UNAVAILABLE: &'static str = "gated_usage_home_unavailable";
+        const CREDENTIAL_UNAVAILABLE: &'static str = "gated_usage_credential_unavailable";
+        type Reading = GatedReading;
+        type Context = Gate;
+        type Login = Option<String>;
+
+        fn default_directory(home: &Path) -> PathBuf {
+            home.join(".gated")
+        }
+
+        async fn prepare(_home: &Path) -> Result<Gate, &'static str> {
+            Ok(Gate::default())
+        }
+
+        async fn login<'a>(_account: &'a UsageAccount, directory: &'a Path) -> Option<String> {
+            std::fs::read_to_string(directory.join("login")).ok()
+        }
+
+        async fn read<'a>(
+            gate: &'a Gate,
+            _home: &'a Path,
+            _account: &'a UsageAccount,
+            directory: &'a Path,
+        ) -> Result<GatedReading, &'static str> {
+            let login = std::fs::read_to_string(directory.join("login"))
+                .map(|login| GatedReading { login })
+                .map_err(|_| "gated_usage_not_signed_in");
+            gate.reading.notify_one();
+            gate.finish.acquire().await.unwrap().forget();
+            login
+        }
+    }
+
+    /// One Dure account whose directory holds `login`, if any, in the catalog
+    /// of a gated provider with a reading recorded at 100.
+    fn gated_account(
+        root: &Path,
+        login: Option<&str>,
+    ) -> (ProviderAccounts<GatedUsage>, UsageAccount) {
+        let directory = root.join("gated-a");
+        std::fs::create_dir(&directory).unwrap();
+        if let Some(login) = login {
+            std::fs::write(directory.join("login"), login).unwrap();
+        }
+        let accounts = ProviderAccounts::<GatedUsage>::with_cache_path(
+            root.join("gated-usage-snapshots.json"),
+        );
+        let account = UsageAccount {
+            credential_id: Some("acc-a".into()),
+            directory: Some(directory),
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account.clone())]);
+        accounts.sync(catalog).1.unwrap();
+        let earlier = GatedReading {
+            login: "earlier account".into(),
+        };
+        accounts.record_result(&account, 100, Ok(earlier));
+        (accounts, account)
+    }
+
+    /// Drive a check until its read is waiting on the gate.
+    async fn until_reading(check: &mut (impl Future<Output = bool> + Unpin), gate: &Gate) {
+        tokio::select! {
+            _ = check => panic!("the read must wait for the gate"),
+            _ = gate.reading.notified() => {}
+        }
+    }
+
+    /// A usage read that started under one login and returns after the
+    /// person signed in again, from another account or from signed out, is
+    /// never recorded: the account is read again under the new login, and
+    /// the snapshot holds the new login's state.
+    #[tokio::test]
+    async fn a_read_from_before_a_new_sign_in_never_lands_on_the_new_login() {
+        for old_login in [Some("old account"), None] {
+            let root = tempfile::tempdir().unwrap();
+            let (accounts, account) = gated_account(root.path(), old_login);
+            let gate = Gate::default();
+            let check = accounts.check(&gate, root.path(), &account);
+            tokio::pin!(check);
+            until_reading(&mut check, &gate).await;
+
+            let login = account.directory.as_ref().unwrap().join("login");
+            std::fs::write(login, "new account").unwrap();
+            gate.finish.add_permits(READS_PER_CHECK);
+            assert!(check.await, "{old_login:?}");
+
+            let snapshot = accounts.snapshots().pop().unwrap();
+            assert_eq!(snapshot.reading.login, "new account", "{old_login:?}");
+            assert_eq!(snapshot.error, None, "{old_login:?}");
+            assert!(snapshot.captured_at > Some(100), "{old_login:?}");
+        }
+    }
+
+    /// A login that changes under every read leaves the snapshot as it was:
+    /// neither reading is known to describe the login the account holds.
+    #[tokio::test]
+    async fn a_login_that_keeps_changing_leaves_the_snapshot_as_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let (accounts, account) = gated_account(root.path(), Some("first account"));
+        let before = accounts.snapshots();
+        let gate = Gate::default();
+        let check = accounts.check(&gate, root.path(), &account);
+        tokio::pin!(check);
+        let login = account.directory.as_ref().unwrap().join("login");
+        for next in ["second account", "third account"] {
+            until_reading(&mut check, &gate).await;
+            std::fs::write(&login, next).unwrap();
+            gate.finish.add_permits(1);
+        }
+        assert!(!check.await);
+        assert_eq!(accounts.snapshots(), before);
     }
 }
