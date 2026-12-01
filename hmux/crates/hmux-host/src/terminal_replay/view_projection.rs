@@ -1585,7 +1585,7 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     fn wait_for_cold_storage(replay: &mut TerminalReplay) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -1597,7 +1597,7 @@ mod tests {
         panic!("cold PAGE publication did not settle");
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     fn checkpoint_after_cold_storage_settles(replay: &mut TerminalReplay) -> TerminalCheckpoint {
         wait_for_cold_storage(replay);
         replay.checkpoint().unwrap()
@@ -1906,7 +1906,7 @@ mod tests {
     /// the primary screen while autowrap is off. The truncated wide pair must
     /// be repaired in the engine itself, or every presentation checkpoint
     /// fails while the cell exists.
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn column_shrink_through_a_wide_pair_still_checkpoints_and_restores() {
         for (screen, mode) in [
@@ -2160,7 +2160,7 @@ mod tests {
         assert_eq!(canonical.projection_revision, 1);
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn non_projecting_output_still_advances_the_viewport_high_water() {
         let mut replay = replay();
@@ -2352,12 +2352,12 @@ mod tests {
             replay.ingest_output(b"seed").unwrap();
             replay.attach_view_projection().unwrap()
         };
-        let gate = super::super::ghostty_core_proof::ProjectionWorkGate::new();
+        let gate = super::super::ghostty_core::ProjectionWorkGate::new();
         let projection_gate = Arc::clone(&gate);
         let capture_replay = Arc::clone(&replay);
         let capture = std::thread::spawn(move || {
             let _installed =
-                super::super::ghostty_core_proof::install_projection_work_gate(projection_gate);
+                super::super::ghostty_core::install_projection_work_gate(projection_gate);
             let source = {
                 let mut replay = capture_replay.lock().unwrap();
                 let request = projection.capture_request().unwrap();
@@ -2449,7 +2449,7 @@ mod tests {
         assert_ne!(row_text(frame(&initial), 0), row_text(frame(&scrolled), 0));
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn recovered_visible_rows_survive_successor_redraw_as_normal_history() {
         let mut source = replay();
@@ -2597,7 +2597,7 @@ mod tests {
         assert!(!frame(&tail_after).has_more_after);
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_alternate_viewport_keeps_hot_row_ids_in_its_namespace() {
         let mut replay = replay();
@@ -2614,7 +2614,7 @@ mod tests {
         assert!(frame.rows.iter().all(|row| row.row_id & (1 << 63) == 0));
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_cold_anchor_survives_history_cap_and_reflow() {
         let mut replay = TerminalReplay::new(
@@ -2726,7 +2726,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_cold_projection_bounds_work_for_a_128k_soft_wrapped_line() {
         let mut replay = TerminalReplay::new(
@@ -2851,7 +2851,7 @@ mod tests {
         assert!(resized.work.chunks_visited <= 16, "{:?}", resized.work);
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn complex_cold_bulk_move_reports_partial_work_without_claiming_start() {
         let mut replay = TerminalReplay::new(
@@ -2934,7 +2934,7 @@ mod tests {
         assert!(work.cells_visited <= 128 * 1024, "{work:?}");
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_cold_anchor_survives_distinct_session_checkpoint_rehost_and_reflow() {
         use sha2::{Digest, Sha256};
@@ -3251,7 +3251,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn failed_recovered_hot_restore_discards_selected_cold_history_before_attach() {
         let directory = tempfile::tempdir().unwrap();
@@ -3369,7 +3369,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     #[test]
     fn durable_reopen_enforces_aggregate_bytes_before_a_later_missing_chunk() {
         let directory = tempfile::tempdir().unwrap();

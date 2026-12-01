@@ -496,12 +496,12 @@ mod tests {
         LogicalCellAnchor,
     };
     use crate::terminal_replay::composite_viewport_source::CompositeViewportSource;
-    use crate::terminal_replay::ghostty_core_proof::GhosttyProofAdapter;
+    use crate::terminal_replay::ghostty_core::GhosttyCoreAdapter;
     use crate::terminal_replay::terminal_core::TerminalCore;
     use crate::terminal_replay::viewport_source::ViewportProjectionGeometry;
     use std::sync::mpsc;
     use std::time::Duration;
-    use terminal_core_ghostty_proof::NativeHistoryArchiveChunk;
+    use terminal_core_ghostty::NativeHistoryArchiveChunk;
 
     struct RetainedOffer {
         offer: HistoryTransferOffer,
@@ -581,7 +581,7 @@ mod tests {
         let terminal_epoch = "generation-append-transaction";
         let store = cold_store(terminal_epoch);
         let source = || {
-            let mut source = GhosttyProofAdapter::new(2, 80, 1, 20_000, terminal_epoch).unwrap();
+            let mut source = GhosttyCoreAdapter::new(2, 80, 1, 20_000, terminal_epoch).unwrap();
             source
                 .process(b"line-1\r\nline-2\r\nline-3\r\nline-4\r\n")
                 .unwrap();
@@ -697,7 +697,7 @@ mod tests {
     #[test]
     fn native_prefix_ack_remains_exact_after_admitted_later_output() {
         let terminal_epoch = "append-during-native-prefix-commit";
-        let mut source = GhosttyProofAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
+        let mut source = GhosttyCoreAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
         source
             .process(b"line-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5\r\n")
             .unwrap();
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn in_flight_native_prefix_commit_retires_after_canonical_reflow() {
         let terminal_epoch = "reflow-during-native-prefix-commit";
-        let mut source = GhosttyProofAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
+        let mut source = GhosttyCoreAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
         source
             .process(b"line-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5\r\n")
             .unwrap();
@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn captured_viewport_keeps_the_cold_generation_from_before_ack_publication() {
         let terminal_epoch = "captured-cold-generation";
-        let mut source = GhosttyProofAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
+        let mut source = GhosttyCoreAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
         source
             .process(b"line-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5\r\n")
             .unwrap();
@@ -911,7 +911,7 @@ mod tests {
     #[test]
     fn committed_cold_page_is_invisible_until_the_hot_source_retires_it() {
         let terminal_epoch = "atomic-history-visibility";
-        let mut source = GhosttyProofAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
+        let mut source = GhosttyCoreAdapter::new(2, 80, 2, 20_000, terminal_epoch).unwrap();
         source
             .process(b"line-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5\r\n")
             .unwrap();

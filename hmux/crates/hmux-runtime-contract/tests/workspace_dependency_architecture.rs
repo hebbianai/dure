@@ -200,7 +200,12 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         edge("hmux-host", "hmux-session-protocol"),
         edge("hmux-host", "hmux-local-platform"),
         edge("hmux-local-platform", "hmux-session-protocol"),
+        // The session host's shipping terminal core, behind `ghostty-core`.
+        optional_edge("hmux-host", "terminal-core-ghostty"),
         optional_edge("hmux-host", "terminal-state-protocol"),
+        // Test runs enable a terminal core on the crate itself, so its own
+        // tests build the session host while consumers stay core-free.
+        dev_edge("hmux-host", "hmux-host"),
         edge("hmux-runtime", "hmux-client"),
         edge("hmux-runtime", "hmux-host"),
         edge("hmux-runtime", "hmux-local-platform"),
@@ -230,7 +235,6 @@ fn known_direction_debt() -> BTreeSet<LocalEdge> {
         edge("hmux-cli", "terminal-state-protocol"),
         edge("hmux-client", "hmux-host"),
         edge("hmux-client", "hmux-runtime-contract"),
-        optional_edge("hmux-host", "terminal-core-ghostty-proof"),
         parent_edge("hmux-runtime", "hebbian-process-sampler"),
         optional_edge("hmux-runtime", "terminal-state-protocol"),
         edge("hmux-ssh-transport", "hmux-runtime-contract"),
@@ -269,7 +273,7 @@ fn workspace_members_are_explicit() {
         "hmux-runtime-contract",
         "hmux-session-protocol",
         "hmux-ssh-transport",
-        "terminal-core-ghostty-proof",
+        "terminal-core-ghostty",
         "terminal-state-protocol",
         "terminal-state-protocol-codegen",
     ]

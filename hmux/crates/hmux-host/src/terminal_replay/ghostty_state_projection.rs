@@ -2,7 +2,7 @@ use super::TerminalReplayError;
 use super::cold_history::{LogicalCellAnchor, cold_row_id};
 use super::viewport_source::{BoundedViewportRows, ViewportProjectionWork};
 use std::collections::HashMap;
-use terminal_core_ghostty_proof::{
+use terminal_core_ghostty::{
     Core, NativeHistoryProjection, Presentation, ProjectedColor, ProjectedColorOverrides,
     ProjectedRow, ProjectedStyle,
 };
@@ -174,14 +174,11 @@ pub(super) fn native_history_viewport_rows(
     })
 }
 
-fn is_default_blank(cell: &terminal_core_ghostty_proof::ProjectedCell) -> bool {
+fn is_default_blank(cell: &terminal_core_ghostty::ProjectedCell) -> bool {
     is_canonical_blank_grapheme(cell, cell.width) && is_default_style(&cell.style)
 }
 
-fn is_canonical_blank_grapheme(
-    cell: &terminal_core_ghostty_proof::ProjectedCell,
-    width: u8,
-) -> bool {
+fn is_canonical_blank_grapheme(cell: &terminal_core_ghostty::ProjectedCell, width: u8) -> bool {
     (cell.text.is_empty() || cell.text == " ") && width == 1
 }
 
@@ -192,7 +189,7 @@ fn is_canonical_blank_grapheme(
 /// same narrow repair Ghostty's own snapshot decoder applies keeps every row
 /// column-aligned, with a logical span inside the grid, whatever the source.
 pub(super) fn projected_cell_width(
-    cells: &[terminal_core_ghostty_proof::ProjectedCell],
+    cells: &[terminal_core_ghostty::ProjectedCell],
     index: usize,
 ) -> u8 {
     match cells[index].width {
@@ -479,7 +476,7 @@ fn engine_error(operation: &'static str, code: i32) -> TerminalReplayError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use terminal_core_ghostty_proof::{ProjectedCell, ProjectedRow};
+    use terminal_core_ghostty::{ProjectedCell, ProjectedRow};
 
     fn row(text: &str, wraps: bool, continues: bool) -> ProjectedRow {
         ProjectedRow {
