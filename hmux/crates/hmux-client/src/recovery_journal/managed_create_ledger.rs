@@ -1,7 +1,8 @@
 use super::{
     MAX_RECORD_BYTES, RecoveryLock, digest, ensure_private_directory, ensure_same_open_file,
-    open_private_existing, open_private_lock, open_private_new, private_path_exists,
-    replace_private_file, request_fingerprint, sync_private_directory, unix_time_ms,
+    open_private_current, open_private_existing, open_private_lock, open_private_new,
+    private_path_exists, replace_private_file, request_fingerprint, sync_private_directory,
+    unix_time_ms,
 };
 use crate::ProcessDescriptor;
 use hmux_host::local_discovery::{
@@ -6313,11 +6314,14 @@ fn validate_provider_release_guard_shard(
     Ok(())
 }
 
+/// Writers replace a shard atomically under its lock, but lineage reads take
+/// no lock: their callers can already hold this or another shard's lock. The
+/// open therefore accepts a replacement published while it was opening.
 fn read_shard_or_default(path: &Path) -> Result<ManagedCreateLedgerShard, String> {
     if !private_path_exists(path)? {
         return Ok(ManagedCreateLedgerShard::default());
     }
-    let file = open_private_existing(path, "managed create ledger shard")?;
+    let file = open_private_current(path, "managed create ledger shard")?;
     let metadata = file
         .metadata()
         .map_err(|_| "hmux_managed_create_ledger_invalid: shard is unreadable".to_string())?;

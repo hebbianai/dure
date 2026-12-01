@@ -1263,7 +1263,6 @@ dependencies = [
  "terminal-core-ghostty",
  "terminal-state-protocol",
  "vt100",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

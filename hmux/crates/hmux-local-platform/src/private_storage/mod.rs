@@ -53,6 +53,40 @@ pub fn open_file_identity(path: &Path, file: &File) -> Result<PrivateFileIdentit
     Ok(PrivateFileIdentity { volume, object })
 }
 
+/// Bounds the retries of a reader outside its writers' lock. A writer syncs
+/// before and after its rename, so a retry normally finds the entry settled;
+/// a path that keeps changing past the bound stays a reported failure.
+const MAX_CURRENT_FILE_OPEN_ATTEMPTS: usize = 3;
+
+/// Opens the current generation of a private file that writers publish only
+/// with [`replace_file`], for a reader that does not hold the writers' lock.
+///
+/// A publication between the path check and the open is the writers' normal
+/// atomic replacement, not tampering, so the open is retried a bounded number
+/// of times. Every attempt still validates the file it actually opened. Any
+/// other failure, and a replacement that outlasts the bound, is returned as is.
+pub fn open_current_file(path: &Path) -> Result<File, StorageError> {
+    retry_atomic_replacement_open(|| open_existing_file(path))
+}
+
+fn retry_atomic_replacement_open<T>(
+    mut open: impl FnMut() -> Result<T, StorageError>,
+) -> Result<T, StorageError> {
+    let mut attempt = 1;
+    loop {
+        match open() {
+            Err(error)
+                if error.is_atomic_replacement_open()
+                    && attempt < MAX_CURRENT_FILE_OPEN_ATTEMPTS =>
+            {
+                attempt += 1;
+                std::thread::yield_now();
+            }
+            result => return result,
+        }
+    }
+}
+
 pub fn path_entry_exists(path: &Path) -> Result<bool, StorageError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
