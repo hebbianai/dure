@@ -21,6 +21,7 @@ HOOK_SOURCE_SEQUENCE = (
 )
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -49,6 +50,10 @@ MAX_BODY_BYTES = 64 * 1024
 # dropped for size leaves a finished turn reported as working), so read
 # generously and slim oversized bodies down to the fields the server consumes.
 MAX_STDIN_BYTES = 8 * 1024 * 1024
+# A slimmed event keeps this many characters of each text. That is past the
+# approval summary's 2 KiB, so the Claude hook rules summarize a slimmed tool
+# input exactly as they would the whole one.
+SLIM_TEXT_CHARS = 4096
 # PreToolUse only refreshes the working lease; forwarding at most once a
 # minute per session keeps parallel tool-call bursts from saturating the
 # shared report-rate window (and starving Stop/Notification reports).
@@ -571,9 +576,10 @@ def codex_report(native, fence, deadline):
     }
 
 
-# The input fields each tool's permission prompt is summarized from, kept so an
-# oversized event is slimmed without losing what its prompt asks. Mirrors
-# `claude_approval_summary_fields` in the provider-owned Claude hook rules.
+# The input fields each tool's permission prompt is summarized from, the last
+# thing an oversized event keeps of its tool input when even a bounded input
+# does not fit. Mirrors `claude_approval_summary_fields` in the provider-owned
+# Claude hook rules.
 APPROVAL_SUMMARY_FIELDS = frozenset(
     (
         "command",
@@ -592,22 +598,19 @@ def claude_subagent(native):
     return isinstance(agent_id, str) and agent_id != ""
 
 
-def claude_hook_request(native, fence):
-    """The broker request for one Claude hook event: the event as Claude gave
-    it, or slimmed to what the rules read when it is too large to send."""
-    request = {
-        "schema": HMUX_AGENT_STATE_REPORT_SCHEMA,
-        "schemaVersion": HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION,
-        "expectedFence": fence,
-        "claudeHook": {"event": native, "sourceSequence": str(HOOK_SOURCE_SEQUENCE)},
-    }
-    try:
-        encoded = json.dumps(request, separators=(",", ":")).encode("utf-8")
-    except Exception:
-        encoded = None
-    if encoded is None or len(encoded) > MAX_BODY_BYTES:
-        request["claudeHook"]["event"] = slim_event(native)
-    return request
+def claude_hook_requests(native, fence, announced_by_process):
+    """The broker request for one Claude hook event, with the event as Claude
+    gave it and then in each smaller form, largest first."""
+    for event in itertools.chain((native,), slimmed_events(native)):
+        request = {
+            "schema": HMUX_AGENT_STATE_REPORT_SCHEMA,
+            "schemaVersion": HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION,
+            "expectedFence": fence,
+            "claudeHook": {"event": event, "sourceSequence": str(HOOK_SOURCE_SEQUENCE)},
+        }
+        if announced_by_process is not None:
+            request["announcedByProcess"] = announced_by_process
+        yield request
 
 
 def hook_parent_process():
@@ -699,11 +702,16 @@ def report_claude(native, fence, deadline, root=None):
     """Deliver one Claude hook event for the broker to decide. The broker
     sends an announcement on only with a report that names its conversation,
     and says so; the hook keeps it until then."""
-    request = claude_hook_request(native, fence)
     announcement = announced_conversation(native, fence, root)
-    if announcement is not None:
-        request["announcedByProcess"] = announcement.process
-    response = deliver_to_hmux(request, deadline)
+    payload = fitting(
+        claude_hook_requests(
+            native, fence, None if announcement is None else announcement.process
+        )
+    )
+    if payload is None:
+        report_dropped("the Claude hook event")
+        return
+    response = deliver_to_hmux(payload, deadline)
     if announcement is not None and (response or {}).get(
         "reportedConversationId"
     ) == native.get("session_id"):
@@ -715,7 +723,42 @@ def report_codex(native, fence, deadline):
     request = codex_report(native, fence, deadline)
     if request is None:
         return None
-    return broker_refusal(deliver_to_hmux(request, deadline))
+    payload = fitting((request,))
+    if payload is None:
+        report_dropped("the Codex lifecycle report")
+        return None
+    return broker_refusal(deliver_to_hmux(payload, deadline))
+
+
+def encoded(value):
+    """Compact UTF-8 JSON: what every transport sends and its bound measures."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def fitting(candidates):
+    """The first candidate whose encoding fits the report bound, encoded, or
+    None."""
+    for candidate in candidates:
+        try:
+            body = encoded(candidate)
+        except Exception:
+            continue
+        if len(body) <= MAX_BODY_BYTES:
+            return body
+    return None
+
+
+def report_dropped(what):
+    """Say on stderr that a report was too large to send in any form, rather
+    than lose it silently. The provider never waits on it."""
+    try:
+        sys.stderr.write(
+            "Dure lifecycle: {} does not fit in {} bytes and was not reported\n".format(
+                what, MAX_BODY_BYTES
+            )
+        )
+    except Exception:
+        pass
 
 
 def broker_refusal(response):
@@ -729,15 +772,13 @@ def broker_refusal(response):
     return code if isinstance(code, str) else None
 
 
-def deliver_to_hmux(request, deadline):
-    """Return the broker's response, or None when it gave none."""
+def deliver_to_hmux(payload, deadline):
+    """Deliver one encoded request that `fitting` bounded, and return the
+    broker's response, or None when it gave none."""
     runtime = HMUX_RUNTIME_EXECUTABLE
     if not os.path.isabs(runtime):
         return None
     try:
-        payload = json.dumps(request, separators=(",", ":")).encode("utf-8")
-        if len(payload) > MAX_BODY_BYTES:
-            return None
         frame = len(payload).to_bytes(4, "big") + payload
         timeout = bounded_timeout(deadline, TOTAL_TIMEOUT_SECONDS)
         if timeout is None:
@@ -761,8 +802,44 @@ def deliver_to_hmux(request, deadline):
         return None
 
 
-def slim_event(native):
-    """The fields of an oversized event that the Claude hook rules read."""
+def bounded_text(value):
+    """`value` with every text in it cut to SLIM_TEXT_CHARS characters."""
+    if isinstance(value, str):
+        return value[:SLIM_TEXT_CHARS]
+    if isinstance(value, list):
+        return [bounded_text(item) for item in value]
+    if isinstance(value, dict):
+        return {key: bounded_text(item) for key, item in value.items()}
+    return value
+
+
+def slimmed_events(native):
+    """Smaller forms of an oversized event, largest first, each keeping what
+    the Claude hook rules read. The first keeps the whole tool input with each
+    text bounded, so a permission prompt for any tool keeps its summary; the
+    last keeps only the input fields that summarize the known tools."""
+    tool_input = native.get("tool_input")
+    try:
+        bounded = bounded_text(tool_input)
+    except RecursionError:
+        bounded = None
+    if bounded is not None:
+        yield slim_event(native, bounded)
+    summarized = (
+        {
+            key: value[:SLIM_TEXT_CHARS]
+            for key, value in tool_input.items()
+            if key in APPROVAL_SUMMARY_FIELDS and isinstance(value, str)
+        }
+        if isinstance(tool_input, dict)
+        else {}
+    )
+    yield slim_event(native, summarized or None)
+
+
+def slim_event(native, tool_input):
+    """The fields of an oversized event that the Claude hook rules read, with
+    `tool_input` in place of the event's own."""
     minimal = {}
     for field in (
         "hook_event_name",
@@ -783,18 +860,11 @@ def slim_event(native):
             minimal[field] = value
     prompt = native.get("prompt")
     if isinstance(prompt, str):
-        minimal["prompt"] = prompt[:4096]
-    # A permission prompt keeps what it asks: the summarized input field and
-    # whether "don't ask again" is offered. A large Write keeps its path.
-    tool_input = native.get("tool_input")
-    if isinstance(tool_input, dict):
-        summarized = {
-            key: value[:4096]
-            for key, value in tool_input.items()
-            if key in APPROVAL_SUMMARY_FIELDS and isinstance(value, str)
-        }
-        if summarized:
-            minimal["tool_input"] = summarized
+        minimal["prompt"] = prompt[:SLIM_TEXT_CHARS]
+    # A permission prompt keeps what it asks: its input and whether "don't
+    # ask again" is offered.
+    if tool_input is not None:
+        minimal["tool_input"] = tool_input
     suggestions = native.get("permission_suggestions")
     if isinstance(suggestions, list) and suggestions:
         # The server reads only whether any suggestion was offered.
@@ -805,13 +875,6 @@ def slim_event(native):
         if native.get(field) == []:
             minimal[field] = []
     return minimal
-
-
-def slim_body(native):
-    try:
-        return json.dumps(slim_event(native)).encode("utf-8")
-    except Exception:
-        return None
 
 
 def pre_tool_use_coalesced(root, session_id):
@@ -959,8 +1022,9 @@ def main():
         report_claude(native, fence, deadline, root if writable else None)
         return
     if len(body) > MAX_BODY_BYTES:
-        body = slim_body(native)
-        if body is None or len(body) > MAX_BODY_BYTES:
+        body = fitting(slimmed_events(native))
+        if body is None:
+            report_dropped("the Claude hook event")
             return
 
     headers = inherited_fence_headers(fence)

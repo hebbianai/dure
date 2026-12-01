@@ -8,7 +8,9 @@ oversized one to what those rules read, and keeps the conversation a Claude
 process announced until a report naming it reaches the Host.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -52,7 +54,8 @@ class BrokerFixture(unittest.TestCase):
         self.response = APPLIED
 
     def deliver(self, native, process=41001, state=True):
-        """The request the broker received for one hook run by `process`."""
+        """The request the broker received for one hook run by `process`, or
+        None when it received none."""
         runtime = self.root / "hmux-runtime"
         runtime.write_text(FAKE_RUNTIME.format(log=str(self.log), response=self.response))
         runtime.chmod(0o700)
@@ -68,6 +71,8 @@ class BrokerFixture(unittest.TestCase):
             )
         finally:
             hook.HMUX_RUNTIME_EXECUTABLE, hook.hook_parent_process = original
+        if not self.log.exists():
+            return None
         return json.loads(self.log.read_text().splitlines()[-1])
 
 
@@ -95,25 +100,83 @@ class ClaudeHookRequestTest(BrokerFixture):
             },
         )
 
-    def test_an_oversized_event_reaches_the_broker_slimmed(self):
+    def test_the_bound_is_measured_as_sent_in_utf8(self):
+        # 12k Korean characters are 36 KB of UTF-8, which fits as Claude gave
+        # it. Escaped to ASCII they would be 72 KB.
         native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "tool_name": "mcp__notion__create_page",
+            "tool_input": {"title": "\uac00\ub098", "content": "\uac00" * 12_000},
+            "permission_suggestions": [{"type": "addRules"}],
+        }
+        request = self.deliver(native)
+        self.assertEqual(request["claudeHook"]["event"], native)
+        raw = self.log.read_bytes().splitlines()[-1]
+        self.assertLessEqual(len(raw), hook.MAX_BODY_BYTES)
+        self.assertIn("\uac00".encode("utf-8"), raw)
+
+    def test_an_oversized_permission_prompt_keeps_its_whole_input_bounded(self):
+        # Any tool's prompt keeps its input, each text cut past the summary,
+        # so the broker summarizes it as it would the whole input.
+        native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "tool_name": "mcp__notion__create_page",
+            "tool_input": {
+                "title": "\uac00\ub098",
+                "content": "\uac00" * 30_000,
+                "blocks": [{"text": "\U0001F600" * 9_000}, 7, None],
+            },
+            "permission_suggestions": [{"type": "addRules"}],
+        }
+        event = self.deliver(native)["claudeHook"]["event"]
+        self.assertEqual(
+            event["tool_input"],
+            {
+                "title": "\uac00\ub098",
+                "content": "\uac00" * hook.SLIM_TEXT_CHARS,
+                "blocks": [{"text": "\U0001F600" * hook.SLIM_TEXT_CHARS}, 7, None],
+            },
+        )
+        self.assertEqual(event["tool_name"], "mcp__notion__create_page")
+        self.assertTrue(event["permission_suggestions"])
+        # A Write keeps its path and the start of its content.
+        write = self.deliver({
             "hook_event_name": "PreToolUse",
             "session_id": "fixture-conversation",
             "prompt_id": "fixture-parent-turn",
             "tool_name": "Write",
             "tool_input": {"file_path": "/fixture/notes.md", "content": "x" * 70_000},
-        }
-        request = self.deliver(native)
-        self.assertEqual(request["claudeHook"]["event"], hook.slim_event(native))
-        # Escaped text grows past the frame too: Python writes JSON as ASCII.
-        prompt = {
-            "hook_event_name": "UserPromptSubmit",
+        })["claudeHook"]["event"]
+        self.assertEqual(
+            write["tool_input"],
+            {"file_path": "/fixture/notes.md", "content": "x" * hook.SLIM_TEXT_CHARS},
+        )
+        self.assertEqual(write["prompt_id"], "fixture-parent-turn")
+
+    def test_an_input_too_large_even_bounded_keeps_its_summary_fields(self):
+        native = {
+            "hook_event_name": "PermissionRequest",
             "session_id": "fixture-conversation",
-            "prompt": "가" * 12_000,
+            "tool_name": "MultiEdit",
+            "tool_input": {
+                "file_path": "/fixture/notes.md",
+                "edits": [{"old_string": "\uac00" * 5_000, "new_string": "x"}] * 20,
+            },
         }
-        self.assertLess(len(json.dumps(prompt, ensure_ascii=False).encode("utf-8")), 64 * 1024)
-        event = self.deliver(prompt)["claudeHook"]["event"]
-        self.assertEqual(event["prompt"], "가" * 4096)
+        event = self.deliver(native)["claudeHook"]["event"]
+        self.assertEqual(event["tool_input"], {"file_path": "/fixture/notes.md"})
+
+    def test_an_event_that_fits_in_no_form_is_said_not_reported(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            request = self.deliver({
+                "hook_event_name": "Stop",
+                "session_id": "x" * (hook.MAX_BODY_BYTES + 1),
+            })
+        self.assertIsNone(request)
+        self.assertIn("was not reported", stderr.getvalue())
 
 
 class ClaudeHookSlimmingTest(unittest.TestCase):
@@ -128,9 +191,14 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
             "tool_input": {"file_path": "/fixture/notes.md", "content": "x" * 70000},
             "permission_suggestions": [{"type": "setMode"}],
         }
-        slim = json.loads(hook.slim_body(native))
-        self.assertEqual(slim["tool_input"], {"file_path": "/fixture/notes.md"})
-        self.assertTrue(slim["permission_suggestions"])
+        bounded, summarized = (json.loads(hook.fitting((form,))) for form in hook.slimmed_events(native))
+        self.assertEqual(
+            bounded["tool_input"],
+            {"file_path": "/fixture/notes.md", "content": "x" * hook.SLIM_TEXT_CHARS},
+        )
+        self.assertEqual(summarized["tool_input"], {"file_path": "/fixture/notes.md"})
+        for slim in (bounded, summarized):
+            self.assertTrue(slim["permission_suggestions"])
 
     def test_slimmed_body_keeps_the_transcript_path(self):
         native = {
@@ -140,9 +208,8 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
             "transcript_path": str(self.transcript),
             "tool_input": {"content": "x" * 70_000},
         }
-        slimmed = json.loads(hook.slim_body(native).decode("utf-8"))
-        self.assertEqual(slimmed["transcript_path"], str(self.transcript))
-        self.assertNotIn("tool_input", slimmed)
+        for slimmed in hook.slimmed_events(native):
+            self.assertEqual(slimmed["transcript_path"], str(self.transcript))
 
     def test_slimming_keeps_what_a_turn_end_says(self):
         for native in (
@@ -161,7 +228,7 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
                 "message": "Claude Code login successful",
             },
         ):
-            slim = hook.slim_event(native)
+            slim = hook.slim_event(native, None)
             self.assertEqual(
                 slim,
                 {
@@ -178,7 +245,7 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case["name"]):
                 native = {"session_id": "fixture-conversation", **case["input"]}
-                slim = hook.slim_event(native)
+                slim = hook.slim_event(native, None)
                 for field in ("background_tasks", "session_crons"):
                     if native.get(field) == []:
                         self.assertEqual(slim[field], [])
@@ -290,6 +357,29 @@ class ClaudeConversationAnnouncementTest(BrokerFixture):
         self.assertNotIn(
             "announcedByProcess",
             self.deliver({"hook_event_name": "Stop"}, self.PANE),
+        )
+
+    def test_an_announcement_at_the_bound_still_reaches_the_broker(self):
+        """A Stop that just fits without the announcement must not be lost
+        once the announcement joins it."""
+        self.deliver(self.session_start("clear", "conversation-cleared"), self.PANE)
+        stop = {
+            "hook_event_name": "Stop",
+            "session_id": "conversation-cleared",
+            "prompt_id": "fixture-prompt-conversation-cleared",
+            "background_tasks": [],
+            "session_crons": [],
+            "last_assistant_message": "",
+        }
+        plain = next(hook.claude_hook_requests(stop, FENCE, None))
+        stop["last_assistant_message"] = "x" * (hook.MAX_BODY_BYTES - len(hook.encoded(plain)))
+        plain = next(hook.claude_hook_requests(stop, FENCE, None))
+        self.assertEqual(len(hook.encoded(plain)), hook.MAX_BODY_BYTES)
+        delivered = self.deliver(stop, self.PANE)
+        self.assertEqual(delivered["announcedByProcess"], self.PANE)
+        self.assertEqual(delivered["claudeHook"]["event"], hook.slim_event(stop, None))
+        self.assertLessEqual(
+            len(self.log.read_bytes().splitlines()[-1]), hook.MAX_BODY_BYTES
         )
 
     def test_the_hook_names_its_parent_as_the_claude_process(self):
