@@ -6,10 +6,7 @@ mod launch_selection;
 mod worktree;
 pub use launch_selection::{AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1};
 use worktree::validate_worktree;
-pub use worktree::{
-    AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, sanitize_worktree_segment,
-    worktree_directory_name,
-};
+pub use worktree::{AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, worktree_directory_name};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
