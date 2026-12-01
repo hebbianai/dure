@@ -333,8 +333,7 @@ type AgentChatRefusal =
   | "unavailable"
   | "unknown";
 
-/** One row of a chat-owned agent's conversation (#562), oldest first. A person's message is
- * `held` while the agent has it and has not taken it up yet; only the newest page says so. */
+/** One row of a chat-owned agent's conversation (#562), oldest first. `held`: not taken up yet (newest page only). */
 export type AgentChatItem =
   | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean; held?: boolean }
   /** A tool call, by name and state only: its input never leaves the computer. */
