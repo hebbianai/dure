@@ -1,5 +1,6 @@
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { normalizePersistedPaneDefinition, paneContentComponent } from "@/lib/workspace/layout/persistedPaneLayout";
+import { savedPaneTitle, type TitledAgent } from "@/lib/workspace/pane/paneTitle";
 import { spaceWindowLabel } from "@/lib/workspace/window/windowLabel";
 
 const DURE_CLIENT_PRESENTATION_SCHEMA_VERSION = 3;
@@ -58,10 +59,13 @@ interface PresentationInput {
 		readonly kind?: "popout";
 	}[];
 	readonly layouts: Readonly<Record<string, unknown>>;
-	readonly agents: readonly {
+	/** Each Agent's current registry binding and the facts its title reads. */
+	readonly agents: readonly (TitledAgent & {
 		readonly id: string;
 		readonly runtimeBinding?: unknown;
-	}[];
+	})[];
+	/** A person's title for a pane, by pane id. */
+	readonly paneTitles?: Readonly<Record<string, { readonly title: string }>>;
 }
 
 function record(value: unknown): RecordValue | null {
@@ -148,10 +152,17 @@ function paneType(component: string | null) {
 /** Resolves an Agent's current registry binding; Agent panes never carry their own. */
 type AgentBindingLookup = (agentId: string) => unknown;
 
+/** What a pane's projection reads besides its saved definition. */
+interface PaneFacts {
+	readonly agentBinding: AgentBindingLookup;
+	readonly agent?: (agentId: string) => TitledAgent | undefined;
+	readonly paneTitle?: (paneId: string) => string | undefined;
+}
+
 function paneProjection(
 	id: string,
 	value: unknown,
-	agentBinding: AgentBindingLookup,
+	facts: PaneFacts,
 ): DureClientPaneProjectionV2 {
 	const panel = record(normalizePersistedPaneDefinition(id, value)) ?? {};
 	const params = record(panel.params) ?? panel;
@@ -164,12 +175,20 @@ function paneProjection(
 		id,
 		type: paneType(component),
 		component,
-		title: boundedString(panel.title, MAX_LABEL_LENGTH),
+		// No view may be mounted to bring the saved title up to date.
+		title: boundedString(
+			savedPaneTitle({
+				paneTitle: facts.paneTitle?.(id),
+				agent: agentId ? facts.agent?.(agentId) : undefined,
+				savedTitle: typeof panel.title === "string" ? panel.title : undefined,
+			}),
+			MAX_LABEL_LENGTH,
+		),
 		agentId,
 		binding:
 			component === "agent"
 				? agentId
-					? parseDureClientRuntimeBinding(agentBinding(agentId))
+					? parseDureClientRuntimeBinding(facts.agentBinding(agentId))
 					: null
 				: component === "terminal" || component === "ssh"
 					? parseDureClientRuntimeBinding(params.binding)
@@ -183,7 +202,7 @@ export function dureClientPaneBinding(
 	value: unknown,
 	agentBinding: AgentBindingLookup,
 ): DureClientRuntimeBindingV1 | null {
-	return paneProjection(id, value, agentBinding).binding;
+	return paneProjection(id, value, { agentBinding }).binding;
 }
 
 /** Whether two projected bindings name the same session on the same Host. */
@@ -204,7 +223,11 @@ export function sameDureClientRuntimeBinding(
 
 export function buildDureClientPresentation(input: PresentationInput) {
 	const agents = new Map(input.agents.map((agent) => [agent.id, agent]));
-	const agentBinding = (agentId: string) => agents.get(agentId)?.runtimeBinding;
+	const facts: PaneFacts = {
+		agentBinding: (agentId) => agents.get(agentId)?.runtimeBinding,
+		agent: (agentId) => agents.get(agentId),
+		paneTitle: (paneId) => input.paneTitles?.[paneId]?.title,
+	};
 	const spaces: DureClientSpaceProjectionV3[] = [];
 	let omittedSpaceCount = 0;
 	let omittedPaneCount = 0;
@@ -244,7 +267,7 @@ export function buildDureClientPresentation(input: PresentationInput) {
 				omittedPaneCount += 1;
 				continue;
 			}
-			panes.push(paneProjection(validPanelId, panel, agentBinding));
+			panes.push(paneProjection(validPanelId, panel, facts));
 			totalPanes += 1;
 		}
 		spaces.push({

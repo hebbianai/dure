@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { publishHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import { buildRegistry, startRegistrySync } from "@/lib/persistence/registry";
+import { usePaneTitleOverrides } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -443,6 +444,164 @@ describe("agent registry runtime binding", () => {
 					.map(([, payload]) => JSON.parse(String(payload?.json)));
 				expect(publications[publications.length - 1]?.agents).toEqual([]);
 			});
+		} finally {
+			stop();
+		}
+	});
+});
+
+describe("client projection pane titles", () => {
+	const project = {
+		id: "project-quant",
+		name: "quant",
+		path: "/repo/quant",
+		kind: "local" as const,
+		isRepo: true,
+	};
+	// Agents shaped like Runs started with `dure run --name` in a project's
+	// own folder: the folder is what their runtime and directory say.
+	const runAgent = (id: string, name: string, patch: Partial<Agent> = {}) =>
+		agentFixture({
+			id,
+			name,
+			projectId: project.id,
+			worktreePath: project.path,
+			canonicalSpawn: {
+				schemaVersion: 1,
+				backendProfileId: "local",
+				operationId: `spawn-${id}`,
+			},
+			...patch,
+		});
+	// Their panes were last mounted before the Run's fact was read, so the
+	// saved layout titles each by the folder.
+	const savedSpace = (agents: readonly Agent[]) => ({
+		spaces: [
+			{ id: "space-open", name: "Open" },
+			{ id: "space-quant", name: "quant" },
+		],
+		layouts: {
+			"space-quant": {
+				panels: Object.fromEntries(
+					agents.map((agent) => [
+						`pane-${agent.id}`,
+						{
+							id: `pane-${agent.id}`,
+							contentComponent: "agent",
+							title: "quant",
+							params: { agentRef: { agentId: agent.id } },
+						},
+					]),
+				),
+			},
+		},
+	});
+	const paneTitles = () =>
+		Object.fromEntries(
+			buildRegistry()
+				.clientPresentation.spaces.find((space) => space.id === "space-quant")!
+				.panes.map((pane) => [pane.agentId, pane.title]),
+		);
+
+	afterEach(() => {
+		usePaneTitleOverrides.setState({ overrides: {} });
+	});
+
+	it("titles a named Run's pane by its name once the fact is read, though its Space is not open", () => {
+		const agents = [
+			runAgent("agent-infra", "infra-ops2"),
+			runAgent("agent-refit", "weekly-refit"),
+			// A name other Runs share; the fact is read by the Run's operation.
+			runAgent("agent-shared", "claude-1"),
+			// A name Dure made up from the Run's key.
+			runAgent("agent-made-up", "claude-f02f7327753c"),
+			// A worker keeps its Run name whatever the fact says.
+			runAgent("agent-worker", "work-7", {
+				runParent: { sessionId: "session-lead", workspaceId: "workspace-lead" },
+			}),
+			// An Agent no Run started.
+			agentFixture({
+				id: "agent-imported",
+				name: "claude-2",
+				projectId: project.id,
+				worktreePath: project.path,
+			}),
+		];
+		useStore.setState({ projects: [project], agents, ...savedSpace(agents) });
+		expect(paneTitles()).toEqual({
+			"agent-infra": "quant",
+			"agent-refit": "quant",
+			"agent-shared": "quant",
+			"agent-made-up": "quant",
+			"agent-worker": "work-7",
+			"agent-imported": "quant",
+		});
+
+		// The main window reads each Run's fact and keeps it on its Agent.
+		useStore.setState((state) => ({
+			agents: state.agents.map((agent) =>
+				agent.canonicalSpawn
+					? { ...agent, nameSupplied: agent.id !== "agent-made-up" }
+					: agent,
+			),
+		}));
+
+		expect(paneTitles()).toEqual({
+			"agent-infra": "infra-ops2",
+			"agent-refit": "weekly-refit",
+			"agent-shared": "claude-1",
+			"agent-made-up": "quant",
+			"agent-worker": "work-7",
+			"agent-imported": "quant",
+		});
+	});
+
+	it("keeps a person's titles ahead of a Run's name", () => {
+		const agents = [
+			runAgent("agent-renamed", "infra-ops2", {
+				nameSupplied: true,
+				displayName: "Infra lead",
+			}),
+			runAgent("agent-pane-titled", "weekly-refit", { nameSupplied: true }),
+		];
+		useStore.setState({ projects: [project], agents, ...savedSpace(agents) });
+		usePaneTitleOverrides.setState({
+			overrides: {
+				"pane-agent-pane-titled": { title: "Refit", fallback: "quant" },
+			},
+		});
+
+		expect(paneTitles()).toEqual({
+			"agent-renamed": "Infra lead",
+			"agent-pane-titled": "Refit",
+		});
+	});
+
+	it("publishes again when a person titles a pane", async () => {
+		mocks.invoke.mockClear();
+		const agents = [runAgent("agent-refit", "weekly-refit", { nameSupplied: true })];
+		useStore.setState({
+			projects: [project],
+			agents,
+			sshHosts: [],
+			...savedSpace(agents),
+		});
+		const published = () =>
+			mocks.invoke.mock.calls
+				.filter(([command]) => command === "write_agent_registry")
+				.map(
+					([, payload]) =>
+						JSON.parse(String(payload?.json)).clientPresentation.spaces[1]
+							.panes[0].title,
+				);
+		const stop = startRegistrySync();
+
+		try {
+			await vi.waitFor(() => expect(published()).toContain("weekly-refit"));
+			usePaneTitleOverrides
+				.getState()
+				.setOverride("pane-agent-refit", "Refit", "weekly-refit");
+			await vi.waitFor(() => expect(published().pop()).toBe("Refit"));
 		} finally {
 			stop();
 		}
