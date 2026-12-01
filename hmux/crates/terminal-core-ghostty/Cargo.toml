@@ -1,6 +1,6 @@
 [package]
-name = "terminal-core-ghostty-proof"
-description = "Hermetic external libghostty-vt proof leaf for the Hmux TerminalCore bakeoff"
+name = "terminal-core-ghostty"
+description = "The Hmux Host terminal core: an exact-pin libghostty-vt linked from a receipt-checked external build"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

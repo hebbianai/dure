@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::local_discovery::ColdHistoryStorage;
 use sha2::{Digest, Sha256};
-use terminal_core_ghostty_proof::{
+use terminal_core_ghostty::{
     NativeHistoryAnchor, NativeHistoryArchive, NativeHistoryArchiveBounds,
     NativeHistoryArchiveChunk, NativeHistoryProjection, NativeHistoryProjectionWork,
 };

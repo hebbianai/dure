@@ -99,7 +99,7 @@ impl TerminalReplay {
     /// keyboard mode as a person's key would be: one Enter, or one Backspace
     /// per counted character. Nothing while the draft is not resolvable;
     /// admission then refuses before a byte is written.
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     pub(super) fn encode_draft_resolution(
         &mut self,
         intent: &terminal_state_protocol::DraftResolutionInputIntent,

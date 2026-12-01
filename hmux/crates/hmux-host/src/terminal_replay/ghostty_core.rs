@@ -15,13 +15,14 @@ use super::viewport_source::{
 };
 use super::{
     TerminalColdHistoryCheckpoint, TerminalPresentationDegradation, TerminalReplayError,
-    ViewportCaptureRequest, home_column_after_tab_stops,
+    ViewportCaptureRequest,
 };
 use crate::local_protocol::ScreenSnapshotProfile;
+use crate::tab_stop_repaint::home_column_after_tab_stops;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{Condvar, Mutex, OnceLock};
-use terminal_core_ghostty_proof::{
+use terminal_core_ghostty::{
     Core, Format, HistoryPrefixOffer, IndexedScreenRow, Mutation, Observation, ProjectedCell,
     ProjectedColorOverrides, ProjectedRow, ProjectionKind,
 };
@@ -140,7 +141,7 @@ fn wait_on_projection_work_gate() {
     }
 }
 
-pub(super) struct GhosttyProofAdapter {
+pub(super) struct GhosttyCoreAdapter {
     core: Core,
     terminal_epoch: String,
     history_namespace: String,
@@ -458,7 +459,7 @@ fn hot_index_derives_continuation_without_revalidating_native_row_flags() {
 #[cfg(test)]
 #[test]
 fn hot_capture_copies_only_requested_cell_windows() {
-    let mut adapter = GhosttyProofAdapter::new_bounded_for_test(4, 80, 4_096).unwrap();
+    let mut adapter = GhosttyCoreAdapter::new_bounded_for_test(4, 80, 4_096).unwrap();
     let mut history = String::new();
     for row in 0..2_000 {
         history.push_str(&format!("row-{row:04}\r\n"));
@@ -487,7 +488,7 @@ fn erase_in_line_background_survives_hot_viewport_projection() {
     const ROWS: u16 = 2;
     const COLUMNS: u16 = 12;
     const COMPOSER_BACKGROUND: u32 = 0x33_33_33;
-    let mut adapter = GhosttyProofAdapter::new_bounded_for_test(ROWS, COLUMNS, 4_096).unwrap();
+    let mut adapter = GhosttyCoreAdapter::new_bounded_for_test(ROWS, COLUMNS, 4_096).unwrap();
     adapter.process(b"\x1b[48;2;51;51;51m>\x1b[K").unwrap();
 
     let source = adapter
@@ -531,7 +532,7 @@ fn erase_in_line_background_survives_hot_viewport_projection() {
 fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
     const COLUMNS: usize = 128;
     const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
-    let mut adapter = GhosttyProofAdapter::new_bounded_for_test(64, COLUMNS as u16, 4_096).unwrap();
+    let mut adapter = GhosttyCoreAdapter::new_bounded_for_test(64, COLUMNS as u16, 4_096).unwrap();
     let line = format!("{}\r\n", "x".repeat(COLUMNS));
     adapter.process(line.repeat(4_096).as_bytes()).unwrap();
     let requests = (0..64)
@@ -558,7 +559,7 @@ fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
     const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
     const MAX_INGEST_DELAY: std::time::Duration = std::time::Duration::from_millis(60);
     let mut adapter =
-        GhosttyProofAdapter::new_bounded_for_test(ROWS, COLUMNS as u16, 4_096).unwrap();
+        GhosttyCoreAdapter::new_bounded_for_test(ROWS, COLUMNS as u16, 4_096).unwrap();
     let line = format!("{}\r\n", "x".repeat(COLUMNS));
     adapter.process(line.repeat(4_096).as_bytes()).unwrap();
     let adapter = Arc::new(Mutex::new(adapter));
@@ -596,7 +597,7 @@ fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
     );
 }
 
-impl TerminalHistoryTransferSource for GhosttyProofAdapter {
+impl TerminalHistoryTransferSource for GhosttyCoreAdapter {
     fn retired_history_transfer_watermark(&self) -> Result<u64, TerminalReplayError> {
         Ok(self.retired_transfer_watermark)
     }
@@ -748,7 +749,7 @@ impl TerminalHistoryTransferSource for GhosttyProofAdapter {
     }
 }
 
-impl GhosttyProofAdapter {
+impl GhosttyCoreAdapter {
     /// One key in the terminal's current keyboard mode. A sender without a
     /// physical code (software keyboards) still names the key; for named
     /// keys the DOM key value is the code.
@@ -824,7 +825,7 @@ impl GhosttyProofAdapter {
             Core::new(columns, rows, history_lines)
                 .map_err(|error| engine_error("create bounded test core", error.0))?,
             history_lines,
-            "proof-terminal".to_string(),
+            "test-terminal".to_string(),
             None,
         )
     }
@@ -1142,13 +1143,13 @@ impl GhosttyProofAdapter {
 
     #[cfg(test)]
     fn snapshot(&self) -> Vec<u8> {
-        self.core.snapshot().expect("snapshot Ghostty proof core")
+        self.core.snapshot().expect("snapshot Ghostty core")
     }
 
     fn styled_contents(&self) -> Vec<u8> {
         self.core
             .format(Format::StyledVt)
-            .expect("format styled Ghostty proof core")
+            .expect("format styled Ghostty core")
     }
 
     fn truncated_plain_repaint(
@@ -1296,7 +1297,7 @@ fn moved_hot_row(row: usize, delta: i64, last: usize) -> usize {
     usize::try_from(target).unwrap_or(last)
 }
 
-impl TerminalCore for GhosttyProofAdapter {
+impl TerminalCore for GhosttyCoreAdapter {
     fn process(&mut self, bytes: &[u8]) -> Result<TerminalCoreWrite, TerminalReplayError> {
         let before = self
             .core
@@ -1326,21 +1327,21 @@ impl TerminalCore for GhosttyProofAdapter {
     }
 
     fn size(&self) -> (u16, u16) {
-        let observation = self.core.observe().expect("observe Ghostty proof size");
+        let observation = self.core.observe().expect("observe Ghostty size");
         (observation.rows, observation.columns)
     }
 
     fn alternate_screen(&self) -> bool {
         self.core
             .observe()
-            .expect("observe Ghostty proof screen")
+            .expect("observe Ghostty screen")
             .alternate_screen
     }
 
     fn cursor_visible(&self) -> bool {
         self.core
             .observe()
-            .expect("observe Ghostty proof cursor")
+            .expect("observe Ghostty cursor")
             .cursor_visible
     }
 
@@ -1348,7 +1349,7 @@ impl TerminalCore for GhosttyProofAdapter {
         String::from_utf8(
             self.core
                 .format(Format::Plain)
-                .expect("format plain Ghostty proof core"),
+                .expect("format plain Ghostty core"),
         )
         .expect("Ghostty plain formatter returns UTF-8")
     }
@@ -1491,7 +1492,7 @@ impl TerminalCore for GhosttyProofAdapter {
                 .map_err(|error| engine_error("encode focus", error.0)),
             input_intent::Intent::Pointer(pointer) => self
                 .core
-                .encode_pointer(terminal_core_ghostty_proof::PointerInput {
+                .encode_pointer(terminal_core_ghostty::PointerInput {
                     kind: pointer.kind as u32,
                     button: pointer.button,
                     modifiers: pointer.modifiers,
@@ -1533,7 +1534,7 @@ impl TerminalCore for GhosttyProofAdapter {
         &self,
         scan: &mut FindScan,
     ) -> Result<HotFindScan, TerminalReplayError> {
-        GhosttyProofAdapter::scan_hot_rows_for_find(self, scan)
+        GhosttyCoreAdapter::scan_hot_rows_for_find(self, scan)
     }
 
     fn history_transfer_source(&mut self) -> &mut dyn TerminalHistoryTransferSource {
@@ -1550,7 +1551,7 @@ impl TerminalCore for GhosttyProofAdapter {
     fn application_cursor(&self) -> bool {
         self.core
             .observe()
-            .expect("observe Ghostty proof mode")
+            .expect("observe Ghostty mode")
             .application_cursor
     }
 
@@ -1558,7 +1559,7 @@ impl TerminalCore for GhosttyProofAdapter {
     fn bracketed_paste(&self) -> bool {
         self.core
             .observe()
-            .expect("observe Ghostty proof mode")
+            .expect("observe Ghostty mode")
             .bracketed_paste
     }
 
@@ -1567,7 +1568,7 @@ impl TerminalCore for GhosttyProofAdapter {
         let observation = self
             .core
             .observe()
-            .expect("observe Ghostty proof cursor position");
+            .expect("observe Ghostty cursor position");
         (observation.cursor_row, observation.cursor_column)
     }
 
@@ -1575,7 +1576,7 @@ impl TerminalCore for GhosttyProofAdapter {
     fn retained_physical_rows(&self) -> usize {
         self.core
             .observe()
-            .expect("observe Ghostty proof history")
+            .expect("observe Ghostty history")
             .total_rows
     }
 }
@@ -1614,18 +1615,18 @@ fn history_projection(
 }
 
 #[cfg(test)]
-struct ProofActor {
-    terminal: GhosttyProofAdapter,
+struct CoreActor {
+    terminal: GhosttyCoreAdapter,
     output_seq: u64,
     state_revision: u64,
 }
 
 #[cfg(test)]
-impl ProofActor {
+impl CoreActor {
     fn new(rows: u16, columns: u16, history_lines: usize) -> Self {
         Self {
-            terminal: GhosttyProofAdapter::new_bounded_for_test(rows, columns, history_lines)
-                .expect("create exact-pin Ghostty proof"),
+            terminal: GhosttyCoreAdapter::new_bounded_for_test(rows, columns, history_lines)
+                .expect("create exact-pin Ghostty core"),
             output_seq: 0,
             state_revision: 1,
         }
@@ -1633,13 +1634,13 @@ impl ProofActor {
 
     fn from_snapshot(snapshot: &[u8]) -> Self {
         Self {
-            terminal: GhosttyProofAdapter::from_snapshot(
+            terminal: GhosttyCoreAdapter::from_snapshot(
                 snapshot,
                 super::DEFAULT_SCROLLBACK_ROWS,
-                "proof-terminal",
+                "test-terminal",
                 None,
             )
-            .expect("restore exact-pin Ghostty proof"),
+            .expect("restore exact-pin Ghostty core"),
             output_seq: 0,
             state_revision: 1,
         }
@@ -1688,7 +1689,7 @@ fn agent_prompt_encoding_is_one_mode_aware_body_plus_submit_payload() {
         (false, &b"ship it\r"[..]),
         (true, &b"\x1b[200~ship it\x1b[201~\r"[..]),
     ] {
-        let mut actor = ProofActor::new(24, 80, 4096);
+        let mut actor = CoreActor::new(24, 80, 4096);
         if bracketed_paste {
             actor.ingest(b"\x1b[?2004h");
         }
@@ -1755,7 +1756,7 @@ fn draft_guarded_input_encodes_body_keys_and_optional_submit_as_one_payload() {
             &b"y\x1bOA\r"[..],
         ),
     ] {
-        let mut actor = ProofActor::new(24, 80, 4096);
+        let mut actor = CoreActor::new(24, 80, 4096);
         actor.ingest(modes);
         let encoded = actor
             .terminal
@@ -1784,7 +1785,7 @@ fn unmapped_named_keys_encode_as_nothing_instead_of_refusing_input() {
     // "terminal input refused: resource_limit" on a healthy session. Nothing
     // to encode is not an engine failure. A named key that arrives without a
     // physical code (software keyboards) still lands through its key name.
-    let mut actor = ProofActor::new(24, 80, 4096);
+    let mut actor = CoreActor::new(24, 80, 4096);
     for (key, code, modifiers, expected) in [
         ("AudioVolumeUp", "AudioVolumeUp", 0, &b""[..]),
         ("Unidentified", "", 0, &b""[..]),
@@ -1809,7 +1810,7 @@ fn unmapped_named_keys_encode_as_nothing_instead_of_refusing_input() {
 
 #[test]
 fn exact_da_dsr_replies_are_collected_once_by_the_terminal_actor() {
-    let mut actor = ProofActor::new(24, 80, 4096);
+    let mut actor = CoreActor::new(24, 80, 4096);
     let before_revision = actor.state_revision;
     let replies = actor.ingest(b"\x1b[2J\x1b[H\x1b[c\x1b[5n\x1b[6n");
 
@@ -1827,7 +1828,7 @@ fn exact_da_dsr_replies_are_collected_once_by_the_terminal_actor() {
 
 #[test]
 fn startup_color_probe_has_no_embedder_reply_and_keeps_cursor_queries_live() {
-    let mut actor = ProofActor::new(24, 80, 4096);
+    let mut actor = CoreActor::new(24, 80, 4096);
     assert_eq!(
         actor.ingest(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[6n"),
         b"\x1b[1;1R",
@@ -1837,14 +1838,14 @@ fn startup_color_probe_has_no_embedder_reply_and_keeps_cursor_queries_live() {
 
 #[test]
 fn terminal_origin_colors_survive_restore_and_reset_to_unavailable() {
-    let mut actor = ProofActor::new(24, 80, 4096);
+    let mut actor = CoreActor::new(24, 80, 4096);
     assert!(
         actor
             .ingest(b"\x1b]10;#abcdef\x1b\\\x1b]11;#123456\x1b\\")
             .is_empty()
     );
     let checkpoint = actor.terminal.checkpoint(1024 * 1024).unwrap();
-    let mut restored = ProofActor::from_snapshot(&checkpoint.bytes);
+    let mut restored = CoreActor::from_snapshot(&checkpoint.bytes);
     assert_eq!(
         restored.ingest(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\"),
         b"\x1b]10;rgb:abab/cdcd/efef\x1b\\\x1b]11;rgb:1212/3434/5656\x1b\\"
@@ -1862,7 +1863,7 @@ fn osc_title_reaches_viewport_metadata_and_marks_the_presentation_changed() {
     // pane header reads it back from the viewport frame (a0c651978). The core
     // owns the title Ghostty already tracks, and a title-only write is a
     // presentation change — subscribers must not wait for the next repaint.
-    let mut actor = ProofActor::new(24, 80, 4096);
+    let mut actor = CoreActor::new(24, 80, 4096);
     let write = actor
         .terminal
         .process(b"\x1b]0;Ship auth flow\x07")
@@ -1907,7 +1908,7 @@ fn osc_title_reaches_viewport_metadata_and_marks_the_presentation_changed() {
 
 #[test]
 fn a_terminal_that_never_set_a_title_reports_an_empty_one() {
-    let actor = ProofActor::new(24, 80, 4096);
+    let actor = CoreActor::new(24, 80, 4096);
     assert_eq!(
         actor.terminal.viewport_metadata(0).expect("metadata").title,
         ""
@@ -1920,7 +1921,7 @@ fn a_snapshot_restored_clone_observes_without_a_title() {
     // The history-transfer path observes snapshot-restored clones, so a clone
     // must observe cleanly and report the same empty title a fresh live
     // terminal does — the title getter is on every observation's path now.
-    let mut actor = ProofActor::new(24, 80, 4096);
+    let mut actor = CoreActor::new(24, 80, 4096);
     actor.terminal.process(b"hello\r\n").expect("process text");
     let bytes = actor
         .terminal
@@ -1936,8 +1937,8 @@ fn a_snapshot_restored_clone_observes_without_a_title() {
 }
 
 #[test]
-fn proof_reply_overflow_is_bounded_typed_and_does_not_poison_the_actor() {
-    let mut actor = ProofActor::new(24, 80, 4096);
+fn ghostty_reply_overflow_is_bounded_typed_and_does_not_poison_the_actor() {
+    let mut actor = CoreActor::new(24, 80, 4096);
     let queries = b"\x1b[c".repeat(10_000);
     let mutation = actor.terminal.core.write(&queries).unwrap();
 
@@ -1950,7 +1951,7 @@ fn proof_reply_overflow_is_bounded_typed_and_does_not_poison_the_actor() {
 
 #[test]
 fn history_offer_is_retained_until_the_exact_cold_root_ack() {
-    let mut adapter = GhosttyProofAdapter::new(4, 80, 4_096, 20_000, "transfer-terminal").unwrap();
+    let mut adapter = GhosttyCoreAdapter::new(4, 80, 4_096, 20_000, "transfer-terminal").unwrap();
     for batch_start in (0..5_001).step_by(500) {
         let mut output = String::new();
         for index in batch_start..usize::min(batch_start + 500, 5_001) {
@@ -1994,7 +1995,7 @@ fn history_offer_is_retained_until_the_exact_cold_root_ack() {
 #[test]
 fn history_offer_ack_survives_canonical_reflow_before_publication() {
     let terminal_epoch = "reflow-during-native-prefix-commit";
-    let mut adapter = GhosttyProofAdapter::new(4, 80, 4_096, 20_000, terminal_epoch).unwrap();
+    let mut adapter = GhosttyCoreAdapter::new(4, 80, 4_096, 20_000, terminal_epoch).unwrap();
     for index in 0..5_001 {
         adapter
             .process(format!("T{index:06}{}\r\n", "x".repeat(73)).as_bytes())
@@ -2031,7 +2032,7 @@ fn history_offer_ack_survives_canonical_reflow_before_publication() {
 
 #[test]
 fn claude_alt_snapshot_roundtrip_retains_the_inactive_normal_screen() {
-    let mut predecessor = ProofActor::new(12, 80, 4096);
+    let mut predecessor = CoreActor::new(12, 80, 4096);
     predecessor.ingest(b"NORMAL_HISTORY_MARKER\r\n");
     predecessor.ingest(b"\x1b[?1049h\x1b[HCLAUDE_ALT_MARKER");
     assert!(predecessor.terminal.alternate_screen());
@@ -2043,7 +2044,7 @@ fn claude_alt_snapshot_roundtrip_retains_the_inactive_normal_screen() {
     );
 
     let snapshot = predecessor.terminal.snapshot();
-    let mut successor = ProofActor::from_snapshot(&snapshot);
+    let mut successor = CoreActor::from_snapshot(&snapshot);
     assert!(successor.terminal.alternate_screen());
     successor.ingest(b"\x1b[?1049l");
     assert!(
@@ -2057,7 +2058,7 @@ fn claude_alt_snapshot_roundtrip_retains_the_inactive_normal_screen() {
 
 #[test]
 fn unicode_osc8_cursor_and_modes_survive_one_canonical_projection() {
-    let mut actor = ProofActor::new(8, 80, 4096);
+    let mut actor = CoreActor::new(8, 80, 4096);
     actor.ingest(
         "\x1b[?1h\x1b[?2004h\x1b[3;5H\x1b[1;38;2;12;34;56m한글 中 e\u{301} 👩‍💻\x1b[0m \
          \x1b]8;id=hmux;https://example.invalid/terminal\x1b\\link\x1b]8;;\x1b\\"
@@ -2086,7 +2087,7 @@ fn unicode_osc8_cursor_and_modes_survive_one_canonical_projection() {
 
 #[test]
 fn render_state_projection_copies_cells_styles_links_cursor_palette_and_modes() {
-    let mut actor = ProofActor::new(8, 40, 4096);
+    let mut actor = CoreActor::new(8, 40, 4096);
     actor.ingest(
         "\x1b[?1h\x1b[?2004h\x1b[3;5H\x1b[1;4:3;38;2;12;34;56m한e\u{301}👩‍💻\x1b[0m \
          \x1b]8;id=hmux;https://example.invalid/projected\x1b\\link\x1b]8;;\x1b\\"
@@ -2126,14 +2127,14 @@ fn render_state_projection_copies_cells_styles_links_cursor_palette_and_modes() 
         .expect("projected OSC 8 cell");
     assert_eq!(linked.style.hyperlink, "https://example.invalid/projected");
     assert!(cells.iter().any(|cell| {
-        cell.style.foreground == terminal_core_ghostty_proof::ProjectedColor::Rgb(0x0c_22_38)
+        cell.style.foreground == terminal_core_ghostty::ProjectedColor::Rgb(0x0c_22_38)
             && cell.style.flags & 1 != 0
     }));
 }
 
 #[test]
 fn output_free_resize_advances_only_state_revision() {
-    let mut actor = ProofActor::new(6, 40, 4096);
+    let mut actor = CoreActor::new(6, 40, 4096);
     actor.ingest(b"resize-only-state");
     let before_output_seq = actor.output_seq;
     let before_revision = actor.state_revision;
@@ -2155,8 +2156,8 @@ fn vt100_parser(rows: u16, columns: u16, scrollback: usize) -> vt100::Parser {
 }
 
 #[test]
-fn proof_viewport_request_omits_history_and_preserves_active_screen() {
-    let mut adapter = GhosttyProofAdapter::new(3, 20, 256, 20_000, "proof-terminal").unwrap();
+fn ghostty_viewport_request_omits_history_and_preserves_active_screen() {
+    let mut adapter = GhosttyCoreAdapter::new(3, 20, 256, 20_000, "test-terminal").unwrap();
     adapter
         .process(
             "one\r\ntwo\r\n\x1b[31m한e\u{301}\x1b[0m\r\nfour\r\nfive\x1b[3g\x1b[6G\x1bH\x1b[3;5H\x1b[?1h\x1b[?2004h\x1b[?25l"
@@ -2212,7 +2213,7 @@ fn full_screen_repaint_starts_the_first_row_at_column_one_after_tab_stops() {
     // Codex-shaped alternate screen: text from the top-left cell to the last
     // row. Restoring tab stops moves the cursor; the first row must still be
     // replayed from column one or every row shifts and the top one scrolls off.
-    let mut adapter = GhosttyProofAdapter::new(4, 40, 256, 20_000, "proof-terminal").unwrap();
+    let mut adapter = GhosttyCoreAdapter::new(4, 40, 256, 20_000, "test-terminal").unwrap();
     adapter
         .process(
             "\x1b[?1049h\x1b[H• Working (1m 05s • esc to interrupt)\r\n\r\n\
@@ -2249,8 +2250,8 @@ fn full_screen_repaint_starts_the_first_row_at_column_one_after_tab_stops() {
 }
 
 #[test]
-fn proof_viewport_matches_canonical_cells_after_soft_wrap_and_resize() {
-    let mut adapter = GhosttyProofAdapter::new(3, 20, 256, 20_000, "proof-terminal").unwrap();
+fn ghostty_viewport_matches_canonical_cells_after_soft_wrap_and_resize() {
+    let mut adapter = GhosttyCoreAdapter::new(3, 20, 256, 20_000, "test-terminal").unwrap();
     adapter
         .process("wrapped 한e\u{301} text ".repeat(40).as_bytes())
         .unwrap();
@@ -2288,8 +2289,8 @@ fn proof_viewport_matches_canonical_cells_after_soft_wrap_and_resize() {
 }
 
 #[test]
-fn proof_viewport_request_preserves_full_profile_without_omitted_history() {
-    let mut adapter = GhosttyProofAdapter::new(3, 20, 256, 20_000, "proof-terminal").unwrap();
+fn ghostty_viewport_request_preserves_full_profile_without_omitted_history() {
+    let mut adapter = GhosttyCoreAdapter::new(3, 20, 256, 20_000, "test-terminal").unwrap();
     for input in [b"current".as_slice(), b"\r\n1\r\n2\r\n3\x1b[?1049halt"] {
         adapter.process(input).unwrap();
         let full = adapter
@@ -2309,8 +2310,7 @@ fn oversized_styled_repaint_falls_back_to_a_bounded_plain_terminal_redraw() {
     const COLUMNS: u16 = 256;
     const MAXIMUM: usize = 700 * 1024;
 
-    let mut adapter =
-        GhosttyProofAdapter::new(ROWS, COLUMNS, 256, 20_000, "proof-terminal").unwrap();
+    let mut adapter = GhosttyCoreAdapter::new(ROWS, COLUMNS, 256, 20_000, "test-terminal").unwrap();
     let mut corpus = String::with_capacity(2 * 1024 * 1024);
     corpus.push_str("\x1b[?1049h\x1b[?1h\x1b[?2004h\x1b[?25l");
     for row in 1..=ROWS {
@@ -2349,7 +2349,7 @@ fn oversized_styled_repaint_falls_back_to_a_bounded_plain_terminal_redraw() {
 
 #[test]
 fn codex_normal_history_uses_changed_rows_then_bounded_fallback() {
-    let mut actor = ProofActor::new(8, 80, 256);
+    let mut actor = CoreActor::new(8, 80, 256);
     let mut initial_corpus = String::from("\x1b[?2026h\r\nCodex: inspecting workspace\r\n");
     for row in 0..12 {
         initial_corpus.push_str(&format!("\x1b[32mtool {row:02} complete\x1b[0m\r\n"));
@@ -2409,7 +2409,7 @@ fn codex_normal_history_uses_changed_rows_then_bounded_fallback() {
 
 #[cfg(test)]
 fn assert_full_cap_history_scroll_is_not_unchanged(label: &str, trigger: &[u8]) {
-    let mut actor = ProofActor::new(3, 5, 2);
+    let mut actor = CoreActor::new(3, 5, 2);
     let mut previous = actor.terminal.core.observe().unwrap();
     let mut pruned = false;
     for batch in 0..200 {
