@@ -476,12 +476,62 @@ pub(crate) fn hmux_structured_terminal_upstream(
         .structured_terminal_upstream(&observer_id, record)
 }
 
+/// The unsent text that holds this agent's prompts, as the Host counted it,
+/// for this pane's person to send or clear (`DraftResolutionInputIntent`).
+/// Only the pane's own terminal stream carries it, beside the runtime state
+/// rather than inside it: session listings, the store and the window mirror
+/// keep the count alone, so the person's text stays with the terminal it is
+/// in. `Debug` never prints the text.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+struct ObserverHeldDraft {
+    /// Decimal, like every other u64 the frontend reads.
+    revision: String,
+    preview: String,
+}
+
+impl std::fmt::Debug for ObserverHeldDraft {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ObserverHeldDraft")
+            .field("revision", &self.revision)
+            .field("preview_chars", &self.preview.chars().count())
+            .finish()
+    }
+}
+
+fn held_draft(state: &hmux_client::AgentRuntimeStateDescriptor) -> Option<ObserverHeldDraft> {
+    if state.lifecycle != hmux_client::AgentRuntimeLifecycle::Running {
+        return None;
+    }
+    let draft = state.held_prompts.as_ref()?.draft.as_ref()?;
+    Some(ObserverHeldDraft {
+        revision: draft.revision.to_string(),
+        preview: draft.preview.clone(),
+    })
+}
+
+/// One pane-stream record of the agent's runtime state, with the draft that
+/// holds its prompts beside it.
+fn agent_runtime_state_record<'a>(
+    state: hmux_client::AgentRuntimeStateDescriptor,
+) -> AdapterRecord<'a> {
+    let held_draft = held_draft(&state);
+    AdapterRecord::AgentRuntimeState {
+        state: project_agent_runtime_state(state),
+        held_draft,
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum AdapterRecord<'a> {
     Control { body: &'a FrameBody },
     AgentIdentity { identity: ObserverAgentIdentity },
-    AgentRuntimeState { state: ObserverAgentRuntimeState },
+    AgentRuntimeState {
+        state: ObserverAgentRuntimeState,
+        #[serde(rename = "heldDraft", skip_serializing_if = "Option::is_none")]
+        held_draft: Option<ObserverHeldDraft>,
+    },
     WorkingDirectory {
         /// Explicit rename: the container's `rename_all` renames variants, not
         /// struct-variant fields.
@@ -507,12 +557,10 @@ fn project_control_record(body: &FrameBody) -> Result<AdapterRecord<'_>, String>
         FrameBody::AgentIdentity(identity) => AdapterRecord::AgentIdentity {
             identity: project_agent_identity(project_agent_identity_descriptor(identity.clone())),
         },
-        FrameBody::AgentRuntimeState(state) => AdapterRecord::AgentRuntimeState {
-            state: project_agent_runtime_state(project_agent_runtime_state_descriptor(
-                state.clone(),
-            )
-            .map_err(|error| format!("{}: {error}", error.code()))?),
-        },
+        FrameBody::AgentRuntimeState(state) => agent_runtime_state_record(
+            project_agent_runtime_state_descriptor(state.clone())
+                .map_err(|error| format!("{}: {error}", error.code()))?,
+        ),
         FrameBody::WorkingDirectory(projection) => AdapterRecord::WorkingDirectory {
             working_directory: project_working_directory(project_working_directory_descriptor(
                 projection.clone(),
@@ -1093,9 +1141,7 @@ impl HmuxManager {
                 })?);
             }
             if let Some(state) = surface.initial_agent_runtime_state().cloned() {
-                initial_records.push_back(encode_json(&AdapterRecord::AgentRuntimeState {
-                    state: project_agent_runtime_state(state),
-                })?);
+                initial_records.push_back(encode_json(&agent_runtime_state_record(state))?);
             }
             if let Some(working_directory) = surface.initial_working_directory().cloned() {
                 initial_records.push_back(encode_json(&AdapterRecord::WorkingDirectory {
@@ -1712,6 +1758,57 @@ mod tests {
                 "state": expected_agent_runtime_state(7),
             })
         );
+    }
+
+    #[test]
+    fn the_pane_stream_carries_the_held_draft_beside_a_count_only_state() {
+        let held = AgentRuntimeStateProjection {
+            activity: AgentRuntimeActivity::Waiting,
+            held_prompts: Some(hmux_host::local_protocol::HeldAgentPromptsProjection {
+                count: 6,
+                since_unix_ms: 1_700_000_000_000,
+                draft: Some(hmux_host::local_protocol::HeldDraftProjection {
+                    revision: 9,
+                    preview: "fix the flaky test".into(),
+                }),
+            }),
+            ..agent_runtime_state_projection(7)
+        };
+        let serialized = serde_json::to_value(
+            project_control_record(&FrameBody::AgentRuntimeState(held.clone()))
+                .expect("adapter record should project"),
+        )
+        .unwrap();
+        assert_eq!(
+            serialized["heldDraft"],
+            serde_json::json!({ "revision": "9", "preview": "fix the flaky test" })
+        );
+        assert_eq!(
+            serialized["state"]["heldPrompts"],
+            serde_json::json!({ "count": 6, "sinceUnixMs": 1_700_000_000_000_u64 }),
+            "the state the store keeps carries the count, never the text"
+        );
+        let AdapterRecord::AgentRuntimeState { held_draft, .. } =
+            project_control_record(&FrameBody::AgentRuntimeState(held)).unwrap()
+        else {
+            panic!("an agent runtime state record");
+        };
+        let rendered = format!("{:?}", held_draft.unwrap());
+        assert!(!rendered.contains("flaky"), "{rendered}");
+
+        // Without a counted draft, or once the agent stopped, there is none.
+        let exited = AgentRuntimeStateProjection {
+            lifecycle: AgentRuntimeLifecycle::Exited,
+            activity: AgentRuntimeActivity::Waiting,
+            ..agent_runtime_state_projection(8)
+        };
+        for state in [agent_runtime_state_projection(7), exited] {
+            let serialized = serde_json::to_value(
+                project_control_record(&FrameBody::AgentRuntimeState(state)).unwrap(),
+            )
+            .unwrap();
+            assert!(serialized.get("heldDraft").is_none());
+        }
     }
 
     #[test]
