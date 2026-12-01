@@ -193,7 +193,7 @@ mod workflow_launch;
 use control_plane_build_identity::{
     capabilities as control_plane_capabilities, current_build_id as control_plane_build_id,
     identity_api_version as control_plane_identity_api_version,
-    identity_kind as control_plane_identity_kind,
+    identity_kind as control_plane_identity_kind, release_version as control_plane_release_version,
 };
 use hmux_session_inspection::{
     ExpectedHmuxSession, HmuxSessionInspection, HmuxSessionInspectionFailure,
@@ -3884,6 +3884,12 @@ async fn dispatch_authorized(
             }
             Ok(json!({ "schemaVersion": 1, "status": "ready" }))
         }
+        "backend.release" => {
+            if request.body != json!({ "schemaVersion": 1 }) {
+                return Err("backend_release_invalid".into());
+            }
+            Ok(json!({ "schemaVersion": 1, "version": control_plane_release_version() }))
+        }
         "agent_spawn.preview" => {
             boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))
                 .await
@@ -4423,7 +4429,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             Ok(_)
                 if !matches!(
                     request_operation.as_str(),
-                    "backend.ping" | "backend.shutdown"
+                    "backend.ping" | "backend.release" | "backend.shutdown"
                 ) && !dure_app::is_durable_agent_observation(&request_operation)
                     && !state.is_mutation_authority() =>
             {

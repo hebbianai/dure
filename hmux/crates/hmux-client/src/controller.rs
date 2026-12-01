@@ -104,6 +104,7 @@ pub enum ControllerReceiptReason {
     UnsubmittedDraft,
     AttentionChanged,
     ProviderLimit,
+    DraftChanged,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -662,6 +663,7 @@ fn project_reason(reason: OperationReceiptReason) -> ControllerReceiptReason {
         OperationReceiptReason::UnsubmittedDraft => ControllerReceiptReason::UnsubmittedDraft,
         OperationReceiptReason::AttentionChanged => ControllerReceiptReason::AttentionChanged,
         OperationReceiptReason::ProviderLimit => ControllerReceiptReason::ProviderLimit,
+        OperationReceiptReason::DraftChanged => ControllerReceiptReason::DraftChanged,
     }
 }
 

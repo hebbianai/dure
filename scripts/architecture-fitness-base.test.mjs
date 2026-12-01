@@ -132,6 +132,55 @@ describe("architecture fitness base", () => {
     ).toEqual({ "src/domain/big.ts": 101 });
   });
 
+  test("reads every god-file root and refuses paths the ratchet does not count", () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), "dure-architecture-roots-"),
+    );
+    temporaryDirectories.push(root);
+    git(root, "init", "--initial-branch=main");
+    git(root, "config", "user.name", "Architecture Test");
+    git(root, "config", "user.email", "architecture@example.com");
+    const lines = Array.from(
+      { length: 100 },
+      (_, index) => `export const v${index} = ${index};`,
+    );
+    for (const directory of ["scripts", "cli/lib", "mobile/src"]) {
+      fs.mkdirSync(path.join(root, directory), { recursive: true });
+    }
+    fs.writeFileSync(path.join(root, "scripts/big.mjs"), `${lines.join("\n")}\n`);
+    fs.writeFileSync(path.join(root, "cli/lib/big.mjs"), "one\n");
+    fs.writeFileSync(path.join(root, "mobile/src/app.ts"), "one\ntwo\n");
+    git(root, "add", ".");
+    git(root, "commit", "-m", "base");
+    const base = git(root, "rev-parse", "HEAD");
+
+    fs.mkdirSync(path.join(root, "scripts/lib"));
+    git(root, "mv", "scripts/big.mjs", "scripts/lib/big.mjs");
+    git(root, "commit", "-m", "move");
+
+    expect(
+      readGodFileLinesAtRevision(root, base, [
+        "scripts/lib/big.mjs",
+        "cli/lib/big.mjs",
+        "mobile/src/app.ts",
+      ]),
+    ).toEqual({
+      "cli/lib/big.mjs": 2,
+      "mobile/src/app.ts": 3,
+      "scripts/lib/big.mjs": 101,
+    });
+    for (const filename of [
+      "tools/media-capture/big.mjs",
+      "scripts/lib/big.test.mjs",
+      "src/locales/en.ts",
+      "scripts/big.sh",
+    ]) {
+      expect(() => readGodFileLinesAtRevision(root, base, [filename])).toThrow(
+        "architecture fitness filename is unsafe",
+      );
+    }
+  });
+
   test("rejects malformed bases before invoking Git", () => {
     expect(() =>
       architectureFitnessBaseSha({

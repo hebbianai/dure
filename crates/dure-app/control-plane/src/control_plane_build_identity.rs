@@ -5,6 +5,10 @@ use dure_app::MAX_BACKEND_CAPABILITIES_V1;
 use serde::Deserialize;
 
 const SOURCE: &str = include_str!("../../../../cli/lib/control-plane-build-identity.json");
+/// The Dure release this backend ships in. The build id above changes only
+/// with the protocol, so two releases apart can share it; the release version
+/// is what tells a client its backend missed fixes.
+const RELEASE_SOURCE: &str = include_str!("../../../../cli/package.json");
 const MAX_SAFE_SEQUENCE: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +31,26 @@ struct IdentityManifest {
 static BUILD_IDENTITY: LazyLock<BuildIdentityManifest> = LazyLock::new(|| {
     parse(SOURCE).unwrap_or_else(|error| panic!("invalid control-plane build identity: {error}"))
 });
+
+static RELEASE_VERSION: LazyLock<String> = LazyLock::new(|| {
+    parse_release_version(RELEASE_SOURCE)
+        .unwrap_or_else(|| panic!("invalid Dure release version in cli/package.json"))
+});
+
+/// `major.minor.patch` with no leading zeros: the form releases are tagged in.
+fn parse_release_version(source: &str) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_str(source).ok()?;
+    let version = manifest.get("version")?.as_str()?;
+    let parts = version.split('.').collect::<Vec<_>>();
+    (parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 9
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part == &"0" || !part.starts_with('0'))
+        }))
+    .then(|| version.to_owned())
+}
 
 fn safe_token(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -99,6 +123,10 @@ pub(super) fn capabilities() -> &'static [String] {
     &BUILD_IDENTITY.identity.capabilities
 }
 
+pub(super) fn release_version() -> &'static str {
+    &RELEASE_VERSION
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +137,38 @@ mod tests {
         assert_eq!(manifest.schema_version, 1);
         assert_ne!(manifest.current_build_id, manifest.previous_build_id);
         assert!(!manifest.identity.capabilities.is_empty());
+    }
+
+    #[test]
+    fn the_release_version_is_the_cli_package_version() {
+        let manifest: serde_json::Value = serde_json::from_str(RELEASE_SOURCE).unwrap();
+        assert_eq!(release_version(), manifest["version"].as_str().unwrap());
+        assert!(
+            capabilities()
+                .iter()
+                .any(|capability| capability == "backend.release.v1")
+        );
+    }
+
+    #[test]
+    fn a_release_version_is_major_minor_patch_only() {
+        for (version, accepted) in [
+            ("0.2.86", true),
+            ("10.0.0", true),
+            ("0.2", false),
+            ("0.2.86-beta.1", false),
+            ("0.02.1", false),
+            ("v0.2.86", false),
+            ("", false),
+        ] {
+            let source = serde_json::json!({ "version": version }).to_string();
+            assert_eq!(
+                parse_release_version(&source).is_some(),
+                accepted,
+                "{version}"
+            );
+        }
+        assert_eq!(parse_release_version(r#"{"name":"dure"}"#), None);
     }
 
     #[test]

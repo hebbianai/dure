@@ -1,0 +1,304 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  BACKEND_UPDATE_GUIDE,
+  backendReleaseCurrency,
+  backendReleaseDependency,
+  backendReleaseNotice,
+  observeBackendRelease,
+} from "../cli/lib/backend-release.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { withBackendRelease } from "../cli/lib/session-query-collector.mjs";
+import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+import {
+  hmuxSession,
+  installHmuxStub,
+  installRemoteBackendFixture,
+  runSessionCli,
+} from "./lib/dure-session-test-fixture.mjs";
+
+const CLI = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
+// The checkout's own release, as `dure --version` reads it here.
+const CLIENT = JSON.parse(
+  readFileSync(new URL("../cli/package.json", import.meta.url), "utf8"),
+).version;
+const roots = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function temporaryRoot() {
+  const root = mkdtempSync(join(tmpdir(), "dure-backend-release-"));
+  roots.push(root);
+  return root;
+}
+
+function answering(result, generation = "remote-generation-1") {
+  const calls = [];
+  const request = async (_profile, requestOptions) => {
+    calls.push(requestOptions);
+    if (result instanceof Error) throw result;
+    return { backend: { generation }, result };
+  };
+  return { calls, request };
+}
+
+const unsupported = () => new BackendTransportError("backend_transport_remote_error", {
+  details: { code: "backend_operation_unsupported" },
+});
+
+describe("observeBackendRelease", () => {
+  it("asks once per backend generation, without requiring a capability", async () => {
+    const environment = { DURE_HOME: temporaryRoot() };
+    const profile = sshBackendProfile();
+    const first = answering({ schemaVersion: 1, version: "0.2.63" });
+
+    expect(await observeBackendRelease({ profile, environment, request: first.request }))
+      .toEqual({ state: "reported", version: "0.2.63" });
+    expect(await observeBackendRelease({ profile, environment, request: first.request }))
+      .toEqual({ state: "reported", version: "0.2.63" });
+    expect(first.calls).toEqual([{ operation: "backend.release", body: { schemaVersion: 1 } }]);
+
+    // A replaced backend has a new generation, so it is asked again.
+    const replaced = answering({ schemaVersion: 1, version: "0.2.86" }, "remote-generation-2");
+    expect(await observeBackendRelease({
+      profile: sshBackendProfile({ generation: "remote-generation-2" }),
+      environment,
+      request: replaced.request,
+    })).toEqual({ state: "reported", version: "0.2.86" });
+    expect(replaced.calls).toHaveLength(1);
+  });
+
+  it("reads a backend that does not know the operation as one that predates the report", async () => {
+    const environment = { DURE_HOME: temporaryRoot() };
+    const profile = sshBackendProfile();
+    const old = answering(unsupported());
+
+    expect(await observeBackendRelease({ profile, environment, request: old.request }))
+      .toEqual({ state: "unreported" });
+    expect(await observeBackendRelease({ profile, environment, request: old.request }))
+      .toEqual({ state: "unreported" });
+    expect(old.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["an unreachable backend", new BackendTransportError("backend_transport_unavailable")],
+    ["another refusal", new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "backend_mutation_authority_unavailable" },
+    })],
+    ["a malformed answer", { schemaVersion: 1, version: "v0.2.86" }],
+    ["an answer with extra fields", { schemaVersion: 1, version: "0.2.86", channel: "beta" }],
+  ])("says unknown, and asks again next time, for %s", async (_label, answer) => {
+    const environment = { DURE_HOME: temporaryRoot() };
+    const profile = sshBackendProfile();
+    const backend = answering(answer);
+
+    expect(await observeBackendRelease({ profile, environment, request: backend.request }))
+      .toEqual({ state: "unknown" });
+    await observeBackendRelease({ profile, environment, request: backend.request });
+    expect(backend.calls).toHaveLength(2);
+  });
+
+  it("says unknown for an answer from another generation", async () => {
+    const backend = answering({ schemaVersion: 1, version: "0.2.86" }, "remote-generation-9");
+    expect(await observeBackendRelease({
+      profile: sshBackendProfile(),
+      environment: { DURE_HOME: temporaryRoot() },
+      request: backend.request,
+    })).toEqual({ state: "unknown" });
+  });
+});
+
+describe("backendReleaseCurrency and its notice", () => {
+  it.each([
+    [{ state: "reported", version: "0.2.63" }, "0.2.86", "older", "0.2.63"],
+    [{ state: "reported", version: "0.2.86" }, "0.2.86", "current", "0.2.86"],
+    [{ state: "reported", version: "0.2.90" }, "0.2.86", "current", "0.2.90"],
+    [{ state: "unreported" }, "0.2.86", "older", null],
+    [{ state: "unknown" }, "0.2.86", "unknown", null],
+    [{ state: "reported", version: "0.2.63" }, "unknown", "unknown", null],
+  ])("%j against client %s is %s", (observation, client, state, version) => {
+    expect(backendReleaseCurrency(observation, client)).toMatchObject({ state, version });
+  });
+
+  it("names both releases and links the update steps, only for an older backend", () => {
+    expect(backendReleaseNotice("aiq", backendReleaseCurrency(
+      { state: "reported", version: "0.2.63" }, "0.2.86",
+    ))).toBe(`Backend aiq runs Dure 0.2.63; this client is 0.2.86. Update it: ${BACKEND_UPDATE_GUIDE}`);
+    expect(backendReleaseNotice("aiq", backendReleaseCurrency({ state: "unreported" }, "0.2.86")))
+      .toBe(
+        "Backend aiq runs a Dure release older than this client's (it does not report its version); " +
+          `this client is 0.2.86. Update it: ${BACKEND_UPDATE_GUIDE}`,
+      );
+    for (const observation of [{ state: "reported", version: "0.2.86" }, { state: "unknown" }]) {
+      expect(backendReleaseNotice("aiq", backendReleaseCurrency(observation, "0.2.86"))).toBeNull();
+    }
+  });
+});
+
+describe("withBackendRelease", () => {
+  const listing = { kind: "dure.sessions.list", sessions: [] };
+
+  it("adds the listing backend's release, read alongside the listing", async () => {
+    const observed = [];
+    const collect = withBackendRelease(async () => listing, {
+      clientVersion: "0.2.86",
+      observe: async ({ profile }) => {
+        observed.push(profile.id);
+        return { state: "reported", version: "0.2.63" };
+      },
+    });
+
+    const report = await collect({ action: "list", backend: { profile: sshBackendProfile() } });
+
+    expect(report.backendRelease).toEqual({
+      profileId: "remote-build",
+      state: "older",
+      version: "0.2.63",
+      clientVersion: "0.2.86",
+    });
+    expect(observed).toEqual(["remote-build"]);
+  });
+
+  it("asks this machine's backend for a Hmux listing and nobody without one", async () => {
+    const observed = [];
+    const observe = async ({ profile }) => {
+      observed.push(profile.id);
+      return { state: "reported", version: "0.2.86" };
+    };
+    const local = { profile: sshBackendProfile({ id: "local" }) };
+
+    const plain = await withBackendRelease(async () => listing, {
+      clientVersion: "0.2.86", localBackend: local, observe,
+    })({ action: "list", backend: null });
+    expect(plain.backendRelease).toMatchObject({ profileId: "local", state: "current" });
+
+    const failed = await withBackendRelease(async () => listing, {
+      clientVersion: "0.2.86", localBackend: local, observe,
+    })({ action: "list", backend: { error: new Error("no profile") } });
+    expect(failed.backendRelease).toBeUndefined();
+    expect(observed).toEqual(["local"]);
+  });
+
+  it("does not ask when inspecting one session", async () => {
+    const show = { kind: "dure.sessions.show", session: {} };
+    const observed = [];
+    const report = await withBackendRelease(async () => show, {
+      clientVersion: "0.2.86",
+      observe: async ({ profile }) => {
+        observed.push(profile.id);
+        return { state: "unreported" };
+      },
+    })({ action: "show", backend: { profile: sshBackendProfile() } });
+    expect(report).toBe(show);
+    expect(observed).toEqual([]);
+  });
+});
+
+describe("backendReleaseDependency", () => {
+  it("fails with one line per older backend and passes the others", async () => {
+    const releases = { old: { state: "reported", version: "0.2.63" }, legacy: { state: "unreported" },
+      current: { state: "reported", version: "0.2.86" }, down: { state: "unknown" } };
+    const dependency = await backendReleaseDependency({
+      clientVersion: "0.2.86",
+      loadProfiles: () => Object.keys(releases).map((id) => sshBackendProfile({ id })),
+      observe: async ({ profile }) => releases[profile.id],
+    });
+
+    expect(dependency).toMatchObject({ id: "backend-releases", ok: false, state: "outdated" });
+    expect(dependency.details.map(({ profileId, state, summary }) => [profileId, state, summary])).toEqual([
+      ["old", "older", "Backend old runs Dure 0.2.63; this client is 0.2.86."],
+      ["legacy", "older",
+        "Backend legacy runs a Dure release older than this client's (it does not report its version); this client is 0.2.86."],
+      ["current", "current", null],
+      ["down", "unknown", null],
+    ]);
+  });
+
+  it("passes with no configured backend and says unknown when the catalog cannot be read", async () => {
+    expect(await backendReleaseDependency({ clientVersion: "0.2.86", loadProfiles: () => [] }))
+      .toMatchObject({ ok: true, state: "current", details: [] });
+    const unreadable = await backendReleaseDependency({
+      clientVersion: "0.2.86",
+      loadProfiles: () => { throw Object.assign(new Error("unsafe"), { code: "backend_profiles_config_unsafe" }); },
+    });
+    expect(unreadable).toMatchObject({ ok: false, state: "unknown", details: [] });
+  });
+});
+
+describe("the CLI", () => {
+  function remoteBackend(root, fixture) {
+    const remote = installRemoteBackendFixture(root, [hmuxSession()], fixture);
+    return {
+      PATH: `${remote.bin}:${process.env.PATH}`,
+      DURE_BACKEND_KNOWN_HOSTS_FILE: remote.knownHostsFile,
+      DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build",
+    };
+  }
+
+  function listing(root, fixture, args) {
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    return runSessionCli(root, hmux, ["ls", ...args], remoteBackend(root, fixture));
+  }
+
+  it("dure ls says when the backend runs an older release, and nothing once they match", () => {
+    const older = listing(temporaryRoot(), {
+      results: { "backend.release": { schemaVersion: 1, version: "0.0.1" } },
+    }, ["--backend", "remote-build"]);
+    expect(older.status, older.stderr).toBe(0);
+    expect(older.stdout.trim().split("\n").at(-1)).toBe(
+      `Backend remote-build runs Dure 0.0.1; this client is ${CLIENT}. Update it: ${BACKEND_UPDATE_GUIDE}`,
+    );
+
+    const matched = listing(temporaryRoot(), {
+      results: { "backend.release": { schemaVersion: 1, version: CLIENT } },
+    }, ["--backend", "remote-build"]);
+    expect(matched.status, matched.stderr).toBe(0);
+    expect(matched.stdout).not.toContain("Update it:");
+  });
+
+  it("dure ls --all-backends reports a backend that predates the release report", () => {
+    const root = temporaryRoot();
+    const fixture = { errors: { "backend.release": {
+      code: "backend_operation_unsupported", message: "unsupported operation",
+    } } };
+    const text = listing(root, fixture, ["--all-backends"]);
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toContain(
+      "Backend remote-build runs a Dure release older than this client's (it does not report its version); " +
+        `this client is ${CLIENT}. Update it: ${BACKEND_UPDATE_GUIDE}`,
+    );
+
+    const json = JSON.parse(listing(root, fixture, ["--all-backends", "--json"]).stdout);
+    expect(json.backends).toEqual([expect.objectContaining({
+      backendProfileId: "remote-build",
+      release: { profileId: "remote-build", state: "older", version: null, clientVersion: CLIENT },
+    })]);
+  });
+
+  it("dure doctor checks every configured backend's release", () => {
+    const root = temporaryRoot();
+    const environment = remoteBackend(root, {
+      results: { "backend.release": { schemaVersion: 1, version: "0.0.1" } },
+    });
+    const doctor = (args) => spawnSync(process.execPath, [CLI, "doctor", ...args], {
+      encoding: "utf8",
+      env: { ...process.env, ...environment, HOME: root, DURE_HOME: root },
+    });
+
+    const report = JSON.parse(doctor(["--json"]).stdout);
+    expect(report.dependencies.find((dependency) => dependency.id === "backend-releases")).toMatchObject({
+      ok: false,
+      state: "outdated",
+      details: [{ profileId: "remote-build", state: "older", version: "0.0.1", clientVersion: CLIENT }],
+    });
+    const text = doctor([]).stdout;
+    expect(text).toContain(`backend releases — Update each older backend: ${BACKEND_UPDATE_GUIDE}`);
+    expect(text).toContain(`    Backend remote-build runs Dure 0.0.1; this client is ${CLIENT}.`);
+  });
+});

@@ -1,5 +1,6 @@
 mod attention_response;
 mod controller_input;
+mod draft_resolution;
 
 use super::*;
 use hmux_host::local_protocol::{
@@ -144,8 +145,7 @@ fn admission(input: &InputIntent) -> InputAdmission {
         true,
         true,
         "codex",
-        DraftGuardedInput::Unavailable,
-        false,
+        FencedInputGrants::default(),
     )
     .unwrap()
 }
@@ -159,8 +159,7 @@ fn process_observed_target_binds_the_host_launch_provider() {
         true,
         false,
         "claude",
-        DraftGuardedInput::Unavailable,
-        false,
+        FencedInputGrants::default(),
     )
     .unwrap();
 
@@ -180,8 +179,7 @@ fn process_observed_target_binds_the_host_launch_provider() {
             true,
             false,
             "claude",
-            DraftGuardedInput::Unavailable,
-            false,
+            FencedInputGrants::default(),
         ),
         Err(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY),
         "the new target never collapses into the legacy targetless lane"
@@ -193,8 +191,7 @@ fn process_observed_target_binds_the_host_launch_provider() {
             false,
             false,
             "claude",
-            DraftGuardedInput::Unavailable,
-            false,
+            FencedInputGrants::default(),
         ),
         Err(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY),
         "the additive target requires its own negotiated wire capability"
@@ -212,8 +209,7 @@ fn targetless_prompt_normalizes_only_at_the_legacy_capability_boundary() {
             true,
             false,
             "codex",
-            DraftGuardedInput::Unavailable,
-            false,
+            FencedInputGrants::default(),
         ),
         Err(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY)
     );
@@ -223,8 +219,7 @@ fn targetless_prompt_normalizes_only_at_the_legacy_capability_boundary() {
         false,
         false,
         "codex",
-        DraftGuardedInput::Unavailable,
-        false,
+        FencedInputGrants::default(),
     )
     .unwrap();
     assert!(matches!(
@@ -245,8 +240,7 @@ fn legacy_targetless_prompt_uses_the_same_host_atomic_fresh_transaction() {
         false,
         false,
         "codex",
-        DraftGuardedInput::Unavailable,
-        false,
+        FencedInputGrants::default(),
     )
     .unwrap();
     let mut writes = Vec::new();
@@ -281,8 +275,7 @@ fn legacy_targetless_prompt_uses_the_same_host_atomic_fresh_transaction() {
             false,
             false,
             "codex",
-            DraftGuardedInput::Unavailable,
-            false,
+            FencedInputGrants::default(),
         )
         .unwrap(),
         |bytes| {
@@ -693,8 +686,7 @@ fn input_while_working_is_honoured_only_when_negotiated() {
             true,
             negotiated,
             "codex",
-            DraftGuardedInput::Unavailable,
-            false,
+            FencedInputGrants::default(),
         )
         .unwrap();
         assert!(
@@ -1224,8 +1216,10 @@ fn guarded_admission(input: &InputIntent) -> InputAdmission {
         false,
         false,
         "codex",
-        DraftGuardedInput::TextAndKeys,
-        false,
+        FencedInputGrants {
+            draft_guarded: DraftGuardedInput::TextAndKeys,
+            ..FencedInputGrants::default()
+        },
     )
     .unwrap()
 }
@@ -1760,8 +1754,7 @@ fn draft_guarded_input_requires_its_negotiated_capability() {
             true,
             false,
             "codex",
-            DraftGuardedInput::Unavailable,
-            false,
+            FencedInputGrants::default(),
         ),
         Err(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
     );
@@ -1773,8 +1766,10 @@ fn draft_guarded_input_requires_its_negotiated_capability() {
             false,
             false,
             "codex",
-            DraftGuardedInput::Text,
-            false,
+            FencedInputGrants {
+                draft_guarded: DraftGuardedInput::Text,
+                ..FencedInputGrants::default()
+            },
         ),
         Err(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY),
         "keys need their own capability beside the guard"
