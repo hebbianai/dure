@@ -11,6 +11,7 @@
 //! 그래서 이 모듈은 화면까지 배달하고 결과를 기다린다. 어느
 //! 저장소인지 아는 것은 화면의 몫이다.
 
+use super::roundtrip::{deliver_or, Deliver};
 use dure_hub_protocol::HubGitStatusResult;
 use serde::Serialize;
 
@@ -61,13 +62,33 @@ pub enum GitStatusIntent {
     },
 }
 
+impl GitStatusIntent {
+    /// What the phone hears when this desktop has no screen to ask (a test
+    /// listener). Closing silently would read as no answer at all.
+    fn unavailable(&self) -> &'static str {
+        match self {
+            Self::Read => "This desktop cannot read the change list",
+            Self::CreateReview { .. } => "This desktop cannot open reviews",
+            Self::CommitDetail { .. } => "This desktop cannot read commits",
+            Self::SetReviewers { .. } => "This desktop cannot change reviewers",
+            Self::Write { .. } => "This desktop cannot modify the repository",
+        }
+    }
+}
+
 /// 변경 목록을 읽어 줄 수 있는 쪽에게 넘기고, 결과를 기다리는 길.
 ///
 /// 트레이트인 이유는 리스너를 Tauri 없이
 /// 시험할 수 있어야 하고, 이 왕복의 실패 경로(응답 없음)를 시험이 직접 만들 수
 /// 있어야 한다.
-pub trait GitStatusSink: Send + Sync {
-    fn deliver(&self, request: GitStatusRequest) -> HubGitStatusResult;
+pub type GitStatusSink = dyn Deliver<GitStatusRequest, HubGitStatusResult>;
+
+/// Hand the request to the screen, which alone knows the session's worktree,
+/// whether it reads or writes.
+pub fn answer(sink: Option<&GitStatusSink>, request: GitStatusRequest) -> HubGitStatusResult {
+    deliver_or(sink, request, |request| {
+        HubGitStatusResult::refused(request.intent.unavailable())
+    })
 }
 
 /// 아직 화면의 답을 기다리는 왕복들. 규칙은 [`super::roundtrip`] 한 벌이다.

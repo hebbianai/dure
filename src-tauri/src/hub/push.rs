@@ -2,7 +2,9 @@
 //! and deduplication; the existing registry owns consent and token replacement.
 use super::{commands::HubState, identity};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use dure_hub_protocol::push::{PushApproval, PushId, PushKind, PushReply, PushSubscription};
+use dure_hub_protocol::push::{
+    PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -134,9 +136,23 @@ fn endpoint() -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
+/// Answer a phone that replaced its own subscription: saved, or why not.
+pub(super) fn answer_subscription(
+    registry: &super::devices::DeviceRegistry,
+    token: &str,
+    subscription: Option<PushSubscription>,
+) -> PushSubscriptionResult {
+    match update_subscription(registry, token, subscription, |subscription| {
+        check_registration(registry, subscription)
+    }) {
+        Ok(()) => PushSubscriptionResult::Saved,
+        Err(detail) => PushSubscriptionResult::Refused { detail },
+    }
+}
+
 /// Report delivery readiness separately from the device's latest consent.
 /// A provider outage must never retain an older, more permissive preference.
-pub(super) fn update_subscription(
+fn update_subscription(
     registry: &super::devices::DeviceRegistry,
     token: &str,
     subscription: Option<PushSubscription>,
@@ -148,7 +164,7 @@ pub(super) fn update_subscription(
     subscription.as_ref().map_or(Ok(()), check)
 }
 
-pub(super) fn check_registration(
+fn check_registration(
     registry: &super::devices::DeviceRegistry,
     subscription: &PushSubscription,
 ) -> Result<(), String> {
