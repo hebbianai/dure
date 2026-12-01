@@ -37,9 +37,10 @@ describe("Dure client presentation projection", () => {
 				},
 			},
 			agents: [
-				{ id: "current", runtimeBinding },
+				{ id: "current", name: "current", runtimeBinding },
 				{
 					id: "previous",
+					name: "previous",
 					runtimeBinding: { ...runtimeBinding, sessionId: "previous-session" },
 				},
 			],
@@ -80,6 +81,7 @@ describe("Dure client presentation projection", () => {
 			agents: [
 				{
 					id: "old",
+					name: "old",
 					runtimeBinding: { ...binding, sessionId: "previous-agent-session" },
 				},
 			],
@@ -149,7 +151,7 @@ describe("Dure client presentation projection", () => {
 					},
 				},
 			},
-			agents: [{ id: "agent-1", runtimeBinding: binding }],
+			agents: [{ id: "agent-1", name: "agent-1", runtimeBinding: binding }],
 		});
 
 		expect(presentation).toMatchObject({
@@ -243,6 +245,7 @@ describe("Dure client presentation projection", () => {
 			agents: [
 				{
 					id: "canonical",
+					name: "canonical",
 					runtimeBinding: {
 						runtime: "hmux_managed_v1",
 						source: "local",
@@ -253,6 +256,7 @@ describe("Dure client presentation projection", () => {
 				},
 				{
 					id: "stale",
+					name: "stale",
 					runtimeBinding: {
 						runtime: "hmux_managed_v1",
 						source: "local",
@@ -354,6 +358,47 @@ describe("saved pane titles", () => {
 		expect(JSON.stringify(projection)).not.toContain("private");
 	});
 
+	it("titles a pane by the titles that stand over the one its view last saved", () => {
+		const agentPane = (agentId: string) => ({
+			contentComponent: "agent",
+			title: "repo",
+			params: { agentRef: { agentId } },
+		});
+		const projection = buildDureClientPresentation({
+			spaces: [{ id: "space", name: "Work" }],
+			layouts: {
+				space: {
+					panels: {
+						"pane-named": agentPane("named"),
+						"pane-made-up": agentPane("made-up"),
+						"pane-titled": agentPane("named"),
+						"pane-missing": agentPane("missing"),
+						"term:a": { contentComponent: "terminal", title: "Build logs" },
+						"term:titled": { contentComponent: "terminal", title: "Build logs" },
+					},
+				},
+			},
+			agents: [
+				{ id: "named", name: "lead-auth", nameSupplied: true },
+				{ id: "made-up", name: "claude-f02f7327753c", nameSupplied: false },
+			],
+			paneTitles: {
+				"pane-titled": { title: "Auth review" },
+				"term:titled": { title: "Release logs" },
+			},
+		});
+		expect(
+			projection.spaces[0]?.panes.map(({ id, title }) => [id, title]),
+		).toEqual([
+			["pane-named", "lead-auth"],
+			["pane-made-up", "repo"],
+			["pane-titled", "Auth review"],
+			["pane-missing", "repo"],
+			["term:a", "Build logs"],
+			["term:titled", "Release logs"],
+		]);
+	});
+
 	it("reads one pane's published binding the way the projection publishes it", () => {
 		const binding = {
 			schemaVersion: 1,
@@ -381,7 +426,7 @@ describe("saved pane titles", () => {
 			buildDureClientPresentation({
 				spaces: [{ id: "space", name: "Work" }],
 				layouts: { space: { panels: { "term:a": terminal, "agent:agent-1": agent } } },
-				agents: [{ id: "agent-1", runtimeBinding: agentBinding }],
+				agents: [{ id: "agent-1", name: "agent-1", runtimeBinding: agentBinding }],
 			}).spaces[0].panes.map((pane) => pane.binding),
 		).toEqual([binding, agentBinding]);
 	});

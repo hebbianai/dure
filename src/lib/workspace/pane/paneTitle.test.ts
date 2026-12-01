@@ -7,6 +7,7 @@ import {
   paneTitleFromObservedTitle,
   paneTitleTooltip,
   resolveAgentPaneTitle,
+  savedPaneTitle,
   terminalPaneTitle,
 } from "@/lib/workspace/pane/paneTitle";
 
@@ -137,6 +138,44 @@ describe("pane title policy", () => {
         runParent: { sessionId: "s-lead", workspaceId: "ws" },
       }),
     ).toBe("claude-f02f7327753c");
+  });
+
+  it("titles a saved pane by the titles that stand ahead of what its view last saved", () => {
+    const savedTitle = "app";
+    // A Run's name read after its pane was last open.
+    expect(
+      savedPaneTitle({
+        agent: { name: "api-lead", nameSupplied: true },
+        savedTitle,
+      }),
+    ).toBe("api-lead");
+    expect(
+      savedPaneTitle({
+        agent: { name: "api-lead", displayName: "API lead", nameSupplied: true },
+        savedTitle,
+      }),
+    ).toBe("API lead");
+    // A person's title for the pane stands over every Agent title.
+    expect(
+      savedPaneTitle({
+        paneTitle: "Docs",
+        agent: { name: "api-lead", nameSupplied: true },
+        savedTitle,
+      }),
+    ).toBe("Docs");
+    expect(savedPaneTitle({ paneTitle: "Logs", savedTitle })).toBe("Logs");
+    // Without a chosen title, what the view last saved stays.
+    expect(
+      savedPaneTitle({
+        agent: { name: "claude-f02f7327753c", nameSupplied: false },
+        savedTitle,
+      }),
+    ).toBe("app");
+    expect(savedPaneTitle({ agent: { name: "claude-2" }, savedTitle })).toBe(
+      "app",
+    );
+    expect(savedPaneTitle({ savedTitle })).toBe("app");
+    expect(savedPaneTitle({})).toBeUndefined();
   });
 
   it("includes a differing effective title in pane diagnostics without duplication", () => {
