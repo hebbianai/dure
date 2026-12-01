@@ -18,6 +18,11 @@ use crate::managed_environment::unix_managed_launch_with_command_directory;
 /// would then write into the immutable version.
 const AGENT_COMMAND_DIRECTORY: &str = "commands";
 
+/// The directories of a version that earlier launches put on PATH and a
+/// recorded recipe may still name: its command directory, and before that
+/// (until 2026-10-17) its whole `bin`.
+const RECORDED_VERSION_DIRECTORIES: &[&str] = &[AGENT_COMMAND_DIRECTORY, "bin"];
+
 /// The directory a managed launch from `executable` puts first on PATH for
 /// `dure`. From an installed channel it is the channel's command directory,
 /// whose launcher runs the channel's current version: the agent, and the
@@ -37,14 +42,16 @@ pub fn agent_command_directory(executable: &Path) -> Option<PathBuf> {
 
 /// A recorded managed launch with its `dure` PATH layer recomputed by
 /// [`agent_command_directory`]'s rule. A launch recorded before that rule
-/// names its version's own `<install root>/versions/<version>/commands` and
-/// keeps that version's CLI; it gets the install's channel command directory
-/// when that resolves to the channel's launcher. `None` when the launch
-/// already follows the rule, or its install has no channel command, so a
-/// replay of it as recorded stays correct.
+/// names one of its version's own directories,
+/// `<install root>/versions/<version>/{commands,bin}`, and keeps that
+/// version's CLI; it gets the install's channel command directory when that
+/// resolves to the channel's launcher. `None` when the launch already follows
+/// the rule, names another directory, or its install has no channel command:
+/// such a launch is replayed as recorded.
 pub fn current_managed_launch(recorded: &[String]) -> Option<Vec<String>> {
     unix_managed_launch_with_command_directory(recorded, |directory| {
-        if directory.file_name()? != AGENT_COMMAND_DIRECTORY {
+        let name = directory.file_name()?.to_str()?;
+        if !RECORDED_VERSION_DIRECTORIES.contains(&name) {
             return None;
         }
         // The version itself may already be removed, so its install is
@@ -211,48 +218,58 @@ mod tests {
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
 
-    /// A launch recorded before the channel rule: its version's own commands.
-    fn recorded_under_the_version_rule(root: &Path) -> Vec<String> {
+    /// A launch recorded before the channel rule, with one of its version's
+    /// own directories on PATH: `commands`, or before that its whole `bin`.
+    fn recorded_under_a_version_rule(root: &Path, directory: &str) -> Vec<String> {
         let commands = root.join("versions/0.1.4+a/commands");
-        fs::create_dir_all(&commands).unwrap();
-        symlink("../bin/dure", commands.join("dure")).unwrap();
-        executable(&root.join("versions/0.1.4+a/bin/dure"));
-        crate::managed_environment::unix_managed_launch_prefix("stable", Some(&commands))
+        if !commands.exists() {
+            fs::create_dir_all(&commands).unwrap();
+            symlink("../bin/dure", commands.join("dure")).unwrap();
+            executable(&root.join("versions/0.1.4+a/bin/dure"));
+        }
+        crate::managed_environment::unix_managed_launch_prefix(
+            "stable",
+            Some(&root.join("versions/0.1.4+a").join(directory)),
+        )
     }
 
     #[test]
-    fn a_launch_recorded_with_a_version_command_directory_gets_the_channel_command() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap().join("cli");
-        channel(&root);
-        let recorded = recorded_under_the_version_rule(&root);
-        assert_eq!(
-            dure_on_path(&recorded),
-            root.join("versions/0.1.4+a/commands/dure")
-                .display()
-                .to_string()
-        );
+    fn a_launch_recorded_with_a_version_directory_gets_the_channel_command() {
+        for directory in ["commands", "bin"] {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().canonicalize().unwrap().join("cli");
+            channel(&root);
+            let recorded = recorded_under_a_version_rule(&root, directory);
+            assert_eq!(
+                dure_on_path(&recorded),
+                root.join("versions/0.1.4+a")
+                    .join(directory)
+                    .join("dure")
+                    .display()
+                    .to_string()
+            );
 
-        let current = current_managed_launch(&recorded).unwrap();
-        assert_eq!(
-            current,
-            crate::managed_environment::unix_managed_launch_prefix(
-                "stable",
-                agent_command_directory(&root.join("versions/0.1.4+a/bin/dure-control-plane"))
-                    .as_deref()
-            ),
-            "a recorded launch follows the rule a launch uses today"
-        );
-        assert_eq!(
-            dure_on_path(&current),
-            root.join("bin/dure").display().to_string()
-        );
-        // Today's launch is already current.
-        assert_eq!(current_managed_launch(&current), None);
+            let current = current_managed_launch(&recorded).unwrap();
+            assert_eq!(
+                current,
+                crate::managed_environment::unix_managed_launch_prefix(
+                    "stable",
+                    agent_command_directory(&root.join("versions/0.1.4+a/bin/dure-control-plane"))
+                        .as_deref()
+                ),
+                "a launch recorded with the version's {directory} follows today's rule"
+            );
+            assert_eq!(
+                dure_on_path(&current),
+                root.join("bin/dure").display().to_string()
+            );
+            // Today's launch is already current.
+            assert_eq!(current_managed_launch(&current), None);
 
-        // A version removed after the launch leaves the channel command.
-        fs::remove_dir_all(root.join("versions/0.1.4+a")).unwrap();
-        assert_eq!(current_managed_launch(&recorded), Some(current));
+            // A version removed after the launch leaves the channel command.
+            fs::remove_dir_all(root.join("versions/0.1.4+a")).unwrap();
+            assert_eq!(current_managed_launch(&recorded), Some(current));
+        }
     }
 
     #[test]
@@ -260,7 +277,12 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap().join("cli");
         channel(&root);
-        let recorded = recorded_under_the_version_rule(&root);
+        // Another directory of a version is not one a launch put on PATH.
+        assert_eq!(
+            current_managed_launch(&recorded_under_a_version_rule(&root, "lib")),
+            None
+        );
+        let recorded = recorded_under_a_version_rule(&root, "commands");
         // A development layout has versions but no launcher-served `bin/dure`.
         fs::remove_file(root.join("bin/dure")).unwrap();
         assert_eq!(current_managed_launch(&recorded), None);

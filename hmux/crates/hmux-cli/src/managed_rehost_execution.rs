@@ -2,11 +2,13 @@ use std::path::{Path, PathBuf};
 
 use crate::managed_rehost_identity::ManagedRehostSourceArgs;
 use clap::Args;
+use hmux_client::SessionFence;
 use hmux_client::{
     ClientError, LocalSessionCatalog, ManagedRehostReceipt, ManagedSessionRehoster, SessionSelector,
 };
 use hmux_runtime_contract::{
     ManagedRehostReconcileRequest, ManagedRehostReplacement, ManagedRehostRequest,
+    RuntimeContractError,
 };
 
 pub(crate) const RECONCILE_CAPABILITY: &str = "managed_rehost_operation_reconcile_v1";
@@ -149,16 +151,36 @@ pub(crate) fn start(
     }
     let source = catalog
         .managed_rehost_source(&SessionSelector::new(session, Some(workspace.to_string())))?;
-    let descriptor = source.descriptor();
-    let mut request = ManagedRehostRequest::new(
+    let request = start_request(
         args.operation_id,
-        &descriptor.session_id,
-        &descriptor.workspace_id,
-        &descriptor.runner_principal,
-        &descriptor.runner_instance,
-        descriptor.channel_epoch.parse()?,
-        &descriptor.host_instance_id,
-        &descriptor.terminal_epoch,
+        &source.descriptor().fence()?,
+        expected_conversation,
+        replacement,
+        require_host_absent,
+    )?;
+    // The broker rechecks/reserves atomically; this handle cannot authorize a later generation.
+    render(broker.with_source(source).rehost(request), json)
+}
+
+/// The admission a start sends for the exact `source` generation: the
+/// conversation to continue, the replacement launch when one is given, and
+/// the Host-absence guard last, as its schema requires.
+fn start_request(
+    operation_id: String,
+    source: &SessionFence,
+    expected_conversation: Option<String>,
+    replacement: Option<ManagedRehostReplacement>,
+    require_host_absent: bool,
+) -> Result<ManagedRehostRequest, RuntimeContractError> {
+    let mut request = ManagedRehostRequest::new(
+        operation_id,
+        &source.session_id,
+        &source.workspace_id,
+        &source.runner_principal,
+        &source.runner_instance,
+        source.channel_epoch,
+        &source.host_instance_id,
+        &source.terminal_epoch,
         true,
     )?;
     if let Some(conversation) = expected_conversation {
@@ -171,8 +193,7 @@ pub(crate) fn start(
         // The broker repeats this OS-backed check at its destructive boundary.
         request = request.requiring_socket_owner_absence()?;
     }
-    // The broker rechecks/reserves atomically; this handle cannot authorize a later generation.
-    render(broker.with_source(source).rehost(request), json)
+    Ok(request)
 }
 
 /// A start continues the source's conversation, so its replacement can only
@@ -235,4 +256,102 @@ fn render(
     };
     crate::output::writeln(format_args!("{rendered}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hmux_runtime_contract::{
+        MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, ManagedRehostRecipe, PermissionMode,
+        ProviderStateEnvironment, TerminalEnvironment,
+    };
+    use serde_json::Value;
+
+    fn source() -> SessionFence {
+        SessionFence {
+            workspace_id: "workspace-1".into(),
+            session_id: "session-1".into(),
+            runner_principal: "local-user".into(),
+            runner_instance: "runner-1".into(),
+            channel_epoch: 1,
+            host_instance_id: "host-1".into(),
+            terminal_epoch: "terminal-1".into(),
+        }
+    }
+
+    fn replacement() -> ManagedRehostReplacement {
+        ManagedRehostReplacement::new(
+            "provider",
+            PermissionMode::Default,
+            "/tmp",
+            24,
+            80,
+            TerminalEnvironment::default(),
+            None,
+            ProviderStateEnvironment::default(),
+            ManagedRehostRecipe::new(
+                vec![
+                    "/bin/sh".into(),
+                    "refreshed-wrapper-argument".into(),
+                    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                ],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn wire(request: &ManagedRehostRequest) -> Value {
+        serde_json::to_value(request).unwrap()
+    }
+
+    #[test]
+    fn a_start_carries_its_replacement_launch_to_the_broker() {
+        let replacement = replacement();
+        let request = start_request(
+            "operation-1".into(),
+            &source(),
+            Some("conversation-1".into()),
+            Some(replacement.clone()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(request.replacement(), Some(&replacement));
+        assert_eq!(request.expected_conversation_id(), Some("conversation-1"));
+        assert_eq!(wire(&request)["schemaVersion"], 2);
+
+        // Behind the Host-absence guard the same replacement is journaled.
+        let guarded = start_request(
+            "operation-1".into(),
+            &source(),
+            Some("conversation-1".into()),
+            Some(replacement.clone()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(guarded.replacement(), Some(&replacement));
+        assert!(guarded.requires_socket_owner_absent());
+        assert_eq!(wire(&guarded)["schemaVersion"], 6);
+        assert_eq!(
+            wire(&guarded)["replacement"]["rehost"]["commandTemplate"][1],
+            "refreshed-wrapper-argument"
+        );
+    }
+
+    #[test]
+    fn a_start_without_a_replacement_replays_the_recorded_launch() {
+        let request = start_request(
+            "operation-1".into(),
+            &source(),
+            Some("conversation-1".into()),
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(request.replacement(), None);
+        assert_eq!(request.source().session_id(), "session-1");
+        assert_eq!(wire(&request)["schemaVersion"], 6);
+        assert!(wire(&request).get("replacement").is_none());
+    }
 }
