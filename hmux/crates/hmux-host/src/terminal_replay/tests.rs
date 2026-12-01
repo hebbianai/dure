@@ -47,7 +47,7 @@ fn output_sequence_is_strictly_monotonic() {
     assert_eq!(replay.current_output_seq(), 2);
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn command_bridge_marker_reaches_the_structured_stream_across_pty_reads() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -83,7 +83,7 @@ fn command_bridge_marker_reaches_the_structured_stream_across_pty_reads() {
     );
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn native_history_clear_advances_state_and_keeps_the_live_viewport() {
     let visible_viewport = |record: terminal_state_protocol::TerminalStateRecord| {
@@ -144,7 +144,7 @@ fn native_history_clear_advances_state_and_keeps_the_live_viewport() {
     );
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn ghostty_terminal_replies_leave_the_actor_as_one_redacted_effect() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -630,7 +630,7 @@ fn active_alternate_checkpoint_restores_the_inactive_normal_screen() {
     );
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn native_terminal_checkpoint_rehosts_both_normal_and_alternate_buffers() {
     let mut predecessor =
@@ -687,7 +687,7 @@ fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
 
     let before_resize_seq = replay.current_output_seq();
     let before_resize_revision = replay.current_terminal_state_revision();
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !replay.reconcile_terminal_history().unwrap() {
@@ -725,7 +725,7 @@ fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
 }
 
 #[test]
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 fn history_capacity_failure_does_not_block_terminal_liveness() {
     assert_eq!(
         TerminalReplayLimits::default().max_history_logical_lines,
@@ -818,7 +818,7 @@ fn prepared_resize_reserves_revision_before_canonical_mutation() {
     assert_eq!(replay.current_terminal_state_revision(), u64::MAX);
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn resize_does_not_require_a_checkpointable_parser_continuation() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());

@@ -9,10 +9,10 @@ publish.workspace = true
 
 [features]
 default = ["local-runtime"]
-# The half of this crate that only exists on the machine the session runs on:
-# the session state machine and the terminal replay engine behind it. A client
-# attaching over a relay renders frames it receives and hosts no PTY, so it
-# needs neither — nor `alacritty_terminal`, which nothing else here uses.
+# The half of this crate that only exists on the machine that runs sessions or
+# browser pages: browser resources and the discovery state those runtimes
+# keep. A client attaching over a relay renders frames it receives and hosts no
+# PTY, so it needs none of it.
 #
 # Default-on so every current consumer compiles unchanged. The negative build
 # is therefore never exercised day to day. The full exact-SHA release authority,
@@ -26,21 +26,31 @@ default = ["local-runtime"]
 # cannot fail on the one regression this split exists to prevent. Verified
 # 2026-07-29 by re-leaking `mod runtime_broker;`: check → exit 0, clippy →
 # exit 101.
-local-runtime = ["dep:alacritty_terminal", "dep:base64"]
-# The Ghostty terminal core against an externally built exact-pin libghostty-vt
-# receipt. Despite the name this is the shipping core: hmux-runtime's
-# `terminal-state-stream` feature enables it, and the staged product binary
-# carries no alacritty symbols. The default `local-runtime` (alacritty) build is
-# what `cargo test -p hmux-host` exercises without the feature — a fix that
-# lands only there does not reach the app (2026-09-02).
-ghostty-core-proof = [
-    "local-runtime",
+#
+# It carries no terminal core: the desktop app, the control plane and the hmux
+# CLI take it alone, and `pnpm hmux:clippy` lints that build on its own.
+local-runtime = []
+# The session state machine, the terminal replay engine behind it and the
+# presentation checkpoints it writes. Only the process that owns the PTY runs
+# them. They need one terminal core, so enable a core feature below rather than
+# this one; test builds of this crate enable one through the dev-dependency on
+# itself.
+session-host = ["local-runtime", "dep:base64"]
+# The shipping terminal core: libghostty-vt from an externally built exact-pin
+# receipt. hmux-runtime's `terminal-state-stream` feature enables it, and every
+# product build requires that feature. It wins when both cores are enabled.
+ghostty-core = [
+    "session-host",
     "dep:prost",
     "dep:regex",
-    "dep:terminal-core-ghostty-proof",
+    "dep:terminal-core-ghostty",
     "dep:terminal-state-protocol",
-    "terminal-core-ghostty-proof/external-proof",
+    "terminal-core-ghostty/external-proof",
 ]
+# The reference core. No product build ships it, so a fix that lands only here
+# does not reach the app. It stays until the hosts that cannot prepare the
+# libghostty-vt receipt yet (the Linux VM, the Windows lint) can.
+alacritty-core = ["session-host", "dep:alacritty_terminal"]
 
 [dependencies]
 alacritty_terminal = { workspace = true, optional = true }
@@ -54,7 +64,7 @@ regex = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-terminal-core-ghostty-proof = { path = "../terminal-core-ghostty-proof", optional = true, default-features = false }
+terminal-core-ghostty = { path = "../terminal-core-ghostty", optional = true, default-features = false }
 terminal-state-protocol = { path = "../terminal-state-protocol", optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -70,5 +80,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# Test runs build the session host, so `cargo test -p hmux-host` exercises it
+# while every consumer's build stays core-free.
+hmux-host = { path = ".", features = ["alacritty-core"] }
 tempfile.workspace = true
 vt100.workspace = true

@@ -71,7 +71,7 @@ use hmux_host::local_discovery::workspace_id_for_path;
 #[cfg(unix)]
 use hmux_host::local_discovery::{DiscoveryGcMode, DiscoveryGcSelection};
 use hmux_host::local_protocol::{FrameBody, SessionFence};
-use hmux_host::terminal_replay::home_column_after_tab_stops;
+use hmux_host::tab_stop_repaint::home_column_after_tab_stops;
 use managed_rehost_execution::{ManagedRehostArgs, ManagedRehostOperationArgs};
 use managed_rehost_observation::ManagedRehostResolveArgs;
 use screen_read::ReadArgs;

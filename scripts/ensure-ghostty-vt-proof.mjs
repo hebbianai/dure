@@ -303,7 +303,7 @@ function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
       "--manifest-path",
       "hmux/Cargo.toml",
       "--package",
-      "terminal-core-ghostty-proof",
+      "terminal-core-ghostty",
       "--features",
       "supply-stage",
       "--bin",

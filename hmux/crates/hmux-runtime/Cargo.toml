@@ -15,7 +15,7 @@ default = []
 # that current clients cannot consume.
 terminal-state-stream = [
     "hmux-client/terminal-state-stream",
-    "hmux-host/ghostty-core-proof",
+    "hmux-host/ghostty-core",
     "dep:terminal-state-protocol",
 ]
 
@@ -26,7 +26,9 @@ path = "src/main.rs"
 [dependencies]
 fs2.workspace = true
 hmux-client = { path = "../hmux-client" }
-hmux-host = { path = "../hmux-host" }
+# The Host runs sessions, so it always needs a terminal core.
+# `terminal-state-stream` adds the shipping one, which takes over from this one.
+hmux-host = { path = "../hmux-host", features = ["alacritty-core"] }
 hmux-local-platform = { path = "../hmux-local-platform" }
 hmux-runtime-contract = { path = "../hmux-runtime-contract" }
 portable-pty.workspace = true

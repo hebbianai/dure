@@ -28,7 +28,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    let shim = PathBuf::from("src/ghostty_core_proof_shim.c");
+    let shim = PathBuf::from("src/ghostty_core_shim.c");
     println!("cargo:rerun-if-changed={}", shim.display());
     cc::Build::new()
         .file(&shim)
@@ -36,7 +36,7 @@ fn main() {
         .define("GHOSTTY_STATIC", None)
         .flag_if_supported("-std=c11")
         .warnings(true)
-        .compile("hmux_ghostty_core_proof_shim");
+        .compile("hmux_ghostty_core_shim");
 
     let (iterator_library, iterator_library_name) = match (
         artifacts.history_iterator_library.as_ref(),
