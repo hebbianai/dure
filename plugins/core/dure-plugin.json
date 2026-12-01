@@ -4,7 +4,17 @@
   "publisher": "dure",
   "version": "0.1.0",
   "display_name": "Dure Core",
-  "description": "Dure가 직접 렌더링하고 실행하는 기본 workflow contribution입니다.",
+  "description": {
+    "default": "Built-in workflow contributions that Dure renders and executes directly.",
+    "translations": {
+      "ko": "Dure가 직접 렌더링하고 실행하는 기본 workflow contribution입니다.",
+      "es": "Contribuciones de workflow integradas que Dure renderiza y ejecuta directamente.",
+      "fr": "Contributions de workflow intégrées que Dure affiche et exécute directement.",
+      "ja": "Dure が直接レンダリングして実行する組み込みの workflow contribution です。",
+      "pt": "Contribuições de workflow integradas que o Dure renderiza e executa diretamente.",
+      "zh": "由 Dure 直接渲染并执行的内置 workflow contribution。"
+    }
+  },
   "host_api": {
     "min_inclusive": 1,
     "max_inclusive": 2

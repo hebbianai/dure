@@ -14,15 +14,16 @@ import { en } from "@/locales/en";
  *  영어 산문을 키로 쓰지 말 것 — ID만. 호출부를 지우면 그 ID도 일곱
  *  카탈로그에서 지운다 — 생산자 없는 ID는 i18nCoverage가 거부한다.
  *
- *  ## legacy 한국어-문장 키 (데이터 기반 동적 키 전용)
- *  2026-08-17 이관 완료 — 리터럴 한국어 t() 키는 koreanLeakGate가 0으로
- *  잠근다. 이 체인은 번들 플러그인 JSON이 키를 공급하는 경로만 남았고
- *  (src/locales/<lang>/bundledPluginKeys.ts), 생산자 없는 한국어 키는
- *  i18nCoverage가 거부한다.
- *  - ko: t()가 원문을 그대로 반환 (사전 불필요)
- *  - 그 외 언어: src/locales/<lang>.ts 에서 조회, 없으면 한국어 폴백
- *    (미번역이 눈에 보임). en은 부팅 번들에 포함(기본 폴백 언어), 나머지는
- *    지연 로드 — useAppLanguage가 ensureLangLoaded 후 리마운트한다.
+ *  ## Non-semantic keys
+ *  Korean source text is no longer a key: koreanLeakGate rejects a literal
+ *  Korean t() key, i18nCoverage rejects a Korean catalog key, and bundled
+ *  plugin copy carries its own translations (pluginLocalizedText, #1124).
+ *  Keys the semantic-ID pattern does not match (the "AI" label) keep the
+ *  older chain:
+ *  - ko: t() returns the key
+ *  - other languages: look the key up in src/locales/<lang>.ts, else return it.
+ *  en ships in the boot bundle (the default fallback); the other catalogs load
+ *  lazily — useAppLanguage remounts the root after ensureLangLoaded.
  *
  *  공통: 보간은 "{name}" 자리표시자 — t("agents.chat.draftMovePending", { name }).
  *  언어 변경은 App 루트의 key 리마운트로 전파되므로 컴포넌트가 store를

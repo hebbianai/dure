@@ -4,7 +4,17 @@
   "publisher": "dure",
   "version": "0.1.0",
   "display_name": "Dure Tag",
-  "description": "plugins.slack.description",
+  "description": {
+    "default": "Continue the same agent conversation across Dure and Slack.",
+    "translations": {
+      "ko": "Dure와 Slack에서 같은 에이전트 대화를 이어가세요.",
+      "es": "Continúa la misma conversación con el agente en Dure y Slack.",
+      "fr": "Poursuivez la même conversation avec l’agent dans Dure et Slack.",
+      "ja": "DureとSlackで同じエージェントの会話を続けられます。",
+      "pt": "Continue a mesma conversa com o agente no Dure e no Slack.",
+      "zh": "在Dure和Slack中继续同一智能体对话。"
+    }
+  },
   "host_api": {
     "min_inclusive": 1,
     "max_inclusive": 2

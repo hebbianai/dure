@@ -152,8 +152,8 @@ const catalogEntry = {
 				{
 					kind: "boolean",
 					key: "show_agent_claims",
-					title: "Pane별 claim",
-					description: "Pane별 claim",
+					title: { default: "Show claims by pane" },
+					description: { default: "Show claims by pane" },
 					scope: "workspace",
 					default: true,
 				},

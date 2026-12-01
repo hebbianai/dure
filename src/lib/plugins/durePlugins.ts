@@ -13,7 +13,7 @@ import type {
   PluginViewsV1,
   PluginWorkflowContributionV1,
 } from "@/contracts/generated/extensionContracts";
-import { type Lang, t } from "@/lib/i18n";
+import { currentLang, type Lang, t } from "@/lib/i18n";
 
 export interface DureIssueTrackerCatalogContribution {
   contribution_id: string;
@@ -164,8 +164,14 @@ export function pluginCatalogOutcomeKey(
   return `rejected:${outcome.identity.source_id}:${outcome.identity.candidate_id}`;
 }
 
-export function pluginDescription(entry: DurePluginCatalogEntry): string {
-  return entry.manifest.description ?? t("plugins.catalog.noDescription");
+export function pluginDescription(
+  entry: DurePluginCatalogEntry,
+  lang: Lang = currentLang(),
+): string {
+  const description = entry.manifest.description;
+  return description
+    ? pluginLocalizedText(description, lang)
+    : t("plugins.catalog.noDescription");
 }
 
 export function isDurePluginSupported(entry: DurePluginCatalogEntry): boolean {
@@ -233,9 +239,11 @@ export function agentIntegrationNames(entry: DurePluginCatalogEntry): string[] {
     .map((integration) => integration.adapter);
 }
 
+/** Plugin copy carries its own translations because a plugin cannot add keys
+ *  to the app catalogs. The language defaults to the one `t()` renders in. */
 export function pluginLocalizedText(
   text: PluginLocalizedTextV1,
-  lang: Lang,
+  lang: Lang = currentLang(),
 ): string {
   return text.translations?.[lang] ?? text.default;
 }

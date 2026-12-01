@@ -242,11 +242,11 @@ fn embedded_package_binds_exact_bytes_and_resolves_only_the_declared_adapter() {
     // Pin the exact bundled public package, including its Apache-2.0 license metadata.
     assert_eq!(
         authority.sha256().as_str(),
-        "sha256:d28515aec83469903671766417360b3ac727e657006770fb691fcf903a6c2c69"
+        "sha256:8aa2204b47b6a97e1e1c2872ed4c3aa4a8e9318c3b28969be42e49f6ec70ea88"
     );
     assert_eq!(
         authority.file_manifest_sha256().as_str(),
-        "sha256:7e075ad61ffabff77cddda2657f592fee9b2674130dda3e9daeb9b2d987ca3a4"
+        "sha256:689824df27f3cf298dee028109ca63bd54e211858b0345f3caef21a47b5283cb"
     );
     assert!(package.has_complete_embedded_authority());
     assert!(matches!(

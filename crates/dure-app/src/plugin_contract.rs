@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, error::Error, fmt};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use crate::{StableIdError, contract::validate_stable_id};
+use crate::{PluginLocalizedTextV1, StableIdError, contract::validate_stable_id};
 
 pub const PLUGIN_MANIFEST_SCHEMA_VERSION_V2: u16 = 2;
 
@@ -258,7 +258,7 @@ pub struct PluginManifestV2 {
     pub version: PluginVersionV2,
     pub display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    pub description: Option<PluginLocalizedTextV1>,
     pub host_api: ContractVersionRangeV2,
     #[serde(default)]
     pub activation: Vec<PluginActivationEventV2>,
@@ -280,7 +280,7 @@ impl PluginManifestV2 {
         }
         validate_display_name(&self.display_name)?;
         if let Some(description) = &self.description {
-            validate_description(description)?;
+            description.validate_each("plugin", "description", validate_description)?;
         }
         if !self.host_api.is_valid() {
             return Err(PluginContractValidationErrorV2::new(

@@ -91,7 +91,6 @@ export const plugins: Record<string, string> = {
 	"plugins.slack.tokenFailed": "Slack が保存済みトークンを拒否しました。更新して再接続してください。",
 	"plugins.slack.launchFailed": "このサーバーで Slack コネクターを起動できませんでした。サーバーの Dure CLI を更新して再接続してください。",
 	"plugins.slack.connectionFailed": "エラーにより接続が停止しました。接続を編集して再試行できます。",
-	"plugins.slack.description": "DureとSlackで同じエージェントの会話を続けられます。",
 	"plugins.catalog.noDescription": "プラグインは説明を提供していません。",
 	"plugins.claims.incomplete": "Claim の確認が不完全です",
 	"plugins.claims.more": "ほか {n} 件",

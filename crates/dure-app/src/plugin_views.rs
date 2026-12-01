@@ -1,17 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ContributionIdV2, PluginContractValidationErrorV2, PluginManifestV2, PluginPlacementV2,
-    PluginSettingKeyV1, StableIdError, contract::validate_stable_id,
+    ContributionIdV2, PluginContractValidationErrorV2, PluginLocalizedTextV1, PluginManifestV2,
+    PluginPlacementV2, PluginSettingKeyV1, StableIdError, contract::validate_stable_id,
 };
 
 pub const PLUGIN_VIEWS_SCHEMA_VERSION_V1: u16 = 1;
 const MAX_VIEW_CONTAINERS_V1: usize = 8;
 const MAX_VIEWS_V1: usize = 32;
-const MAX_TRANSLATIONS_V1: usize = 16;
 const MAX_AGENT_CLAIM_STATUSES_V1: usize = 8;
 
 macro_rules! view_stable_id {
@@ -46,65 +45,6 @@ macro_rules! view_stable_id {
 
 view_stable_id!(PluginViewContainerIdV1);
 view_stable_id!(PluginViewIdV1);
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-pub struct PluginLocalizedTextV1 {
-    pub default: String,
-    #[serde(default)]
-    pub translations: BTreeMap<String, String>,
-}
-
-impl PluginLocalizedTextV1 {
-    fn validate(&self, field: &str) -> Result<(), PluginContractValidationErrorV2> {
-        self.validate_for("plugin view", field)
-    }
-
-    pub(crate) fn validate_for(
-        &self,
-        subject: &str,
-        field: &str,
-    ) -> Result<(), PluginContractValidationErrorV2> {
-        validate_copy(subject, field, &self.default)?;
-        if self.translations.len() > MAX_TRANSLATIONS_V1 {
-            return Err(PluginContractValidationErrorV2::new(format!(
-                "{subject} {field} has too many translations"
-            )));
-        }
-        for (locale, value) in &self.translations {
-            if locale.is_empty()
-                || locale.len() > 32
-                || locale.starts_with('-')
-                || locale.ends_with('-')
-                || !locale
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
-            {
-                return Err(PluginContractValidationErrorV2::new(format!(
-                    "{subject} {field} has invalid locale {locale:?}"
-                )));
-            }
-            validate_copy(subject, field, value)?;
-        }
-        Ok(())
-    }
-}
-
-fn validate_copy(
-    subject: &str,
-    field: &str,
-    value: &str,
-) -> Result<(), PluginContractValidationErrorV2> {
-    if value.trim().is_empty()
-        || value.trim() != value
-        || value.len() > 128
-        || value.chars().any(char::is_control)
-    {
-        return Err(PluginContractValidationErrorV2::new(format!(
-            "{subject} {field} must be non-empty, trimmed, control-free, and at most 128 bytes"
-        )));
-    }
-    Ok(())
-}
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -261,7 +201,9 @@ impl PluginViewsV1 {
                     container.id.as_str()
                 )));
             }
-            container.title.validate("container title")?;
+            container
+                .title
+                .validate_for("plugin view", "container title")?;
         }
 
         let issue_tracker_contributions = manifest
@@ -294,7 +236,7 @@ impl PluginViewsV1 {
                 )));
             }
             populated_containers.insert(&view.container_id);
-            view.title.validate("title")?;
+            view.title.validate_for("plugin view", "title")?;
             match &view.kind {
                 PluginViewKindV1::IssueTracker {
                     provider_contribution_id,
@@ -308,7 +250,9 @@ impl PluginViewsV1 {
                 }
                 PluginViewKindV1::IssueTracker { agent_claims, .. } => {
                     if let Some(agent_claims) = agent_claims {
-                        agent_claims.title.validate("agent claims title")?;
+                        agent_claims
+                            .title
+                            .validate_for("plugin view", "agent claims title")?;
                         let surfaces = agent_claims.surfaces.iter().collect::<BTreeSet<_>>();
                         if surfaces.is_empty() || surfaces.len() != agent_claims.surfaces.len() {
                             return Err(PluginContractValidationErrorV2::new(format!(
