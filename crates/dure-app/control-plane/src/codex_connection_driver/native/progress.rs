@@ -10,20 +10,15 @@ mod evidence;
 #[cfg(test)]
 mod tests;
 
-pub(super) const WAKE_PREFIX: &str = "Dure inbox message: ";
-
+/// The delivery reference of a wake prompt, a single message's or a
+/// digest's, as `interaction_wake` wrote it.
 pub(super) fn wake_message(message: &Value) -> Option<String> {
     let input = message.pointer("/params/input")?.as_array()?;
     // The generated wake is exactly one text input. Never search arbitrary user content.
     if input.len() != 1 || input[0].get("type")?.as_str()? != "text" {
         return None;
     }
-    let text = input[0].get("text")?.as_str()?;
-    let (first, rest) = text.split_once('\n')?;
-    if rest != "Read and acknowledge it with the installed dure-orchestration tools." {
-        return None;
-    }
-    let id = first.strip_prefix(WAKE_PREFIX)?;
+    let id = crate::interaction_wake::named_reference(input[0].get("text")?.as_str()?)?;
     (!id.is_empty()
         && id.len() <= 160
         && id

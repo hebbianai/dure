@@ -70,6 +70,7 @@ mod event_canary_tests;
 mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
+mod inbox_digest_tests;
 mod managed_create_reconcile_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;

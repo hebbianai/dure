@@ -397,8 +397,19 @@ pub struct DeliveryReceipt {
 pub enum DeliveryWakeTransition {
     Request,
     Claim,
-    Triggered { effect_ref: WakeEffectRef },
-    QueuedUntilNextTurn { reason_code: WakeReasonCode },
+    Triggered {
+        effect_ref: WakeEffectRef,
+    },
+    /// The wake was written as one digest of the claimed backlog through
+    /// `through`, so it also stands for the held wakes of the other Messages
+    /// that backlog counted.
+    TriggeredDigest {
+        effect_ref: WakeEffectRef,
+        through: EventCursor,
+    },
+    QueuedUntilNextTurn {
+        reason_code: WakeReasonCode,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -419,6 +430,10 @@ pub struct TransitionDeliveryWakeRequest {
 pub struct TransitionDeliveryWakeReceipt {
     pub delivery: DeliveryReceipt,
     pub applied: bool,
+    /// The Messages and Decisions the woken endpoint has not acknowledged,
+    /// counted with an applied claim so the wake can describe them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlog: Option<InboxBacklog>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -797,7 +812,9 @@ impl DeliveryWakeTransition {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
             Self::Request | Self::Claim => Ok(()),
-            Self::Triggered { effect_ref } => effect_ref.validate(),
+            Self::Triggered { effect_ref } | Self::TriggeredDigest { effect_ref, .. } => {
+                effect_ref.validate()
+            }
             Self::QueuedUntilNextTurn { reason_code } => reason_code.validate(),
         }
     }

@@ -16,6 +16,10 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   `interactions` entries are read with this Session's own context, so no
   capability is copied; an entry with `error` could not be read. A later
   Message can correct an earlier one, so handle the backlog as a whole.
+- A backlog of five or more unacknowledged Messages and Decisions gets one
+  digest wake instead: after the usual `Dure inbox message:` line it says how
+  many wait, since when and from whom. Nothing in it was dropped or marked
+  read.
 - To triage a large backlog, `orchestration_events_read` takes
   `order: "newest_first"`, or a `sender`: `{"agent": id}` for the Agent Dure
   resolved, `{"label": text}` for a label alone, or `"unknown"`. Such a read

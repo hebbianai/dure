@@ -123,6 +123,12 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
 
 // A wake prompt names the first 12 characters of its receipt digest
 // (control-plane interaction_wake.rs); wakes from older runtimes named the whole receipt.
+// A digest wake names one delivery for every held wake it covered, which progress
+// reports as wakeNamedReceiptId, so its turn counts for each of them.
+function namesDelivery(reference, delivery) {
+  return namesReceipt(reference, delivery.delivery?.receiptId) || namesReceipt(reference, delivery.wakeNamedReceiptId);
+}
+
 function namesReceipt(reference, receiptId) {
   if (typeof reference !== "string" || typeof receiptId !== "string") return false;
   return reference === receiptId || reference === receiptId.replace(/^delivery-/, "").slice(0, 12);
@@ -138,7 +144,7 @@ export async function queryTrackedMessage({ tracking, backend, hmuxCommand, dead
   const runtime = report.session?.runtime;
   const exact = report.session?.liveness?.exactGeneration && sameGeneration(tracking.session, runtime?.generation);
   const progress = exact ? runtime.agentRuntimeState?.progress : undefined;
-  const turns = (progress?.report.message_turns ?? []).filter(t => receipt.deliveries.some(d => namesReceipt(t.delivery_receipt_id, d.delivery.receiptId)));
+  const turns = (progress?.report.message_turns ?? []).filter(t => receipt.deliveries.some(d => namesDelivery(t.delivery_receipt_id, d)));
   return { receipt: { interactionId: receipt.interactionId, acceptedAtMs: receipt.acceptedAtMs, observed, acknowledged,
     wakeTurnStarted: turns.length > 0, wakeTurns: turns, dispatchState: receipt.dispatchState,
     deliveries: receipt.deliveries, pendingDeliveryCount: receipt.deliveries.filter(d => d.observedAtMs == null).length,
