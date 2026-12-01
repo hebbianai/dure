@@ -27,6 +27,20 @@ test("tracked send retains private read authority before an uncertain mutation a
   expect(fs.statSync(receiptPath).mode & 0o077).toBe(0);
 });
 
+test("tracked send refuses a backend that cannot be used before looking up the Session", async () => {
+  const options = fixture();
+  const request = vi.fn();
+  const error = new BackendTransportError("backend_transport_capability_missing");
+  await expect(sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello",
+    { ...options, backend: { error }, request })).rejects.toMatchObject({
+    code: "dure_send_backend_unavailable", cause: error,
+    message: "The backend cannot be used (backend_transport_capability_missing): the backend does not provide a " +
+      "required capability. Nothing was sent.",
+  });
+  expect(options.querySession).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+});
+
 test("tracked send exposes only the message handle, without read capabilities", async () => {
   const result = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...fixture(), request: async (_, method) => method.startsWith("dispatch.context") ? context : { deliveries: [] } });
   expect(result.receipt.kind).toBe("durable_message");

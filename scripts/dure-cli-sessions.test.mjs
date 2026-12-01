@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { collectSessionQuery } from "../cli/lib/session-query.mjs";
 import { sessionCursor } from "../cli/lib/session-cursor.mjs";
 import { collectSessionRead } from "../cli/lib/session-read.mjs";

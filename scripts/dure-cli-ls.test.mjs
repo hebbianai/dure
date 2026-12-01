@@ -22,7 +22,7 @@ import {
   writeRegistry,
 } from "./lib/dure-session-test-fixture.mjs";
 import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { RECOVERY_WAITS_CAPABILITY } from "../cli/lib/recovery-waits.mjs";
 import {
   collectSessionQuery,

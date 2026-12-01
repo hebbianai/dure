@@ -6,7 +6,7 @@ import { backendTransportErrorReport } from "./backend-transport.mjs";
 import {
   LocalBackendError,
   localBackendErrorReport,
-} from "./local-backend.mjs";
+} from "./local-backend-error.mjs";
 
 function projectLocalBackendReceipt(report) {
   return {

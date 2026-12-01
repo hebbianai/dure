@@ -2745,7 +2745,7 @@ async function cmdWorkflowDelegate(opts) {
     );
   } catch (error) {
     const { LocalBackendError, localBackendErrorReport } = await import(
-      "./lib/local-backend.mjs"
+      "./lib/local-backend-error.mjs"
     );
     const { formatWorkflowDelegationError, workflowDelegationErrorReport } = await import(
       "./lib/workflow-delegation.mjs"
@@ -2833,7 +2833,7 @@ async function cmdWorkflow(sub, opts) {
     );
   } catch (error) {
     const { LocalBackendError, localBackendErrorReport } = await import(
-      "./lib/local-backend.mjs"
+      "./lib/local-backend-error.mjs"
     );
     const { workflowCompletionErrorReport } = await import(
       "./lib/workflow-completion.mjs"
@@ -4569,8 +4569,8 @@ async function cmdProfiles(opts) {
     projectBackendProfile,
     selectBackendProfile,
   } = await import("./lib/backend-profiles.mjs");
-  const { loadBackendProfilesWithDefault, localBackendErrorReport } =
-    await import("./lib/local-backend.mjs");
+  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }] = await Promise.all([
+    import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs")]);
   const [action, profileId] = opts.rest;
   if (
     !action ||
