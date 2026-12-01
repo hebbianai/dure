@@ -3,8 +3,10 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { ClipboardCopy, Save, Send } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { FormField } from "@/components/common/FormField";
-import { KeyValueList, KeyValueRow } from "@/components/common/KeyValueList";
+import { FeedbackEnvelopeDetails } from "@/components/feedback/FeedbackEnvelopeDetails";
 import { useFeedbackLocale } from "@/components/feedback/useFeedbackLocale";
+import { useFeedbackSubmission } from "@/components/feedback/useFeedbackSubmission";
+import { Alert } from "@/components/ui/alert";
 import { ConfirmationButton } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,7 +17,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Disclosure } from "@/components/ui/disclosure";
 import { Textarea } from "@/components/ui/textarea";
 import {
   crashReportAttachment,
@@ -23,14 +24,11 @@ import {
 } from "@/lib/feedback/crashReportEnvelope";
 import { getOrCreateFeedbackDeviceId } from "@/lib/feedback/deviceId";
 import { buildEnvelope, type FeedbackEnvelope } from "@/lib/feedback/envelope";
+import { envelopeEnvironmentRows } from "@/lib/feedback/envelopeDetails";
 import { feedbackEnvelopeInput } from "@/lib/feedback/feedbackEnvelopeInput";
 import { t } from "@/lib/i18n";
 import { saveErrorReportBundle } from "@/lib/ipc";
-import {
-  FeedbackSubmitError,
-  feedbackEnvironment,
-  submitFeedback,
-} from "@/lib/ipc/feedback";
+import { feedbackEnvironment } from "@/lib/ipc/feedback";
 import { errorMessage } from "@/lib/payloadGuards";
 import {
   buildErrorReportBundle,
@@ -44,12 +42,6 @@ interface ReportStatus {
   message: string;
 }
 
-type SendStatus =
-  | { kind: "idle" }
-  | { kind: "sending" }
-  | { kind: "sent"; reference: string }
-  | { kind: "failed"; error: FeedbackSubmitError };
-
 export function ErrorReportDialog({
   incident,
   open,
@@ -61,8 +53,10 @@ export function ErrorReportDialog({
 }) {
   const [notes, setNotes] = useState("");
   const [status, setStatus] = useState<ReportStatus | null>(null);
+  // Copy and Save; a send in flight is the submission's own state.
   const [busy, setBusy] = useState(false);
-  const [sendStatus, setSendStatus] = useState<SendStatus>({ kind: "idle" });
+  const submission = useFeedbackSubmission({ open });
+  const working = busy || submission.sending;
   const [createdAt] = useState(() => new Date().toISOString());
   const app = useMemo(currentErrorReportAppMetadata, []);
   const bundle = useMemo(
@@ -123,7 +117,7 @@ export function ErrorReportDialog({
   );
 
   const copyReport = async () => {
-    if (busy) return;
+    if (working) return;
     setBusy(true);
     setStatus(null);
     try {
@@ -142,7 +136,7 @@ export function ErrorReportDialog({
   };
 
   const saveReport = async () => {
-    if (busy) return;
+    if (working) return;
     setBusy(true);
     setStatus(null);
     try {
@@ -166,23 +160,26 @@ export function ErrorReportDialog({
     }
   };
 
-  const sendReport = async () => {
-    if (busy) return;
-    setBusy(true);
-    setSendStatus({ kind: "sending" });
-    try {
-      const result = await submitFeedback(envelope);
-      setSendStatus({ kind: "sent", reference: result.reference });
-    } catch (error) {
-      const failure =
-        error instanceof FeedbackSubmitError
-          ? error
-          : new FeedbackSubmitError("network", errorMessage(error));
-      setSendStatus({ kind: "failed", error: failure });
-    } finally {
-      setBusy(false);
-    }
-  };
+  // What Send adds on top of the bundle above. Read directly off `envelope`
+  // — the exact object handed to submitFeedback — so this can never drift
+  // from what actually leaves the machine (review finding: the dialog
+  // previewed only the bundle while Send posted the whole envelope, so
+  // kind/env/device/contact were never shown even though the notice claimed
+  // otherwise).
+  const sendDetails = [
+    { label: t("app.errorReport.sendDetailsKind"), value: envelope.kind },
+    { label: t("app.errorReport.sendDetailsNotes"), value: envelope.body },
+    ...envelopeEnvironmentRows(envelope.env),
+    { label: t("app.errorReport.sendDetailsDevice"), value: envelope.device },
+    ...(envelope.contact
+      ? [
+          {
+            label: t("app.errorReport.sendDetailsContact"),
+            value: envelope.contact,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -190,8 +187,10 @@ export function ErrorReportDialog({
         <DialogHeader>
           <DialogTitle>{t("app.errorReport.reviewTitle")}</DialogTitle>
           <DialogDescription>
-            {sendStatus.kind === "sent"
-              ? t("app.errorReport.sent", { reference: sendStatus.reference })
+            {submission.sentReference !== null
+              ? t("app.errorReport.sent", {
+                  reference: submission.sentReference,
+                })
               : t("app.errorReport.notSentNotice")}
           </DialogDescription>
         </DialogHeader>
@@ -225,54 +224,10 @@ export function ErrorReportDialog({
             {preview}
           </pre>
 
-          {/* What Send adds on top of the bundle above. Read directly off
-              `envelope` — the exact object handed to submitFeedback — so
-              this can never drift from what actually leaves the machine
-              (review finding: the dialog previewed only the bundle while
-              Send posted the whole envelope, so kind/env/device/contact
-              were never shown even though the notice claimed otherwise). */}
-          <Disclosure label={t("app.errorReport.sendDetailsSummary")}>
-            <KeyValueList labelWidth="6rem">
-              <KeyValueRow label={t("app.errorReport.sendDetailsKind")} mono>
-                {envelope.kind}
-              </KeyValueRow>
-              <KeyValueRow label={t("app.errorReport.sendDetailsNotes")} mono>
-                {envelope.body}
-              </KeyValueRow>
-              <KeyValueRow label={t("app.errorReport.sendDetailsOs")} mono>
-                {envelope.env.os}
-              </KeyValueRow>
-              <KeyValueRow label={t("app.errorReport.sendDetailsArch")} mono>
-                {envelope.env.arch}
-              </KeyValueRow>
-              <KeyValueRow label={t("app.errorReport.sendDetailsLocale")} mono>
-                {envelope.env.locale}
-              </KeyValueRow>
-              <KeyValueRow label={t("app.errorReport.sendDetailsWindow")} mono>
-                {envelope.env.window}
-              </KeyValueRow>
-              <KeyValueRow label={t("app.errorReport.sendDetailsApp")} mono>
-                {envelope.env.app}
-              </KeyValueRow>
-              <KeyValueRow
-                label={t("app.errorReport.sendDetailsChannel")}
-                mono
-              >
-                {envelope.env.channel}
-              </KeyValueRow>
-              <KeyValueRow label={t("app.errorReport.sendDetailsDevice")} mono>
-                {envelope.device}
-              </KeyValueRow>
-              {envelope.contact && (
-                <KeyValueRow
-                  label={t("app.errorReport.sendDetailsContact")}
-                  mono
-                >
-                  {envelope.contact}
-                </KeyValueRow>
-              )}
-            </KeyValueList>
-          </Disclosure>
+          <FeedbackEnvelopeDetails
+            summary={t("app.errorReport.sendDetailsSummary")}
+            rows={sendDetails}
+          />
 
           {status && (
             <p
@@ -287,42 +242,32 @@ export function ErrorReportDialog({
             </p>
           )}
 
-          {sendStatus.kind === "failed" && (
-            <p className="text-xs text-destructive" role="status">
-              {t("app.errorReport.sendFailed", {
-                error: errorMessage(sendStatus.error),
-              })}
-            </p>
+          {submission.failureMessage !== null && (
+            <Alert tone="destructive">{submission.failureMessage}</Alert>
           )}
         </div>
 
         <DialogFooter>
           <DialogClose asChild>
-            <ConfirmationButton variant="glass" disabled={busy}>
+            <ConfirmationButton variant="glass" disabled={working}>
               {t("common.close")}
             </ConfirmationButton>
           </DialogClose>
-          <ConfirmationButton variant="glass" disabled={busy} onClick={() => void copyReport()}>
+          <ConfirmationButton variant="glass" disabled={working} onClick={() => void copyReport()}>
             <ClipboardCopy className="size-3.5" />
             {t("app.errorReport.copyDiagnostics")}
           </ConfirmationButton>
-          <ConfirmationButton disabled={busy} onClick={() => void saveReport()}>
+          <ConfirmationButton disabled={working} onClick={() => void saveReport()}>
             <Save className="size-3.5" />
             {t("app.errorReport.saveJson")}
           </ConfirmationButton>
           <ConfirmationButton
             variant="glass"
-            disabled={busy || environment === null || sendStatus.kind === "sent"}
-            onClick={() => void sendReport()}
+            disabled={working || !submission.canSend || environment === null}
+            onClick={() => void submission.send(envelope)}
           >
             <Send className="size-3.5" />
-            {sendStatus.kind === "sending"
-              ? t("app.errorReport.sending")
-              : sendStatus.kind === "sent"
-                ? t("app.errorReport.sentButton")
-                : sendStatus.kind === "failed"
-                  ? t("app.errorReport.retry")
-                  : t("app.errorReport.send")}
+            {submission.sendLabel}
           </ConfirmationButton>
         </DialogFooter>
       </DialogContent>

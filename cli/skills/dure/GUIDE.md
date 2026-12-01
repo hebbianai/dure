@@ -180,7 +180,7 @@ exited, or its launch failed or stopped short. `observation.children` lists each
 child with `state` (`turn_completed`, `attention_required`, `exited`,
 `launch_failed`, `launch_incomplete`, `working`, `launching`, `unobservable`);
 `attention` says what an `attention_required` child waits on (`input_required`,
-`dialog_open`, `approval_required` or `error`). A backend with
+`dialog_open`, `held_prompts`, `approval_required` or `error`). A backend with
 `agent_spawn.children.v1` lists the children and says where each stands, by the
 same rule as the result Messages below; on an older backend `dure wait` reads
 each child itself.
@@ -449,10 +449,12 @@ dure runs resume --conversation ID --provider claude --project PROJECT --json   
 ```
 
 Run the returned Apply command; it also retries after an uncertain response.
-The new Agent runs as a terminal session in the project's root folder, which
-must be where the conversation started; pass `--account` for the account that
-owns it. A conversation another session still holds is refused and that
-session keeps running.
+The new Agent runs as a terminal session in the project's root folder, or with
+`--worktree PATH` in the project's existing Git worktree rooted at PATH. That
+folder must be where the conversation started; `dure runs resume <agent-id>`
+names it for a removed Agent. Pass `--account` for the account that owns it. A
+conversation another session still holds is refused and that session keeps
+running.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
@@ -1039,6 +1041,18 @@ example when a script or a bot on another machine sends on someone's behalf. A
 `--track` message carries the header as its title and keeps its body exact. A
 provider command such as `/compact`, input whose first word is `/name`, is sent
 without the header and cannot take `--from`.
+
+A current backend also records who sent a `--track` message: the Agent the
+backend resolves from the Session the CLI runs in, and the `--from` label apart
+from it. Like the header, neither is an authenticated identity. When that Agent sends the same title and text again before the
+target reads the first, the older copy stays in the inbox and the newest takes
+over its held wake; `dure wait --message` on the older one reports its wake as
+`superseded_by_repeat`. A label alone, or a send from outside an Agent's
+Session, never collapses messages. When the target finally takes a wake with
+five or more unread messages waiting, it gets one digest of them (how many,
+since when, from whom) instead of one wake per message; the messages stay in
+its inbox, and their held wakes count as written by that digest. `dure wait
+--message --until turn_started` on any of them follows the digest's turn.
 
 The header marks input from an agent or a script. It is not a security control:
 a missing header does not prove that a person typed the text. Approvals for

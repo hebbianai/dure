@@ -1,6 +1,6 @@
 import { Expand } from "lucide-react";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { Titled } from "@/components/ui/tooltip";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { t } from "@/lib/i18n";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
@@ -22,6 +22,7 @@ export function PaneAgentSessionWindowAction({
 	active = false,
 	sourcePaneOwnerId,
 }: PaneAgentSessionWindowActionProps) {
+	const title = useAgentTitle(agent);
 	const sessionWindowLabel = agent
 		? t("workspace.agentWindow.viewSession", {
 				provider: PROVIDERS[agent.provider].label,
@@ -45,7 +46,7 @@ export function PaneAgentSessionWindowAction({
 					event.stopPropagation();
 					void openAgentSessionWindow(
 						agent.id,
-						agentDisplayName(agent),
+						title,
 						sourcePaneOwnerId,
 					);
 				}}

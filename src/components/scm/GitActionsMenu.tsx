@@ -5,11 +5,9 @@
 // 실패). 실패는 네이티브 다이얼로그, 성공은 토스트로 알린다.
 import type { ReactNode } from "react";
 import { confirm as confirmDialog, message as messageDialog } from "@tauri-apps/plugin-dialog";
-import { useStore } from "@/store";
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
-import { gitAction } from "@/lib/scm/history/git";
-import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
+import { gitFailure, runGitVerb, type GitVerb } from "@/lib/scm/desktopGit";
 import { showToast } from "@/lib/toast";
 import {
   DropdownMenuContent,
@@ -29,19 +27,23 @@ import {
 export function GitActionsMenu({
   project,
   onDone,
+  onShowGitOutput,
   align = "end",
   children,
 }: {
   project: Project;
   onDone?: () => void;
+  /** Opens this repository's Git panel. The item is offered only when the
+   *  host surface can open one. */
+  onShowGitOutput?: () => void;
   align?: "start" | "end";
   children?: ReactNode;
 }) {
-  const run = async (args: string[], label: string) => {
+  const run = async (verb: GitVerb, label: string) => {
     try {
-      // gitAction은 git 실패를 문자열로 돌려주지만, IPC 자체가 거부되면
-      // reject다 — 둘 다 다이얼로그로 모아 무음 실패 경로를 남기지 않는다.
-      const e = await gitAction(project, args).catch((error) => String(error));
+      // git의 실패는 결과로 오지만, IPC 자체가 거부되면 reject다 — 둘 다
+      // 다이얼로그로 모아 무음 실패 경로를 남기지 않는다.
+      const e = await runGitVerb(project, verb).then(gitFailure, (error) => String(error));
       if (e) {
         await messageDialog(t("scm.actions.failed", { action: label, error: e }), {
           title: t("Git"),
@@ -57,9 +59,9 @@ export function GitActionsMenu({
   // 원격/스태시를 덮어쓰는 액션은 실행 전에 결과를 말하고 확인을 받는다 —
   // 되돌릴 수 있는 UI 상태(고정 pane)엔 확인이 있으면서 저장소 이력엔 없던
   // 정책 역전을 바로잡는다.
-  const runGuarded = async (args: string[], label: string, warning: string) => {
+  const runGuarded = async (verb: GitVerb, label: string, warning: string) => {
     const ok = await confirmDialog(warning, { title: label, kind: "warning" });
-    if (ok) await run(args, label);
+    if (ok) await run(verb, label);
   };
   return (
     <DropdownMenuContent align={align} className="w-52">
@@ -69,14 +71,14 @@ export function GitActionsMenu({
           <DropdownMenuSeparator />
         </>
       )}
-      <DropdownMenuItem onClick={() => void run(["pull", "--ff-only"], t("scm.actions.pull"))}>
+      <DropdownMenuItem onClick={() => void run("pullFastForward", t("scm.actions.pull"))}>
         <span className="text-xs">{t("scm.actions.pull")}</span>
       </DropdownMenuItem>
-      <DropdownMenuItem onClick={() => void run(["push"], t("scm.actions.push"))}>
+      <DropdownMenuItem onClick={() => void run("push", t("scm.actions.push"))}>
         <span className="text-xs">{t("scm.actions.push")}</span>
       </DropdownMenuItem>
       <DropdownMenuItem
-        onClick={() => void run(["fetch", "--all", "--prune"], t("scm.actions.fetch"))}
+        onClick={() => void run("fetch", t("scm.actions.fetch"))}
       >
         <span className="text-xs">{t("scm.actions.fetch")}</span>
       </DropdownMenuItem>
@@ -87,14 +89,14 @@ export function GitActionsMenu({
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
           <DropdownMenuItem
-            onClick={() => void run(["pull", "--rebase"], t("scm.actions.pullRebase"))}
+            onClick={() => void run("pullRebase", t("scm.actions.pullRebase"))}
           >
             <span className="text-xs">{t("scm.actions.pullRebase")}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() =>
               void runGuarded(
-                ["push", "--force-with-lease"],
+                "forcePush",
                 t("scm.actions.forcePush.title"),
                 t("scm.actions.forcePush.confirm"),
               )
@@ -110,14 +112,14 @@ export function GitActionsMenu({
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
           <DropdownMenuItem
-            onClick={() => void run(["stash", "push", "-u"], t("scm.actions.stash.save"))}
+            onClick={() => void run("stash", t("scm.actions.stash.save"))}
           >
             <span className="text-xs">{t("scm.actions.stash.save")}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() =>
               void runGuarded(
-                ["stash", "pop"],
+                "stashPop",
                 t("scm.actions.stash.popTitle"),
                 t("scm.actions.stash.popConfirm"),
               )
@@ -127,14 +129,14 @@ export function GitActionsMenu({
           </DropdownMenuItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        onClick={() =>
-          openGitPanel(useStore.getState().activeSpaceId, project.id, project.name)
-        }
-      >
-        <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
-      </DropdownMenuItem>
+      {onShowGitOutput && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={onShowGitOutput}>
+            <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
+          </DropdownMenuItem>
+        </>
+      )}
     </DropdownMenuContent>
   );
 }

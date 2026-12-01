@@ -3,14 +3,12 @@ use super::{
     DEFAULT_WORKING_TTL_MS, TerminalReplay, TerminalReplayError, WorkingDeadline,
     validate_agent_runtime_observation,
 };
-use std::collections::BTreeSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use crate::local_protocol::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
-    AgentStateReportObservationFence, AgentTurnFailure, HeldAgentPromptsProjection,
+    AgentStateReportObservationFence, AgentTurnFailure,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -309,58 +307,6 @@ impl ControllerDraftEdit {
     }
 }
 
-/// One agent prompt across the attempts that send it again. A sender that
-/// retries a refused prompt, such as the Backend waking a worker for an inbox
-/// message, writes the same text each time, so the text identifies it.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct AgentPromptKey(u64);
-
-impl AgentPromptKey {
-    #[must_use]
-    pub fn of(text: &[u8]) -> Self {
-        let mut hasher = DefaultHasher::new();
-        text.hash(&mut hasher);
-        Self(hasher.finish())
-    }
-}
-
-/// The most distinct prompts one stretch of unsent input counts. Past it the
-/// count stops growing, so a retry can never be counted as a new prompt.
-const MAX_HELD_AGENT_PROMPTS: usize = 1024;
-
-/// Agent prompts the person's unsent input refused, and when the first of
-/// them was refused. It lives exactly as long as that input: an erase back
-/// to an empty line or a submit releases them to their senders' retries.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct HeldAgentPrompts {
-    prompts: BTreeSet<AgentPromptKey>,
-    since_unix_ms: u64,
-}
-
-impl HeldAgentPrompts {
-    /// Returns whether the count changed.
-    fn hold(&mut self, prompt: AgentPromptKey, now_unix_ms: u64) -> bool {
-        if self.prompts.is_empty() {
-            self.since_unix_ms = now_unix_ms;
-        }
-        self.prompts.len() < MAX_HELD_AGENT_PROMPTS && self.prompts.insert(prompt)
-    }
-
-    /// Returns whether any prompt was held.
-    fn release(&mut self) -> bool {
-        let held = !self.prompts.is_empty();
-        self.prompts.clear();
-        held
-    }
-
-    fn projection(&self) -> Option<HeldAgentPromptsProjection> {
-        (!self.prompts.is_empty()).then_some(HeldAgentPromptsProjection {
-            count: self.prompts.len() as u64,
-            since_unix_ms: self.since_unix_ms,
-        })
-    }
-}
-
 /// The Host's estimate of the unsubmitted text in the provider's line
 /// editor. Counting is intentionally independent of terminal output: line
 /// editors may retain or erase a draft without echoing it.
@@ -577,42 +523,14 @@ impl TerminalReplay {
         !self.unsubmitted_controller_draft.is_empty()
     }
 
-    /// Records that an agent prompt to the running conversation was refused
-    /// because the person's unsent input stands at the prompt. The pane and
-    /// session listings show how many prompts that input holds and since
-    /// when, so nobody reads the agent as idle while its messages wait.
-    /// Returns the projection to publish when the count changed.
-    pub fn hold_agent_prompt(
-        &mut self,
-        prompt: AgentPromptKey,
-        now_unix_ms: u64,
-    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        if !self.has_unsubmitted_controller_draft()
-            || !self.held_agent_prompts.hold(prompt, now_unix_ms)
-        {
-            return Ok(None);
-        }
-        self.republish_presentation(Instant::now())
-    }
-
-    /// Held prompts are published only beside a running agent.
-    pub(super) fn held_prompts_projection(
-        &self,
-        lifecycle: AgentRuntimeLifecycle,
-    ) -> Option<HeldAgentPromptsProjection> {
-        (lifecycle == AgentRuntimeLifecycle::Running)
-            .then(|| self.held_agent_prompts.projection())
-            .flatten()
-    }
-
     /// Republishes the agent projection after a fact from the terminal side
     /// changed: the program's own status, the prompts unsent input holds, or
-    /// the dialog the program reports open coming due or closing. Only those
-    /// and the ordering fields move. Nothing the provider reported about the
-    /// turn has changed, so every revision-fenced decision (a settling turn
-    /// completion, a working lease) moves to the new revision instead of
-    /// being superseded by it. Semantic idle age stays put, unless a terminal
-    /// dialog's person-wait was raised or ended.
+    /// a person-wait the Host raises (see `person_wait`) coming due or
+    /// ending. Only those and the ordering fields move. Nothing the provider
+    /// reported about the turn has changed, so every revision-fenced decision
+    /// (a settling turn completion, a working lease) moves to the new
+    /// revision instead of being superseded by it. Semantic idle age stays
+    /// put, unless such a person-wait was raised or ended.
     pub(super) fn republish_presentation(
         &mut self,
         now: Instant,
@@ -622,10 +540,10 @@ impl TerminalReplay {
         };
         let program_status = self.program_status_projection(current.lifecycle);
         let held_prompts = self.held_prompts_projection(current.lifecycle);
-        let dialog_changes = self.terminal_dialog_changes(now);
+        let wait_changes = self.raised_wait_changes(now);
         if current.program_status == program_status
             && current.held_prompts == held_prompts
-            && !dialog_changes
+            && !wait_changes
         {
             return Ok(None);
         }
@@ -655,7 +573,7 @@ impl TerminalReplay {
             pending.state_revision = Some(revision);
         }
         self.agent_runtime_state = Some(projection);
-        if dialog_changes {
+        if wait_changes {
             self.agent_runtime_changed_at = Some(now);
         }
         Ok(self.publish_agent_runtime_state(now))

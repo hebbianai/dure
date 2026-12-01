@@ -3,7 +3,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { parseAgentRuntimeTransitionEnvelope } from "./contracts/agent-runtime.mjs";
 
-export const REHOST_PUBLICATION_HELP =
+const REHOST_PUBLICATION_HELP =
   "dure hmux rehost publish <agent-id> --from-session <original-session-id> --workspace ID --operation-id ID [--backend ID] [--json]";
 
 /** Publish native completion only. The backend owns receipt lookup and the Agent CAS. */

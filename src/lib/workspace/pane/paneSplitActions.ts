@@ -3,12 +3,15 @@
 
 import { track } from "@/lib/ipc/telemetry";
 import { readRecentSshHostId } from "@/lib/ssh/recentSshHost";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import {
 	openSplitLauncherPanel,
-	openSplitTerminalPanel,
 	paneSplitTargetForPanel,
 } from "@/lib/workspace/pane/paneSplit";
-import type { PaneSplitPaneParams } from "@/lib/workspace/pane/paneSplitTarget";
+import type {
+	PaneSplitPaneParams,
+	PaneSplitTarget,
+} from "@/lib/workspace/pane/paneSplitTarget";
 import type { SshHostConfig } from "@/types";
 
 type PaneSplitDirection = "right" | "below";
@@ -38,11 +41,11 @@ export function paneSplitActions({
 }): PaneSplitActions {
 	const open = (
 		direction: PaneSplitDirection,
-		target: Parameters<typeof openSplitTerminalPanel>[1],
+		target: PaneSplitTarget,
 	) => {
 		if (!desktopId) return;
 		track("pane_split", { direction });
-		openSplitTerminalPanel(desktopId, target, {
+		void openTerminalPanel(desktopId, target, {
 			referencePanel: panelId,
 			direction,
 		});

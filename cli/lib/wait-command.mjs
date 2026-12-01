@@ -17,7 +17,7 @@ import { listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
 import { ACTION_REQUIRED_CHILD_STATES, SETTLED_CHILD_STATES, childrenObserver } from "./run-children.mjs";
 
-export const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
+const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
   dure wait <agent-or-session> [--workspace ID] [--after-turn N --terminal-epoch ID]
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]
@@ -131,10 +131,11 @@ async function agentRun(selector, { backend, listRuns, deadlineMs }) {
  * conversation of an agent a Run started. The app's Agent list names a
  * Session; otherwise the backend's Run record names the agent and the runtime
  * it runs on now. */
-async function responseTarget(options, { registry, backend, listRuns, observeRun }) {
+async function responseTarget(options, { registry, backend, listRuns, observeRun, environment }) {
   if (options.workspaceId) return { sessionId: options.query, workspaceId: options.workspaceId };
   const registryAvailable = registry?.state === "available";
-  const matches = registryAvailable ? selectAgents(registry, options.query) : [];
+  const matches = registryAvailable
+    ? selectAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
   if (matches.length > 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
   const binding = matches[0]?.runtimeBinding;
   if (binding && boundedString(binding.sessionId) && boundedString(binding.workspaceId)) {
@@ -232,7 +233,7 @@ export async function collectWait(options, {
     if (subject === "children" && options.query === undefined) target = { parent: waitParent(options, registry, backend, environment), ...target };
     if (backend?.error) throw backend.error;
     if (subject === "response") {
-      target = await responseTarget(options, { registry, backend, listRuns, observeRun });
+      target = await responseTarget(options, { registry, backend, listRuns, observeRun, environment });
       if (options.afterTurn !== undefined) {
         if (target.agentId !== undefined) invalid("--after-turn and --terminal-epoch resume a terminal Session's wait; this agent runs on the chat runtime.");
         target = { ...target, afterTurn: options.afterTurn, terminalEpoch: options.terminalEpoch };

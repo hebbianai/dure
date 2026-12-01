@@ -20,10 +20,11 @@ import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
+import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { agentDisplayName, agentsInSession, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
   approvedOrchestrationIntegrationRefreshProviders,
@@ -171,39 +172,31 @@ function fail(msg) {
   throw new CommandExit(1);
 }
 
-/** 이름(또는 project/name)으로 에이전트 하나를 특정 */
+/** The Agents a name, project/name or Session ID that this process gives
+ * selects. A name several projects share means the calling Agent's own. */
+function callerScopedAgents(reg, query) {
+  const matches = matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID });
+  if (matches.length > 1) fail(ambiguousAgentsMessage(query, matches));
+  return matches;
+}
+
+/** The one registered Agent a name selects. */
 function resolve(reg, query) {
   if (!query) fail("An agent name is required.");
-  const matches = matchingAgents(reg, query);
-  if (matches.length === 0)
+  const [agent] = callerScopedAgents(reg, query);
+  if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
       `Check the selected app with: ${CLI_COMMAND} diagnostics --json`,
     );
-  if (matches.length > 1)
-    fail(
-      `Multiple agents match '${query}'. Specify project/name or a session ID:\n` +
-        matches
-          .map((a) => `  ${a.project}/${agentDisplayName(a)} (${a.sessionId})`)
-          .join("\n"),
-    );
-  return matches[0];
+  return agent;
 }
 
+/** The registered Agent a name selects, or the query itself as an exact
+ * Session ID. */
 function resolveReadTarget(reg, query) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
-  const matches = matchingAgents(reg, query);
-  if (matches.length > 1) {
-    fail(
-      `'${query}' matches multiple Agents; use project/name or a session ID:\n` +
-        matches
-          .map((agent) =>
-            `  ${agent.project}/${agentDisplayName(agent)} (${agent.sessionId})`,
-          )
-          .join("\n"),
-    );
-  }
-  return matches[0] ?? query;
+  return callerScopedAgents(reg, query)[0] ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {
@@ -758,10 +751,6 @@ async function cmdDiagnostics(opts) {
   if (report.check && !report.check.passed) process.exitCode = 1;
 }
 
-function targetName(agent) {
-  return agent.kind === "ssh" ? agent.remoteTmux : agent.sessionId;
-}
-
 function localHmuxBinding(agent) {
   const binding = agent.runtimeBinding;
   return (binding?.runtime === "hmux_managed_v1" ||
@@ -1271,11 +1260,6 @@ function cmdWhoami(reg, opts) {
     return;
   }
   process.stdout.write(displayName + "\n");
-}
-
-function pad(s, n) {
-  s = s ?? "";
-  return s.length >= n ? s.slice(0, n) : s + " ".repeat(n - s.length);
 }
 
 // A blank screen is a successful read, but empty output alone cannot be told
@@ -2061,8 +2045,7 @@ async function cmdAgentSpawn(sub, opts) {
       !opts.name ||
       !idempotencyKey ||
       !dedicatedWorktree ||
-      (namedWorktree !== undefined &&
-        !/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(namedWorktree)) ||
+      (namedWorktree !== undefined && !isDureSlugV1(namedWorktree)) ||
       (opts.baseCommit !== undefined && !opts.baseCommit) ||
       (opts.branch !== undefined && !opts.branch) ||
       (opts.account !== undefined && !opts.account) ||
@@ -2174,6 +2157,7 @@ async function cmdAgentSpawn(sub, opts) {
     projectPath: backendProjectPathSelector(opts, backend),
     providerId: opts.provider,
     agentName: opts.name,
+    agentNameSupplied: true,
     worktree: dedicatedWorktree,
     executionProfile,
     permissionOverride: opts.skipPermissions
@@ -2242,6 +2226,9 @@ Register explicitly with dure projects register <project-id> --path PATH first,
 keeping the same --backend selection. Use dure projects register --help for flags.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
+--name NAME names the agent, and the app titles its pane and rows with that name ahead of the
+provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
+name up, and the title follows the provider's title, then the folder.
 When --space is omitted inside an exact Hmux pane, the new pane opens in the same Space.
 In a terminal or CI environment without a verified calling pane, the Run executes headlessly.
 A pane follows the connected app's Default agent pane setting. A headless Run uses the provider's
@@ -2463,8 +2450,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     (opts.projectSpecified && opts.pathSpecified) ||
     (opts.spaceSpecified && !opts.space) ||
     (opts.worktreeSpecified && opts.worktree !== false && !opts.worktree) ||
-    (typeof opts.worktree === "string" &&
-      !/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(opts.worktree)) ||
+    (typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree)) ||
     ((opts.baseCommit !== undefined || opts.branch !== undefined) &&
       typeof opts.worktree !== "string") ||
     (opts.setupCommand !== undefined &&
@@ -2563,10 +2549,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const explicitWorktreeName =
     typeof opts.worktree === "string" ? opts.worktree : undefined;
-  const agentName =
-    opts.name ||
-    explicitWorktreeName ||
-    defaultAgentRunName(providerId, idempotencyKey);
+  // A name the caller gave, directly or as the worktree's, titles the
+  // Agent; one made up here leaves the title to its runtime.
+  const suppliedName = opts.name || explicitWorktreeName;
+  const agentName = suppliedName || defaultAgentRunName(providerId, idempotencyKey);
   const worktreeName =
     explicitWorktreeName
       ? explicitWorktreeName
@@ -2613,6 +2599,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     projectPath,
     providerId,
     agentName,
+    agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
     idempotencyKey,
     worktree,
@@ -4442,7 +4429,9 @@ Options:
   --backend ID      Use a specific backend profile
   --json            Output structured JSON instead of formatted text
 
-The transcript includes conversation turns, agent responses, and tool calls.
+The transcript includes conversation turns, agent responses, and tool calls. A chat
+session that did not end cleanly shows as "Session ended" with its exit status or the
+reason Dure ended it.
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
 Backend transcripts use the agent's backend profile unless --backend is specified.`;
 
@@ -4955,7 +4944,7 @@ async function main() {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
         const backend = await sendTargetBackend(agent);
-        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle });
+        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
       sendDelivery: async (agent) => {
         const [{ sendTargetDelivery }, { performBackendProfileRequest }] = await Promise.all([

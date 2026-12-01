@@ -649,4 +649,41 @@ describe("large-view source command routing", () => {
 		expect(execute).not.toHaveBeenCalled();
 		stop();
 	});
+
+	it("drops source requests whose ids or reply label exceed their bounds", async () => {
+		let commandListener: ((payload: unknown) => void) | undefined;
+		const backend = transport();
+		backend.listenCommand = vi.fn(async (listener) => {
+			commandListener = listener;
+			return vi.fn();
+		});
+		const execute = vi.fn(async () => ({ kind: "presented" as const }));
+		const stop = subscribeAgentSessionWindowCommands(
+			execute,
+			backend,
+			() => 20,
+		);
+		await vi.waitFor(() => expect(commandListener).toBeTypeOf("function"));
+		const request = {
+			action: "present_fork",
+			agentId: "agent-1",
+			generation: "g".repeat(512),
+			sourcePaneOwnerId: "desktop-1:agent:agent-1",
+			replyWindowLabel: "w".repeat(128),
+			forkedAgentId: "f".repeat(512),
+			expiresAtMs: 30,
+		};
+
+		commandListener?.({ ...request, generation: "g".repeat(513) });
+		commandListener?.({ ...request, replyWindowLabel: "w".repeat(129) });
+		commandListener?.({ ...request, forkedAgentId: "f".repeat(513) });
+		commandListener?.(request);
+
+		await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+		expect(execute).toHaveBeenCalledOnce();
+		expect(execute).toHaveBeenCalledWith(
+			expect.objectContaining({ forkedAgentId: "f".repeat(512) }),
+		);
+		stop();
+	});
 });

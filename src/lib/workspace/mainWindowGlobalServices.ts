@@ -1,6 +1,8 @@
 import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifier";
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
+import { installAgentRunParentSync } from "@/lib/agents/agentRunParentSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
+import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
 import {
 	type AgentRuntimeProjectionReconciler,
 	installAgentRuntimeProjectionReconciliationRuntime,
@@ -41,7 +43,11 @@ interface MainWindowGlobalServices {
 	installManagedAgentSemanticObserver(
 		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
 	): () => void;
+	installRuntimeChangeWatch(
+		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
+	): () => void;
 	installProviderConversationMetadata(): () => void;
+	installRunParentSync(): () => void;
 	installNotificationActivation(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
@@ -61,7 +67,10 @@ const defaultServices: MainWindowGlobalServices = {
 			undefined,
 			refreshRuntimeProjection,
 		),
+	installRuntimeChangeWatch: (refreshRuntimeProjection) =>
+		installAgentRuntimeChangeWatch(refreshRuntimeProjection),
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
+	installRunParentSync: () => installAgentRunParentSync(),
 	installNotificationActivation: installNotificationActivationHandler,
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
@@ -116,7 +125,11 @@ export function startMainWindowGlobalServices(
 				runtimeProjectionReconciler.request,
 			),
 		);
+		cleanups.push(
+			services.installRuntimeChangeWatch(runtimeProjectionReconciler.request),
+		);
 		cleanups.push(services.installProviderConversationMetadata());
+		cleanups.push(services.installRunParentSync());
 		cleanups.push(services.installNotificationActivation());
 		cleanups.push(services.installDiscoveryStateGc());
 		cleanups.push(services.installLowDiskWorktrees());

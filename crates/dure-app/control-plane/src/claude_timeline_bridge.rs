@@ -29,6 +29,7 @@ use crate::agent_conversation::{
 use crate::claude_sdk_host_client::{
     ClaudeDch1Client, ClaudeDch1EventFrame, ClaudeDch1ProviderEvent, ClaudeDch1QueryIdentity,
 };
+use crate::managed_conversation_identity::ProviderConversationObserver;
 
 const MAX_REPLAY_PAGES: usize = 1024;
 const MAX_HISTORY_PAGES: usize = 64;
@@ -83,6 +84,8 @@ impl ClaudeDch1Transport for ClaudeDch1Client {
 /// cloned from the backend's single SDK-host connection; this bridge never
 /// opens a per-pane Node connection or process.
 pub struct ClaudeTimelineBridge<S, T> {
+    /// Told each Claude conversation this bridge commits for its Query.
+    conversation_observer: Option<Arc<dyn ProviderConversationObserver>>,
     /// Set once this bridge committed its Query's exit: the host no longer
     /// runs the Query, so no input sent through this bridge can reach Claude.
     exited: AtomicBool,
@@ -111,6 +114,7 @@ where
             .validate()
             .map_err(|error| ClaudeTimelineBridgeError::new(error.reason()))?;
         Ok(Self {
+            conversation_observer: None,
             exited: AtomicBool::new(false),
             history_released: AtomicBool::new(false),
             identity,
@@ -126,6 +130,16 @@ where
     #[must_use]
     pub fn with_transcript_home(mut self, home: Option<PathBuf>) -> Self {
         self.transcript_home = home;
+        self
+    }
+
+    /// Tells `observer` each Claude conversation this bridge commits.
+    #[must_use]
+    pub fn with_conversation_observer(
+        mut self,
+        observer: Option<Arc<dyn ProviderConversationObserver>>,
+    ) -> Self {
+        self.conversation_observer = observer;
         self
     }
 
@@ -525,6 +539,17 @@ where
             .commit_provider_event(&commit)
             .await
             .map_err(conversation_error)?;
+        if let Some(observer) = &self.conversation_observer {
+            for mutation in &commit.mutations {
+                if let AgentTimelineMutationV1::EstablishProviderConversation {
+                    provider_conversation_ref,
+                    ..
+                } = mutation
+                {
+                    observer.conversation_recorded(provider_conversation_ref);
+                }
+            }
+        }
         if event.kind == "query_exited" {
             self.exited.store(true, Ordering::Release);
         }

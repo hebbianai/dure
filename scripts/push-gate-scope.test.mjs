@@ -107,6 +107,19 @@ describe("push-gate-scope", () => {
       "desktop",
       "frontend",
     ]);
+    // `hmux mobile-gateway` reads with these, so Hmux is a consumer too.
+    for (const path of [
+      "crates/dure-app/provider-transcript/src/lib.rs",
+      "crates/dure-app/source-control/src/numstat.rs",
+      "crates/dure-app/source-control/Cargo.toml",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual([
+        "app-core",
+        "desktop",
+        "frontend",
+        "hmux-core",
+      ]);
+    }
     expect(classifyChangedPaths(["crates/hebbian-bounded-process/src/lib.rs"])).toEqual([
       "desktop",
       "hmux-core",

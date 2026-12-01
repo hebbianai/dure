@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { GitAvailabilityNotice } from "@/components/scm/GitAvailabilityNotice";
+import { GitFailureScreen } from "@/components/scm/GitFailureNote";
 import { useGitAvailability } from "@/components/scm/useGitAvailability";
 import type { IDockviewPanelProps } from "dockview-react";
 import {
@@ -17,15 +18,29 @@ import { usePaneFirstReveal } from "@/components/workspace/usePaneFirstReveal";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
-import { gitExec, gitInfo, gitRemoteUrl, type GitInfo } from "@/lib/scm/history/git";
+import { gitInfo, gitRemoteUrl, type GitInfo } from "@/lib/scm/history/git";
+import {
+  actionFailure,
+  commitChanges,
+  runGitVerb,
+  type GitActionFailure,
+  type GitVerb,
+} from "@/lib/scm/desktopGit";
+import { gitPaneLocationFromParams } from "@/lib/scm/gitPaneTarget";
+import { repositoryProject } from "@/lib/scm/repositoryProject";
 import { openBrowserPanelOn } from "@/lib/workspace/dock/openBrowserPanel";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ExecResult } from "@/lib/ipc";
 
-export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
-  const project = useStore((s) => s.projects.find((p) => p.id === props.params.projectId));
+/** One checkout's Git panel, for the location its pane names. */
+export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
+  const project = useMemo(() => {
+    const location = gitPaneLocationFromParams(props.params);
+    return location ? repositoryProject(location) : undefined;
+  }, [props.params]);
   const [info, setInfo] = useState<GitInfo | null>(null);
+  const [unreadable, setUnreadable] = useState<GitActionFailure | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState<{ ok: boolean; text: string } | null>(null);
   const [msg, setMsg] = useState("");
@@ -34,7 +49,9 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
 
   const refresh = useCallback(async () => {
     if (!project || git.state.status !== "available") return;
-    setInfo(await gitInfo(project));
+    const read = await gitInfo(project);
+    setInfo("unreadable" in read ? null : read);
+    setUnreadable("unreadable" in read ? actionFailure("status", read.unreadable) : null);
   }, [project, git.state.status]);
 
   // 숨은 탭·오프스크린 데스크탑에서 마운트만으로 git을 스폰하지 않는다 —
@@ -43,6 +60,8 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     if (revealed) refresh();
   }, [revealed, refresh]);
 
+  // Only a pane saved under a project ID whose project is gone names no
+  // location (see locateSavedGitPanes).
   if (!project) return <div className="p-3 text-xs text-muted-foreground">{t("common.projectNotFound")}</div>;
   if (git.state.status !== "available") return <div className="p-3"><GitAvailabilityNotice {...git} /></div>;
 
@@ -50,11 +69,11 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     setLog({ ok: r.code === 0, text: (`${r.stdout}\n${r.stderr}`).trim() || (r.code === 0 ? t("common.done") : t("common.failed")) });
   };
 
-  const run = async (key: string, args: string[]) => {
-    setBusy(key);
+  const run = async (verb: GitVerb) => {
+    setBusy(verb);
     setLog(null);
     try {
-      show(await gitExec(project, args));
+      show(await runGitVerb(project, verb));
       await refresh();
     } finally {
       setBusy(null);
@@ -66,12 +85,11 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     setBusy("commit");
     setLog(null);
     try {
-      await gitExec(project, ["add", "-A"]);
-      const c = await gitExec(project, ["commit", "-m", msg.trim()]);
+      const c = await commitChanges(project, { message: msg.trim() });
       show(c);
       if (c.code === 0) {
         setMsg("");
-        if (push) show(await gitExec(project, ["push"]));
+        if (push) show(await runGitVerb(project, "push"));
       }
       await refresh();
     } finally {
@@ -120,6 +138,17 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
     </Button>
   );
 
+  // A checkout git cannot read has no branch to show and nothing to fetch or
+  // commit. Refresh reads it again, for a folder that comes back or a host
+  // that reconnects.
+  if (unreadable) {
+    return (
+      <div className="flex h-full flex-col">
+        <GitFailureScreen failure={unreadable} onRefresh={refresh} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
@@ -138,9 +167,9 @@ export function GitPanel(props: IDockviewPanelProps<{ projectId: string }>) {
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-b px-3 py-2">
-        <Btn k="fetch" onClick={() => run("fetch", ["fetch", "--all", "--prune"])} icon={DownloadCloud} label="Fetch" />
-        <Btn k="pull" onClick={() => run("pull", ["pull"])} icon={ArrowDownToLine} label="Pull" />
-        <Btn k="push" onClick={() => run("push", ["push"])} icon={ArrowUpFromLine} label="Push" />
+        <Btn k="fetch" onClick={() => run("fetch")} icon={DownloadCloud} label="Fetch" />
+        <Btn k="pull" onClick={() => run("pull")} icon={ArrowDownToLine} label="Pull" />
+        <Btn k="push" onClick={() => run("push")} icon={ArrowUpFromLine} label="Push" />
         <Btn k="github" onClick={() => openGitHub(false)} icon={ExternalLink} label="GitHub" />
         <Btn k="pr" onClick={() => openGitHub(true)} icon={GitPullRequestArrow} label={t("panels.git.createPr")} />
       </div>

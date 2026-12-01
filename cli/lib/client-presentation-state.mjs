@@ -1,3 +1,5 @@
+import { boundedText, exactKeys } from "./contracts/wire-validation.mjs";
+
 const CLIENT_PRESENTATION_SCHEMA_VERSION = 3;
 const RUNTIME_BINDING_SCHEMA_VERSION = 1;
 export const MAX_SPACE_QUERY_SPACES = 64;
@@ -22,25 +24,9 @@ const RUNTIMES = new Set([
   "hmux_managed_v1",
 ]);
 
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function exactKeys(value, expected) {
-  return (
-    record(value) &&
-    Object.keys(value).length === expected.size &&
-    Object.keys(value).every((key) => expected.has(key))
-  );
-}
-
+/** Presentation text, bounded in UTF-16 code units. */
 export function boundedString(value, maximum = MAX_ID_LENGTH) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= maximum &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  );
+  return boundedText(value, maximum, { unit: "utf16" });
 }
 
 function nonnegativeInteger(value) {

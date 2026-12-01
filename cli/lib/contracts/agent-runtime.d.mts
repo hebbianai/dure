@@ -192,6 +192,10 @@ export function agentRuntimeChatBinding(
 }) | undefined;
 
 export function agentRuntimeSourceUnavailableReason(value: unknown): string;
+export function agentConversationResumeArgs(
+  conversationId: unknown,
+  projectionContext: unknown,
+): string[] | undefined;
 
 export interface RuntimeHibernateIntent {
   readonly agentId: string;
@@ -222,8 +226,4 @@ export function hasRequiredRuntimeFields(
 
 export function agentRuntimeTransitionBody<ExecutionProfile>(
   intent: RuntimeTransitionIntent<ExecutionProfile>,
-): Record<string, unknown>;
-
-export function runtimeLaunchSelectionBody(
-  selection: RuntimeLaunchSelectionTarget,
 ): Record<string, unknown>;

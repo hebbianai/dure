@@ -3,11 +3,11 @@ import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 // One bounded public projection for the desktop producer and CLI reader. A row
 // says which step of a pane's Resume failed and with which code, never why in
 // free text: messages, paths and conversation content stay out of the journal.
-export const PANE_RECOVERY_DIAGNOSTIC_STAGES = Object.freeze([
+const PANE_RECOVERY_DIAGNOSTIC_STAGES = Object.freeze([
   "exact_resume", "lineage_wake",
 ]);
 export const PANE_RECOVERY_UNCLASSIFIED_CODE = "unclassified";
-export const MAX_PANE_RECOVERY_DIAGNOSTIC_EVENTS = 64;
+const MAX_PANE_RECOVERY_DIAGNOSTIC_EVENTS = 64;
 const CODE = /^[a-z][a-z0-9_]{0,127}$/;
 
 export function isPaneRecoveryDiagnosticCode(value) {

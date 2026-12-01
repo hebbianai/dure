@@ -1,4 +1,5 @@
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -25,7 +26,6 @@ import {
   windowChromeDragHandler,
 } from "@/components/workspace/SecondaryWindowShell";
 import { WindowKeepOnTopToggle } from "@/components/workspace/WindowKeepOnTopToggle";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { t } from "@/lib/i18n";
 import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload";
@@ -46,7 +46,6 @@ import {
   agentSessionWindowTarget,
   agentSessionWindowTargetKey,
 } from "@/lib/workspace/window/agentSessionWindowTarget";
-import { agentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { useTerminalFontShortcut } from "@/lib/workspace/window/windowShortcutHooks";
 import {
   restoreWindowAfterSecondaryClose,
@@ -110,14 +109,11 @@ export function AgentSessionWindowRoot({
     state.agents.find((candidate) => candidate.id === agentId),
   );
   const agent = agentOverride ?? storedAgent;
+  // The pane header's title authority, for the heading and the native title.
+  const title = useAgentTitle(agent);
   // Shared secondary-window boot (dark class, language, keyboard focus,
-  // store sync) — the native title follows the agent name too.
-  const lang = useSecondaryWindowBoot(
-    agent ? `Dure — ${agentDisplayName(agent)}` : "Dure",
-  );
-  const agentCwd = useStore((state) =>
-    agent ? state.sessionCwd[agent.sessionId] : undefined,
-  );
+  // store sync) — the native title follows the agent's title too.
+  const lang = useSecondaryWindowBoot(title ? `Dure — ${title}` : "Dure");
   const target = agent ? agentSessionWindowTarget(agent) : undefined;
   const targetKey = agentSessionWindowTargetKey(target);
   const binding = target?.kind === "terminal" ? target.binding : undefined;
@@ -346,9 +342,7 @@ export function AgentSessionWindowRoot({
     },
   });
 
-  const heading = agent
-    ? agentPaneTitle(agentDisplayName(agent), agentCwd, agent.worktreePath)
-    : t("common.agentDeleted");
+  const heading = title ?? t("common.agentDeleted");
 
   // Double-click maximize wraps the native toggle in a terminal document
   // resize transaction — this stays here, never inside the shared shell.

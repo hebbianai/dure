@@ -91,21 +91,54 @@ export function normalizePersistedPaneDefinition(
 	return panel;
 }
 
-/** Normalize saved content references without changing pane identity.
- * Agent runtime authority stays in its registry, not copied view parameters. */
-export function normalizePersistedPaneLayout(layout: unknown): unknown {
-	const restored = withoutMaximizedPane(layout);
-	const candidate = record(restored);
+type PaneDefinitionMap = (panelId: string, value: unknown) => unknown;
+
+/** A layout with each saved pane definition passed through `map`. A layout
+ * whose definitions all come back unchanged is returned as it was. */
+function mapPaneDefinitions(layout: unknown, map: PaneDefinitionMap): unknown {
+	const candidate = record(layout);
 	const panels = record(candidate?.panels);
-	if (!candidate || !panels) return restored;
+	if (!candidate || !panels) return layout;
 	let nextPanels: UnknownRecord | undefined;
 	for (const [panelId, value] of Object.entries(panels)) {
-		const panel = normalizePersistedPaneDefinition(panelId, value);
+		const panel = map(panelId, value);
 		if (panel === value) continue;
 		nextPanels ??= { ...panels };
 		nextPanels[panelId] = panel;
 	}
-	return nextPanels ? { ...candidate, panels: nextPanels } : restored;
+	return nextPanels ? { ...candidate, panels: nextPanels } : layout;
+}
+
+function mapLayouts(
+	layouts: Readonly<Record<string, unknown>>,
+	map: (layout: unknown) => unknown,
+): Record<string, unknown> {
+	let next: Record<string, unknown> | undefined;
+	for (const [spaceId, layout] of Object.entries(layouts)) {
+		const mapped = map(layout);
+		if (mapped === layout) continue;
+		next ??= { ...layouts };
+		next[spaceId] = mapped;
+	}
+	return next ?? (layouts as Record<string, unknown>);
+}
+
+/** Every Space's saved layout with each pane definition passed through `map`,
+ * for a reading of saved state that needs more than one definition holds. */
+export function mapPersistedPaneDefinitions(
+	layouts: Readonly<Record<string, unknown>>,
+	map: PaneDefinitionMap,
+): Record<string, unknown> {
+	return mapLayouts(layouts, (layout) => mapPaneDefinitions(layout, map));
+}
+
+/** Normalize saved content references without changing pane identity.
+ * Agent runtime authority stays in its registry, not copied view parameters. */
+export function normalizePersistedPaneLayout(layout: unknown): unknown {
+	return mapPaneDefinitions(
+		withoutMaximizedPane(layout),
+		normalizePersistedPaneDefinition,
+	);
 }
 
 /** A maximized pane is presentation only (#392). Dockview serializes it as
@@ -123,12 +156,5 @@ export function withoutMaximizedPane<Layout>(layout: Layout): Layout {
 export function normalizePersistedPaneLayouts(
 	layouts: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-	let next: Record<string, unknown> | undefined;
-	for (const [spaceId, layout] of Object.entries(layouts)) {
-		const normalized = normalizePersistedPaneLayout(layout);
-		if (normalized === layout) continue;
-		next ??= { ...layouts };
-		next[spaceId] = normalized;
-	}
-	return next ?? (layouts as Record<string, unknown>);
+	return mapLayouts(layouts, normalizePersistedPaneLayout);
 }

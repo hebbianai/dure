@@ -31,7 +31,6 @@ import {
 } from "@/lib/terminal/paneHostIdentity";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
-import { gitProjectIdFromPane } from "@/lib/scm/gitPaneTarget";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 export interface PaneLayoutConvergenceContext {
@@ -192,11 +191,24 @@ function isAgentRegistrationSuccessor(
 	);
 }
 
-function agentDisplayName(
+/** What this client records about an Agent itself, not about its runtime
+ * registration: its display name, its Run parent, where a person put it, and
+ * whether its name was given. A registration is selected whole, but a
+ * successor registration (a rehost, an account switch) is the same Agent, so
+ * each of these converges on its own and neither side's record is lost. */
+const AGENT_CLIENT_FACTS = [
+	"displayName",
+	"runParent",
+	"managerChoice",
+	"nameSupplied",
+] as const satisfies readonly (keyof Agent)[];
+
+function agentClientFact<K extends (typeof AGENT_CLIENT_FACTS)[number]>(
 	agent: Agent | undefined,
-): DurableFieldValue<Agent["displayName"]> {
-	return agent && Object.getOwnPropertyDescriptor(agent, "displayName") !== undefined
-		? agent.displayName
+	key: K,
+): DurableFieldValue<Agent[K]> {
+	return agent && Object.getOwnPropertyDescriptor(agent, key) !== undefined
+		? agent[key]
 		: DURABLE_FIELD_MISSING;
 }
 
@@ -206,15 +218,17 @@ function withConvergedAgentPresentation(
 	remote: Agent,
 	selected: Agent,
 ): Agent {
-	const displayName = convergeDurableCas(
-		agentDisplayName(base),
-		agentDisplayName(local),
-		agentDisplayName(remote),
-	);
-	const merged = { ...selected };
-	if (displayName === DURABLE_FIELD_MISSING) delete merged.displayName;
-	else merged.displayName = displayName;
-	return merged;
+	const merged: Record<string, unknown> = { ...selected };
+	for (const key of AGENT_CLIENT_FACTS) {
+		const value = convergeDurableCas(
+			agentClientFact(base, key),
+			agentClientFact(local, key),
+			agentClientFact(remote, key),
+		);
+		if (value === DURABLE_FIELD_MISSING) delete merged[key];
+		else merged[key] = value;
+	}
+	return merged as unknown as Agent;
 }
 
 interface PersistedAgentConvergence {
@@ -373,8 +387,6 @@ function semanticPaneIdsBySpace(
 	resources: {
 		semanticAgentIds: ReadonlySet<string>;
 		survivingAgentIds: ReadonlySet<string>;
-		semanticProjectIds: ReadonlySet<string>;
-		survivingProjectIds: ReadonlySet<string>;
 		semanticHostIds: ReadonlySet<string>;
 		survivingHostIds: ReadonlySet<string>;
 		retiredHostIds: ReadonlySet<string>;
@@ -409,24 +421,6 @@ function semanticPaneIdsBySpace(
 				!resources.survivingAgentIds.has(previousAgentId)
 			) {
 				// Retiring the previous Agent cannot retire this pane's new content.
-				paneIds.add(pane.id);
-			}
-			const projectId = gitProjectIdFromPane(pane);
-			const previousProjectId = previous
-				? gitProjectIdFromPane(previous)
-				: undefined;
-			if (projectId !== undefined) {
-				if (
-					resources.survivingProjectIds.has(projectId) &&
-					(resources.semanticProjectIds.has(projectId) ||
-						projectId !== previousProjectId)
-				) {
-					paneIds.add(pane.id);
-				}
-			} else if (
-				previousProjectId !== undefined &&
-				!resources.survivingProjectIds.has(previousProjectId)
-			) {
 				paneIds.add(pane.id);
 			}
 			const referencedHostIds = terminalPaneReferencedHostIds(pane.params);
@@ -622,7 +616,6 @@ export function convergePersistedReferences(
 	}
 
 	const survivingAgentIds = new Set(agents.agents.map((agent) => agent.id));
-	const survivingProjectIds = new Set(projectsById.keys());
 	const survivingHostIds = new Set(hostsById.keys());
 	const paneIdsBySide = sides.map((side, sideIndex) => {
 		const oppositeHosts = keyedEntities(
@@ -638,8 +631,6 @@ export function convergePersistedReferences(
 		return semanticPaneIdsBySpace(base, side.state, {
 			semanticAgentIds: side.agentIds,
 			survivingAgentIds,
-			semanticProjectIds: side.protectedProjectIds,
-			survivingProjectIds,
 			semanticHostIds: side.directHostIds,
 			survivingHostIds,
 			retiredHostIds,

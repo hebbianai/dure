@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => {
 	const setState = vi.fn();
 	const state = {
 		agents: [managedAgent],
+		projects: [],
 		sshHosts: [],
 		hmuxSessionMetadata: {},
 		setSessionAgentRuntimeState,
@@ -68,6 +69,9 @@ vi.mock("@/lib/agents/agentWorkTimeStats", () => ({
 }));
 vi.mock("@/lib/agents/providerConversationMetadataRuntime", () => ({
 	installProviderConversationMetadataRuntime: () => () => undefined,
+}));
+vi.mock("@/lib/agents/agentRunParentSync", () => ({
+	installAgentRunParentSync: () => () => undefined,
 }));
 vi.mock("@/lib/persistence/registry", () => ({
 	startRegistrySync: mocks.startRegistry,

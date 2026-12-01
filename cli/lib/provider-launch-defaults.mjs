@@ -1,22 +1,12 @@
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { exactKeys, record } from "./contracts/wire-validation.mjs";
 
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const PROVIDER_ID = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const MODES = ["require_approvals", "bypass_approvals"];
 const MAX_OUTPUT_BYTES = 256 * 1024;
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function onlyKeys(value, keys) {
-  return (
-    record(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort())
-  );
-}
 
 function sameDefaults(left, right) {
   if (!record(left) || !record(right)) return false;
@@ -34,7 +24,7 @@ function sameDefaults(left, right) {
 
 function document(value) {
   if (
-    !onlyKeys(value, ["schemaVersion", "revision", "defaults", "fingerprint"]) ||
+    !exactKeys(value, ["schemaVersion", "revision", "defaults", "fingerprint"]) ||
     value.schemaVersion !== 1 ||
     !Number.isSafeInteger(value.revision) ||
     value.revision < 0 ||
@@ -48,7 +38,7 @@ function document(value) {
     if (
       providerId.length > 128 ||
       !PROVIDER_ID.test(providerId) ||
-      !onlyKeys(entry, ["permissionMode"]) ||
+      !exactKeys(entry, ["permissionMode"]) ||
       !MODES.includes(entry.permissionMode)
     ) {
       return null;
@@ -104,7 +94,7 @@ export async function collectProviderLaunchDefaults({
       ((providerId?.length ?? 0) > 128 ||
         !PROVIDER_ID.test(providerId ?? "") ||
         !MODES.includes(permissionMode) ||
-        !TOKEN.test(idempotencyKey ?? "")))
+        !isDureDomainIdV1(idempotencyKey)))
   ) {
     return errorReport(
       action,
@@ -123,7 +113,7 @@ export async function collectProviderLaunchDefaults({
       { schemaVersion: 1 },
     );
     const current =
-      onlyKeys(read.result, ["schemaVersion", "document"]) &&
+      exactKeys(read.result, ["schemaVersion", "document"]) &&
       read.result.schemaVersion === 1
         ? document(read.result.document)
         : null;
@@ -168,9 +158,9 @@ export async function collectProviderLaunchDefaults({
       if (
         write.backend.id !== read.backend.id ||
         write.backend.generation !== read.backend.generation ||
-        !onlyKeys(write.result, ["schemaVersion", "receipt"]) ||
+        !exactKeys(write.result, ["schemaVersion", "receipt"]) ||
         write.result.schemaVersion !== 1 ||
-        !onlyKeys(write.result.receipt, [
+        !exactKeys(write.result.receipt, [
           "schemaVersion",
           "idempotencyKey",
           "expectedRevision",

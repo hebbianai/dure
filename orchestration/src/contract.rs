@@ -3,8 +3,10 @@
 mod dispatch_deadline;
 pub use dispatch_deadline::*;
 mod event_inspection;
+mod inbox;
 mod interaction_progress;
 pub use event_inspection::InspectEventsRequest;
+pub use inbox::*;
 pub use interaction_progress::*;
 
 use std::collections::BTreeSet;
@@ -15,9 +17,9 @@ use crate::domain::{
     Audience, AudienceGrant, AuthorityScope, CapabilityRef, DecisionAnswer, DeliveryReceiptId,
     DispatchState, EventCursor, Generation, INTERACTION_SCHEMA_VERSION,
     IntegrationCapabilityReceipt, InteractionCommon, InteractionId, InteractionRecord,
-    InteractionTarget, MessagePurpose, ParticipantRef, ResponseSpec, Revision, RunTaskSpec,
-    RuntimeRef, SessionIdentityRef, TargetReferenceRef, ValidationError, WakeEffectRef,
-    WakeReasonCode, WorkerEndpointFence, WorkerEndpointRef, WorkerSessionGeneration,
+    InteractionSender, InteractionTarget, MessagePurpose, ParticipantRef, ResponseSpec, Revision,
+    RunTaskSpec, RuntimeRef, SessionIdentityRef, TargetReferenceRef, ValidationError,
+    WakeEffectRef, WakeReasonCode, WorkerEndpointFence, WorkerEndpointRef, WorkerSessionGeneration,
     WorkflowKindRef, validate_idempotency_key, validate_timestamp,
 };
 
@@ -185,6 +187,10 @@ pub struct OpenInteractionRequest {
     pub expected_dispatch_revision: Revision,
     pub opened_at_ms: i64,
     pub interaction: InteractionDraft,
+    /// Who the interaction is sent for. The hosting service resolves and
+    /// records it; a request that names it is refused as an unknown field.
+    #[serde(skip)]
+    pub sender: Option<InteractionSender>,
 }
 
 impl OpenInteractionRequest {
@@ -197,7 +203,9 @@ impl OpenInteractionRequest {
         let common = self.interaction.common();
         let record = match &self.interaction {
             InteractionDraft::Message { purpose, .. } => InteractionRecord::Message {
-                common: common.clone().into_record(self.opened_at_ms),
+                common: common
+                    .clone()
+                    .into_record(self.opened_at_ms, self.sender.clone()),
                 purpose: *purpose,
             },
             InteractionDraft::Decision {
@@ -205,7 +213,9 @@ impl OpenInteractionRequest {
                 reply_capability,
                 ..
             } => InteractionRecord::Decision {
-                common: common.clone().into_record(self.opened_at_ms),
+                common: common
+                    .clone()
+                    .into_record(self.opened_at_ms, self.sender.clone()),
                 response: response.clone(),
                 reply_capability: reply_capability.clone(),
                 state: crate::domain::DecisionState::Open,
@@ -216,7 +226,11 @@ impl OpenInteractionRequest {
 }
 
 impl InteractionDraftCommon {
-    pub(crate) fn into_record(self, created_at_ms: i64) -> crate::domain::InteractionCommon {
+    pub(crate) fn into_record(
+        self,
+        created_at_ms: i64,
+        sender: Option<InteractionSender>,
+    ) -> crate::domain::InteractionCommon {
         crate::domain::InteractionCommon {
             id: self.id,
             target: self.target,
@@ -226,6 +240,7 @@ impl InteractionDraftCommon {
             description_markdown: self.description_markdown,
             revision: Revision::INITIAL,
             created_at_ms,
+            sender,
         }
     }
 }
@@ -289,6 +304,8 @@ pub struct ReadEventsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledgement: Option<EventAcknowledgement>,
     pub limit: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<EventSelection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -342,6 +359,22 @@ pub struct DeliveryWakeReceipt {
     pub updated_at_ms: i64,
 }
 
+/// The wake reason of a delivery whose Message a later exact repeat replaced
+/// in the same inbox (`InteractionRecord::repeats`). The Message stays unread
+/// in the inbox and is read with its repeat, which carries the wake.
+pub const SUPERSEDED_WAKE_REASON: &str = "superseded_by_repeat";
+
+impl DeliveryWakeReceipt {
+    /// Whether a later repeat of the Message carries this delivery's wake.
+    pub fn superseded(&self) -> bool {
+        self.state == DeliveryWakeState::QueuedUntilNextTurn
+            && self
+                .reason_code
+                .as_ref()
+                .is_some_and(|reason| reason.as_str() == SUPERSEDED_WAKE_REASON)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliveryReceipt {
@@ -364,8 +397,19 @@ pub struct DeliveryReceipt {
 pub enum DeliveryWakeTransition {
     Request,
     Claim,
-    Triggered { effect_ref: WakeEffectRef },
-    QueuedUntilNextTurn { reason_code: WakeReasonCode },
+    Triggered {
+        effect_ref: WakeEffectRef,
+    },
+    /// The wake was written as one digest of the claimed backlog through
+    /// `through`, so it also stands for the held wakes of the other Messages
+    /// that backlog counted.
+    TriggeredDigest {
+        effect_ref: WakeEffectRef,
+        through: EventCursor,
+    },
+    QueuedUntilNextTurn {
+        reason_code: WakeReasonCode,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -386,6 +430,10 @@ pub struct TransitionDeliveryWakeRequest {
 pub struct TransitionDeliveryWakeReceipt {
     pub delivery: DeliveryReceipt,
     pub applied: bool,
+    /// The Messages and Decisions the woken endpoint has not acknowledged,
+    /// counted with an applied claim so the wake can describe them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlog: Option<InboxBacklog>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -476,6 +524,10 @@ pub struct ReadEventsReceipt {
     pub next_cursor: EventCursor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledgement: Option<Box<EventAcknowledgementReceipt>>,
+    /// Set for a read by order or sender. Its `nextCursor` stays at the
+    /// request's `after`: such a read never moves the reader's position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<EventSelection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -547,6 +599,7 @@ impl CompleteDispatchRequest {
                 description_markdown: self.result_markdown.clone(),
                 revision: Revision::INITIAL,
                 created_at_ms: self.completed_at_ms,
+                sender: None,
             },
             purpose: MessagePurpose::CompletionReport,
         }
@@ -605,6 +658,15 @@ impl ReadEventsRequest {
                 return Err(ValidationError {
                     field: "target.authority",
                     code: "scope_mismatch",
+                });
+            }
+        }
+        if let Some(selection) = &self.selection {
+            selection.validate()?;
+            if self.acknowledgement.is_some() {
+                return Err(ValidationError {
+                    field: "acknowledgement",
+                    code: "selected_read_cannot_acknowledge",
                 });
             }
         }
@@ -750,7 +812,9 @@ impl DeliveryWakeTransition {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
             Self::Request | Self::Claim => Ok(()),
-            Self::Triggered { effect_ref } => effect_ref.validate(),
+            Self::Triggered { effect_ref } | Self::TriggeredDigest { effect_ref, .. } => {
+                effect_ref.validate()
+            }
             Self::QueuedUntilNextTurn { reason_code } => reason_code.validate(),
         }
     }

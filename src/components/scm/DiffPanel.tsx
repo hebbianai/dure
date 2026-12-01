@@ -20,6 +20,7 @@ import {
 } from "@/lib/ipc";
 import { clampPanelWidth, panelWidthCeiling } from "@/lib/workspace/panelResize";
 import { statLabel, statTotals } from "@/lib/scm/diff/diffReview";
+import { type GitReadFailureView, gitReadFailureView } from "@/lib/scm/diff/gitReadFailure";
 import { splitDiffSections } from "@/lib/scm/diff/diffSections";
 import { diffLineHighlight } from "@/lib/scm/diff/diffReviewExtensions";
 import { formatDiffComments, unsentComments } from "@/lib/scm/review/diffComments";
@@ -32,7 +33,8 @@ import { cn } from "@/lib/utils";
 import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
 import { SplitDiffView } from "@/components/scm/SplitDiffView";
 import { usePaneFirstReveal } from "@/components/workspace/usePaneFirstReveal";
-import { PanelStatus } from "@/components/common/PanelStatus";
+import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
+import { GitFailureScreen } from "@/components/scm/GitFailureNote";
 import { IconButton } from "@/components/ui/icon-button";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -67,8 +69,11 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
     [legacyAgentId, standaloneCwd, legacyAgent],
   );
   const [snapshot, setSnapshot] = useState<ReviewSnapshotV1 | null>(null);
+  // 읽지 못한 비교는 마지막으로 읽은 비교가 대신 답하지 않는다 — 다음 읽기가
+  // 성공할 때까지 숫자·목록·본문을 내리고, 그 자리에 왜 못 읽었는지를 둔다.
+  const [readFailure, setReadFailure] = useState<GitReadFailureView | null>(null);
   const reviewTarget = snapshot?.target;
-  const stat = snapshot?.review;
+  const stat = readFailure === null ? snapshot?.review : undefined;
   const diffText = stat?.diff ?? "";
   const resolvedWorktreePath = stat?.worktreePath ?? "";
   const [selected, setSelected] = useState<string | null>(null);
@@ -178,10 +183,11 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
       if (seq !== refreshSeqRef.current) return;
       const rv = snapshot.review;
       setSnapshot(snapshot);
+      setReadFailure(null);
       // 사라진 파일을 가리키는 stale 선택은 전체 보기로 되돌린다.
       setSelected((prev) => (prev && rv.files.some((f) => f.path === prev) ? prev : null));
     } catch (e) {
-      if (seq === refreshSeqRef.current) setError(String(e));
+      if (seq === refreshSeqRef.current) setReadFailure(gitReadFailureView(e));
     } finally {
       if (seq === refreshSeqRef.current) setBusy(false);
     }
@@ -192,6 +198,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   useEffect(() => {
     refreshSeqRef.current += 1;
     setSnapshot(null);
+    setReadFailure(null);
     setSelected(null);
     setError(null);
   }, [reviewId]);
@@ -293,13 +300,15 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
             {resolvedWorktreePath}
           </span>
         </Titled>
-        <span className="ml-1 shrink-0 font-mono text-xs">
-          <span className="text-vcs-added">+{totals.added}</span>{" "}
-          <span className="text-vcs-deleted">−{totals.deleted}</span>
-          {totals.binary > 0 && (
-            <span className="text-muted-foreground"> · {totals.binary} BIN</span>
-          )}
-        </span>
+        {stat && (
+          <span className="ml-1 shrink-0 font-mono text-xs">
+            <span className="text-vcs-added">+{totals.added}</span>{" "}
+            <span className="text-vcs-deleted">−{totals.deleted}</span>
+            {totals.binary > 0 && (
+              <span className="text-muted-foreground"> · {totals.binary} BIN</span>
+            )}
+          </span>
+        )}
         <IconButton
           className="ml-auto size-5 rounded hover:bg-accent"
           onClick={() => setDiffView((v) => (v === "inline" ? "split" : "inline"))}
@@ -332,6 +341,13 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
         </pre>
       )}
 
+      {stat === undefined ? (
+        readFailure === null ? (
+          <LoadingStatus className="min-h-0 flex-1" />
+        ) : (
+          <GitFailureScreen failure={readFailure} onRefresh={refresh} busy={busy} />
+        )
+      ) : (
       <div className="flex min-h-0 flex-1">
         {showFileList && (
         <div
@@ -413,6 +429,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
           )}
         </div>
       </div>
+      )}
 
       {/* 리뷰 코멘트 루프는 수신 agent binding이 있을 때만 제공한다. standalone
           worktree diff는 안전한 1차 범위에서 읽기 전용이다. */}

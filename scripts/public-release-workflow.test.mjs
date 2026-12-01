@@ -179,10 +179,12 @@ test("self-hosted toolchain installs keep rustup away from the runner user's pro
 });
 
 test("public PR checks remain on hosted runners with no signing secrets", () => {
-  const publicCI = YAML.parse(
-    fs.readFileSync(".github/workflows/public-repository.yml", "utf8"),
-  );
-  for (const job of Object.values(publicCI.jobs)) {
+  // Including the jobs of the local workflows it calls.
+  const jobsOf = (file) =>
+    Object.values(YAML.parse(fs.readFileSync(file, "utf8")).jobs).flatMap((job) =>
+      job.uses ? jobsOf(job.uses.replace(/^\.\//, "")) : [job],
+    );
+  for (const job of jobsOf(".github/workflows/public-repository.yml")) {
     expect(JSON.stringify(job["runs-on"])).not.toContain("self-hosted");
     expect(JSON.stringify(job)).not.toContain("secrets.");
   }

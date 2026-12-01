@@ -16,7 +16,9 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
 
 - **Agent name** (`worker`, or `project/worker` when ambiguous) — `read`,
   `send`, `send-keys`, `wait`, `logs`, `enter`, `stop`. Resolved through the client
-  registry, so only for an agent a client has seen.
+  registry, so only for an agent a client has seen. A name agents in several
+  projects share selects your own project's agent (not for `stop`); a name
+  that still matches several is refused with exit 1 and nothing is sent.
 - **Agent id** (`agent-…`) — `stop` also accepts this exact identity; it is not
   the Session ID consumed by `attach` or backend session reads.
 - **Session id + workspace id** (`session_…`, `agent-workspace:…`) — the
@@ -256,10 +258,12 @@ dure runs resume --conversation ID --provider claude --project PROJECT --json   
 ```
 
 Run the returned Apply command; it also retries after an uncertain response.
-The new Agent runs as a terminal session in the project's root folder, which
-must be where the conversation started; pass `--account` for the account that
-owns it. A conversation another session still holds is refused and that
-session keeps running.
+The new Agent runs as a terminal session in the project's root folder, or with
+`--worktree PATH` in the project's existing Git worktree rooted at PATH. That
+folder must be where the conversation started; `dure runs resume <agent-id>`
+names it for a removed Agent. Pass `--account` for the account that owns it. A
+conversation another session still holds is refused and that session keeps
+running.
 
 Keep the returned status/retry commands if a response is uncertain. Inspect first,
 then retry the exact request instead of repeating a name-based resume. Wake must

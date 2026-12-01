@@ -95,7 +95,7 @@ export function LazyFileViewerPanelLoader(props: IDockviewPanelProps) {
 export function LazyGitPanelLoader(props: IDockviewPanelProps) {
 	return (
 		<PanelLoader>
-			<GitPanel {...(props as IDockviewPanelProps<{ projectId: string }>)} />
+			<GitPanel {...props} />
 		</PanelLoader>
 	);
 }

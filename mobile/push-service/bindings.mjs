@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 
-export const MAX_BINDINGS = 100_000;
+const MAX_BINDINGS = 100_000;
 const WARN_RATIO = 0.8;
 const PRUNE_AFTER_SECS = 30 * 24 * 60 * 60;
 const SNAPSHOT = "bindings.json";

@@ -22,9 +22,11 @@ interface AgentRunParentAgentV1 {
 export type AgentRunParentRefV1 = AgentRunParentSessionV1 | AgentRunParentAgentV1;
 
 /** Client projection of a Run's parent. For a Session parent, `leadAgentId`
- * is the Agent that owned the parent Session when this client first projected
- * the Run, so the link survives the lead being rehosted onto another
- * Session. An Agent parent names its lead directly. */
+ * is the Agent the backend's Run registry recorded on the parent Session
+ * (agentRunParentSync.ts), or, until it answers, the Agent that owned the
+ * Session in this client when it first projected the Run. Either way the link
+ * survives the lead's Session being replaced. An Agent parent names its lead
+ * directly. */
 export type AgentRunParentV1 =
 	| (AgentRunParentSessionV1 & { readonly leadAgentId?: string })
 	| AgentRunParentAgentV1;
@@ -208,6 +210,56 @@ export function createAgentRunLeadResolver<A extends RunParentedAgent>(
 ): (agent: Pick<RunParentedAgent, "id" | "runParent">) => A | undefined {
 	const leadsOf = createAgentRunLeadsResolver(agents);
 	return (agent) => leadsOf(agent)[0]?.lead;
+}
+
+/** The `runParent` to record once the backend's Run registry reported this
+ * one for the Agent, or `undefined` when the Agent already records it. The
+ * registry owns a Run's parent, so a missing parent is taken as reported. For
+ * a parent Session it names the Agent its own journals recorded on that
+ * Session, which replaces the lead this client recorded when it presented the
+ * Run; a lead it can't name keeps the recorded one. */
+export function reconciledAgentRunParent(
+	current: AgentRunParentV1 | undefined,
+	reported: AgentRunParentV1,
+): AgentRunParentV1 | undefined {
+	if (isAgentRunParentAgent(reported)) {
+		return current &&
+			isAgentRunParentAgent(current) &&
+			current.agentId === reported.agentId
+			? undefined
+			: { agentId: reported.agentId };
+	}
+	const sameSession =
+		current !== undefined &&
+		!isAgentRunParentAgent(current) &&
+		agentRunParentKey(current) === agentRunParentKey(reported);
+	const leadAgentId =
+		reported.leadAgentId ?? (sameSession ? current.leadAgentId : undefined);
+	if (sameSession && current.leadAgentId === leadAgentId) return undefined;
+	return {
+		sessionId: reported.sessionId,
+		workspaceId: reported.workspaceId,
+		...(leadAgentId === undefined ? {} : { leadAgentId }),
+	};
+}
+
+/** These Agents with the Run parents their backend reported reconciled in,
+ * keyed by Agent id; the same array when every Agent already records its
+ * parent. */
+export function withReportedAgentRunParents<A extends RunParentedAgent>(
+	agents: readonly A[],
+	reported: ReadonlyMap<string, AgentRunParentV1>,
+): readonly A[] {
+	let changed = false;
+	const next = agents.map((agent) => {
+		const parent = reported.get(agent.id);
+		const runParent =
+			parent && reconciledAgentRunParent(agent.runParent, parent);
+		if (!runParent) return agent;
+		changed = true;
+		return { ...agent, runParent };
+	});
+	return changed ? next : agents;
 }
 
 /** A presentation request's optional `parent`: absent stays absent, and

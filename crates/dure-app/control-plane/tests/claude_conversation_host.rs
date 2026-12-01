@@ -206,6 +206,7 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
             process: None,
             relay_id: "relay-claude-shared-2".into(),
             replacement_authority: None,
+            conversation_observer: None,
         })
         .await
         .unwrap();
@@ -370,6 +371,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
                 process: None,
                 relay_id: format!("relay-claude-shared-{index}"),
                 replacement_authority: None,
+                conversation_observer: None,
             })
             .await
             .unwrap(),
@@ -392,6 +394,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
             process: None,
             relay_id: "relay-claude-shared-3".into(),
             replacement_authority: None,
+            conversation_observer: None,
         })
         .await
         .unwrap();
@@ -504,6 +507,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
             process: None,
             relay_id: "relay-claude-shared-1".into(),
             replacement_authority: None,
+            conversation_observer: None,
         })
         .await
         .unwrap_err();
@@ -527,6 +531,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
             process: None,
             relay_id: "relay-claude-shared-1".into(),
             replacement_authority: None,
+            conversation_observer: None,
         })
         .await
         .unwrap();
@@ -573,6 +578,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         process: None,
         relay_id: "relay-claude-shared-4".into(),
         replacement_authority: None,
+        conversation_observer: None,
     })
     .await
     .unwrap();
@@ -605,6 +611,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
             process: None,
             relay_id: "relay-claude-shared-4".into(),
             replacement_authority: None,
+            conversation_observer: None,
         })
         .await
         .unwrap_err();

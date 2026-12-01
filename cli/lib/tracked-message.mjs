@@ -49,8 +49,20 @@ export function readMessageTracking(file) {
   return value;
 }
 
+const MESSAGE_SENDER_CAPABILITY = "orchestration.interaction.sender_v1";
+
+/** Who the message is sent for, as this CLI knows it: the exact Session it
+ * runs in and the --from label. A backend that records senders resolves the
+ * Session to its Agent; an older one is sent neither. Like the header, this
+ * is not an authenticated identity. */
+function senderClaim(backend, { session, label } = {}) {
+  if (backend?.profile?.expected?.capabilities?.includes(MESSAGE_SENDER_CAPABILITY) !== true) return undefined;
+  const claim = { ...(session ? { session } : {}), ...(label !== undefined ? { label } : {}) };
+  return Object.keys(claim).length ? claim : undefined;
+}
+
 /** The file retains only the exact read authority, never a second delivery state machine. */
-export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
+export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
   const report = await querySession({ action: "show", ...target, backend, hmuxCommand });
   const live = report.session;
   // An exited Session keeps its exact generation but can no longer resolve a message context.
@@ -78,11 +90,13 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   fs.writeFileSync(receiptPath, JSON.stringify({ apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query }), { flag: "wx", mode: 0o600 });
   const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId,
     receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries } });
+  const claim = senderClaim(backend, sender);
   let failure;
   try {
     const receipt = await request(backend, "interaction.message.open.exact-session", {
       schemaVersion: 1, session, expectedEndpointRef: context.endpointFence.endpointRef,
       idempotencyKey: interactionId, interactionId, title, descriptionMarkdown: text, openedAtMs: Date.now(),
+      ...(claim ? { sender: claim } : {}),
     });
     return accepted(receipt.deliveries);
   } catch (error) {
@@ -109,6 +123,12 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
 
 // A wake prompt names the first 12 characters of its receipt digest
 // (control-plane interaction_wake.rs); wakes from older runtimes named the whole receipt.
+// A digest wake names one delivery for every held wake it covered, which progress
+// reports as wakeNamedReceiptId, so its turn counts for each of them.
+function namesDelivery(reference, delivery) {
+  return namesReceipt(reference, delivery.delivery?.receiptId) || namesReceipt(reference, delivery.wakeNamedReceiptId);
+}
+
 function namesReceipt(reference, receiptId) {
   if (typeof reference !== "string" || typeof receiptId !== "string") return false;
   return reference === receiptId || reference === receiptId.replace(/^delivery-/, "").slice(0, 12);
@@ -124,7 +144,7 @@ export async function queryTrackedMessage({ tracking, backend, hmuxCommand, dead
   const runtime = report.session?.runtime;
   const exact = report.session?.liveness?.exactGeneration && sameGeneration(tracking.session, runtime?.generation);
   const progress = exact ? runtime.agentRuntimeState?.progress : undefined;
-  const turns = (progress?.report.message_turns ?? []).filter(t => receipt.deliveries.some(d => namesReceipt(t.delivery_receipt_id, d.delivery.receiptId)));
+  const turns = (progress?.report.message_turns ?? []).filter(t => receipt.deliveries.some(d => namesDelivery(t.delivery_receipt_id, d)));
   return { receipt: { interactionId: receipt.interactionId, acceptedAtMs: receipt.acceptedAtMs, observed, acknowledged,
     wakeTurnStarted: turns.length > 0, wakeTurns: turns, dispatchState: receipt.dispatchState,
     deliveries: receipt.deliveries, pendingDeliveryCount: receipt.deliveries.filter(d => d.observedAtMs == null).length,

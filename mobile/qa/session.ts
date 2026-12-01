@@ -52,7 +52,8 @@ const query = new URLSearchParams(location.search);
 // streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it,
 // `&history=<n>` puts n earlier exchanges above it, `&read=<i>` scrolls the
 // log back to message i once it is drawn, as a person reading back,
-// `&end=failed` ends the turn on an API error after its second message, and
+// `&end=failed` ends the turn on an API error after its second message,
+// `&held=<n>` ends a done turn with unsent text holding n messages, and
 // `&say=<text>` types and sends text after the agent's first message, or
 // after the error when the turn fails.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
@@ -62,6 +63,7 @@ const chatFixture = createChatFixture({
 	stepMs: Number(query.get("step") ?? 2_500),
 	history: Number(query.get("history") ?? 0),
 	end: query.get("end") === "failed" ? "failed" : "done",
+	held: Number(query.get("held") ?? 0),
 });
 const chat = createChatView({
 	queueKey: "session-qa",

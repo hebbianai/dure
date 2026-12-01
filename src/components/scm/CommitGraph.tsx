@@ -13,18 +13,22 @@ import {
   RefreshCw,
   Target,
 } from "lucide-react";
-import { useStore } from "@/store";
-import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
 import {
-  gitAction,
   gitBranches,
   gitLog,
   type GitBranches,
   type GitCommit,
 } from "@/lib/scm/history/git";
+import {
+  actionFailure,
+  checkoutBranch,
+  syncBranch,
+  type GitActionFailure,
+} from "@/lib/scm/desktopGit";
+import { GitFailureNote } from "@/components/scm/GitFailureNote";
 import { computeGraph, LANE_COLORS, type GraphRow } from "@/lib/scm/history/gitGraph";
 import { groupGitRefBadges } from "@/lib/scm/history/gitRefs";
 import {
@@ -157,6 +161,7 @@ export function CommitGraph({
   viewAsTree,
   onViewAsTree,
   onSelectCommit,
+  onShowGitOutput,
 }: {
   project: Project;
   width: number;
@@ -164,10 +169,13 @@ export function CommitGraph({
   onViewAsTree: (v: boolean) => void;
   /** 별도 창의 상세 영역 — 커밋 행 클릭 시 (없으면 클릭 무동작) */
   onSelectCommit?: (project: Project, hash: string) => void;
+  /** Opens this repository's Git panel. The item is offered only when the
+   *  host surface can open one. */
+  onShowGitOutput?: () => void;
 }) {
   const [commits, setCommits] = useState<GitCommit[] | null>(null);
   const [loading, setLoading] = useState(false);
-  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<GitActionFailure | null>(null);
 
   const [branches, setBranches] = useState<GitBranches | null>(null);
 
@@ -223,17 +231,11 @@ export function CommitGraph({
 
   /** 브랜치 체크아웃 (원격이면 로컬 트래킹 브랜치로) */
   const checkout = async (name: string) => {
-    const args = name.startsWith("origin/")
-      ? ["checkout", "-B", name.replace(/^origin\//, ""), "--track", name]
-      : ["checkout", name];
-    setActionErr(await gitAction(project, args));
+    setActionErr(actionFailure("checkout", await checkoutBranch(project, name)));
     await load();
   };
-  /** pull --ff-only 후 push */
   const sync = async () => {
-    const e1 = await gitAction(project, ["pull", "--ff-only"]);
-    const e2 = await gitAction(project, ["push"]);
-    setActionErr(e2 || e1);
+    setActionErr(await syncBranch(project));
     await load();
   };
   /** HEAD(그래프 최상단) 커밋으로 스크롤 */
@@ -371,8 +373,8 @@ export function CommitGraph({
             <DropdownMenuContent align="end" className="w-52">
               {actionErr && (
                 <>
-                  <DropdownMenuLabel className="text-meta break-all text-destructive">
-                    {actionErr}
+                  <DropdownMenuLabel className="font-normal">
+                    <GitFailureNote failure={actionErr} />
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />
                 </>
@@ -410,14 +412,14 @@ export function CommitGraph({
                   <span className="text-xs">{t("scm.view.asTree")}</span>
                 </DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() =>
-                  openGitPanel(useStore.getState().activeSpaceId, project.id, project.name)
-                }
-              >
-                <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
-              </DropdownMenuItem>
+              {onShowGitOutput && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={onShowGitOutput}>
+                    <span className="text-xs">{t("scm.actions.showGitOutput")}</span>
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           </div>

@@ -473,7 +473,10 @@ fn worktree_branches(worktree: &str) -> std::collections::HashMap<String, String
 ///
 /// 하나라도 목록에 없으면 전부 거절한다. 걸러 내고 나머지만 하면, 사람이 세
 /// 파일을 골랐는데 두 개만 커밋되고 화면은 성공이라고 말하게 된다.
-fn admit_paths(worktree: &str, paths: &[String]) -> Result<Vec<diff::DiffFileStat>, String> {
+fn admit_paths(
+    worktree: &str,
+    paths: &[String],
+) -> Result<Vec<dure_source_control::FileChange>, String> {
     if paths.is_empty() {
         return Err("No files are selected".to_string());
     }

@@ -153,7 +153,7 @@ describe("home relations", () => {
 		});
 		const rows = rowsOf([exited, session("done", "waiting")]);
 		expect(recentlyFinished(rows, now).map((card) => card.view.row.title)).toEqual(["Agent done"]);
-		expect(needsYou(rows).map((card) => card.status)).toEqual(["unexpected_exit"]);
+		expect(needsYou(rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
 	});
 
 	/**

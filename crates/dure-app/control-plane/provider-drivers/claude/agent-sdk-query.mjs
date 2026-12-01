@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { createClaudeQueryInteractionBroker } from "./agent-sdk-interactions.mjs";
+import { errorReason } from "./error-reason.mjs";
 import {
 	attestClaudeRuntimeArtifact,
 	claudeRuntimeArtifactDescriptor,
@@ -448,7 +449,8 @@ function validateSpawnedProcess(value) {
 		!value.stdout ||
 		typeof value.kill !== "function" ||
 		typeof value.once !== "function" ||
-		typeof value.off !== "function"
+		typeof value.off !== "function" ||
+		typeof value.recordHostFailure !== "function"
 	) {
 		throw adapterError("spawned_process_invalid");
 	}
@@ -492,11 +494,14 @@ function resultSummary(message, sdkUserMessageId, assistantError, usageLimitPref
 	});
 }
 
-/** Whether a result ends a turn Claude started itself rather than the host's
- * turn. Claude runs such turns between the host's, chiefly when a background
- * task it started reports back; their result names that provenance (`origin`,
- * such as a task notification) and none of the host turn's prompts. The host
- * never stamps an origin on the prompts it sends. */
+/** Whether a result ends a turn Claude started itself and leaves the host's
+ * turn unanswered. Claude runs such turns between the host's, chiefly when a
+ * background task it started reports back; their result names that provenance
+ * (`origin`, such as a task notification) and none of the host turn's prompts.
+ * The host never stamps an origin on the prompts it sends. A host prompt that
+ * reaches Claude during such a turn waits for a turn of its own unless a tool
+ * boundary is still ahead; there Claude folds it into its own turn, whose
+ * result then answers the host turn too. */
 function providerInitiatedResult(message, turn) {
 	const origin = message.origin;
 	if (
@@ -508,7 +513,8 @@ function providerInitiatedResult(message, turn) {
 	) {
 		return false;
 	}
-	return turn?.promptIds.has(message.user_message_uuid) !== true;
+	if (!turn) return true;
+	return !turn.promptIds.has(message.user_message_uuid) && turn.waitingPromptIds.size > 0;
 }
 
 function mainToolResultBlocks(message) {
@@ -655,6 +661,10 @@ export function createClaudeAgentSdkQueryFactory({
 			deliverTerminal({ code, signal: exitSignal });
 		};
 		const processError = () => deliverTerminal({ reason: "relay_transport_error" });
+		// Dure's side ends the session on its own failure. The relay ends with
+		// a failure status that names it, so the session's record says why
+		// rather than reading as a stop the host asked for.
+		const recordHostFailure = (reason) => spawnedProcess?.recordHostFailure(reason);
 		const spawnClaudeCodeProcess = (options) => {
 			if (spawnedProcess) throw adapterError("spawn_repeated");
 			validateSpawnOptions(options, binding, environment, runtime);
@@ -1023,18 +1033,18 @@ export function createClaudeAgentSdkQueryFactory({
 			}
 			// Claude reports each prompt it queued as started once it folds the
 			// prompt into the running turn or begins a turn for it, or as
-			// cancelled; either way that steer is no longer owed a turn of its own.
+			// cancelled; either way that prompt is no longer owed a turn of its own.
 			if (
 				message.type === "command_lifecycle" &&
 				activeTurn &&
 				message.state !== "queued"
 			) {
-				activeTurn.queuedSteerIds.delete(message.command_uuid);
+				activeTurn.waitingPromptIds.delete(message.command_uuid);
 			}
 			if (message.type === "result" && providerInitiatedResult(message, activeTurn)) {
-				// Claude's own turn ended; its result stays provider evidence. A
-				// host prompt sent meanwhile is queued by Claude and answered by a
-				// later result, so the active turn stays open.
+				// Claude's own turn ended before it took up every host prompt; its
+				// result stays provider evidence. Claude answers a prompt still
+				// queued in a later turn, so the active turn stays open.
 				if (activeTurn) awaitLaterAnswer(activeTurn);
 			} else if (message.type === "result") {
 				if (!activeTurn) throw adapterError("result_without_turn");
@@ -1045,6 +1055,9 @@ export function createClaudeAgentSdkQueryFactory({
 				) {
 					throw adapterError("result_message_identity_mismatch");
 				}
+				// Claude takes prompts up in order, and only its own turns run
+				// ahead of them: any other result comes after the turn's prompt.
+				turn.waitingPromptIds.delete(turn.sdkUserMessageId);
 				const summary = resultSummary(
 					message,
 					turn.sdkUserMessageId,
@@ -1075,7 +1088,7 @@ export function createClaudeAgentSdkQueryFactory({
 						});
 					}
 				}
-				if (turn.queuedSteerIds.size > 0) {
+				if (turn.waitingPromptIds.size > 0) {
 					// A steer that reached Claude after the turn's last tool
 					// boundary is answered in a turn Claude runs right after this
 					// result. It was sent into this host turn, so the turn stays
@@ -1200,29 +1213,46 @@ export function createClaudeAgentSdkQueryFactory({
 			throw error;
 		}
 
+		// The driver ends the session on a stream it cannot follow. Leaving
+		// the stream loop closes Claude's input, and Claude may exit before
+		// the loop has unwound, so the timeline and the relay learn the
+		// reason first, inside the loop.
+		const failStream = (error) => {
+			rejectActiveTurn(adapterError("stream_failed"));
+			const reason = `sdk_stream_failed:${errorReason(error)}`;
+			recordHostFailure(reason);
+			if (!terminalDelivered) deliverTerminal({ reason });
+			abortController.abort(error);
+			try {
+				sdkQuery.close();
+			} catch {
+				// The typed stream failure remains authoritative.
+			}
+		};
 		const pump = (async () => {
 			try {
 				for await (const message of sdkQuery) {
 					if (terminalDelivered) break;
-					handleMessage(message);
+					try {
+						handleMessage(message);
+					} catch (error) {
+						failStream(error);
+						return;
+					}
 				}
 				if (!closing && !terminalDelivered) {
 					throw adapterError(initialized ? "stream_ended" : "initialize_stream_ended");
 				}
 			} catch (error) {
-				rejectActiveTurn(adapterError("stream_failed"));
-				if (!terminalDelivered) deliverTerminal({ reason: "sdk_stream_failed" });
-				abortController.abort(error);
-				try {
-					sdkQuery.close();
-				} catch {
-					// The typed stream failure remains authoritative.
-				}
+				failStream(error);
 			}
 		})();
 
-		const stop = () => {
+		// A close is planned; an invalidation ends the session on the host's
+		// failure, which the relay records before Claude's input closes.
+		const stop = (failure) => {
 			if (stopPromise) return stopPromise;
+			if (failure !== undefined) recordHostFailure(failure);
 			stopPromise = (async () => {
 				closing = true;
 				interactions.cancelAll("query_close", { emitEvents: !signal.aborted });
@@ -1242,7 +1272,7 @@ export function createClaudeAgentSdkQueryFactory({
 
 		return Object.freeze({
 			answerInteraction: interactions.answerInteraction,
-			close: stop,
+			close: () => stop(),
 			async interruptTurn({ clientMessageId, interruptRequestId }) {
 				if (closing || terminalDelivered) throw adapterError("query_closed");
 				boundedString(clientMessageId, "client_message_id_invalid");
@@ -1273,7 +1303,7 @@ export function createClaudeAgentSdkQueryFactory({
 				return turn.interruptPromise;
 			},
 			backgroundTaskCount: () => backgroundTaskCount,
-			invalidate: stop,
+			invalidate: (reason) => stop(reason),
 			pendingInteractionCount: interactions.pendingInteractionCount,
 			pendingInteractions: interactions.pendingInteractions,
 			steerTurn({ clientMessageId, input: steerInput }) {
@@ -1301,7 +1331,7 @@ export function createClaudeAgentSdkQueryFactory({
 					}),
 				);
 				activeTurn.promptIds.add(sdkUserMessageId);
-				activeTurn.queuedSteerIds.add(sdkUserMessageId);
+				activeTurn.waitingPromptIds.add(sdkUserMessageId);
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 			},
 			startTurn({ clientMessageId, input: turnInput }) {
@@ -1318,9 +1348,9 @@ export function createClaudeAgentSdkQueryFactory({
 					// Every prompt sent into this turn, its own and each steer;
 					// Claude's results for the turn name one of them.
 					promptIds: new Set([sdkUserMessageId]),
-					// Steers Claude has not folded into the turn or begun yet. The
-					// turn ends at a result only once none is left.
-					queuedSteerIds: new Set(),
+					// The prompts Claude has not folded into a turn or begun one for
+					// yet. The turn ends at a result only once none is left.
+					waitingPromptIds: new Set([sdkUserMessageId]),
 					sdkUserMessageId,
 					tools: new Map(),
 				};

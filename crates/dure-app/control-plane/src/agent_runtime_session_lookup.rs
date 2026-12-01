@@ -32,18 +32,14 @@ pub(super) async fn resolve(
     {
         return Err("agent_runtime_native_session_resolve_request_invalid".into());
     }
-    let runtime_kind = RuntimeKindIdV1::new(HMUX_RUNTIME_KIND)
-        .map_err(|_| "agent_runtime_native_session_resolve_failed".to_string())?;
-    let mut owners = state
-        .store
-        .session_binding_authorities(
-            &runtime_kind,
-            &body.session_id,
-            body.workspace_id.as_deref(),
-            MAX_SESSION_OWNERS + 1,
-        )
-        .await
-        .map_err(|_| "agent_runtime_native_session_resolve_failed".to_string())?;
+    let mut owners = session_owners(
+        state,
+        &body.session_id,
+        body.workspace_id.as_deref(),
+        MAX_SESSION_OWNERS + 1,
+    )
+    .await
+    .ok_or_else(|| "agent_runtime_native_session_resolve_failed".to_string())?;
     let complete = owners.len() <= MAX_SESSION_OWNERS as usize;
     owners.truncate(MAX_SESSION_OWNERS as usize);
     Ok(json!({
@@ -60,4 +56,20 @@ pub(super) async fn resolve(
             .collect::<Vec<_>>(),
         "complete": complete,
     }))
+}
+
+/// The binding authorities of the Agents whose current binding names this
+/// Hmux Session, at most `limit`; `None` when the store cannot say.
+pub(crate) async fn session_owners(
+    state: &ServiceState,
+    session_id: &str,
+    workspace_id: Option<&str>,
+    limit: u32,
+) -> Option<Vec<AgentCheckpointBindingAuthorityV1>> {
+    let runtime_kind = RuntimeKindIdV1::new(HMUX_RUNTIME_KIND).ok()?;
+    state
+        .store
+        .session_binding_authorities(&runtime_kind, session_id, workspace_id, limit)
+        .await
+        .ok()
 }

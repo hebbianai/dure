@@ -35,7 +35,6 @@ import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import {
   agentSpawnLaunchProjection,
-  agentSpawnWorkspaceProjection,
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
   DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS,
@@ -154,7 +153,7 @@ describe("agent spawn query contract", () => {
       requestBackend: async () => backendResult({ schemaVersion: 1, receipt: value }),
     });
     expect(report).toMatchObject({ receipt: value });
-    expect(agentSpawnWorkspaceProjection(value.plan, value.completed[0].evidence)).toEqual({
+    expect(agentSpawnLaunchProjection(value.plan, value.completed[0].evidence)?.workspace).toEqual({
       kind: "existing_checkout", branch: reference.branch, rootPath: reference.canonicalPath,
     });
   });
@@ -219,13 +218,13 @@ describe("agent spawn query contract", () => {
       },
     };
 
-    expect(agentSpawnWorkspaceProjection(plan, evidence)).toEqual({
+    expect(agentSpawnLaunchProjection(plan, evidence)?.workspace).toEqual({
       kind: "dedicated",
       branch: "agent/codex-1",
       directoryName: "codex-1",
     });
     expect(
-      agentSpawnWorkspaceProjection(plan, {
+      agentSpawnLaunchProjection(plan, {
         ...evidence,
         lease: { ...evidence.lease, directory_name: "another-directory" },
       }),
@@ -631,6 +630,51 @@ describe("agent spawn query contract", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("records that the caller gave the Run's name only on a backend that records it", async () => {
+    const calls = [];
+    const recording = profile();
+    recording.expected.capabilities.push("agent_spawn.agent_name_supplied.v1");
+    const options = {
+      action: "preview",
+      projectId: "dure",
+      providerId: "codex",
+      agentName: "lead-auth",
+      agentNameSupplied: true,
+      worktree: worktree(),
+      idempotencyKey: "spawn-request-1",
+      prompt,
+      backend: { profile: recording },
+      requestBackend: async (_profile, backendRequest) => {
+        calls.push(backendRequest);
+        return backendResult({ schemaVersion: 1, receipt: receipt(backendRequest.body) });
+      },
+    };
+    const report = await collectAgentSpawnQuery(options);
+    expect(calls[0].body).toMatchObject({ agentName: "lead-auth", agentNameSupplied: true });
+    expect(calls[0].requiredCapabilities).toContain("agent_spawn.agent_name_supplied.v1");
+    expect(report.receipt.plan.request.agentNameSupplied).toBe(true);
+
+    // A plan recorded before the fact replays without it.
+    const replayed = await collectAgentSpawnQuery({
+      ...options,
+      requestBackend: async (_profile, backendRequest) => {
+        calls.push(backendRequest);
+        const { agentNameSupplied: _recorded, ...before } = backendRequest.body;
+        return backendResult({ schemaVersion: 1, receipt: receipt(before) });
+      },
+    });
+    expect(replayed.error).toBeUndefined();
+    expect(replayed.receipt.plan.request).not.toHaveProperty("agentNameSupplied");
+
+    // An older backend starts the Run all the same, without the fact; a
+    // made-up name sends none.
+    for (const overrides of [{ backend: { profile: profile() } }, { agentNameSupplied: false }]) {
+      await collectAgentSpawnQuery({ ...options, ...overrides });
+      expect(calls.at(-1).body).not.toHaveProperty("agentNameSupplied");
+      expect(calls.at(-1).requiredCapabilities).not.toContain("agent_spawn.agent_name_supplied.v1");
+    }
+  });
+
   it.each(["codex", "claude"])(
     "%s inherits the backend provider permission default when the one-run override is omitted",
     async (providerId) => {
@@ -740,6 +784,23 @@ describe("agent spawn query contract", () => {
       error: { code: "backend_agent_spawn_identity_mismatch" },
     });
   });
+
+  it.each([{ agentId: null }, { workspaceId: 7 }])(
+    "refuses a status receipt whose plan identity is not a string: %j",
+    async (identity) => {
+      const value = receipt();
+      const report = await collectAgentSpawnQuery({
+        action: "status", operationId: value.operationId, backend: { profile: profile() },
+        requestBackend: async () => backendResult({
+          schemaVersion: 1, receipt: { ...value, plan: { ...value.plan, ...identity } },
+        }),
+      });
+      expect(report).toMatchObject({
+        kind: "dure.agent_spawn.error",
+        error: { code: "backend_agent_spawn_payload_invalid" },
+      });
+    },
+  );
 
   it("keeps status compatible with later journal recovery states", async () => {
     const retry = {
@@ -2267,6 +2328,41 @@ describe("dure run and spawn CLI", () => {
       expect(refused.stderr).toContain("dure run — backend-owned Run");
     }
     expect(existsSync(remote.log)).toBe(false);
+  });
+
+  it("records a Run's name as given only when the caller gave one", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const profilesPath = join(root, "backend-profiles.json");
+    const profiles = JSON.parse(readFileSync(profilesPath, "utf8"));
+    profiles.profiles[0].expected.capabilities.push("agent_spawn.agent_name_supplied.v1");
+    writeFileSync(profilesPath, JSON.stringify(profiles), { mode: 0o600 });
+    const ssh = join(remote.bin, "ssh");
+    writeFileSync(ssh, readFileSync(ssh, "utf8").replace(
+      '"agent_spawn.send_delivery.v1",',
+      '"agent_spawn.send_delivery.v1",\n      "agent_spawn.agent_name_supplied.v1",',
+    ));
+    const run = (extra, key) => {
+      rmSync(remote.log, { force: true });
+      const result = runCli(
+        root,
+        ["run", prompt, "--project", "dure", "--provider", "codex", ...extra,
+          "--idempotency-key", key, "--backend", "remote-a", "--json"],
+        { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
+      );
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      return JSON.parse(readFileSync(remote.log, "utf8"))[0].request;
+    };
+
+    for (const [extra, agentName] of [[["--name", "lead-auth"], "lead-auth"],
+      [["--worktree", "lead-auth"], "lead-auth"]]) {
+      const preview = run(extra, "run-named-1");
+      expect(preview.body).toMatchObject({ agentName, agentNameSupplied: true });
+      expect(preview.expected.requiredCapabilities).toContain("agent_spawn.agent_name_supplied.v1");
+    }
+    const madeUp = run([], "run-made-up-1");
+    expect(madeUp.body.agentName).toMatch(/^codex-[0-9a-f]{12}$/);
+    expect(madeUp.body).not.toHaveProperty("agentNameSupplied");
   });
 
   it("leaves the send delivery to dure run, never a lower-level spawn command", () => {

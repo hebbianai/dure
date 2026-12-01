@@ -660,19 +660,20 @@ export async function runAction(page, action, scenario, runtime = {}) {
       if (!api) {
         throw new Error(`capture desktop is missing: ${step.desktopId}`);
       }
-      const sessionId = dock.openLocalTerminalOn(
-        api,
+      const sessionId = `term-${crypto.randomUUID().slice(0, 8)}`;
+      window.__DURE_MEDIA_CAPTURE_MOCK__.registerTerminalCwd(
+        sessionId,
         step.cwd,
+      );
+      void dock.openTerminal(
+        api,
+        { kind: "local", cwd: step.cwd, sessionId },
         referencePanel
           ? {
               referencePanel: referencePanel.id,
               direction: step.direction,
             }
           : undefined,
-      );
-      window.__DURE_MEDIA_CAPTURE_MOCK__.registerTerminalCwd(
-        sessionId,
-        step.cwd,
       );
       return;
     }

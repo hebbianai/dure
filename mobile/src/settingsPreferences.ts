@@ -1,7 +1,7 @@
 export type LanguagePreference = "auto" | "ko" | "en";
 export type ResolvedLanguage = "ko" | "en";
 export type NotificationPreference = "all" | "approvals" | "off";
-export type TerminalFontSize = 11 | 12 | 13 | 14 | 15;
+type TerminalFontSize = 11 | 12 | 13 | 14 | 15;
 export type ScrollSpeed = "slow" | "normal" | "fast";
 
 export interface SettingsPreferences {

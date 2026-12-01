@@ -2,6 +2,7 @@
 // 창은 별도 웹뷰라 직접 호출이 안 된다 — focusCtxBroadcast와 같은 storage
 // 이벤트 문법. 저장소 좌표(path·kind·host)를 실어 보내 수신 쪽에서 복원한다.
 import type { Project } from "@/types";
+import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
 import { openSourceControlWindow } from "@/lib/workspace/window/windows";
 
 export interface ScmDetailRequest {
@@ -10,7 +11,7 @@ export interface ScmDetailRequest {
   ref: string;
   /** gitExec용 저장소 좌표 — 창 쪽에서 합성 Project로 복원한다.
    *  (사이드바의 focus 프로젝트는 합성 id라 id 전달은 의미가 없다.) */
-  project: { path: string; name: string; kind: string; sshHostId?: string };
+  project: RepositoryLocation & { name: string };
   /** 발행 시각(ms) — 창이 늦게 뜰 때의 초기 소비 신선도 판정용 */
   at: number;
 }
@@ -36,7 +37,7 @@ function parse(raw: string | null): ScmDetailRequest | null {
       typeof v.ref === "string" &&
       typeof v.project?.path === "string" &&
       typeof v.project?.name === "string" &&
-      typeof v.project?.kind === "string" &&
+      (v.project?.kind === "local" || v.project?.kind === "ssh") &&
       typeof v.at === "number"
     ) {
       return v as ScmDetailRequest;

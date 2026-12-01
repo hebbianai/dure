@@ -15,6 +15,7 @@ mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_operation_lock;
 mod agent_runtime_api;
+mod agent_runtime_changes;
 mod agent_runtime_checkout;
 mod agent_runtime_close_apply;
 mod agent_runtime_native_io;
@@ -28,6 +29,7 @@ mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_children;
+mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
@@ -62,6 +64,7 @@ mod hub_run_record;
 mod interaction_wake;
 mod json_rpc_socket_client;
 pub mod managed_claude_hook;
+pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
 mod managed_provider_connection;
@@ -70,6 +73,7 @@ pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
+mod message_sender;
 pub mod opencode_connection_driver;
 mod opencode_session_client;
 mod opencode_timeline_bridge;
@@ -573,6 +577,8 @@ struct ExactSessionMessageOpenBody {
     title: String,
     description_markdown: String,
     opened_at_ms: i64,
+    #[serde(default)]
+    sender: Option<message_sender::MessageSenderClaimV1>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -697,6 +703,7 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
+    agent_runtime_changes: agent_runtime_changes::AgentRuntimeChanges,
     agent_runtime_recovery_wake: Notify,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
@@ -3319,6 +3326,7 @@ async fn open_exact_session_message(
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
     let worker_grant = worker_audience_grant(&context)
         .map_err(|error| error.with_disposition(BackendFailureDispositionV1::Terminal))?;
+    let sender = message_sender::resolve(state, body.sender).await?;
     let mut receipt = state
         .store
         .interaction_service()
@@ -3341,6 +3349,7 @@ async fn open_exact_session_message(
                 },
                 purpose: MessagePurpose::Update,
             },
+            sender,
         })
         .await
         .map_err(exact_message_error)?;
@@ -3896,6 +3905,14 @@ async fn dispatch_authorized(
         agent_spawn_children::OPERATION => {
             boxed_operation(|| agent_spawn_children::list(state, &request.body)).await
         }
+        agent_spawn_parents::OPERATION => {
+            let body: agent_spawn_parents::AgentSpawnParentsBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_spawn_parents_request_invalid".to_string())?;
+            boxed_operation(|| agent_spawn_parents::read(&state.store, body))
+                .await
+                .map_err(Into::into)
+        }
         "agent_spawn.status" => {
             let body: agent_spawn_api::AgentSpawnStatusBody =
                 serde_json::from_value(request.body.clone())
@@ -4390,6 +4407,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_conversation_activity::SUBSCRIBE_OPERATION {
             return agent_conversation_activity::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_runtime_changes::SUBSCRIBE_OPERATION {
+            return agent_runtime_changes::handle_subscription(state, reader, request).await;
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();

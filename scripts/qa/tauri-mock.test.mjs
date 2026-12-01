@@ -65,7 +65,7 @@ describe("frontend performance Tauri mock contracts", () => {
         observerId: "perf-observer",
       }),
     ).resolves.toHaveProperty("byteLength", 631);
-    expect(perfSource).toContain("dock.openLocalTerminalPanel(id)");
+    expect(perfSource).toContain('dock.openTerminalPanel(id, { kind: "local" })');
     expect(perfSource).not.toContain("openLegacyLocalTerminalOn");
   });
 });

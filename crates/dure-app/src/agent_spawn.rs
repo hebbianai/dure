@@ -346,6 +346,13 @@ pub struct AgentSpawnPreviewRequestV1 {
     #[serde(default = "default_execution_profile")]
     pub execution_profile: AgentExecutionProfileV1,
     pub agent_name: String,
+    /// The caller gave `agent_name` (`dure run --name`, a lead naming its
+    /// worker), so clients title the Agent with it ahead of what its runtime
+    /// reports. False when Dure made the name up, and on Runs recorded before
+    /// this field. Bound into the plan token only when true, so every older
+    /// plan keeps its token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_name_supplied: bool,
     pub worktree: AgentSpawnWorktreePolicyV1,
     #[serde(default)]
     pub provider_conversation_ref: AgentProviderConversationPlanV1,
@@ -379,6 +386,9 @@ pub struct AgentSpawnPreviewIntentV1 {
     #[serde(default = "default_execution_profile")]
     pub execution_profile: AgentExecutionProfileV1,
     pub agent_name: String,
+    /// As [`AgentSpawnPreviewRequestV1::agent_name_supplied`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_name_supplied: bool,
     pub worktree: AgentSpawnWorktreePolicyV1,
     #[serde(default)]
     pub provider_conversation_ref: AgentProviderConversationPlanV1,
@@ -616,6 +626,7 @@ pub fn create_agent_spawn_plan_from_defaults_v1(
             provider_id: draft.request.provider_id,
             execution_profile: draft.request.execution_profile,
             agent_name: draft.request.agent_name,
+            agent_name_supplied: draft.request.agent_name_supplied,
             worktree: draft.request.worktree,
             provider_conversation_ref: draft.request.provider_conversation_ref,
             permission_mode,
@@ -656,6 +667,7 @@ pub fn validate_agent_spawn_plan_intent_v1(
             provider_id: draft.request.provider_id.clone(),
             execution_profile: draft.request.execution_profile.clone(),
             agent_name: draft.request.agent_name.clone(),
+            agent_name_supplied: draft.request.agent_name_supplied,
             worktree: draft.request.worktree.clone(),
             provider_conversation_ref: draft.request.provider_conversation_ref.clone(),
             permission_mode,
@@ -1897,6 +1909,9 @@ fn plan_token(draft: &AgentSpawnPlanDraftV1) -> AgentSpawnPlanTokenV1 {
     if let Some(delivery) = draft.request.send_delivery.as_ref() {
         hash_field(&mut hash, "send_delivery", delivery.as_str());
     }
+    if draft.request.agent_name_supplied {
+        hash_field(&mut hash, "agent_name_supplied", "true");
+    }
     hash_field(&mut hash, "agent", draft.agent_id.as_str());
     hash_field(&mut hash, "workspace", draft.workspace_id.as_str());
     match &draft.launch {
@@ -2115,6 +2130,7 @@ mod tests {
                 parent: None,
                 parent_agent: None,
                 send_delivery: None,
+                agent_name_supplied: false,
             },
             agent_id: AgentIdV1::new("agent-1").unwrap(),
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
@@ -2601,6 +2617,39 @@ mod tests {
             Err(AgentSpawnContractErrorV1::InvalidPlan { field, .. }) if field == "sendDelivery"
         ));
         assert!(serde_json::from_value::<AgentSpawnSendDeliveryV1>(json!("terminal")).is_err());
+    }
+
+    #[test]
+    fn agent_name_supplied_binds_the_plan_token_and_leaves_existing_tokens_unchanged() {
+        let mut supplied = draft();
+        supplied.request.agent_name_supplied = true;
+        let absent = create_agent_spawn_plan_v1(draft()).unwrap();
+        let supplied = create_agent_spawn_plan_v1(supplied).unwrap();
+
+        // A name Dure made up stays out of the hash, so every plan drafted
+        // before the field existed keeps its token.
+        assert_eq!(
+            absent.plan_token.as_str(),
+            "sha256:86c1d20b95b068995c144845e8412f718a18493528b6d140ede705e6ae681b08"
+        );
+        assert_ne!(supplied.plan_token, absent.plan_token);
+
+        let document = serde_json::to_value(&absent).unwrap();
+        assert!(document["request"].get("agentNameSupplied").is_none());
+        let document = serde_json::to_value(&supplied).unwrap();
+        assert_eq!(document["request"]["agentNameSupplied"], json!(true));
+        assert_eq!(
+            serde_json::from_value::<AgentSpawnPlanV1>(document.clone()).unwrap(),
+            supplied
+        );
+
+        // The fact is bound into the token, so a stored plan can't drop it.
+        let mut reopened = document;
+        reopened["request"]
+            .as_object_mut()
+            .unwrap()
+            .remove("agentNameSupplied");
+        assert!(serde_json::from_value::<AgentSpawnPlanV1>(reopened).is_err());
     }
 
     #[test]

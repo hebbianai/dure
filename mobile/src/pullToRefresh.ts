@@ -51,11 +51,6 @@ export function pullReading(input: {
   return { distance, armed: distance >= PULL_ARM_PX };
 }
 
-/** What the binder needs from its host, so a test can hand it a fake. */
-export interface PullHost {
-  readonly addEventListener: HTMLElement["addEventListener"];
-}
-
 /**
  * Bind the gesture to a screen.
  *

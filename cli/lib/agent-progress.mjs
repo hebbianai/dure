@@ -1,4 +1,5 @@
-const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+import { record } from "./contracts/wire-validation.mjs";
+
 const id = (v) => typeof v === "string" && /^[A-Za-z0-9._:+-]{1,256}$/u.test(v);
 const decimal = (v) => typeof v === "string" && /^(0|[1-9][0-9]{0,19})$/u.test(v) && BigInt(v) <= 18446744073709551615n;
 export function agentProgress(value) {

@@ -15,7 +15,7 @@ import {
   writeGithubReadFrame,
 } from "./github-read-wire.mjs";
 
-export const GITHUB_SHARE_HELP = `Share local GitHub issue access with an SSH host
+const GITHUB_SHARE_HELP = `Share local GitHub issue access with an SSH host
 
 Usage:
   dure github share <ssh-destination> --repo [HOST/]OWNER/REPO [--port PORT]
@@ -64,7 +64,7 @@ export function parseGithubShare(args) {
 }
 
 /** Deliver the same executable modules exercised by the process fixtures. */
-export function githubShareRemoteCommand(repository) {
+function githubShareRemoteCommand(repository) {
   const files = Object.fromEntries(
     ["./github-read-wire.mjs", "./github-read-client.mjs", "./github-read-remote.mjs"].map(
       (name) => [name.slice(2), readFileSync(new URL(name, import.meta.url), "utf8")],
@@ -97,7 +97,7 @@ export function githubShareSshEnvironment(environment = process.env) {
   return result;
 }
 
-export function githubShareSshArguments({ destination, repository, port }) {
+function githubShareSshArguments({ destination, repository, port }) {
   return [
     "-T",
     "-o",

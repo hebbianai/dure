@@ -14,16 +14,11 @@ import {
   type IDockviewPanel,
   type IDockviewPanelProps,
 } from "dockview-react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { readDragTypes } from "@/lib/platform/productDragPayload";
 import { ChatDraftMoveNotice } from "@/components/workspace/ChatDraftMoveNotice";
 import { PaneChrome } from "@/components/workspace/PaneChrome";
 import { DesktopWatermark } from "@/components/workspace/DesktopWatermark";
 import { PaneLauncher } from "@/components/workspace/PaneLauncher";
-import {
-  markOnboardingDismissed,
-  maybeAutoOpenOnboarding,
-} from "@/lib/onboarding/onboardingEntry";
+import { maybeAutoOpenOnboarding } from "@/lib/onboarding/onboardingEntry";
 import { syncOnboardingPaneHeaders } from "@/lib/onboarding/onboardingPaneHeader";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
@@ -46,39 +41,30 @@ import {
   LazyOnboardingPanelLoader,
   LazyTokenInspectorPanelLoader,
 } from "@/components/workspace/LazyWorkspacePanels";
-import {
-  openDesktopInitialTerminal,
-  ungroupStackedLayout,
-} from "@/lib/workspace/dock";
-import { getDragState, setDragState } from "@/lib/workspace/pane/paneDragState";
+import { openDesktopInitialTerminal } from "@/lib/workspace/dock/terminalOpen";
+import { getDragState } from "@/lib/workspace/pane/paneDragState";
 import { applyPendingPanelFocus } from "@/lib/workspace/dock/panelFocusHandoff";
 import {
   isDockviewProjectionOnly,
   registerDockview,
   unregisterDockview,
-  movingPanels,
 } from "@/lib/workspace/dock/dockRegistry";
 import { installInteriorBoundaryDrop } from "@/lib/workspace/pane/paneInsertionDrop";
 import {
   installPaneCardCorners,
   type PaneCardCornersHandle,
 } from "@/lib/workspace/pane/paneCardCorners";
-import { armPaneTearOut } from "@/lib/workspace/pane/paneTearOut";
-import {
-  createPaneTransferPayload,
-  PANE_TRANSFER_MIME,
-  serializePaneTransferPayload,
-} from "@/lib/workspace/pane/paneWindowTransfer";
+import { installPaneDragSource } from "@/lib/workspace/pane/paneDragSource";
+import { installPaneGroupDropRules } from "@/lib/workspace/pane/paneGroupDropRules";
+import { installPaneRemovalCleanup } from "@/lib/workspace/pane/paneRemovalCleanup";
 import { installPaneWindowDropTarget } from "@/lib/workspace/pane/paneWindowTransferRuntime";
 import { handleSidebarDrop } from "@/lib/sidebar/sidebarDropHandler";
 import { installPaneDragBehaviors } from "@/lib/workspace/pane/paneDragBehaviors";
 import { recordPaneFocus } from "@/lib/workspace/pane/paneFocusHistory";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
-import { panePinKey, unpinPane } from "@/lib/workspace/pane/panePin";
 import { t } from "@/lib/i18n";
 import { DOCKVIEW_DROP_TUNING } from "@/lib/workspace/dock/dockviewDropTuning";
 import { observeDockviewContainer } from "@/lib/workspace/dock/dockviewContainerResize";
-import { migrateTerminalBindingsInLayout } from "@/lib/terminal/terminalBinding";
 import {
   rehydrateDurableStore,
   subscribeDurableStoreLayoutProjection,
@@ -88,13 +74,11 @@ import {
   onLayoutPush,
   projectPushedLayout,
 } from "@/lib/workspace/layout/layoutPushChannel";
-import { slimGitHubIssueLayout } from "@/lib/github/githubIssuePane";
-import { pruneEmptyDockviewGroups } from "@/lib/workspace/layout/layoutLifecycle";
-import { withoutMaximizedPane } from "@/lib/workspace/layout/persistedPaneLayout";
 import { installWorkspaceLayoutPersistence } from "@/lib/workspace/layout/workspaceLayoutPersistence";
+import { WorkspaceLayoutProjection } from "@/lib/workspace/layout/workspaceLayoutProjection";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
+import { installPaneFocusProbe } from "@/lib/workspace/performance/paneFocusProbe";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
-import { WorkspacePaneFocusIntent } from "@/lib/workspace/performance/workspacePaneFocusIntent";
 import { schedulePostPaint } from "@/lib/scheduling/postPaint";
 import { markWindowContentPainted } from "@/lib/workspace/boot/windowBootState";
 import { browserMessageTasks } from "@/lib/scheduling/messageTask";
@@ -134,14 +118,6 @@ const components = {
   onboarding: activateOnPointerDown(LazyOnboardingPanelLoader),
 };
 
-// 앱 종료/리로드 중에는 패널 dispose가 연쇄로 발생하는데, 이때 세션을
-// 죽이면 "재시작해도 세션 유지"가 깨진다 — 명시적 닫기만 정리 대상.
-let appUnloading = false;
-window.addEventListener("beforeunload", () => {
-  appUnloading = true;
-});
-
-
 function deriveFocusCtx(panel: IDockviewPanel | undefined): FocusContext | null {
   return focusContextForPane(
     panel ? dockPanelReference(panel) : undefined,
@@ -150,14 +126,16 @@ function deriveFocusCtx(panel: IDockviewPanel | undefined): FocusContext | null 
   );
 }
 
-function openAndPersistInitialTerminal(
+/** Hmux creation is asynchronous. Its eventual pane addition commits the
+ * current Dockview and layout together; saving the still-empty layout first
+ * could race that addition and remove the pane, so it is only marked shown. */
+function openInitialTerminal(
   desktopId: string,
   api: DockviewReadyEvent["api"],
+  layoutProjection: WorkspaceLayoutProjection,
 ) {
-  // Hmux creation is asynchronous. Its eventual pane addition commits the
-  // current Dockview and layout together; persisting this still-empty layout
-  // here can otherwise race that addition and immediately remove the pane.
   openDesktopInitialTerminal(desktopId, api);
+  layoutProjection.markShown(api);
 }
 
 export const Workspace = memo(function Workspace({
@@ -198,9 +176,11 @@ export const Workspace = memo(function Workspace({
   const initialTerminalPending = useRef(false);
   const workspaceDisposing = useRef(false);
   const activeRef = useRef(active);
-  const applyingExternalLayout = useRef(false);
-  const externalApplyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const persistedLayoutSignature = useRef("");
+  const layoutProjectionRef = useRef<WorkspaceLayoutProjection | null>(null);
+  layoutProjectionRef.current ??= new WorkspaceLayoutProjection(() =>
+    useStore.getState(),
+  );
+  const layoutProjection = layoutProjectionRef.current;
   const cardCorners = useRef<PaneCardCornersHandle | undefined>(undefined);
   const presentationRoleStoreRef =
     useRef<TerminalPresentationRoleStore | null>(null);
@@ -263,51 +243,28 @@ export const Workspace = memo(function Workspace({
     [presentationRoleStore],
   );
 
-  const persistDockviewLayout = useCallback((api: DockviewReadyEvent["api"]) => {
-    try {
-      // Sign the layout as the store keeps it: a maximized pane is not saved,
-      // so maximizing writes nothing and a background projection of the same
-      // layout does not restore it.
-      const nextLayout = withoutMaximizedPane(
-        slimGitHubIssueLayout(pruneEmptyDockviewGroups(api.toJSON())),
-      );
-      const signature = JSON.stringify(nextLayout);
-      if (signature === persistedLayoutSignature.current) return true;
-      persistedLayoutSignature.current = signature;
-      useStore.getState().saveLayout(desktopId, nextLayout);
-      return true;
-    } catch {
-      return false;
-    }
-  }, [desktopId]);
+  // Only the active Space of the focused window saves its layout, and a
+  // projection's replay is not an edit.
+  const layoutWriter = useCallback(() => {
+    const api = dockviewApi.current;
+    return api &&
+      !workspaceDisposing.current &&
+      !layoutProjection.projecting &&
+      activeRef.current &&
+      document.hasFocus()
+      ? api
+      : undefined;
+  }, [layoutProjection]);
 
   const commitLayout = useCallback(() => {
-    const api = dockviewApi.current;
-    if (
-      !api ||
-      workspaceDisposing.current ||
-      applyingExternalLayout.current ||
-      !activeRef.current ||
-      !document.hasFocus()
-    ) {
-      return false;
-    }
-    return persistDockviewLayout(api);
-  }, [persistDockviewLayout]);
+    const api = layoutWriter();
+    return api ? layoutProjection.persist(api, desktopId) : false;
+  }, [desktopId, layoutProjection, layoutWriter]);
 
   const captureResizeLayoutCommit = useCallback(() => {
-    const api = dockviewApi.current;
-    if (
-      !api ||
-      workspaceDisposing.current ||
-      applyingExternalLayout.current ||
-      !activeRef.current ||
-      !document.hasFocus()
-    ) {
-      return undefined;
-    }
-    return () => persistDockviewLayout(api);
-  }, [persistDockviewLayout]);
+    const api = layoutWriter();
+    return api ? () => layoutProjection.persist(api, desktopId) : undefined;
+  }, [desktopId, layoutProjection, layoutWriter]);
 
   useLayoutEffect(() => {
     workspaceDisposing.current = false;
@@ -389,40 +346,12 @@ export const Workspace = memo(function Workspace({
       // background copies before they can later overwrite it with stale data.
       // Focus filtering for ordinary storage events and forced correlated
       // commands is owned by subscribeDurableStoreLayoutProjection.
-      const state = useStore.getState();
-      const storedLayout = state.layouts[desktopId];
-      const nextLayout = slimGitHubIssueLayout(pruneEmptyDockviewGroups(storedLayout));
-      if (!nextLayout) return true;
-      if (nextLayout !== storedLayout) {
-        state.saveLayout(desktopId, nextLayout);
-      }
-      const signature = JSON.stringify(nextLayout);
-      if (signature === persistedLayoutSignature.current) return true;
-      const migrated = migrateTerminalBindingsInLayout(
-        ungroupStackedLayout(nextLayout),
-        state.agents,
-        state.projects,
-      );
-      applyingExternalLayout.current = true;
-      clearTimeout(externalApplyTimer.current);
-      let projected = true;
-      try {
-        api.fromJSON(
-          migrated as Parameters<typeof api.fromJSON>[0],
-          { reuseExistingPanels: true },
-        );
-        persistedLayoutSignature.current = signature;
-        initialTerminalPending.current = false;
-      } catch (error) {
-        projected = false;
-        console.error(`[workspace sync:${desktopId}]`, error);
-      }
-      // Keep the session-teardown and autosave guards through the current
-      // task in case a renderer callback is delivered just after fromJSON.
-      externalApplyTimer.current = setTimeout(() => {
-        applyingExternalLayout.current = false;
-      }, 0);
-      return projected;
+      const outcome = layoutProjection.project(api, desktopId, {
+        live: true,
+        fallback: "report",
+      });
+      if (outcome === "projected") initialTerminalPending.current = false;
+      return outcome !== "failed";
     };
     const stopDurableProjection = subscribeDurableStoreLayoutProjection(
       desktopId,
@@ -440,8 +369,7 @@ export const Workspace = memo(function Workspace({
     });
     const unmountPerformance = workspacePerformance.mountWorkspace(desktopId);
     return () => {
-      clearTimeout(externalApplyTimer.current);
-      applyingExternalLayout.current = false;
+      layoutProjection.settle();
       stopContainerResize?.();
       stopLayoutPersistence();
       stopDurableProjection();
@@ -459,46 +387,27 @@ export const Workspace = memo(function Workspace({
       focusContextPublisher.cancel();
       unmountPerformance();
     };
-  }, [captureResizeLayoutCommit, commitLayout, desktopId, focusContextPublisher, presentationRoleStore]);
+  }, [captureResizeLayoutCommit, commitLayout, desktopId, focusContextPublisher, layoutProjection, presentationRoleStore]);
 
+  // Runs once per Dockview; its subscriptions end with that Dockview.
   const onReady = useMemo(
-    () => (event: DockviewReadyEvent) => {
-      dockviewApi.current = event.api;
-      registerDockview(desktopId, event.api);
+    () => ({ api }: DockviewReadyEvent) => {
+      dockviewApi.current = api;
+      registerDockview(desktopId, api);
 
-      const storedLayout = useStore.getState().layouts[desktopId];
-      // Legacy issue panes persisted their transcript; strip it on the way in
-      // and save, so the store shrinks without waiting for a layout change.
-      const layout = slimGitHubIssueLayout(pruneEmptyDockviewGroups(storedLayout));
-      persistedLayoutSignature.current = layout ? JSON.stringify(layout) : "";
-      if (layout) {
-        if (layout !== storedLayout) {
-          useStore.getState().saveLayout(desktopId, layout);
-        }
-        // 한 그룹에 쌓인 패널을 각각 별도 pane으로 분리(그리드). 변환 실패 시 원본으로.
-        const state = useStore.getState();
-        const migrated = migrateTerminalBindingsInLayout(
-          ungroupStackedLayout(layout),
-          state.agents,
-          state.projects,
-        );
-        try {
-          event.api.fromJSON(migrated as Parameters<typeof event.api.fromJSON>[0]);
-        } catch {
-          try {
-            event.api.fromJSON(layout as Parameters<typeof event.api.fromJSON>[0]);
-          } catch {
-            /* stale layout — start clean */
-          }
-        }
-      } else {
-		// idle prewarm은 세션을 만들지 않는다. 첫 실행도 import 확인 전에는
-		// 터미널 세션을 만들지 않는다.
-		initialTerminalPending.current = !activeRef.current;
-		const state = useStore.getState();
-		if (activeRef.current && shouldCreateDefaultInitialTerminalFromState(state)) {
-          openAndPersistInitialTerminal(desktopId, event.api);
-          persistedLayoutSignature.current = JSON.stringify(event.api.toJSON());
+      const restored = layoutProjection.project(api, desktopId, {
+        live: false,
+        fallback: "stored-then-empty",
+      });
+      if (restored === "empty") {
+        // idle prewarm은 세션을 만들지 않는다. 첫 실행도 import 확인 전에는
+        // 터미널 세션을 만들지 않는다.
+        initialTerminalPending.current = !activeRef.current;
+        if (
+          activeRef.current &&
+          shouldCreateDefaultInitialTerminalFromState(useStore.getState())
+        ) {
+          openInitialTerminal(desktopId, api, layoutProjection);
         }
       }
 
@@ -507,166 +416,39 @@ export const Workspace = memo(function Workspace({
       // 남을 수 있어 활성일 때만 띄운다.
       if (activeRef.current) maybeAutoOpenOnboarding(desktopId);
 
-      // 자기 자신 위 드롭 오버레이 억제 — 한 그룹=한 pane 불변식에서 자기
-      // 그룹으로의 split/드롭은 결과가 원위치라 제안 자체가 소음이다
-      // (사용자 피드백 2026-07-29). 외부(사이드바·파일) 드래그는 getData()가
-      // 없어 기존 동작 유지. 루트 가장자리 존(kind 'edge')은 건드리지 않는다.
-      event.api.onWillShowOverlay((e) => {
-        if (e.kind !== "content" && e.kind !== "tab" && e.kind !== "header_space") return;
-        const data = e.getData();
-        if (!data) return;
-        if (e.group && data.groupId === e.group.id) e.preventDefault();
-      });
-
-      // A group is a pane in HebbianIDE. Reject center/tab drops so dragging
-      // can rearrange and split panes without violating the one-panel invariant.
-      const lockPaneGroup = (group: (typeof event.api.groups)[number]) => {
-        group.api.locked = true;
-      };
-      event.api.groups.forEach(lockPaneGroup);
-      event.api.onDidAddGroup(lockPaneGroup);
+      installPaneGroupDropRules(api);
 
       // Same-slot content replacement emits a layout change, not add/remove.
       // Project the current content into the group-owned header in either case.
-      const syncGuideHeaders = () => syncOnboardingPaneHeaders(event.api.groups);
+      const syncGuideHeaders = () => syncOnboardingPaneHeaders(api.groups);
       syncGuideHeaders();
-      event.api.onDidLayoutChange(syncGuideHeaders);
+      api.onDidLayoutChange(syncGuideHeaders);
 
       // 다른 데스크탑에서 이 데스크탑의 스페이스를 클릭해 넘어온 경우, 레이아웃
       // 복원 후 그 패널을 전면으로 (그룹에 겹쳐 있어도 setActive로 앞으로).
       applyPendingPanelFocus(desktopId);
 
-      // 외부(사이드바) 드래그만 받아들여 드롭 오버레이·onDidDrop을 활성화한다.
-      // OS 파일 드래그(dataTransfer에 "Files")는 Tauri가 drop을 가로채 dockview의
-      // drop 이벤트가 안 오므로, 수락하면 드롭 오버레이가 안 지워지고 남는다 → 제외.
-      event.api.onUnhandledDragOver((e) => {
-        if ("dataTransfer" in e.nativeEvent && readDragTypes(e.nativeEvent).includes("Files")) return;
-        e.accept();
-      });
-
       // Selection history and presentation priority remain view-owned.
-      const updateActivePanel = (
-        panel: IDockviewPanel | undefined,
-      ) => {
-        recordPaneFocus(event.api, panel?.id);
-        updateForegroundPanel(panel);
-      };
-      const paneFocusIntent = new WorkspacePaneFocusIntent(
-        event.api.panels.map((panel) => panel.id),
-        event.api.activePanel?.id,
-      );
-      event.api.onDidAddPanel((panel) => paneFocusIntent.noteAdded(panel.id));
-      event.api.onDidActivePanelChange(() => {
-        const panel = event.api.activePanel ?? undefined;
-        let focusSequence: number | undefined;
-        if (
-          activeRef.current &&
-          panel &&
-          paneFocusIntent.shouldMeasure(panel.id) &&
-          !isTerminalPresentationPanel(panel)
-        ) {
-          const measuredSequence = workspacePerformance.beginPaneFocus(
-            desktopId,
-            panel.id,
-            false,
-          );
-          focusSequence = measuredSequence;
-          globalThis.queueMicrotask(() =>
-            workspacePerformance.markPaneFocusEventMicrotask(measuredSequence),
-          );
-          browserMessageTasks().request(() =>
-            workspacePerformance.markPaneFocusEventMessageTask(measuredSequence),
-          );
-          window.setTimeout(
-            () => workspacePerformance.markPaneFocusEventTask(measuredSequence),
-            0,
-          );
-          schedulePostPaint(
-            window,
-            () => {
-              if (
-                !workspaceDisposing.current &&
-                activeRef.current &&
-                event.api.activePanel?.id === panel.id
-              ) {
-                workspacePerformance.markPaneFocusPaint(measuredSequence);
-              } else {
-                workspacePerformance.abortPaneFocus(measuredSequence);
-              }
-            },
-            {
-              onFrame: () =>
-                workspacePerformance.markPaneFocusFrame(measuredSequence),
-            },
-          );
-        }
-        updateActivePanel(panel);
-        if (focusSequence !== undefined) {
-          workspacePerformance.markPaneFocusCommit(focusSequence);
-        }
+      installPaneFocusProbe(api, {
+        desktopId,
+        isActive: () => activeRef.current,
+        isDisposing: () => workspaceDisposing.current,
+        select: (panel) => {
+          recordPaneFocus(api, panel?.id);
+          updateForegroundPanel(panel);
+        },
       });
-      updateActivePanel(event.api.activePanel ?? undefined);
-
-      // 탭을 하단 데스크탑 탭 위로 드래그하면 그 데스크탑으로 이동시키기
-      // 위해, 드래그 시작 시 어떤 패널이 잡혔는지 기록한다.
-      event.api.onWillDragPanel((e) => {
-        const panelId = (e.panel as { id: string }).id;
-        // The target window reads the source definition from durable state.
-        // Snapshot synchronously before the pointer can leave this WebView.
-        commitLayout();
-        const transfer = createPaneTransferPayload({
-          panelId,
-          fromDesktopId: desktopId,
-          sourceWindowLabel: getCurrentWindow().label,
-        });
-        // dockview는 드래그 시작 유지용으로 빈 text/plain을 싣는데, macOS
-        // Finder가 이를 수락해 데스크탑에 'clipping' 파일을 만들고 dropEffect가
-        // copy가 되어 tear-out 판정까지 막는다 — 텍스트 flavor를 커스텀
-        // 타입으로 교체한다 (드래그 시작용 데이터는 유지돼야 한다).
-        const nativeEvent = (e as { nativeEvent?: Event }).nativeEvent;
-        const dataTransfer =
-          nativeEvent instanceof DragEvent ? nativeEvent.dataTransfer : null;
-        if (dataTransfer) {
-          dataTransfer.clearData("text/plain");
-          dataTransfer.setData(
-            PANE_TRANSFER_MIME,
-            serializePaneTransferPayload(transfer),
-          );
-        }
-        setDragState({ panelId, fromDesktopId: desktopId });
-        // 앱의 모든 창 밖에서 끝나는 드래그는 별도 창으로 분리 (tear-out).
-        armPaneTearOut(transfer);
-      });
-
-      // Dockview 제거는 뷰 이벤트다. Hmux 세션은 Host가 소유해 뷰와 무관하게
-      // 살아남고, 은퇴한 legacy pane은 소유한 세션이 없다 — 어느 쪽도 여기서
-      // 세션을 종료하지 않는다 (legacy 런타임 은퇴, 2026-08-16).
-      event.api.onDidRemovePanel((e) => {
-        const pid = e.id;
-        paneFocusIntent.noteRemoved(pid);
-        // 정말 사라진 pane의 고정만 거둔다. 데스크탑 간 이동·레이아웃 재적용도
-        // 같은 이벤트로 오는데, 거기서 지우면 옮길 때마다 고정이 풀린다.
-        if (
-          !movingPanels.has(pid) &&
-          !applyingExternalLayout.current &&
-          !workspaceDisposing.current &&
-          !appUnloading
-        ) {
-          useStore.setState((s) => {
-            const next = unpinPane(s.pinnedPanes, panePinKey(desktopId, pid));
-            return next === s.pinnedPanes ? {} : { pinnedPanes: next as Record<string, boolean> };
-          });
-        }
-        // 가이드를 닫은 것은 사용자의 결정이다 — 다시 자동으로 띄우지 않는다.
-        // 데스크탑 이동 중 재생성은 닫기가 아니다.
-        if (e.api.component === "onboarding" && !movingPanels.has(pid)) {
-          markOnboardingDismissed();
-        }
+      installPaneDragSource(api, { desktopId, saveLayout: commitLayout });
+      installPaneRemovalCleanup(api, {
+        desktopId,
+        replacingPanes: () =>
+          layoutProjection.projecting || workspaceDisposing.current,
       });
     },
     [
       commitLayout,
       desktopId,
+      layoutProjection,
       updateForegroundPanel,
     ],
   );
@@ -710,8 +492,7 @@ export const Workspace = memo(function Workspace({
 				persistedLayout: state.layouts[desktopId],
 			})
       ) {
-        openAndPersistInitialTerminal(desktopId, api);
-        persistedLayoutSignature.current = JSON.stringify(api.toJSON());
+        openInitialTerminal(desktopId, api, layoutProjection);
 		}
 		if (!createInitial) maybeAutoOpenOnboarding(desktopId);
     }
@@ -721,6 +502,7 @@ export const Workspace = memo(function Workspace({
   }, [
     active,
     desktopId,
+    layoutProjection,
     publishActiveFocusContext,
     updateForegroundPanel,
   ]);

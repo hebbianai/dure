@@ -27,6 +27,7 @@ import {
 } from "./orchestration-next-work.mjs";
 
 import { dispatchDeadlineSetSchema, dispatchDeadlineGetSchema } from "./contracts/dispatch-deadline.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 
 const identitySchema = { type: "string", minLength: 1 };
 const sessionFields = ["sessionId", "workspaceId", "providerId", "runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"];
@@ -120,7 +121,7 @@ const tools = [
   {
     name: "orchestration_events_read",
     description:
-      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it.",
+      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it. To triage a large backlog, set order to newest_first or sender to one sender's selector. Such a read never acknowledges or moves your position: its nextCursor stays at your acknowledged cursor, and an acknowledgement is refused while an earlier Event is still unread, so acknowledge with an ordinary in-order read.",
     inputSchema: {
       type: "object",
       properties: {
@@ -143,6 +144,31 @@ const tools = [
             idempotencyKey: { type: "string", minLength: 1, maxLength: 256 },
           },
           additionalProperties: false,
+        },
+        order: {
+          type: "string",
+          enum: ["oldest_first", "newest_first"],
+          description:
+            "newest_first returns the newest Events first. Cannot be combined with acknowledgement.",
+        },
+        sender: {
+          description:
+            'Only Messages from one sender, as an inbox digest names it: {"agent": id} for the Agent Dure resolved, {"label": text} for a label alone, or "unknown". Neither is an authenticated identity. Cannot be combined with acknowledgement.',
+          oneOf: [
+            { type: "string", enum: ["unknown"] },
+            {
+              type: "object",
+              required: ["agent"],
+              properties: { agent: { type: "string", minLength: 1, maxLength: 256 } },
+              additionalProperties: false,
+            },
+            {
+              type: "object",
+              required: ["label"],
+              properties: { label: { type: "string", minLength: 1, maxLength: 256 } },
+              additionalProperties: false,
+            },
+          ],
         },
       },
       additionalProperties: false,
@@ -316,10 +342,6 @@ const HELD_WAKE_NOTICE_METHODS = new Set([
 // Only a read that a stale fence can make fail is retried with the current one.
 const STALE_FENCE_CODES = new Set(["orchestration_record_not_found", "orchestration_capability_denied"]);
 
-function plainRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 /** The endpoint fence of this process's own current Dispatch context, when the
  * copied fence names that same endpoint, generation, participant and
  * capabilities. Only the session identity, which every restart or account
@@ -330,7 +352,7 @@ async function currentWorkerFence(body, environment, dependencies) {
   const context = await currentDispatchContext(environment, dependencies);
   const current = context.endpointFence;
   if (
-    !plainRecord(current) ||
+    !record(current) ||
     typeof current.sessionIdentity !== "string" ||
     context.participant !== body.participant ||
     context.target?.authority?.workspaceId !== body.authority?.workspaceId ||
@@ -349,8 +371,8 @@ async function readInteraction({ method, body, environment, dependencies, endpoi
       createOrchestrationRequest({ method, body: requestBody }),
       { authorization: environment.DURE_ORCHESTRATION_AUTHORIZATION, environment },
     );
-  const fence = plainRecord(body) ? body.endpointFence : undefined;
-  if (!plainRecord(fence)) return { receipt: await send(body) };
+  const fence = record(body) ? body.endpointFence : undefined;
+  if (!record(fence)) return { receipt: await send(body) };
   if (fence.sessionIdentity === undefined) {
     const current = await currentWorkerFence(body, environment, dependencies);
     if (!current) {
@@ -398,7 +420,30 @@ function withNotice(result, notice) {
     : { ...result, content: [...result.content, { type: "text", text: notice }] };
 }
 
-const EVENT_READ_KEYS = new Set(["limit", "includeInteractions", "acknowledgement"]);
+const EVENT_READ_KEYS = new Set([
+  "limit",
+  "includeInteractions",
+  "acknowledgement",
+  "order",
+  "sender",
+]);
+
+/** The backend's Event selection for order and sender, or undefined for an
+ * in-order read. The backend validates the sender itself. */
+function eventSelection(input) {
+  const order = input.order ?? "oldest_first";
+  if (order !== "oldest_first" && order !== "newest_first") return null;
+  const sender = input.sender;
+  const validSender =
+    sender === undefined ||
+    sender === "unknown" ||
+    (record(sender) &&
+      Object.keys(sender).length === 1 &&
+      (typeof sender.agent === "string" || typeof sender.label === "string"));
+  if (!validSender) return null;
+  if (order === "oldest_first" && sender === undefined) return undefined;
+  return { order, ...(sender === undefined ? {} : { sender }) };
+}
 
 function eventReadIntent(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -416,8 +461,19 @@ function eventReadIntent(input) {
   if (typeof includeInteractions !== "boolean") {
     throw new Error("orchestration Event read intent is invalid");
   }
+  const selection = eventSelection(input);
+  if (selection === null) {
+    throw new Error("orchestration Event read intent is invalid");
+  }
   const acknowledgement = input.acknowledgement;
-  if (acknowledgement === undefined) return { limit, includeInteractions };
+  if (acknowledgement === undefined) {
+    return { limit, includeInteractions, ...(selection ? { selection } : {}) };
+  }
+  if (selection) {
+    throw new Error(
+      "an orchestration Event read by order or sender cannot acknowledge; acknowledge with an in-order read",
+    );
+  }
   if (
     !acknowledgement ||
     typeof acknowledgement !== "object" ||
@@ -443,8 +499,8 @@ const EVENT_INTERACTION_FIELDS = ["interactionId", "decisionId", "messageId"];
 function eventInteractionIds(events) {
   const ids = new Set();
   for (const event of Array.isArray(events) ? events : []) {
-    const kind = plainRecord(event) ? event.kind : undefined;
-    if (!plainRecord(kind)) continue;
+    const kind = record(event) ? event.kind : undefined;
+    if (!record(kind)) continue;
     for (const field of EVENT_INTERACTION_FIELDS) {
       if (typeof kind[field] === "string" && kind[field].length > 0) ids.add(kind[field]);
     }
@@ -507,6 +563,7 @@ async function readCurrentEvents({
     endpointFence: context.endpointFence,
     after,
     limit: intent.limit,
+    ...(intent.selection ? { selection: intent.selection } : {}),
     ...(intent.acknowledgement
       ? {
           acknowledgement: {

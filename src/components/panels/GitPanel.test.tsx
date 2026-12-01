@@ -27,24 +27,17 @@ vi.mock("@/lib/scm/history/git", () => ({
 	gitRemoteUrl: vi.fn(),
 }));
 
-const props = {
-	params: { projectId: "repo" },
-	api: {},
-} as IDockviewPanelProps<{ projectId: string }>;
+function paneProps(
+	params: Record<string, unknown>,
+): IDockviewPanelProps<Record<string, unknown>> {
+	return { params, api: {} } as IDockviewPanelProps<Record<string, unknown>>;
+}
+
+const props = paneProps({ path: "/work/repo", source: "local" });
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	useStore.setState({
-		projects: [
-			{
-				id: "repo",
-				name: "repo",
-				path: "/work/repo",
-				kind: "local",
-				isRepo: true,
-			},
-		],
-	});
+	useStore.setState({ projects: [] });
 	mocks.gitInfo.mockResolvedValue({
 		branch: "main",
 		ahead: 0,
@@ -80,9 +73,58 @@ describe("Git availability in source control", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
 		await waitFor(() =>
 			expect(mocks.gitExec).toHaveBeenCalledWith(
-				expect.objectContaining({ id: "repo" }),
+				expect.objectContaining({ path: "/work/repo", kind: "local" }),
 				["fetch", "--all", "--prune"],
 			),
 		);
+	});
+});
+
+describe("Git panel for a checkout (#1105)", () => {
+	beforeEach(() => {
+		mocks.invoke.mockResolvedValue({ status: "available" });
+	});
+
+	it("runs git in the checkout it names, with no project registered there", async () => {
+		render(
+			<GitPanel {...paneProps({ path: "/work/repo/.worktrees/fix", source: "local" })} />,
+		);
+		await screen.findByText(t("panels.git.cleanWorkingTree"));
+		expect(mocks.gitInfo).toHaveBeenCalledWith(
+			expect.objectContaining({ path: "/work/repo/.worktrees/fix", kind: "local" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Pull" }));
+		await waitFor(() =>
+			expect(mocks.gitExec).toHaveBeenCalledWith(
+				expect.objectContaining({ path: "/work/repo/.worktrees/fix" }),
+				["pull"],
+			),
+		);
+	});
+
+	it("says git cannot read a checkout that is gone, in git's words too, and offers no Git actions", async () => {
+		const said = "fatal: cannot change to '/work/gone': No such file or directory";
+		mocks.gitInfo.mockResolvedValueOnce({
+			unreadable: { code: 128, stdout: "", stderr: `${said}\n` },
+		});
+		render(<GitPanel {...paneProps({ path: "/work/gone", source: "local" })} />);
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain(t("scm.status.unreadable"));
+		expect(alert.textContent).toContain(said);
+		expect(screen.queryByText(t("panels.git.cleanWorkingTree"))).toBeNull();
+		expect(screen.queryByRole("button", { name: "Fetch" })).toBeNull();
+		expect(screen.queryByPlaceholderText(t("panels.git.commitMessagePlaceholder"))).toBeNull();
+
+		// A folder that comes back is read again on Refresh.
+		fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+		await screen.findByText(t("panels.git.cleanWorkingTree"));
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("says the project is gone for a pane saved under a project that no longer exists", async () => {
+		render(<GitPanel {...paneProps({ projectId: "removed" })} />);
+		await screen.findByText(t("common.projectNotFound"));
+		expect(mocks.gitInfo).not.toHaveBeenCalled();
 	});
 });

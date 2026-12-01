@@ -24,9 +24,12 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	openAgentPanelOnDesktop,
-	openSshTerminalPanelOnDesktop,
-	openTerminalPanelOnDesktop,
+	withDesktopDockview,
 } from "@/lib/workspace/dock";
+import {
+	openTerminal,
+	type TerminalSpec,
+} from "@/lib/workspace/dock/terminalOpen";
 import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import { openFileViewer } from "@/lib/files/fileViewerPane";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
@@ -122,7 +125,7 @@ const NO_APP_COMMAND_CONTEXT: AppCommandContext = {
 	proInterface: false,
 };
 
-export interface NativeSearchDialogRequest {
+interface NativeSearchDialogRequest {
 	revision: number;
 	initialQuery: string;
 }
@@ -283,21 +286,17 @@ export function NativeSearchDialog({
 			return;
 		}
 		if (action.type === "open-worktree") {
-			if (action.source === "local") {
-				openTerminalPanelOnDesktop(current.activeSpaceId, action.path);
-				return;
-			}
-			const host = current.sshHosts.find(
-				(candidate) => candidate.id === action.hostId,
-			);
-			if (host) {
-				openSshTerminalPanelOnDesktop(
-					current.activeSpaceId,
-					host.id,
-					host.name,
-					action.path,
-				);
-			}
+			const host =
+				action.source === "ssh"
+					? current.sshHosts.find((candidate) => candidate.id === action.hostId)
+					: undefined;
+			if (action.source === "ssh" && !host) return;
+			const spec: TerminalSpec = host
+				? { kind: "ssh", hostId: host.id, hostName: host.name, cwd: action.path }
+				: { kind: "local", cwd: action.path };
+			withDesktopDockview(current.activeSpaceId, (api) => {
+				void openTerminal(api, spec);
+			});
 			return;
 		}
 		if (action.type === "open-file") {
@@ -305,7 +304,7 @@ export function NativeSearchDialog({
 			return;
 		}
 		if (action.type === "open-repository") {
-			openGitPanel(current.activeSpaceId, action.projectId, action.name);
+			openGitPanel(current.activeSpaceId, action.repository);
 			return;
 		}
 		if (action.type === "copy-command") {

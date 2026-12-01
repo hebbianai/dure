@@ -11,10 +11,8 @@ import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
 import { createHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
 import { paneActionSnapshot } from "@/lib/workspace/pane/paneActionRegistry";
-import {
-	openSplitLauncherOn,
-	openSplitTerminalPanel,
-} from "@/lib/workspace/pane/paneSplit";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
+import { openSplitLauncherOn } from "@/lib/workspace/pane/paneSplit";
 import { withPreparedAppRestart } from "@/lib/workspace/window/appRestart";
 import { durableAppStorage, useStore } from "@/store";
 
@@ -264,7 +262,7 @@ export async function createPaneAppRestartFixture(
 		"New launcher has a type-dependent ID",
 	);
 	const convertedPaneId = converted.id;
-	await openSplitTerminalPanel(spaceId, target, { replacement: converted.api });
+	await openTerminalPanel(spaceId, target, { replacement: converted.api });
 	paneBinding(spaceId, convertedPaneId);
 
 	// This historical ID is a fixture input, never a production ID constructor.
@@ -278,7 +276,7 @@ export async function createPaneAppRestartFixture(
 		}),
 	);
 	const legacyPaneId = legacy.id;
-	await openSplitTerminalPanel(spaceId, target, { replacement: legacy.api });
+	await openTerminalPanel(spaceId, target, { replacement: legacy.api });
 	paneBinding(spaceId, legacyPaneId);
 	const created = await createHmuxStandaloneTerminalOn(
 		api,

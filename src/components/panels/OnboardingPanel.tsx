@@ -33,8 +33,8 @@ import { t } from "@/lib/i18n";
 import { hasPendingOnboardingImportJournal } from "@/lib/onboarding/onboardingImportJournal";
 import { onboardingSteps } from "@/lib/onboarding/onboardingSteps";
 import { cn } from "@/lib/utils";
-import { openLocalTerminalPanel } from "@/lib/workspace/dock";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
+import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { PROVIDERS, type Provider } from "@/types";
 
 export function OnboardingPanel(props: IDockviewPanelProps) {
@@ -133,7 +133,7 @@ export function OnboardingPanel(props: IDockviewPanelProps) {
 	);
 
 	const openTerminal = () => {
-		if (desktopId) openLocalTerminalPanel(desktopId);
+		if (desktopId) void openTerminalPanel(desktopId, { kind: "local" });
 	};
 	const startFromFolder = async () => {
 		const project = await pickLocalFolder();

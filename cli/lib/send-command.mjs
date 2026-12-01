@@ -1,10 +1,11 @@
-import { agentDisplayName, agentsInSession } from "./client-registry.mjs";
+import { agentDisplayName, agentsInSession, qualifiedAgentName } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
+import { callerSessionParent } from "./run-parent.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -31,6 +32,9 @@ Options:
   --                     Stop parsing options
 
 The recipient may be an agent name, project/name, or exact local managed Session ID.
+A name that Agents in several projects share selects the one in the sending Agent's
+own project when exactly one there has it; otherwise nothing is sent and the
+candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
@@ -71,6 +75,11 @@ The header marks input that an agent or script sent through dure send. It is not
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
 Tracked messages require a managed Session and support 'dure wait --message <receiptPath>'.
+A current backend also records who sent a tracked message: the Agent the backend resolves
+from the Session the CLI runs in, and the --from label apart from it. Like the header,
+neither is an authenticated identity. When that
+Agent sends the same title and text again before the target reads the first, the older
+copy stays in the inbox and the newest takes over its held wake.
 Tracked send cannot be combined with --no-enter, --idempotency-key, --window-label,
 --draft-wait or --ignore-draft, which apply only to terminal input.
 An Agent whose Run was started with 'dure run --send-delivery inbox' takes dure send only
@@ -244,13 +253,13 @@ export function formatDelivery(agent, input, opts) {
     return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
-    return `\x1b[32m✓\x1b[0m ${agent.name} chat · ${input.receipt.delivery}\n`;
+    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}\n`;
   }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
   const guarded = input?.receipt?.atomic === true ? " (one draft-guarded write)" : "";
   const unread = opts.trackable ? "; use --track to learn when it is read" : "";
-  return `\x1b[32m✓\x1b[0m ${agent.name} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
+  return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
 }
 
 function printDelivery(agent, input, opts) {
@@ -376,6 +385,9 @@ export async function runSendCommand(
     return fail("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
   opts.messageTitle = header;
+  // A tracked message also names its sender as data: the backend resolves the
+  // Session to its Agent, and keeps the label apart from that identity.
+  opts.messageSender = { session: callerSessionParent(environment), label: sender };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;
   if (inbox) {
@@ -458,5 +470,5 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, resolv
     throw error;
   }
   warnUnguarded("dure enter", agent, input, guard.draftGuard);
-  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${agent.name}\n`);
+  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${qualifiedAgentName(agent)}\n`);
 }

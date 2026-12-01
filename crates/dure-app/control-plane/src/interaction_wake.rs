@@ -16,8 +16,22 @@ use tokio::time::{Duration, MissedTickBehavior};
 use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_error};
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
+mod digest;
+
+/// Every wake prompt starts with this and the reference of the delivery it
+/// names (`wake_reference`).
+const WAKE_PREFIX: &str = "Dure inbox message: ";
 const INBOX_WAKE_HANDOFF: &str =
     "Read and acknowledge it with the installed dure-orchestration tools.";
+
+/// The delivery reference a wake prompt written here names: its one message,
+/// or the delivery a digest names for its backlog. Any other text, a
+/// person's included, names nothing.
+pub(crate) fn named_reference(text: &str) -> Option<&str> {
+    let (first, rest) = text.split_once('\n')?;
+    let reference = first.strip_prefix(WAKE_PREFIX)?;
+    (rest == INBOX_WAKE_HANDOFF || digest::stands_for_backlog(rest)).then_some(reference)
+}
 
 pub(super) async fn wake_exact_session_delivery(
     state: &ServiceState,
@@ -72,8 +86,9 @@ fn addressed_to(delivery: &DeliveryReceipt, context: &DispatchContextReceipt) ->
 }
 
 /// Claims a pending or queued wake and types the inbox handoff once the exact
-/// Session admits a prompt. A refusal that proves nothing was written queues
-/// the wake again; an uncertain write stays uncertain and is never retried.
+/// Session admits a prompt: one naming the message, or one digest of a
+/// backlog (`digest`). A refusal that proves nothing was written queues the
+/// wake again; an uncertain write stays uncertain and is never retried.
 async fn claim_and_deliver(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
@@ -101,7 +116,18 @@ async fn claim_and_deliver(
         return Ok(claim.delivery);
     }
 
-    let request = match prepare_wake_request(state, session, &claim.delivery).await {
+    let backlog = claim
+        .backlog
+        .as_ref()
+        .filter(|backlog| backlog.messages >= digest::DIGEST_WAKE_MIN_MESSAGES);
+    let handoff = match backlog {
+        Some(backlog) => digest::handoff(backlog, digest::reads_by_selection(context)),
+        None => format!(
+            "{WAKE_PREFIX}{}\n{INBOX_WAKE_HANDOFF}",
+            wake_reference(claim.delivery.receipt_id.as_str())
+        ),
+    };
+    let request = match prepare_wake_request(state, session, &claim.delivery, handoff).await {
         Ok(request) => request,
         Err(reason_code) => {
             return record_queued_wake(
@@ -121,12 +147,19 @@ async fn claim_and_deliver(
             let recorded_at_ms = now_ms()
                 .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
                 .max(claimed_at_ms);
+            let transition = match backlog {
+                Some(backlog) => DeliveryWakeTransition::TriggeredDigest {
+                    effect_ref,
+                    through: backlog.through,
+                },
+                None => DeliveryWakeTransition::Triggered { effect_ref },
+            };
             transition_wake(
                 state,
                 context,
                 &claim.delivery,
                 Some(wake_capability),
-                DeliveryWakeTransition::Triggered { effect_ref },
+                transition,
                 recorded_at_ms,
             )
             .await
@@ -175,6 +208,7 @@ async fn prepare_wake_request(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
     delivery: &DeliveryReceipt,
+    handoff: String,
 ) -> Result<WorkflowPromptDeliveryRequestV1, &'static str> {
     let run_authority = state
         .store
@@ -213,10 +247,7 @@ async fn prepare_wake_request(
             provider_conversation_id,
             limit_resets_at_ms,
         },
-        handoff: format!(
-            "Dure inbox message: {}\n{INBOX_WAKE_HANDOFF}",
-            wake_reference(delivery.receipt_id.as_str())
-        ),
+        handoff,
     };
     Ok(request)
 }

@@ -48,11 +48,6 @@ export function sessionTitle(session: RemoteSession): string {
   return name && name.length > 0 ? name : session.session_id;
 }
 
-/** 부제: 워크스페이스와 제공자. 좁은 화면이라 한 줄로 합친다. */
-export function sessionSubtitle(session: RemoteSession): string {
-  return `${session.workspace_id} · ${session.provider_id}`;
-}
-
 /**
  * 정렬: 붙을 수 있는 세션이 먼저, 그 다음 이름.
  *

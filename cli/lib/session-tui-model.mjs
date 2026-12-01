@@ -112,7 +112,7 @@ function accountLabel(reference) {
 /** `profileBackends` names the backends this listing read through a backend
  * profile. A row from any other backend, or from a single-backend listing,
  * attaches the way the listing was read. */
-export function agentRow(session, profileBackends = new Set()) {
+function agentRow(session, profileBackends = new Set()) {
   const { agents, state } = session.clientProjection;
   const current = state === "current" ? agents[0] : undefined;
   const backend = session.backendProfileId ?? null;

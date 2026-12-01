@@ -37,6 +37,36 @@ fn message_turn_is_correlated_to_exact_request_not_unrelated_activity() {
     assert!(!report.turn_completed);
 }
 
+/// A digest wake names one delivery for its whole backlog; `dure wait
+/// --message --until turn_started` follows the turn it starts.
+#[test]
+fn a_digest_wake_turn_is_correlated_to_the_delivery_it_names() {
+    let mut projection = selected();
+    let wake = [
+        "Dure inbox message: 0123456789ab",
+        "This wake stands for 624 unread messages since 2026-11-30 10:02 UTC. Nothing was dropped or marked read.",
+        r#"From: Agent agent-lead 590, "nightly" 34."#,
+        "Read them oldest first with orchestration_events_read, up to 128 at a time, and acknowledge each page once you have handled it.",
+    ]
+    .join("\n");
+    projection.client(1, &json!({"id": 41, "method": "turn/start", "params": {"threadId":"thread-main", "input":[{"type":"text", "text":wake}]}})).unwrap();
+    let report = projection
+        .provider(
+            1,
+            &json!({"id":41,"result":{"turn":{"id":"digest-turn"}}}),
+            &fence(),
+        )
+        .unwrap()
+        .unwrap();
+    let progress = report.progress.unwrap();
+    assert_eq!(progress.message_turns.len(), 1);
+    assert_eq!(
+        progress.message_turns[0].delivery_receipt_id,
+        "0123456789ab"
+    );
+    assert_eq!(progress.message_turns[0].turn_id, "digest-turn");
+}
+
 #[test]
 fn progress_delta_is_scoped_and_throttled_without_fabricating_completion() {
     let mut projection = selected();

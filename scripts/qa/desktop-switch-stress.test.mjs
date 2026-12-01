@@ -65,7 +65,7 @@ it.each(["neutral", "mixed", "legacy"])(
       __DURE_DOCK__: {
         getDockview: (id) => spaces.get(id),
         openFileViewer: (id) => addPane(id, "fileviewer"),
-        openLocalTerminalPanel: (id) => addPane(id, "terminal"),
+        openTerminalPanel: (id) => addPane(id, "terminal"),
       },
       __DURE_WORKSPACE_DIAGNOSTICS__: () => {
         if (++snapshots === 3) throw observedFocusPhase;

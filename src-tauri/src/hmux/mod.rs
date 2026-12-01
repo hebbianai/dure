@@ -786,9 +786,9 @@ pub struct ObserverAgentRuntimeState {
     /// older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_gate: Option<&'static str>,
-    /// Why the Host reports `input_required` itself, such as a dialog the
-    /// program shows in its terminal. Only beside `input_required`; omitted
-    /// otherwise and by older Hosts.
+    /// Why the Host reports `input_required` itself: a dialog the program
+    /// shows in its terminal, or prompts the person's unsent text holds.
+    /// Only beside `input_required`; omitted otherwise and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<&'static str>,
 }
@@ -1636,65 +1636,14 @@ impl HmuxManager {
             // usable in the current WebView compatibility path.
             return Ok(());
         }
-        let channel_epoch = descriptor
-            .channel_epoch
-            .parse::<u64>()
-            .ok()
-            .filter(|epoch| *epoch > 0)
-            .ok_or_else(|| {
-                "conversation_identity_source_mismatch: Host channel epoch is invalid".to_string()
-            })?;
-        let expected_fence = SessionFence {
-            workspace_id: descriptor.workspace_id.clone(),
-            session_id: descriptor.session_id.clone(),
-            runner_principal: descriptor.runner_principal.clone(),
-            runner_instance: descriptor.runner_instance.clone(),
-            channel_epoch,
-            host_instance_id: descriptor.host_instance_id.clone(),
-            terminal_epoch: descriptor.terminal_epoch.clone(),
-        };
         let current = runtime::ensure_current_build(app)?;
         let working_directory = current
             .runtime
             .parent()
             .ok_or_else(|| "managed Hmux runtime has no parent directory".to_string())?;
-        let attach_request =
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
-                .map_err(|error| error.to_string())?;
         let outcome = ManagedAgentStateReporter::new(&current.runtime, working_directory)
-            .report_agent_state_for_fence(
-                attach_request,
-                AgentStateReport {
-                    approval_request: None,
-                    progress: None,
-                    identity_only: true,
-                    // Ignored by Hosts that negotiated identity-only reports.
-                    activity: AgentRuntimeActivity::Waiting,
-                    attention: AgentRuntimeAttention::None,
-                    turn_completed: false,
-                    turn_completion_id: None,
-                    causality: None,
-                    working_ttl_ms: None,
-                    conversation_identity: Some(ProviderConversationIdentity {
-                        provider_id: descriptor.provider_id.clone(),
-                        conversation_id: conversation_id.to_string(),
-                        previous_conversation_id: None,
-                        expected_fence: Some(expected_fence.clone()),
-                    }),
-                    expected_observation: None,
-                    background_work: false,
-                    startup_gate: None,
-                    turn_failure: None,
-                    resolved_startup_gate: None,
-                },
-                expected_fence,
-            )
-            .map_err(|error| {
-                format!(
-                    "conversation_identity_host_projection_failed: {}",
-                    error
-                )
-            })?;
+            .establish_conversation_identity(descriptor, conversation_id)
+            .map_err(|error| format!("conversation_identity_host_projection_failed: {}", error))?;
         match outcome {
             AgentStateReportOutcome::Applied | AgentStateReportOutcome::NoOp => Ok(()),
             AgentStateReportOutcome::DroppedExited => Err(
@@ -2399,7 +2348,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
         // A reason this app does not know is a plain input wait: omitted.
         input_reason: state
             .input_reason
-            .filter(|reason| *reason == hmux_session_protocol::AgentInputReason::TerminalDialog)
+            .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
             .map(hmux_session_protocol::AgentInputReason::as_str),
     }
 }
@@ -2843,6 +2792,10 @@ mod tests {
         assert_eq!(
             projected(Some(hmux_session_protocol::AgentInputReason::TerminalDialog))["inputReason"],
             "terminal_dialog"
+        );
+        assert_eq!(
+            projected(Some(hmux_session_protocol::AgentInputReason::HeldPrompts))["inputReason"],
+            "held_prompts"
         );
         for unknown in [None, Some(hmux_session_protocol::AgentInputReason::Unknown)] {
             assert!(projected(unknown).get("inputReason").is_none());

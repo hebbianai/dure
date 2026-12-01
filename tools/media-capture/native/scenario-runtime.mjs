@@ -548,14 +548,15 @@ export async function runNativeScenarioAction(action) {
   } else if (action.action === "openTerminal") {
     const referencePanel = api.panels.find((panel) => panel.id.startsWith("term:"));
     const before = api.panels.filter((panel) => panel.id.startsWith("term:")).length;
-    const sessionId = dock.openLocalTerminalOn(
+    const sessionId = `term-${crypto.randomUUID().slice(0, 8)}`;
+    window.__DURE_MEDIA_CAPTURE_MOCK__.registerTerminalCwd(sessionId, action.cwd);
+    void dock.openTerminal(
       api,
-      action.cwd,
+      { kind: "local", cwd: action.cwd, sessionId },
       referencePanel
         ? { referencePanel: referencePanel.id, direction: action.direction }
         : undefined,
     );
-    window.__DURE_MEDIA_CAPTURE_MOCK__.registerTerminalCwd(sessionId, action.cwd);
     await waitFor(
       () => api.panels.filter((panel) => panel.id.startsWith("term:")).length > before,
       `native media terminal ${action.cwd}`,

@@ -4,6 +4,7 @@
 // hmux.ts가 전량 재-export한다 — 계약을 고칠 때는 이 파일만 보면 된다.
 
 import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { ManagedCreateChainStopReceiptV2 } from "@/lib/hmux/managed/managedCreateChainStopReceipt";
@@ -88,13 +89,12 @@ export interface HmuxAgentRuntimeState {
 	 * older Hosts omit it. */
 	startupGate?: AgentStartupGate;
 	/** Why the Host reports `input_required` itself: a dialog the program
-	 * shows in its terminal that its provider never asked about. Only beside
-	 * `input_required`; a reason this client does not know is omitted, a
-	 * plain input wait. Older Hosts omit it. */
-	inputReason?: HmuxAgentInputReason;
+	 * shows in its terminal that its provider never asked about, or prompts
+	 * the person's unsent text has held long enough (beside `heldPrompts`).
+	 * Only beside `input_required`; a reason this client does not know is
+	 * omitted, a plain input wait. Older Hosts omit it. */
+	inputReason?: AgentInputReason;
 }
-
-export type HmuxAgentInputReason = "terminal_dialog";
 
 /** How many agent prompts the Host refused because unsent input stands at
  * the prompt, each counted once however often it is retried, and when the

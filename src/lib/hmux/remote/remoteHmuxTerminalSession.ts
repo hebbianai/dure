@@ -42,6 +42,7 @@ import {
 	remoteHmuxKnownHostTrust,
 	remoteHmuxStandaloneCreate,
 } from "@/lib/ipc";
+import { track } from "@/lib/ipc/telemetry";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import { noteSshHostUsed } from "@/lib/ssh/recentSshHost";
 import {
@@ -274,6 +275,9 @@ export async function openRemoteHmuxTerminal(
 		// pane 이 실제로 열린 뒤에만 기록한다 — 분할 메뉴의 "최근"은 사용자가
 		// 고른 적이 아니라 실제로 붙은 적이 있는 호스트를 가리켜야 한다.
 		noteSshHostUsed(host.id);
+		// Every SSH pane, from the UI or a CLI receipt, opens here; count it once
+		// it is mounted so a failed open is never reported as a session.
+		track("ssh_session_opened");
 	} catch (error) {
 		if (!paneRegistered || !registration) {
 			await depart();

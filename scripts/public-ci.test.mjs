@@ -42,6 +42,7 @@ const codeResults = {
   SCRIPTS_DEADLINE_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
+  MACOS_TURN_RESULT: "RUN_CODE_CHECKS",
   SHARED_PROTOCOL_RESULT: "RUN_CODE_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
@@ -158,7 +159,7 @@ describe("public CI main pushes", () => {
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read" });
     for (const [name, job] of Object.entries(workflow.jobs)) {
-      for (const step of job.steps) {
+      for (const step of job.steps ?? []) {
         if (step !== lookup) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
@@ -514,7 +515,8 @@ describe("public CI main push base", () => {
 
 describe("public CI workflow wiring", () => {
   const jobs = Object.entries(workflow.jobs);
-  const steps = jobs.flatMap(([, job]) => job.steps);
+  // A job that calls a reusable workflow lists no steps of its own.
+  const steps = jobs.flatMap(([, job]) => job.steps ?? []);
   const summary = workflow.jobs["public-repository"];
   const summaryEnvironment = summary.steps.at(-1).env;
   const packageScripts = JSON.parse(readFileSync(resolve(repositoryRoot, "package.json"), "utf8"))
@@ -527,7 +529,9 @@ describe("public CI workflow wiring", () => {
         expect(step.with["persist-credentials"], step.uses).toBe(false);
       }
     }
-    for (const [name, job] of jobs) expect(job["timeout-minutes"], name).toBeGreaterThan(0);
+    for (const [name, job] of jobs.filter(([, job]) => !job.uses)) {
+      expect(job["timeout-minutes"], name).toBeGreaterThan(0);
+    }
   });
 
   it("requires every other job, and its plan output, in the summary result", () => {
@@ -552,7 +556,9 @@ describe("public CI workflow wiring", () => {
     ["relay", "run_relay_checks", "relay:verify", "crates/dure-relay -> target"],
   ])("runs the existing %s workspace gate when its plan output selects it", (name, output, gate, workspace) => {
     const job = workflow.jobs[name];
-    expect(job.needs).toBe("plan");
+    // Hosted macOS jobs also wait their turn (hosted-macos-turn.test.mjs).
+    const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
+    expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
     expect(job.steps.at(-1).run).toBe(`pnpm ${gate}`);
     expect(packageScripts[gate]).toBeTypeOf("string");
@@ -841,6 +847,7 @@ describe("public CI change planning", () => {
     ["src/contracts/terminalStateProtocol.ts", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
     ["crates/hebbian-process-sampler/src/lib.rs", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],
     ["crates/dure-app/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
+    ["crates/dure-app/source-control/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["src/contracts/generated/extensionContracts.ts", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["cli/lib/control-plane-build-identity.json", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["src-tauri/src/lib.rs", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],

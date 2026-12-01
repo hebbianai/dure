@@ -32,9 +32,10 @@ vi.mock("@/lib/workspace/dock/openScmPanel", () => ({
 }));
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanelOnDesktop: vi.fn(),
-	openInheritedTerminalPanel: vi.fn(),
-	openSshTerminalPanelOnDesktop: vi.fn(),
-	openTerminalPanelOnDesktop: vi.fn(),
+	withDesktopDockview: vi.fn(),
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminal: vi.fn(),
 }));
 vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/dock/dockRegistry")>()),

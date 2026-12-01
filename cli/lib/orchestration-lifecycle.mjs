@@ -53,12 +53,6 @@ export function lifecycleContext(environment = process.env, event = "session_sta
   };
 }
 
-export function lifecycleHookPayload(environment = process.env, event = "session_start") {
-  const context = lifecycleContext(environment, event);
-  if (!context) return {};
-  return renderLifecycleHookPayload(context);
-}
-
 function renderLifecycleHookPayload(context) {
   return {
     hookSpecificOutput: {

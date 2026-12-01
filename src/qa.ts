@@ -65,17 +65,18 @@ export function installQa() {
     import("@/lib/workspace/dock/dockRegistry"),
     import("@/lib/files/fileViewerPane"),
     import("@/lib/workspace/dock/standaloneShellTerminal"),
+    import("@/lib/workspace/dock/terminalOpen"),
     import("@/lib/scm/status/diffBadgesStore"),
-  ]).then(([store, dock, dockRegistry, fileViewerPane, standaloneShellTerminal, diffBadges]) => {
+  ]).then(([store, dock, dockRegistry, fileViewerPane, standaloneShellTerminal, terminalOpen, diffBadges]) => {
     // 리브랜딩 전 QA 하네스의 임시 호환 alias. 새 자동화는 Dure 이름만 쓴다.
     // dock.ts no longer re-exports its former barrel names; recompose the
     // harness namespace from the defining modules so __DURE_DOCK__ keeps the
     // members external QA scripts rely on (getDockview, mountedDockviewEntries,
-    // openFileViewer, openHmuxStandaloneTerminalOn, ...).
+    // openFileViewer, openHmuxStandaloneTerminalOn, openTerminal, ...).
     exposeQaHarnessGlobals(
       window,
       store.useStore,
-      { ...dock, ...dockRegistry, ...fileViewerPane, ...standaloneShellTerminal },
+      { ...dock, ...dockRegistry, ...fileViewerPane, ...standaloneShellTerminal, ...terminalOpen },
       diffBadges.useDiffBadges,
     );
   });
@@ -218,9 +219,9 @@ async function runFileViewProbe() {
 async function runDeskSwitchProbe() {
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   try {
-    const [{ useStore }, dock, perf, reportModule] = await Promise.all([
+    const [{ useStore }, { openTerminalPanel }, perf, reportModule] = await Promise.all([
       import("@/store"),
-      import("@/lib/workspace/dock"),
+      import("@/lib/workspace/dock/terminalOpen"),
       import("@/lib/workspace/performance/workspacePerformance"),
       import("@/lib/workspace/performance/workspacePerformanceReport"),
     ]);
@@ -237,15 +238,15 @@ async function runDeskSwitchProbe() {
     if (!a) throw new Error("no active desktop");
     // 초기 터미널 1개 + 8개 추가 = 활성 데스크탑 터미널 9개(실측 재현).
     for (let i = 0; i < 8; i++) {
-      dock.openLocalTerminalPanel(a);
+      void openTerminalPanel(a, { kind: "local" });
       await sleep(700);
     }
     await sleep(6000);
     const b = state().addSpace({ activate: true });
     await sleep(2500);
-    dock.openLocalTerminalPanel(b);
+    void openTerminalPanel(b, { kind: "local" });
     await sleep(700);
-    dock.openLocalTerminalPanel(b);
+    void openTerminalPanel(b, { kind: "local" });
     await sleep(5000);
     for (let i = 0; i < 5; i++) {
       state().setActiveSpace(a, "reveal");
@@ -697,12 +698,12 @@ function runE2eOnce(force = false) {
     await step("panel_layout", async () => {
       const { useStore } = await import("@/store");
       const { getDockview } = await import("@/lib/workspace/dock/dockRegistry");
-      const { openLocalTerminalPanel } = await import("@/lib/workspace/dock");
+      const { openTerminalPanel } = await import("@/lib/workspace/dock/terminalOpen");
       const desktopId = useStore.getState().activeSpaceId;
       const api = getDockview(desktopId);
       if (!api) return "no dockview registered";
       const before = api.panels.length;
-      openLocalTerminalPanel(desktopId, "/tmp");
+      void openTerminalPanel(desktopId, { kind: "local", cwd: "/tmp" });
       await new Promise((res) => setTimeout(res, 1500));
       const after = api.panels.length;
       const serialized = JSON.stringify(api.toJSON()).length;

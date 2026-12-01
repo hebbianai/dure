@@ -27,6 +27,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.row.approvalWithSummary": "Allow {tool}? {summary}",
 	"agents.row.programMessageFromApp": "{app} in its terminal: {message}",
 	"agents.row.programMessageFromProgram": "The program in its terminal: {message}",
+	"agents.row.heldPrompts.one": "Unsent text is holding 1 message",
+	"agents.row.heldPrompts.other": "Unsent text is holding {n} messages",
 	"agents.row.terminalWait.dialog": "{app} has a dialog open in its terminal",
 	"agents.row.terminalWait.dialogUnnamed": "A dialog is open in its terminal",
 	"agents.row.terminalWait.permission": "{app} is asking for permission in its terminal",

@@ -34,6 +34,9 @@ export interface ChatFixtureOptions {
 	readonly history?: number;
 	/** How the turn ends: done, or on an API error after its second message. */
 	readonly end?: "done" | "failed";
+	/** Messages unsent text at the prompt holds once a done turn ends, as the
+	 * Host reports them past its grace (#1036). */
+	readonly held?: number;
 }
 
 export interface ChatFixture {
@@ -46,6 +49,7 @@ export function createChatFixture({
 	stepMs = 2_500,
 	history = 0,
 	end = "done",
+	held = 0,
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
@@ -145,7 +149,17 @@ export function createChatFixture({
 				failed = end === "failed";
 				// A failed turn completes nothing.
 				completed = failed ? 0 : 1;
-				observe(runtime("waiting"));
+				observe(
+					held > 0 && !failed
+						? {
+								...runtime("waiting"),
+								attention: "input_required",
+								attentionId: "attention-held",
+								inputReason: "held_prompts",
+								heldPrompts: { count: held },
+							}
+						: runtime("waiting"),
+				);
 			};
 			const next = (index: number) =>
 				write(steps[index], () => {

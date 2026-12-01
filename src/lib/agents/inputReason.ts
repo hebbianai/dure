@@ -1,0 +1,59 @@
+/** Why the Host itself waits on the person when no provider asked: a dialog
+ * the program shows in its terminal, or agent prompts the person's unsent
+ * text has held long enough. Both are resolved in that terminal. */
+const AGENT_INPUT_REASONS = ["terminal_dialog", "held_prompts"] as const;
+
+export type AgentInputReason = (typeof AGENT_INPUT_REASONS)[number];
+
+const REASONS: ReadonlySet<string> = new Set<string>(AGENT_INPUT_REASONS);
+
+/** The reason one Host record gives for its input wait. It rides only beside
+ * `input_required`, and the held-prompts wait only beside the prompts it
+ * counts; anything else is absent, a plain input wait, so a newer Host's
+ * reason never invalidates the Host's semantic state. */
+export function parseInputReason(
+	runtime: Readonly<Record<string, unknown>>,
+	heldPrompts: unknown,
+): AgentInputReason | undefined {
+	const reason = runtime.inputReason;
+	if (
+		runtime.attention !== "input_required" ||
+		typeof reason !== "string" ||
+		!REASONS.has(reason) ||
+		(reason === "held_prompts" && heldPrompts === undefined)
+	) {
+		return undefined;
+	}
+	return reason as AgentInputReason;
+}
+
+/** The wait the Host raised itself, for a surface that says what it waits
+ * on: a dialog in the agent's terminal, or the messages its unsent text
+ * holds. Both are resolved in that terminal, never with a reply. */
+export type AgentHostWait =
+	| { readonly reason: "terminal_dialog" }
+	| { readonly reason: "held_prompts"; readonly count: number };
+
+/** The wait a running agent's Host raised itself, if any. The desktop and
+ * the phone read it the same way. */
+export function hostWaitOf(
+	runtime:
+		| {
+				readonly lifecycle: string;
+				readonly inputReason?: AgentInputReason;
+				readonly heldPrompts?: { readonly count: number };
+		  }
+		| undefined,
+): AgentHostWait | undefined {
+	if (runtime?.lifecycle !== "running") return undefined;
+	switch (runtime.inputReason) {
+		case "terminal_dialog":
+			return { reason: "terminal_dialog" };
+		case "held_prompts":
+			return runtime.heldPrompts
+				? { reason: "held_prompts", count: runtime.heldPrompts.count }
+				: undefined;
+		default:
+			return undefined;
+	}
+}

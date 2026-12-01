@@ -930,11 +930,7 @@ async fn advance(
         })
         .await
         .map_err(store_error)?;
-    // A hint only: the committed transition is the authority.
-    let _ = state
-        .agent_conversations
-        .publish_runtime_change(&transition.intent.source.agent_id)
-        .await;
+    crate::agent_runtime_changes::announce(state, &transition.intent.source.agent_id).await;
     Ok(advanced)
 }
 

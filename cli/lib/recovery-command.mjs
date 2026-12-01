@@ -16,7 +16,7 @@ import {
   RECOVERY_WAITS_OPERATION,
 } from "./recovery-waits.mjs";
 
-export const RECOVERY_HELP = `dure recovery — automatic account recovery on the owning backend (Beta)
+const RECOVERY_HELP = `dure recovery — automatic account recovery on the owning backend (Beta)
 
   dure recovery get PROVIDER [--backend ID] [--json]
   dure recovery put PROVIDER --enabled true|false --accounts JSON

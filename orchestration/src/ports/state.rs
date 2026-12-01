@@ -1,6 +1,8 @@
 mod dispatch_deadline;
 mod event_reads;
+mod inbox;
 mod interaction_progress;
+mod repeats;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -407,6 +409,7 @@ impl StoreState {
             });
         }
 
+        let sender = request.sender;
         let (record, blocks_dispatch) = match request.interaction {
             InteractionDraft::Message { common, purpose } => {
                 if purpose == MessagePurpose::CompletionReport {
@@ -418,7 +421,7 @@ impl StoreState {
                 // task. Its live endpoint can still receive a follow-up message.
                 (
                     InteractionRecord::Message {
-                        common: common.into_record(request.opened_at_ms),
+                        common: common.into_record(request.opened_at_ms, sender),
                         purpose,
                     },
                     false,
@@ -436,7 +439,7 @@ impl StoreState {
                 }
                 (
                     InteractionRecord::Decision {
-                        common: common.into_record(request.opened_at_ms),
+                        common: common.into_record(request.opened_at_ms, sender),
                         response,
                         reply_capability,
                         state: DecisionState::Open,
@@ -457,7 +460,8 @@ impl StoreState {
             },
             request.opened_at_ms,
         )?;
-        let deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
+        let mut deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
+        self.supersede_repeats(&record, &mut deliveries, request.opened_at_ms);
         let mut events = vec![opened_event];
         if blocks_dispatch {
             let dispatch = &mut self.dispatches[dispatch_index];
@@ -682,6 +686,7 @@ impl StoreState {
                 description_markdown: request.result_markdown,
                 revision: Revision::INITIAL,
                 created_at_ms: request.completed_at_ms,
+                sender: None,
             },
             purpose: MessagePurpose::CompletionReport,
         };
@@ -743,6 +748,14 @@ impl StoreState {
         let unacknowledged =
             self.deliveries[delivery_index].receipt.state != DeliveryState::Acknowledged;
         let current = self.deliveries[delivery_index].receipt.wake.as_ref();
+        let claim = matches!(request.transition, DeliveryWakeTransition::Claim);
+        let digest = match &request.transition {
+            DeliveryWakeTransition::TriggeredDigest {
+                effect_ref,
+                through,
+            } => Some((effect_ref.clone(), *through)),
+            _ => None,
+        };
         let replacement = match request.transition {
             DeliveryWakeTransition::Request if current.is_none() => Some(
                 request.wake_capability.map_or_else(
@@ -765,11 +778,13 @@ impl StoreState {
             ),
             // A queued wake proved that nothing was written, so an
             // unacknowledged delivery may claim it again once its target can
-            // take a prompt.
+            // take a prompt. A superseded one leaves the wake to its repeat.
             DeliveryWakeTransition::Claim
                 if current.is_some_and(|wake| {
                     wake.state == DeliveryWakeState::Pending
-                        || (unacknowledged && wake.state == DeliveryWakeState::QueuedUntilNextTurn)
+                        || (unacknowledged
+                            && wake.state == DeliveryWakeState::QueuedUntilNextTurn
+                            && !wake.superseded())
                 }) =>
             {
                 Some(DeliveryWakeReceipt {
@@ -780,6 +795,7 @@ impl StoreState {
                 })
             }
             DeliveryWakeTransition::Triggered { effect_ref }
+            | DeliveryWakeTransition::TriggeredDigest { effect_ref, .. }
                 if current.is_some_and(|wake| wake.state == DeliveryWakeState::Uncertain) =>
             {
                 Some(DeliveryWakeReceipt {
@@ -802,6 +818,7 @@ impl StoreState {
             DeliveryWakeTransition::Request => None,
             DeliveryWakeTransition::Claim => None,
             DeliveryWakeTransition::Triggered { effect_ref }
+            | DeliveryWakeTransition::TriggeredDigest { effect_ref, .. }
                 if current.is_some_and(|wake| {
                     wake.state == DeliveryWakeState::Triggered
                         && wake.effect_ref.as_ref() == Some(&effect_ref)
@@ -818,6 +835,7 @@ impl StoreState {
                 None
             }
             DeliveryWakeTransition::Triggered { .. }
+            | DeliveryWakeTransition::TriggeredDigest { .. }
             | DeliveryWakeTransition::QueuedUntilNextTurn { .. } => {
                 return Err(StoreError::StateConflict {
                     code: "wake_outcome_conflict",
@@ -835,10 +853,19 @@ impl StoreState {
         let applied = replacement.is_some();
         if let Some(replacement) = replacement {
             self.deliveries[delivery_index].receipt.wake = Some(replacement);
+            if let Some((effect_ref, through)) = digest {
+                self.cover_digested_wakes(
+                    delivery_index,
+                    through,
+                    &effect_ref,
+                    request.transitioned_at_ms,
+                );
+            }
         }
         Ok(TransitionDeliveryWakeReceipt {
             delivery: self.deliveries[delivery_index].receipt.clone(),
             applied,
+            backlog: (claim && applied).then(|| self.inbox_backlog(delivery_index)),
         })
     }
 

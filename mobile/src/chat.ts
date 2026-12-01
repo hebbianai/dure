@@ -13,6 +13,7 @@
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
+import { hostWaitOf } from "@/lib/agents/inputReason";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
@@ -117,15 +118,23 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
 }
 
 /**
- * What the chat says above its composer about what the agent raised: a
- * question or a dialog it asks in the terminal, which holds the message on
- * the phone (`asking`), or a turn that ended on an error, which is still news
- * though the composer sends (`error`).
+ * What the chat says above its composer about what the agent raised: a turn
+ * that ended on an error, which is still news though the composer sends
+ * (`error`); unsent text in its terminal holding the messages sent to it,
+ * which the person sends or clears there (`held_prompts`); or a question or a
+ * dialog it asks in the terminal, which holds the message on the phone
+ * (`asking`).
  */
-export function attentionNotice(runtime: AgentRuntimeState | undefined): "asking" | "error" | undefined {
+export type AttentionNotice =
+  | { readonly kind: "asking" | "error" }
+  | { readonly kind: "held_prompts"; readonly count: number };
+
+export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
   if (runtime?.lifecycle !== "running") return undefined;
-  if (runtime.attention === "error") return "error";
-  return agentReadiness(runtime) === "attention" ? "asking" : undefined;
+  if (runtime.attention === "error") return { kind: "error" };
+  if (agentReadiness(runtime) !== "attention") return undefined;
+  const wait = hostWaitOf(runtime);
+  return wait?.reason === "held_prompts" ? { kind: "held_prompts", count: wait.count } : { kind: "asking" };
 }
 
 /**

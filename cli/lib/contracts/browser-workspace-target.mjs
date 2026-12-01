@@ -4,7 +4,7 @@ const fields = ["resource_id", "generation", "workspace_id"];
 const sameResource = (left, right) => fields.every((key) => left?.[key] === right?.[key]);
 
 /** Wire projection of the Hmux workspace selection owner. */
-export function parseBrowserWorkspaceTarget(value) {
+function parseBrowserWorkspaceTarget(value) {
   if (!value || !isDureDomainIdV1(value.workspace_id) || !isDureDomainIdV1(value.generation)
       || typeof value.revision !== "string" || !/^[1-9][0-9]{0,19}$/.test(value.revision)
       || BigInt(value.revision) > 18446744073709551615n) return null;

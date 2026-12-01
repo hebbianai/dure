@@ -8,11 +8,23 @@ import { useStore } from "@/store";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
+import { gitInfo, type GitInfo } from "@/lib/scm/history/git";
 import {
-  gitExec,
-  gitInfo,
-  type GitInfo,
-} from "@/lib/scm/history/git";
+  actionError,
+  actionFailure,
+  canUndoLastCommit,
+  commitChanges,
+  readRepositoryRoot,
+  runGitVerb,
+  syncBranch,
+  type CommitRequest,
+  type GitAction,
+  type GitActionFailure,
+} from "@/lib/scm/desktopGit";
+import {
+  projectForFocus,
+  registeredRepositoryProject,
+} from "@/lib/scm/repositoryProject";
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
@@ -28,6 +40,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { openSourceControlWindow } from "@/lib/workspace/window/windows";
+import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import { openScmDetailInWindow } from "@/lib/scm/scmDetailRelay";
 import { GitActionsMenu } from "@/components/scm/GitActionsMenu";
 import { CommitGraph } from "@/components/scm/CommitGraph";
@@ -39,6 +52,7 @@ import type { FocusCtxSnapshot } from "@/lib/scm/focusCtxBroadcast";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { GitAvailabilityNotice } from "./GitAvailabilityNotice";
+import { GitFailureNote } from "./GitFailureNote";
 import { useGitAvailability } from "./useGitAvailability";
 
 /** 프로젝트별 소스 제어 카드 — 브랜치·메시지·커밋/동기화 */
@@ -49,6 +63,7 @@ function RepoCard({
   collapseSignal = 0,
   refreshSignal = 0,
   onSelectFile,
+  onShowGitOutput,
 }: {
   project: Project;
   narrow: boolean;
@@ -58,11 +73,14 @@ function RepoCard({
   refreshSignal?: number;
   /** 별도 창의 상세(diff) 영역 — 파일 행 클릭 시 (없으면 클릭 무동작) */
   onSelectFile?: (project: Project, path: string) => void;
+  onShowGitOutput?: () => void;
 }) {
   const [info, setInfo] = useState<GitInfo | null>(null);
   const [msg, setMsg] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<GitAction | null>(null);
+  const [err, setErr] = useState<GitActionFailure | null>(null);
+  /** HEAD has a parent to undo to; the first commit has none. */
+  const [undoable, setUndoable] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   // 헤더의 "모두 접기" 신호에 반응
   useEffect(() => {
@@ -70,7 +88,11 @@ function RepoCard({
   }, [collapseSignal]);
 
   const refresh = useCallback(async () => {
-    setInfo(await gitInfo(project));
+    const [next, canUndo] = await Promise.all([gitInfo(project), canUndoLastCommit(project)]);
+    // The pane read this folder's root before it showed the card; a checkout
+    // that has gone since then is found by that read on the next refresh.
+    setInfo("unreadable" in next ? null : next);
+    setUndoable(canUndo);
   }, [project]);
   // refreshSignal이 따로 필요한 이유: 헤더 새로고침은 대개 repoRoot를 같은
   // 값으로 되돌려놓아서 focusProject(useMemo)도, 그래서 refresh의 정체성도
@@ -79,46 +101,36 @@ function RepoCard({
     void refresh();
   }, [refresh, refreshSignal]);
 
-  const run = async (key: string, fn: () => Promise<void>) => {
-    setBusy(key);
+  /** Runs one git action; what it reports as failed shows under the card. */
+  const run = async (action: GitAction, step: () => Promise<GitActionFailure | null>) => {
+    setBusy(action);
     setErr(null);
     try {
-      await fn();
+      setErr(await step());
       await refresh();
     } catch (e) {
-      setErr(String(e));
+      setErr(actionError(action, e));
     } finally {
       setBusy(null);
     }
   };
 
-  /** 커밋 변형들 (Figma 378-18804). stage=add -A 여부, extra=commit 추가 인자 */
-  const doCommit = (opts?: { stage?: boolean; extra?: string[]; needMsg?: boolean }) =>
+  const draft = msg.trim();
+  /** 커밋 변형들 (Figma 378-18804). 성공하면 초안을 비운다. */
+  const commitWith = (request: CommitRequest) =>
     run("commit", async () => {
-      const { stage = true, extra = [], needMsg = true } = opts ?? {};
-      if (needMsg && !msg.trim()) return;
-      if (stage) await gitExec(project, ["add", "-A"]);
-      const args = ["commit", ...extra];
-      if (needMsg) args.push("-m", msg.trim());
-      const c = await gitExec(project, args);
-      if (c.code !== 0) {
-        setErr((c.stderr || c.stdout).trim());
-        return;
-      }
-      setMsg("");
+      const failure = actionFailure("commit", await commitChanges(project, request));
+      if (!failure) setMsg("");
+      return failure;
     });
-  const commit = () => doCommit();
+  /** The plain commit needs a message; Enter on an empty draft does nothing. */
+  const commit = () => {
+    if (draft) void commitWith({ message: draft });
+  };
   const undoLast = () =>
-    run("commit", async () => {
-      await gitExec(project, ["reset", "--soft", "HEAD~1"]);
-    });
+    run("undo", async () => actionFailure("undo", await runGitVerb(project, "undoLastCommit")));
 
-  const sync = () =>
-    run("sync", async () => {
-      const pull = await gitExec(project, ["pull", "--ff-only"]);
-      if (pull.code !== 0 && pull.stderr.trim()) setErr(pull.stderr.trim());
-      await gitExec(project, ["push"]);
-    });
+  const sync = () => run("sync", () => syncBranch(project));
 
   const dirty = (info?.files.length ?? 0) > 0;
   const ahead = info?.ahead ?? 0;
@@ -185,7 +197,11 @@ function RepoCard({
               {/* 커밋 변형은 예전에 기본 버튼에 붙은 셰브런이 열었는데, 시안의
                   버튼은 쪼개져 있지 않다. 초안 메시지를 아는 건 이 카드뿐이라
                   항목은 여기서 만들어 넘긴다. */}
-              <GitActionsMenu project={project} onDone={() => void refresh()}>
+              <GitActionsMenu
+                project={project}
+                onDone={() => void refresh()}
+                onShowGitOutput={onShowGitOutput}
+              >
                 {/* Lock everything while running. The chevron that used to open these
                     items had `disabled={!!busy}`, and that guard was lost when they moved
                     into a submenu — `run()` has no reentrancy guard, so pressing "Undo
@@ -197,38 +213,44 @@ function RepoCard({
                     <span className="text-xs">{t("common.commit")}</span>
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent>
-                    <DropdownMenuItem disabled={!!busy || !msg.trim()} onClick={commit}>
+                    <DropdownMenuItem disabled={!!busy || !draft} onClick={commit}>
                       <span className="text-xs">{t("common.commit")}</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      disabled={!!busy || !msg.trim()}
-                      onClick={() => void doCommit({ stage: false })}
+                      disabled={!!busy || !draft}
+                      onClick={() => void commitWith({ message: draft, stageAll: false })}
                     >
                       <span className="text-xs">{t("scm.commit.staged")}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!!busy || !msg.trim()} onClick={commit}>
+                    <DropdownMenuItem disabled={!!busy || !draft} onClick={commit}>
                       <span className="text-xs">{t("scm.commit.all")}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!!busy} onClick={undoLast}>
-                      <span className="text-xs">{t("scm.commit.undoLast")}</span>
-                    </DropdownMenuItem>
+                    {/* A disabled item takes no pointer events, so the reason
+                        hangs on a wrapper the pointer can still reach. */}
+                    <Titled title={undoable ? undefined : t("scm.commit.undoUnavailable")}>
+                      <div>
+                        <DropdownMenuItem disabled={!!busy || !undoable} onClick={undoLast}>
+                          <span className="text-xs">{t("scm.commit.undoLast")}</span>
+                        </DropdownMenuItem>
+                      </div>
+                    </Titled>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       disabled={!!busy}
-                      onClick={() => void doCommit({ extra: ["--amend"], needMsg: false })}
+                      onClick={() => void commitWith({ amend: true })}
                     >
                       <span className="text-xs">{t("scm.commit.amend")}</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       disabled={!!busy}
-                      onClick={() => void doCommit({ extra: ["--amend"], needMsg: !!msg.trim() })}
+                      onClick={() => void commitWith({ amend: true, message: draft || undefined })}
                     >
                       <span className="text-xs">{t("scm.commit.allAmend")}</span>
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
-                      disabled={!!busy || !msg.trim()}
-                      onClick={() => void doCommit({ extra: ["--signoff"] })}
+                      disabled={!!busy || !draft}
+                      onClick={() => void commitWith({ message: draft, signoff: true })}
                     >
                       <span className="text-xs">{t("scm.commit.signedOff")}</span>
                     </DropdownMenuItem>
@@ -283,10 +305,10 @@ function RepoCard({
         <Button
           variant="glass"
           className="w-full gap-2 px-3 text-xs"
-          disabled={!!busy || (canSync ? false : !msg.trim())}
+          disabled={!!busy || (canSync ? false : !draft)}
           onClick={canSync ? sync : commit}
         >
-          {busy === "sync" || busy === "commit" ? (
+          {busy ? (
             <DureLoader decorative />
           ) : canSync ? (
             <RefreshCw className="size-3" />
@@ -345,7 +367,7 @@ function RepoCard({
           })}
         </div>
       )}
-      {err && <div className="px-4 pb-1 text-meta break-all text-destructive">{err}</div>}
+      {err && <GitFailureNote failure={err} className="px-4 pb-1" />}
       </>
       )}
     </div>
@@ -368,7 +390,10 @@ export function SourceControlPane({
   /** 외부(별도 창의 주기 fetch)에서 값이 바뀌면 그래프·리포 정보를 재조회 */
   refreshSignal?: number;
 } = {}) {
-  const focus = useStore((s) => (ctxOverride !== undefined ? ctxOverride : s.focusCtx));
+  // The separate window injects its own context. Only the sidebar shares a
+  // window with the Workspace, where panes open.
+  const inSidebar = ctxOverride === undefined;
+  const focus = useStore((s) => (inSidebar ? s.focusCtx : ctxOverride));
   const git = useGitAvailability(focus?.source === "ssh" ? focus.hostId ?? "" : null, !!focus);
   // 사이드바(핸들러 미주입)에서는 행 클릭이 소스 제어 창을 열어 상세를 띄운다.
   const defaultSelectFile = useCallback(
@@ -387,18 +412,32 @@ export function SourceControlPane({
   // 포커스 cwd가 속한 실제 repo 루트: null=조회 전, ""=repo 아님
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
 
-  // gitExec에 넘길 합성 프로젝트 (cwd 기준 — git이 상위 repo 루트를 자동으로 찾음)
-  const focusProject = useMemo<Project | null>(() => {
-    if (!focus) return null;
-    return {
-      id: `focus:${focus.cwd}`,
-      name: (repoRoot || focus.cwd).replace(/\/+$/, "").split("/").filter(Boolean).pop() || focus.cwd,
-      path: repoRoot || focus.cwd,
-      kind: focus.source,
-      sshHostId: focus.hostId,
-      isRepo: true,
-    };
-  }, [focus, repoRoot]);
+  // gitExec에 넘길 합성 프로젝트 (루트를 읽기 전에는 cwd — git이 상위 repo 루트를 자동으로 찾음)
+  const focusProject = useMemo(
+    () => (focus ? projectForFocus(focus, repoRoot || undefined) : null),
+    [focus, repoRoot],
+  );
+  // Show Git Output opens the Git panel of the checkout shown here, whether
+  // it is a project's root, a linked worktree or a folder nobody added. The
+  // menus offer it once this root is read. A project's root keeps the
+  // project's name on the tab. The separate window has no Workspace to open
+  // a pane in.
+  const projectName = useStore((s) =>
+    focusProject
+      ? registeredRepositoryProject(s.projects, focusProject)?.name
+      : undefined,
+  );
+  const showGitOutput = useMemo(
+    () =>
+      inSidebar && focusProject
+        ? () =>
+            openGitPanel(useStore.getState().activeSpaceId, {
+              ...focusProject,
+              name: projectName ?? focusProject.name,
+            })
+        : undefined,
+    [inSidebar, focusProject, projectName],
+  );
 
   // 포커스가 바뀌면 이전 저장소의 카드를 즉시 내린다 — 다음 rev-parse가 끝날
   // 때까지 남겨두면 새 패널 밑에 옛 저장소의 변경 내용이 잠깐 붙어 보인다.
@@ -414,17 +453,8 @@ export function SourceControlPane({
   useEffect(() => {
     let cancelled = false;
     if (!focus || git.state.status !== "available") return;
-    const probe: Project = {
-      id: "probe",
-      name: "",
-      path: focus.cwd,
-      kind: focus.source,
-      sshHostId: focus.hostId,
-      isRepo: true,
-    };
-    void gitExec(probe, ["rev-parse", "--show-toplevel"]).then((r) => {
-      if (cancelled) return;
-      setRepoRoot(r.code === 0 ? r.stdout.trim() : "");
+    void readRepositoryRoot(projectForFocus(focus)).then((root) => {
+      if (!cancelled) setRepoRoot(root ?? "");
     });
     return () => {
       cancelled = true;
@@ -517,7 +547,7 @@ export function SourceControlPane({
                 <span className="text-xs">{t("common.refresh")}</span>
               </DropdownMenuItem>
               {/* 별도 창(미러)에서는 다시 열기가 무의미 — 사이드바 호스팅일 때만 */}
-              {ctxOverride === undefined && (
+              {inSidebar && (
                 <DropdownMenuItem onClick={() => void openSourceControlWindow()}>
                   <span className="text-xs">{t("common.openInNewWindow")}</span>
                 </DropdownMenuItem>
@@ -610,6 +640,7 @@ export function SourceControlPane({
                 collapseSignal={collapseSignal}
                 refreshSignal={reloadKey}
                 onSelectFile={onSelectFile ?? defaultSelectFile}
+                onShowGitOutput={showGitOutput}
               />
             )}
           </SidebarScrollArea>
@@ -643,6 +674,7 @@ export function SourceControlPane({
               viewAsTree={viewAsTree}
               onViewAsTree={setViewAsTree}
               onSelectCommit={onSelectCommit ?? defaultSelectCommit}
+              onShowGitOutput={showGitOutput}
             />
           )}
         </div>

@@ -51,6 +51,7 @@ impl StoreState {
                         &entry.receipt,
                         completion.is_some_and(|completed| completed.cursor >= event.cursor),
                     ),
+                    wake_named_receipt_id: self.wake_named(entry),
                 });
             }
         }
@@ -80,6 +81,8 @@ fn guidance(receipt: &DeliveryReceipt, completed: bool) -> DeliveryProgressGuida
             Some(wake) if wake.state == DeliveryWakeState::Uncertain => {
                 Guidance::InspectBeforeRetry
             }
+            // Its repeat carries the wake; the inbox read covers both.
+            Some(wake) if wake.superseded() => Guidance::AwaitInboxRead,
             Some(wake) if wake.state == DeliveryWakeState::QueuedUntilNextTurn => {
                 Guidance::ResolveExactSessionThenWait
             }

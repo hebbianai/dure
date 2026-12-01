@@ -23,7 +23,7 @@ import { APPROVAL_RESERVE, charge, clientKey, createLimits } from "./limits.mjs"
 
 const MAX_REQUEST = 16 * 1024;
 /** The alert kinds this service sends. `message` is an agent's `dure notify` (#721). */
-export const KINDS = ["approval", "done", "input", "message"];
+const KINDS = ["approval", "done", "input", "message"];
 /** What each version's Hub signature covers before the message, and its largest base64 message. */
 const VERSIONS = {
   1: { context: Buffer.from("dure-push-request-v1\0"), maxMessage: 4096 },
@@ -68,7 +68,7 @@ const limited = (seconds) => answer(429, "rate_limited", {}, { "retry-after": St
 const fingerprintOf = (der) => `SHA256:${createHash("sha256").update(der).digest("base64").replace(/=+$/, "")}`;
 
 /** An allowlist entry, padded as v1 operators wrote it or unpadded, in the unpadded form. */
-export function readHubFingerprint(value) {
+function readHubFingerprint(value) {
   if (typeof value !== "string" || !/^SHA256:[A-Za-z0-9+/]{43}=?$/.test(value)) throw new Error("Invalid authorized Hub fingerprint");
   return value.replace(/=$/, "");
 }
@@ -78,7 +78,7 @@ export function readHubFingerprint(value) {
  * push service: https, no credentials, query or fragment, a path ending in
  * `/`. A signed request names it, so it cannot be replayed to another service.
  */
-export function readAudience(value) {
+function readAudience(value) {
   let url;
   try { url = new URL(value); } catch { throw new Error("Invalid push audience"); }
   if (url.protocol !== "https:" || url.username || url.password || value.includes("?") || value.includes("#")) throw new Error("Invalid push audience");

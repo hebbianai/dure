@@ -111,6 +111,14 @@ describe("external workspace action", () => {
 		expect(base.open).not.toHaveBeenCalled();
 	});
 
+	it("keeps a Git pane for a checkout on an SSH host from opening a local workspace", async () => {
+		const base = fixture();
+		const panel = paneSnapshot("slot", "git", { path: "/repo", source: "ssh", hostId: "host-1" });
+		const dockview = { getPanel: () => panel };
+		await expect(openExternalWorkspaceForPane({ spaceId: "space-1", panelId: panel.id, targetId: "finder" }, { ...base.dependencies, dockview: () => dockview })).rejects.toMatchObject({ code: "workspace_remote" });
+		expect(base.open).not.toHaveBeenCalled();
+	});
+
 	it("does not use copied cwd when an explicit terminal binding is invalid", async () => {
 		const base = fixture();
 		const panel = paneSnapshot("term:shell", "terminal", { sessionId: "shell", cwd: "/repo", binding: {} });
@@ -139,9 +147,12 @@ describe("external workspace action", () => {
 		});
 	});
 
-	it("opens a project pane's exact local project path", async () => {
+	it("opens a Git pane's exact local checkout", async () => {
 		const base = fixture();
-		const panel = paneSnapshot("git:project-1", "git", { projectId: "project-1" });
+		const panel = paneSnapshot("git:project-1", "git", {
+			path: "/repo",
+			source: "local",
+		});
 		const dockview = { getPanel: () => panel };
 		const dependencies: ExternalWorkspaceDependencies = {
 			...base.dependencies,

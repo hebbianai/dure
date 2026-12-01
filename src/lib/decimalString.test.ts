@@ -1,8 +1,78 @@
 import { describe, expect, it } from "vitest";
 import {
 	compareDecimalStrings,
+	isCanonicalDecimalString,
+	isDecimalU64,
 	isImmediateCanonicalDecimalSuccessor,
 } from "@/lib/decimalString";
+
+const U64_MAX = "18446744073709551615";
+const NOT_DECIMAL = [
+	"",
+	"01",
+	"00",
+	"-1",
+	"+1",
+	" 1",
+	"1 ",
+	"1.0",
+	"1e3",
+	"0x1",
+	"١",
+	1,
+	1n,
+	null,
+	undefined,
+];
+
+describe("isCanonicalDecimalString", () => {
+	it.each(["0", "1", "10", U64_MAX, "18446744073709551616", "9".repeat(64)])(
+		"accepts %s, with no upper bound",
+		(value) => {
+			expect(isCanonicalDecimalString(value)).toBe(true);
+		},
+	);
+
+	it.each(NOT_DECIMAL)("rejects %o", (value) => {
+		expect(isCanonicalDecimalString(value)).toBe(false);
+		expect(isCanonicalDecimalString(value, { nonZero: true })).toBe(false);
+	});
+
+	it("refuses only zero when nonZero is set", () => {
+		expect(isCanonicalDecimalString("0", { nonZero: true })).toBe(false);
+		expect(isCanonicalDecimalString("1", { nonZero: true })).toBe(true);
+		expect(isCanonicalDecimalString("10", { nonZero: true })).toBe(true);
+	});
+});
+
+describe("isDecimalU64", () => {
+	it.each(["0", "1", "4294967296", "9007199254740993", U64_MAX])(
+		"accepts %s",
+		(value) => {
+			expect(isDecimalU64(value)).toBe(true);
+		},
+	);
+
+	it.each([
+		"18446744073709551616",
+		"99999999999999999999",
+		"100000000000000000000",
+		...NOT_DECIMAL,
+	])("rejects %o", (value) => {
+		expect(isDecimalU64(value)).toBe(false);
+		expect(isDecimalU64(value, { nonZero: true })).toBe(false);
+	});
+
+	it("rejects a very long decimal by its length", () => {
+		expect(isDecimalU64("9".repeat(100_000))).toBe(false);
+	});
+
+	it("refuses only zero when nonZero is set", () => {
+		expect(isDecimalU64("0", { nonZero: true })).toBe(false);
+		expect(isDecimalU64("1", { nonZero: true })).toBe(true);
+		expect(isDecimalU64(U64_MAX, { nonZero: true })).toBe(true);
+	});
+});
 
 describe("isImmediateCanonicalDecimalSuccessor", () => {
 	it.each([

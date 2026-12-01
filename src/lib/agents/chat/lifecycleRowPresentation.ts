@@ -1,3 +1,5 @@
+import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+
 /** Presentation policy for standalone lifecycle rows. The quiet-normal rule:
  * expected transitions are not announced — a ready session shows itself by
  * accepting input, a clean exit needs no payload — while failures and
@@ -16,28 +18,6 @@ const HIDDEN_STATES = new Set([
 	"turn_completed",
 	"turn_canceled",
 ]);
-
-/** How a provider session ended, as its `session_exited` row recorded it:
- * `exit 143`, `signal SIGKILL`, or the driver's reason token (for example
- * `sdk_stream_failed`). Null for a clean exit, which says nothing to act on.
- * The transcript row and the composer's notice both read it from here. */
-export function sessionExitReason(detail: string | null): string | null {
-	if (detail === null) return null;
-	try {
-		const parsed: unknown = JSON.parse(detail);
-		if (typeof parsed !== "object" || parsed === null) return detail;
-		const status = parsed as { code?: unknown; signal?: unknown; reason?: unknown };
-		if (status.code === 0 && !status.signal) return null;
-		if (typeof status.signal === "string" && status.signal) {
-			return `signal ${status.signal}`;
-		}
-		if (typeof status.code === "number") return `exit ${status.code}`;
-		if (typeof status.reason === "string" && status.reason) return status.reason;
-		return detail;
-	} catch {
-		return detail;
-	}
-}
 
 export function presentLifecycleRow(
 	state: string,

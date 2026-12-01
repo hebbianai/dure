@@ -1,35 +1,18 @@
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendCommandErrorReports } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { exactKeys } from "./contracts/wire-validation.mjs";
 import {
   DEFAULT_SESSION_READ_DEADLINE_MS,
   MAX_SESSION_READ_DEADLINE_MS,
   MAX_SESSION_READ_LINES,
   MAX_SESSION_READ_OUTPUT_BYTES,
 } from "./session-read-limits.mjs";
-export {
-  DEFAULT_SESSION_READ_DEADLINE_MS,
-  MAX_SESSION_READ_DEADLINE_MS,
-  MAX_SESSION_READ_LINES,
-  MAX_SESSION_READ_OUTPUT_BYTES,
-} from "./session-read-limits.mjs";
 
-export const SESSION_READ_SCHEMA_VERSION = 1;
+const SESSION_READ_SCHEMA_VERSION = 1;
 const MAX_SESSION_READ_TRANSPORT_BYTES =
   MAX_SESSION_READ_OUTPUT_BYTES + 64 * 1024;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
 const IDENTITY = /^[A-Za-z0-9._:/-]{1,160}$/;
-
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function exactKeys(value, expected) {
-  return (
-    record(value) &&
-    Object.keys(value).length === expected.length &&
-    expected.every((key) => Object.hasOwn(value, key))
-  );
-}
 
 function identity(value) {
   return typeof value === "string" && IDENTITY.test(value);
@@ -56,40 +39,16 @@ function validPayload(value, sessionId, workspaceId, maximumLines) {
   );
 }
 
-function errorReport(code, observedAtMs, durationMs, details = {}) {
-  const { deadlineMs = DEFAULT_SESSION_READ_DEADLINE_MS, ...error } = details;
-  return {
-    schemaVersion: SESSION_READ_SCHEMA_VERSION,
-    apiVersion: "dure.sessions/v1",
-    kind: "dure.sessions.error",
-    action: "read",
-    complete: false,
-    observedAtMs,
-    durationMs,
-    source: { kind: "backend_profile", appDaemonRequired: false },
-    limits: {
-      deadlineMs,
-      maxLines: MAX_SESSION_READ_LINES,
-      maxOutputBytes: MAX_SESSION_READ_OUTPUT_BYTES,
-    },
-    error: { code, ...error },
-  };
-}
-
-function backendErrorReport(error, profile, startedAt, deadlineMs) {
-  const observedAtMs = Date.now();
-  const { code, ...detail } = backendRequestFailure(error, profile);
-  return errorReport(
-    code,
-    observedAtMs,
-    Math.max(0, observedAtMs - startedAt),
-    {
-      deadlineMs,
-      ...(profile ? { profileId: profile.id } : {}),
-      ...detail,
-    },
-  );
-}
+const { errorReport, backendErrorReport } = backendCommandErrorReports({
+  schemaVersion: SESSION_READ_SCHEMA_VERSION,
+  apiVersion: "dure.sessions/v1",
+  kind: "dure.sessions.error",
+  defaultDeadlineMs: DEFAULT_SESSION_READ_DEADLINE_MS,
+  limits: {
+    maxLines: MAX_SESSION_READ_LINES,
+    maxOutputBytes: MAX_SESSION_READ_OUTPUT_BYTES,
+  },
+});
 
 export async function collectSessionRead({
   backend,
@@ -111,13 +70,13 @@ export async function collectSessionRead({
     deadlineMs < 1 ||
     deadlineMs > MAX_SESSION_READ_DEADLINE_MS
   ) {
-    return errorReport("dure_session_read_invalid", Date.now(), 0, {
+    return errorReport("read", "dure_session_read_invalid", Date.now(), 0, {
       deadlineMs,
     });
   }
   const profile = backend?.profile;
   if (backend?.error || !profile) {
-    return backendErrorReport(backend?.error, profile, startedAt, deadlineMs);
+    return backendErrorReport("read", backend?.error, profile, startedAt, deadlineMs);
   }
 
   let response;
@@ -142,13 +101,14 @@ export async function collectSessionRead({
       },
     );
   } catch (error) {
-    return backendErrorReport(error, profile, startedAt, deadlineMs);
+    return backendErrorReport("read", error, profile, startedAt, deadlineMs);
   }
 
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);
   if (!validPayload(response.result, sessionId, workspaceId, lines)) {
     return errorReport(
+      "read",
       "dure_session_backend_payload_invalid",
       observedAtMs,
       durationMs,
@@ -182,6 +142,7 @@ export async function collectSessionRead({
   };
   if (Buffer.byteLength(JSON.stringify(report), "utf8") > MAX_SESSION_READ_OUTPUT_BYTES) {
     return errorReport(
+      "read",
       "dure_session_read_output_limit",
       observedAtMs,
       durationMs,

@@ -30,6 +30,8 @@ crates/dure-app/provider-adapter/Cargo.toml
 crates/dure-app/provider-adapter/src
 crates/dure-app/sqlite/Cargo.toml
 crates/dure-app/sqlite/src
+crates/dure-app/source-control/Cargo.toml
+crates/dure-app/source-control/src
 crates/hebbian-bounded-process/Cargo.toml
 crates/hebbian-bounded-process/src
 crates/hebbian-process-sampler/Cargo.toml

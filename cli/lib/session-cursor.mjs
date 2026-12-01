@@ -1,4 +1,5 @@
-import { boundedString, record } from "./session-runtime-projection.mjs";
+import { record } from "./contracts/wire-validation.mjs";
+import { boundedString } from "./session-runtime-projection.mjs";
 
 export const SESSION_PAGINATION_CAPABILITY = "sessions.list.pagination_v1";
 export const HMUX_SESSION_PAGINATION_CAPABILITY = "bounded_session_catalog_pagination_v1";

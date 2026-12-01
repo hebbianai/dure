@@ -18,26 +18,33 @@
 //!
 //! - **No path from the caller.** [`read`] takes the directory the *Host*
 //!   reported for that session. Nothing a client sends reaches this module.
-//! - **Fixed argv.** Every program name, flag and subcommand is a literal here.
-//!   The only interpolated values are the directory (from the Host) and two
-//!   revisions this module itself derived from the repository.
-//! - **A repository cannot make this run something else.** `core.fsmonitor`,
-//!   `core.hooksPath`, `diff.external`, the pager and the ask-pass helpers are
-//!   all forced off on the command line, which beats `.git/config`, and the
-//!   `GIT_*` environment that could re-enable them is cleared — `GIT_CONFIG_COUNT`
-//!   included, because that one outranks `-c`.
-//! - **One wall clock for the whole read**, and a byte ceiling per command.
-//!   A repository with a million changed files cannot turn one request into an
-//!   unbounded answer.
+//! - **Fixed argv.** Every program name, flag and subcommand is a literal here
+//!   or in `dure_source_control`, which the laptop asks git with too. The only
+//!   interpolated values are the directory (from the Host) and two revisions
+//!   this module itself derived from the repository.
+//! - **A repository cannot make this run something else.** Every git command
+//!   runs through `dure_source_control::GitReader`, the reader the laptop uses
+//!   too: hooks, `diff.external`, the pager, the ask-pass helpers, signature
+//!   display and an fsmonitor hook command are forced off on the command line,
+//!   which beats `.git/config`, and the `GIT_*` environment that could
+//!   re-enable them is cleared. Only git's own fsmonitor daemon stays on where
+//!   the box owner turned it on.
+//! - **One wall clock for the whole read**, and a byte ceiling per command
+//!   ([`MAX_OUTPUT_BYTES`]). A repository with a million changed files cannot
+//!   turn one request into an unbounded answer.
 //!
 //! Nothing from the repository is ever returned as a *reason*: refusals are a
 //! closed set of `&'static str` minted in this file, so a branch name or a
 //! stderr line cannot become a sentence on someone's phone.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use dure_source_control::{
+    Budget, Commit, CommitLog, FileChange, GitReader, ReadFailure, is_argv_safe_sha, log_arguments,
+    parse_log, parse_raw_numstat,
+};
+use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction};
 
 /// What one command may print before this module stops believing it.
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -46,11 +53,6 @@ const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 /// than grown — a phone screen cannot use ten thousand rows, and an unbounded
 /// document is a way to make one request expensive.
 pub(crate) const MAX_FILES: usize = 1_000;
-
-/// How many commits travel. Matches the laptop's own `--max-count=200`
-/// (`src-tauri/src/diff.rs`) so one screen does not show a different-length
-/// list depending on which side answered.
-const MAX_COMMITS: usize = 200;
 
 /// How much of one file's patch travels.
 ///
@@ -72,66 +74,6 @@ const MAX_BRANCH_BYTES: usize = 256;
 /// here, so it gets its own ceiling inside the caller's total budget.
 const FORGE_BUDGET: Duration = Duration::from_secs(8);
 
-/// The reader's own name. A literal, never composed.
-const READER: &str = "git";
-
-/// Settings forced on the command line, where `.git/config` cannot reach them.
-///
-/// Every one of these is a way a repository — or this box's own owner — could
-/// otherwise run a program of its choosing when someone merely *reads* it.
-///
-/// `log.showSignature` is the one that is not about a hostile repository.
-/// `.git/config` does not travel with a clone, so the realistic trigger is the
-/// box owner having turned signature display on for themselves. `git log` then
-/// spawns `gpg.program` on whatever signature bytes are in the commit object —
-/// bytes a remote key just asked to have read. Measured on git 2.55.0: with
-/// only the settings above, a forged `gpgsig` header ran the configured
-/// program; with this line and `--no-show-signature` on the `log` argv, it did
-/// not. The other three shapes this module runs (`rev-parse`, `status`,
-/// `diff`) never reach it, so `git log` is the argv that opened the door.
-const HARDENING: &[&str] = &[
-    "--no-pager",
-    "--no-optional-locks",
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "core.alternateRefsCommand=",
-    "-c",
-    "core.askPass=",
-    "-c",
-    "core.pager=cat",
-    "-c",
-    "diff.external=",
-    "-c",
-    "log.showSignature=false",
-];
-
-/// Environment that could re-enable what [`HARDENING`] turned off, or point the
-/// reader at another repository entirely.
-const CLEARED_ENVIRONMENT: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_EXEC_PATH",
-    "GIT_CONFIG",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_SYSTEM",
-    "GIT_CONFIG_COUNT",
-    "GIT_NAMESPACE",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_ASKPASS",
-    "SSH_ASKPASS",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-    "GIT_PROXY_COMMAND",
-];
-
 /// Which tab is asking.
 ///
 /// Declared by value rather than imported: `hmux` is its own Cargo workspace
@@ -149,18 +91,6 @@ pub(crate) enum Want {
     Commits,
     /// The review open on this branch. The only one that leaves the box.
     PullRequest,
-}
-
-/// One commit, in the shape the phone draws a row from.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Commit {
-    pub short_sha: String,
-    pub subject: String,
-    pub author: String,
-    /// Already human ("2 hours ago"), made here with `--date=relative` for the
-    /// same reason the laptop does: the phone must not have to reconcile two
-    /// clocks to draw a row.
-    pub when: String,
 }
 
 /// What the commits tab got. Three states, not two — "none since the base ref"
@@ -259,19 +189,6 @@ impl Comparison {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct FileChange {
-    pub path: String,
-    /// git's own status letter, or `?` for an untracked file.
-    pub status: String,
-    /// Where a renamed file came from. The half that says what moved.
-    pub old_path: Option<String>,
-    /// Absent for a binary file. Absent, not zero: `+0 −0` reads as
-    /// "unchanged" for a file that changed.
-    pub added: Option<u32>,
-    pub deleted: Option<u32>,
-}
-
 /// Read `directory` for one tab, spending no more than `budget` in total.
 ///
 /// The branch card is drawn above every tab, so the root, the status and the
@@ -285,22 +202,18 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
     if !directory.is_dir() {
         return Outcome::Unavailable("directory_missing");
     }
-    let deadline = Instant::now() + budget;
-    let run = |arguments: &[&str]| run_reader(directory, arguments, deadline);
+    let git = GitReader::new(directory, Budget::new(budget, MAX_OUTPUT_BYTES));
 
-    let root = match run(&["rev-parse", "--show-toplevel"]) {
-        Ok(output) => output.trim().to_string(),
-        Err(Failure::NotVersioned) => return Outcome::NotVersioned,
-        Err(other) => return Outcome::Unavailable(other.reason()),
+    let root = match git.root() {
+        Ok(root) => root.directory().to_string_lossy().into_owned(),
+        Err(ReadFailure::NotVersioned) => return Outcome::NotVersioned,
+        Err(failure) => return Outcome::Unavailable(reason(&failure)),
     };
-    if root.is_empty() {
-        return Outcome::NotVersioned;
-    }
 
-    let status = match run(&["status", "--porcelain=v2", "--branch", "-z"]) {
+    let status = match git.read(&["status", "--porcelain=v2", "--branch", "-z"]) {
         Ok(output) => output,
-        Err(Failure::NotVersioned) => return Outcome::NotVersioned,
-        Err(other) => return Outcome::Unavailable(other.reason()),
+        Err(failure) if failure.is_fatal() => return Outcome::NotVersioned,
+        Err(failure) => return Outcome::Unavailable(reason(&failure)),
     };
     let mut snapshot = parse_status(&status);
     snapshot.root = root;
@@ -309,7 +222,7 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
     // and only the uncommitted work when it does not. Which one it is travels
     // with it — the counts above answer a different question (the upstream),
     // and one screen must not present two questions as one list.
-    let (revision, comparison, base_ref) = match base_revision(directory, deadline) {
+    let (revision, comparison, base_ref) = match base_revision(&git) {
         Some((merge_base, base_ref)) => (merge_base, Comparison::MergeBase, Some(base_ref)),
         None => ("HEAD".to_string(), Comparison::Head, None),
     };
@@ -318,7 +231,7 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
 
     match want {
         Want::Changes => {
-            match run(&[
+            match git.read(&[
                 "diff",
                 "--raw",
                 "--numstat",
@@ -329,8 +242,8 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
                 "--",
             ]) {
                 Ok(output) => merge_tracked(&mut snapshot, parse_raw_numstat(&output)),
-                Err(Failure::NotVersioned) => return Outcome::NotVersioned,
-                Err(other) => return Outcome::Unavailable(other.reason()),
+                Err(failure) if failure.is_fatal() => return Outcome::NotVersioned,
+                Err(failure) => return Outcome::Unavailable(reason(&failure)),
             }
 
             if snapshot.files.len() > MAX_FILES {
@@ -344,11 +257,15 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
             // answer, and leaving them would make the branch card count files
             // this read never compared.
             snapshot.files.clear();
-            snapshot.commits = Some(read_commits(directory, &revision, deadline));
+            snapshot.commits = Some(read_commits(&git, &revision));
         }
         Want::PullRequest => {
             snapshot.files.clear();
-            snapshot.review = Some(read_review(directory, snapshot.branch.as_deref(), deadline));
+            snapshot.review = Some(read_review(
+                directory,
+                snapshot.branch.as_deref(),
+                git.budget().deadline(),
+            ));
         }
     }
     Outcome::Read(snapshot)
@@ -356,59 +273,25 @@ pub(crate) fn read(directory: &Path, want: Want, budget: Duration) -> Outcome {
 
 /// The commits between the base ref and HEAD.
 ///
-/// The argv is byte-identical to the laptop's (`src-tauri/src/diff.rs`) so the
-/// same commit cannot render differently depending on which side answered —
-/// `--date=relative` included, because that is where "2 hours ago" is made.
-/// `--no-show-signature` is not cosmetic: see [`HARDENING`].
-fn read_commits(directory: &Path, revision: &str, deadline: Instant) -> Commits {
+/// The argv and the parse are the laptop's own (`dure_source_control`), so the
+/// same commit cannot render differently depending on which side answered.
+fn read_commits(git: &GitReader, revision: &str) -> Commits {
     let range = format!("{revision}..HEAD");
-    let output = match run_reader(
-        directory,
-        &[
-            "log",
-            "--no-color",
-            "--no-show-signature",
-            "--date=relative",
-            "--max-count=200",
-            "--format=%h\x1f%s\x1f%an\x1f%ad",
-            &range,
-        ],
-        deadline,
-    ) {
-        Ok(output) => output,
-        Err(failure) => return Commits::Unavailable(failure.commits_reason()),
-    };
-
-    let mut commits = Vec::new();
-    for line in output.lines() {
-        if line.is_empty() {
-            continue;
+    match git.read(&log_arguments(&range)) {
+        Ok(output) => {
+            let CommitLog { commits, truncated } = parse_log(&output);
+            Commits::Read { commits, truncated }
         }
-        let mut parts = line.split('\x1f');
-        let short_sha = parts.next().unwrap_or_default().to_string();
-        // A record with no sha is not a commit. Skipping is what the laptop
-        // does, and inventing one would put a blank row on the screen.
-        if short_sha.is_empty() {
-            continue;
-        }
-        commits.push(Commit {
-            short_sha,
-            subject: parts.next().unwrap_or_default().to_string(),
-            author: parts.next().unwrap_or_default().to_string(),
-            when: parts.next().unwrap_or_default().to_string(),
-        });
+        Err(failure) => Commits::Unavailable(reason(&failure)),
     }
-    let truncated = commits.len() > MAX_COMMITS;
-    commits.truncate(MAX_COMMITS);
-    Commits::Read { commits, truncated }
 }
 
 /// The review open on this branch, asked of the code host.
 ///
 /// # Why this one is different from every other read here
 ///
-/// `git` is local, reads only this box's disk, and runs inside [`HARDENING`].
-/// `gh` is none of those. It spends the box owner's stored host credentials on
+/// `git` is local, reads only this box's disk, and runs hardened through
+/// `GitReader`. `gh` is none of those. It spends the box owner's stored host credentials on
 /// an outbound request, and it shells out to `git` itself with none of the
 /// settings this module forces. So it gets its own envelope, its own budget,
 /// and a branch name that has been checked before it is allowed to become argv.
@@ -493,9 +376,10 @@ fn is_argv_safe_branch(branch: &str) -> bool {
 /// Run `gh`, bounded by the smaller of its own ceiling and the caller's
 /// remaining budget.
 ///
-/// Deliberately not routed through [`run_reader`]: that function's contract is
-/// about `git`, and passing `gh` through it would silently claim the same
-/// guarantees for a program that does not have them.
+/// Deliberately not routed through `GitReader`: that contract is about `git`,
+/// and passing `gh` through it would silently claim the same guarantees for a
+/// program that does not have them. It shares the bounded process runner
+/// instead, so a deadline ends `gh` and the `git` it starts.
 fn run_forge(
     directory: &Path,
     arguments: &[&str],
@@ -505,62 +389,32 @@ fn run_forge(
     if now >= deadline {
         return Err("timed_out");
     }
-    let deadline = deadline.min(now + FORGE_BUDGET);
+    let timeout = (deadline - now).min(FORGE_BUDGET);
 
-    let mut command = Command::new("gh");
-    command.current_dir(directory);
-    command.args(arguments);
-    // A prompt would hang a request nobody is watching. `gh` reads these and
-    // fails instead of asking.
-    command.env("GH_PROMPT_DISABLED", "1");
-    command.env("GH_NO_UPDATE_NOTIFIER", "1");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err("reader_missing");
-        }
+    let mut command = CommandSpec::new("gh");
+    command
+        .current_dir(directory)
+        .args(arguments)
+        // A prompt would hang a request nobody is watching. `gh` reads these
+        // and fails instead of asking.
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .capture_stderr(true)
+        .on_output_limit(OutputLimitAction::TerminateProcessTree);
+    let output = match hebbian_bounded_process::run(&command, timeout, MAX_OUTPUT_BYTES) {
+        Ok(output) => output,
+        Err(CommandFailure::ProgramNotFound) => return Err("reader_missing"),
+        Err(CommandFailure::Timeout(_)) => return Err("timed_out"),
         Err(_) => return Err("failed"),
     };
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out = std::thread::spawn(move || drain(stdout));
-    let err = std::thread::spawn(move || drain(stderr));
-
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(_) => break None,
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-
-    let stdout = out.join().unwrap_or(Err(Failure::ReaderFailed));
-    // Read so the pipe cannot wedge the child. Kept only long enough to tell
-    // three failures apart, then dropped — the host's text never travels.
-    let stderr = err.join().unwrap_or(Err(Failure::ReaderFailed));
-
-    let Some(status) = status else {
-        return Err("timed_out");
-    };
-    let stdout = stdout.map_err(|_| "failed")?;
-    if status.success() {
-        return Ok(stdout);
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     // `gh` gives one exit code for all of these, and the difference is exactly
-    // what the person needs: log in, or this is not a hosted repository.
-    let stderr = stderr.unwrap_or_default().to_ascii_lowercase();
+    // what the person needs: log in, or this is not a hosted repository. The
+    // host's text is read only to tell them apart; it never travels.
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
     if stderr.contains("not logged into") || stderr.contains("authentication") {
         return Err("not_authenticated");
     }
@@ -588,21 +442,6 @@ pub(crate) enum DiffOutcome {
     Binary,
     /// The reason is one of a closed set minted in this file.
     Unavailable(&'static str),
-}
-
-/// Whether a value may be handed to another program as a revision.
-///
-/// Hexadecimal and nothing else. That single property is what makes a
-/// caller-supplied revision admissible at all: hex cannot begin with `-`, so it
-/// cannot become a flag; it cannot contain a `/` or a `..`, so it cannot become
-/// a path or a range; and it cannot name a branch, so it cannot reach a ref
-/// whose own name is hostile. The length bounds match git's own — four is the
-/// shortest abbreviation git will resolve, forty is a full SHA-1.
-fn is_argv_safe_sha(revision: &str) -> bool {
-    (4..=40).contains(&revision.len())
-        && revision
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
 }
 
 /// Read one file's patch, spending no more than `budget` in total.
@@ -636,21 +475,14 @@ pub(crate) fn read_file_diff(
             return DiffOutcome::Unavailable("commit_unreadable");
         }
     }
-    let deadline = Instant::now() + budget;
-
     // Everything below runs at the repository root, because that is what the
     // paths in a `--raw` answer are relative to. The session's directory can be
     // any subdirectory, and a pathspec resolved against it would silently miss
     // every file outside it.
-    let root = match run_reader(directory, &["rev-parse", "--show-toplevel"], deadline) {
-        Ok(output) => output.trim().to_string(),
-        Err(Failure::NotVersioned) => return DiffOutcome::Unavailable("not_versioned"),
-        Err(other) => return DiffOutcome::Unavailable(other.reason()),
+    let root = match GitReader::new(directory, Budget::new(budget, MAX_OUTPUT_BYTES)).root() {
+        Ok(root) => root,
+        Err(failure) => return diff_unavailable(&failure),
     };
-    if root.is_empty() {
-        return DiffOutcome::Unavailable("not_versioned");
-    }
-    let root = Path::new(&root);
 
     let (listing, patch_argv_head) = match commit {
         // One commit's own change. `--format=` keeps the message out of the
@@ -678,26 +510,21 @@ pub(crate) fn read_file_diff(
             ],
         ),
         None => {
-            let Some((revision, _)) = base_revision(root, deadline) else {
+            let Some((revision, _)) = base_revision(&root) else {
                 // No base ref resolved, so the list the phone is looking at was
                 // built against HEAD. Say that rather than answering about a
                 // comparison it did not ask for.
-                return read_file_diff_against(root, "HEAD", path, deadline);
+                return read_file_diff_against(&root, "HEAD", path);
             };
-            return read_file_diff_against(root, &revision, path, deadline);
+            return read_file_diff_against(&root, &revision, path);
         }
     };
-    diff_one(root, &listing, &patch_argv_head, path, deadline)
+    diff_one(&root, &listing, &patch_argv_head, path)
 }
 
 /// The uncommitted half: everything since `revision`, plus the untracked files
 /// that comparison cannot see.
-fn read_file_diff_against(
-    root: &Path,
-    revision: &str,
-    path: &str,
-    deadline: Instant,
-) -> DiffOutcome {
+fn read_file_diff_against(root: &GitReader, revision: &str, path: &str) -> DiffOutcome {
     let listing = vec![
         "diff",
         "--raw",
@@ -709,27 +536,25 @@ fn read_file_diff_against(
         "--",
     ];
     let patch = vec!["diff", "--no-color", "--no-ext-diff", "-M", revision];
-    match diff_one(root, &listing, &patch, path, deadline) {
+    match diff_one(root, &listing, &patch, path) {
         // A file git has never seen is in the phone's list — the status walk
         // put it there — but no comparison against a revision can show it.
         // Falling back is what makes tapping such a row work at all.
-        DiffOutcome::Unavailable("path_not_listed") => untracked_diff(root, path, deadline),
+        DiffOutcome::Unavailable("path_not_listed") => untracked_diff(root, path),
         other => other,
     }
 }
 
 /// Run the listing, admit the path, then read exactly that path's patch.
 fn diff_one(
-    root: &Path,
+    root: &GitReader,
     listing: &[&str],
     patch_argv_head: &[&str],
     path: &str,
-    deadline: Instant,
 ) -> DiffOutcome {
-    let listed = match run_reader(root, listing, deadline) {
+    let listed = match root.read(listing) {
         Ok(output) => parse_raw_numstat(&output),
-        Err(Failure::NotVersioned) => return DiffOutcome::Unavailable("not_versioned"),
-        Err(other) => return DiffOutcome::Unavailable(other.reason()),
+        Err(failure) => return diff_unavailable(&failure),
     };
     let Some(file) = listed.into_iter().find(|file| file.path == path) else {
         return DiffOutcome::Unavailable("path_not_listed");
@@ -748,10 +573,9 @@ fn diff_one(
     if let Some(old) = file.old_path.as_deref() {
         argv.push(old);
     }
-    match run_reader(root, &argv, deadline) {
+    match root.read(&argv) {
         Ok(patch) => bounded(patch, file.added, file.deleted),
-        Err(Failure::NotVersioned) => DiffOutcome::Unavailable("not_versioned"),
-        Err(other) => DiffOutcome::Unavailable(other.reason()),
+        Err(failure) => diff_unavailable(&failure),
     }
 }
 
@@ -759,16 +583,16 @@ fn diff_one(
 ///
 /// `--no-index` is the only shape that shows one, and it exits non-zero when
 /// the two sides differ — which is every call that has anything to report. So
-/// this is the one place that reads a patch without [`run_reader`]'s
-/// success-means-zero rule, and it recovers the ± counts by counting the body
-/// rather than by asking again.
-fn untracked_diff(root: &Path, path: &str, deadline: Instant) -> DiffOutcome {
+/// this is the one place that reads a patch through
+/// [`GitReader::read_differences`] rather than the success-means-zero rule,
+/// and it recovers the ± counts by counting the body rather than by asking
+/// again.
+fn untracked_diff(root: &GitReader, path: &str) -> DiffOutcome {
     // The path is not from a diff listing here, so it is admitted by the status
     // walk instead — the same rule, a different reader.
-    let status = match run_reader(root, &["status", "--porcelain=v2", "-z"], deadline) {
+    let status = match root.read(&["status", "--porcelain=v2", "-z"]) {
         Ok(output) => output,
-        Err(Failure::NotVersioned) => return DiffOutcome::Unavailable("not_versioned"),
-        Err(other) => return DiffOutcome::Unavailable(other.reason()),
+        Err(failure) => return diff_unavailable(&failure),
     };
     let untracked = parse_status(&status)
         .files
@@ -777,27 +601,19 @@ fn untracked_diff(root: &Path, path: &str, deadline: Instant) -> DiffOutcome {
     if !untracked {
         return DiffOutcome::Unavailable("path_not_listed");
     }
-    let absolute = root.join(path);
+    let absolute = root.directory().join(path);
     let Some(absolute) = absolute.to_str() else {
         return DiffOutcome::Unavailable("path_not_listed");
     };
-    // `--no-index` exits 1 for "they differ", which is every call that has
-    // anything to report. Every other shape here reports trouble that way, so the
-    // relaxation is passed in rather than made a property of the reader.
-    match run_reader_with(
-        root,
-        &[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-index",
-            "--",
-            "/dev/null",
-            absolute,
-        ],
-        deadline,
-        ExitPolicy::DifferencesAreAnswers,
-    ) {
+    match root.read_differences(&[
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-index",
+        "--",
+        "/dev/null",
+        absolute,
+    ]) {
         Ok(patch) => {
             let added = u32::try_from(
                 patch
@@ -808,7 +624,7 @@ fn untracked_diff(root: &Path, path: &str, deadline: Instant) -> DiffOutcome {
             .ok();
             bounded(patch, added, Some(0))
         }
-        Err(failure) => DiffOutcome::Unavailable(failure.reason()),
+        Err(failure) => diff_unavailable(&failure),
     }
 }
 
@@ -839,10 +655,9 @@ fn bounded(patch: String, added: Option<u32>, deleted: Option<u32>) -> DiffOutco
 }
 
 /// The merge base with the repository's default branch, and the ref it used.
-fn base_revision(directory: &Path, deadline: Instant) -> Option<(String, String)> {
-    let run = |arguments: &[&str]| run_reader(directory, arguments, deadline);
+fn base_revision(git: &GitReader) -> Option<(String, String)> {
     let mut candidates: Vec<String> = Vec::new();
-    if let Ok(head) = run(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
+    if let Ok(head) = git.read(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
         if let Some(short) = head.trim().strip_prefix("refs/remotes/") {
             if !short.is_empty() {
                 candidates.push(short.to_string());
@@ -854,10 +669,13 @@ fn base_revision(directory: &Path, deadline: Instant) -> Option<(String, String)
     }
     for candidate in candidates {
         let commit = format!("{candidate}^{{commit}}");
-        if run(&["rev-parse", "--verify", "--quiet", &commit]).is_err() {
+        if git
+            .read(&["rev-parse", "--verify", "--quiet", &commit])
+            .is_err()
+        {
             continue;
         }
-        if let Ok(merge_base) = run(&["merge-base", &candidate, "HEAD"]) {
+        if let Ok(merge_base) = git.read(&["merge-base", &candidate, "HEAD"]) {
             let merge_base = merge_base.trim().to_string();
             if !merge_base.is_empty() {
                 return Some((merge_base, candidate));
@@ -867,157 +685,22 @@ fn base_revision(directory: &Path, deadline: Instant) -> Option<(String, String)
     None
 }
 
-/// Why a command did not produce an answer.
-enum Failure {
-    NotVersioned,
-    TimedOut,
-    ReaderMissing,
-    ReaderFailed,
-    OutputTooLarge,
-}
-
-impl Failure {
-    /// The same failure, named for the commits tab. A screen that shows one
-    /// sentence for "the file list timed out" and "the commit list timed out"
-    /// sends a person to look in the wrong place.
-    fn commits_reason(&self) -> &'static str {
-        match self {
-            Self::NotVersioned => "not_versioned",
-            Self::TimedOut => "timed_out",
-            Self::ReaderMissing => "reader_missing",
-            Self::ReaderFailed => "reader_failed",
-            Self::OutputTooLarge => "output_too_large",
-        }
-    }
-
-    fn reason(&self) -> &'static str {
-        match self {
-            // Never reported as a reason — the caller turns it into a fact.
-            Self::NotVersioned => "not_versioned",
-            Self::TimedOut => "timed_out",
-            Self::ReaderMissing => "reader_missing",
-            Self::ReaderFailed => "reader_failed",
-            Self::OutputTooLarge => "output_too_large",
-        }
-    }
-}
-
-/// What a non-zero exit means for one argv.
+/// Why a git read did not answer, as one of the phone's closed set of reasons.
 ///
-/// Only `diff --no-index` needs the second value, and it is passed in rather
-/// than inferred: relaxing the rule for every shape would turn a failed read
-/// into an empty patch, which draws as a file that did not change.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ExitPolicy {
-    Strict,
-    DifferencesAreAnswers,
+/// git's own text never travels: a repository's error output must not become
+/// a sentence on a phone.
+fn reason(failure: &ReadFailure) -> &'static str {
+    match failure.code() {
+        Some(code) => code,
+        // 128 is what git answers for "not a repository", among other things;
+        // the caller distinguishes by which command asked.
+        None if failure.is_fatal() => "not_versioned",
+        None => "reader_failed",
+    }
 }
 
-fn run_reader(directory: &Path, arguments: &[&str], deadline: Instant) -> Result<String, Failure> {
-    run_reader_with(directory, arguments, deadline, ExitPolicy::Strict)
-}
-
-fn run_reader_with(
-    directory: &Path,
-    arguments: &[&str],
-    deadline: Instant,
-    exits: ExitPolicy,
-) -> Result<String, Failure> {
-    if Instant::now() >= deadline {
-        return Err(Failure::TimedOut);
-    }
-    let mut command = Command::new(READER);
-    command.current_dir(directory);
-    command.args(HARDENING);
-    command.args(arguments);
-    for name in CLEARED_ENVIRONMENT {
-        command.env_remove(name);
-    }
-    // Config counted through the environment outranks `-c`, so the count is
-    // cleared above; the individual pairs are cleared here because their names
-    // are indexed rather than fixed.
-    for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
-        if text.starts_with("GIT_CONFIG_KEY_") || text.starts_with("GIT_CONFIG_VALUE_") {
-            command.env_remove(name);
-        }
-    }
-    command.env("GIT_OPTIONAL_LOCKS", "0");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command.env("GIT_PAGER", "cat");
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Failure::ReaderMissing);
-        }
-        Err(_) => return Err(Failure::ReaderFailed),
-    };
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out = std::thread::spawn(move || drain(stdout));
-    let err = std::thread::spawn(move || drain(stderr));
-
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(_) => break None,
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-
-    let stdout = out.join().unwrap_or(Err(Failure::ReaderFailed));
-    // Read so the pipe cannot fill and wedge the child, then dropped: a
-    // repository's error text must never become a sentence on a phone.
-    let _ = err.join();
-
-    let Some(status) = status else {
-        return Err(Failure::TimedOut);
-    };
-    let stdout = stdout?;
-    if status.success() {
-        return Ok(stdout);
-    }
-    // 128 is what the reader answers for "not a repository" among other
-    // things; the caller distinguishes by which command asked.
-    if status.code() == Some(128) {
-        return Err(Failure::NotVersioned);
-    }
-    if exits == ExitPolicy::DifferencesAreAnswers && status.code() == Some(1) {
-        return Ok(stdout);
-    }
-    Err(Failure::ReaderFailed)
-}
-
-fn drain(stream: Option<impl std::io::Read>) -> Result<String, Failure> {
-    let Some(mut stream) = stream else {
-        return Err(Failure::ReaderFailed);
-    };
-    let mut buffer = Vec::new();
-    let mut chunk = [0_u8; 8192];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(read) => {
-                if buffer.len() + read > MAX_OUTPUT_BYTES {
-                    return Err(Failure::OutputTooLarge);
-                }
-                buffer.extend_from_slice(&chunk[..read]);
-            }
-            Err(_) => return Err(Failure::ReaderFailed),
-        }
-    }
-    Ok(String::from_utf8_lossy(&buffer).into_owned())
+fn diff_unavailable(failure: &ReadFailure) -> DiffOutcome {
+    DiffOutcome::Unavailable(reason(failure))
 }
 
 /// `status --porcelain=v2 --branch -z`: the branch line, the upstream counts,
@@ -1060,70 +743,6 @@ fn parse_status(output: &str) -> Snapshot {
     snapshot
 }
 
-/// `diff --raw --numstat -z`: the raw block gives status letters, the numstat
-/// block gives ± counts. Ported from the desktop reader, whose rename handling
-/// (an empty third field means two more records follow) is the part that is
-/// easy to get wrong.
-fn parse_raw_numstat(output: &str) -> Vec<FileChange> {
-    let mut statuses: HashMap<String, String> = HashMap::new();
-    let mut rows: Vec<FileChange> = Vec::new();
-    let mut records = output.split('\0');
-    while let Some(record) = records.next() {
-        if record.is_empty() {
-            continue;
-        }
-        if let Some(meta) = record.strip_prefix(':') {
-            let letter = meta
-                .split_whitespace()
-                .last()
-                .and_then(|field| field.chars().next())
-                .unwrap_or('M');
-            if letter == 'R' || letter == 'C' {
-                let _old = records.next().unwrap_or("");
-                let new = records.next().unwrap_or("");
-                statuses.insert(new.to_string(), letter.to_string());
-            } else {
-                let path = records.next().unwrap_or("");
-                statuses.insert(path.to_string(), letter.to_string());
-            }
-            continue;
-        }
-        let mut fields = record.splitn(3, '\t');
-        // A binary file prints `-` for both counts; that parse fails and the
-        // count stays absent, which is the answer.
-        let added = fields.next().unwrap_or("").trim().parse::<u32>().ok();
-        let deleted = fields.next().unwrap_or("").trim().parse::<u32>().ok();
-        let path = fields.next().unwrap_or("");
-        if path.is_empty() {
-            let old = records.next().unwrap_or("").to_string();
-            let new = records.next().unwrap_or("").to_string();
-            if !new.is_empty() {
-                rows.push(FileChange {
-                    path: new,
-                    status: "R".to_string(),
-                    old_path: Some(old),
-                    added,
-                    deleted,
-                });
-            }
-        } else {
-            rows.push(FileChange {
-                path: path.to_string(),
-                status: "M".to_string(),
-                old_path: None,
-                added,
-                deleted,
-            });
-        }
-    }
-    for row in &mut rows {
-        if let Some(letter) = statuses.get(&row.path) {
-            row.status = letter.clone();
-        }
-    }
-    rows
-}
-
 /// Tracked changes go in front of the untracked ones the status walk found.
 fn merge_tracked(snapshot: &mut Snapshot, mut tracked: Vec<FileChange>) {
     let known: std::collections::HashSet<&String> = tracked
@@ -1144,6 +763,7 @@ fn merge_tracked(snapshot: &mut Snapshot, mut tracked: Vec<FileChange>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::{Command, Stdio};
 
     /// The branch line, the upstream counts, and untracked paths — the three
     /// things only `status` knows.
@@ -1181,54 +801,6 @@ mod tests {
 
         assert!(snapshot.ahead.is_none());
         assert!(snapshot.behind.is_none());
-    }
-
-    #[test]
-    fn a_diff_carries_status_letters_and_line_counts() {
-        let recorded = ":100644 100644 aaa bbb M\0src/app.ts\0\
-:100644 100644 ccc ddd A\0src/new.ts\0\
-14\t3\tsrc/app.ts\0\
-9\t0\tsrc/new.ts\0";
-
-        let files = parse_raw_numstat(recorded);
-
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].path, "src/app.ts");
-        assert_eq!(files[0].status, "M");
-        assert_eq!(files[0].added, Some(14));
-        assert_eq!(files[0].deleted, Some(3));
-        assert_eq!(files[1].status, "A");
-    }
-
-    /// A rename spends three records in each block. Getting this wrong shifts
-    /// every following file by one, which looks like data rather than a bug.
-    #[test]
-    fn a_rename_carries_the_path_it_came_from() {
-        let recorded = ":100644 100644 aaa bbb R100\0src/old.ts\0src/new.ts\0\
-:100644 100644 ccc ddd M\0other.ts\0\
-2\t0\t\0src/old.ts\0src/new.ts\0\
-1\t1\tother.ts\0";
-
-        let files = parse_raw_numstat(recorded);
-
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].path, "src/new.ts");
-        assert_eq!(files[0].old_path.as_deref(), Some("src/old.ts"));
-        assert_eq!(files[0].status, "R");
-        // The file after the rename must still be itself.
-        assert_eq!(files[1].path, "other.ts");
-        assert_eq!(files[1].status, "M");
-    }
-
-    /// A binary file prints `-` for both counts. Parsing that as 0 would draw
-    /// `+0 −0` for a file that changed.
-    #[test]
-    fn a_binary_file_has_no_counts_rather_than_zero() {
-        let files = parse_raw_numstat(":100644 100644 aaa bbb M\0logo.png\0-\t-\tlogo.png\0");
-
-        assert_eq!(files.len(), 1);
-        assert!(files[0].added.is_none());
-        assert!(files[0].deleted.is_none());
     }
 
     /// A file the diff already listed must not appear a second time from the
@@ -1554,8 +1126,6 @@ mod tests {
     /// ran the configured program.
     #[test]
     fn reading_commits_never_spawns_a_signature_verifier() {
-        assert!(HARDENING.contains(&"log.showSignature=false"));
-
         let root = tempfile::tempdir().expect("temp dir");
         let repository = root.path().canonicalize().expect("canonical");
         git(&repository, &["init", "--initial-branch=main"]);

@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createErrorIncident } from "@/lib/platform/errorIncident";
 import { setLang } from "@/lib/i18n";
@@ -63,6 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   window.localStorage.clear();
 });
 
@@ -360,5 +368,67 @@ describe("ErrorReportDialog", () => {
         screen.getByLabelText("재현 방법과 기대한 동작") as HTMLTextAreaElement
       ).value,
     ).toBe("keep me");
+  });
+
+  // Both dialogs post to the same intake and share one rate limit, so an
+  // error report waits out the server's delay too instead of offering a
+  // Retry that spends the device's next submission on a known refusal.
+  it("waits out a rate limit's delay before offering Retry, keeping the notes", async () => {
+    mocks.submitFeedback.mockRejectedValueOnce(
+      new FeedbackSubmitError("rate_limited", "rate limited", undefined, 30),
+    );
+    render(
+      <ErrorReportDialog incident={incident} open onOpenChange={vi.fn()} />,
+    );
+    await waitForSendEnabled();
+    fireEvent.change(screen.getByLabelText("재현 방법과 기대한 동작"), {
+      target: { value: "keep me" },
+    });
+
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "보내기" }));
+    });
+    const retry = () =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "다시 시도" });
+    expect(screen.getByText(/30초 뒤 재시도할 수 있습니다/)).toBeTruthy();
+    expect(retry().disabled).toBe(true);
+    fireEvent.click(retry());
+    expect(mocks.submitFeedback).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(screen.getByText(/이제 재시도할 수 있습니다/)).toBeTruthy();
+    expect(retry().disabled).toBe(false);
+
+    mocks.submitFeedback.mockResolvedValueOnce({ reference: "gh-47" });
+    await act(async () => {
+      fireEvent.click(retry());
+    });
+    expect(mocks.submitFeedback).toHaveBeenCalledTimes(2);
+    expect(mocks.submitFeedback.mock.calls[1][0].body).toBe("keep me");
+    expect(screen.getByText(/gh-47/)).toBeTruthy();
+  });
+
+  it("does not offer Retry after a rejection the intake can never accept", async () => {
+    mocks.submitFeedback.mockRejectedValueOnce(
+      new FeedbackSubmitError("rejected", "feedback rejected: invalid locale"),
+    );
+    render(
+      <ErrorReportDialog incident={incident} open onOpenChange={vi.fn()} />,
+    );
+    await waitForSendEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "보내기" }));
+
+    expect(
+      await screen.findByText(/feedback rejected: invalid locale/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "다시 시도" })).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "보내기" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 });

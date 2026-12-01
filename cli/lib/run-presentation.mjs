@@ -18,7 +18,7 @@ import { checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mj
 const API_VERSION = "dure.run-presentation/v1";
 const SAFE_TOKEN = /^[A-Za-z0-9._:+-]{1,512}$/;
 
-export class RunPresentationError extends Error {
+class RunPresentationError extends Error {
   constructor(code, message, options = {}) {
     super(message, options);
     this.name = "RunPresentationError";
@@ -323,7 +323,7 @@ function runReceiptError(receipt, token) {
  * Session it was started from, so the app can group a lead's workers. */
 export const RUN_PARENT_PRESENTATION_CAPABILITY = "agent.run_parent_v1";
 
-export function appPresentsRunParent(descriptor) {
+function appPresentsRunParent(descriptor) {
   return descriptor?.capabilities?.includes(RUN_PARENT_PRESENTATION_CAPABILITY) === true;
 }
 
@@ -416,14 +416,6 @@ function managedRunPresentationRequestFromPlan(
   };
 }
 
-export function managedRunPresentationRequest(options) {
-  const projected = presentableRunPlan(options.report);
-  if (projected.interactionProfile !== "native_cli") {
-    fail("client_run_receipt_invalid", "Run does not own a native CLI runtime.");
-  }
-  return managedRunPresentationRequestFromPlan(projected, options);
-}
-
 function structuredRunPresentationRequestFromPlan(
   projected,
   { target, profile, projectPath, descriptor },
@@ -463,12 +455,15 @@ function structuredRunPresentationRequestFromPlan(
   };
 }
 
-export function structuredRunPresentationRequest(options) {
-  const projected = presentableRunPlan(options.report);
-  if (projected.interactionProfile !== "structured_protocol") {
-    fail("client_run_receipt_invalid", "Run does not own a structured runtime.");
-  }
-  return structuredRunPresentationRequestFromPlan(projected, options);
+/** The app request that presents a Run: a structured Run's conversation, or
+ * a native Run's exact Hmux runtime. */
+export function runPresentationRequest({ report, currentRuntime, ...destination }) {
+  const projected = currentRuntime
+    ? currentRunPresentationPlan(report, currentRuntime)
+    : presentableRunPlan(report);
+  return projected.interactionProfile === "structured_protocol"
+    ? structuredRunPresentationRequestFromPlan(projected, destination)
+    : managedRunPresentationRequestFromPlan(projected, destination);
 }
 
 /** App capability: `/hmux/attach` places a native Agent's current runtime
@@ -646,23 +641,15 @@ export async function presentAgentRunRuntime({
       reason: target.reason,
     };
   }
-  const projected = currentRuntime
-    ? currentRunPresentationPlan(report, currentRuntime)
-    : presentableRunPlan(report);
-  const structured = projected.interactionProfile === "structured_protocol";
-  const body = structured
-    ? structuredRunPresentationRequestFromPlan(projected, {
-        target,
-        profile,
-        projectPath,
-        descriptor,
-      })
-    : managedRunPresentationRequestFromPlan(projected, {
-        target,
-        profile,
-        projectPath,
-        descriptor,
-      });
+  const body = runPresentationRequest({
+    report,
+    currentRuntime,
+    target,
+    profile,
+    projectPath,
+    descriptor,
+  });
+  const structured = body.interactionProfile === "structured_protocol";
   const payload = await requestAppControl({
     descriptor,
     path: structured ? "/agent/present" : "/hmux/attach",

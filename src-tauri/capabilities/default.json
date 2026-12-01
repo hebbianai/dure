@@ -31,6 +31,7 @@
     "core:window:allow-set-focus",
     "core:window:allow-set-always-on-top",
     "core:window:allow-set-theme",
+    "core:window:allow-set-title",
     "core:window:allow-set-badge-count",
     "core:webview:allow-create-webview-window",
     "core:webview:allow-set-webview-focus",

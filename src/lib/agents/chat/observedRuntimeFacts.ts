@@ -1,7 +1,7 @@
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { parseProviderModels } from "@/lib/agents/providerModels";
-import { sessionExitReason } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 export interface ObservedSessionInit {
 	readonly model: string | null;

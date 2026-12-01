@@ -147,8 +147,7 @@ describe("LocationManagerDialog", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Git (pull·push·commit·PR)" }));
 		expect(mocks.openGitPanel).toHaveBeenCalledWith(
 			"desktop-main",
-			"project-local",
-			"Hebbian",
+			expect.objectContaining({ id: "project-local", name: "Hebbian" }),
 		);
 
 		fireEvent.click(

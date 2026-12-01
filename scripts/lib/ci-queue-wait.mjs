@@ -7,6 +7,27 @@
 // whose start then precedes their listed queue time; neither is measured.
 
 const NOT_STARTED = new Set(["queued", "waiting", "pending", "requested"]);
+// A release lists about a dozen jobs and public CI about fifty.
+const JOB_PAGE_LIMIT = 5;
+
+/** Whether a job is still waiting for a runner, or for an approval before one. */
+export function jobIsWaiting(job) {
+  return NOT_STARTED.has(job?.status);
+}
+
+/** Every job of a run's latest attempt, read through `api(route)` page by page. */
+export function latestRunJobs(api, repository, runId) {
+  const jobs = [];
+  for (let page = 1; page <= JOB_PAGE_LIMIT; page += 1) {
+    const listing = api(
+      `repos/${repository}/actions/runs/${runId}/jobs?filter=latest&per_page=100&page=${page}`,
+    );
+    if (!Array.isArray(listing?.jobs)) throw new Error(`job listing of run ${runId} is incomplete`);
+    jobs.push(...listing.jobs);
+    if (listing.jobs.length === 0 || jobs.length >= listing.total_count) return jobs;
+  }
+  throw new Error(`run ${runId} lists more than ${JOB_PAGE_LIMIT} pages of jobs`);
+}
 
 const elapsedMs = (from, to) => {
   const start = Date.parse(from ?? "");
@@ -32,7 +53,7 @@ export function queueWaitByRunnerClass(jobs, nowMs) {
   const classes = new Map();
   for (const job of jobs) {
     if (job?.conclusion === "skipped") continue;
-    const waiting = NOT_STARTED.has(job?.status);
+    const waiting = jobIsWaiting(job);
     const wait = elapsedMs(job?.created_at, waiting ? nowMs : job?.started_at);
     if (wait === null) continue;
     const name = runnerClass(job);

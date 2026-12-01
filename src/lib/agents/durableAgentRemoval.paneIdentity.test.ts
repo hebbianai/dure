@@ -174,23 +174,29 @@ describe.each(["registered", "already-absent"] as const)(
 		};
 
 		it.each(["pane-git", legacyId, "agent:unrelated"])(
-			"removes current Git %s without removing a repurposed historical view in another Space",
+			"keeps the Git pane %s of the removed Project's checkout and a repurposed historical view in another Space",
 			async (id) => {
 				const baseline = state({
-					a: layout(id, "git", { projectId: project.id, sessionId: "shell" }),
+					a: layout(id, "git", { projectId: project.id }),
 					b: layout(legacyId, "terminal", replacements[0].params),
 				});
 				baseline.projects = registration === "registered" ? [project] : [];
 				await install(baseline);
 				await expect(removeAgentProjectionDurably(request)).resolves.toBe(true);
 				const final = readState();
-				expectRestored(final.layouts.a, ["sibling"]);
+				// Saved state is read with its projects: a registered project's
+				// pane is given its checkout. Without one the pane keeps its params.
+				const restored = expectRestored(final.layouts.a, ["sibling", id]);
+				expect(restored.getPanel(id)?.params).toEqual(
+					registration === "registered"
+						? { path: project.path, source: "local" }
+						: { projectId: project.id },
+				);
 				expect(final.layouts.b).toEqual(baseline.layouts.b);
 				expect(final.projects).toEqual([]);
 				expect(final.agents).toEqual(baseline.agents);
-				expect(final.pinnedPanes[panePinKey("a", id)]).toBeUndefined();
+				expect(final.pinnedPanes[panePinKey("a", id)]).toBe(true);
 				expect(final.pinnedPanes[panePinKey("b", legacyId)]).toBe(true);
-				expect(useStore.getState().sessionCwd.shell).toBe("/shell");
 				await expect(removeAgentProjectionDurably(request)).resolves.toBe(true);
 				expect(readState()).toEqual(final);
 			},

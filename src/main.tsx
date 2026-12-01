@@ -10,8 +10,8 @@ import { startCliServer } from "@/lib/cli/cliServer";
 import { removeRetiredInteractionInboxProjection } from "@/lib/persistence/persistStorage";
 import { autoReloadForStaleModule } from "@/lib/platform/staleModuleReload";
 import { installWindowPerformanceReporter } from "@/lib/workspace/performance/windowPerformanceReporter";
-import { agentSessionSourceFromSearch } from "@/lib/workspace/window/agentSessionWindowSource";
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
+import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import { installQa } from "./qa";
 
 removeRetiredInteractionInboxProjection();
@@ -94,13 +94,16 @@ const renderAuxiliaryWindowRoot = (
 		</React.StrictMode>,
 	);
 const qaParams = new URLSearchParams(location.search);
+// The window this entry renders: main/desktop run the workspace App; the
+// others mount a focused root without the sidebar and Space chrome.
+const windowRole = currentWindowRole();
 const windowFocusQa =
 	import.meta.env.DEV &&
 	(qaParams.has("qaWindowSmoke") || qaParams.has("qaWindowSmokeController"));
 const largeViewQa =
 	import.meta.env.DEV &&
 	qaParams.has("qaLargeView") &&
-	qaParams.has("sessionWindow");
+	windowRole.kind === "sessionWindow";
 const notificationClickQa =
 	qaParams.has("qaNotificationClick") &&
 	(import.meta.env.VITE_DURE_NOTIFICATION_CLICK_QA === "1" ||
@@ -113,17 +116,6 @@ const imePreeditQa =
 	import.meta.env.DEV &&
 	import.meta.env.VITE_DURE_IME_PREEDIT_QA === "1" &&
 	qaParams.has("qaImePreedit");
-// ?diff=<agentId> — 사이드바·데스크탑 chrome 없이 한 에이전트의 diff만 띄우는
-// 단독 창(에이전트 pane의 "새 창에서 diff" 버튼). App 대신 bare 루트를 렌더한다.
-const diffAgentId = qaParams.get("diff");
-// ?panel=source-control — 소스 제어 패널 미러 단독 창 (slds)
-// ?panel=presentation — the large window an agent presents one file in
-const bareRootPanel = qaParams.get("panel");
-// ?popout=<desktopId> — pane 분리 경량 창 (사이드바·데스크탑 바 없음)
-const popoutDesktopId = qaParams.get("popout");
-// ?sessionWindow=<agentId> — pane/layout은 유지하고 같은 Agent runtime(Terminal 또는 Chat)을 보여주는 큰 창
-const sessionWindowAgentId = qaParams.get("sessionWindow");
-const sessionWindowSource = agentSessionSourceFromSearch(location.search);
 // DockviewReact creates its imperative layout and React portal bridge in a
 // mount effect. Root StrictMode replays that effect in development, disposing
 // and rebuilding every restored pane before the first paint. Keep the main
@@ -171,8 +163,26 @@ if (import.meta.env.DEV) {
 			probe.runAgentStatusMarksProbe(),
 		);
 	}
+	if (qaParams.has("qaHeldPromptsWait")) {
+		void import("./qa/heldPromptsWait").then((probe) =>
+			probe.runHeldPromptsWaitProbe(),
+		);
+	}
 	if (qaParams.has("qaShellLead")) {
 		void import("./qa/shellLead").then((probe) => probe.runShellLeadProbe());
+	}
+	if (qaParams.has("qaAgentLead")) {
+		void import("./qa/agentLead").then((probe) => probe.runAgentLeadProbe());
+	}
+	if (qaParams.has("qaCliRehostWindow")) {
+		void import("./qa/cliRehostWindow").then((probe) =>
+			probe.runCliRehostWindowProbe(),
+		);
+	}
+	if (qaParams.has("qaRunNameTitles")) {
+		void import("./qa/runNameTitles").then((probe) =>
+			probe.runRunNameTitlesProbe(),
+		);
 	}
 	if (qaParams.has("qaWorkViewWindows")) {
 		void import("./qa/workViewWindows").then((probe) =>
@@ -241,7 +251,10 @@ if (import.meta.env.DEV) {
 			probe.runChatProviderExitProbe(),
 		);
 	}
-	if (qaParams.has("qaChatLargeWindow") && !qaParams.has("sessionWindow")) {
+	if (
+		qaParams.has("qaChatLargeWindow") &&
+		windowRole.kind !== "sessionWindow"
+	) {
 		void import("./qa/chatLargeWindow").then((probe) =>
 			probe.runChatLargeWindowProbe(),
 		);
@@ -310,15 +323,15 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			root.render(<NotificationClickQaRoot />);
 		})
 		.catch((error) => renderEntryFailure(error));
-} else if (largeViewQa && sessionWindowAgentId) {
+} else if (largeViewQa && windowRole.kind === "sessionWindow") {
 	import("./qa/hmuxWindowFocusRoots")
 		.then(({ HmuxLargeViewQaRoot }) => {
 			root.render(
 				<AppErrorBoundary label="session-window">
 					<HmuxLargeViewQaRoot
-						agentId={sessionWindowAgentId}
-						sourceWindowLabel={sessionWindowSource.windowLabel}
-						sourcePaneOwnerId={sessionWindowSource.paneOwnerId}
+						agentId={windowRole.agentId}
+						sourceWindowLabel={windowRole.source.windowLabel}
+						sourcePaneOwnerId={windowRole.source.paneOwnerId}
 					/>
 				</AppErrorBoundary>,
 			);
@@ -362,7 +375,10 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			root.render(<HmuxWindowFocusQaRoot />);
 		})
 		.catch((error) => renderEntryFailure(error));
-} else if (bareRootPanel === "source-control") {
+} else if (
+	windowRole.kind === "panel" &&
+	windowRole.panel === "source-control"
+) {
 	import("./components/scm/SourceControlWindow")
 		.then(({ SourceControlWindowRoot }) => {
 			renderAuxiliaryWindowRoot(
@@ -371,7 +387,10 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "source-control-window"));
-} else if (bareRootPanel === "presentation") {
+} else if (
+	windowRole.kind === "panel" &&
+	windowRole.panel === "presentation"
+) {
 	import("./components/files/FilePresentationWindow")
 		.then(({ FilePresentationWindowRoot }) => {
 			renderAuxiliaryWindowRoot(
@@ -380,18 +399,18 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "presentation-window"));
-} else if (popoutDesktopId) {
+} else if (windowRole.kind === "popout") {
 	import("./components/workspace/PopoutWindow")
 		.then(({ PopoutWindowRoot }) => {
 			renderAuxiliaryWindowRoot(
 				"popout-window",
-				<PopoutWindowRoot desktopId={popoutDesktopId} />,
+				<PopoutWindowRoot desktopId={windowRole.desktopId} />,
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "popout-window"));
 } else if (
 	import.meta.env.DEV &&
-	sessionWindowAgentId &&
+	windowRole.kind === "sessionWindow" &&
 	qaParams.has("qaChatLargeWindow")
 ) {
 	Promise.all([
@@ -399,36 +418,36 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 		import("./components/workspace/AgentSessionWindow"),
 	])
 		.then(([qa, { AgentSessionWindowRoot }]) => {
-			qa.prepareChatLargeWindowQa(sessionWindowSource.windowLabel);
+			qa.prepareChatLargeWindowQa(windowRole.source.windowLabel);
 			renderAuxiliaryWindowRoot(
 				"session-window",
 				<AgentSessionWindowRoot
-					agentId={sessionWindowAgentId}
-					sourceWindowLabel={sessionWindowSource.windowLabel}
-					sourcePaneOwnerId={sessionWindowSource.paneOwnerId}
+					agentId={windowRole.agentId}
+					sourceWindowLabel={windowRole.source.windowLabel}
+					sourcePaneOwnerId={windowRole.source.paneOwnerId}
 				/>,
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "session-window"));
-} else if (sessionWindowAgentId) {
+} else if (windowRole.kind === "sessionWindow") {
 	import("./components/workspace/AgentSessionWindow")
 		.then(({ AgentSessionWindowRoot }) => {
 			renderAuxiliaryWindowRoot(
 				"session-window",
 				<AgentSessionWindowRoot
-					agentId={sessionWindowAgentId}
-					sourceWindowLabel={sessionWindowSource.windowLabel}
-					sourcePaneOwnerId={sessionWindowSource.paneOwnerId}
+					agentId={windowRole.agentId}
+					sourceWindowLabel={windowRole.source.windowLabel}
+					sourcePaneOwnerId={windowRole.source.paneOwnerId}
 				/>,
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "session-window"));
-} else if (diffAgentId) {
+} else if (windowRole.kind === "diff") {
 	import("./components/scm/DiffWindow")
 		.then(({ DiffWindowRoot }) => {
 			renderAuxiliaryWindowRoot(
 				"diff-window",
-				<DiffWindowRoot agentId={diffAgentId} />,
+				<DiffWindowRoot agentId={windowRole.agentId} />,
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "diff-window"));

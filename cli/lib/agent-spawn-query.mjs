@@ -1,13 +1,15 @@
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendCommandErrorReports } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest, validIntegrationFile } from "./backend-transport.mjs";
+import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import {
   PROVIDER_RUNTIME_INTEGRATION_FILE,
   integrationRequirementText,
 } from "./provider-runtime-integration.mjs";
-import { validProjectId, validProjectPath } from "./project-contract.mjs";
+import { validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
   checkoutRegistrationMatches,
@@ -16,28 +18,29 @@ import {
   worktreeDirectoryName,
 } from "./contracts/agent-spawn-worktree.mjs";
 
-export const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
-export const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
+const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
+const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
 export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = 185_000;
 // Preview and status are reads; apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
-export const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
+const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
 export const MAX_AGENT_SPAWN_APPLY_DEADLINE_MS = 300_000;
-export const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
-export const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
+const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
+const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
   "agent_spawn.presentation_project.v1";
 export const AGENT_SPAWN_PARENT_LINK_CAPABILITY = "agent_spawn.parent_link.v1";
 export const AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY =
   "agent_spawn.conversation_observation.v1";
 export const AGENT_SPAWN_PARENT_AGENT_CAPABILITY = "agent_spawn.parent_agent.v1";
 export const AGENT_SPAWN_SEND_DELIVERY_CAPABILITY = "agent_spawn.send_delivery.v1";
+/** The backend records `agentNameSupplied`: the caller gave the Run's Agent
+ * name, so clients title the Agent with it ahead of its runtime's title. */
+const AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY = "agent_spawn.agent_name_supplied.v1";
+const AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY = "agent_spawn.existing_checkout_path.v1";
 /** How dure send may reach a Run's Agent (send-delivery.mjs). */
 export const AGENT_SPAWN_SEND_DELIVERIES = Object.freeze(["inbox"]);
 
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
-const PROVIDER_CONVERSATION_REF = /^[A-Za-z0-9._:/-]{1,160}$/;
-const AGENT_NAME = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const ROOT_ID = /^root_[a-f0-9]{32}$/;
 const REPOSITORY_ID = /^repo_[a-f0-9]{32}$/;
@@ -78,31 +81,6 @@ function plannedStages(plan) {
   return plan.request.promptDigest === null ? stages.slice(0, 2) : stages;
 }
 
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function onlyKeys(value, keys) {
-  return (
-    record(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort())
-  );
-}
-
-/** Exact key set, plus optional keys that may be absent. Used where the
- *  backend adds evidence a reader must tolerate but need not require — a
- *  strict set there would reject exactly the failed receipts an operator is
- *  trying to read. */
-function onlyKeysWithOptional(value, keys, optional) {
-  return (
-    record(value) &&
-    onlyKeys(
-      value,
-      [...keys, ...optional.filter((key) => key in value)],
-    )
-  );
-}
-
 /** One bounded line of free-form evidence (never a token). */
 function errorDetail(value) {
   return (
@@ -133,12 +111,9 @@ function validRequestFields(value, options) {
   return (
     record(value) &&
     value.schemaVersion === AGENT_SPAWN_QUERY_SCHEMA_VERSION &&
-    typeof value.idempotencyKey === "string" &&
-    TOKEN.test(value.idempotencyKey) &&
-    typeof value.providerId === "string" &&
-    TOKEN.test(value.providerId) &&
-    typeof value.agentName === "string" &&
-    AGENT_NAME.test(value.agentName) &&
+    isDureDomainIdV1(value.idempotencyKey) &&
+    isDureDomainIdV1(value.providerId) &&
+    isDureSlugV1(value.agentName) &&
     validWorktree(value.worktree, options) &&
     PERMISSION_MODES.includes(value.permissionMode) &&
     (value.promptDigest === null || SHA256.test(value.promptDigest)) &&
@@ -155,11 +130,9 @@ function validRequestFields(value, options) {
 /** The exact agent Session that started a Run. */
 export function validSpawnParent(value) {
   return (
-    onlyKeys(value, ["sessionId", "workspaceId"]) &&
-    typeof value.sessionId === "string" &&
-    TOKEN.test(value.sessionId) &&
-    typeof value.workspaceId === "string" &&
-    TOKEN.test(value.workspaceId)
+    exactKeys(value, ["sessionId", "workspaceId"]) &&
+    isDureDomainIdV1(value.sessionId) &&
+    isDureDomainIdV1(value.workspaceId)
   );
 }
 
@@ -170,17 +143,17 @@ const DECIMAL = /^(0|[1-9][0-9]{0,18})$/;
  *  `observed` with its activity, `stopped`, or `unavailable` when the read
  *  failed. */
 function validRunConversation(value) {
-  if (value?.state === "stopped") return onlyKeys(value, ["state"]);
+  if (value?.state === "stopped") return exactKeys(value, ["state"]);
   if (value?.state === "unavailable") {
-    return onlyKeys(value, ["state", "errorCode"]) &&
-      typeof value.errorCode === "string" && TOKEN.test(value.errorCode);
+    return exactKeys(value, ["state", "errorCode"]) &&
+      isDureDomainIdV1(value.errorCode);
   }
   return (
-    onlyKeys(value, ["state", "interactionSessionId", "timelineEpoch", "activity",
+    exactKeys(value, ["state", "interactionSessionId", "timelineEpoch", "activity",
       "attention", "quiescent", "turnCompletedSequence"]) &&
     value.state === "observed" &&
-    typeof value.interactionSessionId === "string" && TOKEN.test(value.interactionSessionId) &&
-    typeof value.timelineEpoch === "string" && TOKEN.test(value.timelineEpoch) &&
+    isDureDomainIdV1(value.interactionSessionId) &&
+    isDureDomainIdV1(value.timelineEpoch) &&
     ["working", "waiting"].includes(value.activity) &&
     CONVERSATION_ATTENTION.has(value.attention) &&
     typeof value.quiescent === "boolean" &&
@@ -233,7 +206,7 @@ export async function readRunConversation({
 /** The Agent that started a Run when it has no terminal Session of its own
  * (a Chat agent). */
 export function validSpawnParentAgent(value) {
-  return onlyKeys(value, ["agentId"]) && typeof value.agentId === "string" && TOKEN.test(value.agentId);
+  return exactKeys(value, ["agentId"]) && isDureDomainIdV1(value.agentId);
 }
 
 /** A Run's parent as the CLI resolves it — an exact Session or an Agent —
@@ -245,16 +218,14 @@ export function spawnParentFields(parent) {
 
 export function validExecutionProfile(value, { allowMissing = false } = {}) {
   if (value === undefined) return allowMissing;
-  if (onlyKeys(value, ["kind"]) && value.kind === "provider_default") {
+  if (exactKeys(value, ["kind"]) && value.kind === "provider_default") {
     return true;
   }
   return (
-    onlyKeys(value, ["kind", "reference_id", "credential_generation"]) &&
+    exactKeys(value, ["kind", "reference_id", "credential_generation"]) &&
     value.kind === "credential_reference" &&
-    typeof value.reference_id === "string" &&
-    TOKEN.test(value.reference_id) &&
-    typeof value.credential_generation === "string" &&
-    TOKEN.test(value.credential_generation)
+    isDureDomainIdV1(value.reference_id) &&
+    isDureDomainIdV1(value.credential_generation)
   );
 }
 
@@ -284,6 +255,11 @@ function validSendDelivery(value) {
     (AGENT_SPAWN_SEND_DELIVERIES.includes(value.sendDelivery) && value.interactionPreference === "native_cli");
 }
 
+/** Recorded only when true, so a plan without it keeps its token. */
+function validAgentNameSupplied(value) {
+  return value.agentNameSupplied === undefined || value.agentNameSupplied === true;
+}
+
 function validNormalizedRequest(value) {
   const setupKeys = value?.setupCommand === undefined ? [] : ["setupCommand"];
   const executionProfileKeys = value?.executionProfile === undefined
@@ -297,9 +273,10 @@ function validNormalizedRequest(value) {
   const interactionKeys = value?.interactionPreference === undefined
     ? []
     : ["interactionPreference"];
-  const recordedKeys = ["parent", "parentAgent", "sendDelivery"].filter((key) => value?.[key] !== undefined);
+  const recordedKeys = ["parent", "parentAgent", "sendDelivery", "agentNameSupplied"]
+    .filter((key) => value?.[key] !== undefined);
   return (
-    onlyKeys(value, [
+    exactKeys(value, [
       "schemaVersion",
       "idempotencyKey",
       "projectId",
@@ -320,13 +297,13 @@ function validNormalizedRequest(value) {
     (value.parent === undefined || validSpawnParent(value.parent)) &&
     (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
     validSendDelivery(value) &&
+    validAgentNameSupplied(value) &&
     (value.interactionPreference === undefined ||
       value.interactionPreference === "native_cli") &&
     (value.providerConversationRef === undefined ||
       value.providerConversationRef === null ||
-      (typeof value.providerConversationRef === "string" &&
-        PROVIDER_CONVERSATION_REF.test(value.providerConversationRef))) &&
-    validProjectId(value.projectId)
+      isDureProviderConversationRefV1(value.providerConversationRef)) &&
+    isDureSlugV1(value.projectId)
   );
 }
 
@@ -346,7 +323,7 @@ function validPreviewRequest(value) {
   const conversationKeys = value.providerConversationRef === undefined ? [] : ["providerConversationRef"];
   return (
     hasProjectId !== hasProjectPath &&
-    onlyKeys(value, [
+    exactKeys(value, [
       "schemaVersion",
       "idempotencyKey",
       selector,
@@ -359,25 +336,22 @@ function validPreviewRequest(value) {
       ...conversationKeys,
       "promptDigest",
       ...setupKeys,
-      ...["model", "effort", "executionProfile", "parent", "parentAgent", "sendDelivery"]
+      ...["model", "effort", "executionProfile", "parent", "parentAgent", "sendDelivery", "agentNameSupplied"]
         .filter((key) => value[key] !== undefined),
     ]) &&
     (value.providerConversationRef === undefined ||
-      (typeof value.providerConversationRef === "string" &&
-        PROVIDER_CONVERSATION_REF.test(value.providerConversationRef))) &&
+      isDureProviderConversationRefV1(value.providerConversationRef)) &&
     (value.parent === undefined || validSpawnParent(value.parent)) &&
     (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
     validSendDelivery(value) &&
+    validAgentNameSupplied(value) &&
     value.schemaVersion === AGENT_SPAWN_QUERY_SCHEMA_VERSION &&
     validExecutionProfile(value.executionProfile, { allowMissing: true }) &&
     (value.model === undefined || isProviderModelSelection(value.model)) &&
     (value.effort === undefined || isProviderEffortSelection(value.effort)) &&
-    typeof value.idempotencyKey === "string" &&
-    TOKEN.test(value.idempotencyKey) &&
-    typeof value.providerId === "string" &&
-    TOKEN.test(value.providerId) &&
-    typeof value.agentName === "string" &&
-    AGENT_NAME.test(value.agentName) &&
+    isDureDomainIdV1(value.idempotencyKey) &&
+    isDureDomainIdV1(value.providerId) &&
+    isDureSlugV1(value.agentName) &&
     validWorktree(value.worktree, { allowUnresolvedBase: true }) &&
     (value.permissionOverride === undefined ||
       PERMISSION_OVERRIDES.includes(value.permissionOverride)) &&
@@ -388,14 +362,14 @@ function validPreviewRequest(value) {
     validSetupCommand(value.setupCommand) &&
     (value.setupCommand === undefined || value.worktree.kind === "dedicated") &&
     (hasProjectId
-      ? validProjectId(value.projectId)
+      ? isDureSlugV1(value.projectId)
       : validProjectPath(value.projectPath))
   );
 }
 
 function validProviderLaunchDefaultsResolution(value) {
   return (
-    onlyKeys(value, [
+    exactKeys(value, [
       "schemaVersion",
       "revision",
       "fingerprint",
@@ -411,16 +385,14 @@ function validProviderLaunchDefaultsResolution(value) {
 
 function validRuntimePlan(value) {
   return (
-    onlyKeys(value, ["runtimeKindId", "requiredCapabilities"]) &&
-    typeof value.runtimeKindId === "string" &&
-    TOKEN.test(value.runtimeKindId) &&
+    exactKeys(value, ["runtimeKindId", "requiredCapabilities"]) &&
+    isDureDomainIdV1(value.runtimeKindId) &&
     Array.isArray(value.requiredCapabilities) &&
     value.requiredCapabilities.length > 0 &&
     value.requiredCapabilities.length <= 32 &&
     value.requiredCapabilities.every(
       (item, index, values) =>
-        typeof item === "string" &&
-        TOKEN.test(item) &&
+        isDureDomainIdV1(item) &&
         (index === 0 || values[index - 1] < item),
     )
   );
@@ -428,16 +400,15 @@ function validRuntimePlan(value) {
 
 function validCanonicalLaunch(value) {
   if (
-    onlyKeys(value, ["interactionProfile"]) &&
+    exactKeys(value, ["interactionProfile"]) &&
     value.interactionProfile === "structured_protocol"
   ) {
     return true;
   }
   return (
-    onlyKeys(value, ["interactionProfile", "sessionId", "runtime"]) &&
+    exactKeys(value, ["interactionProfile", "sessionId", "runtime"]) &&
     value.interactionProfile === "native_cli" &&
-    typeof value.sessionId === "string" &&
-    TOKEN.test(value.sessionId) &&
+    isDureDomainIdV1(value.sessionId) &&
     validRuntimePlan(value.runtime)
   );
 }
@@ -453,8 +424,7 @@ function normalizedLaunch(value) {
       : null;
   }
   return hasLegacySession && hasLegacyRuntime &&
-      typeof value.sessionId === "string" &&
-      TOKEN.test(value.sessionId) && validRuntimePlan(value.runtime)
+      isDureDomainIdV1(value.sessionId) && validRuntimePlan(value.runtime)
     ? {
         interactionProfile: "native_cli",
         sessionId: value.sessionId,
@@ -472,7 +442,7 @@ function validPlan(value) {
     ? ["sessionId", "runtime"]
     : ["launch"];
   return (
-    onlyKeys(value, [
+    exactKeys(value, [
       "schemaVersion",
       "operationId",
       "authority",
@@ -484,23 +454,23 @@ function validPlan(value) {
       "planToken",
     ]) &&
     value.schemaVersion === AGENT_SPAWN_QUERY_SCHEMA_VERSION &&
-    TOKEN.test(value.operationId) &&
-    onlyKeys(value.authority, [
+    isDureDomainIdV1(value.operationId) &&
+    exactKeys(value.authority, [
       "backendId",
       "backendGeneration",
       "projectId",
       "rootId",
       "repositoryId",
     ]) &&
-    TOKEN.test(value.authority.backendId) &&
-    TOKEN.test(value.authority.backendGeneration) &&
-    validProjectId(value.authority.projectId) &&
+    isDureDomainIdV1(value.authority.backendId) &&
+    isDureDomainIdV1(value.authority.backendGeneration) &&
+    isDureSlugV1(value.authority.projectId) &&
     ROOT_ID.test(value.authority.rootId) &&
     REPOSITORY_ID.test(value.authority.repositoryId) &&
     validNormalizedRequest(value.request) &&
     value.request.projectId === value.authority.projectId &&
-    TOKEN.test(value.agentId) &&
-    TOKEN.test(value.workspaceId) &&
+    isDureDomainIdV1(value.agentId) &&
+    isDureDomainIdV1(value.workspaceId) &&
     launch !== null &&
     (value.providerLaunchDefaults === undefined ||
       validProviderLaunchDefaultsResolution(value.providerLaunchDefaults)) &&
@@ -510,17 +480,15 @@ function validPlan(value) {
 
 function validProviderRuntimeFence(value) {
   return (
-    onlyKeys(value, ["runtimeGeneration", "providerEpoch"]) &&
-    typeof value.runtimeGeneration === "string" &&
-    TOKEN.test(value.runtimeGeneration) &&
-    typeof value.providerEpoch === "string" &&
-    TOKEN.test(value.providerEpoch)
+    exactKeys(value, ["runtimeGeneration", "providerEpoch"]) &&
+    isDureDomainIdV1(value.runtimeGeneration) &&
+    isDureDomainIdV1(value.providerEpoch)
   );
 }
 
 function validInteractionBinding(value) {
   return (
-    onlyKeys(value, [
+    exactKeys(value, [
       "schemaVersion",
       "interactionSessionId",
       "agentId",
@@ -535,19 +503,14 @@ function validInteractionBinding(value) {
       "updatedAtMs",
     ]) &&
     value.schemaVersion === 1 &&
-    typeof value.interactionSessionId === "string" &&
-    TOKEN.test(value.interactionSessionId) &&
-    typeof value.agentId === "string" &&
-    TOKEN.test(value.agentId) &&
-    typeof value.providerId === "string" &&
-    TOKEN.test(value.providerId) &&
+    isDureDomainIdV1(value.interactionSessionId) &&
+    isDureDomainIdV1(value.agentId) &&
+    isDureDomainIdV1(value.providerId) &&
     validExecutionProfile(value.executionProfile) &&
     (value.providerConversationRef === null ||
-      (typeof value.providerConversationRef === "string" &&
-        PROVIDER_CONVERSATION_REF.test(value.providerConversationRef))) &&
+      isDureProviderConversationRefV1(value.providerConversationRef)) &&
     validProviderRuntimeFence(value.runtime) &&
-    typeof value.timelineEpoch === "string" &&
-    TOKEN.test(value.timelineEpoch) &&
+    isDureDomainIdV1(value.timelineEpoch) &&
     Number.isSafeInteger(value.bindingRevision) &&
     value.bindingRevision >= 1 &&
     typeof value.historyComplete === "boolean" &&
@@ -561,14 +524,14 @@ function validStageInputs(value) {
   if (!record(value) || !STAGES.includes(value.stage)) return false;
   if (value.stage === "worktree") {
     return (
-      onlyKeys(value, [
+      exactKeys(value, [
         "stage",
         "workspace_id",
         "project_root_id",
         "repository_id",
         "policy",
       ]) &&
-      TOKEN.test(value.workspace_id) &&
+      isDureDomainIdV1(value.workspace_id) &&
       ROOT_ID.test(value.project_root_id) &&
       REPOSITORY_ID.test(value.repository_id) &&
       validWorktree(value.policy)
@@ -582,7 +545,7 @@ function validStageInputs(value) {
     const modelKeys = value.model === undefined ? [] : ["model"];
     const effortKeys = value.effort === undefined ? [] : ["effort"];
     return (
-      onlyKeys(value, [
+      exactKeys(value, [
         "stage",
         "agent_id",
         "workspace_id",
@@ -595,15 +558,14 @@ function validStageInputs(value) {
         ...modelKeys,
         ...effortKeys,
       ]) &&
-      TOKEN.test(value.agent_id) &&
-      TOKEN.test(value.workspace_id) &&
-      TOKEN.test(value.session_id) &&
-      TOKEN.test(value.runtime_kind_id) &&
-      TOKEN.test(value.provider_id) &&
+      isDureDomainIdV1(value.agent_id) &&
+      isDureDomainIdV1(value.workspace_id) &&
+      isDureDomainIdV1(value.session_id) &&
+      isDureDomainIdV1(value.runtime_kind_id) &&
+      isDureDomainIdV1(value.provider_id) &&
       (value.provider_conversation_ref === undefined ||
         value.provider_conversation_ref === null ||
-        (typeof value.provider_conversation_ref === "string" &&
-          PROVIDER_CONVERSATION_REF.test(value.provider_conversation_ref))) &&
+        isDureProviderConversationRefV1(value.provider_conversation_ref)) &&
       PERMISSION_MODES.includes(value.permission_mode) &&
       validSetupCommand(value.setup_command) &&
       (value.model === undefined ||
@@ -617,7 +579,7 @@ function validStageInputs(value) {
       ? []
       : ["provider_conversation_ref"];
     return (
-      onlyKeys(value, [
+      exactKeys(value, [
         "stage",
         "agent_id",
         "workspace_id",
@@ -625,19 +587,18 @@ function validStageInputs(value) {
         "execution_profile",
         ...providerConversationKeys,
       ]) &&
-      TOKEN.test(value.agent_id) &&
-      TOKEN.test(value.workspace_id) &&
-      TOKEN.test(value.provider_id) &&
+      isDureDomainIdV1(value.agent_id) &&
+      isDureDomainIdV1(value.workspace_id) &&
+      isDureDomainIdV1(value.provider_id) &&
       (value.provider_conversation_ref === undefined ||
         value.provider_conversation_ref === null ||
-        (typeof value.provider_conversation_ref === "string" &&
-          PROVIDER_CONVERSATION_REF.test(value.provider_conversation_ref))) &&
+        isDureProviderConversationRefV1(value.provider_conversation_ref)) &&
       validExecutionProfile(value.execution_profile)
     );
   }
   if (value.stage === "structured_prompt_delivery") {
     return (
-      onlyKeys(value, [
+      exactKeys(value, [
         "stage",
         "interaction_session_id",
         "runtime",
@@ -645,16 +606,16 @@ function validStageInputs(value) {
         "client_message_id",
         "prompt_digest",
       ]) &&
-      TOKEN.test(value.interaction_session_id) &&
+      isDureDomainIdV1(value.interaction_session_id) &&
       validProviderRuntimeFence(value.runtime) &&
-      TOKEN.test(value.turn_id) &&
-      TOKEN.test(value.client_message_id) &&
+      isDureDomainIdV1(value.turn_id) &&
+      isDureDomainIdV1(value.client_message_id) &&
       SHA256.test(value.prompt_digest)
     );
   }
   return (
-    onlyKeys(value, ["stage", "session_id", "prompt_digest"]) &&
-    TOKEN.test(value.session_id) &&
+    exactKeys(value, ["stage", "session_id", "prompt_digest"]) &&
+    isDureDomainIdV1(value.session_id) &&
     SHA256.test(value.prompt_digest)
   );
 }
@@ -664,13 +625,13 @@ function validStageEvidence(value) {
   if (value.stage === "worktree") {
     const hasLease = value.lease !== undefined;
     return (
-      onlyKeys(value, [
+      exactKeys(value, [
         "stage",
         "workspace_id",
         "disposition",
         ...(hasLease ? ["lease"] : []),
       ]) &&
-      TOKEN.test(value.workspace_id) &&
+      isDureDomainIdV1(value.workspace_id) &&
       ["created_dure_owned", "adopted_existing"].includes(value.disposition) &&
       (!hasLease || validWorkspaceLease(value.lease, value.workspace_id))
     );
@@ -684,7 +645,7 @@ function validStageEvidence(value) {
       : ["initial_prompt_accepted"];
     const startupGateKey = value.startup_gate === undefined ? [] : ["startup_gate"];
     return (
-      onlyKeys(value, [
+      exactKeys(value, [
         "stage",
         "session",
         ...launchKey,
@@ -693,7 +654,7 @@ function validStageEvidence(value) {
       ]) &&
       validRuntimeSession(value.session) &&
       (value.launch_idempotency_key === undefined ||
-        TOKEN.test(value.launch_idempotency_key)) &&
+        isDureDomainIdV1(value.launch_idempotency_key)) &&
       (value.initial_prompt_accepted === undefined ||
         typeof value.initial_prompt_accepted === "boolean") &&
       (value.startup_gate === undefined || validStartupGate(value.startup_gate)) &&
@@ -704,29 +665,29 @@ function validStageEvidence(value) {
   }
   if (value.stage === "structured_launch") {
     return (
-      onlyKeys(value, ["stage", "binding"]) &&
+      exactKeys(value, ["stage", "binding"]) &&
       validInteractionBinding(value.binding)
     );
   }
   if (value.stage === "structured_prompt_delivery") {
     return (
-      onlyKeys(value, [
+      exactKeys(value, [
         "stage",
         "interaction_session_id",
         "runtime",
         "turn_id",
         "client_message_id",
       ]) &&
-      TOKEN.test(value.interaction_session_id) &&
+      isDureDomainIdV1(value.interaction_session_id) &&
       validProviderRuntimeFence(value.runtime) &&
-      TOKEN.test(value.turn_id) &&
-      TOKEN.test(value.client_message_id)
+      isDureDomainIdV1(value.turn_id) &&
+      isDureDomainIdV1(value.client_message_id)
     );
   }
   return (
-    onlyKeys(value, ["stage", "session_id", "delivery_id"]) &&
-    TOKEN.test(value.session_id) &&
-    TOKEN.test(value.delivery_id)
+    exactKeys(value, ["stage", "session_id", "delivery_id"]) &&
+    isDureDomainIdV1(value.session_id) &&
+    isDureDomainIdV1(value.delivery_id)
   );
 }
 
@@ -747,7 +708,7 @@ export function stoppedAtStartupGate(receipt) {
 
 function validStartupGate(value) {
   return (
-    onlyKeys(value, ["kind", "launch_prompt_carried"]) &&
+    exactKeys(value, ["kind", "launch_prompt_carried"]) &&
     STARTUP_GATES.includes(value.kind) &&
     typeof value.launch_prompt_carried === "boolean"
   );
@@ -755,7 +716,7 @@ function validStartupGate(value) {
 
 function validWorkspaceLease(value, workspaceId, branch) {
   return (
-    onlyKeys(value, ["lease_id", "directory_name", "retirement_id"]) &&
+    exactKeys(value, ["lease_id", "directory_name", "retirement_id"]) &&
     value.lease_id === `workspace-lease:${workspaceId}` &&
     value.retirement_id === `workspace-retire:${workspaceId}` &&
     typeof value.directory_name === "string" &&
@@ -771,7 +732,7 @@ function validWorkspaceLease(value, workspaceId, branch) {
 
 function validRuntimeSession(value) {
   return (
-    onlyKeys(value, [
+    exactKeys(value, [
       "sessionId",
       "workspaceId",
       "providerId",
@@ -781,14 +742,14 @@ function validRuntimeSession(value) {
       "hostInstanceId",
       "terminalEpoch",
     ]) &&
-    TOKEN.test(value.sessionId) &&
-    TOKEN.test(value.workspaceId) &&
-    TOKEN.test(value.providerId) &&
-    TOKEN.test(value.runnerPrincipal) &&
-    TOKEN.test(value.runnerInstance) &&
-    TOKEN.test(value.channelEpoch) &&
-    TOKEN.test(value.hostInstanceId) &&
-    TOKEN.test(value.terminalEpoch)
+    isDureDomainIdV1(value.sessionId) &&
+    isDureDomainIdV1(value.workspaceId) &&
+    isDureDomainIdV1(value.providerId) &&
+    isDureDomainIdV1(value.runnerPrincipal) &&
+    isDureDomainIdV1(value.runnerInstance) &&
+    isDureDomainIdV1(value.channelEpoch) &&
+    isDureDomainIdV1(value.hostInstanceId) &&
+    isDureDomainIdV1(value.terminalEpoch)
   );
 }
 
@@ -955,10 +916,6 @@ function workspaceProjection(plan, evidence) {
     : null;
 }
 
-export function agentSpawnWorkspaceProjection(plan, evidence) {
-  return agentSpawnLaunchProjection(plan, evidence)?.workspace ?? null;
-}
-
 export function agentSpawnLaunchProjection(plan, evidence) {
   if (
     !validPlan(plan) ||
@@ -977,18 +934,18 @@ function validRecovery(value, plan, completed) {
   const expectedStage = plannedStages(plan)[completed.length];
   if (value.kind === "continue") {
     return (
-      onlyKeys(value, ["kind", "stage", "next_attempt"]) &&
+      exactKeys(value, ["kind", "stage", "next_attempt"]) &&
       value.stage === expectedStage &&
       Number.isSafeInteger(value.next_attempt) &&
       value.next_attempt >= 1
     );
   }
   if (value.kind === "finish" || value.kind === "none") {
-    return onlyKeys(value, ["kind"]);
+    return exactKeys(value, ["kind"]);
   }
   if (value.kind === "inspect_before_retry") {
     return (
-      onlyKeys(value, ["kind", "attempt", "inputs"]) &&
+      exactKeys(value, ["kind", "attempt", "inputs"]) &&
       Number.isSafeInteger(value.attempt) &&
       value.attempt >= 1 &&
       validStageInputs(value.inputs) &&
@@ -998,7 +955,7 @@ function validRecovery(value, plan, completed) {
   }
   if (value.kind === "retry_required") {
     return (
-      onlyKeysWithOptional(
+      exactKeysWithOptional(
         value,
         ["kind", "stage", "failed_attempt", "error_code", "inputs"],
         ["error_detail"],
@@ -1006,7 +963,7 @@ function validRecovery(value, plan, completed) {
       value.stage === expectedStage &&
       Number.isSafeInteger(value.failed_attempt) &&
       value.failed_attempt >= 1 &&
-      TOKEN.test(value.error_code) &&
+      isDureDomainIdV1(value.error_code) &&
       (value.error_detail === undefined || errorDetail(value.error_detail)) &&
       validStageInputs(value.inputs) &&
       value.inputs.stage === value.stage &&
@@ -1015,7 +972,7 @@ function validRecovery(value, plan, completed) {
   }
   if (value.kind === "do_not_replay_prompt") {
     return (
-      onlyKeysWithOptional(
+      exactKeysWithOptional(
         value,
         ["kind", "attempt", "inputs", "error_code"],
         ["error_detail"],
@@ -1026,7 +983,7 @@ function validRecovery(value, plan, completed) {
       value.inputs.stage === "prompt_delivery" &&
       value.inputs.stage === expectedStage &&
       stageInputsMatchPlan(value.inputs, plan, completed) &&
-      (value.error_code === null || TOKEN.test(value.error_code)) &&
+      (value.error_code === null || isDureDomainIdV1(value.error_code)) &&
       (value.error_detail === undefined || errorDetail(value.error_detail))
     );
   }
@@ -1036,7 +993,7 @@ function validRecovery(value, plan, completed) {
 function validCompletedStage(item, index, completed, plan) {
   const stages = plannedStages(plan);
   return (
-    onlyKeys(item, ["stage", "attempt", "inputs", "evidence"]) &&
+    exactKeys(item, ["stage", "attempt", "inputs", "evidence"]) &&
     item.stage === stages[index] &&
     Number.isSafeInteger(item.attempt) &&
     item.attempt >= 1 &&
@@ -1070,7 +1027,7 @@ function validProgress(value) {
 
 function validReceipt(value) {
   return (
-    onlyKeysWithOptional(value, [
+    exactKeysWithOptional(value, [
       "schemaVersion",
       "operationId",
       "plan",
@@ -1083,7 +1040,7 @@ function validReceipt(value) {
       "updatedAtMs",
     ], ["checkoutRegistration"]) &&
     value.schemaVersion === AGENT_SPAWN_QUERY_SCHEMA_VERSION &&
-    TOKEN.test(value.operationId) &&
+    isDureDomainIdV1(value.operationId) &&
     validPlan(value.plan) &&
     (value.plan.request.worktree.kind !== "existing_checkout" ||
       (value.completed?.length === 0 && value.checkoutRegistration === undefined) ||
@@ -1100,7 +1057,7 @@ function validReceipt(value) {
     validRecovery(value.recovery, value.plan, value.completed) &&
     validProgress(value) &&
     (["failed", "manual_intervention_required"].includes(value.state)
-      ? TOKEN.test(value.terminalCode)
+      ? isDureDomainIdV1(value.terminalCode)
       : value.terminalCode === null) &&
     safeInteger(value.createdAtMs) &&
     safeInteger(value.updatedAtMs) &&
@@ -1143,9 +1100,17 @@ function previewRequestMatches(plan, expectedRequest) {
             : actual.permissionMode,
   };
   delete expected.permissionOverride;
+  // A plan recorded before the backend recorded agentNameSupplied replays
+  // without it: its key and name, matched here, say the same.
+  if (actual.agentNameSupplied === undefined) delete expected.agentNameSupplied;
   if (expected.worktree?.kind === "existing_checkout" && actual.worktree?.kind === "existing_checkout") {
     if (JSON.stringify(canonicalJson(expected.worktree.reference)) !==
         JSON.stringify(canonicalJson(selectedCheckoutReference(actual.worktree)))) return false;
+    expected.worktree = actual.worktree;
+  }
+  // The backend owns the folder's canonical form and observes its checkout,
+  // as it resolves a dedicated worktree's base commit.
+  if (expected.worktree?.kind === "existing_checkout_path" && actual.worktree?.kind === "existing_checkout") {
     expected.worktree = actual.worktree;
   }
   if (
@@ -1169,7 +1134,7 @@ function previewRequestMatches(plan, expectedRequest) {
 
 function parsedPresentationProject(value, plan) {
   if (
-    !onlyKeys(value, ["projectId", "rootId", "repositoryId", "root"]) ||
+    !exactKeys(value, ["projectId", "rootId", "repositoryId", "root"]) ||
     value.projectId !== plan.authority.projectId ||
     value.rootId !== plan.authority.rootId ||
     value.repositoryId !== plan.authority.repositoryId ||
@@ -1189,7 +1154,7 @@ function backendPayload(value, action, expectedRequest) {
   const expectsPresentationProject =
     action === "preview" && expectedRequest.includePresentationProject === true;
   if (
-    !onlyKeys(value, [
+    !exactKeys(value, [
       "schemaVersion",
       "receipt",
       ...(expectsPresentationProject ? ["presentationProject"] : []),
@@ -1235,24 +1200,13 @@ function backendPayload(value, action, expectedRequest) {
 /** The error report shape every agent spawn client prints and exits 2 on. */
 export { errorReport as agentSpawnErrorReport };
 
-function errorReport(action, code, observedAtMs, durationMs, details = {}) {
-  const { deadlineMs = DEFAULT_AGENT_SPAWN_DEADLINE_MS, ...error } = details;
-  return {
-    schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
-    apiVersion: "dure.agent-spawn/v1",
-    kind: "dure.agent_spawn.error",
-    action,
-    complete: false,
-    observedAtMs,
-    durationMs,
-    source: { kind: "backend_profile", appDaemonRequired: false },
-    limits: {
-      deadlineMs,
-      maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
-    },
-    error: { code, ...error },
-  };
-}
+const { errorReport, backendErrorReport: backendFailureReport } = backendCommandErrorReports({
+  schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
+  apiVersion: "dure.agent-spawn/v1",
+  kind: "dure.agent_spawn.error",
+  defaultDeadlineMs: DEFAULT_AGENT_SPAWN_DEADLINE_MS,
+  limits: { maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES },
+});
 
 const TERMINAL_INTEGRATION_MISSING =
   "The execution host has no Dure-managed integration for this provider's terminal sessions.";
@@ -1304,9 +1258,8 @@ const PROVIDER_PREFLIGHT_UNNAMED =
   "Dure backends before 0.2.58 do not report it. Update Dure on that host, " +
   "then retry this request to see which check failed and how to fix it.";
 
-function backendErrorReport(action, error, profile, startedAt, deadlineMs, request) {
-  const observedAtMs = Date.now();
-  const { code, ...detail } = backendRequestFailure(error, profile);
+/** A backend failure's detail with the reviewed guidance for this request. */
+function spawnFailureDetail(detail, request) {
   if (detail.remoteCode === "agent_spawn_project_not_found") {
     // Older backends classified every string error as retry_same. A missing
     // registration requires an explicit catalog or selector change first.
@@ -1349,17 +1302,12 @@ function backendErrorReport(action, error, profile, startedAt, deadlineMs, reque
         : `Provider preflight check failed on the execution host: ${detail.reasonCode}.`;
     }
   }
-  return errorReport(
-    action,
-    code,
-    observedAtMs,
-    Math.max(0, observedAtMs - startedAt),
-    {
-      deadlineMs,
-      ...(profile ? { profileId: profile.id } : {}),
-      ...detail,
-    },
-  );
+  return detail;
+}
+
+function backendErrorReport(action, error, profile, startedAt, deadlineMs, request) {
+  return backendFailureReport(action, error, profile, startedAt, deadlineMs, (detail) =>
+    spawnFailureDetail(detail, request));
 }
 
 function promptDigest(prompt) {
@@ -1369,19 +1317,7 @@ function promptDigest(prompt) {
 }
 
 function validPromptHint(prompt) {
-  return (
-    prompt === undefined ||
-    (typeof prompt === "string" &&
-      prompt.length > 0 &&
-      Buffer.byteLength(prompt, "utf8") <= 16 * 1024 &&
-      ![...prompt].some((character) => {
-        const codePoint = character.codePointAt(0);
-        return (
-          ((codePoint <= 0x1f && character !== "\n" && character !== "\t") ||
-            (codePoint >= 0x7f && codePoint <= 0x9f))
-        );
-      }))
-  );
+  return prompt === undefined || boundedText(prompt, 16 * 1024, { multiline: true, rejectC1: true });
 }
 
 function previewRequest(options) {
@@ -1401,6 +1337,7 @@ function previewRequest(options) {
     ...spawnParentFields(options.parent),
     ...(options.sendDelivery === undefined ? {} : { sendDelivery: options.sendDelivery }),
     agentName: options.agentName,
+    ...(options.agentNameSupplied ? { agentNameSupplied: true } : {}),
     worktree: options.worktree,
     ...(options.permissionOverride === undefined
       ? {}
@@ -1421,6 +1358,7 @@ export async function collectAgentSpawnQuery({
   projectPath,
   providerId,
   agentName,
+  agentNameSupplied = false,
   worktree,
   permissionOverride,
   model,
@@ -1448,6 +1386,11 @@ export async function collectAgentSpawnQuery({
     backend?.profile?.expected?.capabilities?.includes(
       AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY,
     );
+  // A backend that can't record that the name was given starts the Run all
+  // the same; its Agent is then titled as one with a made-up name is.
+  const nameSuppliedRecorded =
+    agentNameSupplied === true &&
+    backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY) === true;
   const request =
     action === "preview"
       ? previewRequest({
@@ -1455,6 +1398,7 @@ export async function collectAgentSpawnQuery({
           projectPath,
           providerId,
           agentName,
+          agentNameSupplied: nameSuppliedRecorded,
           worktree,
           permissionOverride,
           model,
@@ -1495,14 +1439,14 @@ export async function collectAgentSpawnQuery({
     (action === "preview" &&
       (!validPreviewRequest(request) || !validPromptHint(prompt))) ||
     (action === "apply" &&
-      (!TOKEN.test(operationId ?? "") ||
+      (!isDureDomainIdV1(operationId) ||
         !SHA256.test(planToken ?? "") ||
         !Number.isSafeInteger(expectedLastSequence) ||
         expectedLastSequence < 1 ||
         !validPromptHint(prompt))) ||
     (action === "status" && ((operationId !== undefined) === (idempotencyKey !== undefined))) ||
-    (action === "status" && operationId !== undefined && !TOKEN.test(operationId)) ||
-    (action === "status" && idempotencyKey !== undefined && !TOKEN.test(idempotencyKey));
+    (action === "status" && operationId !== undefined && !isDureDomainIdV1(operationId)) ||
+    (action === "status" && idempotencyKey !== undefined && !isDureDomainIdV1(idempotencyKey));
   if (invalid) {
     return errorReport(action, "agent_spawn_request_invalid", Date.now(), 0, {
       deadlineMs: effectiveDeadlineMs,
@@ -1534,6 +1478,10 @@ export async function collectAgentSpawnQuery({
               ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
               ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
               ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
+              ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
+              ...(request.worktree.kind === "existing_checkout_path"
+                ? [AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY]
+                : []),
             ]
           : [`agent_spawn.${action}`],
         body: action === "preview"
