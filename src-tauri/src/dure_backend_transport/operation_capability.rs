@@ -73,6 +73,7 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "agent_spawn.apply" => Some("agent_spawn.apply"),
         "agent_spawn.preview" => Some("agent_spawn.preview.v2"),
         "agent_spawn.list" => Some("agent_spawn.list"),
+        "agent_spawn.parents" => Some("agent_spawn.parents.v1"),
         "agent_spawn.status" => Some("agent_spawn.status"),
         "agent_runtime.inspect" => Some("agent_runtime.inspect"),
         "agent_runtime.native_rehost.reconcile" => Some("agent_runtime.native_rehost.reconcile"),

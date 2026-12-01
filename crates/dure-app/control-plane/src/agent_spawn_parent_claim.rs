@@ -28,7 +28,7 @@ pub(crate) struct AgentSpawnParentClaimV1 {
 }
 
 /// The parent fields a Run's request records.
-pub(crate) struct RecordedParent {
+pub(crate) struct ParentFields {
     pub(crate) parent: Option<AgentSpawnParentV1>,
     pub(crate) parent_agent: Option<AgentSpawnParentAgentV1>,
 }
@@ -59,13 +59,13 @@ impl AgentSpawnParentClaimV1 {
     /// The claim as the plain fields record it, for an Agent the backend has
     /// no record of: the Session when the claim names one, otherwise the
     /// Agent. Older clients send exactly this.
-    fn as_reported(&self) -> RecordedParent {
+    fn as_reported(&self) -> ParentFields {
         match &self.session {
-            Some(session) => RecordedParent {
+            Some(session) => ParentFields {
                 parent: Some(session.clone()),
                 parent_agent: None,
             },
-            None => RecordedParent {
+            None => ParentFields {
                 parent: None,
                 parent_agent: self
                     .agent_id
@@ -91,7 +91,7 @@ impl AgentSpawnParentClaimV1 {
     }
 }
 
-impl RecordedParent {
+impl ParentFields {
     fn of(request: &AgentSpawnPreviewRequestV1) -> Self {
         Self {
             parent: request.parent.clone(),
@@ -107,10 +107,10 @@ pub(crate) async fn for_preview(
     state: &ServiceState,
     claim: &AgentSpawnParentClaimV1,
     existing: Option<&AgentSpawnJournalReceiptV1>,
-) -> Result<RecordedParent, String> {
+) -> Result<ParentFields, String> {
     match existing {
         Some(receipt) if claim.recorded_in(&receipt.plan.request) => {
-            Ok(RecordedParent::of(&receipt.plan.request))
+            Ok(ParentFields::of(&receipt.plan.request))
         }
         Some(_) => Err("agent_spawn_idempotency_conflict".into()),
         None => Ok(record(state, claim).await),
@@ -123,14 +123,14 @@ pub(crate) async fn for_preview(
 /// Session-only claim records that Session and the one Agent bound to it.
 /// An Agent the backend has no record of is recorded as the caller reported
 /// it.
-async fn record(state: &ServiceState, claim: &AgentSpawnParentClaimV1) -> RecordedParent {
+async fn record(state: &ServiceState, claim: &AgentSpawnParentClaimV1) -> ParentFields {
     let Some(agent_id) = &claim.agent_id else {
         let session = claim.session.clone();
         let parent_agent = match &session {
             Some(session) => session_agent(state, &session.session_id, &session.workspace_id).await,
             None => None,
         };
-        return RecordedParent {
+        return ParentFields {
             parent: session,
             parent_agent: parent_agent.map(|agent_id| AgentSpawnParentAgentV1 { agent_id }),
         };
@@ -141,7 +141,7 @@ async fn record(state: &ServiceState, claim: &AgentSpawnParentClaimV1) -> Record
         CurrentBinding::Unbound => claim.session.clone(),
         CurrentBinding::Unknown => return claim.as_reported(),
     };
-    RecordedParent {
+    ParentFields {
         parent,
         parent_agent: Some(AgentSpawnParentAgentV1 {
             agent_id: agent_id.clone(),

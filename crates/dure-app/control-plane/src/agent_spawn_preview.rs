@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent_spawn_parent::{self, AgentSpawnParentClaimV1, RecordedParent};
+use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
 use crate::agent_spawn_worktree::{AgentSpawnPreviewWorktree, normalize_agent_spawn_worktree};
 use dure_app::AgentSpawnJournalStore;
 
@@ -157,12 +157,14 @@ pub(super) async fn preview_agent_spawn(
         .agent_spawn_receipt_by_idempotency_key(&incoming.idempotency_key)
         .await
         .map_err(agent_spawn_support::store_error)?;
-    let RecordedParent {
+    let ParentFields {
         parent,
         parent_agent,
     } = match &incoming.parent_claim {
-        Some(claim) => agent_spawn_parent::for_preview(state, claim, existing.as_ref()).await?,
-        None => RecordedParent {
+        Some(claim) => {
+            agent_spawn_parent_claim::for_preview(state, claim, existing.as_ref()).await?
+        }
+        None => ParentFields {
             parent: incoming.parent,
             parent_agent: incoming.parent_agent,
         },

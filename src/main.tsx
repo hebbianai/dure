@@ -171,6 +171,9 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaShellLead")) {
 		void import("./qa/shellLead").then((probe) => probe.runShellLeadProbe());
 	}
+	if (qaParams.has("qaAgentLead")) {
+		void import("./qa/agentLead").then((probe) => probe.runAgentLeadProbe());
+	}
 	if (qaParams.has("qaCliRehostWindow")) {
 		void import("./qa/cliRehostWindow").then((probe) =>
 			probe.runCliRehostWindowProbe(),
