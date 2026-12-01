@@ -333,9 +333,10 @@ type AgentChatRefusal =
   | "unavailable"
   | "unknown";
 
-/** One row of a chat-owned agent's conversation (#562), oldest first. */
+/** One row of a chat-owned agent's conversation (#562), oldest first. A person's message is
+ * `held` while the agent has it and has not taken it up yet; only the newest page says so. */
 export type AgentChatItem =
-  | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean }
+  | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean; held?: boolean }
   /** A tool call, by name and state only: its input never leaves the computer. */
   | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }
   | { kind: "status"; sequence: number; state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown" }
@@ -369,8 +370,8 @@ export interface AgentChatTimeline {
   history_complete: boolean;
   /** The newest timeline position. */
   latest: number;
-  /** The running turn. */
-  turn?: { turn_id: string } | null;
+  /** The running turn. `held`: the agent has not taken up its own message yet. */
+  turn?: { turn_id: string; held?: boolean } | null;
   /** What the agent is writing in the running turn. */
   live_text?: string | null;
   pending: AgentChatPending[];
