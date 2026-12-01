@@ -515,7 +515,7 @@ fn held_draft(state: &hmux_client::AgentRuntimeStateDescriptor) -> Option<Observ
 fn agent_runtime_state_record<'a>(
     state: hmux_client::AgentRuntimeStateDescriptor,
 ) -> AdapterRecord<'a> {
-    let held_draft = held_draft(&state);
+    let held_draft = held_draft(&state).map(Box::new);
     AdapterRecord::AgentRuntimeState {
         state: project_agent_runtime_state(state),
         held_draft,
@@ -529,8 +529,9 @@ enum AdapterRecord<'a> {
     AgentIdentity { identity: ObserverAgentIdentity },
     AgentRuntimeState {
         state: ObserverAgentRuntimeState,
+        /// Boxed: few records carry one, and every record is this size.
         #[serde(rename = "heldDraft", skip_serializing_if = "Option::is_none")]
-        held_draft: Option<ObserverHeldDraft>,
+        held_draft: Option<Box<ObserverHeldDraft>>,
     },
     WorkingDirectory {
         /// Explicit rename: the container's `rename_all` renames variants, not
