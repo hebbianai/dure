@@ -21,8 +21,12 @@ const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push"]);
 // dispatches stays well below this, so every unfinished main or release run is
 // among the newest runs of its event.
 const RUNS_PER_EVENT = 50;
-// A run queued behind its concurrency group ("pending") asks for no runner yet.
-const ACTIVE_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progress"]);
+// Unfinished runs. A run still queued behind its concurrency group ("pending")
+// counts too: main pushes share one group, so the next main run waits there
+// until the running one finishes, then creates its macOS jobs at once. Skipping
+// it let a rehearsal take the runner minutes before main CI needed it
+// (run 46667609468 waited from 14:27 to 15:22, #836).
+const ACTIVE_RUN_STATUSES = new Set(["pending", "requested", "queued", "waiting", "in_progress"]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
 // The only main and release work: the release itself, and the public checks
@@ -79,7 +83,8 @@ export const YIELD_RULES = Object.freeze([
     // Every other workflow queues all its hosted macOS jobs at once (the wiring
     // test checks this), so other work yields until each has a runner.
     matches: () => true,
-    hold: (jobs) => {
+    hold: (jobs, run) => {
+      if (run.status === "pending") return "waits for the main run ahead of it, then needs hosted macOS runners";
       const macos = jobs().filter(isHostedMacos);
       if (macos.some(jobIsWaiting)) return "has hosted macOS jobs waiting for a runner";
       if (!macos.some(reachedRunner)) return "has not started its hosted macOS jobs yet";
@@ -101,7 +106,7 @@ export function nextHold({ listRuns, jobsOf, settled }) {
       const key = `${run.id}/${run.run_attempt ?? 1}`;
       if (settled.has(key)) continue;
       const rule = YIELD_RULES.find((candidate) => candidate.matches(run));
-      const reason = rule.hold(() => jobsOf(run));
+      const reason = rule.hold(() => jobsOf(run), run);
       if (reason) return { run, reason };
       settled.add(key);
     }

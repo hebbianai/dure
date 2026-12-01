@@ -435,8 +435,8 @@ desktop and shared-protocol checks of a pull request, the Windows installer's
 macOS supply, a dispatch on another branch such as the checks the Dependabot
 jobs start, and the release build rehearsal) first waits for its
 [hosted macOS turn](.github/workflows/hosted-macos-turn.yml): a Linux job that
-waits while a release is unfinished or while main and release work still has
-hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
+waits while a release is unfinished, or while a main run is queued behind
+another or still has hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
 repository's API budget runs low, so it can delay checks but never skips or
 fails them; its step summary names the runs it waited for. The Linux package
 workflow's macOS job does not wait, because releases call that workflow.

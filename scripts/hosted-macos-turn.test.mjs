@@ -100,7 +100,7 @@ describe("main and release work", () => {
 
 describe("which main and release runs pull request work yields its hosted macOS jobs to", () => {
   it("holds for an unfinished release without reading its jobs or any push run", () => {
-    for (const status of ["requested", "queued", "waiting", "in_progress"]) {
+    for (const status of ["pending", "requested", "queued", "waiting", "in_progress"]) {
       const { hold, listed, read } = holdFor({ dispatches: [release(1, { status })] });
       expect(hold.run.id, status).toBe(1);
       expect(hold.reason).toBe("starts its hosted macOS jobs in stages and has not finished");
@@ -109,14 +109,30 @@ describe("which main and release runs pull request work yields its hosted macOS 
     }
   });
 
-  it("ignores finished runs and runs still queued behind their concurrency group", () => {
+  it("ignores finished runs", () => {
     const { hold, listed, read } = holdFor({
-      dispatches: [release(1, { status: "completed" }), release(2, { status: "pending" })],
-      pushes: [run(3, { status: "completed" }), run(4, { status: "pending" })],
+      dispatches: [release(1, { status: "completed" })],
+      pushes: [run(3, { status: "completed" })],
     });
     expect(hold).toBeNull();
     expect(listed).toEqual(["workflow_dispatch", "push"]);
     expect(read).toEqual([]);
+  });
+
+  it("holds for a main run still queued behind the one ahead of it, before it has any job", () => {
+    // Run 46667609468 waited from 14:27 to 15:22 while the main run ahead of it
+    // finished; its macOS jobs appeared only then (#836).
+    const ahead = run(10, { status: "in_progress" });
+    const next = run(11, { status: "pending" });
+    const { hold, read, settled } = holdFor({
+      pushes: [next, ahead],
+      jobs: { 10: [plan("completed"), mac("completed"), mac("in_progress")] },
+    });
+    expect(hold.run.id).toBe(11);
+    expect(hold.reason).toBe("waits for the main run ahead of it, then needs hosted macOS runners");
+    // Nothing to read for a run without jobs, and it never settles while it waits.
+    expect(read).toEqual([]);
+    expect(settled.size).toBe(0);
   });
 
   it("holds for a main push run whose plan job has not queued its hosted macOS jobs yet", () => {
