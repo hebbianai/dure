@@ -44,7 +44,6 @@ verification inputs. Design decisions and measurement receipts belong in Issues.
 | Shell tint alpha (light) | `--shell-tint-alpha-light` | `80%` | same value |
 | Shell tint alpha (dark) | `--shell-tint-alpha-dark` | `50%` | same value |
 | Shell tint alpha | `--shell-tint-alpha` | `var(--shell-tint-alpha-light)` | `var(--shell-tint-alpha-dark)` |
-| Claude usage series | `--agent-claude-series` | `#d97757` | `#e08769` |
 | Pane card outline | `--glass-card-outline` | `var(--glass-sheet)` | `var(--glass-sheet)` |
 | Running | `--status-run` | `#15803d` | `#22c55e` |
 | Attention | `--status-warn` | `#b45309` | `#f59e0b` |

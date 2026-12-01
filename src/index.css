@@ -237,7 +237,6 @@
     --vcs-renamed: #0369a1;
     --link: #2961df;
     --surface-sunken: #fdfdfd;
-    --agent-claude-series: #d97757;
     /* SCM commit graph lane palette — Figma base/lane light (node 379:19004),
        values verbatim. Consumed as var(--scm-lane-N) by gitGraph.ts; the
        cascade, not JS, switches to the .dark set. */
@@ -596,7 +595,6 @@
     --vcs-renamed: #38bdf8;
     --link: #75adf4;
     --surface-sunken: #171717;
-    --agent-claude-series: #e08769;
     /* SCM commit graph lane palette — Figma base/lane dark (node 379:18956),
        values verbatim. */
     --scm-lane-0: #64a6fc;

@@ -179,6 +179,45 @@ describe("dure send header", () => {
     expect(c.sendTracked).not.toHaveBeenCalled();
   });
 
+  it("passes a --replaces key with the sender of a tracked message", async () => {
+    quiet();
+    const c = collaborators(agent, insideWorker);
+    await runSendCommand(["lead", "--track", "--replaces", " build-status ", "Building: 60%."], c);
+    expect(c.failures).toEqual([]);
+    const [, text, opts] = c.sendTracked.mock.calls[0];
+    expect(text).toBe("Building: 60%.");
+    expect(opts.messageTitle).toBe("[dure send · from Review worker]");
+    expect(opts.messageSender).toEqual({ session: { sessionId: "session-2", workspaceId: "workspace-1" }, replaceKey: "build-status" });
+    const inboxRun = collaborators();
+    inboxRun.sendDelivery.mockResolvedValue("inbox");
+    await runSendCommand(["lead", "--replaces", "build-status", "Building: 70%."], inboxRun);
+    expect(inboxRun.failures).toEqual([]);
+    expect(inboxRun.sendTracked.mock.calls[0][2].messageSender.replaceKey).toBe("build-status");
+  });
+
+  it("refuses --replaces for terminal input, which has nothing to replace", async () => {
+    quiet();
+    const c = collaborators();
+    await runSendCommand(["lead", "--replaces", "build-status", "Building: 60%."], c);
+    expect(c.failures).toEqual(["--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent."]);
+    expect(c.send).not.toHaveBeenCalled();
+    expect(c.sendTracked).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [["--replaces"], "--replaces requires a key"],
+    [["--replaces", "--json"], "--replaces requires a key"],
+    [["--replaces", "a", "--replaces", "b"], "Choose --replaces once"],
+    [["--replaces", "build\nstatus"], "--replaces must be one line without control characters"],
+    [["--replaces", "k".repeat(65)], "--replaces accepts at most 64 characters"],
+  ])("refuses the key %j before anything is sent", async (flags, message) => {
+    quiet();
+    const c = collaborators();
+    await runSendCommand(["lead", "--track", "hello", ...flags], c);
+    expect(c.failures).toEqual([message]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
+  });
+
   it("accepts a 64-character label, counted in characters", async () => {
     quiet();
     const c = collaborators();
@@ -193,6 +232,7 @@ describe("dure send header", () => {
     vi.spyOn(process.stdout, "write").mockImplementation((chunk) => { output += chunk; return true; });
     await runSendCommand(["--help"], collaborators());
     expect(output).toContain("--from NAME");
+    expect(output).toContain("--replaces KEY");
     expect(output).toContain("[dure send · from AGENT]");
     expect(output).toContain("[dure send · unregistered]");
     expect(output).toContain("a missing header does not prove that a person typed the text");
@@ -234,5 +274,25 @@ describe("tracked message title", () => {
 
   it("names no sender to an older backend, which would refuse the field", async () => {
     expect(await openedBody({ sender })).not.toHaveProperty("sender");
+  });
+
+  it("names a replace key to a backend that records them", async () => {
+    const recordsKeys = { profile: { id: "local", expected: { capabilities: ["orchestration.interaction.sender_v1", "orchestration.interaction.replace_key_v1"] } } };
+    expect((await openedBody({ backend: recordsKeys, sender: { ...sender, replaceKey: "build-status" } })).sender)
+      .toEqual({ ...sender, replaceKey: "build-status" });
+  });
+
+  it("refuses a replace key before anything is sent when the backend cannot record it", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-send-sender-"));
+    roots.push(root);
+    const request = vi.fn();
+    const querySession = vi.fn(async () => live);
+    await expect(sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", {
+      environment: { DURE_HOME: root }, backend: recordsSenders, querySession, request,
+      sender: { ...sender, replaceKey: "build-status" },
+    })).rejects.toMatchObject({ code: "dure_send_replace_key_unsupported", message: expect.stringContaining("Nothing was sent.") });
+    expect(querySession).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(fs.readdirSync(root)).toEqual([]);
   });
 });

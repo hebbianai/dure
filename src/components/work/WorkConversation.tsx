@@ -307,14 +307,18 @@ function WorkEndedSession({ agent }: { agent: Agent }) {
 
 /** An agent whose provider keeps no conversation record Dure can read, or
  * one whose record is not readable now. Its live view is still a click
- * away. */
+ * away. It needs only its own lines, so the Work detail gives the agents
+ * above it the rest (WorkDetail's `work-no-conversation` room). */
 function WorkNoConversation({
 	onOpenLargeWindow,
 }: {
 	onOpenLargeWindow?: () => void;
 }) {
 	return (
-		<div className="m-auto flex max-w-72 flex-col items-center gap-2 p-4 text-center">
+		<div
+			data-slot="work-no-conversation"
+			className="m-auto flex max-w-72 flex-col items-center gap-2 p-4 text-center"
+		>
 			<p className="text-xs text-muted-foreground">{t("work.conversation.none")}</p>
 			{onOpenLargeWindow && (
 				<Button type="button" variant="ghost" size="xs" onClick={onOpenLargeWindow}>

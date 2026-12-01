@@ -29,6 +29,7 @@ mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_children;
+mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;

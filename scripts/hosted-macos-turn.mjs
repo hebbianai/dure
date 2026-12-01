@@ -1,24 +1,25 @@
 #!/usr/bin/env node
-// A pull request's hosted macOS jobs need the job that runs this script. On a
-// Linux runner it waits while push and dispatch runs (main CI, releases and
-// their exact-tag CI, manual dispatches) still need hosted macOS runners.
-// Those are the account's scarcest runners, and GitHub starts queued jobs
-// roughly in queue order, so pull request runs that queued first held main CI
-// and release jobs back for an hour or more (#836). Push and dispatch runs
-// never wait here, and the wait can only delay a pull request: it ends after
-// MAX_WAIT_MS, on any API error and when the repository's API budget runs low,
-// and every check still runs afterwards.
+// Every job on a hosted macOS runner needs the job that runs this script. In
+// pull request work it waits, on a Linux runner, while main and release work
+// still needs hosted macOS runners. Those are the account's scarcest runners,
+// and GitHub starts queued jobs roughly in queue order, so pull request runs
+// that queued first held main CI and release jobs back for an hour or more
+// (#836). Main and release work never waits here, and the wait can only delay
+// pull request work: it ends after MAX_WAIT_MS, on any API error and when the
+// repository's API budget runs low, and every check still runs afterwards.
 import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, jobIsWaiting, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
+import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
 // Dispatch runs are read first: an unfinished release among them holds pull
 // requests without any further request.
 const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push"]);
-// Pushes to main share one concurrency group and dispatches are rare, so every
-// unfinished run of either event is among its newest runs.
-const RUNS_PER_EVENT = 30;
+// Pushes to main share one concurrency group, and even a batch of branch
+// dispatches stays well below this, so every unfinished main or release run is
+// among the newest runs of its event.
+const RUNS_PER_EVENT = 50;
 // A run queued behind its concurrency group ("pending") asks for no runner yet.
 const ACTIVE_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progress"]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
@@ -32,12 +33,23 @@ export const RECHECK_MS = 5 * 60_000;
 // the rest to push and release runs.
 export const API_RESERVE = 300;
 
+/**
+ * Whether a run is main or release work: a push to main, or a dispatch on main
+ * (a release, manual main CI) or on a release tag (a release's exact-tag CI).
+ * Everything else is pull request work, including a dispatch on another
+ * branch, such as the checks the Dependabot jobs start on Dependabot branches.
+ */
+export function isMainOrReleaseWork({ event, refName }) {
+  if (!PRIORITY_EVENTS.includes(event)) return false;
+  return refName === "main" || (event === "workflow_dispatch" && isReleaseTag(refName));
+}
+
 const isHostedMacos = (job) =>
   Array.isArray(job?.labels) && job.labels.some((label) => /^macos-/i.test(label));
 const reachedRunner = (job) => Boolean(job?.runner_name);
 
-// Why a pull request's hosted macOS jobs still yield to an unfinished push or
-// dispatch run: the first rule whose `matches` accepts the run decides, and
+// Why pull request work still yields its hosted macOS jobs to an unfinished
+// main or release run: the first rule whose `matches` accepts the run decides, and
 // `hold` returns the reason or null. A run that stops holding is never read
 // again, so a rule may stop holding only once the run needs no more hosted
 // macOS runners.
@@ -51,7 +63,7 @@ export const YIELD_RULES = Object.freeze([
   }),
   Object.freeze({
     // Every other workflow queues all its hosted macOS jobs at once (the wiring
-    // test checks this), so pull requests yield until each one has a runner.
+    // test checks this), so pull request work yields until each has a runner.
     matches: () => true,
     hold: (jobs) => {
       const macos = jobs().filter(isHostedMacos);
@@ -63,14 +75,15 @@ export const YIELD_RULES = Object.freeze([
 ]);
 
 /**
- * The first unfinished push or dispatch run that a pull request's hosted
- * macOS jobs still yield to, with the reason, or null. Runs listed in
+ * The first unfinished main or release run that pull request work still
+ * yields its hosted macOS jobs to, with the reason, or null. Runs listed in
  * `settled` are skipped; each run found to no longer hold is added to it.
  */
 export function nextHold({ listRuns, jobsOf, settled }) {
   for (const event of PRIORITY_EVENTS) {
     for (const run of listRuns(event)) {
       if (!ACTIVE_RUN_STATUSES.has(run?.status)) continue;
+      if (!isMainOrReleaseWork({ event: run.event, refName: run.head_branch })) continue;
       const key = `${run.id}/${run.run_attempt ?? 1}`;
       if (settled.has(key)) continue;
       const rule = YIELD_RULES.find((candidate) => candidate.matches(run));
@@ -95,7 +108,7 @@ function listRunsOf(api, repository) {
 const describeRun = (run) => `${run.name} run ${run.id} (${run.event} on ${run.head_branch})`;
 
 /**
- * Waits until no push or dispatch run holds a pull request's hosted macOS
+ * Waits until no main or release run holds pull request work's hosted macOS
  * jobs. Resolves with the outcome (turn, timeout, budget or error), the time
  * waited and the last reason each holding run gave; it never rejects.
  */
@@ -145,21 +158,21 @@ export async function waitForHostedMacosTurn({
 
 const EARLY_END = Object.freeze({
   timeout: () => `Stopped waiting after ${formatDuration(MAX_WAIT_MS)}.`,
-  budget: (detail) => `Stopped waiting early: ${detail}, and push and release runs need them.`,
+  budget: (detail) => `Stopped waiting early: ${detail}, and main and release runs need them.`,
   error: (detail) => `Stopped waiting early: ${detail}.`,
 });
 
 /** The warning for a wait that ended before its turn came, or null. */
 export function turnWarning({ outcome, detail }) {
   const end = EARLY_END[outcome];
-  return end ? `${end(detail)} This pull request's hosted macOS jobs start now.` : null;
+  return end ? `${end(detail)} This run's hosted macOS jobs start now.` : null;
 }
 
 /** The step summary in Markdown. */
 export function turnSummary(result) {
   const lines = ["### Hosted macOS turn", ""];
   if (result.heldBy.length === 0 && result.outcome === "turn") {
-    lines.push("No push or dispatch run needed hosted macOS runners, so this pull request's jobs started at once.");
+    lines.push("No main or release run needed hosted macOS runners, so this run's hosted macOS jobs started at once.");
   } else if (result.heldBy.length > 0) {
     lines.push(`Waited ${formatDuration(result.waitedMs)} while these runs went first:`, "");
     for (const { run, reason } of result.heldBy) {
@@ -173,10 +186,14 @@ export function turnSummary(result) {
 }
 
 if (import.meta.main) {
-  const repository = process.env.GITHUB_REPOSITORY;
-  if (!repository || process.argv.length > 2) {
-    console.error("Usage: GITHUB_REPOSITORY=<owner>/<name> node scripts/hosted-macos-turn.mjs");
+  const { GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: refName } = process.env;
+  if (!repository || !event || !refName || process.argv.length > 2) {
+    console.error("Usage: GITHUB_REPOSITORY=… GITHUB_EVENT_NAME=… GITHUB_REF_NAME=… node scripts/hosted-macos-turn.mjs");
     process.exit(1);
+  }
+  if (isMainOrReleaseWork({ event, refName })) {
+    console.log(`This ${event} run on ${refName} is main or release work, so its hosted macOS jobs never wait.`);
+    process.exit(0);
   }
   // Nothing here fails the job: a wait that cannot finish lets the jobs start.
   try {

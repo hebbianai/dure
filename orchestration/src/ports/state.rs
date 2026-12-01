@@ -2,7 +2,7 @@ mod dispatch_deadline;
 mod event_reads;
 mod inbox;
 mod interaction_progress;
-mod repeats;
+mod supersede;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -461,7 +461,7 @@ impl StoreState {
             request.opened_at_ms,
         )?;
         let mut deliveries = self.queue_deliveries(&record, std::slice::from_ref(&opened_event))?;
-        self.supersede_repeats(&record, &mut deliveries, request.opened_at_ms);
+        self.supersede(&record, &mut deliveries, request.opened_at_ms);
         let mut events = vec![opened_event];
         if blocks_dispatch {
             let dispatch = &mut self.dispatches[dispatch_index];
@@ -778,7 +778,7 @@ impl StoreState {
             ),
             // A queued wake proved that nothing was written, so an
             // unacknowledged delivery may claim it again once its target can
-            // take a prompt. A superseded one leaves the wake to its repeat.
+            // take a prompt. A superseded one leaves the wake to the newer Message.
             DeliveryWakeTransition::Claim
                 if current.is_some_and(|wake| {
                     wake.state == DeliveryWakeState::Pending

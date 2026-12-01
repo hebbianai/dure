@@ -1,7 +1,7 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
-import { claudeProject, endedAgent, fixtureAgent } from "./lib/work-fixture-agents.mjs";
+import { claudeProject, claudeTranscriptPath, endedAgent, fixtureAgent } from "./lib/work-fixture-agents.mjs";
 
 // The Work detail QA's agents and their provider records, written into the
 // disposable HOME before the app starts. The app reads each worker's last
@@ -21,11 +21,18 @@ if (home !== realpathSync(path.join(required("DURE_QA_STATE_ROOT"), "home"))) {
 }
 
 /** Leads with a few, five and many managed agents, and one that manages
- * nobody: the states the Work detail must read well in. */
+ * nobody: the states the Work detail must read well in. Their own
+ * conversation is not recorded, so the detail says so below their rows. */
 const LEADS = [
-  { id: "qa-lead-few", title: "Ship the onboarding copy", workers: 2 },
+  { id: "qa-lead-few", title: "Ship the onboarding copy", workers: 3 },
   { id: "qa-lead-five", title: "Lead: release 0.3 checks", workers: 5 },
   { id: "qa-lead-many", title: "Migrate every service to the new queue", workers: 12 },
+];
+/** Leads with a few and many managed agents whose own last conversation
+ * shows below their rows: ended Claude agents whose transcript is kept. */
+const TALKING_LEADS = [
+  { id: "qa-lead-few-talk", title: "Plan the 0.4 release", workers: 3 },
+  { id: "qa-lead-many-talk", title: "Split the billing service", workers: 12 },
 ];
 const SOLO = { id: "qa-solo", title: "Update the changelog" };
 const WORKERS = [
@@ -47,8 +54,9 @@ const agent = (...fields) => fixtureAgent(home, ...fields);
 const ended = (...fields) => endedAgent(home, ...fields);
 
 const agents = [];
-for (const lead of LEADS) {
-  agents.push(agent(lead.id, lead.title, "codex"));
+const talkingLeads = TALKING_LEADS.map((lead) => ended(lead.id, lead.title, "claude"));
+for (const lead of [...LEADS, ...TALKING_LEADS]) {
+  agents.push(talkingLeads.find(({ id }) => id === lead.id) ?? agent(lead.id, lead.title, "codex"));
   for (let index = 0; index < lead.workers; index += 1) {
     const [title, asked] = WORKERS[index];
     const worker = agent(`${lead.id}-${index}`, title, "claude", {
@@ -82,36 +90,53 @@ const ENDED_MANY = ended("qa-ended-many", "Speed up the test suite", "codex", {
 });
 agents.push(ENDED_FEW, ENDED_MANY);
 
-const claudeRecord = (type, content, extra = {}) =>
-  JSON.stringify({
-    type,
-    sessionId: ENDED_FEW.conversationId,
-    timestamp: "2026-11-27T16:00:00Z",
-    message: { role: type, content, ...extra },
-  });
-const fewProject = path.join(home, ".claude", "projects", claudeProject(ENDED_FEW.worktreePath));
-mkdirSync(fewProject, { recursive: true, mode: 0o700 });
-writeFileSync(
-  path.join(fewProject, `${ENDED_FEW.conversationId}.jsonl`),
-  [
-    claudeRecord("user", "Rename the billing feature flags to the billing.* namespace and keep the old names working for one release."),
-    claudeRecord("assistant", [
-      { type: "text", text: "I'll find every flag first." },
-      { type: "tool_use", id: "toolu_grep", name: "Grep", input: { pattern: "BILLING_", path: "src" } },
-    ]),
-    claudeRecord("user", [{ type: "tool_result", tool_use_id: "toolu_grep", content: "src/flags.ts\nsrc/billing/invoice.ts" }]),
+/** Writes `agent`'s Claude conversation, one record per `[type, content,
+ * extra]`. */
+const writeClaudeConversation = (agent, records) => {
+  const transcript = claudeTranscriptPath(home, agent);
+  mkdirSync(path.dirname(transcript), { recursive: true, mode: 0o700 });
+  writeFileSync(
+    transcript,
+    records.map(([type, content, extra = {}]) => JSON.stringify({
+      type,
+      sessionId: agent.conversationId,
+      timestamp: "2026-11-27T16:00:00Z",
+      message: { role: type, content, ...extra },
+    })).join("\n") + "\n",
+    { mode: 0o600 },
+  );
+};
+/** One record of a Claude conversation: its type, content and any other
+ * message fields. */
+const claudeRecord = (type, content, extra) => [type, content, extra];
+writeClaudeConversation(ENDED_FEW, [
+  claudeRecord("user", "Rename the billing feature flags to the billing.* namespace and keep the old names working for one release."),
+  claudeRecord("assistant", [
+    { type: "text", text: "I'll find every flag first." },
+    { type: "tool_use", id: "toolu_grep", name: "Grep", input: { pattern: "BILLING_", path: "src" } },
+  ]),
+  claudeRecord("user", [{ type: "tool_result", tool_use_id: "toolu_grep", content: "src/flags.ts\nsrc/billing/invoice.ts" }]),
+  claudeRecord("assistant", [{
+    type: "text",
+    text: "Renamed the three billing flags to `billing.invoices`, `billing.refunds` and `billing.trials`. The old names still resolve through an alias that logs once, and `flags.test.ts` covers both spellings.",
+  }], { stop_reason: "end_turn" }),
+  claudeRecord("user", "Good. When can the aliases go?"),
+  claudeRecord("assistant", [{
+    type: "text",
+    text: "After 0.4 ships: nothing outside this repository reads the old names, and the alias logs tell us if that changes.",
+  }], { stop_reason: "end_turn" }),
+]);
+// Each talking lead's last exchange: what it was asked and how it split the
+// work among the agents it manages.
+for (const lead of talkingLeads) {
+  writeClaudeConversation(lead, [
+    claudeRecord("user", `${lead.displayName}: split it among workers and report back when they finish.`),
     claudeRecord("assistant", [{
       type: "text",
-      text: "Renamed the three billing flags to `billing.invoices`, `billing.refunds` and `billing.trials`. The old names still resolve through an alias that logs once, and `flags.test.ts` covers both spellings.",
+      text: "Started a worker for each part. Each one reports to me when it finishes, and I will sum up what changed.",
     }], { stop_reason: "end_turn" }),
-    claudeRecord("user", "Good. When can the aliases go?"),
-    claudeRecord("assistant", [{
-      type: "text",
-      text: "After 0.4 ships: nothing outside this repository reads the old names, and the alias logs tell us if that changes.",
-    }], { stop_reason: "end_turn" }),
-  ].join("\n") + "\n",
-  { mode: 0o600 },
-);
+  ]);
+}
 
 const MANY_TURNS = [
   ["Find out why the test suite takes eleven minutes.", "Most of it is three integration suites that each start their own database. Together they take eight of the eleven minutes."],
@@ -147,6 +172,7 @@ writeFileSync(
   JSON.stringify({
     agents,
     leads: LEADS.map(({ id }) => id),
+    talking: TALKING_LEADS.map(({ id }) => id),
     solo: SOLO.id,
     ended: [SOLO.id, ENDED_FEW.id, ENDED_MANY.id],
   }),

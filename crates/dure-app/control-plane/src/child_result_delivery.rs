@@ -7,6 +7,8 @@
 //!
 //! The parent link is the Run's recorded request: the exact Session that
 //! started it, or the Agent, which is reached on the runtime it runs on now.
+//! A Run that records both reaches the Agent; the Session is where it reaches
+//! an Agent whose runtime this backend doesn't manage.
 //! Each outcome has a stable ID per parent, so a restarted control plane
 //! replays an outcome it already delivered instead of sending it again.
 //!
@@ -174,9 +176,12 @@ struct ConversationReading {
 pub(crate) enum ChildParent {
     /// The exact terminal Session that started the Run.
     Session(AgentSpawnParentV1),
-    /// The Agent that started the Run (a Chat agent has no Session of its
-    /// own). It is reached on the runtime it runs on now.
-    Agent(AgentIdV1),
+    /// The Agent that started the Run. It is reached on the runtime it runs
+    /// on now. `session` is the Session the Run recorded beside it, if any.
+    Agent {
+        agent_id: AgentIdV1,
+        session: Option<AgentSpawnParentV1>,
+    },
 }
 
 impl ChildParent {
@@ -184,7 +189,10 @@ impl ChildParent {
     /// recorded.
     pub(crate) fn of(request: &AgentSpawnPreviewRequestV1) -> Option<Self> {
         match (&request.parent_agent, &request.parent) {
-            (Some(parent), _) => Some(Self::Agent(parent.agent_id.clone())),
+            (Some(parent), session) => Some(Self::Agent {
+                agent_id: parent.agent_id.clone(),
+                session: session.clone(),
+            }),
             (None, Some(parent)) => Some(Self::Session(parent.clone())),
             (None, None) => None,
         }
@@ -416,18 +424,16 @@ async fn deliver_outcome(
 /// Where the parent receives outcomes now, or `None` once it never can
 /// again. A Session that exited is gone. An Agent is reached on the runtime
 /// it runs on now; while it is stopped or changing runtime it can't receive
-/// yet, and the child backs off and tries again.
+/// yet, and the child backs off and tries again. An Agent this backend
+/// doesn't manage is reached in the Session the Run recorded beside it, as a
+/// Session parent is.
 async fn parent_inbox(
     state: &ServiceState,
     parent: &ChildParent,
 ) -> Result<Option<ParentInbox>, BackendDispatchError> {
-    let agent_id = match parent {
-        ChildParent::Session(parent) => {
-            return Ok(parent_session(state, parent)
-                .await?
-                .map(ParentInbox::Session));
-        }
-        ChildParent::Agent(agent_id) => agent_id,
+    let (agent_id, recorded_session) = match parent {
+        ChildParent::Session(parent) => return session_inbox(state, parent).await,
+        ChildParent::Agent { agent_id, session } => (agent_id, session),
     };
     let observed = {
         let _guard = state.agent_operations.acquire(agent_id).await;
@@ -451,13 +457,26 @@ async fn parent_inbox(
                 }
             }
         },
-        // A removed Agent, or one this backend never ran, has no inbox.
-        AgentRuntimeObservedV1::Unmanaged => Ok(None),
+        AgentRuntimeObservedV1::Unmanaged => match recorded_session {
+            Some(session) => session_inbox(state, session).await,
+            // A removed Agent, or one this backend never ran, has no inbox.
+            None => Ok(None),
+        },
         AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => Ok(None),
         AgentRuntimeObservedV1::Closed { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
             Err(PARENT_UNAVAILABLE.into())
         }
     }
+}
+
+/// A terminal Session's inbox, or `None` once the Session exited.
+async fn session_inbox(
+    state: &ServiceState,
+    session: &AgentSpawnParentV1,
+) -> Result<Option<ParentInbox>, BackendDispatchError> {
+    Ok(parent_session(state, session)
+        .await?
+        .map(ParentInbox::Session))
 }
 
 /// Opens the outcome as one Message in the parent Session's inbox, which
@@ -907,7 +926,9 @@ fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &s
             part(&session.session_id);
             part(&session.workspace_id);
         }
-        ChildParent::Agent(agent_id) => part(agent_id.as_str()),
+        // The Agent alone names the parent: a Session recorded beside it
+        // doesn't change the IDs a parent Agent's outcomes had.
+        ChildParent::Agent { agent_id, .. } => part(agent_id.as_str()),
     }
     part(marker);
     let digest = hash.finalize();
@@ -1325,7 +1346,10 @@ mod tests {
     #[test]
     fn a_parent_agent_gets_its_own_stable_ids_for_messages_and_queued_input() {
         let operation = OperationIdV1::new("operation-1").unwrap();
-        let agent = ChildParent::Agent(AgentIdV1::new("agent-coordinator").unwrap());
+        let agent = ChildParent::Agent {
+            agent_id: AgentIdV1::new("agent-coordinator").unwrap(),
+            session: None,
+        };
         let marker = "turn_completed:terminal:1";
         assert_eq!(
             interaction_id(&operation, &agent, marker),
@@ -1344,10 +1368,22 @@ mod tests {
             input,
             input_id(
                 &operation,
-                &ChildParent::Agent(AgentIdV1::new("agent-other").unwrap()),
+                &ChildParent::Agent {
+                    agent_id: AgentIdV1::new("agent-other").unwrap(),
+                    session: None,
+                },
                 marker
             )
         );
+        // A Session recorded beside the Agent keeps the Agent's IDs.
+        let with_session = ChildParent::Agent {
+            agent_id: AgentIdV1::new("agent-coordinator").unwrap(),
+            session: Some(AgentSpawnParentV1 {
+                session_id: "parent-session".into(),
+                workspace_id: "parent-workspace".into(),
+            }),
+        };
+        assert_eq!(input_id(&operation, &with_session, marker), input);
     }
 
     #[test]
@@ -1391,11 +1427,17 @@ mod tests {
         );
         assert_eq!(
             ChildParent::of(&request(None, Some(&agent))),
-            Some(ChildParent::Agent(agent.clone()))
+            Some(ChildParent::Agent {
+                agent_id: agent.clone(),
+                session: None,
+            })
         );
         assert_eq!(
-            ChildParent::of(&request(Some(session), Some(&agent))),
-            Some(ChildParent::Agent(agent))
+            ChildParent::of(&request(Some(session.clone()), Some(&agent))),
+            Some(ChildParent::Agent {
+                agent_id: agent,
+                session: Some(session),
+            })
         );
     }
 

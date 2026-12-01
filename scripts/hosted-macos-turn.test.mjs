@@ -1,8 +1,12 @@
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
   API_RESERVE,
+  isMainOrReleaseWork,
   MAX_WAIT_MS,
   nextHold,
   RECHECK_MS,
@@ -61,7 +65,25 @@ function holdFor({ dispatches = [], pushes = [], jobs = {}, settled = new Set() 
   return { hold, listed, read, settled };
 }
 
-describe("which push and dispatch runs a pull request's hosted macOS jobs yield to", () => {
+describe("main and release work", () => {
+  it("is a push to main, or a dispatch on main or a release tag", () => {
+    expect(isMainOrReleaseWork({ event: "push", refName: "main" })).toBe(true);
+    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "main" })).toBe(true);
+    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "v0.2.84" })).toBe(true);
+  });
+
+  it("leaves pull requests and dispatches on other branches to wait their turn", () => {
+    expect(isMainOrReleaseWork({ event: "pull_request", refName: "1108/merge" })).toBe(false);
+    // The checks the Dependabot jobs start on a Dependabot branch are pull request work.
+    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "dependabot/cargo/hmux/cargo-3b7c4cc83d" })).toBe(false);
+    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "agent/roadmap-836" })).toBe(false);
+    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "v0.2" })).toBe(false);
+    expect(isMainOrReleaseWork({ event: "push", refName: "v0.2.84" })).toBe(false);
+    expect(isMainOrReleaseWork({ event: "schedule", refName: "main" })).toBe(false);
+  });
+});
+
+describe("which main and release runs pull request work yields its hosted macOS jobs to", () => {
   it("holds for an unfinished release without reading its jobs or any push run", () => {
     for (const status of ["requested", "queued", "waiting", "in_progress"]) {
       const { hold, listed, read } = holdFor({ dispatches: [release(1, { status })] });
@@ -97,6 +119,15 @@ describe("which push and dispatch runs a pull request's hosted macOS jobs yield 
     expect(hold.reason).toBe("has hosted macOS jobs waiting for a runner");
   });
 
+  it("ignores dispatches on other branches, which wait their own turn", () => {
+    const { hold, read } = holdFor({
+      dispatches: [run(9, { event: "workflow_dispatch", head_branch: "dependabot/cargo/hmux/cargo-3b7c4cc83d" })],
+      jobs: { 9: [plan("completed"), mac("queued")] },
+    });
+    expect(hold).toBeNull();
+    expect(read).toEqual([]);
+  });
+
   it("lets pull requests go once every hosted macOS job has a runner, and never reads that run again", () => {
     // Linux and Windows jobs never hold the hosted macOS pool.
     const jobs = { 7: [plan("completed"), mac("in_progress"), mac("completed"), job("ubuntu-24.04", "queued")] };
@@ -129,7 +160,7 @@ function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], jobs = {} 
   const state = { remaining, dispatches, pushes, jobs, fail: null };
   const requested = [];
   const listing = (event) =>
-    `repos/${repository}/actions/runs?event=${event}&per_page=30&exclude_pull_requests=true`;
+    `repos/${repository}/actions/runs?event=${event}&per_page=50&exclude_pull_requests=true`;
   const api = (route) => {
     requested.push(route);
     if (state.fail) throw state.fail;
@@ -158,7 +189,7 @@ function fakeClock(onSleep = () => {}) {
 }
 
 describe("waiting for the hosted macOS turn", () => {
-  it("starts at once when no push or dispatch run needs hosted macOS runners", async () => {
+  it("starts at once when no main or release run needs hosted macOS runners", async () => {
     const github = fakeGitHub({ pushes: [run(1, { status: "completed" })] });
     const clock = fakeClock();
     const result = await waitForHostedMacosTurn({ api: github.api, repository, ...clock });
@@ -166,7 +197,7 @@ describe("waiting for the hosted macOS turn", () => {
     expect(clock.clock.sleeps).toEqual([]);
     expect(turnWarning(result)).toBeNull();
     expect(turnSummary(result)).toBe(
-      "### Hosted macOS turn\n\nNo push or dispatch run needed hosted macOS runners, so this pull request's jobs started at once.\n",
+      "### Hosted macOS turn\n\nNo main or release run needed hosted macOS runners, so this run's hosted macOS jobs started at once.\n",
     );
   });
 
@@ -208,7 +239,7 @@ describe("waiting for the hosted macOS turn", () => {
     expect(result.waitedMs).toBe(MAX_WAIT_MS);
     expect(clock.clock.sleeps).toEqual(Array(MAX_WAIT_MS / RECHECK_MS).fill(RECHECK_MS));
     expect(turnWarning(result)).toBe(
-      "Stopped waiting after 1h 30m. This pull request's hosted macOS jobs start now.",
+      "Stopped waiting after 1h 30m. This run's hosted macOS jobs start now.",
     );
     expect(turnSummary(result)).toContain("Waited 1h 30m while these runs went first:");
   });
@@ -220,7 +251,7 @@ describe("waiting for the hosted macOS turn", () => {
     expect(result).toMatchObject({ outcome: "budget", heldBy: [] });
     expect(github.requested).toEqual(["rate_limit"]);
     expect(turnWarning(result)).toBe(
-      `Stopped waiting early: ${API_RESERVE - 1} API requests remain this hour, and push and release runs need them. This pull request's hosted macOS jobs start now.`,
+      `Stopped waiting early: ${API_RESERVE - 1} API requests remain this hour, and main and release runs need them. This run's hosted macOS jobs start now.`,
     );
   });
 
@@ -233,14 +264,14 @@ describe("waiting for the hosted macOS turn", () => {
     expect(failed).toMatchObject({ outcome: "error", detail: "HTTP 502", waitedMs: RECHECK_MS });
     expect(failed.heldBy.map((hold) => hold.run.id)).toEqual([14]);
     expect(turnWarning(failed)).toBe(
-      "Stopped waiting early: HTTP 502. This pull request's hosted macOS jobs start now.",
+      "Stopped waiting early: HTTP 502. This run's hosted macOS jobs start now.",
     );
 
     const unreadable = fakeGitHub({ remaining: null });
     const result = await waitForHostedMacosTurn({ api: unreadable.api, repository, ...fakeClock() });
     expect(result).toMatchObject({ outcome: "error", detail: "the API budget is unreadable" });
     expect(turnSummary(result)).toBe(
-      "### Hosted macOS turn\n\nStopped waiting early: the API budget is unreadable. This pull request's hosted macOS jobs start now.\n",
+      "### Hosted macOS turn\n\nStopped waiting early: the API budget is unreadable. This run's hosted macOS jobs start now.\n",
     );
   });
 });
@@ -268,7 +299,7 @@ describe("hosted macOS turn wiring", () => {
   const onHostedMacos = (job) => runnerLabels(job).some((label) => /^macos-/i.test(label ?? ""));
   const macosJobs = (workflow) => Object.entries(workflow.jobs).filter(([, job]) => onHostedMacos(job));
 
-  it("waits only on pull requests, on Linux, read-only, longer than the script's bound", () => {
+  it("runs the script on Linux, read-only, longer than the script's bound", () => {
     const turn = workflows["hosted-macos-turn.yml"];
     expect(Object.keys(turn.on)).toEqual(["workflow_call"]);
     expect(turn.permissions).toEqual({ contents: "read" });
@@ -278,8 +309,9 @@ describe("hosted macOS turn wiring", () => {
     expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect(job.permissions).toEqual({ actions: "read", contents: "read" });
     expect(job["timeout-minutes"] * MINUTE).toBeGreaterThan(MAX_WAIT_MS);
+    // The script decides from its own run whether to wait, so no step is conditional.
     for (const step of job.steps) {
-      expect(step.if, step.name ?? step.uses).toBe("github.event_name == 'pull_request'");
+      expect(step.if, step.name ?? step.uses).toBeUndefined();
       if (step.uses) expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
     }
     expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
@@ -320,5 +352,40 @@ describe("hosted macOS turn wiring", () => {
       const stages = new Set(macosJobs(workflow).map(([, job]) => JSON.stringify([job.needs ?? []].flat().sort())));
       expect(stages.size, file).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("needs nothing but Node and the sparse scripts checkout", () => {
+    // The job installs no dependencies and checks out only scripts/.
+    const scripts = dirname(fileURLToPath(import.meta.url));
+    const seen = new Set();
+    const visit = (file) => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      expect(relative(scripts, file).startsWith(".."), file).toBe(false);
+      const source = readFileSync(file, "utf8");
+      for (const [, specifier] of source.matchAll(/^(?:import|export)\b[^;]*?\bfrom\s+"([^"]+)"/gms)) {
+        if (specifier.startsWith(".")) visit(resolve(dirname(file), specifier));
+        else expect(specifier, `${relative(scripts, file)} imports a package`).toMatch(/^node:/);
+      }
+    };
+    visit(resolve(scripts, "hosted-macos-turn.mjs"));
+    expect(seen.size).toBeGreaterThan(3);
+  });
+
+  it("ends at once, without any request, in main and release work", () => {
+    const script = fileURLToPath(new URL("./hosted-macos-turn.mjs", import.meta.url));
+    const start = (environment) =>
+      spawnSync(process.execPath, [script], {
+        encoding: "utf8",
+        // No gh on PATH: any API request would fail the run.
+        env: { PATH: "/nonexistent", GITHUB_REPOSITORY: repository, ...environment },
+      });
+    for (const [event, refName] of [["push", "main"], ["workflow_dispatch", "v0.2.84"]]) {
+      const result = start({ GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: refName });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(`This ${event} run on ${refName} is main or release work, so its hosted macOS jobs never wait.\n`);
+    }
+    // Pull request work without its run's identity is a wiring error.
+    expect(start({ GITHUB_EVENT_NAME: "pull_request" }).status).toBe(1);
   });
 });

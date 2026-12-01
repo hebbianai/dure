@@ -151,6 +151,11 @@ Started from a Chat agent's tool shell, where the chat runtime sets
 (`summary.parentAgent`, `parentAgent` in the Run list;
 `agent_spawn.parent_agent.v1`), and `dure wait --children` from the same shell
 finds those Runs.
+A backend with `agent_spawn.parent_claim.v1` records the parent Agent
+(`parentAgent`) beside its Session (`parent`) from its own bindings: the
+Session the Agent runs in now, even if the app hasn't shown a rehost yet, and
+for a pane's Session the one Agent bound to it. Child results then follow the
+Agent to its current Session.
 `--no-parent` starts an unlinked Run; `--parent AGENT` links it to another agent
 on the same backend by name, Agent ID or Session ID — a Chat agent by its Agent
 ID — and `--parent SESSION_ID --parent-workspace ID` needs no app. An explicit
@@ -1047,8 +1052,13 @@ backend resolves from the Session the CLI runs in, and the `--from` label apart
 from it. Like the header, neither is an authenticated identity. When that Agent sends the same title and text again before the
 target reads the first, the older copy stays in the inbox and the newest takes
 over its held wake; `dure wait --message` on the older one reports its wake as
-`superseded_by_repeat`. A label alone, or a send from outside an Agent's
-Session, never collapses messages. When the target finally takes a wake with
+`superseded_by_repeat`. For a status you keep updating, `dure send --track
+--replaces KEY` does the same for any text: the newest message with that KEY
+from the same Agent and label takes over the held wake of the older unread one,
+which stays in the inbox and reports `superseded_by_replacement`. KEY is up to
+64 characters; a backend that can't record it refuses the send before anything
+is sent. A label alone, or a send from outside an Agent's Session, never
+collapses or replaces messages. When the target finally takes a wake with
 five or more unread messages waiting, it gets one digest of them (how many,
 since when, from whom) instead of one wake per message; the messages stay in
 its inbox, and their held wakes count as written by that digest. `dure wait

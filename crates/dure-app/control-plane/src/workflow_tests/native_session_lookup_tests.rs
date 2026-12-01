@@ -9,6 +9,34 @@ pub(super) async fn seed_native_owner(
     session: &str,
     workspace: &str,
 ) {
+    let agent_id = seed_agent(state, agent).await;
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+            binding: SessionBindingRecordV1 {
+                agent_id,
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: session.into(),
+                provider_conversation_id: Some("conversation-1".into()),
+                credential_reference_id: None,
+                binding_generation: 1,
+                bound_at_ms: 3,
+            },
+            runtime_workspace_id: workspace.into(),
+            runner_principal: "runner".into(),
+            runner_instance: "instance".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host".into(),
+            terminal_epoch: format!("terminal-{agent}"),
+            updated_at_ms: 3,
+        })
+        .await
+        .unwrap();
+}
+
+/// Records a Claude Agent with no runtime binding.
+pub(super) async fn seed_agent(state: &ServiceState, agent: &str) -> AgentIdV1 {
     let project_id = ProjectIdV1::new("lookup-project").unwrap();
     let workspace_id = WorkspaceIdV1::new("lookup-workspace").unwrap();
     state
@@ -47,29 +75,7 @@ pub(super) async fn seed_native_owner(
         })
         .await
         .unwrap();
-    state
-        .store
-        .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
-            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
-            binding: SessionBindingRecordV1 {
-                agent_id,
-                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
-                session_id: session.into(),
-                provider_conversation_id: Some("conversation-1".into()),
-                credential_reference_id: None,
-                binding_generation: 1,
-                bound_at_ms: 3,
-            },
-            runtime_workspace_id: workspace.into(),
-            runner_principal: "runner".into(),
-            runner_instance: "instance".into(),
-            channel_epoch: "1".into(),
-            host_instance_id: "host".into(),
-            terminal_epoch: format!("terminal-{agent}"),
-            updated_at_ms: 3,
-        })
-        .await
-        .unwrap();
+    agent_id
 }
 
 async fn resolve(state: &Arc<ServiceState>, body: Value) -> Value {

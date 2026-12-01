@@ -155,7 +155,7 @@ impl StoreState {
     /// Records the held wakes of the backlog a written digest counted as
     /// triggered by it. Only held wakes change: a pending or claimed one may
     /// be on its way, a written one stays, and a superseded one already left
-    /// its wake to its repeat.
+    /// its wake to the newer Message.
     pub(super) fn cover_digested_wakes(
         &mut self,
         delivery_index: usize,

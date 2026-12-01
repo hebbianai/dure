@@ -13,6 +13,9 @@ mod store_validation;
 #[path = "interaction_vertical_slice/message_repeats.rs"]
 mod message_repeats;
 
+#[path = "interaction_vertical_slice/message_replacements.rs"]
+mod message_replacements;
+
 #[path = "interaction_vertical_slice/inbox_digest.rs"]
 mod inbox_digest;
 

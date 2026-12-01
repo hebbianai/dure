@@ -9,6 +9,7 @@ pub(super) fn sender(agent: Option<&str>, label: Option<&str>) -> Option<Interac
     Some(InteractionSender {
         agent: agent.map(|agent| reference(agent, SenderAgentRef::new)),
         label: label.map(Into::into),
+        replace_key: None,
     })
 }
 

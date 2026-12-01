@@ -86,6 +86,17 @@ function foldOfRow(key: string): string | undefined {
 	return row.closest("details")?.querySelector("summary")?.textContent?.trim();
 }
 
+/** What each of a row's lines says, its meta line split at its dots. */
+function rowWords(key: string, scope: ParentNode = document): string[] {
+	const row = Array.from(
+		scope.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
+	).find((candidate) => candidate.dataset.agentRowKey === key);
+	if (!row) throw new Error(`no row ${key}`);
+	return Array.from(row.querySelectorAll("span"))
+		.filter((span) => span.children.length === 0)
+		.flatMap((span) => (span.textContent ?? "").split(" · "));
+}
+
 function rowTitles(): string[] {
 	return Array.from(
 		document.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
@@ -161,6 +172,38 @@ describe("Work list", () => {
 		expect(within(app).getByText("Agent worker")).toBeTruthy();
 		expect(within(app).getByText("Agent helper")).toBeTruthy();
 		expect(useWorkViewStore.getState().depth).toBe("all");
+	});
+
+	it("names a project once: its heading's rows and a manager's rows do not repeat it, a flat list and another project's row do", () => {
+		useStore.setState({
+			agents: [...agents, agent("outsider", "p-api", "s-coordinator")],
+		});
+		render(<WorkPane />);
+		act(() =>
+			screen.getByRole("radio", { name: t("work.list.expandAll") }).click(),
+		);
+		const app = screen.getByRole("region", { name: "app" });
+		// Grouped by project, the heading says "app" for every row under it.
+		expect(rowWords("coordinator", app)).not.toContain("app");
+		expect(rowWords("worker", app)).not.toContain("app");
+		// A worker from another project under it still says which.
+		expect(rowWords("outsider", app)).toContain("api");
+		// Needs you is a flat list: each row says its project.
+		const needsYou = screen.getByRole("region", {
+			name: t("agents.nextUp.needsYou"),
+		});
+		expect(rowWords("helper", needsYou)).toContain("app");
+
+		// Ungrouped, a root says its project, and a row under a manager in the
+		// same project does not.
+		act(() =>
+			screen.getByRole("button", { name: t("work.list.byProject") }).click(),
+		);
+		expect(useWorkViewStore.getState().grouping).toBe("none");
+		const list = document.querySelector('[data-slot="work-list"]') as HTMLElement;
+		expect(rowWords("coordinator", list)).toContain("app");
+		expect(rowWords("worker", list)).not.toContain("app");
+		expect(rowWords("outsider", list)).toContain("api");
 	});
 
 	it("moves the selection with the arrow keys and selects only", () => {
