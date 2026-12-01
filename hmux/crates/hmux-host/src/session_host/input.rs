@@ -62,6 +62,26 @@ impl SessionHost {
             .map_err(SessionHostError::from)
     }
 
+    /// Records that a controller key that cannot insert text reached the
+    /// PTY, such as Ctrl+C or Delete. A line editor may have acted on it, so
+    /// a counted draft stops being resolvable until the person edits it
+    /// again. Returns the projection to publish when that took a held
+    /// draft's preview away.
+    pub fn record_controller_non_inserting_key(
+        &mut self,
+        expected_fence: &SessionFence,
+    ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay
+            .record_controller_non_inserting_key()
+            .map_err(SessionHostError::from)
+    }
+
     /// Records that the person's unsent input refused an agent prompt to the
     /// running conversation, so the pane and session listings can say how
     /// many prompts it holds and since when. Returns the projection to
@@ -217,6 +237,23 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         Ok(replay.attention_response_admitted(expected_attention_id))
+    }
+
+    /// Rechecks one draft resolution under the caller's serialized PTY
+    /// writer: the draft it names is current and counted, and no dialog
+    /// would take its keys.
+    pub fn draft_resolution_admitted(
+        &self,
+        expected_fence: &SessionFence,
+        expected_draft_revision: u64,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.draft_resolution_admitted(expected_draft_revision))
     }
 
     /// Observes whether the Host should wait for provider-event startup,

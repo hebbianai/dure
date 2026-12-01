@@ -37,6 +37,7 @@ pub(crate) struct WindowsTerminalSurface {
     agent_prompt_while_working: bool,
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
     attention_response_input: bool,
+    draft_resolution_input: bool,
 }
 
 impl WindowsTerminalSurface {
@@ -70,6 +71,10 @@ impl WindowsTerminalSurface {
             hmux_runtime_contract::terminal_attention_response_input_permitted(
                 selected_capabilities,
             );
+        let draft_resolution_input =
+            hmux_runtime_contract::terminal_draft_resolution_input_permitted(
+                selected_capabilities,
+            );
         let projection = host.attach_view_projection(fence)?;
         let mut surface = Self {
             projection,
@@ -84,6 +89,7 @@ impl WindowsTerminalSurface {
             agent_prompt_while_working,
             draft_guarded_input,
             attention_response_input,
+            draft_resolution_input,
         };
         let records = surface
             .capture(host, fence)?
@@ -163,6 +169,7 @@ impl WindowsTerminalSurface {
                 agent_prompt_while_working: self.agent_prompt_while_working,
                 draft_guarded_input: self.draft_guarded_input,
                 attention_response_input: self.attention_response_input,
+                draft_resolution_input: self.draft_resolution_input,
                 wheel: self.wheel,
                 default_colors: self.default_colors,
                 history_find: self.history_find,

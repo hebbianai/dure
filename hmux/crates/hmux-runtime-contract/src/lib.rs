@@ -260,6 +260,12 @@ pub const TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY: &str =
 /// input reached the PTY since it was raised. Records use the base minor.
 pub const TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY: &str =
     "terminal_attention_response_input_v1";
+/// Lets a writable structured surface resolve the person's unsent draft with
+/// a draft-resolution intent: one Enter, or one Backspace per character the
+/// Host counted, written as one PTY transaction and admitted only while that
+/// exact draft revision is current. It is person input, never an automated
+/// sender's. Records use the base minor.
+pub const TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY: &str = "terminal_draft_resolution_input_v1";
 /// Connection-local find over the terminal's retained history, hot and cold.
 /// The minor-7 find intent rides the ordered viewport stream and its answer
 /// rides the attachment's own viewport frames; other records keep their minor.
@@ -354,6 +360,7 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || requested(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
         || requested(TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
+        || requested(TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY)
         || requested(TERMINAL_HISTORY_FIND_CAPABILITY);
     binary == viewport
         && (!dependent || (binary && viewport))
@@ -421,11 +428,12 @@ pub fn terminal_default_colors_permitted(selected_capabilities: &[String]) -> bo
 
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 4] = [
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 5] = [
     TERMINAL_DEFAULT_COLORS_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
     TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
+    TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
 ];
 
 /// Whether a Host may select `capability` only for a Hello that also asks for
@@ -544,6 +552,16 @@ pub fn terminal_attention_response_input_permitted(selected_capabilities: &[Stri
     writable_surface_permits(
         selected_capabilities,
         TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
+    )
+}
+
+/// A draft resolution is a writable-surface operation; neither presentation
+/// nor the capability alone grants it.
+#[must_use]
+pub fn terminal_draft_resolution_input_permitted(selected_capabilities: &[String]) -> bool {
+    writable_surface_permits(
+        selected_capabilities,
+        TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
     )
 }
 
@@ -6231,6 +6249,34 @@ mod tests {
         }
         assert!(!terminal_capability_request_is_consistent(&[
             TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string(),
+        ]));
+    }
+
+    #[test]
+    fn draft_resolution_input_requires_a_complete_writable_surface() {
+        let complete = [
+            TERMINAL_STATE_BINARY_CAPABILITY,
+            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+            TERMINAL_INPUT_INTENT_CAPABILITY,
+            TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
+        ]
+        .map(str::to_string)
+        .to_vec();
+        assert!(terminal_capability_request_is_consistent(&complete));
+        assert!(terminal_draft_resolution_input_permitted(&complete));
+        assert!(terminal_capability_requires_input(
+            TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY
+        ));
+        for excluded in &complete {
+            let incomplete = complete
+                .iter()
+                .filter(|value| *value != excluded)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(!terminal_draft_resolution_input_permitted(&incomplete));
+        }
+        assert!(!terminal_capability_request_is_consistent(&[
+            TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY.to_string(),
         ]));
     }
 
