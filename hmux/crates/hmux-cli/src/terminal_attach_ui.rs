@@ -1,4 +1,4 @@
-use crate::output;
+use crate::{CliError, output};
 use std::io::{self, IsTerminal, Write};
 
 const SYNCHRONIZED_OUTPUT_BEGIN: &[u8] = b"\x1b[?2026h";
@@ -55,7 +55,7 @@ pub(crate) fn write_terminal_title(display_name: &str) -> Result<(), output::Std
         .filter(|character| !character.is_control())
         .take(24)
         .collect::<String>();
-    output::write(format_args!("\x1b]0;hmux name · {name}\x07"))?;
+    cli_print!("\x1b]0;hmux name · {name}\x07")?;
     output::flush()
 }
 
@@ -75,9 +75,39 @@ fn terminal_bytes_change_title(bytes: &[u8]) -> bool {
         .any(|window| matches!(window, b"\x1b]0;" | b"\x1b]2;"))
 }
 
+/// Only a foreground *attach* nests badly inside an existing Hmux session: two
+/// attach layers would fight over keystrokes, escape sequences (synchronized
+/// output, the `Ctrl-\ d` detach key) and canonical geometry. Detached creation
+/// (`hmux new`/`restore`/`upgrade` without `--foreground`) takes over no
+/// terminal, so it is safe to run from inside a session.
+fn should_refuse_nested_attach(inside_hmux_session: bool, foreground_attach: bool) -> bool {
+    inside_hmux_session && foreground_attach
+}
+
+pub(crate) fn refuse_nested_attach(foreground_attach: bool) -> Result<(), CliError> {
+    if should_refuse_nested_attach(std::env::var_os("HMUX").is_some(), foreground_attach) {
+        return Err(CliError(
+            "cannot attach from inside an Hmux session; detach first (Ctrl-\\ then d) or run from a terminal that is not inside a session".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_guard_blocks_only_foreground_attach() {
+        // Inside a session, a foreground attach nests badly and is refused.
+        assert!(should_refuse_nested_attach(true, true));
+        // Inside a session, detached creation (`hmux new`/`restore`/`upgrade`
+        // without `--foreground`) takes over no terminal, so it is allowed.
+        assert!(!should_refuse_nested_attach(true, false));
+        // Outside any session, nothing is refused.
+        assert!(!should_refuse_nested_attach(false, true));
+        assert!(!should_refuse_nested_attach(false, false));
+    }
 
     #[derive(Default)]
     struct RecordingWriter {

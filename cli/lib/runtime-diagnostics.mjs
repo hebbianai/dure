@@ -183,9 +183,26 @@ function inspectChannelLauncher(scriptPath, installation, environment) {
  * install while working perfectly in the repository and in tests. See #923.
  */
 export function cliPackageVersion(scriptPath) {
+  return scriptIdentity(scriptPath).metadata.packageVersion;
+}
+
+/**
+ * The verified launcher of this CLI's channel when it selects another build
+ * than the script running now, or null. A managed Session keeps the CLI it
+ * started with on its PATH; after an update, this launcher runs the current one.
+ */
+export function currentChannelLauncher(scriptPath, environment = process.env) {
+  if (!scriptPath) return null;
+  const { resolvedPath, metadata } = scriptIdentity(scriptPath);
+  const launcher = inspectChannelLauncher(resolvedPath, metadata.installation, environment);
+  return launcher && launcher.buildId !== metadata.buildId ? launcher : null;
+}
+
+/** The script a `dure` process runs, with symlinks resolved, and its build. */
+function scriptIdentity(scriptPath) {
   const absoluteScriptPath = absolutePath(scriptPath);
-  return identityMetadata(realpath(absoluteScriptPath) || absoluteScriptPath)
-    .packageVersion;
+  const resolvedPath = realpath(absoluteScriptPath) || absoluteScriptPath;
+  return { resolvedPath, metadata: identityMetadata(resolvedPath) };
 }
 
 export function inspectCliIdentity({
@@ -197,9 +214,7 @@ export function inspectCliIdentity({
   const safeInvokedAs = /^[A-Za-z0-9._-]{1,64}$/.test(invokedAs || "")
     ? invokedAs
     : "unknown";
-  const absoluteScriptPath = absolutePath(scriptPath);
-  const resolvedPath = realpath(absoluteScriptPath) || absoluteScriptPath;
-  const metadata = identityMetadata(resolvedPath);
+  const { resolvedPath, metadata } = scriptIdentity(scriptPath);
   const discovered = pathCommand("dure", environment);
   return {
     schemaVersion: 1,

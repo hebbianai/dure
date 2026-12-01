@@ -2,13 +2,13 @@ use prost::Message;
 use terminal_state_protocol::{
     AgentPromptInputIntent, DraftGuardedInputIntent, ExistingConversationPromptTarget,
     FreshAgentPromptTarget, InputFailed, InputFailureReason, InputIntent, InputReceipt,
-    InputWrittenToPty, KeyInputIntent, MAX_DRAFT_GUARDED_KEYS,
-    ProcessObservedFreshAgentPromptTarget, ResizeAppliedToTerminal, ResizeReceipt,
-    TerminalStateRecord, TextInputIntent, WheelAppliedToViewport, WheelReceipt, WheelWrittenToPty,
-    agent_prompt_input_intent, decode_record, encode_record, encode_record_for_minor, input_intent,
-    input_receipt, resize_receipt, terminal_state_record, validate_input_intent,
-    validate_input_receipt, validate_record, validate_resize_receipt, validate_wheel_receipt,
-    wheel_receipt,
+    InputWrittenToPty, KeyInputIntent, MAX_DRAFT_GUARDED_KEYS, MAX_HELD_MESSAGE_SENDER_BYTES,
+    MAX_HELD_MESSAGE_SENDERS, ProcessObservedFreshAgentPromptTarget, ResizeAppliedToTerminal,
+    ResizeReceipt, TerminalStateRecord, TextInputIntent, WheelAppliedToViewport, WheelReceipt,
+    WheelWrittenToPty, agent_prompt_input_intent, decode_record, encode_record,
+    encode_record_for_minor, input_intent, input_receipt, resize_receipt, terminal_state_record,
+    validate_input_intent, validate_input_receipt, validate_record, validate_resize_receipt,
+    validate_wheel_receipt, wheel_receipt,
 };
 
 const INPUT_RECEIPT_KIND: u8 = 10;
@@ -364,6 +364,7 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
                     expected_conversation_id: conversation.into(),
                     accepts_input_while_working: false,
                     limit_hold_until_unix_ms: 0,
+                    held_messages: None,
                 },
             )),
         })),
@@ -375,6 +376,92 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
     assert!(validate_input_intent(&prompt(1, "codex", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "codex", "")).is_err());
+}
+
+#[test]
+fn held_messages_name_a_few_bounded_senders_within_their_count() {
+    use terminal_state_protocol::{HeldMessages, HeldMessagesSender, held_messages_sender::Sender};
+    let sender = |sender, messages| HeldMessagesSender { sender, messages };
+    let prompt = |held: HeldMessages| InputIntent {
+        intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+            utf8: b"Dure inbox message".to_vec(),
+            admission_wait_ms: 0,
+            target: Some(agent_prompt_input_intent::Target::ExistingConversation(
+                ExistingConversationPromptTarget {
+                    expected_provider_id: "claude".into(),
+                    expected_conversation_id: "conversation-1".into(),
+                    held_messages: Some(held),
+                    ..ExistingConversationPromptTarget::default()
+                },
+            )),
+        })),
+    };
+    let lead = || sender(Some(Sender::AgentId("agent-lead".into())), 3);
+    let nightly = || sender(Some(Sender::Label("nightly".into())), 1);
+
+    validate_input_intent(&prompt(HeldMessages {
+        count: 6,
+        senders: vec![
+            lead(),
+            nightly(),
+            sender(None, 1),
+            sender(
+                Some(Sender::DecisionAnswer(
+                    terminal_state_protocol::HeldDecisionAnswer {},
+                )),
+                1,
+            ),
+        ],
+    }))
+    .unwrap();
+    validate_input_intent(&prompt(HeldMessages {
+        count: 9,
+        senders: vec![lead(); MAX_HELD_MESSAGE_SENDERS],
+    }))
+    .expect_err("five senders of three each are more than nine");
+    validate_input_intent(&prompt(HeldMessages {
+        count: 15,
+        senders: vec![lead(); MAX_HELD_MESSAGE_SENDERS],
+    }))
+    .unwrap();
+    for invalid in [
+        HeldMessages {
+            count: 18,
+            senders: vec![lead(); MAX_HELD_MESSAGE_SENDERS + 1],
+        },
+        HeldMessages {
+            count: 0,
+            senders: Vec::new(),
+        },
+        HeldMessages {
+            count: 2,
+            senders: vec![sender(None, 0)],
+        },
+        HeldMessages {
+            count: 1,
+            senders: vec![sender(Some(Sender::Label(String::new())), 1)],
+        },
+        HeldMessages {
+            count: 1,
+            senders: vec![sender(
+                Some(Sender::Label("x".repeat(MAX_HELD_MESSAGE_SENDER_BYTES + 1))),
+                1,
+            )],
+        },
+        HeldMessages {
+            count: 1,
+            senders: vec![sender(Some(Sender::Label("night\x1b[31m".into())), 1)],
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            validate_input_intent(&prompt(invalid.1)).is_err(),
+            "invalid case {}",
+            invalid.0
+        );
+    }
 }
 
 #[test]

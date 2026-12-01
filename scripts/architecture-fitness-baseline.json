@@ -47,7 +47,7 @@
   "godFileLines": {
     "cli/dure.mjs": 5189,
     "cli/lib/agent-spawn-query.mjs": 1658,
-    "cli/lib/local-backend.mjs": 1693,
+    "cli/lib/local-backend.mjs": 1613,
     "cli/lib/orchestration-integration.mjs": 1144,
     "cli/lib/session-query.mjs": 1154,
     "mobile/src/app.ts": 4978,

@@ -1772,6 +1772,7 @@ mod tests {
                     revision: 9,
                     preview: "fix the flaky test".into(),
                 }),
+                senders: Vec::new(),
             }),
             ..agent_runtime_state_projection(7)
         };

@@ -57,6 +57,7 @@ fn a_provider_limit_holds_an_agent_message_only_until_its_known_reset() {
             prompt.into(),
             &expected,
             resets_at,
+            None,
             Duration::from_secs(3),
         );
         wake.detach().unwrap();

@@ -646,6 +646,7 @@ dependencies = [
  "dure-app",
  "hmux-session-protocol",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

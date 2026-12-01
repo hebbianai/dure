@@ -231,7 +231,7 @@ pub(crate) fn run(args: PairOfflineArgs, json: bool) -> super::CommandResult {
     if json {
         // The code is omitted on purpose. `--json` output is piped and logged,
         // and a code in a log is the copy this design exists to prevent.
-        crate::output::writeln(format_args!(
+        cli_println!(
             "{}",
             serde_json::json!({
                 "device_id": device_id,
@@ -241,7 +241,7 @@ pub(crate) fn run(args: PairOfflineArgs, json: bool) -> super::CommandResult {
                 "failed": failures.iter().map(|(name, _)| name).collect::<Vec<_>>(),
                 "code_shown_on_terminal_only": true,
             })
-        ))?;
+        )?;
         return Ok(());
     }
 
@@ -252,32 +252,22 @@ pub(crate) fn run(args: PairOfflineArgs, json: bool) -> super::CommandResult {
             "the pairing payload does not fit a QR ({error}); pair fewer servers at once"
         ))
     })?;
-    crate::output::writeln(format_args!("{symbol}"))?;
-    crate::output::writeln(format_args!("  Code:  {code}"))?;
-    crate::output::writeln(format_args!(""))?;
-    crate::output::writeln(format_args!(
-        "  This code is shown only on this screen and is not stored anywhere."
-    ))?;
-    crate::output::writeln(format_args!(
-        "  Scan the QR code, then enter these 6 characters on your phone."
-    ))?;
-    crate::output::writeln(format_args!(""))?;
-    crate::output::writeln(format_args!(
-        "  Servers with installed keys: {}",
-        sealed_hosts.len()
-    ))?;
+    cli_println!("{symbol}")?;
+    cli_println!("  Code:  {code}")?;
+    cli_println!("")?;
+    cli_println!("  This code is shown only on this screen and is not stored anywhere.")?;
+    cli_println!("  Scan the QR code, then enter these 6 characters on your phone.")?;
+    cli_println!("")?;
+    cli_println!("  Servers with installed keys: {}", sealed_hosts.len())?;
     for host in &sealed_hosts {
-        crate::output::writeln(format_args!(
-            "    {} ({}@{})",
-            host.label, host.username, host.host
-        ))?;
+        cli_println!("    {} ({}@{})", host.label, host.username, host.host)?;
     }
     report_failures(&failures)?;
-    crate::output::writeln(format_args!(""))?;
-    crate::output::writeln(format_args!("  To revoke:  hmux pair revoke {device_id}"))?;
+    cli_println!("")?;
+    cli_println!("  To revoke:  hmux pair revoke {device_id}")?;
     if args.print_payload {
-        crate::output::writeln(format_args!(""))?;
-        crate::output::writeln(format_args!("  payload: {payload}"))?;
+        cli_println!("")?;
+        cli_println!("  payload: {payload}")?;
     }
     Ok(())
 }
@@ -300,10 +290,10 @@ fn report_failures(failures: &[(String, String)]) -> super::CommandResult {
     if failures.is_empty() {
         return Ok(());
     }
-    crate::output::writeln(format_args!(""))?;
-    crate::output::writeln(format_args!("  Unreachable servers: {}", failures.len()))?;
+    cli_println!("")?;
+    cli_println!("  Unreachable servers: {}", failures.len())?;
     for (name, detail) in failures {
-        crate::output::writeln(format_args!("    {name}: {detail}"))?;
+        cli_println!("    {name}: {detail}")?;
     }
     Ok(())
 }

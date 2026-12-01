@@ -25,6 +25,8 @@ import {
   resolveHmuxToolchainIdentity,
   selectBackendProfileForRequest,
 } from "../cli/lib/local-backend.mjs";
+import { localBackendErrorReport } from "../cli/lib/local-backend-error.mjs";
+import { selectLauncherVersion, writeLauncherVersion } from "./lib/dure-cli-launcher-test-fixture.mjs";
 
 const cleanups = [];
 const execFileAsync = promisify(execFile);
@@ -221,11 +223,41 @@ describe("older CLI joining a newer local backend", () => {
   });
 
   it.each([
-    [
-      { capabilities: CONTROL_PLANE_CAPABILITIES.slice(1) },
-      "backend_transport_capability_missing",
-    ],
+    [{ capabilities: CONTROL_PLANE_CAPABILITIES.slice(1) }, "backend_transport_capability_missing"],
     [{ protocol: { major: 2, minor: 0 } }, "backend_transport_protocol_incompatible"],
+  ])("says this CLI is older than a service that no longer serves it (%j)", async (options, cause) => {
+    const state = await fixture(options);
+    const before = readFileSync(state.descriptorPath);
+    const refusal = await state.select().catch((error) => error);
+    expect(refusal).toMatchObject({ code: "cli_older_than_backend", cause: { code: cause } });
+    expect(refusal.message).toContain("update Dure App, then run `dure install --global`");
+    expect(localBackendErrorReport(refusal)).toMatchObject({
+      status: "cli_update_required", action: { command: "dure install --global" },
+    });
+    expect(readFileSync(state.log, "utf8")).toBe("");
+    expect(readFileSync(state.descriptorPath)).toEqual(before);
+  });
+
+  it("names the channel's current CLI to a Session that kept an older one", async () => {
+    const state = await fixture({ capabilities: CONTROL_PLANE_CAPABILITIES.slice(1) });
+    const installRoot = join(state.root, "cli");
+    const pinned = writeLauncherVersion({ buildId: "0.1.4+old", executable: state.environment.DURE_HMUX_BIN, installRoot });
+    const current = writeLauncherVersion({ buildId: "0.1.4+new", executable: state.environment.DURE_HMUX_BIN, installRoot });
+    const { launcher } = selectLauncherVersion({ commandDirectory: join(state.root, "bin"), installRoot, versionRoot: current.versionRoot });
+    const refusal = await selectBackendProfileForRequest({
+      cliScriptPath: pinned.scriptPath, environment: state.environment,
+    }).catch((error) => error);
+    const currentCli = realpathSync(launcher);
+    expect(refusal).toMatchObject({ code: "cli_older_than_backend", currentCli });
+    expect(refusal.message).toBe("this dure CLI is older than the running Dure backend, which no longer " +
+      `serves it; run the current Dure CLI instead: ${currentCli}`);
+    expect(localBackendErrorReport(refusal)).toMatchObject({
+      status: "cli_update_required", retryable: false,
+      action: { label: "Use the current Dure CLI", command: currentCli },
+    });
+  });
+
+  it.each([
     [
       { reportedGeneration: "local-v1-22222222222222222222222222222222" },
       "backend_transport_generation_mismatch",
