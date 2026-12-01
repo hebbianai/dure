@@ -1,0 +1,571 @@
+//! Probes of one live process, read by pid when asked: cwd, argv, start time,
+//! CPU time, session id, descriptors and threads.
+
+use crate::ForegroundProcess;
+#[cfg(target_os = "linux")]
+use std::fs::{self, File};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::io;
+#[cfg(target_os = "linux")]
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const MAX_PROCESS_ARGUMENT_BYTES: usize = 1024 * 1024;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) fn process_session_id(pid: u32) -> io::Result<Option<u32>> {
+    let pid = libc::pid_t::try_from(pid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "process id is out of range"))?;
+    let session_id = unsafe { libc::getsid(pid) };
+    classify_process_session_id(if session_id < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(session_id)
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn classify_process_session_id(result: io::Result<libc::pid_t>) -> io::Result<Option<u32>> {
+    match result {
+        Ok(session_id) => u32::try_from(session_id)
+            .map(Some)
+            .map_err(|_| io::Error::other("process session id is out of range")),
+        // A process seen by `ps` can naturally disappear before `getsid`.
+        // It is no longer a live session member, so omitting that stale row
+        // keeps the census exact rather than poisoning every fresh snapshot.
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let result = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&mut info as *mut libc::proc_vnodepathinfo).cast(),
+            size,
+        )
+    };
+    if result != size {
+        return None;
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            info.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
+            libc::MAXPATHLEN as usize,
+        )
+    };
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+    (end > 0).then(|| PathBuf::from(OsStr::from_bytes(&bytes[..end])))
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[must_use]
+pub fn process_cwd(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+/// CPU time one live process has used, plus what its reaped descendants used.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub(crate) fn process_cpu_time(pid: u32) -> Option<Duration> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v1>::zeroed();
+    // SAFETY: proc_pid_rusage receives a V1-sized writable buffer and the
+    // record is read only after the kernel reports success.
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            libc::c_int::try_from(pid).ok()?,
+            libc::RUSAGE_INFO_V1,
+            usage.as_mut_ptr().cast::<libc::rusage_info_t>(),
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: the successful call above initialized the complete V1 record.
+    let usage = unsafe { usage.assume_init() };
+    let ticks = [
+        usage.ri_user_time,
+        usage.ri_system_time,
+        usage.ri_child_user_time,
+        usage.ri_child_system_time,
+    ]
+    .into_iter()
+    .fold(0_u128, |total, ticks| total + u128::from(ticks));
+    let (numerator, denominator) = mach_timebase()?;
+    // Rusage counters are Mach ticks; widen before scaling so a long-lived
+    // process cannot overflow mid-conversion.
+    let nanos = ticks * u128::from(numerator) / u128::from(denominator);
+    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
+}
+
+// libc deprecates its Mach bindings in favour of a separate crate; this is the
+// same system call, and its only use here.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn mach_timebase() -> Option<(u32, u32)> {
+    static TIMEBASE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: mach_timebase_info writes one correctly sized record.
+        let result = unsafe { libc::mach_timebase_info(&mut timebase) };
+        (result == 0 && timebase.numer != 0 && timebase.denom != 0)
+            .then_some((timebase.numer, timebase.denom))
+    })
+}
+
+/// CPU time one live process has used, plus what its reaped descendants used.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub(crate) fn process_cpu_time(pid: u32) -> Option<Duration> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let ticks = linux_stat_cpu_ticks(&stat)?;
+    // SAFETY: sysconf with _SC_CLK_TCK has no pointer arguments.
+    let ticks_per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|ticks| *ticks > 0)?;
+    let nanos = u128::from(ticks) * 1_000_000_000 / u128::from(ticks_per_second);
+    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
+}
+
+/// `utime + stime + cutime + cstime` from one `/proc/<pid>/stat` line.
+#[cfg(any(test, target_os = "linux"))]
+fn linux_stat_cpu_ticks(stat: &str) -> Option<u64> {
+    let fields = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .skip(11)
+        .take(4)
+        .map(|field| field.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if fields.len() != 4 {
+        return None;
+    }
+    fields
+        .into_iter()
+        .try_fold(0_u64, |total, ticks| total.checked_add(ticks))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[must_use]
+pub(crate) fn process_cpu_time(_pid: u32) -> Option<Duration> {
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn nul_separated_arguments(bytes: &[u8]) -> Option<Vec<String>> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|argument| !argument.is_empty())
+        .map(|argument| std::str::from_utf8(argument).ok().map(ToString::to_string))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_arguments(bytes: &[u8]) -> Option<Vec<String>> {
+    let argc_bytes = bytes.get(..std::mem::size_of::<libc::c_int>())?;
+    let argc = libc::c_int::from_ne_bytes(argc_bytes.try_into().ok()?);
+    let argc = usize::try_from(argc).ok()?;
+    let mut offset = std::mem::size_of::<libc::c_int>();
+
+    offset += bytes.get(offset..)?.iter().position(|byte| *byte == 0)? + 1;
+    while bytes.get(offset) == Some(&0) {
+        offset += 1;
+    }
+    let arguments = nul_separated_arguments(bytes.get(offset..)?)?;
+    (arguments.len() >= argc).then(|| arguments.into_iter().take(argc).collect())
+}
+
+/// Returns the exact OS argument vector for one live process. Callers use this
+/// only as corroborating runtime evidence; unavailable or non-UTF-8 arguments
+/// fail closed.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size = 0;
+    let size_result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size_result != 0 || size == 0 || size > MAX_PROCESS_ARGUMENT_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0_u8; size];
+    let read_result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            bytes.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read_result != 0 || size == 0 || size > bytes.len() {
+        return None;
+    }
+    bytes.truncate(size);
+    macos_process_arguments(&bytes)
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let mut bytes = Vec::new();
+    File::open(format!("/proc/{pid}/cmdline"))
+        .ok()?
+        .take(MAX_PROCESS_ARGUMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_PROCESS_ARGUMENT_BYTES {
+        return None;
+    }
+    nul_separated_arguments(&bytes)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[must_use]
+pub fn process_argv(_pid: u32) -> Option<Vec<String>> {
+    None
+}
+
+/// Read the exact argument vector for the sampled foreground process only
+/// while its PID still names the same OS process instance.
+#[must_use]
+pub fn foreground_process_argv(process: ForegroundProcess) -> Option<Vec<String>> {
+    if process_start_time(process.pid) != Some(process.start_time) {
+        return None;
+    }
+    let arguments = process_argv(process.pid)?;
+    (process_start_time(process.pid) == Some(process.start_time)).then_some(arguments)
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_name = stat.rsplit_once(')')?.1.trim_start();
+    after_name
+        .split_whitespace()
+        .nth(19)?
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value != 0)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[must_use]
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let result = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    if result != size {
+        return None;
+    }
+    info.pbi_start_tvsec
+        .checked_mul(1_000_000)?
+        .checked_add(info.pbi_start_tvusec)
+        .filter(|value| *value != 0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
+#[must_use]
+pub fn process_start_time(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// How many descriptors and threads one process holds. Either count is `None`
+/// when the OS does not report it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ProcessResources {
+    pub open_descriptors: Option<u32>,
+    pub threads: Option<u32>,
+}
+
+/// Reads both counts with `proc_pidinfo`, which needs no descriptor of its own,
+/// so it still answers for a process that has run out of them.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[must_use]
+pub fn process_resources(pid: u32) -> ProcessResources {
+    ProcessResources {
+        open_descriptors: macos_open_descriptors(pid),
+        threads: macos_threads(pid),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn macos_open_descriptors(pid: u32) -> Option<u32> {
+    const ENTRY: usize = std::mem::size_of::<libc::proc_fdinfo>();
+    // Without a buffer the call reports the size of the descriptor table, which
+    // bounds the open descriptors. Leave room for descriptors opened meanwhile.
+    let table = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDLISTFDS,
+            0,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let capacity = usize::try_from(table).ok().filter(|bytes| *bytes > 0)? / ENTRY + 16;
+    let mut entries = vec![
+        libc::proc_fdinfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        capacity
+    ];
+    let filled = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDLISTFDS,
+            0,
+            entries.as_mut_ptr().cast(),
+            libc::c_int::try_from(capacity * ENTRY).ok()?,
+        )
+    };
+    u32::try_from(usize::try_from(filled).ok().filter(|bytes| *bytes > 0)? / ENTRY).ok()
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn macos_threads(pid: u32) -> Option<u32> {
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    let result = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast(),
+            size,
+        )
+    };
+    (result == size)
+        .then(|| u32::try_from(info.pti_threadnum).ok())
+        .flatten()
+}
+
+/// Reads both counts from `/proc`. Reading needs a descriptor, so a process
+/// that has run out of them gets `None` for itself.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_resources(pid: u32) -> ProcessResources {
+    let open_descriptors = fs::read_dir(format!("/proc/{pid}/fd"))
+        .ok()
+        .and_then(|entries| u32::try_from(entries.count()).ok())
+        // The listing includes the descriptor that reads it.
+        .map(|count| {
+            if pid == std::process::id() {
+                count.saturating_sub(1)
+            } else {
+                count
+            }
+        });
+    let threads = fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("Threads:"))
+                .and_then(|value| value.trim().parse().ok())
+        });
+    ProcessResources {
+        open_descriptors,
+        threads,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
+#[must_use]
+pub fn process_resources(_pid: u32) -> ProcessResources {
+    ProcessResources::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use std::fs::{self, File};
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use std::thread;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use std::time::Instant;
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn darwin_process_session_lookup_distinguishes_disappearance_from_observation_failure() {
+        assert_eq!(
+            classify_process_session_id(Err(io::Error::from_raw_os_error(libc::ESRCH))).unwrap(),
+            None
+        );
+        let error = classify_process_session_id(Err(io::Error::from_raw_os_error(libc::EPERM)))
+            .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[test]
+    fn linux_stat_cpu_ticks_add_own_and_reaped_child_time() {
+        // The command name may contain spaces and parentheses; fields are
+        // counted after its closing parenthesis.
+        let stat = "4242 (node (worker) x) S 1 4242 4242 0 -1 4194560 100 0 0 0 \
+                    250 50 1000 200 20 0 9 0 123456 1000000 100";
+        assert_eq!(linux_stat_cpu_ticks(stat), Some(1_500));
+        assert_eq!(linux_stat_cpu_ticks("4242 (sh) S 1 2 3"), None);
+        assert_eq!(
+            linux_stat_cpu_ticks("4242 (sh) S 1 2 3 0 -1 0 0 0 0 0 1 x 0 0 20"),
+            None
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn current_process_cpu_time_grows_with_work() {
+        let pid = std::process::id();
+        let before = process_cpu_time(pid).unwrap();
+        let started = Instant::now();
+        let mut spin = 0_u64;
+        while started.elapsed() < Duration::from_millis(200) {
+            spin = std::hint::black_box(spin.wrapping_add(1));
+        }
+        assert!(process_cpu_time(pid).unwrap() > before);
+        assert_eq!(process_cpu_time(0), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn process_cpu_time_agrees_with_the_kernel_rusage_of_this_process() {
+        fn rusage_time(who: libc::c_int) -> Duration {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: getrusage writes one rusage record for a valid `who`.
+            assert_eq!(unsafe { libc::getrusage(who, usage.as_mut_ptr()) }, 0);
+            // SAFETY: the successful call above initialized the record.
+            let usage = unsafe { usage.assume_init() };
+            [usage.ru_utime, usage.ru_stime]
+                .into_iter()
+                .map(|time| {
+                    Duration::from_secs(time.tv_sec as u64)
+                        + Duration::from_micros(time.tv_usec as u64)
+                })
+                .sum()
+        }
+        // An independent, microsecond-unit source read between two of ours.
+        // Native counters in the wrong unit (Mach ticks on Apple silicon are
+        // about 42 ns) would be off by an order of magnitude, which shows once
+        // the process has used well over the tolerance.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut spin = 0_u64;
+        while rusage_time(libc::RUSAGE_SELF) < Duration::from_millis(300)
+            && Instant::now() < deadline
+        {
+            spin = std::hint::black_box(spin.wrapping_add(1));
+        }
+        let pid = std::process::id();
+        let before = process_cpu_time(pid).unwrap();
+        let kernel = rusage_time(libc::RUSAGE_SELF) + rusage_time(libc::RUSAGE_CHILDREN);
+        let after = process_cpu_time(pid).unwrap();
+        let tolerance = Duration::from_millis(50);
+        assert!(before <= kernel + tolerance, "{before:?} > {kernel:?}");
+        assert!(kernel <= after + tolerance, "{kernel:?} > {after:?}");
+    }
+
+    #[test]
+    fn current_process_has_a_stable_nonzero_start_time() {
+        let pid = std::process::id();
+        let first = process_start_time(pid).unwrap();
+        assert_ne!(first, 0);
+        assert_eq!(process_start_time(pid), Some(first));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn current_process_resources_count_held_descriptors_and_threads() {
+        let files: Vec<File> = (0..64).map(|_| File::open("/dev/null").unwrap()).collect();
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let worker = thread::spawn(move || parked.recv());
+
+        let resources = process_resources(std::process::id());
+        assert!(resources.open_descriptors.unwrap() >= 64, "{resources:?}");
+        assert!(resources.threads.unwrap() >= 2, "{resources:?}");
+        drop(release);
+        worker.join().unwrap().unwrap_err();
+        drop(files);
+    }
+
+    #[test]
+    fn resources_of_an_exited_process_are_unknown() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert_eq!(process_resources(pid), ProcessResources::default());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn current_process_cwd_matches_the_os_projection() {
+        let expected = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let observed = fs::canonicalize(process_cwd(std::process::id()).unwrap()).unwrap();
+        assert_eq!(observed, expected);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn current_process_arguments_match_the_test_binary() {
+        let arguments = process_argv(std::process::id()).unwrap();
+        assert!(!arguments.is_empty());
+        assert!(arguments[0].contains("hebbian_process_sampler"));
+    }
+
+    #[test]
+    fn nul_separated_arguments_reject_non_utf8_input() {
+        assert_eq!(
+            nul_separated_arguments(b"codex\0resume\0thread\0"),
+            Some(vec!["codex".into(), "resume".into(), "thread".into()])
+        );
+        assert_eq!(nul_separated_arguments(b"codex\0\xff\0"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_arguments_stop_at_argc_before_the_environment() {
+        let mut bytes = (3_i32).to_ne_bytes().to_vec();
+        bytes.extend_from_slice(b"/bin/codex\0\0codex\0resume\0thread\0SPOOFED=resume\0");
+        assert_eq!(
+            macos_process_arguments(&bytes),
+            Some(vec!["codex".into(), "resume".into(), "thread".into()])
+        );
+    }
+}
