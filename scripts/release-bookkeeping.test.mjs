@@ -18,6 +18,7 @@ import {
 } from "./lib/release-bookkeeping.mjs";
 import {
 	RELEASE_CANDIDATE_FILES,
+	RELEASE_CARGO_INVENTORY_PATH,
 	RELEASE_CARGO_WORKSPACES,
 } from "./lib/release-candidate.mjs";
 import { VERSION_FILES, writeVersion } from "./lib/release-version.mjs";
@@ -35,7 +36,61 @@ const git = (root, ...args) =>
 		env: withoutLocalGitOverrides(),
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim();
-function fixture({ corrupt = false } = {}) {
+// #1161 renamed this crate on main after v0.2.87's source was cut.
+const RENAMED_AFTER_TAG = { "terminal-core-ghostty": "terminal-core-ghostty-proof" };
+const renamedWorkspaces = (names) =>
+	RELEASE_CARGO_WORKSPACES.map((workspace) => ({
+		...workspace,
+		versionedPackages: workspace.versionedPackages.map(
+			(name) => names[name] ?? name,
+		),
+	}));
+// Tags through v0.2.87 declared the inventory as a literal in this module.
+const legacyInventoryModule = (workspaces) =>
+	'import { execFileSync } from "node:child_process";\n\n' +
+	"export const RELEASE_CARGO_WORKSPACES = [\n" +
+	workspaces
+		.map(
+			({ manifestPath, lockPath, versionedPackages }) =>
+				`  {\n    manifestPath: "${manifestPath}",\n    lockPath: "${lockPath}",\n` +
+				`    versionedPackages: [\n${versionedPackages.map((name) => `      "${name}",\n`).join("")}    ],\n  },\n`,
+		)
+		.join("") +
+	"];\n\nexport const RELEASE_CANDIDATE_FILES = [];\n";
+const inventoryFiles = {
+	json: (workspaces) => [
+		RELEASE_CARGO_INVENTORY_PATH,
+		JSON.stringify(workspaces, null, 2),
+	],
+	legacy: (workspaces) => [
+		"scripts/lib/release-candidate.mjs",
+		legacyInventoryModule(workspaces),
+	],
+	none: () => [],
+};
+function writeCargoInventory(root, workspaces, inventory) {
+	const [path, body] = inventoryFiles[inventory](workspaces);
+	if (path) {
+		mkdirSync(dirname(join(root, path)), { recursive: true });
+		writeFileSync(join(root, path), body);
+	}
+	for (const { lockPath, versionedPackages } of workspaces) {
+		mkdirSync(dirname(join(root, lockPath)), { recursive: true });
+		writeFileSync(
+			join(root, lockPath),
+			"version = 4\n" +
+				versionedPackages
+					.map(
+						(name) =>
+							'\n[[package]]\nname = "' + name + '"\nversion = "0.2.4"\n',
+					)
+					.join(""),
+		);
+	}
+}
+/** `renamed` maps main's crate names to the names the tag's source used, and
+ * `inventory` picks how that source declares its Cargo inventory. */
+function fixture({ corrupt = false, renamed = {}, inventory = "json" } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "bookkeeping-"));
 	roots.push(root);
 	git(root, "init", "-b", "main");
@@ -52,19 +107,7 @@ function fixture({ corrupt = false } = {}) {
 		mkdirSync(dirname(join(root, file.path)), { recursive: true });
 		writeFileSync(join(root, file.path), body);
 	}
-	for (const { lockPath, versionedPackages } of RELEASE_CARGO_WORKSPACES) {
-		mkdirSync(dirname(join(root, lockPath)), { recursive: true });
-		writeFileSync(
-			join(root, lockPath),
-			"version = 4\n" +
-				versionedPackages
-					.map(
-						(name) =>
-							'\n[[package]]\nname = "' + name + '"\nversion = "0.2.4"\n',
-					)
-					.join(""),
-		);
-	}
+	writeCargoInventory(root, renamedWorkspaces(renamed), inventory);
 	git(root, "add", ".");
 	git(root, "commit", "-m", "source");
 	const parent = git(root, "rev-parse", "HEAD");
@@ -92,6 +135,7 @@ function fixture({ corrupt = false } = {}) {
 		join(root, "package.json"),
 		'{"version":"0.2.4","name":"NEWER MAIN"}\n',
 	);
+	writeCargoInventory(root, RELEASE_CARGO_WORKSPACES, "json");
 	git(root, "add", ".");
 	git(root, "commit", "-m", "newer product changes");
 	return { root, tag: "v0.2.5", tagSha };
@@ -119,6 +163,26 @@ test("refuses a tag containing even one non-version byte and never adopts that f
 		"release_bookkeeping_tag_body_changed",
 	);
 	expect(git(input.root, "status", "--porcelain")).toBe("");
+});
+
+test.each(["json", "legacy"])(
+	"validates the tag with the crate inventory its %s source declares after main renamed a crate",
+	(inventory) => {
+		const input = fixture({ renamed: RENAMED_AFTER_TAG, inventory });
+		const plan = planReleaseBookkeeping(input);
+		expect(plan.files.map((file) => file.path)).toContain("hmux/Cargo.lock");
+		applyReleaseBookkeeping(plan);
+		const lock = readFileSync(join(input.root, "hmux/Cargo.lock"), "utf8");
+		expect(lock).toContain('name = "terminal-core-ghostty"\nversion = "0.2.5"');
+		expect(lock).not.toContain("terminal-core-ghostty-proof");
+	},
+);
+
+test("refuses a tag whose source declares no crate inventory", () => {
+	const input = fixture({ inventory: "none" });
+	expect(() => planReleaseBookkeeping(input)).toThrow(
+		"release_cargo_inventory_missing",
+	);
 });
 
 test("refuses a mismatched immutable SHA", () => {
