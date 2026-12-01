@@ -32,11 +32,8 @@ import {
   exchangeSshBackendRequest,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
-import {
-  localBackendErrorReport,
-  readOwnerFile,
-  replaceOwnerStateFile,
-} from "./local-backend.mjs";
+import { readOwnerFile, replaceOwnerStateFile } from "./local-backend.mjs";
+import { localBackendErrorReport } from "./local-backend-error.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";

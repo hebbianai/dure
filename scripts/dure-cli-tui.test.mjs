@@ -19,7 +19,7 @@ import {
   runSessionTui,
   TUI_HELP,
 } from "../cli/lib/session-tui.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 

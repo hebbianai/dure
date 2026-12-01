@@ -5,6 +5,7 @@ import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
+import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { sessionExitedError } from "./send-target-exited.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
@@ -69,9 +70,10 @@ function senderClaim(backend, { session, label, replaceKey } = {}) {
 
 /** The file retains only the exact read authority, never a second delivery state machine. */
 export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
+  requireSendBackend(backend);
   // A sender that asked to replace must never believe it did: an older
   // backend would keep both messages' wakes.
-  if (sender?.replaceKey !== undefined && !backend?.error && !advertises(backend, MESSAGE_REPLACE_KEY_CAPABILITY)) {
+  if (sender?.replaceKey !== undefined && !advertises(backend, MESSAGE_REPLACE_KEY_CAPABILITY)) {
     throw Object.assign(new Error("The backend does not record replace keys, so --replaces cannot take effect. Update Dure where the backend runs, or send without --replaces. Nothing was sent."), { code: "dure_send_replace_key_unsupported" });
   }
   const report = await querySession({ action: "show", ...target, backend, hmuxCommand });

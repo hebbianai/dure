@@ -2,6 +2,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { recordedSendDelivery, sendTargetDelivery } from "../cli/lib/send-delivery.mjs";
+import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
+import { requireSendBackend } from "../cli/lib/send-backend-refusal.mjs";
+
+/** The refusal a send gets when its backend selection failed with `error`. */
+function backendRefusal(error) {
+  try {
+    requireSendBackend({ error });
+  } catch (refusal) {
+    return refusal;
+  }
+  throw new Error("requireSendBackend accepted a failed selection");
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -92,6 +105,17 @@ describe("dure send to an Agent whose Run chose inbox delivery", () => {
     await runSendCommand(["worker", "hello"], c);
     expect(c.failures).toEqual(["Could not read how worker takes dure send input: its backend is unavailable " +
       "(backend_transport_unavailable). Nothing was sent. Retry, or send with --track."]);
+    nothingSent(c);
+  });
+
+  it("states a backend that cannot be used once, without pointing at --track", async () => {
+    quiet();
+    const refusal = backendRefusal(new LocalBackendError("cli_older_than_backend", { currentCli: "/install/launcher/dure.mjs" }));
+    const c = collaborators({ sendDelivery: vi.fn(async () => { throw refusal; }) });
+    await runSendCommand(["worker", "hello"], c);
+    expect(c.failures).toEqual(["The backend cannot be used (cli_older_than_backend): this dure CLI is older than the " +
+      "running Dure backend, which no longer serves it; run the current Dure CLI instead: /install/launcher/dure.mjs. " +
+      "Nothing was sent."]);
     nothingSent(c);
   });
 
@@ -205,8 +229,15 @@ describe("reading a target's send delivery from its Run records", () => {
       expect(await sendTargetDelivery({ target: agent, backend: { error: { code } } })).toBeNull();
     });
 
+  it("refuses a backend that cannot be used with the selection's own failure", async () => {
+    const error = new BackendProfileError("backend_profiles_config_unsafe");
+    await expect(sendTargetDelivery({ target: agent, backend: { error } })).rejects.toMatchObject({
+      code: "dure_send_backend_unavailable", cause: error,
+      message: `The backend cannot be used (backend_profiles_config_unsafe): ${error.message}. Nothing was sent.`,
+    });
+  });
+
   it.each([
-    ["an unavailable backend", { backend: { error: { code: "backend_profiles_config_unsafe" } } }, "its backend is unavailable"],
     ["a failed request", backend({ error: Object.assign(new Error("down"), { code: "backend_transport_timeout" }) }),
       "its backend did not answer (backend_transport_timeout)"],
     ["an unknown delivery", backend({ runs: [run({ sendDelivery: "pigeon" })] }), "does not know (pigeon); update Dure"],
