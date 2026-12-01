@@ -92,7 +92,6 @@ export const usage: Record<string, string> = {
 	"usage.tokens.last24hWithAgents": "24時間のトークン: {total} ・作業中のエージェント {n} 個",
 	"usage.tokens.last24hWithWorking": "24h {total} · 作業中 {n}",
 	"usage.window.fiveHour": "5時間",
-	"usage.window.fiveHourAllModels": "5時間 · 全モデル",
 	"usage.window.weekly": "週間",
 	"usage.window.weeklyAllModels": "週間 · 全モデル",
 	"usage.credits.remaining": "ワークスペースのクレジット: {balance}",

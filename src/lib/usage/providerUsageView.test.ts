@@ -239,6 +239,7 @@ describe("claudeUsageView limits and metrics", () => {
 				label: `${t("usage.window.weekly")} · Fable 5.1`,
 				value: "97%",
 				pct: 97,
+				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1d 2h" }),
 			},
 		]);
@@ -390,7 +391,7 @@ describe("codexUsageView notices", () => {
 });
 
 describe("codexUsageView limits", () => {
-	it("shows the general budget's weekly window beside each model's own limit", () => {
+	it("shows the general budget's 5-hour and weekly windows beside each model's own limit", () => {
 		const view = codex(
 			report({
 				codex: usage({
@@ -414,30 +415,69 @@ describe("codexUsageView limits", () => {
 		expect(view.pct).toBe(77);
 		expect(view.limits).toEqual([
 			{
-				id: "codex",
+				id: "codex-5h",
+				kind: "general",
+				label: t("usage.limit.fiveHour"),
+				value: "12%",
+				pct: 12,
+				reached: false,
+				reset: t("usage.reset.standalone", { reset: "1h" }),
+			},
+			{
+				id: "codex-weekly",
 				kind: "general",
 				label: t("usage.window.weeklyAllModels"),
 				value: "34%",
 				pct: 34,
+				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1d" }),
 			},
+			// A model's budget stays one row: its weekly window.
 			{
 				id: "codex_bengalfox",
 				kind: "model",
 				label: `${t("usage.window.weekly")} · GPT-5.3-Codex-Spark`,
 				value: "81%",
 				pct: 81,
+				reached: false,
 				reset: t("usage.reset.standalone", { reset: "2d" }),
 			},
 		]);
 	});
 
-	it("falls back to the 5-hour window without a weekly one", () => {
+	it("shows the 5-hour row alone without a weekly window", () => {
 		const view = codex(
 			report({ codex: usage({ usedPercent: 12, resetsAt: NOW + 3600 }) }),
 		);
 		expect(view.limits.map(({ label, value }) => ({ label, value }))).toEqual([
-			{ label: t("usage.window.fiveHourAllModels"), value: "12%" },
+			{ label: t("usage.limit.fiveHour"), value: "12%" },
+		]);
+	});
+
+	it("marks only a used-up limit as reached", () => {
+		const view = codex(
+			report({
+				codex: usage({
+					usedPercent: 100,
+					usedPercentWeekly: 99.6,
+					rateLimits: [
+						{
+							limitId: "codex_spark",
+							limitName: "Spark",
+							usedPercent: 120,
+							usedPercentWeekly: null,
+							resetsAt: null,
+							weeklyResetsAt: null,
+						},
+					],
+				}),
+			}),
+		);
+		expect(view.limits.map(({ id, value, reached }) => ({ id, value, reached }))).toEqual([
+			{ id: "codex-5h", value: "100%", reached: true },
+			// Rounds to 100% on screen but still has budget left.
+			{ id: "codex-weekly", value: "100%", reached: false },
+			{ id: "codex_spark", value: "120%", reached: true },
 		]);
 	});
 

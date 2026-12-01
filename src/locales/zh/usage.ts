@@ -92,7 +92,6 @@ export const usage: Record<string, string> = {
 	"usage.tokens.last24hWithAgents": "24 小时 Token：{total} · {n} 个代理正在工作",
 	"usage.tokens.last24hWithWorking": "24h {total} · 工作中 {n}",
 	"usage.window.fiveHour": "5 小时",
-	"usage.window.fiveHourAllModels": "5 小时 · 所有模型",
 	"usage.window.weekly": "每周",
 	"usage.window.weeklyAllModels": "每周 · 所有模型",
 	"usage.credits.remaining": "工作区积分：{balance}",

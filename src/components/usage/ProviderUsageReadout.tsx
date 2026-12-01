@@ -104,15 +104,17 @@ function Limit({ provider, limit }: { provider: Provider; limit: UsageLimitRow }
 			</div>
 			<div className="h-usage-popover-track px-2">
 				<div className="h-0.75 w-full overflow-hidden rounded-full bg-border">
-					{limit.pct != null && (
-						<div
-							data-slot="usage-popover-limit-value"
-							className="h-full rounded-full bg-foreground transition-[width]"
-							style={{
-								width: `${Math.min(100, Math.max(0, limit.pct))}%`,
-							}}
-						/>
-					)}
+					<div
+						data-slot="usage-popover-limit-value"
+						data-reached={limit.reached || undefined}
+						className={cn(
+							"h-full rounded-full transition-[width]",
+							limit.reached ? "bg-status-error" : "bg-foreground",
+						)}
+						style={{
+							width: `${Math.min(100, Math.max(0, limit.pct))}%`,
+						}}
+					/>
 				</div>
 			</div>
 		</div>

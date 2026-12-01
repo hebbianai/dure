@@ -166,10 +166,10 @@ describe("StatsPage", () => {
     expect(screen.queryByRole("button", { name: t("usage.collector.install") })).toBeNull();
   });
 
-  it("shows Codex's limit rows and notices from the shared view", async () => {
+  it("shows Codex's 5-hour and weekly rows and notices from the shared view", async () => {
     usageRecentMock.mockResolvedValue({
       claude: providerUsage(),
-      codex: providerUsage({ usedPercent: 12 }),
+      codex: providerUsage({ usedPercent: 100, usedPercentWeekly: 34 }),
       claudeAccounts: [],
       codexAccounts: [],
     });
@@ -178,8 +178,13 @@ describe("StatsPage", () => {
 
     await selectScope("Codex");
 
-    expect(await screen.findByText(t("usage.window.fiveHourAllModels"))).toBeTruthy();
-    expect(screen.getByText("12%")).toBeTruthy();
+    expect(await screen.findByText(t("usage.limit.fiveHour"))).toBeTruthy();
+    expect(screen.getByText(t("usage.window.weeklyAllModels"))).toBeTruthy();
+    // Only the used-up 5-hour budget wears the danger colour.
+    const bars = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="usage-popover-limit-value"]'),
+    );
+    expect(bars.map((bar) => bar.dataset.reached ?? null)).toEqual(["true", null]);
     expect(screen.getByText(t("usage.source.sessionRecord"))).toBeTruthy();
     expect(screen.getByText(t("usage.attribution.noneTotal"))).toBeTruthy();
   });

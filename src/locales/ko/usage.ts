@@ -92,7 +92,6 @@ export const usage: Record<string, string> = {
 	"usage.tokens.last24hWithAgents": "24h 토큰: {total} · 작업 중 에이전트 {n}개",
 	"usage.tokens.last24hWithWorking": "24h {total} · 작업 중 {n}",
 	"usage.window.fiveHour": "5시간",
-	"usage.window.fiveHourAllModels": "5시간 · 전체 모델",
 	"usage.window.weekly": "주간",
 	"usage.window.weeklyAllModels": "주간 · 전체 모델",
 	"usage.credits.remaining": "워크스페이스 크레딧 {balance}",

@@ -640,6 +640,8 @@ describe("UsageBadge", () => {
 
 		expect(await screen.findByText("주간 · 전체 모델")).toBeTruthy();
 		expect(screen.getByText("주간 · GPT-5.3-Codex-Spark")).toBeTruthy();
+		// The general budget shows its 5-hour row beside the weekly one.
+		expect(screen.getByText("12%")).toBeTruthy();
 		expect(screen.getByText("34%")).toBeTruthy();
 		const modelLimits = document.querySelectorAll(
 			'[data-slot="codex-model-limit"]',

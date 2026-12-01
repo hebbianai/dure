@@ -206,6 +206,12 @@ export function codexModelMeters(u: ProviderUsage, nowSec: number): NamedLimitMe
     .filter((limit) => limit.pct != null);
 }
 
+/** A limit used up to its budget: the provider stops the account, or bills
+ *  credits instead. */
+export function limitReached(pct: number | null | undefined): boolean {
+  return pct != null && pct >= 100;
+}
+
 /** The fullest of several meters, for a headline that must not hide a limit
  *  that is closer to running out; null when none has a reading. */
 export function highestPct(meters: readonly CodexMeter[]): number | null {

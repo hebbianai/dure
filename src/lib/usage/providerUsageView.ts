@@ -37,18 +37,21 @@ import {
 	fmtReset,
 	fmtTokens,
 	highestPct,
+	limitReached,
 	type NamedLimitMeter,
 	type ProviderUsage,
 } from "@/lib/usage/usageMeter";
 
 /** One limit with its use bar. `kind` says whether it is the provider's
- * general budget or a separate one, such as one model's own. */
+ * general budget or a separate one, such as one model's own; `reached` says
+ * it is used up, the one state its bar shows in the danger colour. */
 export interface UsageLimitRow {
 	id: string;
 	kind: "general" | "model";
 	label: string;
 	value: string;
-	pct: number | null;
+	pct: number;
+	reached: boolean;
 	reset: string | null;
 }
 
@@ -78,8 +81,6 @@ interface UsageViewInput {
 	nowSec: number;
 }
 
-const pctValue = (pct: number) => `${Math.round(pct)}%`;
-
 const resetIn = (duration: string | null) =>
 	usageResetLabel(usageDurationLabel(duration));
 
@@ -89,20 +90,65 @@ const withInlineReset = (line: string, reset: string | null) =>
 const presentNotices = (notices: readonly (string | null)[]) =>
 	notices.filter((notice): notice is string => notice != null);
 
+function limitRow(
+	row: Pick<UsageLimitRow, "id" | "kind" | "label" | "pct" | "reset">,
+): UsageLimitRow {
+	return {
+		...row,
+		value: `${Math.round(row.pct)}%`,
+		reached: limitReached(row.pct),
+	};
+}
+
+/** A provider's general budget: its 5-hour and weekly windows, each with
+ * its own reset. `weeklyReset` is the provider's wording of the weekly one. */
+function generalLimitRows(
+	idPrefix: string,
+	usage: ProviderUsage,
+	nowSec: number,
+	weeklyReset: string | null,
+): UsageLimitRow[] {
+	const rows: UsageLimitRow[] = [];
+	if (usage.usedPercent != null) {
+		rows.push(
+			limitRow({
+				id: `${idPrefix}-5h`,
+				kind: "general",
+				label: t("usage.limit.fiveHour"),
+				pct: usage.usedPercent,
+				reset: resetIn(fmtReset(usage.resetsAt, nowSec)),
+			}),
+		);
+	}
+	if (usage.usedPercentWeekly != null) {
+		rows.push(
+			limitRow({
+				id: `${idPrefix}-weekly`,
+				kind: "general",
+				label: t("usage.window.weeklyAllModels"),
+				pct: usage.usedPercentWeekly,
+				reset: weeklyReset,
+			}),
+		);
+	}
+	return rows;
+}
+
+/** Separate budgets, such as each model's own, stay one compact row each:
+ * the weekly window when the provider reports one (the tooltip has both). */
 function separateLimitRows(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
 ): UsageLimitRow[] {
 	return meters.map((meter) => {
 		const view = separateLimitView(meter, fallbackName);
-		return {
+		return limitRow({
 			id: view.id,
 			kind: "model",
 			label: view.label,
-			value: pctValue(view.pct),
 			pct: view.pct,
 			reset: resetIn(view.resetLabel),
-		};
+		});
 	});
 }
 
@@ -203,7 +249,6 @@ function weekdayResetLabel(
 	return t("usage.reset.atWeekdayTime", { weekday, time });
 }
 
-/** Each row resets with its own window. */
 function claudeLimits(
 	facts: ClaudeFacts,
 	nowSec: number,
@@ -211,30 +256,12 @@ function claudeLimits(
 ): UsageLimitRow[] {
 	const { usage } = facts;
 	return [
-		...(usage.usedPercent != null
-			? [
-					{
-						id: "claude-5h",
-						kind: "general",
-						label: t("usage.limit.fiveHour"),
-						value: pctValue(usage.usedPercent),
-						pct: usage.usedPercent,
-						reset: resetIn(fmtReset(usage.resetsAt, nowSec)),
-					} satisfies UsageLimitRow,
-				]
-			: []),
-		...(usage.usedPercentWeekly != null
-			? [
-					{
-						id: "claude-weekly",
-						kind: "general",
-						label: t("usage.window.weeklyAllModels"),
-						value: pctValue(usage.usedPercentWeekly),
-						pct: usage.usedPercentWeekly,
-						reset: weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
-					} satisfies UsageLimitRow,
-				]
-			: []),
+		...generalLimitRows(
+			"claude",
+			usage,
+			nowSec,
+			weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
+		),
 		...separateLimitRows(facts.separateMeters, t("usage.limit.separateModel")),
 	];
 }
@@ -426,33 +453,6 @@ function codexTip(facts: CodexFacts, working: number): string {
 		.join("\n");
 }
 
-/** The general budget shows its weekly window when Codex reports one. */
-function codexGeneralLimit(facts: CodexFacts): UsageLimitRow | null {
-	const { usage, meter } = facts;
-	if (usage.usedPercentWeekly != null) {
-		return {
-			id: "codex",
-			kind: "general",
-			label: t("usage.window.weeklyAllModels"),
-			value: pctValue(usage.usedPercentWeekly),
-			pct: usage.usedPercentWeekly,
-			reset: resetIn(facts.weeklyReset),
-		};
-	}
-	if (meter.pct == null) return null;
-	return {
-		id: "codex",
-		kind: "general",
-		label:
-			meter.window === "weekly"
-				? t("usage.window.weeklyAllModels")
-				: t("usage.window.fiveHourAllModels"),
-		value: pctValue(meter.pct),
-		pct: meter.pct,
-		reset: resetIn(meter.resetLabel),
-	};
-}
-
 function codexNotices(facts: CodexFacts, nowSec: number): string[] {
 	const { snapshot } = facts;
 	const ago = fmtAgo(snapshot?.capturedAt, nowSec) ?? "—";
@@ -492,12 +492,16 @@ export function codexUsageView({
 	credentialId: string | undefined;
 }): ProviderUsageView {
 	const facts = codexFacts(u5, u24, credentialId, nowSec);
-	const general = codexGeneralLimit(facts);
 	return {
 		pct: highestPct([facts.meter, ...facts.modelMeters]),
 		tip: codexTip(facts, working),
 		limits: [
-			...(general ? [general] : []),
+			...generalLimitRows(
+				"codex",
+				facts.usage,
+				nowSec,
+				resetIn(facts.weeklyReset),
+			),
 			...separateLimitRows(facts.modelMeters, t("usage.codex.separateModel")),
 		],
 		metrics: [

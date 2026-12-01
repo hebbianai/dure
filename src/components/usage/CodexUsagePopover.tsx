@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { codexAccountMeter } from "@/lib/usage/accountUsageMeter";
 import { accountSnapshotForCredential } from "@/lib/usage/accountUsageSnapshots";
+import { limitReached } from "@/lib/usage/usageMeter";
 import {
 	codexCreditsLabel,
 	codexResetCreditsLabel,
@@ -54,7 +55,7 @@ export function CodexUsagePopover({
 				codexCreditsLabel(
 					accountSnapshot,
 					nowSec,
-					(accountMeter?.pct ?? 0) >= 100,
+					limitReached(accountMeter?.pct),
 				),
 			],
 		};
