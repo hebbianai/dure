@@ -809,7 +809,8 @@ pub struct ObserverHeldPrompts {
 }
 
 /// Who sent some held messages: the Agent id, else the label the sender
-/// chose, else neither (unknown), and how many.
+/// chose, or answers to the agent's own questions (`decisionAnswer`), else
+/// none of these (an unknown sender), and how many.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObserverHeldSender {
@@ -817,6 +818,8 @@ pub struct ObserverHeldSender {
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub decision_answer: bool,
     pub messages: u64,
 }
 
@@ -2367,6 +2370,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
                 .map(|sender| ObserverHeldSender {
                     agent_id: sender.agent_id,
                     label: sender.label,
+                    decision_answer: sender.decision_answer,
                     messages: sender.messages,
                 })
                 .collect(),
@@ -2789,11 +2793,13 @@ mod tests {
                     hmux_session_protocol::HeldMessageSender {
                         agent_id: Some("agent-lead".into()),
                         label: None,
+                        decision_answer: false,
                         messages: 2,
                     },
                     hmux_session_protocol::HeldMessageSender {
                         agent_id: None,
-                        label: Some("nightly".into()),
+                        label: None,
+                        decision_answer: true,
                         messages: 1,
                     },
                 ],
@@ -2809,7 +2815,7 @@ mod tests {
                 "sinceUnixMs": 1_700_000_000_000_u64,
                 "senders": [
                     { "agentId": "agent-lead", "messages": 2 },
-                    { "label": "nightly", "messages": 1 },
+                    { "decisionAnswer": true, "messages": 1 },
                 ],
             }),
             "session listings carry the count and who sent the messages, never the person's \

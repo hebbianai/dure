@@ -110,11 +110,13 @@ export interface HmuxHeldPrompts {
 }
 
 /** Who sent some held messages, as the sender's Backend recorded it: an
- * Agent, else the label the sender chose, else neither, an unknown sender.
+ * Agent, else the label the sender chose, or answers to the agent's own
+ * questions (`decisionAnswer`), else none of these, an unknown sender.
  * Never read from the messages' text. */
 export interface HmuxHeldPromptSender {
 	agentId?: string;
 	label?: string;
+	decisionAnswer?: true;
 	messages: number;
 }
 

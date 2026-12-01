@@ -13,21 +13,23 @@ describe("parseHeldPrompts", () => {
 	it("reads the distinct count, since when, and who sent the messages", () => {
 		expect(
 			parseHeldPrompts({
-				count: 6,
+				count: 7,
 				sinceUnixMs: since,
 				senders: [
 					{ agentId: "agent-lead", messages: 3 },
 					{ label: "nightly", messages: 2 },
 					{ messages: 1 },
+					{ decisionAnswer: true, messages: 1 },
 				],
 			}),
 		).toEqual({
-			count: 6,
+			count: 7,
 			sinceUnixMs: since,
 			senders: [
 				{ agentId: "agent-lead", messages: 3 },
 				{ label: "nightly", messages: 2 },
 				{ messages: 1 },
+				{ decisionAnswer: true, messages: 1 },
 			],
 		});
 		expect(parseHeldPrompts({ count: 2, sinceUnixMs: since })).toEqual({
@@ -45,6 +47,9 @@ describe("parseHeldPrompts", () => {
 			one({ messages: 0 }),
 			one({ messages: 1.5 }),
 			one({ agentId: "agent-lead", label: "lead", messages: 1 }),
+			one({ label: "lead", decisionAnswer: true, messages: 1 }),
+			one({ decisionAnswer: false, messages: 1 }),
+			one({ decisionAnswer: "yes", messages: 1 }),
 			one({ label: "", messages: 1 }),
 			one({ label: "night\u001b[31m", messages: 1 }),
 			one({ label: "사".repeat(86), messages: 1 }),
@@ -63,7 +68,7 @@ describe("held senders", () => {
 	const name = (agentId: string) =>
 		agentId === "agent-lead" ? "dure lead" : undefined;
 
-	it("names this app's Agents, quotes labels, and counts the rest", () => {
+	it("names this app's Agents, quotes labels, calls answers Answer, and counts the rest", () => {
 		const held = {
 			count: 16,
 			sinceUnixMs: 0,
@@ -71,11 +76,12 @@ describe("held senders", () => {
 				{ agentId: "agent-lead", messages: 8 },
 				{ label: "nightly", messages: 3 },
 				{ messages: 2 },
+				{ decisionAnswer: true as const, messages: 1 },
 				{ agentId: "agent-elsewhere", messages: 1 },
 			],
 		};
 		expect(heldSendersBadge(held, name)).toBe(
-			t("agents.heldPrompts.badgeSenders", { sender: "dure lead", n: 4 }),
+			t("agents.heldPrompts.badgeSenders", { sender: "dure lead", n: 5 }),
 		);
 		const count = (sender: string, n: number) =>
 			t("agents.heldPrompts.senderCount", { sender, n });
@@ -85,8 +91,9 @@ describe("held senders", () => {
 					count("dure lead", 8),
 					count(t("agents.heldPrompts.labelSender", { label: "nightly" }), 3),
 					count(t("agents.heldPrompts.unknownSender"), 2),
+					count(t("agents.heldPrompts.answerSender"), 1),
 					count(t("agents.heldPrompts.unnamedAgent"), 1),
-					t("agents.heldPrompts.otherSenders", { n: 2 }),
+					t("agents.heldPrompts.otherSenders", { n: 1 }),
 				].join(t("agents.heldPrompts.senderSeparator")),
 			}),
 		);

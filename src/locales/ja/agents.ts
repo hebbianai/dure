@@ -31,6 +31,7 @@ export const agents: Record<string, string> = {
 	"agents.heldPrompts.senderSeparator": " · ",
 	"agents.heldPrompts.otherSenders": "その他 ({n})",
 	"agents.heldPrompts.unknownSender": "不明な送信者",
+	"agents.heldPrompts.answerSender": "回答",
 	"agents.heldPrompts.unnamedAgent": "別のエージェント",
 	"agents.heldPrompts.labelSender": "「{label}」",
 	"agents.nextUp.title": "あなたを待っています",

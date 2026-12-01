@@ -31,6 +31,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.heldPrompts.senderSeparator": " · ",
 	"agents.heldPrompts.otherSenders": "others ({n})",
 	"agents.heldPrompts.unknownSender": "unknown sender",
+	"agents.heldPrompts.answerSender": "Answer",
 	"agents.heldPrompts.unnamedAgent": "another agent",
 	"agents.heldPrompts.labelSender": "“{label}”",
 	"agents.nextUp.title": "Waiting for you",
