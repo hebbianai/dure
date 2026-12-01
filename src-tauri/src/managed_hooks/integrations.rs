@@ -200,5 +200,5 @@ pub(super) fn inject_command_wrapper(
         ));
     }
     validate_owner_only_regular_file(Path::new(path), "provider launcher", prefix)?;
-    Ok(format!("{} {command}", shell_quote(path)))
+    Ok(format!("{} {command}", shell_words::quote(path)))
 }

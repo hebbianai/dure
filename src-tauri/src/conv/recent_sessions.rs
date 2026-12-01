@@ -624,7 +624,7 @@ while :; do
   a=$(dirname -- "$a")
 done
 "#,
-        cwd = crate::ssh::shell_quote(cwd),
+        cwd = crate::shell_words::quote(cwd),
         max_config = MAX_METADATA_BYTES,
     )
 }
@@ -683,7 +683,7 @@ fn remote_location(session: &ssh2::Session, cwd: &str) -> RemoteAnswer {
     // Under `sh` explicitly: the account's login shell may not be POSIX.
     let command = format!(
         "sh -c {}",
-        crate::ssh::shell_quote(&remote_location_script(original))
+        crate::shell_words::quote(&remote_location_script(original))
     );
     match crate::ssh::exec_on(session, &command) {
         Ok(result) if result.code == 0 => {

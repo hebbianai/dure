@@ -1,6 +1,6 @@
 use super::*;
 use hmux_client::{ManagedSessionCreator, StandaloneSessionCreator};
-use crate::ssh::shell_quote;
+use crate::shell_words;
 use dure_app::{GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1, OperationIdV1};
 use dure_git_checkout::{
     capture_git_checkout_registration, read_git_checkout_claims, GitCheckoutRemovalOperation,
@@ -74,12 +74,12 @@ fn fixture_provider(home: &Path, checkout: &Path) -> PathBuf {
         &provider,
         &format!(
             "#!/bin/sh\nexec 3<{}\nexec 4<{}\nexport DURE_QA_CAPTURE_DIR={}\nexport DURE_HMUX_TEST_STATE_ROOT={}\ncase \"${{1:-}}\" in --version|-v) exec {} \"$@\" ;; esac\nexec node {} \"$@\"\n",
-            shell_quote(&rollout.to_string_lossy()),
-            shell_quote(&database.to_string_lossy()),
-            shell_quote(&home.join("provider-capture").to_string_lossy()),
-            shell_quote(&home.parent().unwrap().to_string_lossy()),
-            shell_quote(&tui.to_string_lossy()),
-            shell_quote(&native.to_string_lossy()),
+            shell_words::quote(&rollout.to_string_lossy()),
+            shell_words::quote(&database.to_string_lossy()),
+            shell_words::quote(&home.join("provider-capture").to_string_lossy()),
+            shell_words::quote(&home.parent().unwrap().to_string_lossy()),
+            shell_words::quote(&tui.to_string_lossy()),
+            shell_words::quote(&native.to_string_lossy()),
         ),
         0o700,
     );
@@ -87,7 +87,7 @@ fn fixture_provider(home: &Path, checkout: &Path) -> PathBuf {
         &home.join(".profile"),
         &format!(
             "export PATH={}:\"$PATH\"\n",
-            shell_quote(&bin.to_string_lossy())
+            shell_words::quote(&bin.to_string_lossy())
         ),
         0o600,
     );

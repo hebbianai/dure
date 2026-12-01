@@ -45,11 +45,14 @@ fn native_managed_dure_command_preserves_semantic_submit() {
     let ready_release = (std::env::var("DURE_QA_COMMAND_INPUT_CONTENTION").as_deref() == Ok("1"))
         .then(|| state.path().join("provider-ready-release"));
     let provider_prefix = ready_release.as_ref().map_or_else(String::new, |path| {
-        format!("DURE_QA_MARKER_READY_FILE={} ", shell_quote_test_path(path))
+        format!(
+            "DURE_QA_MARKER_READY_FILE={} ",
+            crate::shell_words::quote(&path.to_string_lossy())
+        )
     });
     let provider_command = format!(
         "{provider_prefix}{} --ignored --exact hmux::command_input_smoke::managed_command_input_fixture_provider --nocapture",
-        shell_quote_test_path(&test_binary),
+        crate::shell_words::quote(&test_binary.to_string_lossy()),
     );
     let created = manager
         .create_current_managed(
@@ -382,11 +385,6 @@ fn managed_command_input_fixture_provider() {
             break;
         }
     }
-}
-
-#[cfg(unix)]
-fn shell_quote_test_path(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
 fn read_screen(session: &LocalSession) -> Result<Vec<u8>, String> {

@@ -11,11 +11,7 @@ pub(crate) const CODEX_USER_NOTIFY_WRAPPER_TEMPLATE: &str =
     "#!/bin/sh\n# Dure managed Codex user notify chain — content addressed\nexec __DURE_NOTIFY_ARGV__ \"$@\"\n";
 
 pub(crate) fn render_codex_user_notify_wrapper(chain: &[String]) -> String {
-    let argv = chain
-        .iter()
-        .map(|entry| crate::ssh::shell_quote(entry))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let argv = crate::shell_words::join(chain);
     CODEX_USER_NOTIFY_WRAPPER_TEMPLATE.replacen("__DURE_NOTIFY_ARGV__", &argv, 1)
 }
 

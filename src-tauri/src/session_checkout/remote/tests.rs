@@ -89,9 +89,9 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
     );
     let install = format!(
         "set -eu; mkdir -p -- {directory}; printf '%s\\n' '#!/bin/sh' {body} > {executable}; chmod 700 -- {executable}",
-        directory = ssh::shell_quote(&format!("{}/.local/bin", closed.context.user_home.display())),
-        body = ssh::shell_quote(&format!("touch {}; exit 91", ssh::shell_quote(&marker))),
-        executable = ssh::shell_quote(&executable),
+        directory = shell_words::quote(&format!("{}/.local/bin", closed.context.user_home.display())),
+        body = shell_words::quote(&format!("touch {}; exit 91", shell_words::quote(&marker))),
+        executable = shell_words::quote(&executable),
     );
     assert_eq!(ssh::exec_on(&closed.session, &install).unwrap().code, 0);
     let installed = prepare().unwrap();
@@ -110,8 +110,8 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
             &installed.session,
             &format!(
                 "test ! -e {} && rm -- {}",
-                ssh::shell_quote(&marker),
-                ssh::shell_quote(&executable),
+                shell_words::quote(&marker),
+                shell_words::quote(&executable),
             )
         )
         .unwrap()
@@ -251,9 +251,9 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
             });
             let sent = ssh::exec_on(&host.session, &format!(
                 "\"$HOME/.local/bin/hmux\" --json send-keys --target {} --workspace {} --expected-fence-json {} C-d",
-                ssh::shell_quote(active["sessionId"].as_str().unwrap()),
-                ssh::shell_quote(active["workspaceId"].as_str().unwrap()),
-                ssh::shell_quote(&fence.to_string()),
+                shell_words::quote(active["sessionId"].as_str().unwrap()),
+                shell_words::quote(active["workspaceId"].as_str().unwrap()),
+                shell_words::quote(&fence.to_string()),
             )).unwrap();
             assert_eq!(sent.code, 0, "{}{}", sent.stdout, sent.stderr);
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -362,7 +362,7 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
         assert_eq!(
             ssh::exec_on(
                 &host.session,
-                &format!("test ! -e {}", ssh::shell_quote(&checkout))
+                &format!("test ! -e {}", shell_words::quote(&checkout))
             )
             .unwrap()
             .code,
@@ -415,7 +415,7 @@ fn git_command(
 ) -> Result<Value, HelperCallErrorV1> {
     let result = ssh::exec_on_with_stdin_timeout(
         &host.session,
-        &format!("{} {operation}", ssh::shell_quote(&host.helper)),
+        &format!("{} {operation}", shell_words::quote(&host.helper)),
         Some(&request.to_string()),
         Duration::from_secs(30),
     )

@@ -1,4 +1,5 @@
-use super::{shell_quote, write_owner_only_file};
+use super::write_owner_only_file;
+use crate::shell_words;
 use dure_app::ProviderRuntimeIntegrationV1;
 use serde_json::json;
 use std::os::unix::ffi::OsStrExt;
@@ -61,7 +62,7 @@ pub(super) fn publish(
     let launcher = control_dir.join(launch.launcher);
     let script = format!(
         "#!/bin/sh\nset -eu\nprovider=$1\nshift\nif [ -z \"${{{variable}:-}}\" ]; then\n  {variable}={}\n  export {variable}\nfi\nunset DURE_OPENCODE_REPORTER_PID\nexec \"$provider\" \"$@\"\n",
-        shell_quote(&configuration),
+        shell_words::quote(&configuration),
         variable = launch.variable,
     );
     write_owner_only_file(control_dir, &launcher, script.as_bytes(), 0o700)?;
@@ -238,8 +239,8 @@ mod tests {
         let original = ["--session", "ses_fixture", "--model", "fixture/model b"];
         let command = format!(
             "{} {}",
-            shell_quote(&probe.to_string_lossy()),
-            original.map(shell_quote).join(" ")
+            shell_words::quote(&probe.to_string_lossy()),
+            shell_words::join(original)
         );
         // Desktop panes wrap the rendered command; `dure run` and rehost wrap
         // the launch plan.

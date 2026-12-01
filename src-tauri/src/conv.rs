@@ -12,6 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::login_shell::resolve_login_shell;
+use crate::shell_words;
 
 mod claude_session_title;
 mod codex_rollout_files;
@@ -1136,10 +1137,6 @@ for item in out:
 print(json.dumps(unique))
 "##;
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
 pub fn remote_list_command(
     cwd: &str,
     provider: &str,
@@ -1151,10 +1148,10 @@ pub fn remote_list_command(
     )?;
     Ok(format!(
         "python3 -c {} {} {} {} 2>/dev/null || echo '[]'",
-        shell_quote(REMOTE_LIST_SCRIPT),
-        shell_quote(cwd),
-        shell_quote(provider),
-        shell_quote(credential_profile_directory.unwrap_or_default()),
+        shell_words::quote(REMOTE_LIST_SCRIPT),
+        shell_words::quote(cwd),
+        shell_words::quote(provider),
+        shell_words::quote(credential_profile_directory.unwrap_or_default()),
     ))
 }
 

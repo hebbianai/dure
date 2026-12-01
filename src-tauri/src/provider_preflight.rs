@@ -1328,7 +1328,7 @@ mod tests {
     /// command directory.
     #[cfg(unix)]
     fn fake_login_shell(root: &Path, interactive_tools: &Path) -> PathBuf {
-        let quote = |path: &Path| crate::ssh::shell_quote(path.to_str().unwrap());
+        let quote = |path: &Path| crate::shell_words::quote(path.to_str().unwrap());
         let shell = root.join("fake-shell");
         fs::write(
             &shell,

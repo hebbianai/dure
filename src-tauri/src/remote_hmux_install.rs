@@ -326,7 +326,7 @@ fn current_and_installed_digest(
     staging: &str,
     bundle: &BundledHmux,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let build = crate::ssh::shell_quote(&bundle.build_id);
+    let build = crate::shell_words::quote(&bundle.build_id);
     let probe = exec_checked(
         opts,
         &format!(
@@ -346,7 +346,7 @@ fn current_and_installed_digest(
         opts,
         &format!(
             "HMUX_PREBUILT_DIR=\"$HOME/.local/share/hmux/versions\"/{build} sh {} --print-prebuilt-digest",
-            crate::ssh::shell_quote(&format!("{staging}/install-hmux.sh"))
+            crate::shell_words::quote(&format!("{staging}/install-hmux.sh"))
         ),
         "remote_hmux_provision_installed_build_unreadable",
     )?
@@ -372,7 +372,7 @@ fn ensure_inner(
     upload(opts, installer_path.clone(), &bundle.installer)?;
     exec_checked(
         opts,
-        &format!("chmod 700 {}", crate::ssh::shell_quote(&installer_path)),
+        &format!("chmod 700 {}", crate::shell_words::quote(&installer_path)),
         "remote_hmux_provision_stage_failed",
     )?;
     let (current, installed_digest) = current_and_installed_digest(opts, staging, &bundle)?;
@@ -388,9 +388,9 @@ fn ensure_inner(
                 opts,
                 &format!(
                     "HMUX_EXPECTED_DIGEST={} HMUX_PREBUILT_DIR=\"$HOME/.local/share/hmux/versions\"/{} HMUX_INSTALL_LOCK_WAIT_SECONDS=15 sh {}",
-                    crate::ssh::shell_quote(&bundle.digest),
-                    crate::ssh::shell_quote(&bundle.build_id),
-                    crate::ssh::shell_quote(&installer_path)
+                    crate::shell_words::quote(&bundle.digest),
+                    crate::shell_words::quote(&bundle.build_id),
+                    crate::shell_words::quote(&installer_path)
                 ),
                 "remote_hmux_provision_install_refused",
             )?;
@@ -409,12 +409,12 @@ fn ensure_inner(
                 opts,
                 &format!(
                     "chmod 644 {manifest}; chmod 755 {cli} {runtime}; HMUX_EXPECTED_DIGEST={digest} HMUX_PREBUILT_DIR={tree} HMUX_INSTALL_LOCK_WAIT_SECONDS=15 sh {installer}",
-                    manifest = crate::ssh::shell_quote(&format!("{tree}/install.json")),
-                    cli = crate::ssh::shell_quote(&format!("{tree}/bin/hmux")),
-                    runtime = crate::ssh::shell_quote(&format!("{tree}/bin/hmux-runtime")),
-                    digest = crate::ssh::shell_quote(&bundle.digest),
-                    tree = crate::ssh::shell_quote(&tree),
-                    installer = crate::ssh::shell_quote(&installer_path),
+                    manifest = crate::shell_words::quote(&format!("{tree}/install.json")),
+                    cli = crate::shell_words::quote(&format!("{tree}/bin/hmux")),
+                    runtime = crate::shell_words::quote(&format!("{tree}/bin/hmux-runtime")),
+                    digest = crate::shell_words::quote(&bundle.digest),
+                    tree = crate::shell_words::quote(&tree),
+                    installer = crate::shell_words::quote(&installer_path),
                 ),
                 "remote_hmux_provision_install_refused",
             )?;
@@ -554,7 +554,7 @@ fn ensure_from_resources(
         });
     let _ = crate::ssh::exec_once(
         opts,
-        &format!("rm -rf -- {}", crate::ssh::shell_quote(&staging.path)),
+        &format!("rm -rf -- {}", crate::shell_words::quote(&staging.path)),
     );
     result
 }

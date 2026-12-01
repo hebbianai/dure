@@ -39,11 +39,11 @@ fn advanced(
 fn timing_provider_command(marker: &Path, provider_command: &str) -> String {
     let script = format!(
         "printf '%s' \"${{HMUX_BROKER_TIMING_REQUEST-unset}}\" > {}; exec {provider_command}",
-        crate::ssh::shell_quote(marker.to_str().unwrap()),
+        crate::shell_words::quote(marker.to_str().unwrap()),
     );
     // Managed launch prepends exec. Keep both steps inside one executable,
     // otherwise the probe replaces the shell and the provider never starts.
-    format!("/bin/sh -c {}", crate::ssh::shell_quote(&script))
+    format!("/bin/sh -c {}", crate::shell_words::quote(&script))
 }
 
 #[test]

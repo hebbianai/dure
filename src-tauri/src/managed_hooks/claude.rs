@@ -70,7 +70,7 @@ pub(super) fn native_hook_shim(runtime: &Path) -> std::io::Result<Vec<u8>> {
         .ok_or_else(|| std::io::Error::other("managed Claude native runtime path must be UTF-8"))?;
     Ok(format!(
         "#!/bin/sh\nexec {} managed-claude-hook\n",
-        super::shell_quote(runtime)
+        crate::shell_words::quote(runtime)
     )
     .into_bytes())
 }

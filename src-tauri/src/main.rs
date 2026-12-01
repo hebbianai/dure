@@ -70,6 +70,8 @@ mod ssh_credential_registry;
 #[cfg(windows)]
 mod shell_corner;
 #[cfg(windows)]
+mod shell_words;
+#[cfg(windows)]
 mod ssh;
 #[cfg(windows)]
 mod ssh_directory_commands;

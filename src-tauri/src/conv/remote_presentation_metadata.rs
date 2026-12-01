@@ -7,7 +7,8 @@
 //! crosses the SSH boundary — the same shape `remote_list_command` uses for
 //! the conversation picker.
 
-use super::{safe_conversation_id, shell_quote};
+use super::safe_conversation_id;
+use crate::shell_words;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_REMOTE_TARGETS: usize = 128;
@@ -204,7 +205,7 @@ sys.stdout.buffer.write(json.dumps(out,ensure_ascii=False).encode("utf-8"))
 pub(crate) fn remote_read_command() -> String {
     format!(
         "python3 -c {} 2>/dev/null || echo '[]'",
-        shell_quote(REMOTE_METADATA_SCRIPT)
+        shell_words::quote(REMOTE_METADATA_SCRIPT)
     )
 }
 

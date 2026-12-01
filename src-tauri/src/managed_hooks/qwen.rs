@@ -1,4 +1,5 @@
-use super::{shell_quote, write_owner_only_file};
+use super::write_owner_only_file;
+use crate::shell_words;
 use dure_app::ProviderRuntimeIntegrationV1;
 use std::path::Path;
 
@@ -42,7 +43,7 @@ pub(super) fn publish(
     let launcher = control_dir.join("managed-qwen-launch.sh");
     let script = format!(
         "#!/bin/sh\nset -eu\nhook=$(node {})\nexport DURE_QWEN_HOOK_PATH=\"$hook\"\nexec \"$@\"\n",
-        shell_quote(&extension.to_string_lossy()),
+        shell_words::quote(&extension.to_string_lossy()),
     );
     write_owner_only_file(control_dir, &launcher, script.as_bytes(), 0o700)?;
     Ok(ProviderRuntimeIntegrationV1::CommandWrapper {

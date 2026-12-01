@@ -190,9 +190,9 @@ fn publish_exact_file(
         } else {
             ""
         },
-        root = crate::ssh::shell_quote(root.as_str()),
-        exact = crate::ssh::shell_quote(file.exact_path.as_str()),
-        script = crate::ssh::shell_quote(EXACT_FILE_PUBLICATION_SCRIPT),
+        root = crate::shell_words::quote(root.as_str()),
+        exact = crate::shell_words::quote(file.exact_path.as_str()),
+        script = crate::shell_words::quote(EXACT_FILE_PUBLICATION_SCRIPT),
         mode = file.mode,
     );
     let result = exec(&command, Some(&file.contents))
@@ -294,7 +294,7 @@ fn ensure_codex(
     let result = exec(
         &format!(
             "python3 -c {}",
-            crate::ssh::shell_quote(CODEX_NOTIFY_PUBLICATION_SCRIPT)
+            crate::shell_words::quote(CODEX_NOTIFY_PUBLICATION_SCRIPT)
         ),
         Some(&spec),
     )
@@ -379,14 +379,15 @@ pub(crate) fn launch_command(
         None => Vec::new(),
     };
     arguments.append(&mut plan.arguments);
-    let executable = crate::ssh::shell_quote(&plan.executable);
-    let command = std::iter::once(plan.executable)
-        .chain(arguments)
-        .map(|argument| crate::ssh::shell_quote(&argument))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let executable = crate::shell_words::quote(&plan.executable);
+    let command = crate::shell_words::join(std::iter::once(plan.executable).chain(arguments));
     let github_path = github_directory
-        .map(|directory| format!("export PATH={}:\"$PATH\"; ", crate::ssh::shell_quote(directory)))
+        .map(|directory| {
+            format!(
+                "export PATH={}:\"$PATH\"; ",
+                crate::shell_words::quote(directory)
+            )
+        })
         .unwrap_or_default();
     let launch = format!(
         "export PATH=\"${{PATH:+$PATH:}}$HOME/.local/bin\"; if ! command -v {executable} >/dev/null 2>&1 && [ -s \"$HOME/.nvm/nvm.sh\" ]; then NVM_DIR=\"$HOME/.nvm\"; export NVM_DIR; . \"$NVM_DIR/nvm.sh\"; nvm use --silent node >/dev/null; fi; {github_path}command -v {executable} >/dev/null 2>&1 || exit 127; exec {command}"
@@ -492,7 +493,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                 home.join(".nvm/nvm.sh"),
                 format!(
                     "PATH={}:$PATH; export PATH; nvm() {{ :; }}\n",
-                    crate::ssh::shell_quote(bin.to_str().unwrap())
+                    crate::shell_words::quote(bin.to_str().unwrap())
                 ),
             )
             .unwrap();

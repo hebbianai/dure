@@ -1,4 +1,5 @@
 //! Local SDK adapter. Device lifetime belongs to the SDK, never to a pane.
+use crate::shell_words;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hebbian_bounded_process::{CommandSpec, OutputLimitAction};
 use serde::{Deserialize, Serialize};
@@ -507,6 +508,8 @@ fn validate_paste(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+// adb joins its shell arguments remotely, so process argv alone is not
+// quoting: values after `shell` go through `shell_words::quote`.
 fn action_args(target: &Target, action: Action) -> Result<Vec<String>, String> {
     let ios = target.platform == Platform::Ios;
     let args: Vec<String> = match action {
@@ -532,7 +535,7 @@ fn action_args(target: &Target, action: Action) -> Result<Vec<String>, String> {
                     "-a".into(),
                     "android.intent.action.VIEW".into(),
                     "-d".into(),
-                    shell_argument(&url),
+                    shell_words::quote(&url),
                 ]
             }
         }
@@ -591,7 +594,7 @@ fn action_args(target: &Target, action: Action) -> Result<Vec<String>, String> {
                     "-a".into(),
                     "android.intent.action.MAIN".into(),
                     "-n".into(),
-                    shell_argument(&component),
+                    shell_words::quote(&component),
                     "-c".into(),
                     "android.intent.category.LAUNCHER".into(),
                 ]
@@ -609,7 +612,7 @@ fn action_args(target: &Target, action: Action) -> Result<Vec<String>, String> {
                 "shell".into(),
                 "input".into(),
                 "text".into(),
-                shell_argument(&text.replace(' ', "%s")),
+                shell_words::quote(&text.replace(' ', "%s")),
             ]
         }
         Action::Rotate { landscape } if !ios => {
@@ -701,11 +704,6 @@ fn action_args(target: &Target, action: Action) -> Result<Vec<String>, String> {
         _ => return Err("This action is not supported on the selected device".into()),
     };
     Ok(args)
-}
-
-// adb joins its shell arguments remotely, so process argv alone is not quoting.
-fn shell_argument(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn android_launcher_component(app_id: &str, output: &[u8]) -> Result<String, String> {
