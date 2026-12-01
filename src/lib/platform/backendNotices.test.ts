@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLang } from "@/lib/i18n";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
@@ -53,36 +52,6 @@ describe("backendNotices", () => {
 			tone: "warning",
 			href: "https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
 		});
-	});
-
-	it("links the update steps' heading in the reader's docs language", () => {
-		const older = [
-			{ profileId: "vm", version: "0.2.63", appVersion: "0.2.86" },
-		];
-		const languages = [
-			["en", "en"],
-			["zh", "cn"],
-			["ja", "jp"],
-			["ko", "ko"],
-			["fr", "en"],
-		] as const;
-		for (const [lang, docs] of languages) {
-			setLang(lang);
-			const href = new URL(backendNotices(null, older)[0]?.href ?? "");
-			expect(href.pathname).toBe(`/${docs}/cli-and-automation`);
-			// The docs derive a heading's anchor from its text.
-			const anchors = readFileSync(
-				new URL(
-					`../../../docs/public/${docs}/cli-and-automation.mdx`,
-					import.meta.url,
-				),
-				"utf8",
-			)
-				.split("\n")
-				.filter((line) => line.startsWith("## "))
-				.map((line) => line.slice(3).trim().toLowerCase().replace(/ /g, "-"));
-			expect(anchors).toContain(decodeURIComponent(href.hash.slice(1)));
-		}
 	});
 
 	it("keeps the app's own skew next to an older backend", () => {

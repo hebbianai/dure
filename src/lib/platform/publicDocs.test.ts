@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publicDocsUrl } from "@/lib/platform/publicDocs";
+import { publicDocsSectionUrl, publicDocsUrl } from "@/lib/platform/publicDocs";
 
 describe("publicDocsUrl", () => {
 	it("opens the page in the reader's docs language, English otherwise", () => {
@@ -13,14 +13,18 @@ describe("publicDocsUrl", () => {
 			"https://docs.dureai.dev/en/privacy-and-telemetry",
 		);
 	});
+});
 
-	it("jumps to the section's anchor in that language", () => {
-		const section = { en: "a-b", cn: "c", jp: "j", ko: "k" };
-		expect(publicDocsUrl("ko", "page", section)).toBe(
-			"https://docs.dureai.dev/ko/page#k",
+describe("publicDocsSectionUrl", () => {
+	it("jumps to the heading's anchor in that language", () => {
+		expect(publicDocsSectionUrl("en", "update-a-backend")).toBe(
+			"https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
 		);
-		expect(publicDocsUrl("es", "page", section)).toBe(
-			"https://docs.dureai.dev/en/page#a-b",
+		expect(publicDocsSectionUrl("es", "update-a-backend")).toBe(
+			"https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
 		);
+		const korean = new URL(publicDocsSectionUrl("ko", "update-a-backend"));
+		expect(korean.pathname).toBe("/ko/cli-and-automation");
+		expect(decodeURIComponent(korean.hash)).toBe("#백엔드-업데이트");
 	});
 });

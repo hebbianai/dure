@@ -3,7 +3,7 @@
 import { currentLang, t } from "@/lib/i18n";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
 import type { OlderBackendRelease } from "@/lib/platform/backendReleaseWatch";
-import { type DocsSection, publicDocsUrl } from "@/lib/platform/publicDocs";
+import { publicDocsSectionUrl } from "@/lib/platform/publicDocs";
 
 export interface BackendNotice {
 	readonly id: string;
@@ -14,16 +14,6 @@ export interface BackendNotice {
 	/** Where the notice leads, when its next step is written down. */
 	readonly href?: string;
 }
-
-/** docs/public/<locale>/cli-and-automation.mdx, "Update a backend". The
- * translated anchors are percent-encoded: 更新后端, バックエンドを更新する,
- * 백엔드-업데이트. */
-const UPDATE_A_BACKEND: DocsSection = {
-	en: "update-a-backend",
-	cn: "%E6%9B%B4%E6%96%B0%E5%90%8E%E7%AB%AF",
-	jp: "%E3%83%90%E3%83%83%E3%82%AF%E3%82%A8%E3%83%B3%E3%83%89%E3%82%92%E6%9B%B4%E6%96%B0%E3%81%99%E3%82%8B",
-	ko: "%EB%B0%B1%EC%97%94%EB%93%9C-%EC%97%85%EB%8D%B0%EC%9D%B4%ED%8A%B8",
-};
 
 /** This app's frontend against its own native backend: a restart realigns
  * them. */
@@ -80,7 +70,7 @@ function backendReleaseNotice(
 			t("workspace.backendRelease.action"),
 		],
 		tone: "warning",
-		href: publicDocsUrl(currentLang(), "cli-and-automation", UPDATE_A_BACKEND),
+		href: publicDocsSectionUrl(currentLang(), "update-a-backend"),
 	};
 }
 

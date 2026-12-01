@@ -1,0 +1,11 @@
+{
+  "update-a-backend": {
+    "page": "cli-and-automation",
+    "anchors": {
+      "en": "update-a-backend",
+      "cn": "更新后端",
+      "jp": "バックエンドを更新する",
+      "ko": "백엔드-업데이트"
+    }
+  }
+}
