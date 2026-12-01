@@ -779,6 +779,21 @@ describe("public CI frontend checks", () => {
     );
   });
 
+  it("checks god-file growth against the plan's comparison base with that base's history", () => {
+    const job = workflow.jobs.frontend;
+    const architecture = job.steps.find((step) => step.run === "pnpm architecture:check");
+    expect(workflow.jobs.plan.outputs.comparison_base).toBe("${{ steps.plan.outputs.comparison_base }}");
+    expect(architecture.env).toEqual({
+      DURE_ARCHITECTURE_BASE_SHA: "${{ needs.plan.outputs.comparison_base }}",
+    });
+    const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    for (const shard of job.strategy.matrix.shard) {
+      // Only the shard that runs the architecture check fetches full history.
+      const depth = evaluateExpression(checkout.with["fetch-depth"], { matrix: { shard } });
+      expect(depth, `shard ${shard}`).toBe(evaluateExpression(architecture.if, { matrix: { shard } }) ? "0" : "1");
+    }
+  });
+
   it("runs the same checks as verify:frontend across the shards, sharding only source tests", () => {
     const job = workflow.jobs.frontend;
     const shards = job.strategy.matrix.shard;
@@ -849,6 +864,7 @@ describe("public CI change planning", () => {
     ["crates/hebbian-process-sampler/agent-provider/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["crates/dure-app/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["crates/dure-app/source-control/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
+    ["crates/dure-app/provider-hooks/src/claude.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["src/contracts/generated/extensionContracts.ts", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["cli/lib/control-plane-build-identity.json", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["src-tauri/src/lib.rs", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],
@@ -930,6 +946,22 @@ describe("public CI change planning", () => {
     });
   });
 
+  it("names the commit it compared against, and none when it could not compare", () => {
+    const fixture = repositoryFixture();
+    fixture.write("src/app.ts");
+    const head = fixture.commit();
+    const normal = { ...fixture, base: fixture.base.toUpperCase(), head, eventName: "pull_request" };
+    expect(planPublicCi(normal).comparisonBase).toBe(fixture.base);
+    for (const override of [
+      { eventName: "workflow_dispatch" },
+      { base: undefined },
+      { base: "a".repeat(40) },
+      { head: fixture.base },
+    ]) {
+      expect(planPublicCi({ ...normal, ...override }).comparisonBase, JSON.stringify(override)).toBeNull();
+    }
+  });
+
   it("runs all checks for manual dispatch, missing history or an unexpected checkout", () => {
     const fixture = repositoryFixture();
     fixture.write("README.md");
@@ -1002,7 +1034,8 @@ describe("public CI change planning", () => {
     );
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
-      "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n",
+      "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
+        `comparison_base=${fixture.base}\n`,
     );
     execFileSync(process.execPath, [join(fixture.cwd, "scripts/public-ci.mjs"), "check"], {
       cwd: fixture.cwd,

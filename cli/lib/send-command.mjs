@@ -6,7 +6,7 @@ import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
-import { callerSessionParent } from "./run-parent.mjs";
+import { callerSession } from "./contracts/caller-session.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -405,7 +405,7 @@ export async function runSendCommand(
   opts.messageTitle = header;
   // A tracked message also names its sender as data: the backend resolves the
   // Session to its Agent, and keeps the label and replace key apart from it.
-  opts.messageSender = { session: callerSessionParent(environment), label: sender, replaceKey };
+  opts.messageSender = { session: callerSession(environment), label: sender, replaceKey };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;
   if (inbox) {

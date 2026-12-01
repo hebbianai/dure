@@ -10,6 +10,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import type {
 	HmuxAgentRuntimeState,
 	HmuxHeldPrompts,
@@ -219,6 +221,64 @@ describe("HeldPromptsBadge", () => {
 			/>,
 		);
 		expect(screen.queryByRole("dialog"), "a request opens it once").toBeNull();
+	});
+
+	it("names who sent the most on the badge and every sender in the popover", () => {
+		vi.useFakeTimers({ now: NOW });
+		useStore.setState({
+			agents: [agentFixture({ id: "agent-lead", displayName: "dure lead" })],
+		});
+		render(
+			<HeldPromptsBadge
+				runtime={runtime({
+					count: 12,
+					sinceUnixMs: NOW - 3_600_000,
+					senders: [
+						{ agentId: "agent-lead", messages: 8 },
+						{ label: "nightly", messages: 3 },
+					],
+				})}
+				paneId={PANE}
+			/>,
+		);
+		const badge = screen.getByRole("button");
+		expect(badge.textContent).toBe(
+			`${t("agents.heldPrompts.status.other", { n: 12 })}${t(
+				"agents.heldPrompts.badgeSenders",
+				{ sender: "dure lead", n: 2 },
+			)}`,
+		);
+		fireEvent.click(badge);
+		const from = screen
+			.getByRole("dialog")
+			.querySelector('[data-slot="held-prompts-from"]');
+		expect(from?.textContent).toBe(
+			t("agents.heldPrompts.from", {
+				senders: [
+					t("agents.heldPrompts.senderCount", { sender: "dure lead", n: 8 }),
+					t("agents.heldPrompts.senderCount", {
+						sender: t("agents.heldPrompts.labelSender", { label: "nightly" }),
+						n: 3,
+					}),
+					t("agents.heldPrompts.otherSenders", { n: 1 }),
+				].join(t("agents.heldPrompts.senderSeparator")),
+			}),
+		);
+		useStore.setState({ agents: [] });
+	});
+
+	it("says nothing about senders when the Host named none", () => {
+		vi.useFakeTimers({ now: NOW });
+		render(<HeldPromptsBadge runtime={runtime(SIX_HELD)} paneId={PANE} />);
+		expect(
+			document.querySelector('[data-slot="held-prompts-senders"]'),
+		).toBeNull();
+		openPopover();
+		expect(
+			screen
+				.getByRole("dialog")
+				.querySelector('[data-slot="held-prompts-from"]'),
+		).toBeNull();
 	});
 
 	it("uses the singular label for one message", () => {

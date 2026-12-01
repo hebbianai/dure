@@ -28,6 +28,8 @@ crates/dure-app/session-runtime/Cargo.toml
 crates/dure-app/session-runtime/src
 crates/dure-app/provider-adapter/Cargo.toml
 crates/dure-app/provider-adapter/src
+crates/dure-app/provider-hooks/Cargo.toml
+crates/dure-app/provider-hooks/src
 crates/dure-app/sqlite/Cargo.toml
 crates/dure-app/sqlite/src
 crates/dure-app/source-control/Cargo.toml

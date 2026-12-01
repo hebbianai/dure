@@ -118,6 +118,43 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelectorAll(".chat__row")[1]?.textContent).toContain("Fixed.");
   });
 
+  it("shows a message the agent has not taken up as queued, in place, until it does", async () => {
+    const items = (held: boolean): AgentChatTimeline["items"] => [
+      { kind: "message", sequence: 1, role: "user", text: "Fix the build", held },
+      { kind: "message", sequence: 2, role: "user", text: "Also run lint", held },
+    ];
+    const fetch = vi
+      .fn<AgentChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(answer(timeline({ items: items(true), latest: 2, turn: { turn_id: "turn-1", held: true } })))
+      .mockResolvedValueOnce(answer(timeline({ items: items(false), latest: 3, turn: { turn_id: "turn-1" } })));
+    const { watch, notify } = watchable();
+    const { container } = open({ fetch, watch });
+    await flush();
+    const drawn = () =>
+      [...container.querySelectorAll(".chat__row")].map((row) => ({
+        queued: row.classList.contains("chat__row--queued"),
+        meta: row.querySelector(".chat__meta")?.textContent ?? null,
+      }));
+    const status = () => container.querySelector(".chat__status")?.textContent ?? "";
+    expect(drawn()).toEqual([
+      { queued: true, meta: t("agentChat.held") },
+      { queued: true, meta: t("agentChat.held") },
+    ]);
+    // In the conversation, not below it with the messages that wait for the turn to end.
+    expect(container.querySelector(".chat__outgoing")?.children).toHaveLength(0);
+    // Nothing claims a response before the agent takes the turn's message up.
+    expect(status()).not.toContain(t("chat.status.working"));
+    expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(false);
+
+    notify[0]?.("changed");
+    await flush();
+    expect(drawn()).toEqual([
+      { queued: false, meta: null },
+      { queued: false, meta: null },
+    ]);
+    expect(status()).toContain(t("chat.status.working"));
+  });
+
   it("copies a code block from the agent's answer and from its live text", async () => {
     const { container, options } = open({
       fetch: vi.fn(async () =>

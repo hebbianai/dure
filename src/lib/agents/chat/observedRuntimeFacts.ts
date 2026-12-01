@@ -222,7 +222,9 @@ const NO_WAITING_PROMPTS: ReadonlySet<string> = new Set();
  * `prompt_state` evidence on each says `waiting`. The provider holds such a
  * prompt behind other work, such as a turn of its own or a long tool call,
  * and publishes nothing for one it takes up at once. A prompt whose turn
- * ended waits for nothing. */
+ * ended waits for nothing. The phone's hub projection reads the same rule in
+ * Rust (dure-app `waiting_prompts`); both are held to
+ * `crates/dure-app/testdata/waiting-prompts-v1.json`. */
 export function observedWaitingPrompts(
 	page: Pick<AgentTimelinePageV1, "rows" | "activeTurn">,
 ): ReadonlySet<string> {
@@ -241,13 +243,15 @@ export function observedWaitingPrompts(
 			prompts.add(clientMessageId);
 		} else if (
 			body.type === "provider_evidence" &&
-			body.kind === PROMPT_STATE_EVIDENCE &&
-			typeof body.value === "object" &&
-			body.value !== null
+			body.kind === PROMPT_STATE_EVIDENCE
 		) {
+			// The newest row decides: one whose value names no state ends a wait.
+			const { value } = body;
 			states.set(
 				clientMessageId,
-				(body.value as Record<string, unknown>).state,
+				typeof value === "object" && value !== null && !Array.isArray(value)
+					? (value as Record<string, unknown>).state
+					: undefined,
 			);
 		}
 	}

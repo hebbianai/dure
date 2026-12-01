@@ -13,6 +13,7 @@ members = [
     "git-checkout",
     "protocol",
     "provider-adapter",
+    "provider-hooks",
     "provider-profile",
     "provider-transcript",
     "session-runtime",

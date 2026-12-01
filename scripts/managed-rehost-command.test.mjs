@@ -272,6 +272,31 @@ describe("recorded provider program preflight", () => {
     expect(run.mock.calls.map(([argv]) => argv[1])).toEqual(["managed-rehost-preflight", "managed-rehost-start"]);
   });
 
+  describe("a recorded launch the control plane refreshed", () => {
+    const replacement = { providerId: "claude", rehost: { commandTemplate: ["/bin/sh", "-c", "…", "/cli/bin"] } };
+    const native = (capabilities) => vi.fn(async (argv) => {
+      if (argv[1] === "managed-rehost-preflight") return preflight({ state: "ready", replacement });
+      if (argv[1] === "capabilities") return { kind: "success", stdout: JSON.stringify({ schemaVersion: 1, capabilities }) };
+      return { kind: "nonzero", stderr: "native fixture" };
+    });
+    const start = (run) => run.mock.calls.map(([argv]) => argv).find((argv) => argv[1] === "managed-rehost-start");
+
+    it("starts the rehost with the replacement launch for the same conversation", async () => {
+      const run = native(["managed_rehost_replacement_start_v1"]);
+      await collectManagedRehostCommand({ ...request, action: "start", expectedConversationId: "conversation", run });
+      const argv = start(run);
+      expect(argv.slice(argv.indexOf("--replacement-json"), argv.indexOf("--replacement-json") + 2))
+        .toEqual(["--replacement-json", JSON.stringify(replacement)]);
+      expect(argv).toContain("--expected-conversation");
+    });
+
+    it("replays the recorded launch when Hmux cannot start with a replacement", async () => {
+      const run = native(["managed_rehost_operation_start_v1"]);
+      await collectManagedRehostCommand({ ...request, action: "start", run });
+      expect(start(run)).not.toContain("--replacement-json");
+    });
+  });
+
   it("does not preflight without an installed control plane or when continuing an admitted operation", async () => {
     const run = scripted(preflight({ state: "refused", error: { code: "managed_rehost_provider_unavailable" } }));
     await collectManagedRehostCommand({ ...request, action: "start", controlPlane: "/nonexistent/dure-control-plane", run });

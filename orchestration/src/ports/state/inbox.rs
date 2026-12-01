@@ -3,12 +3,15 @@
 //! for once it is written.
 use super::*;
 use crate::contract::{InboxBacklog, SenderBacklog};
-use crate::domain::{DeliveryReceiptId, InteractionId, SenderSelector, WakeEffectRef};
+use crate::domain::{
+    DeliveryReceiptId, InteractionId, InteractionSender, SenderSelector, WakeEffectRef,
+};
 
-/// The sender of the Message each Event opened, looked up once per pass.
-/// Events that opened no Message, and Messages without a recorded sender,
-/// have an unknown sender. A decision answer is counted as an answer
-/// instead (`InboxBacklog::held_answers`).
+/// Who sent each Event's Message or answer, looked up once per pass: the
+/// sender a Message records, or the one an answer to a Decision records.
+/// Other Events, and Messages or answers without a recorded sender, have an
+/// unknown sender. An answer without one is counted as an answer instead
+/// (`InboxBacklog::held_answers`).
 pub(super) struct Senders<'a> {
     index: RecordIndex<'a>,
     interactions: BTreeMap<&'a InteractionId, &'a InteractionRecord>,
@@ -31,16 +34,32 @@ impl<'a> Senders<'a> {
     }
 
     pub(super) fn of(&self, cursor: EventCursor) -> SenderSelector {
-        let sender = self
-            .event(cursor)
-            .and_then(|event| match &event.kind {
-                EventKind::InteractionOpened { interaction_id } => {
-                    self.interactions.get(interaction_id)
-                }
-                _ => None,
-            })
-            .and_then(|record| record.common().sender.as_ref());
-        SenderSelector::of(sender)
+        SenderSelector::of(self.recorded(cursor))
+    }
+
+    /// Whether the Event answers a Decision without naming who answered.
+    pub(super) fn unattributed_answer(&self, cursor: EventCursor) -> bool {
+        self.event(cursor)
+            .is_some_and(|event| matches!(event.kind, EventKind::DecisionAnswered { .. }))
+            && self.recorded(cursor).is_none()
+    }
+
+    fn recorded(&self, cursor: EventCursor) -> Option<&'a InteractionSender> {
+        match &self.event(cursor)?.kind {
+            EventKind::InteractionOpened { interaction_id } => self
+                .interactions
+                .get(interaction_id)?
+                .common()
+                .sender
+                .as_ref(),
+            EventKind::DecisionAnswered { decision_id } => self
+                .interactions
+                .get(decision_id)?
+                .answer()?
+                .sender
+                .as_ref(),
+            _ => None,
+        }
     }
 }
 
@@ -117,16 +136,15 @@ impl StoreState {
             .unwrap_or(delivery_index);
         // Everything whose wake waits behind the prompt, whatever its Event:
         // a decision answer as much as a Message. The claimed delivery counts
-        // once, whatever its Event, since it is the wake being written.
+        // once, whatever its Event, since it is the wake being written. An
+        // answer that names who gave it counts by that sender.
         let (answers, held): (Vec<usize>, Vec<usize>) = self
             .recipient_deliveries(&senders, delivery_index, |_| true)
             .into_iter()
             .filter(|&index| index != delivery_index && self.wake_held(index))
             .chain([delivery_index])
             .partition(|&index| {
-                senders
-                    .event(self.deliveries[index].receipt.event_cursor)
-                    .is_some_and(|event| matches!(event.kind, EventKind::DecisionAnswered { .. }))
+                senders.unattributed_answer(self.deliveries[index].receipt.event_cursor)
             });
         let held = count_by_sender(
             held.iter()

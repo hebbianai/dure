@@ -3398,6 +3398,8 @@ async fn answer_exact_session_decision(
             reply_capability: context.coordinator_reply_capability.clone(),
             answer: body.answer,
             answered_at_ms: body.answered_at_ms,
+            // The app names no person, so its answers stay answers.
+            sender: None,
         })
         .await
         .map_err(exact_decision_error)?;

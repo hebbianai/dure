@@ -200,21 +200,12 @@ chmod 755 "$artifact_directory/debug/hmux"
 }
 
 function devBuildFixture(root) {
-  fs.mkdirSync(path.join(root, "hmux"), { recursive: true });
-  fs.mkdirSync(path.join(root, "crates/hebbian-process-sampler"), {
-    recursive: true,
-  });
-  fs.writeFileSync(
-    path.join(root, "hmux/Cargo.toml"),
-    '[workspace]\n[workspace.package]\nversion = "0.1.4"\n',
-  );
-  fs.writeFileSync(path.join(root, "hmux/source.rs"), "fn main() {}\n");
-  fs.writeFileSync(
-    path.join(root, "crates/hebbian-process-sampler/source.rs"),
-    "pub fn sample() {}\n",
-  );
   for (const input of HMUX_DEV_RUNTIME_INPUTS) {
-    if (input.recursive) continue;
+    if (input.recursive) {
+      fs.mkdirSync(path.join(root, input.path), { recursive: true });
+      fs.writeFileSync(path.join(root, input.path, "source.rs"), "fn main() {}\n");
+      continue;
+    }
     const pathname = path.join(root, input.path);
     fs.mkdirSync(path.dirname(pathname), { recursive: true });
     fs.writeFileSync(
@@ -224,6 +215,10 @@ function devBuildFixture(root) {
         : `${input.path}\n`,
     );
   }
+  fs.writeFileSync(
+    path.join(root, "hmux/Cargo.toml"),
+    '[workspace]\n[workspace.package]\nversion = "0.1.4"\n',
+  );
 }
 
 function installFixture(

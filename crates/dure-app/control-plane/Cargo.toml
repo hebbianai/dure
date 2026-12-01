@@ -16,6 +16,7 @@ chrono-tz = "0.10.4"
 dure-app = { path = ".." }
 dure-git-checkout = { path = "../git-checkout" }
 dure-provider-adapter = { path = "../provider-adapter" }
+dure-provider-hooks = { path = "../provider-hooks" }
 dure-provider-profile = { path = "../provider-profile" }
 dure-session-runtime = { path = "../session-runtime" }
 dure-app-sqlite = { path = "../sqlite" }

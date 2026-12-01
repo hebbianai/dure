@@ -359,7 +359,10 @@ pnpm app:verify
 `verify:frontend` checks the dependency installation, architecture fitness,
 design token coverage, types, lint, dependency graph and unused code, runs
 frontend tests and builds the web UI; CI splits the frontend tests across three
-shards. `test:scripts` parses every script module and runs the script and CLI
+shards. The architecture baseline only shrinks: when a change removes debt it
+lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
+rejects growth of a file over 900 lines relative to the change's base.
+`test:scripts` parses every script module and runs the script and CLI
 fixture suites with the repository's existing project boundaries; CI runs the
 same projects as separate jobs, one job per file where a project requires its
 own invocation. `verify:push:hmux-core` formats, tests and lints the Hmux workspace,
@@ -435,8 +438,8 @@ desktop and shared-protocol checks of a pull request, the Windows installer's
 macOS supply, a dispatch on another branch such as the checks the Dependabot
 jobs start, and the release build rehearsal) first waits for its
 [hosted macOS turn](.github/workflows/hosted-macos-turn.yml): a Linux job that
-waits while a release is unfinished or while main and release work still has
-hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
+waits while a release is unfinished, or while a main run is queued behind
+another or still has hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
 repository's API budget runs low, so it can delay checks but never skips or
 fails them; its step summary names the runs it waited for. The Linux package
 workflow's macOS job does not wait, because releases call that workflow.

@@ -56,6 +56,15 @@ function oldestSequence(items: readonly AgentChatItem[]): number | undefined {
 }
 
 /**
+ * A row kept from an earlier answer. Only the newest page says which messages
+ * the agent still holds, so a kept message no longer reads as held: it may
+ * have been taken up since.
+ */
+function settled(item: AgentChatItem): AgentChatItem {
+  return item.kind === "message" && item.held ? { ...item, held: false } : item;
+}
+
+/**
  * The newest page, with the older rows this chat already paged back to kept
  * in front of it, so a poll does not take away what the person scrolled up
  * to read.
@@ -66,10 +75,12 @@ export function mergeNewest(
 ): AgentChatTimeline {
   const start = oldestSequence(next.items);
   if (!previous || start === undefined || next.older == null) return next;
-  const kept = previous.items.filter((item) => {
-    const sequence = sequenceOf(item);
-    return sequence !== undefined && sequence < start;
-  });
+  const kept = previous.items
+    .filter((item) => {
+      const sequence = sequenceOf(item);
+      return sequence !== undefined && sequence < start;
+    })
+    .map(settled);
   if (kept.length === 0) return next;
   return {
     ...next,
@@ -137,6 +148,14 @@ export function timelineFailure(
     return { silentCloses: 0, step: { kind: "fallback", fallback: "update_phone" } };
   }
   return { silentCloses: 0, step: { kind: "wait", wait: "unreachable" } };
+}
+
+/**
+ * The agent is working on the running turn: it has taken up the turn's own
+ * message. Until then the message reads as held and nothing claims a response.
+ */
+export function agentChatResponding(timeline: AgentChatTimeline): boolean {
+  return !!timeline.turn && timeline.turn.held !== true;
 }
 
 /** The agent is busy or waiting for the person: ask more often. */
