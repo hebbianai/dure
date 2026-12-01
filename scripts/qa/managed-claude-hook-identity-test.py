@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Claude hook: a conversation identity is only reported once it can be resumed.
+"""Claude script hook: what it sends the Hmux broker, and what it keeps.
 
-Claude Code hands out `session_id` at SessionStart but writes the transcript
-only after the first prompt. Reporting the id before then made the IDE resume a
-conversation Claude never stored (`No conversation found with session ID`).
+The broker decides what each Claude hook event reports, with the rules the
+desktop applies to local sessions (`dure_provider_hooks::claude`, whose Rust
+tests pin them). This hook sends the event as Claude gave it, slims an
+oversized one to what those rules read, and keeps the conversation a Claude
+process announced until a report naming it reaches the Host.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -28,69 +32,156 @@ FENCE = {
     "terminalEpoch": "terminal-fixture",
 }
 
+FAKE_RUNTIME = """#!/usr/bin/env python3
+import json, sys
+raw = sys.stdin.buffer.read()
+with open({log!r}, "a") as log:
+    log.write(raw[4:].decode("utf-8") + "\\n")
+body = json.dumps({response!r}).encode("utf-8")
+sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
+"""
 
-def report(native):
-    request = hook.claude_report(native, FENCE)
-    return None if request is None else request["report"]
+APPLIED = {"state": "completed", "payload": "applied"}
 
 
-class ClaudeConversationIdentityTest(unittest.TestCase):
+class BrokerFixture(unittest.TestCase):
+    """A stand-in broker that records each request and gives `self.response`."""
+
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="claude-hook-identity-"))
-        self.transcript = self.root / "fixture-conversation.jsonl"
+        self.root = Path(tempfile.mkdtemp(prefix="claude-hook-broker-"))
+        self.state = self.root / "state"
+        self.log = self.root / "requests.jsonl"
+        self.response = APPLIED
 
-    def test_permission_prompt_carries_its_command_and_offered_answers(self):
-        result = report(
-            {
-                "hook_event_name": "PermissionRequest",
-                "session_id": "fixture-conversation",
-                "tool_name": "Bash",
-                "tool_input": {"command": "cargo test", "description": "Run tests"},
-                "permission_suggestions": [{"type": "addRules"}],
-            }
-        )
-        self.assertEqual(result["activity"], "waiting")
-        self.assertEqual(result["attention"], "approval_required")
+    def deliver(self, native, process=41001, state=True):
+        """The request the broker received for one hook run by `process`, or
+        None when it received none."""
+        runtime = self.root / "hmux-runtime"
+        runtime.write_text(FAKE_RUNTIME.format(log=str(self.log), response=self.response))
+        runtime.chmod(0o700)
+        original = hook.HMUX_RUNTIME_EXECUTABLE, hook.hook_parent_process
+        hook.HMUX_RUNTIME_EXECUTABLE = str(runtime)
+        hook.hook_parent_process = lambda: process
+        try:
+            hook.report_claude(
+                native,
+                FENCE,
+                hook.time.monotonic() + 5,
+                str(self.state) if state else None,
+            )
+        finally:
+            hook.HMUX_RUNTIME_EXECUTABLE, hook.hook_parent_process = original
+        if not self.log.exists():
+            return None
+        return json.loads(self.log.read_text().splitlines()[-1])
+
+
+class ClaudeHookRequestTest(BrokerFixture):
+    def test_the_broker_receives_the_event_as_claude_gave_it(self):
+        native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "tool_name": "Bash",
+            "tool_input": {"command": "cargo test", "description": "Run tests"},
+            "permission_suggestions": [{"type": "addRules"}],
+            "cwd": "/fixture",
+        }
+        request = self.deliver(native)
         self.assertEqual(
-            result["approval_request"],
+            request,
             {
-                "tool_name": "Bash",
-                "summary": "cargo test",
-                "choices": ["approve", "approve_always", "deny"],
+                "schema": "hmux-managed-agent-state-report-v1",
+                "schemaVersion": 4,
+                "expectedFence": FENCE,
+                "claudeHook": {
+                    "event": native,
+                    "sourceSequence": str(hook.HOOK_SOURCE_SEQUENCE),
+                },
             },
         )
-        bounded = report(
-            {
-                "hook_event_name": "PermissionRequest",
-                "session_id": "fixture-conversation",
-                "tool_name": "Bash",
-                "tool_input": {"command": "echo " + "\uac00" * 2000 + "\r\x1b[2J"},
-            }
-        )["approval_request"]
-        self.assertLessEqual(len(bounded["summary"].encode("utf-8")), 2048)
-        self.assertTrue(bounded["summary"].endswith("\u2026"))
-        self.assertNotIn("\x1b", bounded["summary"])
-        self.assertEqual(bounded["choices"], ["approve", "deny"])
 
-    def test_prompts_that_are_not_plain_approvals_carry_no_request(self):
-        question = report(
+    def test_the_bound_is_measured_as_sent_in_utf8(self):
+        # 12k Korean characters are 36 KB of UTF-8, which fits as Claude gave
+        # it. Escaped to ASCII they would be 72 KB.
+        native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "tool_name": "mcp__notion__create_page",
+            "tool_input": {"title": "\uac00\ub098", "content": "\uac00" * 12_000},
+            "permission_suggestions": [{"type": "addRules"}],
+        }
+        request = self.deliver(native)
+        self.assertEqual(request["claudeHook"]["event"], native)
+        raw = self.log.read_bytes().splitlines()[-1]
+        self.assertLessEqual(len(raw), hook.MAX_BODY_BYTES)
+        self.assertIn("\uac00".encode("utf-8"), raw)
+
+    def test_an_oversized_permission_prompt_keeps_its_whole_input_bounded(self):
+        # Any tool's prompt keeps its input, each text cut past the summary,
+        # so the broker summarizes it as it would the whole input.
+        native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "tool_name": "mcp__notion__create_page",
+            "tool_input": {
+                "title": "\uac00\ub098",
+                "content": "\uac00" * 30_000,
+                "blocks": [{"text": "\U0001F600" * 9_000}, 7, None],
+            },
+            "permission_suggestions": [{"type": "addRules"}],
+        }
+        event = self.deliver(native)["claudeHook"]["event"]
+        self.assertEqual(
+            event["tool_input"],
             {
-                "hook_event_name": "PermissionRequest",
-                "session_id": "fixture-conversation",
-                "tool_name": "AskUserQuestion",
-            }
+                "title": "\uac00\ub098",
+                "content": "\uac00" * hook.SLIM_TEXT_CHARS,
+                "blocks": [{"text": "\U0001F600" * hook.SLIM_TEXT_CHARS}, 7, None],
+            },
         )
-        self.assertEqual(question["attention"], "input_required")
-        self.assertNotIn("approval_request", question)
-        plan = report(
-            {
-                "hook_event_name": "PermissionRequest",
-                "session_id": "fixture-conversation",
-                "tool_name": "ExitPlanMode",
-            }
+        self.assertEqual(event["tool_name"], "mcp__notion__create_page")
+        self.assertTrue(event["permission_suggestions"])
+        # A Write keeps its path and the start of its content.
+        write = self.deliver({
+            "hook_event_name": "PreToolUse",
+            "session_id": "fixture-conversation",
+            "prompt_id": "fixture-parent-turn",
+            "tool_name": "Write",
+            "tool_input": {"file_path": "/fixture/notes.md", "content": "x" * 70_000},
+        })["claudeHook"]["event"]
+        self.assertEqual(
+            write["tool_input"],
+            {"file_path": "/fixture/notes.md", "content": "x" * hook.SLIM_TEXT_CHARS},
         )
-        self.assertEqual(plan["attention"], "approval_required")
-        self.assertNotIn("approval_request", plan)
+        self.assertEqual(write["prompt_id"], "fixture-parent-turn")
+
+    def test_an_input_too_large_even_bounded_keeps_its_summary_fields(self):
+        native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "tool_name": "MultiEdit",
+            "tool_input": {
+                "file_path": "/fixture/notes.md",
+                "edits": [{"old_string": "\uac00" * 5_000, "new_string": "x"}] * 20,
+            },
+        }
+        event = self.deliver(native)["claudeHook"]["event"]
+        self.assertEqual(event["tool_input"], {"file_path": "/fixture/notes.md"})
+
+    def test_an_event_that_fits_in_no_form_is_said_not_reported(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            request = self.deliver({
+                "hook_event_name": "Stop",
+                "session_id": "x" * (hook.MAX_BODY_BYTES + 1),
+            })
+        self.assertIsNone(request)
+        self.assertIn("was not reported", stderr.getvalue())
+
+
+class ClaudeHookSlimmingTest(unittest.TestCase):
+    def setUp(self):
+        self.transcript = Path(tempfile.mkdtemp(prefix="claude-hook-slim-")) / "t.jsonl"
 
     def test_slimmed_permission_prompt_keeps_what_it_asks(self):
         native = {
@@ -100,44 +191,14 @@ class ClaudeConversationIdentityTest(unittest.TestCase):
             "tool_input": {"file_path": "/fixture/notes.md", "content": "x" * 70000},
             "permission_suggestions": [{"type": "setMode"}],
         }
-        slim = json.loads(hook.slim_body(native))
-        self.assertEqual(slim["tool_input"], {"file_path": "/fixture/notes.md"})
-        self.assertTrue(slim["permission_suggestions"])
-
-    def test_session_start_without_transcript_reports_activity_only(self):
-        native = {
-            "hook_event_name": "SessionStart",
-            "session_id": "fixture-conversation",
-            "transcript_path": str(self.transcript),
-        }
-        self.assertFalse(self.transcript.exists())
-        result = report(native)
-        self.assertEqual(result["activity"], "waiting")
-        self.assertNotIn("conversation_identity", result)
-
-    def test_identity_appears_once_the_transcript_exists(self):
-        self.transcript.write_text(json.dumps({"type": "user"}) + "\n")
-        for event in ("SessionStart", "UserPromptSubmit", "PreToolUse", "Stop"):
-            native = {
-                "hook_event_name": event,
-                "session_id": "fixture-conversation",
-                "transcript_path": str(self.transcript),
-            }
-            self.assertEqual(
-                report(native)["conversation_identity"],
-                {"provider_id": "claude", "conversation_id": "fixture-conversation"},
-                event,
-            )
-
-    def test_missing_or_relative_transcript_path_never_promises_resume(self):
-        for transcript_path in (None, "", "relative/path.jsonl", 7):
-            native = {
-                "hook_event_name": "Stop",
-                "session_id": "fixture-conversation",
-            }
-            if transcript_path is not None:
-                native["transcript_path"] = transcript_path
-            self.assertNotIn("conversation_identity", report(native), repr(transcript_path))
+        bounded, summarized = (json.loads(hook.fitting((form,))) for form in hook.slimmed_events(native))
+        self.assertEqual(
+            bounded["tool_input"],
+            {"file_path": "/fixture/notes.md", "content": "x" * hook.SLIM_TEXT_CHARS},
+        )
+        self.assertEqual(summarized["tool_input"], {"file_path": "/fixture/notes.md"})
+        for slim in (bounded, summarized):
+            self.assertTrue(slim["permission_suggestions"])
 
     def test_slimmed_body_keeps_the_transcript_path(self):
         native = {
@@ -147,335 +208,67 @@ class ClaudeConversationIdentityTest(unittest.TestCase):
             "transcript_path": str(self.transcript),
             "tool_input": {"content": "x" * 70_000},
         }
-        slimmed = json.loads(hook.slim_body(native).decode("utf-8"))
-        self.assertEqual(slimmed["transcript_path"], str(self.transcript))
-        self.assertNotIn("tool_input", slimmed)
+        for slimmed in hook.slimmed_events(native):
+            self.assertEqual(slimmed["transcript_path"], str(self.transcript))
 
-    def test_background_work_snapshot_controls_completion(self):
-        cases = json.loads((Path(__file__).parent / "fixtures/claude-background-work.json").read_text())
-        for case in cases:
-            for slim in (False, True):
-                with self.subTest(case=case["name"], slim=slim):
-                    native = {
-                        "session_id": "fixture-conversation",
-                        "prompt_id": "fixture-parent-turn",
-                        **case["input"],
-                    }
-                    if slim:
-                        native = json.loads(hook.slim_body(native))
-                    result = report(native)
-                    if case["activity"] is None:
-                        self.assertIsNone(result)
-                        continue
-                    background = case.get("background", False)
-                    self.assertEqual(result["activity"], case["activity"])
-                    self.assertEqual(result.get("background_work", False), background)
-                    self.assertEqual(result["attention"], case["attention"])
-                    self.assertEqual(result["turn_completed"], case["completed"])
-                    self.assertEqual(
-                        result.get("turn_completion_id"),
-                        "fixture-parent-turn" if case["completed"] else None,
-                    )
-                    self.assertEqual(
-                        result.get("working_ttl_ms"),
-                        str(hook.AGENT_STATE_REPORT_MAX_WORKING_TTL_MS)
-                        if case["activity"] == "working" or background else None,
-                    )
-                    request = hook.claude_report(native, FENCE)
-                    self.assertEqual(request["schemaVersion"], 3 if background else 2)
-                    # An older Host or broker gets the report it has always
-                    # received: background work keeps the session working.
-                    older = hook.older_host_report(request)
-                    self.assertEqual(older["schemaVersion"], 2)
-                    self.assertNotIn("background_work", older["report"])
-                    self.assertEqual(
-                        older["report"]["activity"],
-                        case.get("olderHostActivity", case["activity"]),
-                    )
-                    if background:
-                        self.assertEqual(
-                            older["report"]["working_ttl_ms"],
-                            str(hook.AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
-                        )
-
-    def test_native_work_identity_and_source_order_survive_report_normalization(self):
-        for event in ("UserPromptSubmit", "PreToolUse", "Stop"):
-            native = {
-                "session_id": "fixture-conversation", "hook_event_name": event,
-                "prompt_id": "fixture-parent-turn", "background_tasks": [], "session_crons": [],
-            }
-            request = hook.claude_report(native, FENCE)
-            self.assertEqual(request["schemaVersion"], 2)
-            self.assertEqual(request["report"]["causality"], {
-                "sequence": str(hook.HOOK_SOURCE_SEQUENCE), "work_id": "fixture-parent-turn",
-            })
-
-    def test_a_turn_failed_at_sign_in_asks_for_a_person(self):
-        # Claude Code 2.1.325, signed out or with an expired login, fires
-        # SessionStart, UserPromptSubmit, then StopFailure with this error and
-        # no Stop. The transcript exists by then, so the conversation resumes.
-        # The report names the sign-in gate, so the Host holds prompts as
-        # signed out and recovery can move the conversation.
-        self.transcript.write_text(json.dumps({"type": "user"}) + "\n")
-        native = {
-            "hook_event_name": "StopFailure",
-            "session_id": "fixture-conversation",
-            "prompt_id": "fixture-parent-turn",
-            "transcript_path": str(self.transcript),
-            "error": "authentication_failed",
-            "last_assistant_message": "Not logged in · Please run /login",
-        }
-        for body in (native, json.loads(hook.slim_body(native))):
-            result = report(body)
-            self.assertEqual(result["activity"], "waiting")
-            self.assertEqual(result["attention"], "input_required")
-            self.assertEqual(result["startup_gate"], "login")
-            self.assertNotIn("turn_failure", result)
-            self.assertFalse(result["turn_completed"])
-            self.assertNotIn("working_ttl_ms", result)
-            self.assertNotIn("turn_completion_id", result)
-            self.assertEqual(
-                result["conversation_identity"],
-                {"provider_id": "claude", "conversation_id": "fixture-conversation"},
-            )
-
-    def test_a_successful_sign_in_ends_the_sign_in_wait(self):
-        # Claude Code 2.1.332 fires Notification with notification_type
-        # auth_success ("Claude Code login successful") once /login succeeds.
-        native = {
-            "hook_event_name": "Notification",
-            "session_id": "fixture-conversation",
-            "notification_type": "auth_success",
-            "message": "Claude Code login successful",
-        }
-        for body in (native, json.loads(hook.slim_body(native))):
-            result = report(body)
-            self.assertEqual(result["activity"], "waiting")
-            self.assertEqual(result["attention"], "none")
-            self.assertEqual(result["resolved_startup_gate"], "login")
-            self.assertFalse(result["turn_completed"])
-            self.assertNotIn("startup_gate", result)
-        # Any other notification stays unreported.
-        self.assertIsNone(report({**native, "notification_type": "idle_prompt"}))
-
-    def test_any_other_turn_failure_ends_the_turn_with_its_error(self):
-        # Claude Code 2.1.331 with the API unreachable prints "API Error:
-        # Can't reach the API server ... (ENOTFOUND)" and fires SessionStart,
-        # UserPromptSubmit, then StopFailure with `server_error` and no Stop.
-        # The prompt is idle; the session must not stay working.
-        for error in ("server_error", "rate_limit", "billing_error", "unknown", None, 7):
-            native = {
-                "hook_event_name": "StopFailure",
-                "session_id": "fixture-conversation",
-                "prompt_id": "fixture-parent-turn",
-                "last_assistant_message": "API Error: Can't reach the API server",
-            }
-            if error is not None:
-                native["error"] = error
-            for body in (native, json.loads(hook.slim_body(native))):
-                request = hook.claude_report(body, FENCE)
-                result = request["report"]
-                self.assertEqual(result["activity"], "waiting", repr(error))
-                self.assertEqual(result["attention"], "error", repr(error))
-                self.assertFalse(result["turn_completed"])
-                self.assertNotIn("working_ttl_ms", result)
-                self.assertNotIn("turn_completion_id", result)
-                self.assertNotIn("background_work", result)
-                self.assertNotIn("startup_gate", result)
-                self.assertEqual(result["causality"], {
-                    "sequence": str(hook.HOOK_SOURCE_SEQUENCE),
-                    "work_id": "fixture-parent-turn",
-                })
-
-    def test_a_limit_failure_names_its_reason(self):
-        # Claude Code ends a turn refused at a limit with StopFailure and the
-        # error class `rate_limit` (a capacity 429 included) or
-        # `billing_error`, and no Stop. The class rides beside the error so a
-        # limited account can hand the conversation to another one; any
-        # other failure is a plain provider error.
-        expected = {
-            "rate_limit": "rate_limit",
-            "billing_error": "usage_limit",
-            "server_error": "provider_error",
-            "unknown": "provider_error",
-            None: "provider_error",
-            7: "provider_error",
-        }
-        for error, failure in expected.items():
-            native = {
-                "hook_event_name": "StopFailure",
-                "session_id": "fixture-conversation",
-                "prompt_id": "fixture-parent-turn",
-            }
-            if error is not None:
-                native["error"] = error
-            for body in (native, json.loads(hook.slim_body(native))):
-                request = hook.claude_report(body, FENCE)
-                self.assertEqual(request["schemaVersion"], 2, repr(error))
-                self.assertEqual(request["report"]["attention"], "error", repr(error))
-                self.assertEqual(request["report"]["turn_failure"], failure, repr(error))
-
-        sign_in = hook.claude_report({
-            "hook_event_name": "StopFailure",
-            "session_id": "fixture-conversation",
-            "prompt_id": "fixture-parent-turn",
-            "error": "authentication_failed",
-        }, FENCE)["report"]
-        self.assertEqual(sign_in["attention"], "input_required")
-        self.assertNotIn("turn_failure", sign_in)
-        self.assertIsNone(report({
-            "hook_event_name": "StopFailure",
-            "session_id": "fixture-conversation",
-            "prompt_id": "fixture-parent-turn",
-            "agent_id": "fixture-subagent",
-            "error": "rate_limit",
-        }))
-        # Nothing else carries a failure.
-        stop = report({
-            "hook_event_name": "Stop", "session_id": "fixture-conversation",
-            "prompt_id": "fixture-parent-turn", "background_tasks": [], "session_crons": [],
-        })
-        self.assertNotIn("turn_failure", stop)
-
-    def test_a_subagent_failure_leaves_the_parent_turn_alone(self):
-        for error in ("server_error", "authentication_failed"):
-            self.assertIsNone(report({
+    def test_slimming_keeps_what_a_turn_end_says(self):
+        for native in (
+            {
                 "hook_event_name": "StopFailure",
                 "session_id": "fixture-conversation",
                 "prompt_id": "fixture-parent-turn",
                 "agent_id": "fixture-subagent",
-                "error": error,
-            }), error)
+                "error": "authentication_failed",
+                "last_assistant_message": "Not logged in · Please run /login",
+            },
+            {
+                "hook_event_name": "Notification",
+                "session_id": "fixture-conversation",
+                "notification_type": "auth_success",
+                "message": "Claude Code login successful",
+            },
+        ):
+            slim = hook.slim_event(native, None)
+            self.assertEqual(
+                slim,
+                {
+                    key: value
+                    for key, value in native.items()
+                    if key not in ("last_assistant_message", "message")
+                },
+            )
 
-    def test_missing_work_identity_cannot_establish_quiescence(self):
-        for prompt_id in (None, "", "invalid id", "short", 7):
-            result = report({
-                "session_id": "fixture-conversation", "hook_event_name": "Stop",
-                "prompt_id": prompt_id, "background_tasks": [], "session_crons": [],
-            })
-            self.assertEqual(result["activity"], "working")
-            self.assertNotIn("background_work", result)
-            self.assertFalse(result["turn_completed"])
-            self.assertNotIn("work_id", result["causality"])
-
-
-FAKE_RUNTIME = """#!/usr/bin/env python3
-import json, sys
-raw = sys.stdin.buffer.read()
-request = json.loads(raw[4:].decode("utf-8"))
-with open({log!r}, "a") as log:
-    log.write(json.dumps(request) + "\\n")
-if request["schemaVersion"] > {newest}:
-    response = {{"state": "refused", "payload": {{
-        "code": "hmux_managed_agent_state_report_request_invalid",
-        "message": "managed agent state report has an unsupported schema"}}}}
-else:
-    response = {{"state": "completed", "payload": "applied"}}
-body = json.dumps(response).encode("utf-8")
-sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
-"""
-
-
-class ClaudeBackgroundWorkHostCompatibilityTest(unittest.TestCase):
-    """The broker embedded in the hook may predate background work reports."""
-
-    def deliver(self, newest_schema):
-        root = Path(tempfile.mkdtemp(prefix="claude-hook-broker-"))
-        log = root / "requests.jsonl"
-        runtime = root / "hmux-runtime"
-        runtime.write_text(FAKE_RUNTIME.format(log=str(log), newest=newest_schema))
-        runtime.chmod(0o700)
-        native = {
-            "hook_event_name": "Stop", "session_id": "fixture-conversation",
-            "prompt_id": "fixture-parent-turn",
-            "background_tasks": [{"type": "shell", "status": "running"}], "session_crons": [],
-        }
-        original = hook.HMUX_RUNTIME_EXECUTABLE
-        hook.HMUX_RUNTIME_EXECUTABLE = str(runtime)
-        try:
-            hook.report_to_hmux("claude", native, FENCE, hook.time.monotonic() + 5)
-        finally:
-            hook.HMUX_RUNTIME_EXECUTABLE = original
-        return [json.loads(line) for line in log.read_text().splitlines()]
-
-    def test_current_broker_receives_the_prompt_ready_background_report(self):
-        requests = self.deliver(newest_schema=3)
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(requests[0]["schemaVersion"], 3)
-        self.assertEqual(requests[0]["report"]["activity"], "waiting")
-        self.assertTrue(requests[0]["report"]["background_work"])
-
-    def test_older_broker_refusal_falls_back_to_the_working_report(self):
-        requests = self.deliver(newest_schema=2)
-        self.assertEqual([request["schemaVersion"] for request in requests], [3, 2])
-        fallback = requests[1]["report"]
-        self.assertEqual(fallback["activity"], "working")
-        self.assertNotIn("background_work", fallback)
-        self.assertEqual(
-            fallback["working_ttl_ms"], str(hook.AGENT_STATE_REPORT_MAX_WORKING_TTL_MS)
+    def test_slimming_never_invents_an_empty_registry(self):
+        cases = json.loads(
+            (Path(__file__).parent / "fixtures/claude-background-work.json").read_text()
         )
-        self.assertEqual(fallback["causality"], requests[0]["report"]["causality"])
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                native = {"session_id": "fixture-conversation", **case["input"]}
+                slim = hook.slim_event(native, None)
+                for field in ("background_tasks", "session_crons"):
+                    if native.get(field) == []:
+                        self.assertEqual(slim[field], [])
+                    else:
+                        self.assertNotIn(field, slim)
 
 
-ANNOUNCING_RUNTIME = """#!/usr/bin/env python3
-import json, sys
-raw = sys.stdin.buffer.read()
-with open({log!r}, "a") as log:
-    log.write(raw[4:].decode("utf-8") + "\\n")
-body = json.dumps({response!r}).encode("utf-8")
-sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
-"""
-
-
-class ClaudeConversationAnnouncementTest(unittest.TestCase):
+class ClaudeConversationAnnouncementTest(BrokerFixture):
     """Claude moves its own process to another conversation for /clear,
     /resume and /branch (SessionStart `clear`, `resume`, `fork`). A
     background session copied with /fork is another Claude process with the
-    pane's fence, and reports SessionStart `fork` too."""
+    pane's fence, and reports SessionStart `fork` too. The broker sends an
+    announcement on only with a report that names its conversation, and says
+    so by naming that conversation."""
 
     PANE = 41001
     BACKGROUND = 41002
 
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="claude-hook-announcement-"))
-        self.state = self.root / "state"
-        self.log = self.root / "requests.jsonl"
-        self.response = {"state": "completed", "payload": "applied"}
-
-    def transcript(self, conversation_id):
-        path = self.root / "{}.jsonl".format(conversation_id)
-        path.write_text(json.dumps({"type": "user"}) + "\n")
-        return str(path)
-
-    def deliver(self, native, process, state=True):
-        """The request the broker received for one hook run by `process`."""
-        runtime = self.root / "hmux-runtime"
-        runtime.write_text(
-            ANNOUNCING_RUNTIME.format(log=str(self.log), response=self.response)
-        )
-        runtime.chmod(0o700)
-        original = hook.HMUX_RUNTIME_EXECUTABLE, hook.hook_parent_process
-        hook.HMUX_RUNTIME_EXECUTABLE = str(runtime)
-        hook.hook_parent_process = lambda: process
-        try:
-            hook.report_to_hmux(
-                "claude",
-                native,
-                FENCE,
-                hook.time.monotonic() + 5,
-                str(self.state) if state else None,
-            )
-        finally:
-            hook.HMUX_RUNTIME_EXECUTABLE, hook.hook_parent_process = original
-        return json.loads(self.log.read_text().splitlines()[-1])
-
-    def session_start(self, source, conversation_id, transcript=None, **extra):
+    def session_start(self, source, conversation_id, **extra):
         native = {
             "hook_event_name": "SessionStart",
             "source": source,
             "session_id": conversation_id,
-            "transcript_path": transcript
-            or str(self.root / "{}.jsonl".format(conversation_id)),
         }
         native.update(extra)
         return native
@@ -485,42 +278,37 @@ class ClaudeConversationAnnouncementTest(unittest.TestCase):
             "hook_event_name": "UserPromptSubmit",
             "session_id": conversation_id,
             "prompt_id": "fixture-prompt-{}".format(conversation_id),
-            "transcript_path": self.transcript(conversation_id),
         }
 
-    def test_clear_announces_its_conversation_once_the_transcript_exists(self):
+    def named(self, conversation_id):
+        return dict(APPLIED, reportedConversationId=conversation_id)
+
+    def test_clear_announces_its_conversation_until_a_report_names_it(self):
+        # `/clear` writes the new transcript once a prompt lands, so the
+        # reports before then name no conversation.
         cleared = self.deliver(self.session_start("clear", "conversation-cleared"), self.PANE)
-        self.assertNotIn("conversation_identity", cleared["report"])
-        self.assertNotIn("announcedByProcess", cleared)
+        self.assertEqual(cleared["announcedByProcess"], self.PANE)
+        self.response = self.named("conversation-cleared")
         first = self.deliver(self.prompt("conversation-cleared"), self.PANE)
-        self.assertEqual(
-            first["report"]["conversation_identity"]["conversation_id"],
-            "conversation-cleared",
-        )
         self.assertEqual(first["announcedByProcess"], self.PANE)
-        # Delivered once, the announcement is spent.
+        # Delivered with a report naming it, the announcement is spent.
         later = self.deliver(self.prompt("conversation-cleared"), self.PANE)
         self.assertNotIn("announcedByProcess", later)
 
     def test_resume_and_branch_announce_with_their_session_start(self):
         for source, conversation_id in (("resume", "conversation-resumed"), ("fork", "conversation-branch")):
             with self.subTest(source=source):
-                started = self.deliver(
-                    self.session_start(source, conversation_id, self.transcript(conversation_id)),
-                    self.PANE,
-                )
-                self.assertEqual(
-                    started["report"]["conversation_identity"]["conversation_id"],
-                    conversation_id,
-                )
+                self.response = self.named(conversation_id)
+                started = self.deliver(self.session_start(source, conversation_id), self.PANE)
                 self.assertEqual(started["announcedByProcess"], self.PANE)
+                self.assertNotIn(
+                    "announcedByProcess",
+                    self.deliver(self.prompt(conversation_id), self.PANE),
+                )
 
     def test_each_process_announces_only_its_own_conversation(self):
         self.deliver(self.session_start("clear", "conversation-cleared"), self.PANE)
-        copied = self.deliver(
-            self.session_start("fork", "conversation-copy", self.transcript("conversation-copy")),
-            self.BACKGROUND,
-        )
+        copied = self.deliver(self.session_start("fork", "conversation-copy"), self.BACKGROUND)
         # The broker sees which process announced it, and that process is
         # not the Host's provider.
         self.assertEqual(copied["announcedByProcess"], self.BACKGROUND)
@@ -533,17 +321,19 @@ class ClaudeConversationAnnouncementTest(unittest.TestCase):
             self.deliver(self.prompt("conversation-copy"), self.PANE),
         )
 
-    def test_an_announcement_is_kept_until_a_report_carrying_it_is_delivered(self):
+    def test_an_announcement_is_kept_until_a_report_naming_it_is_delivered(self):
         self.deliver(self.session_start("clear", "conversation-cleared"), self.PANE)
-        self.response = {
-            "state": "refused",
-            "payload": {"code": "hmux_agent_state_report_receipt_timeout", "message": "fixture"},
-        }
-        refused = self.deliver(self.prompt("conversation-cleared"), self.PANE)
-        self.assertEqual(refused["announcedByProcess"], self.PANE)
-        self.response = {"state": "completed", "payload": "applied"}
-        retried = self.deliver(self.prompt("conversation-cleared"), self.PANE)
-        self.assertEqual(retried["announcedByProcess"], self.PANE)
+        for response in (
+            {
+                "state": "refused",
+                "payload": {"code": "hmux_agent_state_report_receipt_timeout", "message": "fixture"},
+            },
+            APPLIED,
+            self.named("conversation-other"),
+        ):
+            self.response = response
+            delivered = self.deliver(self.prompt("conversation-cleared"), self.PANE)
+            self.assertEqual(delivered["announcedByProcess"], self.PANE, response)
 
     def test_nothing_is_announced_without_hook_state_a_process_or_the_main_agent(self):
         self.deliver(self.session_start("clear", "conversation-stateless"), self.PANE, state=False)
@@ -563,6 +353,33 @@ class ClaudeConversationAnnouncementTest(unittest.TestCase):
         self.assertNotIn(
             "announcedByProcess",
             self.deliver(self.prompt("conversation-subagent"), self.PANE),
+        )
+        self.assertNotIn(
+            "announcedByProcess",
+            self.deliver({"hook_event_name": "Stop"}, self.PANE),
+        )
+
+    def test_an_announcement_at_the_bound_still_reaches_the_broker(self):
+        """A Stop that just fits without the announcement must not be lost
+        once the announcement joins it."""
+        self.deliver(self.session_start("clear", "conversation-cleared"), self.PANE)
+        stop = {
+            "hook_event_name": "Stop",
+            "session_id": "conversation-cleared",
+            "prompt_id": "fixture-prompt-conversation-cleared",
+            "background_tasks": [],
+            "session_crons": [],
+            "last_assistant_message": "",
+        }
+        plain = next(hook.claude_hook_requests(stop, FENCE, None))
+        stop["last_assistant_message"] = "x" * (hook.MAX_BODY_BYTES - len(hook.encoded(plain)))
+        plain = next(hook.claude_hook_requests(stop, FENCE, None))
+        self.assertEqual(len(hook.encoded(plain)), hook.MAX_BODY_BYTES)
+        delivered = self.deliver(stop, self.PANE)
+        self.assertEqual(delivered["announcedByProcess"], self.PANE)
+        self.assertEqual(delivered["claudeHook"]["event"], hook.slim_event(stop, None))
+        self.assertLessEqual(
+            len(self.log.read_bytes().splitlines()[-1]), hook.MAX_BODY_BYTES
         )
 
     def test_the_hook_names_its_parent_as_the_claude_process(self):

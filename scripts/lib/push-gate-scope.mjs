@@ -207,9 +207,11 @@ const ROOT_SHARED_INPUTS = new Set([
   "vitest.config.ts",
 ]);
 
-// `hmux mobile-gateway` links these crates/dure-app crates by path, so a change
-// there can break the Hmux workspace without touching a file inside it.
+// Hmux links these crates/dure-app crates by path (`hmux mobile-gateway` and
+// the runtime's state-report broker), so a change there can break the Hmux
+// workspace without touching a file inside it.
 const HMUX_LINKED_DURE_APP_PREFIXES = [
+  "crates/dure-app/provider-hooks/",
   "crates/dure-app/provider-transcript/",
   "crates/dure-app/source-control/",
 ];

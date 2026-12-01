@@ -65,6 +65,7 @@ dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
+dure-provider-hooks = { path = "../crates/dure-app/provider-hooks" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile", features = ["hub"] }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
 dure-source-control = { path = "../crates/dure-app/source-control" }

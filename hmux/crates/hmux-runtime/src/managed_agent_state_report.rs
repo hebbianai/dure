@@ -9,20 +9,25 @@ use hmux_host::local_protocol::{
     AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AgentStateReport, AgentStateReportOutcome,
 };
 use hmux_runtime_contract::{
-    ManagedAgentStateReportBrokerResponse, ManagedAgentStateReportFailure,
-    ManagedAgentStateReportRequest, read_managed_agent_state_report_request,
+    ClaudeHookObservation, ManagedAgentStateObservation, ManagedAgentStateReportBrokerResponse,
+    ManagedAgentStateReportFailure, ManagedAgentStateReportRequest,
+    read_managed_agent_state_report_request, validate_managed_agent_state_report,
     write_managed_agent_state_report_response,
 };
 use std::io;
 
 /// Private runtime ingress for provider lifecycle adapters. It resolves one
 /// exact managed generation, mints the one-use Host authorization grant, and
-/// delivers the neutral report without routing through the desktop backend.
+/// delivers the neutral report, as the adapter decided it or as the broker
+/// decides it from a Claude hook event, without routing through the desktop
+/// backend.
 pub(crate) fn broker() -> crate::Result<()> {
     let response = match read_managed_agent_state_report_request(&mut io::stdin()) {
         Ok(request) => match deliver(request) {
-            Ok(outcome) => ManagedAgentStateReportBrokerResponse::completed(outcome),
-            Err(failure) => ManagedAgentStateReportBrokerResponse::Refused(failure),
+            Ok((outcome, reported_conversation_id)) => {
+                ManagedAgentStateReportBrokerResponse::completed(outcome, reported_conversation_id)
+            }
+            Err(failure) => ManagedAgentStateReportBrokerResponse::refusal(failure),
         },
         Err(error) => ManagedAgentStateReportBrokerResponse::refused(
             "hmux_managed_agent_state_report_request_invalid",
@@ -33,10 +38,25 @@ pub(crate) fn broker() -> crate::Result<()> {
     Ok(())
 }
 
+/// Delivers the report, and answers which conversation it named.
 fn deliver(
     request: ManagedAgentStateReportRequest,
-) -> Result<AgentStateReportOutcome, ManagedAgentStateReportFailure> {
-    let (expected_fence, mut report, announced_by_process) = request.into_parts();
+) -> Result<(AgentStateReportOutcome, Option<String>), ManagedAgentStateReportFailure> {
+    let (expected_fence, observation, announced_by_process) = request.into_parts();
+    let (mut report, announced_by_process) = match observation {
+        ManagedAgentStateObservation::Report(report) => (*report, announced_by_process),
+        ManagedAgentStateObservation::ClaudeHook(hook) => {
+            match decide_claude_hook(hook, announced_by_process)? {
+                Some(decided) => decided,
+                // An event without activity authority changes nothing.
+                None => return Ok((AgentStateReportOutcome::NoOp, None)),
+            }
+        }
+    };
+    let reported_conversation_id = report
+        .conversation_identity
+        .as_ref()
+        .map(|identity| identity.conversation_id.clone());
     let catalog = LocalSessionCatalog::from_environment().map_err(client_failure)?;
     let attach = ManagedAttachRequest::new(
         &expected_fence.session_id,
@@ -71,8 +91,30 @@ fn deliver(
     let report = into_client_report(report, &expected_fence);
     session
         .report_agent_state(report, Some(authorization_proof_reference))
-        .map(map_outcome)
+        .map(|outcome| (map_outcome(outcome), reported_conversation_id))
         .map_err(client_failure)
+}
+
+/// Decides a Claude hook event with the provider-owned rules the desktop
+/// applies to local sessions, or `None` when the event reports nothing. The
+/// process that announced a conversation goes only with a report that names
+/// one; the hook keeps the announcement until such a report reaches the Host.
+fn decide_claude_hook(
+    hook: ClaudeHookObservation,
+    announced_by_process: Option<u32>,
+) -> Result<Option<(AgentStateReport, Option<u32>)>, ManagedAgentStateReportFailure> {
+    let Some(decided) =
+        dure_provider_hooks::claude::claude_hook_report(&hook.event, Some(hook.source_sequence))
+            .map_err(|error| request_failure(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let report = decided.report;
+    let announced_by_process =
+        announced_by_process.filter(|_| report.conversation_identity.is_some());
+    validate_managed_agent_state_report(&report, announced_by_process)
+        .map_err(|error| request_failure(error.to_string()))?;
+    Ok(Some((report, announced_by_process)))
 }
 
 /// A provider can move its own process to another conversation in place,
