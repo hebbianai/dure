@@ -217,8 +217,8 @@ const PROMPT_STATE_EVIDENCE = "prompt_state";
 
 const NO_WAITING_PROMPTS: ReadonlySet<string> = new Set();
 
-/** The prompts of the running turn, its own and each steer, that the
- * provider has and has not taken up yet, by client message id: the newest
+/** The prompts of the running turn, its own and each steer, that reached the
+ * provider but that it has not taken up yet, by client message id: the newest
  * `prompt_state` evidence on each says `waiting`. The provider holds such a
  * prompt behind other work, such as a turn of its own or a long tool call,
  * and publishes nothing for one it takes up at once. A prompt whose turn

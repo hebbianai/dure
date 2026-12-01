@@ -15,8 +15,9 @@ const PHASES = ["light", "dark"].flatMap((theme) => SCENES.map((scene) => `${sce
 
 /** A message Claude has not taken up wears the queued frame and caption in
  * place, quiet: a hairline, no fill, muted words. Every other message reads
- * as sent, and the running turn claims a response only once Claude took its
- * own message up. */
+ * as sent. Nothing shimmers while the turn's own message waits; with steers
+ * waiting, the running tool does, and "Responding…" returns once Claude took
+ * the turn's message up. */
 function verify(phase, facts) {
   const [scene] = SCENES.filter((name) => phase.startsWith(`${name}-`));
   const { expected, tokens } = facts;
@@ -46,9 +47,12 @@ function verify(phase, facts) {
   }
   for (const text of sent) assert.equal(frameOf(text).frame, "sent", `${phase}: ${text} is not sent`);
   assert.equal(facts.bubbles.length, held.length + sent.length, `${phase}: unexpected bubbles`);
-  const responding = facts.shimmering.includes(expected.responding);
-  assert.equal(responding, scene !== "held-turn",
-    `${phase}: the running turn ${responding ? "claims" : "does not claim"} a response`);
+  const shimmering = {
+    "held-turn": [],
+    "held-steers": ["Bash pnpm test"],
+    "taken-up": [expected.responding],
+  }[scene];
+  assert.deepEqual(facts.shimmering, shimmering, `${phase}: wrong live line`);
 }
 
 const artifacts = process.env.DURE_QA_ARTIFACT_ROOT ?? "artifacts/qa";
