@@ -25,11 +25,11 @@ use super::conversation::BoxRoute;
 use super::layout::LayoutState;
 use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
-    AgentInputReceiptV1, AgentInteractionBindingV1, AgentPendingAnswerReceiptV1,
-    AgentPendingAnswerStateV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
+    waiting_prompts, AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
+    AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1, AgentPendingRequestKindV1,
+    AgentPendingRequestV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1,
+    AgentTimelineToolStateV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
 };
 use dure_hub_protocol::agent_chat::{
     encode_action, encode_timeline, encode_watch_event, valid_action_id, AgentChatAnswer,
@@ -42,7 +42,7 @@ use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -579,7 +579,14 @@ impl AgentChatSink for BackendAgentChats {
             .and_then(|bound| self.page(&bound, before, limit).map(|page| (bound, page)));
         match read {
             Ok((bound, page)) => {
-                HubAgentChatTimelineResult::timeline(project(&bound.binding, page))
+                // Only the newest page holds the row that ends a prompt's
+                // wait; an older one could show a message as held after its
+                // agent took it up.
+                let held = match before {
+                    None => waiting_prompts(&page.rows, page.active_turn.as_ref()),
+                    Some(_) => BTreeSet::new(),
+                };
+                HubAgentChatTimelineResult::timeline(project(&bound.binding, page, &held))
             }
             Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
         }
@@ -652,8 +659,13 @@ fn provider_answer(
     }
 }
 
-/// The timeline as it may cross to the phone.
-fn project(binding: &AgentInteractionBindingV1, page: AgentTimelinePageV1) -> AgentChatTimeline {
+/// The timeline as it may cross to the phone. `held` names the prompts its
+/// agent has not taken up yet (`dure_app::waiting_prompts`).
+fn project(
+    binding: &AgentInteractionBindingV1,
+    page: AgentTimelinePageV1,
+    held: &BTreeSet<AgentClientMessageIdV1>,
+) -> AgentChatTimeline {
     let sequence = |value: i64| u64::try_from(value).unwrap_or(0);
     let older = page
         .has_more
@@ -670,12 +682,19 @@ fn project(binding: &AgentInteractionBindingV1, page: AgentTimelinePageV1) -> Ag
                 if markdown.trim().is_empty() {
                     continue;
                 }
+                let role = match role {
+                    AgentTimelineMessageRoleV1::User => AgentChatRole::User,
+                    AgentTimelineMessageRoleV1::Assistant => AgentChatRole::Agent,
+                };
                 items.push(AgentChatItem::Message {
                     sequence: at,
-                    role: match role {
-                        AgentTimelineMessageRoleV1::User => AgentChatRole::User,
-                        AgentTimelineMessageRoleV1::Assistant => AgentChatRole::Agent,
-                    },
+                    held: role == AgentChatRole::User
+                        && row
+                            .item
+                            .client_message_id
+                            .as_ref()
+                            .is_some_and(|id| held.contains(id)),
+                    role,
                     text: markdown,
                     truncated: false,
                 });
@@ -727,6 +746,7 @@ fn project(binding: &AgentInteractionBindingV1, page: AgentTimelinePageV1) -> Ag
     }
     let turn = page.active_turn.as_ref().map(|turn| AgentChatTurn {
         turn_id: turn.turn_id.to_string(),
+        held: held.contains(&turn.client_message_id),
     });
     let live_text = page.active_turn.as_ref().and_then(|_| {
         page.live_text

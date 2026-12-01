@@ -403,6 +403,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
                 role: AgentChatRole::User,
                 text: "Fix the build".to_string(),
                 truncated: false,
+                held: false,
             },
             AgentChatItem::Tool {
                 sequence: 6,
@@ -414,6 +415,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
                 role: AgentChatRole::Agent,
                 text: "Done.".to_string(),
                 truncated: false,
+                held: false,
             },
             AgentChatItem::Status {
                 sequence: 11,
@@ -428,7 +430,8 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     assert_eq!(
         timeline.turn,
         Some(AgentChatTurn {
-            turn_id: "turn-a".to_string()
+            turn_id: "turn-a".to_string(),
+            held: false,
         })
     );
     assert_eq!(timeline.live_text.as_deref(), Some("Looking at it"));
@@ -496,6 +499,110 @@ fn tool_inputs_and_reasoning_never_cross() {
             },
         ]
     );
+}
+
+/// A row of the running turn, `turn-a`, about `message`, one of its prompts.
+fn of_prompt(sequence: i64, message: &str, body: Value) -> Value {
+    let mut row = row(sequence, body);
+    row["item"]["turnId"] = json!("turn-a");
+    row["item"]["clientMessageId"] = json!(message);
+    row
+}
+
+fn said(role: &str, text: &str) -> Value {
+    json!({"type": "message", "role": role, "markdown": text})
+}
+
+/// What the agent did with `message`, a prompt of the running turn.
+fn prompt_state(sequence: i64, message: &str, state: &str) -> Value {
+    let evidence = json!({
+        "type": "provider_evidence", "namespace": "provider.claude",
+        "kind": "prompt_state", "value": {"state": state},
+    });
+    of_prompt(sequence, message, evidence)
+}
+
+/// A backend whose running turn `turn-a` started with `message-a`, which the
+/// agent answered once, and was steered with `steer-b`; `states` follow.
+fn backend_with_prompt_states(states: Vec<Value>) -> Arc<Scripted> {
+    Scripted::new(move |operation, _| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => {
+            let mut read = page(true);
+            let mut rows = vec![
+                of_prompt(4, "message-a", said("user", "Fix the build")),
+                of_prompt(5, "message-a", said("assistant", "On it")),
+                of_prompt(6, "steer-b", said("user", "Also run lint")),
+            ];
+            rows.extend(states.iter().cloned());
+            read["page"]["rows"] = Value::Array(rows);
+            Ok(json!({"schemaVersion": 1, "read": read}))
+        }
+        other => unreachable!("{other}"),
+    })
+}
+
+/// Each message's sequence and whether it is held.
+fn held_messages(timeline: &AgentChatTimeline) -> Vec<(u64, bool)> {
+    timeline
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            AgentChatItem::Message { sequence, held, .. } => Some((*sequence, *held)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The phone sees the messages the desktop chat sees as held (#1157), by the
+/// same rule (`dure_app::waiting_prompts`): the running turn's prompts whose
+/// newest take-up row says `waiting`. The agent's own reply never is.
+#[test]
+fn a_message_the_agent_has_not_taken_up_crosses_as_held() {
+    let held = || {
+        vec![
+            prompt_state(7, "message-a", "waiting"),
+            prompt_state(8, "steer-b", "waiting"),
+        ]
+    };
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(held())),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        held_messages(&timeline),
+        vec![(4, true), (5, false), (6, true)]
+    );
+    assert!(timeline.turn.expect("a turn").held);
+
+    let mut taken_up = held();
+    taken_up.push(prompt_state(9, "message-a", "started"));
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(taken_up)),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        held_messages(&timeline),
+        vec![(4, false), (5, false), (6, true)]
+    );
+    assert!(!timeline.turn.expect("a turn").held);
+
+    // An older page may lack the row that ended a wait, so it holds nothing.
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(held())),
+        "agent-1",
+        Some(10),
+        None,
+    ));
+    assert_eq!(
+        held_messages(&timeline),
+        vec![(4, false), (5, false), (6, false)]
+    );
+    assert!(!timeline.turn.expect("a turn").held);
 }
 
 #[test]

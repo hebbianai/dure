@@ -32,6 +32,7 @@ import {
   type AgentChatWait,
   actionError,
   actionNotice,
+  agentChatResponding,
   applyTimelineAnswer,
   choose,
   mergeOlder,
@@ -98,13 +99,29 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_phone: "agentChat.fallback.updatePhone",
 };
 
+/**
+ * A person's message nothing is working on yet, in the queued look: an
+ * outline with no fill, and a line under it saying what it waits for.
+ */
+function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
+  row.classList.add("chat__row--queued");
+  const line = element("div", "chat__meta");
+  line.append(...meta);
+  row.append(line);
+  return row;
+}
+
 function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify(item), draw });
   switch (item.kind) {
     case "message":
       return item.text.trim() === ""
         ? undefined
-        : row(() => messageRow(item.role, item.text, item.truncated === true, copyText));
+        : row(() => {
+            const message = messageRow(item.role, item.text, item.truncated === true, copyText);
+            // The agent has it but has not taken it up: it keeps its place.
+            return item.held ? queuedLook(message, t("agentChat.held")) : message;
+          });
     case "tool":
       return row(() => {
         // By name and state only: the input stays on the computer.
@@ -201,18 +218,18 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       outgoing.append(row);
     }
     for (const queued of timeline?.queued ?? []) {
-      const row = messageRow("user", queued.preview, false, options.copyText);
-      row.classList.add("chat__row--queued");
-      row.append(element("div", "chat__meta", t("agentChat.queued")));
-      outgoing.append(row);
+      outgoing.append(
+        queuedLook(messageRow("user", queued.preview, false, options.copyText), t("agentChat.queued")),
+      );
     }
     if (sending !== undefined) {
-      const row = messageRow("user", sending, false, options.copyText);
-      row.classList.add("chat__row--queued");
-      const meta = element("div", "chat__meta");
-      meta.append(loader(12), element("span", undefined, t("chat.queue.sending")));
-      row.append(meta);
-      outgoing.append(row);
+      outgoing.append(
+        queuedLook(
+          messageRow("user", sending, false, options.copyText),
+          loader(12),
+          element("span", undefined, t("chat.queue.sending")),
+        ),
+      );
     }
   };
 
@@ -235,7 +252,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
     } else if (timeline.turn) {
-      parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+      // While the turn's own message is held, that message says so.
+      if (agentChatResponding(timeline)) {
+        parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+      }
     } else if (timeline.items.length === 0 && sending === undefined) {
       parts.push(element("span", undefined, t("chat.empty")));
     }

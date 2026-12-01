@@ -660,6 +660,7 @@ export const en: Record<string, string> = {
   "chat.problem.tooLong": "The prompt is {bytes} bytes; prompts from the phone can be up to {limit}. Paste longer text in the terminal.",
   "agentChat.older": "Show earlier messages",
   "agentChat.queued": "Sends when the current turn ends",
+  "agentChat.held": "Queued",
   "agentChat.stop": "Stop",
   "agentChat.tool.running": "Running",
   "agentChat.tool.completed": "Done",
