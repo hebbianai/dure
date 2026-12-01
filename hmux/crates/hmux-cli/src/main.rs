@@ -3473,6 +3473,7 @@ fn health_name(health: SessionHealth) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use hmux_client::{
         EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion, VersionRange,
     };
@@ -4369,6 +4370,63 @@ mod tests {
             !CLI_CAPABILITIES.contains(&"standalone_create_operation_retirement_acknowledge_v1")
         );
         assert!(CLI_CAPABILITIES.contains(&runtime_status::RUNTIME_STATUS_CAPABILITY));
+    }
+
+    /// The published wire set per platform. Callers test membership, so this
+    /// compares sets; a duplicate entry fails as well.
+    #[test]
+    fn cli_capabilities_are_exactly_the_published_set_for_this_platform() {
+        let mut expected = vec![
+            "pairing_v1",
+            "pairing_revoke_inventory_v1",
+            "managed_screen_read_v1",
+            "bounded_screen_read_v1",
+            "session_liveness_v1",
+            "bounded_discovery_census_v1",
+            "bounded_session_catalog_query_v1",
+            "bounded_session_catalog_pagination_v1",
+            "generation_fenced_kill_v1",
+            "managed_generation_fenced_kill_v1",
+            "managed_rehost_exact_fence_v1",
+            "managed_rehost_resolution_v1",
+            "managed_rehost_operation_observation_v1",
+            "managed_rehost_operation_reconcile_v1",
+            "managed_rehost_operation_start_v1",
+            "managed_rehost_host_absent_start_v1",
+            "managed_rehost_operation_source_lookup_v1",
+            "semantic_command_input_v1",
+            "draft_guarded_command_input_v1",
+            "semantic_key_input_v1",
+            "draft_guarded_key_input_v1",
+            "session_inspection_v1",
+            "session_probe_status_v1",
+            "exact_session_probe_batch_v1",
+            "exact_session_probe_runtime_state_v1",
+            "exact_session_probe_working_directory_v1",
+            "exact_session_probe_semantic_idle_v1",
+            "exact_session_probe_process_load_v1",
+            "session_retirement_v1",
+            "runtime_status_v1",
+        ];
+        #[cfg(unix)]
+        expected.extend([
+            "managed_interactive_attach_v1",
+            "ssh_managed_interactive_attach_v1",
+            "local_state_gc_v1",
+            "local_state_gc_all_eligible_v1",
+            "local_state_doctor_v1",
+            "session_file_route_v1",
+            "exited_session_cleanup_v1",
+            "process_generation_probe_v1",
+            "standalone_create_operation_v1",
+            "standalone_create_operation_reconcile_v1",
+            "standalone_create_operation_retire_completed_target_v1",
+            "standalone_create_operation_retirement_acknowledge_v1",
+        ]);
+        expected.sort_unstable();
+        let mut published = CLI_CAPABILITIES.to_vec();
+        published.sort_unstable();
+        assert_eq!(published, expected);
     }
 
     #[test]
