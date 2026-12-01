@@ -38,6 +38,12 @@ describe("semantic message IDs", () => {
 		expect(t("common.closePane")).toBe("pane 닫기");
 	});
 
+	it("resolves Korean for an ID whose last segment is a wire value with an underscore", async () => {
+		await ensureLangLoaded("ko");
+		setLang("ko");
+		expect(t("agents.chat.lifecycle.session_exited")).toBe("세션 종료됨");
+	});
+
 	it("falls back to canonical English (never the raw ID) for untranslated languages", async () => {
 		await ensureLangLoaded("zh");
 		setLang("zh");

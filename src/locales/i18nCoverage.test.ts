@@ -8,6 +8,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { SEMANTIC_ID } from "@/lib/i18n";
 import { en } from "./en";
 import { ko } from "./ko";
 import { es } from "./es";
@@ -18,8 +19,6 @@ import { zh } from "./zh";
 
 const SRC_ROOT = join(__dirname, "..");
 const KOREAN = /[가-힣]/;
-/** semantic ID(점 표기 lowerCamel) — i18n.ts와 같은 판별. */
-const SEMANTIC_ID = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/;
 
 interface SourceFile {
   /** Path relative to src/, with "/" separators. */
@@ -123,13 +122,14 @@ function isLocalizedText(value: object): boolean {
  *  or `p${x}` could match any key, so it proves nothing. */
 const NAMESPACED_HEAD = /^[a-z][a-zA-Z0-9]*\./;
 
-/** `agents.goal.status.${status}` → /^agents\.goal\.status\.[a-zA-Z0-9.]*$/ */
+/** `agents.goal.status.${status}` → /^agents\.goal\.status\.[a-zA-Z0-9_.]*$/
+ *  The hole takes `_` because a wire value fills it (`cleanup_failed`). */
 function composedIdPattern(template: ts.TemplateExpression): RegExp {
   const parts = [
     template.head.text,
     ...template.templateSpans.map((span) => span.literal.text),
   ].map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp(`^${parts.join("[a-zA-Z0-9.]*")}$`);
+  return new RegExp(`^${parts.join("[a-zA-Z0-9_.]*")}$`);
 }
 
 /** Where a semantic ID that reaches t() comes from: a string literal in any
