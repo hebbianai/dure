@@ -147,11 +147,14 @@ pub fn bind(address: &str, port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind((address, port))
 }
 
+/// One phone's connection, from this hub's side, once TLS wraps it.
+pub type TlsConnection = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+
 /// 붙은 소켓 하나를 TLS 로 감싼다.
 pub fn accept_tls(
     stream: TcpStream,
     config: Arc<rustls::ServerConfig>,
-) -> Result<rustls::StreamOwned<rustls::ServerConnection, TcpStream>, rustls::Error> {
+) -> Result<TlsConnection, rustls::Error> {
     let connection = rustls::ServerConnection::new(config)?;
     Ok(rustls::StreamOwned::new(connection, stream))
 }
