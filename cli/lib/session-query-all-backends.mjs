@@ -1,4 +1,5 @@
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
+import { backendReleaseNotice } from "./backend-release.mjs";
 import {
   SESSION_QUERY_SCHEMA_VERSION,
   SESSION_TABLE_HEADER,
@@ -27,6 +28,7 @@ function backendEntry({ backendProfileId, report }) {
     observationComplete: report.observationComplete,
     truncation: report.truncation,
     ...(report.pagination ? { pagination: report.pagination } : {}),
+    ...(report.backendRelease ? { release: report.backendRelease } : {}),
   };
 }
 
@@ -108,13 +110,16 @@ export async function collectAllBackendsSessionQuery({
   return mergeBackendReports(results, startedAt);
 }
 
-function backendNotice(backend) {
+function backendNotices(backend) {
   if (backend.status === "error") {
     const { code, message } = backend.error;
-    return `Backend ${backend.backendProfileId} unavailable: ${code}${message ? `: ${message}` : ""}`;
+    return [`Backend ${backend.backendProfileId} unavailable: ${code}${message ? `: ${message}` : ""}`];
   }
   const notice = sessionPageNotice(backend);
-  return notice ? `${backend.backendProfileId}: ${notice}` : null;
+  return [
+    notice ? `${backend.backendProfileId}: ${notice}` : null,
+    backendReleaseNotice(backend.backendProfileId, backend.release),
+  ].filter(Boolean);
 }
 
 export function formatAllBackendsSessionQuery(report) {
@@ -129,5 +134,5 @@ export function formatAllBackendsSessionQuery(report) {
         ),
       ]
     : unavailable ? [] : ["No Dure sessions."];
-  return [...table, ...report.backends.map(backendNotice).filter(Boolean)].join("\n");
+  return [...table, ...report.backends.flatMap(backendNotices)].join("\n");
 }
