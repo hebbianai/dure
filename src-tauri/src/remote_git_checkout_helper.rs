@@ -113,7 +113,7 @@ fn exact_path(staging: &str, digest: &str) -> Result<String, String> {
 fn cleanup(session: &ssh2::Session, staging: &str) {
     let _ = crate::ssh::exec_on(
         session,
-        &format!("rm -f -- {}", crate::ssh::shell_quote(staging)),
+        &format!("rm -f -- {}", crate::shell_words::quote(staging)),
     );
 }
 
@@ -129,7 +129,7 @@ fn ensure_inner(
             session,
             &format!(
                 "chmod 700 {staging} && {staging} capabilities-v1",
-                staging = crate::ssh::shell_quote(&staging),
+                staging = crate::shell_words::quote(&staging),
             ),
         )
         .map_err(unavailable)?;
@@ -140,8 +140,8 @@ fn ensure_inner(
             session,
             &format!(
                 "set -eu; staging={staging}; exact={exact}; if [ -L \"$exact\" ] || {{ [ -e \"$exact\" ] && [ ! -f \"$exact\" ]; }}; then exit 1; fi; if [ ! -e \"$exact\" ]; then ln \"$staging\" \"$exact\" 2>/dev/null || true; fi; [ ! -L \"$exact\" ] && [ -f \"$exact\" ] && [ -x \"$exact\" ] && cmp -s \"$staging\" \"$exact\"; rm -f \"$staging\"",
-                staging = crate::ssh::shell_quote(&staging),
-                exact = crate::ssh::shell_quote(&exact),
+                staging = crate::shell_words::quote(&staging),
+                exact = crate::shell_words::quote(&exact),
             ),
         )
         .map_err(unavailable)?;
@@ -150,10 +150,7 @@ fn ensure_inner(
         }
         let exact_probe = crate::ssh::exec_on(
             session,
-            &format!(
-                "{} capabilities-v1",
-                crate::ssh::shell_quote(&exact)
-            ),
+            &format!("{} capabilities-v1", crate::shell_words::quote(&exact)),
         )
         .map_err(unavailable)?;
         validate_capabilities(&exact_probe)?;

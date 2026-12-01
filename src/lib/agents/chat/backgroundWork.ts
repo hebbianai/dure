@@ -4,6 +4,7 @@ import type {
 	BackgroundWorkKind,
 	BackgroundWorkList,
 } from "@/lib/ipc/conversations";
+import { isLocalHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import type { AgentRuntimeBindingV1 } from "@/types";
 
 /** How long a view of the background work waits after one read before the
@@ -23,7 +24,7 @@ export interface BackgroundWorkSession {
 export function backgroundWorkSession(
 	binding: AgentRuntimeBindingV1 | undefined,
 ): BackgroundWorkSession | null {
-	return binding?.runtime === "hmux_managed_v1" && binding.source === "local"
+	return isLocalHmuxManagedBinding(binding)
 		? { workspaceId: binding.workspaceId, sessionId: binding.sessionId }
 		: null;
 }

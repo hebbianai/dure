@@ -34,6 +34,7 @@ mod plugin_apply_execution;
 mod plugin_apply_journal;
 mod plugin_apply_start;
 mod plugin_contract;
+mod plugin_localized_text;
 mod plugin_native_ownership;
 mod plugin_native_state;
 mod plugin_native_target_binding;
@@ -218,6 +219,7 @@ pub use plugin_contract::{
     PluginContractValidationErrorV2, PluginIdV2, PluginManifestV2, PluginPlacementV2,
     PluginPublisherIdV2, PluginResourcePathV2, PluginVersionV2,
 };
+pub use plugin_localized_text::PluginLocalizedTextV1;
 pub use plugin_native_ownership::{
     PluginNativeOwnedComponentV2, PluginNativeOwnershipChangeV2, PluginNativeOwnershipErrorV2,
     PluginNativeOwnershipKeyV2, PluginNativeOwnershipLedgerEventBodyV2,
@@ -298,9 +300,9 @@ pub use plugin_settings::{
 pub use plugin_views::{
     PLUGIN_VIEWS_SCHEMA_VERSION_V1, PluginIssueTrackerAgentClaimsSurfaceV1,
     PluginIssueTrackerAgentClaimsV1, PluginIssueTrackerDefaultQueryV1,
-    PluginIssueTrackerQueryTitlesV1, PluginLocalizedTextV1, PluginViewContainerIdV1,
-    PluginViewContainerLocationV1, PluginViewContainerV1, PluginViewIconV1, PluginViewIdV1,
-    PluginViewKindV1, PluginViewV1, PluginViewsV1,
+    PluginIssueTrackerQueryTitlesV1, PluginViewContainerIdV1, PluginViewContainerLocationV1,
+    PluginViewContainerV1, PluginViewIconV1, PluginViewIdV1, PluginViewKindV1, PluginViewV1,
+    PluginViewsV1,
 };
 pub use plugin_workflows::{
     PLUGIN_WORKFLOWS_SCHEMA_VERSION_V1, PluginWorkflowContributionV1, WorkflowKindIdV1,

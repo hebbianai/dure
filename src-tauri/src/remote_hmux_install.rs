@@ -1,5 +1,6 @@
 use crate::remote_path::RemotePosixPath;
-use crate::ssh::host_location::{remote_home_of, remote_runtime_of, HOST_LOCATION_PROBE};
+use crate::ssh::host_location::{host_location_probe, remote_home_of, remote_runtime_of};
+use hmux_client::gateway_invocation::runtime_invocation;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -326,7 +327,7 @@ fn current_and_installed_digest(
     staging: &str,
     bundle: &BundledHmux,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let build = crate::ssh::shell_quote(&bundle.build_id);
+    let build = crate::shell_words::quote(&bundle.build_id);
     let probe = exec_checked(
         opts,
         &format!(
@@ -346,7 +347,7 @@ fn current_and_installed_digest(
         opts,
         &format!(
             "HMUX_PREBUILT_DIR=\"$HOME/.local/share/hmux/versions\"/{build} sh {} --print-prebuilt-digest",
-            crate::ssh::shell_quote(&format!("{staging}/install-hmux.sh"))
+            crate::shell_words::quote(&format!("{staging}/install-hmux.sh"))
         ),
         "remote_hmux_provision_installed_build_unreadable",
     )?
@@ -372,7 +373,7 @@ fn ensure_inner(
     upload(opts, installer_path.clone(), &bundle.installer)?;
     exec_checked(
         opts,
-        &format!("chmod 700 {}", crate::ssh::shell_quote(&installer_path)),
+        &format!("chmod 700 {}", crate::shell_words::quote(&installer_path)),
         "remote_hmux_provision_stage_failed",
     )?;
     let (current, installed_digest) = current_and_installed_digest(opts, staging, &bundle)?;
@@ -388,9 +389,9 @@ fn ensure_inner(
                 opts,
                 &format!(
                     "HMUX_EXPECTED_DIGEST={} HMUX_PREBUILT_DIR=\"$HOME/.local/share/hmux/versions\"/{} HMUX_INSTALL_LOCK_WAIT_SECONDS=15 sh {}",
-                    crate::ssh::shell_quote(&bundle.digest),
-                    crate::ssh::shell_quote(&bundle.build_id),
-                    crate::ssh::shell_quote(&installer_path)
+                    crate::shell_words::quote(&bundle.digest),
+                    crate::shell_words::quote(&bundle.build_id),
+                    crate::shell_words::quote(&installer_path)
                 ),
                 "remote_hmux_provision_install_refused",
             )?;
@@ -409,12 +410,12 @@ fn ensure_inner(
                 opts,
                 &format!(
                     "chmod 644 {manifest}; chmod 755 {cli} {runtime}; HMUX_EXPECTED_DIGEST={digest} HMUX_PREBUILT_DIR={tree} HMUX_INSTALL_LOCK_WAIT_SECONDS=15 sh {installer}",
-                    manifest = crate::ssh::shell_quote(&format!("{tree}/install.json")),
-                    cli = crate::ssh::shell_quote(&format!("{tree}/bin/hmux")),
-                    runtime = crate::ssh::shell_quote(&format!("{tree}/bin/hmux-runtime")),
-                    digest = crate::ssh::shell_quote(&bundle.digest),
-                    tree = crate::ssh::shell_quote(&tree),
-                    installer = crate::ssh::shell_quote(&installer_path),
+                    manifest = crate::shell_words::quote(&format!("{tree}/install.json")),
+                    cli = crate::shell_words::quote(&format!("{tree}/bin/hmux")),
+                    runtime = crate::shell_words::quote(&format!("{tree}/bin/hmux-runtime")),
+                    digest = crate::shell_words::quote(&bundle.digest),
+                    tree = crate::shell_words::quote(&tree),
+                    installer = crate::shell_words::quote(&installer_path),
                 ),
                 "remote_hmux_provision_install_refused",
             )?;
@@ -426,7 +427,10 @@ fn ensure_inner(
     // 된다.
     exec_checked(
         opts,
-        "\"$HOME/.local/bin/hmux\" --version >/dev/null && \"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info >/dev/null",
+        &format!(
+            "\"$HOME/.local/bin/hmux\" --version >/dev/null && {} >/dev/null",
+            runtime_invocation("hmux-build-info")
+        ),
         "remote_hmux_provision_command_unavailable",
     )?;
     Ok(outcome)
@@ -437,10 +441,11 @@ fn ensure_inner(
 /// still defer to the existing full installer without becoming authority.
 fn currency_probe(opts: &crate::ssh::SshOptions) -> CurrencyProbe {
     let command = format!(
-        r#"{HOST_LOCATION_PROBE}
+        r#"{probe}
 if [ -L "$hmux_location_home/.local/bin/hmux" ]; then printf 'versioned=1\n'
 elif [ -e "$hmux_location_home/.local/bin/hmux" ]; then printf 'versioned=0\n'; fi
-if [ -n "$hmux_location_runtime" ]; then "$hmux_location_runtime" --no-autostart hmux-build-info 2>/dev/null || true; fi"#
+if [ -n "$hmux_location_runtime" ]; then "$hmux_location_runtime" --no-autostart hmux-build-info 2>/dev/null || true; fi"#,
+        probe = host_location_probe(),
     );
     let Ok(result) = crate::ssh::exec_once(opts, &command) else {
         return CurrencyProbe::default();
@@ -554,7 +559,7 @@ fn ensure_from_resources(
         });
     let _ = crate::ssh::exec_once(
         opts,
-        &format!("rm -rf -- {}", crate::ssh::shell_quote(&staging.path)),
+        &format!("rm -rf -- {}", crate::shell_words::quote(&staging.path)),
     );
     result
 }

@@ -221,11 +221,7 @@ function WorkAgentDetail({
 		? () => void openAgentSessionWindow(agent.id, facts.title, paneOwnerId)
 		: undefined;
 	return (
-		// A size container, so the managed rows' cap is a share of this detail.
-		<section
-			aria-label={facts.title}
-			className="flex min-h-0 flex-1 flex-col [container-type:size]"
-		>
+		<section aria-label={facts.title} className="flex min-h-0 flex-1 flex-col">
 			<header className="flex shrink-0 flex-col gap-1.5 p-3">
 				<WorkBreadcrumb agentId={agent.id} onSelect={select} />
 				<AgentRow
@@ -263,20 +259,53 @@ function WorkAgentDetail({
 				/>
 				<WorkAlsoManagedBy agentId={agent.id} onSelect={select} />
 			</header>
-			<WorkManagedList
-				agentId={agent.id}
-				dayStart={dayStart}
-				selected={selected}
-				onSelect={select}
-			/>
-			<WorkConversation
-				agent={agent}
-				paneId={pane?.panelId}
-				onOpenLargeWindow={openLargeWindow}
-			/>
+			<WorkDetailBody className={CONVERSATION_ROOM}>
+				<WorkManagedList
+					agentId={agent.id}
+					dayStart={dayStart}
+					selected={selected}
+					onSelect={select}
+				/>
+				<WorkConversation
+					agent={agent}
+					paneId={pane?.panelId}
+					onOpenLargeWindow={openLargeWindow}
+				/>
+			</WorkDetailBody>
 		</section>
 	);
 }
+
+/** The room below a detail's header, shared by the agents it manages and
+ * what stands below them. A size container: the managed rows take their own
+ * height up to this room, less their fold line and the room that what
+ * stands below keeps (`--work-below-managed`, read by WorkManagedList). */
+function WorkDetailBody({
+	className,
+	children,
+}: {
+	className?: string;
+	children: ReactNode;
+}) {
+	return (
+		<div
+			className={cn(
+				"flex min-h-0 flex-1 flex-col [container-type:size]",
+				className,
+			)}
+		>
+			{children}
+		</div>
+	);
+}
+
+/** What an agent's conversation keeps of its detail's body below the
+ * managed rows: three fifths while it shows a conversation, so the fold
+ * line and rows take at most two fifths, and only the lines of its note
+ * (WorkConversation's `work-no-conversation`, its large-window button and a
+ * signed-out line) while it has none to show. */
+const CONVERSATION_ROOM =
+	"[--work-below-managed:60cqh] has-[[data-slot=work-no-conversation]]:[--work-below-managed:8rem]";
 
 /** One of a detail's own controls: the way to its large window or Space. */
 interface WorkDetailAction {
@@ -475,16 +504,15 @@ function WorkShellDetail({
 				/>
 			</header>
 			{/* Nothing stands below the agents it started, so their rows take
-			    the rest of the column, less the fold line above them. */}
-			<div className="min-h-0 flex-1 [container-type:size]">
+			    the whole body. */}
+			<WorkDetailBody>
 				<WorkManagedList
 					agentId={shell.key}
 					dayStart={dayStart}
 					selected={selected}
 					onSelect={select}
-					rowsCap="max-h-[calc(100cqh_-_2rem)]"
 				/>
-			</div>
+			</WorkDetailBody>
 		</section>
 	);
 }

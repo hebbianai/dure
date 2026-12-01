@@ -10,11 +10,13 @@ import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** What work-detail-layout-home-setup.mjs wrote: the agents, the leads with
- * a few, five and many managed agents, one that manages nobody, and ended
- * agents whose provider keeps a short and a long last conversation. */
+ * a few, five and many managed agents, leads with a few and many whose own
+ * conversation shows below them, one that manages nobody, and ended agents
+ * whose provider keeps a short and a long last conversation. */
 interface Fixture {
 	agents: Agent[];
 	leads: [few: string, five: string, many: string];
+	talking: [few: string, many: string];
 	solo: string;
 	ended: [solo: string, few: string, many: string];
 }
@@ -28,6 +30,8 @@ const ENDED_TEXT = {
 		"Write up what changed for the team.",
 		"The note is in docs/testing.md",
 	],
+	/** A talking lead's last exchange, below the agents it manages. */
+	talking: ["split it among workers", "Started a worker for each part"],
 } as const;
 
 function check(condition: unknown, message: string): asserts condition {
@@ -71,6 +75,8 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 	// The fold's body, then the scroller FoldLine caps its rows in.
 	const scroller = details?.querySelector<HTMLElement>(":scope > div > div");
 	const detail = root.querySelector<HTMLElement>(":scope > section");
+	// The room below the header the rows share with the conversation.
+	const body = conversation?.parentElement;
 	const rows = Array.from(
 		managed?.querySelectorAll<HTMLElement>('[data-slot="agent-row"]') ?? [],
 	);
@@ -113,9 +119,6 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 		}
 		return null;
 	};
-	const scrollerTop = scroller
-		? scroller.getBoundingClientRect().top - scroller.scrollTop
-		: 0;
 	const card = root.querySelector("header");
 	const cardRow = card?.querySelector<HTMLElement>('[data-slot="agent-row"]');
 	// The detail's controls: in the card's frame beside its row, or on a
@@ -204,18 +207,21 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 								height: scroller.getBoundingClientRect().height,
 								scrollHeight: scroller.scrollHeight,
 								clientHeight: scroller.clientHeight,
+								scrollTop: scroller.scrollTop,
+								// The ends that say more rows are hidden, and the
+								// fade the window paints for them.
+								moreAbove: scroller.dataset.moreAbove === "true",
+								moreBelow: scroller.dataset.moreBelow === "true",
+								mask: getComputedStyle(scroller).maskImage,
 							}
 						: null,
-					rowBottoms: Array.from(
-						scroller?.firstElementChild?.children ?? [],
-						(row) => row.getBoundingClientRect().bottom - scrollerTop,
-					),
 					borderTop: getComputedStyle(managed).borderTopWidth,
 					borderColor: getComputedStyle(managed).borderTopColor,
 				}
 			: null,
 		conversation: rect(conversation),
 		detailHeight: detail?.getBoundingClientRect().height ?? null,
+		bodyHeight: body?.getBoundingClientRect().height ?? null,
 		cardSaysManaged: Boolean(
 			card?.textContent?.includes(t("agents.row.manages", { n: "" }).trim()),
 		),
@@ -412,6 +418,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useWorkViewStore.getState().setManagedOpen(true);
 	useWindowSidebarStore.getState().setTab("work");
 	const [few, five, many] = fixture.leads;
+	const [fewTalk, manyTalk] = fixture.talking;
 	const { solo } = fixture;
 	const [, endedFew, endedMany] = fixture.ended;
 	// The ended agents read Exited the way a gone session does: the main
@@ -499,6 +506,41 @@ async function run(report: (phase: string, facts?: object) => void) {
 		["few-dark", few, show(few, "dark")],
 		["many-light", many, show(many, "light")],
 		["many-dark", many, show(many, "dark")],
+		[
+			"few-talk-light",
+			fewTalk,
+			show(fewTalk, "light"),
+			ended(fewTalk, ENDED_TEXT.talking),
+		],
+		[
+			"few-talk-dark",
+			fewTalk,
+			show(fewTalk, "dark"),
+			ended(fewTalk, ENDED_TEXT.talking),
+		],
+		[
+			"many-talk-light",
+			manyTalk,
+			show(manyTalk, "light"),
+			ended(manyTalk, ENDED_TEXT.talking),
+		],
+		[
+			"many-talk-dark",
+			manyTalk,
+			show(manyTalk, "dark"),
+			ended(manyTalk, ENDED_TEXT.talking),
+		],
+		[
+			// Scrolled to the last agent it manages: the rows above fade.
+			"many-talk-scrolled-dark",
+			manyTalk,
+			async () => {
+				show(manyTalk, "dark")();
+				const scroller = await managedScroller(manyTalk);
+				scroller.scrollTop = scroller.scrollHeight;
+			},
+			ended(manyTalk, ENDED_TEXT.talking),
+		],
 		["empty-light", solo, show(solo, "light")],
 		["empty-dark", solo, show(solo, "dark")],
 		[
@@ -711,6 +753,18 @@ async function run(report: (phase: string, facts?: object) => void) {
 		await captured(home, phase);
 	}
 	report("done");
+}
+
+/** The scroller of a column's open managed rows, once they show. */
+async function managedScroller(key: string): Promise<HTMLElement> {
+	const find = () =>
+		column(key)?.querySelector<HTMLElement>(
+			'[data-slot="work-managed"] details[open] > div > div',
+		);
+	await waitFor(`${key}'s managed rows did not show`, () =>
+		Boolean(find()?.querySelector('[data-slot="agent-row"]')),
+	);
+	return find() as HTMLElement;
 }
 
 function headerBottom(key: string): number | undefined {

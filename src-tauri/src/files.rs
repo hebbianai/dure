@@ -1,3 +1,4 @@
+use crate::shell_words;
 use base64::Engine;
 use serde::Serialize;
 
@@ -264,7 +265,7 @@ pub fn delete_remote(
     let normalized_root = if trimmed_root.is_empty() { "/" } else { trimmed_root };
     let root_quoted = quote_remote(normalized_root);
     let parent_quoted = quote_remote(parent);
-    let name_quoted = quote_shell_word(name);
+    let name_quoted = shell_words::quote(name);
     let remove = if is_directory {
         // 디렉터리 symlink는 재귀로 따라가지 않고 링크 하나만 지운다.
         "if [ -L \"$candidate\" ]; then rm -f -- \"$candidate\"; elif [ -d \"$candidate\" ]; then rm -rf -- \"$candidate\"; else exit 45; fi"
@@ -291,14 +292,10 @@ fn quote_remote(path: &str) -> String {
     if path == "~" {
         "~".into()
     } else if let Some(rest) = path.strip_prefix("~/") {
-        format!("~/'{}'", rest.replace('\'', "'\\''"))
+        format!("~/{}", shell_words::quote(rest))
     } else {
-        quote_shell_word(path)
+        shell_words::quote(path)
     }
-}
-
-fn quote_shell_word(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 // ---------------------------------------------------------------------------
@@ -641,7 +638,7 @@ mod tests {
         // ~ 가 따옴표 안에 들어가면 셸이 홈으로 확장하지 못한다.
         assert_eq!(quote_remote("~/a b.md"), "~/'a b.md'");
         assert_eq!(quote_remote("/tmp/x.txt"), "'/tmp/x.txt'");
-        assert_eq!(quote_remote("/tmp/it's.txt"), "'/tmp/it'\\''s.txt'");
+        assert_eq!(quote_remote("/tmp/it's.txt"), "'/tmp/it'\"'\"'s.txt'");
     }
 
     #[test]
@@ -805,7 +802,7 @@ vendor/TerminalView.tsx
         let command = sent.borrow();
         assert!(command.contains("root_real=$(cd ~/'repo'"));
         assert!(command.contains("parent_real=$(cd ~/'repo/src'"));
-        assert!(command.contains("candidate=\"$parent_real\"/'it'\\''s.txt'"));
+        assert!(command.contains("candidate=\"$parent_real\"/'it'\"'\"'s.txt'"));
         assert!(command.contains("rm -f -- \"$candidate\""));
         assert!(!command.contains("rm -rf -- \"$candidate\""));
     }

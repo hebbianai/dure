@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { ManagedAgentRecoveryBar } from "@/components/sessions/ManagedAgentRecoveryBar";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
+import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import {
-	sameHmuxManagedLaunchBinding,
 	type HmuxManagedPaneBindingV1,
+	isLocalHmuxManagedBinding,
 	type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
@@ -39,10 +40,9 @@ export function AgentExitedSessionSurface({
 	onTransitioningChange?(transitioning: boolean): void;
 	onRecoveryAvailabilityChange?(available: boolean, deadInput: boolean): void;
 }) {
-	const managedBinding =
-		binding?.runtime === "hmux_managed_v1" && binding.source === "local"
-			? binding
-			: undefined;
+	const managedBinding = isLocalHmuxManagedBinding(binding)
+		? binding
+		: undefined;
 	const [recoveryRequestedFor, setRecoveryRequestedFor] =
 		useState<HmuxManagedPaneBindingV1>();
 	const recoveryRequested = Boolean(

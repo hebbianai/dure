@@ -112,6 +112,7 @@ mod standalone_create_request;
 mod server;
 mod share;
 mod shell_corner;
+mod shell_words;
 mod telemetry;
 mod traffic_lights;
 mod window_resize;

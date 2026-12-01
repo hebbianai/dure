@@ -68,8 +68,11 @@ const entry: DurePluginCatalogEntry = {
 				{
 					kind: "boolean",
 					key: "workspace_toggle",
-					title: "Workspace 토글",
-					description: "Workspace별 테스트 토글",
+					title: {
+						default: "Workspace toggle",
+						translations: { ko: "Workspace 토글" },
+					},
+					description: { default: "A test toggle for each workspace" },
 					scope: "workspace",
 					default: false,
 				},

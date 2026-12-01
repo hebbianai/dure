@@ -206,6 +206,10 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         edge("hmux-runtime", "hmux-local-platform"),
         edge("hmux-runtime", "hmux-runtime-contract"),
         edge("hmux-runtime-contract", "hmux-session-protocol"),
+        // The agent provider identity (ids and serde names), serde/std only,
+        // shared with the process sampler so a detected agent and its frame
+        // name the provider with one type.
+        parent_edge("hmux-session-protocol", "hebbian-agent-provider"),
         dev_edge("hmux-runtime", "hmux-ssh-transport"),
         edge("hmux-ssh-transport", "hmux-client"),
         edge("hmux-ssh-transport", "hmux-session-protocol"),

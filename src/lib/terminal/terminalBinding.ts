@@ -120,27 +120,6 @@ const SAFE_REMOTE_PROFILE_DIRECTORY =
 	/^\.dure\/accounts\/[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/;
 const PROVIDER_IDS = new Set(Object.keys(PROVIDERS));
 
-/** Exact local managed launch binding equality used by presentation CAS paths.
- * Host-observed conversation projection revisions are intentionally excluded. */
-export function sameHmuxManagedLaunchBinding(
-	left: unknown,
-	right: HmuxManagedPaneBindingV1,
-): boolean {
-	return (
-		isTerminalPaneBindingV1(left) &&
-		left.runtime === "hmux_managed_v1" &&
-		left.source === "local" &&
-		left.hostId === right.hostId &&
-		left.sessionId === right.sessionId &&
-		left.workspaceId === right.workspaceId &&
-		left.createIdempotencyKey === right.createIdempotencyKey &&
-		left.backendProfileId === right.backendProfileId &&
-		sameHmuxManagedGeneration(left.stopFence, right.stopFence) &&
-		left.credentialId === right.credentialId &&
-		left.credentialGeneration === right.credentialGeneration
-	);
-}
-
 function isConversationIdentityBinding(
 	value: unknown,
 	sessionId: string,
@@ -578,12 +557,22 @@ export function isHmuxPaneBinding(
 	);
 }
 
+/** Narrows a pane or Agent binding to its local managed member: a managed
+ * session on this machine's Host. */
+export function isLocalHmuxManagedBinding<
+	B extends { runtime: string; source: string },
+>(
+	binding: B | undefined,
+): binding is Extract<B, { runtime: "hmux_managed_v1"; source: "local" }> {
+	return binding?.runtime === "hmux_managed_v1" && binding.source === "local";
+}
+
 export function isHmuxControllerPaneBinding(
 	binding: TerminalPaneBindingV1 | undefined,
 ): binding is HmuxStandalonePaneBindingV1 | HmuxManagedPaneBindingV1 {
 	return (
 		(binding?.runtime === "hmux_standalone_v1" && binding.source === "local") ||
-		(binding?.runtime === "hmux_managed_v1" && binding.source === "local")
+		isLocalHmuxManagedBinding(binding)
 	);
 }
 

@@ -10,7 +10,6 @@ import { work } from "./zh/work";
 import { agents } from "./zh/agents";
 import { sessions } from "./zh/sessions";
 import { plugins } from "./zh/plugins";
-import { bundledPluginKeys } from "./zh/bundledPluginKeys";
 import { panels } from "./zh/panels";
 import { usage } from "./zh/usage";
 import { spaces } from "./zh/spaces";
@@ -44,7 +43,6 @@ export const zh: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
-	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

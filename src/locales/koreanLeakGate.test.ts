@@ -42,9 +42,7 @@ function* walk(dir: string, top = true): Generator<string> {
 
 /** Lines that pass a Korean literal INTO t() — a legacy-chain key. The
  *  2026-08-17 migration moved every product string to semantic IDs, so any
- *  new one is a regression; the legacy chain stays only for data-driven
- *  dynamic keys (bundled plugin JSON), which are never literal t()
- *  arguments. */
+ *  new one is a regression. */
 function koreanKeyCallLines(source: string): number[] {
 	const lines: number[] = [];
 	for (const match of source.matchAll(

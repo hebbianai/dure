@@ -22,9 +22,10 @@ import { publishManagedAgentRehostProjection } from "@/lib/sessions/managed/mana
 import { commitManagedAgentRehostReceipt } from "@/lib/sessions/managed/managedAgentRehostSynchronization";
 import { resolveManagedAgentTarget } from "@/lib/sessions/managed/managedAgentTarget";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import {
 	bindingForAgent,
-	sameHmuxManagedLaunchBinding,
+	isLocalHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -94,7 +95,7 @@ async function inspectExactManagedAgentPane(
 	durableConversationId?: string,
 ): Promise<ExactManagedAgentPane> {
 	const binding = agent.runtimeBinding;
-	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "local") {
+	if (!isLocalHmuxManagedBinding(binding)) {
 		throw new PaneCommandError(
 			"pane_changed",
 			`agent ${agent.name} is no longer locally managed`,
@@ -182,7 +183,7 @@ async function reuseManagedAgent(
 	deps: CliManagedAgentReuseRuntime = runtime,
 ): Promise<Agent> {
 	const binding = agent.runtimeBinding;
-	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "local") {
+	if (!isLocalHmuxManagedBinding(binding)) {
 		throw new PaneCommandError(
 			"invalid_request",
 			`agent ${agent.name} cannot resolve a local durable successor`,

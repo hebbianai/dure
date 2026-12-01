@@ -4,7 +4,17 @@
   "publisher": "dure",
   "version": "0.2.1",
   "display_name": "Beads",
-  "description": "Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.",
+  "description": {
+    "default": "The Beads package includes integration plugins for Codex and Claude Code.",
+    "translations": {
+      "ko": "Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.",
+      "es": "El paquete Beads incluye los complementos de integración con Codex y Claude Code.",
+      "fr": "Le package Beads inclut les extensions d’intégration Codex et Claude Code.",
+      "ja": "Beads パッケージには Codex と Claude Code の連携プラグインが含まれています。",
+      "pt": "O pacote Beads inclui os plugins de integração com Codex e Claude Code.",
+      "zh": "Beads 软件包内含 Codex 和 Claude Code 集成插件。"
+    }
+  },
   "host_api": {
     "min_inclusive": 1,
     "max_inclusive": 2

@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use crate::{PluginContractValidationErrorV2, StableIdError, contract::validate_stable_id};
+use crate::{
+    PluginContractValidationErrorV2, PluginLocalizedTextV1, StableIdError,
+    contract::validate_stable_id,
+};
 
 pub const PLUGIN_SETTINGS_SCHEMA_VERSION_V1: u16 = 1;
 
@@ -44,7 +47,7 @@ pub enum PluginSettingScopeV1 {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 pub struct PluginSettingChoiceV1 {
     pub value: String,
-    pub label: String,
+    pub label: PluginLocalizedTextV1,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -52,15 +55,15 @@ pub struct PluginSettingChoiceV1 {
 pub enum PluginSettingDefinitionV1 {
     Boolean {
         key: PluginSettingKeyV1,
-        title: String,
-        description: String,
+        title: PluginLocalizedTextV1,
+        description: PluginLocalizedTextV1,
         scope: PluginSettingScopeV1,
         default: bool,
     },
     Integer {
         key: PluginSettingKeyV1,
-        title: String,
-        description: String,
+        title: PluginLocalizedTextV1,
+        description: PluginLocalizedTextV1,
         scope: PluginSettingScopeV1,
         default: i32,
         minimum: i32,
@@ -68,8 +71,8 @@ pub enum PluginSettingDefinitionV1 {
     },
     Choice {
         key: PluginSettingKeyV1,
-        title: String,
-        description: String,
+        title: PluginLocalizedTextV1,
+        description: PluginLocalizedTextV1,
         scope: PluginSettingScopeV1,
         default: String,
         options: Vec<PluginSettingChoiceV1>,
@@ -111,8 +114,8 @@ impl PluginSettingDefinitionV1 {
                 title, description, ..
             } => (title, description),
         };
-        validate_copy("title", title)?;
-        validate_copy("description", description)?;
+        validate_text("title", title)?;
+        validate_text("description", description)?;
 
         match self {
             Self::Boolean { .. } => Ok(()),
@@ -152,7 +155,7 @@ impl PluginSettingDefinitionV1 {
                 let mut values = BTreeSet::new();
                 for option in options {
                     validate_copy("choice value", &option.value)?;
-                    validate_copy("choice label", &option.label)?;
+                    validate_text("choice label", &option.label)?;
                     if !values.insert(&option.value) {
                         return Err(PluginContractValidationErrorV2::new(format!(
                             "plugin setting {} contains duplicate choice {:?}",
@@ -171,6 +174,13 @@ impl PluginSettingDefinitionV1 {
             }
         }
     }
+}
+
+fn validate_text(
+    field: &str,
+    text: &PluginLocalizedTextV1,
+) -> Result<(), PluginContractValidationErrorV2> {
+    text.validate_each("plugin setting", field, |value| validate_copy(field, value))
 }
 
 fn validate_copy(field: &str, value: &str) -> Result<(), PluginContractValidationErrorV2> {

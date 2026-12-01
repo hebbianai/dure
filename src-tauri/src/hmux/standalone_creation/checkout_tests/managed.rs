@@ -37,9 +37,9 @@ fn launch(fixture: &Fixture, identity: &str) -> crate::hmux::ManagedCreateLaunch
         cwd: fixture.checkout.to_string_lossy().into_owned(),
         command: format!(
             "/bin/sh -c {}",
-            crate::ssh::shell_quote(&format!(
+            crate::shell_words::quote(&format!(
                 "printf started >> {}; exec sleep 60",
-                crate::ssh::shell_quote(fixture.marker.to_str().unwrap()),
+                crate::shell_words::quote(fixture.marker.to_str().unwrap()),
             )),
         ),
         initial_prompt: None,

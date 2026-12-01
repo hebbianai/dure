@@ -27,8 +27,12 @@ const entry: DurePluginCatalogEntry = {
 		publisher: "dure",
 		version: "0.2.0",
 		display_name: "Beads",
-		description:
-			"Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.",
+		description: {
+			default: "The Beads package includes integration plugins for Codex and Claude Code.",
+			translations: {
+				ko: "Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.",
+			},
+		},
 		host_api: { min_inclusive: 1, max_inclusive: 2 },
 		agent_integrations: [
 			{
@@ -106,16 +110,16 @@ const entry: DurePluginCatalogEntry = {
 				{
 					kind: "boolean",
 					key: "notifications",
-					title: "알림",
-					description: "알림",
+					title: { default: "Notifications" },
+					description: { default: "Notifications" },
 					scope: "user",
 					default: true,
 				},
 				{
 					kind: "integer",
 					key: "watch_interval_seconds",
-					title: "주기",
-					description: "주기",
+					title: { default: "Interval" },
+					description: { default: "Interval" },
 					scope: "workspace",
 					default: 30,
 					minimum: 5,
@@ -124,20 +128,20 @@ const entry: DurePluginCatalogEntry = {
 				{
 					kind: "choice",
 					key: "default_view",
-					title: "기본 보기",
-					description: "기본 보기",
+					title: { default: "Default view" },
+					description: { default: "Default view" },
 					scope: "workspace",
 					default: "ready",
 					options: [
-						{ value: "ready", label: "진행 가능" },
-						{ value: "list", label: "모든 열린 작업" },
+						{ value: "ready", label: { default: "Ready" } },
+						{ value: "list", label: { default: "All open work" } },
 					],
 				},
 				{
 					kind: "boolean",
 					key: "show_agent_claims",
-					title: "Pane별 claim",
-					description: "Pane별 claim",
+					title: { default: "Claims by pane" },
+					description: { default: "Claims by pane" },
 					scope: "workspace",
 					default: true,
 				},
@@ -178,7 +182,7 @@ const entry: DurePluginCatalogEntry = {
 					{
 						id: "dure.beads.issues.list",
 						container_id: "dure.beads.issues",
-						title: { default: "이슈", translations: { en: "Issues" } },
+						title: { default: "Issues", translations: { ko: "이슈" } },
 						kind: "issue_tracker",
 						provider_contribution_id: "dure.beads.issue-tracker",
 						default_query: "ready",
@@ -186,8 +190,8 @@ const entry: DurePluginCatalogEntry = {
 						watch_interval_setting_key: "watch_interval_seconds",
 						agent_claims: {
 							title: {
-								default: "Pane별 claim",
-								translations: { en: "Claims by pane" },
+								default: "Claims by pane",
+								translations: { ko: "Pane별 claim" },
 							},
 							setting_key: "show_agent_claims",
 							statuses: ["in_progress"],
@@ -204,7 +208,15 @@ describe("Dure plugin presentation model", () => {
 	it("projects bundled agent integrations from the negotiated contract", () => {
 		expect(isDurePluginSupported(entry)).toBe(true);
 		expect(agentIntegrationNames(entry)).toEqual(["codex", "claude"]);
-		expect(pluginDescription(entry)).toBe(entry.manifest.description);
+		expect(pluginDescription(entry, "en")).toBe(
+			"The Beads package includes integration plugins for Codex and Claude Code.",
+		);
+		expect(pluginDescription(entry, "ko")).toBe(
+			"Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.",
+		);
+		expect(pluginDescription(entry, "fr")).toBe(
+			"The Beads package includes integration plugins for Codex and Claude Code.",
+		);
 		expect(
 			pluginDescription({
 				...entry,
@@ -288,12 +300,12 @@ describe("Dure plugin presentation model", () => {
 			issueTrackerContribution(entry, "dure.beads.issue-tracker")?.provider
 				.provider,
 		).toBe("beads");
-		expect(
-			pluginLocalizedText(
-				{ default: "이슈", translations: { en: "Issues" } },
-				"en",
-			),
-		).toBe("Issues");
+		const issues = { default: "Issues", translations: { ko: "이슈" } };
+		expect(pluginLocalizedText(issues, "ko")).toBe("이슈");
+		expect(pluginLocalizedText(issues, "en")).toBe("Issues");
+		expect(pluginLocalizedText(issues, "ja")).toBe("Issues");
+		// Without a language it follows t(), which the test setup runs in Korean.
+		expect(pluginLocalizedText(issues)).toBe("이슈");
 
 		if (entry.compatibility.status !== "supported") {
 			throw new Error("test fixture must be supported");

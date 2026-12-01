@@ -1,12 +1,13 @@
 //! Read-only successor lookup over the existing authenticated gateway channel.
 
-use super::{CatalogError, GatewayRequest, RemoteCatalogSession, encode_request, read_answer};
-use crate::{SshExecConfig, SshExecDialer};
-use hmux_session_protocol::transport::FrameWriter;
-use hmux_session_protocol::{FrameBody, FrameLimits, SessionFence, WireFrame};
+use super::exchange::{self, Limit};
+use super::response::{FirstReading, decode_answer};
+use super::{CatalogError, GatewayRequest, RemoteCatalogSession, encode_request};
+use crate::SshExecConfig;
+use hmux_session_protocol::{FrameLimits, SessionFence};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const GATEWAY_REQUEST_VERSION: u16 = 11;
 pub const RESPONSE_VERSION: u16 = 1;
@@ -53,23 +54,11 @@ fn decode<T: DeserializeOwned>(
     payload: Option<Vec<u8>>,
     source: &SessionFence,
 ) -> Result<SessionResolution<T>, CatalogError> {
-    let payload = payload.ok_or_else(|| {
-        CatalogError::Response("the gateway returned no session resolution".into())
-    })?;
-    if let Ok(WireFrame {
-        body: FrameBody::Error(error),
-        ..
-    }) = serde_json::from_slice(&payload)
-    {
-        return Err(CatalogError::Refused {
-            code: error.code,
-            message: error.message,
-        });
-    }
-    let document: SessionResolutionDocument<T> =
-        serde_json::from_slice(&payload).map_err(|error| {
-            CatalogError::Response(format!("unreadable session resolution: {error}"))
-        })?;
+    let document: SessionResolutionDocument<T> = decode_answer(
+        payload.as_deref(),
+        FirstReading::Refusal,
+        "session resolution",
+    )?;
     if document.gateway_session_resolution_version != RESPONSE_VERSION {
         return Err(CatalogError::Response(
             "unsupported session resolution version".into(),
@@ -81,28 +70,17 @@ fn decode<T: DeserializeOwned>(
     Ok(document.outcome)
 }
 
+/// Resolve over SSH within `timeout` from dial to answer.
 pub fn over_ssh<T: DeserializeOwned>(
-    mut config: SshExecConfig,
+    config: SshExecConfig,
     source: &SessionFence,
     timeout: Duration,
 ) -> Result<SessionResolution<T>, CatalogError> {
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("session resolution timeout overflowed".into()))?;
-    config.connect_timeout = config.connect_timeout.min(timeout);
-    let encoded = request(source)?;
-    let mut transport = SshExecDialer::open_halves(config).map_err(CatalogError::Ssh)?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-    let payload = read_answer(
-        &mut transport.reader,
+    let limit = Limit::total(timeout)?;
+    let (payload, _) = exchange::ask::<CatalogError>(
+        config,
+        &request(source)?,
+        limit,
         FrameLimits::default().max_frame_bytes,
     )?;
     decode(payload, source)
@@ -111,7 +89,9 @@ pub fn over_ssh<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hmux_session_protocol::{ErrorCode, ErrorFrame, PROTOCOL_V1, RetryPosture};
+    use hmux_session_protocol::{
+        ErrorCode, ErrorFrame, FrameBody, PROTOCOL_V1, RetryPosture, WireFrame,
+    };
 
     fn source() -> SessionFence {
         SessionFence {

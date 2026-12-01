@@ -91,7 +91,6 @@ export const plugins: Record<string, string> = {
 	"plugins.slack.tokenFailed": "Slack이 저장된 토큰을 거부했습니다. 토큰을 변경한 뒤 다시 연결하세요.",
 	"plugins.slack.launchFailed": "이 서버에서 Slack 연결을 시작하지 못했습니다. 서버의 Dure CLI를 업데이트한 뒤 다시 연결하세요.",
 	"plugins.slack.connectionFailed": "연결이 오류로 중단되었습니다. 연결 설정을 수정해 다시 연결할 수 있습니다.",
-	"plugins.slack.description": "Dure와 Slack에서 같은 에이전트 대화를 이어가세요.",
 	"plugins.catalog.noDescription": "플러그인이 설명을 제공하지 않았습니다.",
 	"plugins.claims.incomplete": "Claim 확인 불완전",
 	"plugins.claims.more": "외 {n}개",

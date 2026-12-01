@@ -3,7 +3,6 @@ import { composeEnglishTranslations } from "@/lib/settings/englishTranslationReg
 import { agentsEnglishTranslations } from "./en/agents";
 import { sessionsEnglishTranslations } from "./en/sessions";
 import { pluginsEnglishTranslations } from "./en/plugins";
-import { bundledPluginKeysEnglishTranslations } from "./en/bundledPluginKeys";
 import { panelsEnglishTranslations } from "./en/panels";
 import { usageEnglishTranslations } from "./en/usage";
 import { spacesEnglishTranslations } from "./en/spaces";
@@ -46,7 +45,6 @@ export const en = composeEnglishTranslations([
 	{ name: "agents", translations: agentsEnglishTranslations },
 	{ name: "sessions", translations: sessionsEnglishTranslations },
 	{ name: "plugins", translations: pluginsEnglishTranslations },
-	{ name: "bundledPluginKeys", translations: bundledPluginKeysEnglishTranslations },
 	{ name: "panels", translations: panelsEnglishTranslations },
 	{ name: "usage", translations: usageEnglishTranslations },
 	{ name: "spaces", translations: spacesEnglishTranslations },

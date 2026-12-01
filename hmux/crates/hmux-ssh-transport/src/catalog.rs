@@ -5,11 +5,8 @@
 //! wrong generation or loop forever on a stale identity, so discovery is a
 //! first-class request to `hmux mobile-gateway`.
 
-use crate::{
-    ChannelCompletion, SshAuthentication, SshExecConfig, SshExecDialer, SshTransportError,
-};
+use crate::{ChannelCompletion, SshAuthentication, SshExecConfig, SshTransportError};
 use hmux_client::{SessionRetirementPolicy, SessionRetirementReceipt};
-use hmux_session_protocol::transport::FrameWriter;
 use hmux_session_protocol::{
     ErrorCode, FrameBody, FrameLimits, InputReceipt, InputReceiptState, PROTOCOL_V1, SessionFence,
     WireFrame,
@@ -17,13 +14,14 @@ use hmux_session_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub mod conversation;
-mod response;
+pub(crate) mod exchange;
+pub(crate) mod response;
 pub mod session_resolution;
-pub(crate) use response::{finish_answer, read_answer};
-use response::{read_document, response_io};
+use exchange::{Answered, Limit};
+use response::{FirstReading, decode_answer, decode_answer_or_refusal, read_document, response_io};
 
 const GATEWAY_REQUEST_VERSION_V1: u16 = 1;
 const GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY: u16 = 2;
@@ -400,7 +398,7 @@ pub fn list_sessions_over_ssh(
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
     list_sessions_over_ssh_version(
         ssh,
-        catalog_deadline(timeout)?,
+        Limit::total(timeout)?,
         GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY,
         GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY,
     )
@@ -413,28 +411,22 @@ pub fn list_sessions_with_facts_over_ssh(
     ssh: SshExecConfig,
     timeout: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
-    let deadline = catalog_deadline(timeout)?;
+    let limit = Limit::total(timeout)?;
     let session_facts_ssh = ssh_config_for_retry(&ssh);
     match list_sessions_over_ssh_version(
         ssh,
-        deadline,
+        limit,
         GATEWAY_REQUEST_VERSION_GATEWAY_BUILD,
         GATEWAY_CATALOG_VERSION_GATEWAY_BUILD,
     ) {
         Err(error) if error.is_unsupported_protocol_version() => list_sessions_over_ssh_version(
             session_facts_ssh,
-            deadline,
+            limit,
             GATEWAY_REQUEST_VERSION_SESSION_FACTS,
             GATEWAY_CATALOG_VERSION_SESSION_FACTS,
         ),
         result => result,
     }
-}
-
-fn catalog_deadline(timeout: Duration) -> Result<Instant, CatalogError> {
-    Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("the catalog timeout overflowed".into()))
 }
 
 /// Duplicates connection material only for one typed catalog-version retry.
@@ -465,24 +457,13 @@ fn ssh_config_for_retry(ssh: &SshExecConfig) -> SshExecConfig {
 
 fn list_sessions_over_ssh_version(
     ssh: SshExecConfig,
-    deadline: Instant,
+    limit: Limit,
     gateway_request_version: u16,
     gateway_catalog_version: u16,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
-    let mut transport =
-        SshExecDialer::open_halves_before(ssh, deadline).map_err(CatalogError::Ssh)?;
     let request =
         encode_request_with_listing_version(GatewayRequest::ListSessions, gateway_request_version)?;
-    transport
-        .writer
-        .write_frame_before(&request, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-
-    transport.reader.set_absolute_deadline(Some(deadline));
+    let mut transport = exchange::send::<CatalogError>(ssh, &request, limit)?;
     read_catalog(&mut transport.reader, gateway_catalog_version)
 }
 
@@ -630,43 +611,15 @@ pub fn source_control_status_over_ssh(
     request: SourceControlStatusRequest,
     timeout: Duration,
 ) -> Result<SourceControlDocument, CatalogError> {
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(CatalogError::Ssh)?;
-    let encoded = encode_request(GatewayRequest::SourceControlStatus(request))?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("the source control timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-
-    transport.reader.set_absolute_deadline(Some(deadline));
-    let payload = read_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?
-    .ok_or_else(|| {
-        CatalogError::Response("the gateway returned no source control answer".into())
-    })?;
-
+    let (payload, _) = ask_gateway(ssh, GatewayRequest::SourceControlStatus(request), timeout)?;
     // The refusal is tried first, unlike the listing: an old box refuses this
     // question by version, and that is the expected answer from every box whose
     // hmux predates the reader — not an exceptional one.
-    if let Ok(frame) = serde_json::from_slice::<WireFrame>(&payload) {
-        if let FrameBody::Error(error) = frame.body {
-            return Err(CatalogError::Refused {
-                code: error.code,
-                message: error.message,
-            });
-        }
-    }
-    let document = serde_json::from_slice::<SourceControlDocument>(&payload).map_err(|error| {
-        CatalogError::Response(format!("the source control answer was unreadable: {error}"))
-    })?;
+    let document: SourceControlDocument = decode_answer(
+        payload.as_deref(),
+        FirstReading::Refusal,
+        "source control answer",
+    )?;
     if document.gateway_source_control_version != SUPPORTED_SOURCE_CONTROL_VERSION {
         return Err(CatalogError::Response(format!(
             "the gateway speaks source control version {}; this build understands {}",
@@ -729,41 +682,15 @@ pub fn file_diff_over_ssh(
     request: SourceControlFileDiffRequest,
     timeout: Duration,
 ) -> Result<FileDiffDocument, CatalogError> {
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(CatalogError::Ssh)?;
-    let encoded = encode_request(GatewayRequest::SourceControlFileDiff(request))?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("the file diff timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-
-    transport.reader.set_absolute_deadline(Some(deadline));
-    let payload = read_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?
-    .ok_or_else(|| CatalogError::Response("the gateway returned no file diff answer".into()))?;
-
+    let (payload, _) = ask_gateway(ssh, GatewayRequest::SourceControlFileDiff(request), timeout)?;
     // The refusal is tried first, for the same reason the status read does it:
     // every box whose hmux predates this request refuses by version, and that
     // is the expected answer rather than an exceptional one.
-    if let Ok(frame) = serde_json::from_slice::<WireFrame>(&payload) {
-        if let FrameBody::Error(error) = frame.body {
-            return Err(CatalogError::Refused {
-                code: error.code,
-                message: error.message,
-            });
-        }
-    }
-    let document = serde_json::from_slice::<FileDiffDocument>(&payload).map_err(|error| {
-        CatalogError::Response(format!("the file diff answer was unreadable: {error}"))
-    })?;
+    let document: FileDiffDocument = decode_answer(
+        payload.as_deref(),
+        FirstReading::Refusal,
+        "file diff answer",
+    )?;
     if document.gateway_source_control_diff_version != SUPPORTED_SOURCE_CONTROL_DIFF_VERSION {
         return Err(CatalogError::Response(format!(
             "the gateway speaks file diff version {}; this build understands {}",
@@ -785,41 +712,12 @@ pub fn create_standalone_over_ssh(
     let expected_request_id = request.request_id.clone();
     let expected_bridge_nonce = request.bridge_nonce.clone();
     let expected_retirement_policy = request.retirement_policy;
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(CatalogError::Ssh)?;
-    let encoded = encode_request(GatewayRequest::CreateStandalone(request))?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("the create timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-    let payload = read_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?
-    .ok_or_else(|| CatalogError::Response("the gateway returned no create receipt".into()))?;
-    let document = match serde_json::from_slice::<StandaloneCreateDocument>(&payload) {
-        Ok(document) => document,
-        Err(create_error) => {
-            if let Ok(frame) = serde_json::from_slice::<WireFrame>(&payload) {
-                if let FrameBody::Error(error) = frame.body {
-                    return Err(CatalogError::Refused {
-                        code: error.code,
-                        message: error.message,
-                    });
-                }
-            }
-            return Err(CatalogError::Response(format!(
-                "could not decode a standalone create receipt: {create_error}"
-            )));
-        }
-    };
+    let (payload, answered) = ask_gateway(ssh, GatewayRequest::CreateStandalone(request), timeout)?;
+    let document: StandaloneCreateDocument = decode_answer(
+        payload.as_deref(),
+        FirstReading::Document,
+        "standalone create receipt",
+    )?;
     if document.gateway_create_version != 1 {
         return Err(CatalogError::Response(format!(
             "gateway_create_version {} is unsupported",
@@ -838,10 +736,7 @@ pub fn create_standalone_over_ssh(
             "the standalone create receipt did not match the exact request".into(),
         ));
     }
-    finish_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?;
+    answered.finish::<CatalogError>()?;
     Ok(RemoteStandaloneCreateReceipt {
         request_id: document.request_id,
         bridge_nonce: document.bridge_nonce,
@@ -864,36 +759,19 @@ pub fn abandon_unpresented_creation_over_ssh(
     let expected_request_id = request.request_id.clone();
     let expected_session_id = request.session_id.clone();
     let expected_workspace_id = request.workspace_id.clone();
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(CatalogError::Ssh)?;
-    let encoded = encode_request(GatewayRequest::AbandonUnpresentedCreation(request))?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("the abandon timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-    let payload = read_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?
-    .ok_or_else(|| CatalogError::Response("the gateway returned no abandon receipt".into()))?;
-    let document = decode_abandon_document(&payload)?;
+    let (payload, answered) = ask_gateway(
+        ssh,
+        GatewayRequest::AbandonUnpresentedCreation(request),
+        timeout,
+    )?;
+    let document = decode_abandon_document(payload.as_deref())?;
     validate_abandon_document(
         &document,
         &expected_request_id,
         &expected_session_id,
         &expected_workspace_id,
     )?;
-    finish_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?;
+    answered.finish::<CatalogError>()?;
     Ok(RemoteUnpresentedCreationAbandonReceipt {
         request_id: document.request_id,
         session_id: document.session_id,
@@ -917,42 +795,37 @@ pub fn write_session_input_over_ssh(
     let expected_request_id = request.request_id.clone();
     let expected_session_id = request.expected_fence.session_id.clone();
     let expected_workspace_id = request.expected_fence.workspace_id.clone();
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(CatalogError::Ssh)?;
-    let encoded = encode_request(GatewayRequest::WriteSessionInput(request))?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("the input timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-    let payload = read_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?
-    .ok_or_else(|| CatalogError::Response("the gateway returned no input receipt".into()))?;
-    let document = decode_session_input_document(&payload)?;
+    let (payload, answered) =
+        ask_gateway(ssh, GatewayRequest::WriteSessionInput(request), timeout)?;
+    let document = decode_session_input_document(payload.as_deref())?;
     validate_session_input_document(
         &document,
         &expected_request_id,
         &expected_session_id,
         &expected_workspace_id,
     )?;
-    finish_answer(
-        &mut transport.reader,
-        FrameLimits::default().max_frame_bytes,
-    )?;
+    answered.finish::<CatalogError>()?;
     Ok(RemoteSessionInputReceipt {
         request_id: document.request_id,
         session_id: document.session_id,
         workspace_id: document.workspace_id,
         receipt: document.receipt,
     })
+}
+
+/// One gateway request over a fresh exec channel, its timeout starting once
+/// the channel is open, answered once within the ordinary frame limit.
+fn ask_gateway(
+    ssh: SshExecConfig,
+    request: GatewayRequest,
+    timeout: Duration,
+) -> Result<(Option<Vec<u8>>, Answered), CatalogError> {
+    exchange::ask(
+        ssh,
+        &encode_request(request)?,
+        Limit::OnceOpen(timeout),
+        FrameLimits::default().max_frame_bytes,
+    )
 }
 
 fn encode_request(request: GatewayRequest) -> Result<Vec<u8>, CatalogError> {
@@ -1147,24 +1020,13 @@ fn validate_session_input_request(request: &RemoteSessionInputRequest) -> Result
 }
 
 fn decode_abandon_document(
-    payload: &[u8],
+    payload: Option<&[u8]>,
 ) -> Result<AbandonUnpresentedCreationDocument, CatalogError> {
-    match serde_json::from_slice::<AbandonUnpresentedCreationDocument>(payload) {
-        Ok(document) => Ok(document),
-        Err(abandon_error) => {
-            if let Ok(frame) = serde_json::from_slice::<WireFrame>(payload) {
-                if let FrameBody::Error(error) = frame.body {
-                    return Err(CatalogError::Refused {
-                        code: error.code,
-                        message: error.message,
-                    });
-                }
-            }
-            Err(CatalogError::Response(format!(
-                "could not decode an unpresented creation abandon receipt: {abandon_error}"
-            )))
-        }
-    }
+    decode_answer(
+        payload,
+        FirstReading::Document,
+        "unpresented creation abandon receipt",
+    )
 }
 
 fn validate_abandon_document(
@@ -1200,23 +1062,10 @@ fn validate_abandon_document(
     })
 }
 
-fn decode_session_input_document(payload: &[u8]) -> Result<SessionInputDocument, CatalogError> {
-    match serde_json::from_slice::<SessionInputDocument>(payload) {
-        Ok(document) => Ok(document),
-        Err(input_error) => {
-            if let Ok(frame) = serde_json::from_slice::<WireFrame>(payload) {
-                if let FrameBody::Error(error) = frame.body {
-                    return Err(CatalogError::Refused {
-                        code: error.code,
-                        message: error.message,
-                    });
-                }
-            }
-            Err(CatalogError::Response(format!(
-                "could not decode a session input receipt: {input_error}"
-            )))
-        }
-    }
+fn decode_session_input_document(
+    payload: Option<&[u8]>,
+) -> Result<SessionInputDocument, CatalogError> {
+    decode_answer(payload, FirstReading::Document, "session input receipt")
 }
 
 fn validate_session_input_document(
@@ -1262,29 +1111,16 @@ fn read_catalog(
                 None => Ok(sessions),
             };
         };
-        match decode_catalog_document(&payload) {
-            Ok(document) => {
-                require_catalog_version(&document, expected_catalog_version)?;
-                if sessions.len() == MAX_CATALOG_SESSIONS {
-                    return Err(CatalogError::Response(format!(
-                        "the catalog exceeded {MAX_CATALOG_SESSIONS} sessions"
-                    )));
-                }
-                let _forced_command_applied = document.forced_command_applied;
-                sessions.push(session_from_catalog_document(document));
-            }
-            Err(catalog_error) => {
-                if let Ok(frame) = serde_json::from_slice::<WireFrame>(&payload) {
-                    if let FrameBody::Error(error) = frame.body {
-                        return Err(CatalogError::Refused {
-                            code: error.code,
-                            message: error.message,
-                        });
-                    }
-                }
-                return Err(catalog_error);
-            }
+        let document =
+            decode_answer_or_refusal(&payload, FirstReading::Document, decode_catalog_document)?;
+        require_catalog_version(&document, expected_catalog_version)?;
+        if sessions.len() == MAX_CATALOG_SESSIONS {
+            return Err(CatalogError::Response(format!(
+                "the catalog exceeded {MAX_CATALOG_SESSIONS} sessions"
+            )));
         }
+        let _forced_command_applied = document.forced_command_applied;
+        sessions.push(session_from_catalog_document(document));
     }
 }
 
@@ -1391,7 +1227,9 @@ mod tests {
     use super::*;
     use crate::channel::ChannelEvent;
     use crate::harness::Harness;
+    use response::read_answer;
     use std::io::Cursor;
+    use std::time::Instant;
 
     const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -1743,7 +1581,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let document = decode_session_input_document(&payload).unwrap();
+        let document = decode_session_input_document(Some(&payload)).unwrap();
         validate_session_input_document(
             &document,
             "request-input-1",
@@ -1767,7 +1605,8 @@ mod tests {
         refused["receipt"]["state"] = "refused".into();
         assert!(
             validate_session_input_document(
-                &decode_session_input_document(&serde_json::to_vec(&refused).unwrap()).unwrap(),
+                &decode_session_input_document(Some(&serde_json::to_vec(&refused).unwrap()))
+                    .unwrap(),
                 "request-input-1",
                 "remote-session",
                 "remote-workspace",
@@ -1793,7 +1632,7 @@ mod tests {
         })
         .unwrap();
 
-        let error = match decode_session_input_document(&payload) {
+        let error = match decode_session_input_document(Some(&payload)) {
             Ok(_) => panic!("a frozen v4 gateway must refuse a v5-only input request"),
             Err(error) => error,
         };
@@ -1816,7 +1655,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let document = decode_abandon_document(&payload).unwrap();
+        let document = decode_abandon_document(Some(&payload)).unwrap();
         validate_abandon_document(&document, "request-1", "standalone-1", "workspace-1").unwrap();
 
         assert!(
@@ -1833,7 +1672,8 @@ mod tests {
 
         let mut invalid = serde_json::from_slice::<serde_json::Value>(&payload).unwrap();
         invalid["receipt"]["reason"] = serde_json::Value::Null;
-        let invalid = decode_abandon_document(&serde_json::to_vec(&invalid).unwrap()).unwrap();
+        let invalid =
+            decode_abandon_document(Some(&serde_json::to_vec(&invalid).unwrap())).unwrap();
         assert!(
             validate_abandon_document(&invalid, "request-1", "standalone-1", "workspace-1",)
                 .unwrap_err()

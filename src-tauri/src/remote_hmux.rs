@@ -1,6 +1,7 @@
 mod standalone_create;
 
 use crate::session_checkout::remote::RemoteCheckoutHost;
+use crate::shell_words;
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use dure_app::{AgentProviderLaunchPlanV1, ProviderRuntimeIntegrationV1};
 use dure_session_runtime::host_command::{CheckoutHostCommandV1, HelperCallErrorV1};
@@ -156,8 +157,8 @@ fn local_shell_with_ssh_shim_in(
     let script_path = directory.join("ssh");
     let script = format!(
         "#!/bin/sh\nexec /usr/bin/env DURE_APP_CHANNEL={channel} {cli} __ssh \"$@\"\n",
-        channel = shell_quote(channel_name),
-        cli = shell_quote(cli_text),
+        channel = shell_words::quote(channel_name),
+        cli = shell_words::quote(cli_text),
     );
     write_exact_executable(&script_path, script.as_bytes())?;
     // `dure` itself is otherwise reachable only through ~/.local/bin, which
@@ -170,16 +171,12 @@ fn local_shell_with_ssh_shim_in(
     let dure_shim_path = directory.join("dure");
     let dure_shim = format!(
         "#!/bin/sh\nexec /usr/bin/env DURE_APP_CHANNEL={channel} {cli} \"$@\"\n",
-        channel = shell_quote(channel_name),
-        cli = shell_quote(cli_text),
+        channel = shell_words::quote(channel_name),
+        cli = shell_words::quote(cli_text),
     );
     write_exact_executable(&dure_shim_path, dure_shim.as_bytes())?;
     interactive_shell_with_command_bridge(shell, home, &directory, &[])
         .map_err(|error| format!("prepare Dure SSH shim shell failed: {error}"))
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
 fn write_exact_executable(path: &Path, expected: &[u8]) -> Result<(), String> {
@@ -455,15 +452,7 @@ impl RemoteManagedLaunchOptions {
             Some(setup) => vec![
                 "/bin/sh".into(),
                 "-lc".into(),
-                format!(
-                    "{} && exec {}",
-                    setup.as_str(),
-                    command
-                        .iter()
-                        .map(|arg| shell_quote(arg))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
+                format!("{} && exec {}", setup.as_str(), shell_words::join(command)),
             ],
         }
     }
@@ -2741,7 +2730,7 @@ server.example ssh-rsa d29ybGQ=\n";
             &dure_cli,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$DURE_APP_CHANNEL:$*\" >{}\n",
-                shell_quote(invocation.to_str().unwrap())
+                shell_words::quote(invocation.to_str().unwrap())
             ),
         )
         .unwrap();
@@ -2777,7 +2766,7 @@ server.example ssh-rsa d29ybGQ=\n";
             .join(format!(".command-bridges-v2-{}/ssh", &bridge_digest[..16]));
         let script_text = fs::read_to_string(&script).unwrap();
         assert!(script_text.contains("DURE_APP_CHANNEL='dev-test-a1b2c3d4'"));
-        assert!(script_text.contains(&shell_quote(cli_text.to_str().unwrap())));
+        assert!(script_text.contains(&shell_words::quote(cli_text.to_str().unwrap())));
         let old_path = tempfile::tempdir().unwrap();
         let old_dure = old_path.path().join("dure");
         fs::write(&old_dure, "#!/bin/sh\nexit 91\n").unwrap();
@@ -2819,7 +2808,7 @@ server.example ssh-rsa d29ybGQ=\n";
             &dure_cli,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$DURE_APP_CHANNEL:$*\" >{}\n",
-                shell_quote(invocation.to_str().unwrap())
+                shell_words::quote(invocation.to_str().unwrap())
             ),
         )
         .unwrap();

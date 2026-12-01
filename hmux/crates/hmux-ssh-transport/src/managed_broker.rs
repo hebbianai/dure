@@ -8,8 +8,9 @@
 //! journal their operation first: retrying the exact operation after a lost
 //! SSH response replays the remote runtime's canonical receipt.
 
-use crate::catalog::{finish_answer, read_answer};
-use crate::{SshExecConfig, SshExecDialer, SshTransportError};
+use crate::catalog::exchange::{self, ExchangeError, Limit};
+use crate::{SshExecConfig, SshTransportError};
+use hmux_client::gateway_invocation::runtime_invocation;
 use hmux_runtime_contract::{
     MANAGED_REHOST_BROKER_SUBCOMMAND, MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
@@ -17,9 +18,9 @@ use hmux_runtime_contract::{
     ManagedRehostReconcileRequest, ManagedRehostRequest, ManagedStopBrokerResponse,
     ManagedStopReceipt, ManagedStopReconcileRequest, ManagedStopRequest, write_json_frame,
 };
-use hmux_session_protocol::transport::FrameWriter;
+use serde::{Serialize, de::DeserializeOwned};
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod response;
 
@@ -92,51 +93,15 @@ impl std::error::Error for RemoteManagedRehostError {
 /// canonical receipt. Once replayed, changed client fences and replacement
 /// hints cannot override the journal; they are first-admission checks only.
 pub fn rehost_managed_over_ssh(
-    mut ssh: SshExecConfig,
+    ssh: SshExecConfig,
     request: ManagedRehostRequest,
     timeout: Duration,
 ) -> Result<ManagedRehostReceipt, RemoteManagedRehostError> {
     request
         .validate()
         .map_err(|error| RemoteManagedRehostError::Request(error.to_string()))?;
-    ssh.command = format!(
-        "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_REHOST_BROKER_SUBCOMMAND}"
-    );
-    let mut encoded = Vec::new();
-    write_json_frame(&mut encoded, &request)
-        .map_err(|error| RemoteManagedRehostError::Request(error.to_string()))?;
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(RemoteManagedRehostError::Ssh)?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| RemoteManagedRehostError::Request("the timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| RemoteManagedRehostError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-
-    let payload = read_answer(&mut transport.reader, MAX_BROKER_FRAME_BYTES)
-        .map_err(RemoteManagedRehostError::from)?
-        .ok_or_else(|| {
-            RemoteManagedRehostError::OutcomeUnknown("the broker returned no receipt".into())
-        })?;
-    let response: ManagedRehostBrokerResponse = serde_json::from_slice(&payload)
-        .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
-    finish_answer(&mut transport.reader, MAX_BROKER_FRAME_BYTES)
-        .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
-    let receipt = match response {
-        ManagedRehostBrokerResponse::Completed(receipt) => *receipt,
-        ManagedRehostBrokerResponse::Refused(failure) => {
-            return Err(classify_managed_rehost_refusal(
-                failure.code,
-                failure.message,
-            ));
-        }
-    };
+    let receipt = call_broker(ssh, MANAGED_REHOST_BROKER_SUBCOMMAND, &request, timeout)
+        .and_then(rehost_receipt)?;
     receipt
         .validate_against(&request)
         .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
@@ -147,57 +112,63 @@ pub fn rehost_managed_over_ssh(
 /// is a definite non-destructive result, allowing callers to run target
 /// preflight only for a genuinely new operation.
 pub fn reconcile_managed_rehost_over_ssh(
-    mut ssh: SshExecConfig,
+    ssh: SshExecConfig,
     request: ManagedRehostReconcileRequest,
     timeout: Duration,
 ) -> Result<ManagedRehostReceipt, RemoteManagedRehostError> {
     request
         .validate()
         .map_err(|error| RemoteManagedRehostError::Request(error.to_string()))?;
-    ssh.command = format!(
-        "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND}"
-    );
-    let mut encoded = Vec::new();
-    write_json_frame(&mut encoded, &request)
-        .map_err(|error| RemoteManagedRehostError::Request(error.to_string()))?;
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(RemoteManagedRehostError::Ssh)?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| RemoteManagedRehostError::Request("the timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| RemoteManagedRehostError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-
-    let payload = read_answer(&mut transport.reader, MAX_BROKER_FRAME_BYTES)
-        .map_err(RemoteManagedRehostError::from)?
-        .ok_or_else(|| {
-            RemoteManagedRehostError::OutcomeUnknown(
-                "the reconcile broker returned no receipt".into(),
-            )
-        })?;
-    let response: ManagedRehostBrokerResponse = serde_json::from_slice(&payload)
-        .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
-    finish_answer(&mut transport.reader, MAX_BROKER_FRAME_BYTES)
-        .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
-    let receipt = match response {
-        ManagedRehostBrokerResponse::Completed(receipt) => *receipt,
-        ManagedRehostBrokerResponse::Refused(failure) => {
-            return Err(classify_managed_rehost_refusal(
-                failure.code,
-                failure.message,
-            ));
-        }
-    };
+    let receipt = call_broker(
+        ssh,
+        MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
+        &request,
+        timeout,
+    )
+    .and_then(rehost_receipt)?;
     receipt
         .validate_against_reconcile(&request)
         .map_err(|error| RemoteManagedRehostError::OutcomeUnknown(error.to_string()))?;
     Ok(receipt)
+}
+
+/// One journal-first broker call on the remote runtime: its single response,
+/// after which the command must end cleanly. Once the request is written,
+/// every failure leaves the outcome unknown, because the broker may already
+/// have journaled and run it.
+fn call_broker<Response: DeserializeOwned, E: ExchangeError>(
+    mut ssh: SshExecConfig,
+    subcommand: &str,
+    request: &impl Serialize,
+    timeout: Duration,
+) -> Result<Response, E> {
+    ssh.command = runtime_invocation(subcommand);
+    let mut encoded = Vec::new();
+    write_json_frame(&mut encoded, request).map_err(|error| E::request(error.to_string()))?;
+    let (payload, answered) = exchange::ask::<E>(
+        ssh,
+        &encoded,
+        Limit::OnceOpen(timeout),
+        MAX_BROKER_FRAME_BYTES,
+    )?;
+    let payload =
+        payload.ok_or_else(|| E::unknown_outcome("the broker returned no receipt".into()))?;
+    let response =
+        serde_json::from_slice(&payload).map_err(|error| E::unknown_outcome(error.to_string()))?;
+    answered.finish::<E>()?;
+    Ok(response)
+}
+
+fn rehost_receipt(
+    response: ManagedRehostBrokerResponse,
+) -> Result<ManagedRehostReceipt, RemoteManagedRehostError> {
+    match response {
+        ManagedRehostBrokerResponse::Completed(receipt) => Ok(*receipt),
+        ManagedRehostBrokerResponse::Refused(failure) => Err(classify_managed_rehost_refusal(
+            failure.code,
+            failure.message,
+        )),
+    }
 }
 
 fn classify_managed_rehost_refusal(code: String, message: String) -> RemoteManagedRehostError {
@@ -289,12 +260,8 @@ pub fn stop_managed_over_ssh(
         .validate()
         .map_err(|error| RemoteManagedStopError::Request(error.to_string()))?;
     let expected = CompleteRemoteStopFence::from_request(&request)?;
-
-    let mut encoded = Vec::new();
-    write_json_frame(&mut encoded, &request)
-        .map_err(|error| RemoteManagedStopError::Request(error.to_string()))?;
-    let receipt =
-        request_managed_stop_broker(ssh, MANAGED_STOP_BROKER_SUBCOMMAND, encoded, timeout)?;
+    let receipt = call_broker(ssh, MANAGED_STOP_BROKER_SUBCOMMAND, &request, timeout)
+        .and_then(stop_receipt)?;
     if !expected.matches_receipt(&receipt) {
         return Err(RemoteManagedStopError::OutcomeUnknown(
             "the receipt did not match the exact request fence".into(),
@@ -315,15 +282,13 @@ pub fn reconcile_managed_stop_over_ssh(
         .validate()
         .map_err(|error| RemoteManagedStopError::Request(error.to_string()))?;
     let expected = CompleteRemoteStopFence::from_reconcile_request(&request)?;
-    let mut encoded = Vec::new();
-    write_json_frame(&mut encoded, &request)
-        .map_err(|error| RemoteManagedStopError::Request(error.to_string()))?;
-    let receipt = request_managed_stop_broker(
+    let receipt = call_broker(
         ssh,
         MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-        encoded,
+        &request,
         timeout,
-    )?;
+    )
+    .and_then(stop_receipt)?;
     if !expected.matches_receipt(&receipt) {
         return Err(RemoteManagedStopError::OutcomeUnknown(
             "the replayed receipt did not match the exact operation and generation fence".into(),
@@ -332,37 +297,9 @@ pub fn reconcile_managed_stop_over_ssh(
     Ok(receipt)
 }
 
-fn request_managed_stop_broker(
-    mut ssh: SshExecConfig,
-    subcommand: &str,
-    encoded: Vec<u8>,
-    timeout: Duration,
+fn stop_receipt(
+    response: ManagedStopBrokerResponse,
 ) -> Result<ManagedStopReceipt, RemoteManagedStopError> {
-    ssh.command = format!("\"$HOME/.local/bin/hmux-runtime\" --no-autostart {subcommand}");
-    let mut transport = SshExecDialer::open_halves(ssh).map_err(RemoteManagedStopError::Ssh)?;
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| RemoteManagedStopError::Request("the timeout overflowed".into()))?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| RemoteManagedStopError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| RemoteManagedStopError::OutcomeUnknown(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-
-    let payload = read_answer(&mut transport.reader, MAX_BROKER_FRAME_BYTES)
-        .map_err(RemoteManagedStopError::from)?
-        .ok_or_else(|| {
-            RemoteManagedStopError::OutcomeUnknown("the broker returned no receipt".into())
-        })?;
-    let response: ManagedStopBrokerResponse = serde_json::from_slice(&payload)
-        .map_err(|error| RemoteManagedStopError::OutcomeUnknown(error.to_string()))?;
-    finish_answer(&mut transport.reader, MAX_BROKER_FRAME_BYTES)
-        .map_err(|error| RemoteManagedStopError::OutcomeUnknown(error.to_string()))?;
-
     let receipt = match response {
         ManagedStopBrokerResponse::Completed(receipt) => receipt,
         ManagedStopBrokerResponse::Refused(failure) => {

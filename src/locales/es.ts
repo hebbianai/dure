@@ -10,7 +10,6 @@ import { work } from "./es/work";
 import { agents } from "./es/agents";
 import { sessions } from "./es/sessions";
 import { plugins } from "./es/plugins";
-import { bundledPluginKeys } from "./es/bundledPluginKeys";
 import { panels } from "./es/panels";
 import { usage } from "./es/usage";
 import { spaces } from "./es/spaces";
@@ -44,7 +43,6 @@ export const es: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
-	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

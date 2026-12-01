@@ -3,8 +3,10 @@ import {
 	type HmuxAgentBinding,
 	requireHmuxAgentBinding,
 } from "@/lib/hmux/identity/hmuxAgentTarget";
-import { sameRemoteManagedBinding } from "@/lib/sessions/managed/remoteManagedBindingEquality";
-import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/terminalBinding";
+import {
+	sameHmuxManagedLaunchBinding,
+	sameRemoteManagedBinding,
+} from "@/lib/terminal/managedBindingEquality";
 import {
 	type AgentPaneSelection,
 	resolveAgentPaneSelection,

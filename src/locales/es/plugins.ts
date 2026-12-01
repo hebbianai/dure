@@ -91,7 +91,6 @@ export const plugins: Record<string, string> = {
 	"plugins.slack.tokenFailed": "Slack rechazó los tokens guardados. Actualízalos y vuelve a conectar.",
 	"plugins.slack.launchFailed": "Este servidor no pudo iniciar el conector de Slack. Actualiza Dure CLI en el servidor y vuelve a conectar.",
 	"plugins.slack.connectionFailed": "La conexión se detuvo por un error. Edita la conexión para intentarlo de nuevo.",
-	"plugins.slack.description": "Continúa la misma conversación con el agente en Dure y Slack.",
 	"plugins.catalog.noDescription": "El complemento no proporcionó una descripción.",
 	"plugins.claims.incomplete": "Verificación de asignaciones incompleta",
 	"plugins.claims.more": "{n} más",

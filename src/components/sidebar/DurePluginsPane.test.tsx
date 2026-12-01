@@ -45,8 +45,12 @@ const entry: DurePluginCatalogEntry = {
     publisher: "dure",
     version: "0.2.0",
     display_name: "Beads",
-    description:
-      "Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.",
+    description: {
+      default: "The Beads package includes integration plugins for Codex and Claude Code.",
+      translations: {
+        ko: "Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.",
+      },
+    },
     host_api: { min_inclusive: 1, max_inclusive: 2 },
     agent_integrations: [
       {
@@ -93,8 +97,8 @@ const entry: DurePluginCatalogEntry = {
         {
           kind: "boolean",
           key: "notifications",
-          title: "Beads 알림",
-          description: "알림 설명",
+          title: { default: "Beads notifications", translations: { ko: "Beads 알림" } },
+          description: { default: "Notification description", translations: { ko: "알림 설명" } },
           scope: "user",
           default: true,
         },
@@ -413,7 +417,7 @@ describe("DurePluginsPane", () => {
         id: "example.preferences",
         publisher: "example",
         display_name: "Example preferences",
-        description: "Example package settings",
+        description: { default: "Example package settings" },
         agent_integrations: [],
       },
       settings_contribution: {
@@ -433,8 +437,8 @@ describe("DurePluginsPane", () => {
             {
               kind: "boolean",
               key: "compact_mode",
-              title: "간결 모드",
-              description: "간결한 표시를 사용합니다.",
+              title: { default: "Compact mode", translations: { ko: "간결 모드" } },
+              description: { default: "Use a compact layout." },
               scope: "user",
               default: false,
             },

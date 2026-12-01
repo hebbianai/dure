@@ -9,7 +9,7 @@ use std::time::Duration;
 
 #[cfg(not(windows))]
 use crate::remote_hmux_install::RemoteHmuxRuntimeLocation;
-use crate::{remote_path::RemotePosixPath, ssh};
+use crate::{remote_path::RemotePosixPath, shell_words, ssh};
 
 pub(crate) struct RemoteCheckoutHost {
     session: ssh::PooledSession,
@@ -89,7 +89,7 @@ impl RemoteCheckoutHost {
         })?;
         let result = ssh::exec_on_with_stdin_timeout(
             &self.session,
-            &format!("{} session-v1", ssh::shell_quote(&self.helper)),
+            &format!("{} session-v1", shell_words::quote(&self.helper)),
             Some(&request),
             timeout,
         )

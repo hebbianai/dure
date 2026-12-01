@@ -77,7 +77,7 @@ fn deep_links_preserve_parameters_without_remote_shell_expansion() {
     let args = action_args(&android(), Action::OpenUrl { url: url.into() }).unwrap();
     assert_eq!(
         args.last().unwrap(),
-        "'myapp://open?a=1&b='\\''$(echo bad)'\\'''"
+        "'myapp://open?a=1&b='\"'\"'$(echo bad)'\"'\"''"
     );
     let ios_args = action_args(
         &ios(),
@@ -228,7 +228,12 @@ fn android_text_stays_literal_and_refuses_unsupported_encoding() {
     let args = action_args(&android(), Action::Type { text: text.into() }).unwrap();
     assert_eq!(
         args,
-        ["shell", "input", "text", "'hello%s'\\''%s$HOME;%secho%sno'"]
+        [
+            "shell",
+            "input",
+            "text",
+            "'hello%s'\"'\"'%s$HOME;%secho%sno'"
+        ]
     );
     for text in ["%s", "한글", "line\nbreak", ""] {
         assert!(action_args(&android(), Action::Type { text: text.into() }).is_err());

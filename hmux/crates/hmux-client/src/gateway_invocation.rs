@@ -73,6 +73,19 @@ pub fn pairing_invocation(writable: bool, allow_create: bool) -> String {
 /// timed-out result as a typed defer, never as installation authority.
 pub const CAPABILITIES_INVOCATION: &str = "\"$HOME/.local/bin/hmux\" capabilities --json";
 
+/// Where an installation links the runtime beside the CLI, relative to the
+/// remote account's home. A probe that resolves the home itself joins it
+/// there; everything else runs it through [`runtime_invocation`].
+pub const RUNTIME_HOME_PATH: &str = ".local/bin/hmux-runtime";
+
+/// One runtime subcommand on the session-owning box — a private broker or
+/// the build-info probe — through the same absolute, quoted installation
+/// boundary as the gateway.
+#[must_use]
+pub fn runtime_invocation(subcommand: &str) -> String {
+    format!("\"$HOME/{RUNTIME_HOME_PATH}\" --no-autostart {subcommand}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +163,15 @@ mod tests {
         );
         assert!(!CAPABILITIES_INVOCATION.contains("install"));
         assert!(!CAPABILITIES_INVOCATION.contains("upgrade"));
+    }
+
+    /// Spelled out for the same reason as the pairing lines: this is the
+    /// string the remote shell runs for every broker call and build probe.
+    #[test]
+    fn a_runtime_subcommand_runs_the_installed_runtime_by_absolute_path() {
+        assert_eq!(
+            runtime_invocation("hmux-build-info"),
+            "\"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info"
+        );
     }
 }

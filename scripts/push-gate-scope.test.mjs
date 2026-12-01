@@ -131,6 +131,15 @@ describe("push-gate-scope", () => {
       "hmux-core",
       "sampler",
     ]);
+    // hmux-session-protocol re-exports the provider identity, and
+    // crates/dure-app links that protocol.
+    expect(
+      classifyChangedPaths(["crates/hebbian-process-sampler/agent-provider/src/lib.rs"]),
+    ).toEqual(["app-core", "desktop", "hmux-core", "sampler"]);
+    // The sampler and the frontend provider catalog read one executable vector.
+    expect(
+      classifyChangedPaths(["crates/hebbian-process-sampler/testdata/agent-executables-v1.json"]),
+    ).toEqual(["frontend", "sampler"]);
   });
 
   // The hub wire format is the one definition both halves link. Gating only its

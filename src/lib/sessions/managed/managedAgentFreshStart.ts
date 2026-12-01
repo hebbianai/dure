@@ -3,7 +3,6 @@ import {
 	inspectHmuxSessionsExact,
 	sessionFromExactHmuxInspection,
 } from "@/lib/hmux/identity/exactHmuxSessionInspection";
-import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { projectManagedRehostReplacement } from "@/lib/hmux/managed/managedRehostReplacementProjection";
 import {
 	isManagedRehostSourceStopReceiptV1,
@@ -37,6 +36,7 @@ import {
 	resolveManagedAgentTarget,
 } from "@/lib/sessions/managed/managedAgentTarget";
 import { runManagedRehostJournalOperation } from "@/lib/sessions/managed/managedRehostJournal";
+import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import {
 	type HmuxManagedPaneBindingV1,
 	hmuxManagedBinding,
@@ -82,21 +82,6 @@ export interface ManagedAgentFreshStartExecution {
 	receipt: HmuxRecoveryExecutionReceipt;
 }
 
-function sameManagedBinding(
-	left: HmuxManagedPaneBindingV1,
-	right: HmuxManagedPaneBindingV1,
-): boolean {
-	return (
-		left.sessionId === right.sessionId &&
-		left.workspaceId === right.workspaceId &&
-		left.createIdempotencyKey === right.createIdempotencyKey &&
-		left.backendProfileId === right.backendProfileId &&
-		sameHmuxManagedGeneration(left.stopFence, right.stopFence) &&
-		left.credentialId === right.credentialId &&
-		left.credentialGeneration === right.credentialGeneration
-	);
-}
-
 function assertFreshStartSource(
 	inspection: ManagedAgentFreshStartInspection,
 	target: ManagedAgentTarget,
@@ -108,7 +93,7 @@ function assertFreshStartSource(
 		target.agent.projectId !== inspection.projectId ||
 		target.agent.provider !== inspection.providerId ||
 		target.agent.sessionId !== inspection.sourceBinding.sessionId ||
-		!sameManagedBinding(target.binding, inspection.sourceBinding) ||
+		!sameHmuxManagedLaunchBinding(target.binding, inspection.sourceBinding) ||
 		target.agent.worktreePath !== inspection.cwd ||
 		target.agent.conversationId?.trim() !== inspection.sourceConversationId ||
 		(target.binding.credentialId ?? target.agent.credentialId) !==

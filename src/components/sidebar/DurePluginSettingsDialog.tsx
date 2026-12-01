@@ -26,6 +26,7 @@ import type {
 } from "@/contracts/generated/extensionContracts";
 import {
   pluginDescription,
+  pluginLocalizedText,
   pluginSettingsForScope,
   pluginSettingsTarget,
   pluginSettingsTargetsEqual,
@@ -93,7 +94,7 @@ function SettingControl({
         checked={typeof value === "boolean" ? value : definition.default}
         disabled={disabled}
         onCheckedChange={onChange}
-        aria-label={t(definition.title)}
+        aria-label={pluginLocalizedText(definition.title)}
       />
     );
   }
@@ -107,7 +108,7 @@ function SettingControl({
         value={typeof value === "number" ? value : definition.default}
         disabled={disabled}
         onChange={(event) => onChange(Number(event.target.value))}
-        aria-label={t(definition.title)}
+        aria-label={pluginLocalizedText(definition.title)}
       />
     );
   }
@@ -119,11 +120,11 @@ function SettingControl({
         value={typeof value === "string" ? value : definition.default}
         disabled={disabled}
         onValueChange={(nextValue) => onChange(nextValue)}
-        aria-label={t(definition.title)}
+        aria-label={pluginLocalizedText(definition.title)}
       >
         {definition.options.map((option) => (
           <SelectOption key={option.value} value={option.value}>
-            {t(option.label)}
+            {pluginLocalizedText(option.label)}
           </SelectOption>
         ))}
       </SelectField>
@@ -162,10 +163,10 @@ function SettingsGroup({
           >
             <div className="min-w-0 flex-1">
               <div className="text-sm font-medium text-foreground">
-                {t(definition.title)}
+                {pluginLocalizedText(definition.title)}
               </div>
               <div className="mt-1 text-xs text-muted-foreground">
-                {t(definition.description)}
+                {pluginLocalizedText(definition.description)}
               </div>
             </div>
             <SettingControl
@@ -442,7 +443,7 @@ export function DurePluginSettingsDialog({
             {saving && <DureLoader />}
           </div>
           <DialogDescription>
-            {t(pluginDescription(entry))}
+            {pluginDescription(entry)}
           </DialogDescription>
         </DialogHeader>
 

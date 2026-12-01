@@ -192,7 +192,7 @@ pub fn copy_claude_session_command(from_cwd: &str, to_cwd: &str, conv_id: &str) 
 /// `stat -c` is GNU (Linux), `stat -f` the BSD/macOS fallback.
 pub fn scan_command(repo: &str) -> String {
     format!(
-        r#"REPO='{repo}'
+        r#"REPO={repo}
 git -C "$REPO" worktree list --porcelain | while IFS= read -r line; do
   case "$line" in
     "worktree "*)
@@ -220,9 +220,7 @@ find "$HOME/.codex/sessions" -type f -name '*.jsonl' 2>/dev/null | sort -r | hea
   fi
 done
 true"#,
-        // 셸 주입 방지 — repo 경로의 작은따옴표를 이스케이프('→'\''). REPO='{repo}'
-        // 안에서 안전하게 닫히고 다시 열린다.
-        repo = repo.replace('\'', "'\\''"),
+        repo = crate::shell_words::quote(repo),
         cap = CODEX_SCAN_CAP,
     )
 }

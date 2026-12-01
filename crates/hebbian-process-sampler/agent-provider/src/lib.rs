@@ -1,0 +1,114 @@
+//! Which coding-agent CLIs Dure recognises, and the id each one goes by.
+//!
+//! This is the one Rust definition. The process sampler detects these CLIs and
+//! keys its permanent wire codes by this enum; `hmux-session-protocol`
+//! re-exports it, so a detected agent reaches a frame without a mapping. The
+//! id is the app's provider id (`cli/lib/contracts/provider-catalog.mjs`), and
+//! it selects the logo and label in the UI, so ids never change.
+//!
+//! The crate is cross-platform and has no dependency besides serde, so the
+//! protocol can link it on every client.
+
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+
+/// Declares the enum, its serde names, [`AgentProvider::ALL`] and
+/// [`AgentProvider::as_str`] from one table, so each id is written once.
+macro_rules! agent_providers {
+    ($($variant:ident => $id:literal,)+) => {
+        /// A coding-agent CLI. It serializes as its id.
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        pub enum AgentProvider {
+            $(
+                #[serde(rename = $id)]
+                $variant,
+            )+
+        }
+
+        impl AgentProvider {
+            /// Every provider, in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            /// The provider id, which is also its serde name.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $id,)+
+                }
+            }
+        }
+    };
+}
+
+agent_providers! {
+    Claude => "claude",
+    Codex => "codex",
+    Kimi => "kimi",
+    Gemini => "gemini",
+    Cursor => "cursor",
+    Copilot => "copilot",
+    Opencode => "opencode",
+    Amp => "amp",
+    Goose => "goose",
+    Droid => "droid",
+    Auggie => "auggie",
+    Grok => "grok",
+    Hermes => "hermes",
+    QwenCode => "qwen-code",
+    Cline => "cline",
+    Continue => "continue",
+    Charm => "charm",
+    Codebuff => "codebuff",
+    Kilocode => "kilocode",
+    Kiro => "kiro",
+    RovoDev => "rovo-dev",
+    MistralVibe => "mistral-vibe",
+    Antigravity => "antigravity",
+    Openclaude => "openclaude",
+    Pi => "pi",
+    OhMyPi => "oh-my-pi",
+    CommandCode => "command-code",
+}
+
+impl AgentProvider {
+    /// The provider with exactly this id. Ids are case-sensitive.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|provider| provider.as_str() == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgentProvider;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_id_is_unique_and_parses_back_to_its_provider() {
+        let mut ids = HashSet::new();
+        for provider in AgentProvider::ALL.iter().copied() {
+            assert!(ids.insert(provider.as_str()), "{provider:?}");
+            assert_eq!(AgentProvider::from_id(provider.as_str()), Some(provider));
+        }
+        assert_eq!(AgentProvider::from_id("CoDeX"), None);
+        assert_eq!(AgentProvider::from_id("qwen_code"), None);
+        assert_eq!(AgentProvider::from_id(""), None);
+    }
+
+    #[test]
+    fn serde_name_is_the_id() {
+        for provider in AgentProvider::ALL.iter().copied() {
+            let encoded = serde_json::to_string(&provider).unwrap();
+            assert_eq!(encoded, format!("\"{}\"", provider.as_str()));
+            assert_eq!(
+                serde_json::from_str::<AgentProvider>(&encoded).unwrap(),
+                provider
+            );
+        }
+        assert!(serde_json::from_str::<AgentProvider>("\"qwen_code\"").is_err());
+    }
+}

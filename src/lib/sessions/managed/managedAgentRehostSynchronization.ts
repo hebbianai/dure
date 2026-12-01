@@ -14,7 +14,7 @@ import {
 	parseManagedAgentRehostSyncPayload,
 	resolveManagedAgentRehostRouteAuthority,
 } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
-import { sameManagedTargetRuntime } from "@/lib/sessions/managed/managedRuntimeIdentity";
+import { sameLocalManagedGeneration } from "@/lib/terminal/managedBindingEquality";
 import { resolvePaneById } from "@/lib/workspace/dock";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
@@ -145,7 +145,7 @@ function agentProjectsManagedRehostTarget(
 	return (
 		agent.sessionId === payload.binding.sessionId &&
 		targetConversationMatches &&
-		sameManagedTargetRuntime(agent.runtimeBinding, payload.binding)
+		sameLocalManagedGeneration(agent.runtimeBinding, payload.binding)
 	);
 }
 
@@ -180,7 +180,7 @@ export function applyCommittedManagedAgentRehostProjection(
 		if (!currentAgent) return current;
 		const generationInstalled =
 			currentAgent.sessionId === payload.binding.sessionId &&
-			sameManagedTargetRuntime(currentAgent.runtimeBinding, payload.binding);
+			sameLocalManagedGeneration(currentAgent.runtimeBinding, payload.binding);
 		// Ready initializes a Host once; replay is not a new snapshot of provider
 		// metadata or user intent that changed after this generation was installed.
 		if (payload.launchKind === "resume_new_host" && generationInstalled) {
