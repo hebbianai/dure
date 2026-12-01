@@ -187,10 +187,12 @@ function transcriptFacts() {
 		surface.querySelectorAll<HTMLElement>("article[data-frame]"),
 	).map((bubble) => {
 		const style = getComputedStyle(bubble);
+		const words = bubble.querySelector(":scope > span:last-child") ?? bubble;
 		return {
 			text: bubble.textContent ?? "",
 			frame: bubble.dataset.frame ?? null,
 			color: style.color,
+			wordsOpacity: getComputedStyle(words).opacity,
 			border: style.borderTopWidth,
 			background: style.backgroundColor,
 		};

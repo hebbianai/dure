@@ -14,7 +14,8 @@ const SCENES = ["held-turn", "held-steers", "taken-up"];
 const PHASES = ["light", "dark"].flatMap((theme) => SCENES.map((scene) => `${scene}-${theme}`));
 
 /** A message Claude has not taken up wears the queued frame and caption in
- * place, quiet: a hairline, no fill, muted words. Every other message reads
+ * place, quiet: a hairline, no fill, muted words, in one tone however early
+ * it sits. Every other message reads
  * as sent. Nothing shimmers while the turn's own message waits; with steers
  * waiting, the running tool does, and "Responding…" returns once Claude took
  * the turn's message up. */
@@ -44,6 +45,7 @@ function verify(phase, facts) {
     assert.equal(bubble.border, "1px", `${phase}: ${text} has no hairline`);
     assert.equal(bubble.background, "rgba(0, 0, 0, 0)", `${phase}: ${text} has a fill`);
     assert.equal(bubble.color, tokens.muted, `${phase}: ${text} is not muted`);
+    assert.equal(bubble.wordsOpacity, "1", `${phase}: ${text} is quieter than the other held messages`);
   }
   for (const text of sent) assert.equal(frameOf(text).frame, "sent", `${phase}: ${text} is not sent`);
   assert.equal(facts.bubbles.length, held.length + sent.length, `${phase}: unexpected bubbles`);
