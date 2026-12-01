@@ -72,8 +72,82 @@ async fn a_claimed_wake_reports_its_unacknowledged_backlog_by_sender() {
                 },
             ],
             named: newest.receipt_id.clone(),
+            held: vec![SenderBacklog {
+                sender: SenderSelector::Unknown,
+                messages: 1,
+            }],
         }),
-        "the acknowledged message is not part of it"
+        "the acknowledged message is not part of it, and only the claimed wake waits"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_counts_each_held_message_once_however_often_it_was_repeated() {
+    let inbox = Inbox::new();
+    // The lead sends the same note five times while unsent text holds the
+    // worker's prompt. Each copy takes over the held wake of the one before.
+    let first = inbox.send("same-1", lead(), "Same.", 1_000).await;
+    inbox.hold(&first, 1_010).await;
+    let mut newest = first;
+    for (n, at) in [(2, 1_100), (3, 1_200), (4, 1_300), (5, 1_400)] {
+        newest = inbox.send(&format!("same-{n}"), lead(), "Same.", at).await;
+    }
+    let claim = inbox
+        .wake(&newest, DeliveryWakeTransition::Claim, 2_000)
+        .await;
+    assert!(claim.applied);
+    let backlog = claim.backlog.unwrap();
+    assert_eq!(backlog.messages, 5, "every copy is still unread");
+    assert_eq!(
+        backlog.held,
+        vec![SenderBacklog {
+            sender: agent("agent-lead"),
+            messages: 1,
+        }],
+        "five copies of one note are one message waiting"
+    );
+    inbox
+        .wake(
+            &newest,
+            DeliveryWakeTransition::QueuedUntilNextTurn {
+                reason_code: reference(
+                    "hmux_input_draft_pending",
+                    agent_orchestration::domain::WakeReasonCode::new,
+                ),
+            },
+            2_010,
+        )
+        .await;
+
+    // Distinct notes, from the lead and from a label, each wait.
+    let nightly = || sender(None, Some("nightly"));
+    let mut last = newest;
+    for (id, from, at) in [
+        ("lead-a", lead(), 3_000),
+        ("lead-b", lead(), 3_100),
+        ("nightly-a", nightly(), 3_200),
+    ] {
+        last = inbox.send(id, from, &format!("Note {id}."), at).await;
+        inbox.hold(&last, at + 10).await;
+    }
+    let backlog = inbox
+        .wake(&last, DeliveryWakeTransition::Claim, 4_000)
+        .await
+        .backlog
+        .unwrap();
+    assert_eq!(backlog.messages, 8);
+    assert_eq!(
+        backlog.held,
+        vec![
+            SenderBacklog {
+                sender: agent("agent-lead"),
+                messages: 3,
+            },
+            SenderBacklog {
+                sender: SenderSelector::Label("nightly".into()),
+                messages: 1,
+            },
+        ]
     );
 }
 

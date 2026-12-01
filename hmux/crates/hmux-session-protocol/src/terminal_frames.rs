@@ -361,8 +361,10 @@ pub struct AgentRuntimeStateProjection {
     pub input_reason: Option<AgentInputReason>,
 }
 
-/// How many agent prompts unsent input holds back, and since when. The Host
-/// counts each prompt once however often its sender retries it.
+/// How many messages unsent input holds back, from whom, and since when.
+/// The Host counts each prompt once however often its sender retries it,
+/// and an inbox wake's sender counts the distinct messages behind it: a
+/// repeat or replacement of a held message counts once.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HeldAgentPromptsProjection {
     #[serde(with = "super::json_u64")]
@@ -377,6 +379,80 @@ pub struct HeldAgentPromptsProjection {
     /// ignore it and older Hosts never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<HeldDraftProjection>,
+    /// Who sent the held messages, most first, when an inbox wake's sender
+    /// counted them: at most [`MAX_HELD_MESSAGE_SENDERS`]. The rest of
+    /// `count` came from other senders, or from prompts the Host counted by
+    /// their text. Additive, so older decoders ignore it and older Hosts
+    /// never send it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub senders: Vec<HeldMessageSender>,
+}
+
+/// The most senders of held messages the Host names; the rest are summed
+/// into the count. The same bound as the agent prompt's `HeldMessages`.
+pub const MAX_HELD_MESSAGE_SENDERS: usize = 5;
+
+/// The longest sender Agent id or label the Host names: the Backend's own
+/// bound for both.
+pub const MAX_HELD_MESSAGE_SENDER_BYTES: usize = 256;
+
+/// The distinct messages waiting behind an agent prompt, as an inbox wake's
+/// sender counted them: at most [`MAX_HELD_MESSAGE_SENDERS`] senders, most
+/// first, and the rest of `count` from others. A repeat or replacement of a
+/// waiting message counts once.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldMessages {
+    pub count: u64,
+    pub senders: Vec<HeldMessageSender>,
+}
+
+/// Who sent some held messages, as the sender's Backend recorded it: the
+/// Agent whose Session sent them, else the label the sender chose, else
+/// neither, an unknown sender. Never read from the messages' text.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HeldMessageSender {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(with = "super::json_u64")]
+    pub messages: u64,
+}
+
+impl HeldMessageSender {
+    /// At least one message, and at most one bounded plain-text identity.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let identity_valid = |identity: &String| {
+            !identity.is_empty()
+                && identity.len() <= MAX_HELD_MESSAGE_SENDER_BYTES
+                && !identity.chars().any(char::is_control)
+        };
+        self.messages != 0
+            && !(self.agent_id.is_some() && self.label.is_some())
+            && self.agent_id.as_ref().is_none_or(identity_valid)
+            && self.label.as_ref().is_none_or(identity_valid)
+    }
+}
+
+impl HeldAgentPromptsProjection {
+    /// A count of at least one, a valid draft if any, and at most
+    /// [`MAX_HELD_MESSAGE_SENDERS`] valid senders within the count.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.count != 0
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(HeldDraftProjection::is_valid)
+            && self.senders.len() <= MAX_HELD_MESSAGE_SENDERS
+            && self.senders.iter().all(HeldMessageSender::is_valid)
+            && self
+                .senders
+                .iter()
+                .try_fold(0_u64, |sum, sender| sum.checked_add(sender.messages))
+                .is_some_and(|named| named <= self.count)
+    }
 }
 
 /// The most characters of the person's unsent text the Host shows: enough to

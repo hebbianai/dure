@@ -1,11 +1,12 @@
 use agent_orchestration::contract::{
     DeliveryReceipt, DeliveryWakeState, DeliveryWakeTransition, DispatchContextReceipt,
-    TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest,
+    InboxBacklog, TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest,
 };
-use agent_orchestration::domain::{CapabilityRef, WakeEffectRef, WakeReasonCode};
+use agent_orchestration::domain::{CapabilityRef, SenderSelector, WakeEffectRef, WakeReasonCode};
 use dure_app::{
-    AccountRecoveryCauseV1, AgentRuntimeTransitionStore, RuntimeKindIdV1,
-    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    AccountRecoveryCauseV1, AgentRuntimeTransitionStore, HeldMessagesSenderV1, HeldMessagesV1,
+    RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
+    WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::QueuedOrchestrationWakeV1;
 use sha2::{Digest, Sha256};
@@ -127,20 +128,22 @@ async fn claim_and_deliver(
             wake_reference(claim.delivery.receipt_id.as_str())
         ),
     };
-    let request = match prepare_wake_request(state, session, &claim.delivery, handoff).await {
-        Ok(request) => request,
-        Err(reason_code) => {
-            return record_queued_wake(
-                state,
-                context,
-                &claim.delivery,
-                wake_capability,
-                reason_code,
-                claimed_at_ms,
-            )
-            .await;
-        }
-    };
+    let held_messages = claim.backlog.as_ref().and_then(held_messages);
+    let request =
+        match prepare_wake_request(state, session, &claim.delivery, handoff, held_messages).await {
+            Ok(request) => request,
+            Err(reason_code) => {
+                return record_queued_wake(
+                    state,
+                    context,
+                    &claim.delivery,
+                    wake_capability,
+                    reason_code,
+                    claimed_at_ms,
+                )
+                .await;
+            }
+        };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {
             let effect_ref = wake_effect_ref(evidence.delivery_identity_parts())?;
@@ -209,6 +212,7 @@ async fn prepare_wake_request(
     session: &WorkflowSessionGenerationV1,
     delivery: &DeliveryReceipt,
     handoff: String,
+    held_messages: Option<HeldMessagesV1>,
 ) -> Result<WorkflowPromptDeliveryRequestV1, &'static str> {
     let run_authority = state
         .store
@@ -246,10 +250,43 @@ async fn prepare_wake_request(
         intent: WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
             limit_resets_at_ms,
+            held_messages,
         },
         handoff,
     };
     Ok(request)
+}
+
+/// The most senders a wake names to the Host; the rest are summed into the
+/// count. The Host's own bound.
+const HELD_MESSAGE_SENDERS: usize = 5;
+
+/// The distinct messages waiting behind the worker's prompt, by sender, as
+/// a wake tells the Host: the backlog's held deliveries, the most frequent
+/// senders named. Senders come from the inbox's own records, never from a
+/// message's text.
+fn held_messages(backlog: &InboxBacklog) -> Option<HeldMessagesV1> {
+    let count: usize = backlog.held.iter().map(|entry| entry.messages).sum();
+    (count != 0).then(|| HeldMessagesV1 {
+        count: count as u64,
+        senders: backlog
+            .held
+            .iter()
+            .take(HELD_MESSAGE_SENDERS)
+            .map(|entry| {
+                let (agent_id, label) = match &entry.sender {
+                    SenderSelector::Agent(agent) => (Some(agent.as_str().to_owned()), None),
+                    SenderSelector::Label(label) => (None, Some(label.clone())),
+                    SenderSelector::Unknown => (None, None),
+                };
+                HeldMessagesSenderV1 {
+                    agent_id,
+                    label,
+                    messages: entry.messages as u64,
+                }
+            })
+            .collect(),
+    })
 }
 
 /// When the limit the Session's provider stopped at resets, as this host's
@@ -506,4 +543,81 @@ async fn retry_queued_wake(
     )
     .await
     .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_orchestration::contract::SenderBacklog;
+    use agent_orchestration::domain::{DeliveryReceiptId, EventCursor, SenderAgentRef};
+
+    fn backlog(held: Vec<(SenderSelector, usize)>) -> InboxBacklog {
+        InboxBacklog {
+            messages: 40,
+            oldest_recorded_at_ms: 1_000,
+            through: EventCursor::new(40),
+            senders: Vec::new(),
+            named: DeliveryReceiptId::new("delivery-0123456789abcdef").unwrap(),
+            held: held
+                .into_iter()
+                .map(|(sender, messages)| SenderBacklog { sender, messages })
+                .collect(),
+        }
+    }
+
+    fn agent(id: &str) -> SenderSelector {
+        SenderSelector::Agent(SenderAgentRef::new(id).unwrap())
+    }
+
+    #[test]
+    fn a_wake_tells_the_host_the_distinct_held_messages_and_the_five_most_frequent_senders() {
+        let held = held_messages(&backlog(vec![
+            (agent("agent-lead"), 8),
+            (SenderSelector::Label("nightly".into()), 3),
+            (SenderSelector::Unknown, 2),
+            (agent("agent-a"), 1),
+            (agent("agent-b"), 1),
+            (agent("agent-c"), 1),
+        ]))
+        .unwrap();
+        assert_eq!(
+            held.count, 16,
+            "every held message, the unnamed sender's too"
+        );
+        assert_eq!(
+            held.senders,
+            vec![
+                HeldMessagesSenderV1 {
+                    agent_id: Some("agent-lead".into()),
+                    label: None,
+                    messages: 8,
+                },
+                HeldMessagesSenderV1 {
+                    agent_id: None,
+                    label: Some("nightly".into()),
+                    messages: 3,
+                },
+                HeldMessagesSenderV1 {
+                    agent_id: None,
+                    label: None,
+                    messages: 2,
+                },
+                HeldMessagesSenderV1 {
+                    agent_id: Some("agent-a".into()),
+                    label: None,
+                    messages: 1,
+                },
+                HeldMessagesSenderV1 {
+                    agent_id: Some("agent-b".into()),
+                    label: None,
+                    messages: 1,
+                },
+            ]
+        );
+        assert_eq!(
+            held_messages(&backlog(Vec::new())),
+            None,
+            "a backlog with nothing held says nothing"
+        );
+    }
 }

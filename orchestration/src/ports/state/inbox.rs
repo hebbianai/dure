@@ -82,32 +82,35 @@ impl StoreState {
             .iter()
             .map(|&index| self.deliveries[index].receipt.event_cursor)
             .collect();
-        let mut counts = BTreeMap::<SenderSelector, usize>::new();
-        for &cursor in &cursors {
-            *counts.entry(senders.of(cursor)).or_default() += 1;
-        }
-        let mut by_sender: Vec<_> = counts
-            .into_iter()
-            .map(|(sender, messages)| SenderBacklog { sender, messages })
-            .collect();
-        by_sender.sort_by_key(|entry| std::cmp::Reverse(entry.messages));
-        // The oldest delivery whose wake is held, or the one being claimed:
+        let by_sender = count_by_sender(cursors.iter().map(|&cursor| senders.of(cursor)));
+        // The deliveries whose wakes are held, and the one being claimed:
         // the same set whichever of them is being claimed.
-        let named = backlog
+        let held: Vec<usize> = backlog
             .iter()
             .copied()
             .filter(|&index| {
-                self.deliveries[index]
-                    .receipt
-                    .wake
-                    .as_ref()
-                    .is_some_and(|wake| {
-                        wake.state == DeliveryWakeState::QueuedUntilNextTurn && !wake.superseded()
-                    })
+                index == delivery_index
+                    || self.deliveries[index]
+                        .receipt
+                        .wake
+                        .as_ref()
+                        .is_some_and(|wake| {
+                            wake.state == DeliveryWakeState::QueuedUntilNextTurn
+                                && !wake.superseded()
+                        })
             })
+            .collect();
+        // The oldest of them.
+        let named = held
+            .iter()
+            .copied()
             .chain([delivery_index])
             .min_by_key(|&index| self.deliveries[index].receipt.event_cursor)
             .unwrap_or(delivery_index);
+        let held = count_by_sender(
+            held.iter()
+                .map(|&index| senders.of(self.deliveries[index].receipt.event_cursor)),
+        );
         InboxBacklog {
             messages: cursors.len(),
             oldest_recorded_at_ms: cursors
@@ -123,6 +126,7 @@ impl StoreState {
                 .unwrap_or(self.deliveries[delivery_index].receipt.event_cursor),
             senders: by_sender,
             named: self.deliveries[named].receipt.receipt_id.clone(),
+            held,
         }
     }
 
@@ -186,4 +190,19 @@ impl StoreState {
             };
         }
     }
+}
+
+/// How many of `senders` each sender sent, most first; equal counts keep the
+/// senders' order.
+fn count_by_sender(senders: impl Iterator<Item = SenderSelector>) -> Vec<SenderBacklog> {
+    let mut counts = BTreeMap::<SenderSelector, usize>::new();
+    for sender in senders {
+        *counts.entry(sender).or_default() += 1;
+    }
+    let mut by_sender: Vec<_> = counts
+        .into_iter()
+        .map(|(sender, messages)| SenderBacklog { sender, messages })
+        .collect();
+    by_sender.sort_by_key(|entry| std::cmp::Reverse(entry.messages));
+    by_sender
 }

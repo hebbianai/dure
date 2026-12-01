@@ -791,12 +791,77 @@ fn unsent_input_publishes_the_inbox_messages_it_holds_until_it_is_submitted() {
             count: 2,
             since_unix_ms: first.since_unix_ms,
             draft: first.draft.clone(),
+            senders: Vec::new(),
         })
     );
 
     let submitted = press(&mut host, &mut scanner, &KeyPress::Bytes(b"\r"))
         .expect("the person's submit releases the held messages");
     assert_eq!(submitted.held_prompts, None);
+}
+
+#[test]
+fn a_wake_that_counts_its_backlog_publishes_the_distinct_messages_and_their_senders() {
+    use terminal_state_protocol::{HeldMessages, HeldMessagesSender, held_messages_sender::Sender};
+    let mut host = ready_host(true);
+    let mut scanner = SubmitScanner::default();
+    press(&mut host, &mut scanner, &typed("half typed"));
+    let mut prompt = existing_prompt(
+        b"Dure inbox message: 0123456789ab\nThis wake stands for 7 unread messages.",
+        "conversation-1",
+    );
+    if let Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+        target: Some(agent_prompt_input_intent::Target::ExistingConversation(target)),
+        ..
+    })) = prompt.intent.as_mut()
+    {
+        // Seven unread, of which a repeat and a replacement superseded
+        // four: three distinct messages wait.
+        target.held_messages = Some(HeldMessages {
+            count: 3,
+            senders: vec![
+                HeldMessagesSender {
+                    sender: Some(Sender::AgentId("agent-lead".into())),
+                    messages: 2,
+                },
+                HeldMessagesSender {
+                    sender: Some(Sender::Label("nightly".into())),
+                    messages: 1,
+                },
+            ],
+        });
+    }
+    let refused = apply_input_transaction(
+        &mut host,
+        &fence(),
+        &mut scanner,
+        PtyInput::Structured(&prompt),
+        ControllerInputEffect::DraftCapable,
+        admission(&prompt),
+        |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+    )
+    .unwrap();
+    assert_eq!(refused.outcome, HELD);
+    let held = refused
+        .runtime_state
+        .and_then(|state| state.held_prompts)
+        .expect("the held messages are published");
+    assert_eq!(held.count, 3, "the sender's distinct count, not one prompt");
+    assert_eq!(
+        held.senders,
+        vec![
+            hmux_host::local_protocol::HeldMessageSender {
+                agent_id: Some("agent-lead".into()),
+                label: None,
+                messages: 2,
+            },
+            hmux_host::local_protocol::HeldMessageSender {
+                agent_id: None,
+                label: Some("nightly".into()),
+                messages: 1,
+            },
+        ]
+    );
 }
 
 #[test]

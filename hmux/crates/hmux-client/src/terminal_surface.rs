@@ -1538,12 +1538,14 @@ impl TerminalSurfaceAttachment {
         prompt: String,
         expected: &crate::ProviderConversationIdentitySeed,
         limit_resets_at_unix_ms: Option<u64>,
+        held_messages: Option<&crate::HeldMessages>,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
         self.send_existing_conversation_prompt_confirmed(
             prompt,
             ExistingConversationPromptTarget {
                 limit_hold_until_unix_ms: limit_resets_at_unix_ms.unwrap_or(0),
+                held_messages: held_messages.map(held_messages_wire),
                 ..existing_conversation_target(expected)
             },
             timeout,
@@ -2275,6 +2277,28 @@ fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputRec
 }
 
 /// A ready-prompt target for the exact conversation, declaring nothing else.
+/// The wire form of the distinct messages an inbox wake's sender counted
+/// behind it. A count past the wire's range reads as its largest value.
+fn held_messages_wire(held: &crate::HeldMessages) -> terminal_state_protocol::HeldMessages {
+    use terminal_state_protocol::held_messages_sender::Sender;
+    let wire = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+    terminal_state_protocol::HeldMessages {
+        count: wire(held.count),
+        senders: held
+            .senders
+            .iter()
+            .map(|sender| terminal_state_protocol::HeldMessagesSender {
+                sender: match (&sender.agent_id, &sender.label) {
+                    (Some(agent_id), _) => Some(Sender::AgentId(agent_id.clone())),
+                    (None, Some(label)) => Some(Sender::Label(label.clone())),
+                    (None, None) => None,
+                },
+                messages: wire(sender.messages),
+            })
+            .collect(),
+    }
+}
+
 fn existing_conversation_target(
     expected: &crate::ProviderConversationIdentitySeed,
 ) -> ExistingConversationPromptTarget {

@@ -44,7 +44,7 @@ pub struct TextInputIntent {
 /// One agent prompt is written as a single body-plus-submit PTY transaction.
 /// Host admission, rather than client timing, decides whether the exact
 /// provider conversation can accept it without replacing user input.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct AgentPromptInputIntent {
     #[prost(bytes = "vec", tag = "1")]
@@ -59,7 +59,7 @@ pub struct AgentPromptInputIntent {
 }
 /// Nested message and enum types in `AgentPromptInputIntent`.
 pub mod agent_prompt_input_intent {
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     #[prost(skip_debug)]
     pub enum Target {
         #[prost(message, tag = "3")]
@@ -79,7 +79,7 @@ pub struct FreshAgentPromptTarget {}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct ProcessObservedFreshAgentPromptTarget {}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct ExistingConversationPromptTarget {
     #[prost(string, tag = "1")]
@@ -105,6 +105,53 @@ pub struct ExistingConversationPromptTarget {
     /// predate the field admit the prompt as before.
     #[prost(uint64, tag = "4")]
     pub limit_hold_until_unix_ms: u64,
+    /// The sender delivers an inbox wake and counted the distinct messages that
+    /// wait behind this conversation's prompt, the wake's own included, by
+    /// sender: a message a newer repeat or replacement superseded counts once.
+    /// While the person's unsent input holds the prompt, the Host publishes the
+    /// newest such count as the held prompts' count, and its senders beside it,
+    /// instead of counting this prompt by its text. Absent declares nothing,
+    /// and the Host counts the prompt by its text. Hosts that predate the field
+    /// count every prompt by its text.
+    #[prost(message, optional, tag = "5")]
+    pub held_messages: ::core::option::Option<HeldMessages>,
+}
+/// Distinct messages waiting behind a conversation's prompt, by sender.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct HeldMessages {
+    /// Every distinct message waiting, at least the senders' sum.
+    #[prost(uint32, tag = "1")]
+    pub count: u32,
+    /// The senders of the most of them, most first, at most five; the rest of
+    /// `count` came from other senders.
+    #[prost(message, repeated, tag = "2")]
+    pub senders: ::prost::alloc::vec::Vec<HeldMessagesSender>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct HeldMessagesSender {
+    #[prost(uint32, tag = "3")]
+    pub messages: u32,
+    /// Who sent them, as the sender's Backend recorded it. Neither names an
+    /// unknown sender. Never read from the messages' text.
+    #[prost(oneof = "held_messages_sender::Sender", tags = "1, 2")]
+    pub sender: ::core::option::Option<held_messages_sender::Sender>,
+}
+/// Nested message and enum types in `HeldMessagesSender`.
+pub mod held_messages_sender {
+    /// Who sent them, as the sender's Backend recorded it. Neither names an
+    /// unknown sender. Never read from the messages' text.
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[prost(skip_debug)]
+    pub enum Sender {
+        /// The Dure Agent whose Session sent them.
+        #[prost(string, tag = "1")]
+        AgentId(::prost::alloc::string::String),
+        /// The label the sender chose, when no Agent was resolved.
+        #[prost(string, tag = "2")]
+        Label(::prost::alloc::string::String),
+    }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]

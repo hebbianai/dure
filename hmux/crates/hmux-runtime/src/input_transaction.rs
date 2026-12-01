@@ -63,6 +63,35 @@ pub(crate) struct ParsedAgentPromptAdmission {
     /// The prompt across its sender's retries, for the prompts unsent input
     /// holds back.
     key: hmux_host::terminal_replay::AgentPromptKey,
+    /// The distinct messages an inbox wake's sender counted behind it.
+    messages: Option<hmux_host::terminal_replay::HeldMessages>,
+}
+
+/// The distinct messages an inbox wake's sender counted behind it, as the
+/// Host keeps them. The intent was validated, so the bounds hold.
+#[cfg(feature = "terminal-state-stream")]
+fn held_messages(
+    held: &terminal_state_protocol::HeldMessages,
+) -> hmux_host::terminal_replay::HeldMessages {
+    use terminal_state_protocol::held_messages_sender::Sender;
+    hmux_host::terminal_replay::HeldMessages {
+        count: u64::from(held.count),
+        senders: held
+            .senders
+            .iter()
+            .map(|sender| hmux_host::local_protocol::HeldMessageSender {
+                agent_id: match &sender.sender {
+                    Some(Sender::AgentId(agent_id)) => Some(agent_id.clone()),
+                    _ => None,
+                },
+                label: match &sender.sender {
+                    Some(Sender::Label(label)) => Some(label.clone()),
+                    _ => None,
+                },
+                messages: u64::from(sender.messages),
+            })
+            .collect(),
+    }
 }
 
 impl InputAdmission {
@@ -174,10 +203,17 @@ impl InputAdmission {
             }
             None => return Err(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY),
         };
+        let messages = match prompt.target.as_ref() {
+            Some(agent_prompt_input_intent::Target::ExistingConversation(target)) => {
+                target.held_messages.as_ref().map(held_messages)
+            }
+            _ => None,
+        };
         Ok(Self::AgentPrompt(ParsedAgentPromptAdmission {
             target,
             wait,
             key: hmux_host::terminal_replay::AgentPromptKey::of(&prompt.utf8),
+            messages,
         }))
     }
 
@@ -250,7 +286,16 @@ impl InputAdmission {
             return (reason, None);
         }
         // The refusal stands even if the presentation cannot be republished.
-        let held = host.hold_agent_prompt(fence, prompt.key).ok().flatten();
+        let held = host
+            .hold_agent_prompt(
+                fence,
+                hmux_host::terminal_replay::HeldAgentPrompt {
+                    key: prompt.key,
+                    messages: prompt.messages.clone(),
+                },
+            )
+            .ok()
+            .flatten();
         (OperationReceiptReason::UnsubmittedDraft, held)
     }
 

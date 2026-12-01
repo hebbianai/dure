@@ -1015,11 +1015,33 @@ pub enum WorkflowPromptDeliveryIntentV1 {
     },
     /// A message from another agent, such as an inbox wake. With the
     /// provider stopped at a limit its sender knows resets at
-    /// `limit_resets_at_ms`, the Host holds it until then.
+    /// `limit_resets_at_ms`, the Host holds it until then. `held_messages`
+    /// counts the distinct messages waiting behind the recipient's prompt,
+    /// which the Host shows while a person's unsent text holds them.
     AgentMessage {
         provider_conversation_id: String,
         limit_resets_at_ms: Option<i64>,
+        held_messages: Option<HeldMessagesV1>,
     },
+}
+
+/// The distinct messages waiting behind an agent's prompt, by sender, most
+/// first: a repeat or replacement of a waiting message counts once.
+/// `senders` names the senders of the most of them, and the rest of `count`
+/// came from others.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldMessagesV1 {
+    pub count: u64,
+    pub senders: Vec<HeldMessagesSenderV1>,
+}
+
+/// Who sent some waiting messages, as the inbox recorded it: an Agent, else
+/// the sender's chosen label, else neither, an unknown sender.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldMessagesSenderV1 {
+    pub agent_id: Option<String>,
+    pub label: Option<String>,
+    pub messages: u64,
 }
 
 impl WorkflowPromptDeliveryIntentV1 {

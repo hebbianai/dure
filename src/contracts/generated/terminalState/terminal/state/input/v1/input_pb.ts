@@ -16,7 +16,7 @@ import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 export const file_terminal_state_input_v1_input: GenFile =
 	/*@__PURE__*/
 	fileDesc(
-		"CiN0ZXJtaW5hbC9zdGF0ZS9pbnB1dC92MS9pbnB1dC5wcm90bxIXdGVybWluYWwuc3RhdGUuaW5wdXQudjEiywUKC0lucHV0SW50ZW50EjgKBHRleHQYCiABKAsyKC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5UZXh0SW5wdXRJbnRlbnRIABI2CgNrZXkYCyABKAsyJy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5LZXlJbnB1dEludGVudEgAEjoKBXBhc3RlGAwgASgLMikudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUGFzdGVJbnB1dEludGVudEgAEj4KB3BvaW50ZXIYDSABKAsyKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5Qb2ludGVySW5wdXRJbnRlbnRIABI6CgVmb2N1cxgOIAEoCzIpLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkZvY3VzSW5wdXRJbnRlbnRIABI8CgZyZXNpemUYDyABKAsyKi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVJbnB1dEludGVudEgAEkcKDGFnZW50X3Byb21wdBgQIAEoCzIvLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkFnZW50UHJvbXB0SW5wdXRJbnRlbnRIABJJCg1kcmFmdF9ndWFyZGVkGBEgASgLMjAudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRHJhZnRHdWFyZGVkSW5wdXRJbnRlbnRIABJTChJhdHRlbnRpb25fcmVzcG9uc2UYEiABKAsyNS50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5BdHRlbnRpb25SZXNwb25zZUlucHV0SW50ZW50SAASTwoQZHJhZnRfcmVzb2x1dGlvbhgTIAEoCzIzLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkRyYWZ0UmVzb2x1dGlvbklucHV0SW50ZW50SABCCAoGaW50ZW50SgQIARACSgQIAhADSgQIAxAEIh8KD1RleHRJbnB1dEludGVudBIMCgR1dGY4GAEgASgMItcCChZBZ2VudFByb21wdElucHV0SW50ZW50EgwKBHV0ZjgYASABKAwSGQoRYWRtaXNzaW9uX3dhaXRfbXMYAiABKA0SRgoLZnJlc2hfYWdlbnQYAyABKAsyLy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5GcmVzaEFnZW50UHJvbXB0VGFyZ2V0SAASWgoVZXhpc3RpbmdfY29udmVyc2F0aW9uGAQgASgLMjkudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRXhpc3RpbmdDb252ZXJzYXRpb25Qcm9tcHRUYXJnZXRIABJmChxwcm9jZXNzX29ic2VydmVkX2ZyZXNoX2FnZW50GAUgASgLMj4udGVybWluYWwuc3RhdGUuaW5wdXQudjEuUHJvY2Vzc09ic2VydmVkRnJlc2hBZ2VudFByb21wdFRhcmdldEgAQggKBnRhcmdldCIYChZGcmVzaEFnZW50UHJvbXB0VGFyZ2V0IicKJVByb2Nlc3NPYnNlcnZlZEZyZXNoQWdlbnRQcm9tcHRUYXJnZXQiqQEKIEV4aXN0aW5nQ29udmVyc2F0aW9uUHJvbXB0VGFyZ2V0EhwKFGV4cGVjdGVkX3Byb3ZpZGVyX2lkGAEgASgJEiAKGGV4cGVjdGVkX2NvbnZlcnNhdGlvbl9pZBgCIAEoCRIjChthY2NlcHRzX2lucHV0X3doaWxlX3dvcmtpbmcYAyABKAgSIAoYbGltaXRfaG9sZF91bnRpbF91bml4X21zGAQgASgEIk4KDktleUlucHV0SW50ZW50EgsKA2tleRgBIAEoCRIMCgRjb2RlGAIgASgJEhEKCW1vZGlmaWVycxgDIAEoDRIOCgZyZXBlYXQYBCABKAgiJgoQUGFzdGVJbnB1dEludGVudBIMCgR1dGY4GAEgASgMSgQIAhADIqMDChJQb2ludGVySW5wdXRJbnRlbnQSMgoEa2luZBgBIAEoDjIkLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlBvaW50ZXJLaW5kEg4KBmNvbHVtbhgCIAEoDRILCgNyb3cYAyABKA0SDgoGYnV0dG9uGAQgASgNEhEKCW1vZGlmaWVycxgFIAEoDRIVCg13aGVlbF9kZWx0YV94GAYgASgREhUKDXdoZWVsX2RlbHRhX3kYByABKBESDwoHcGl4ZWxfeBgIIAEoDRIPCgdwaXhlbF95GAkgASgNEhUKDXN1cmZhY2Vfd2lkdGgYCiABKA0SFgoOc3VyZmFjZV9oZWlnaHQYCyABKA0SEgoKY2VsbF93aWR0aBgMIAEoDRITCgtjZWxsX2hlaWdodBgNIAEoDRITCgtwYWRkaW5nX3RvcBgOIAEoDRIWCg5wYWRkaW5nX2JvdHRvbRgPIAEoDRIVCg1wYWRkaW5nX3JpZ2h0GBAgASgNEhQKDHBhZGRpbmdfbGVmdBgRIAEoDRIXCg9wcmVzc2VkX2J1dHRvbnMYEiABKA0iIwoQRm9jdXNJbnB1dEludGVudBIPCgdmb2N1c2VkGAEgASgIIk8KEVJlc2l6ZUlucHV0SW50ZW50Eg8KB2NvbHVtbnMYASABKA0SDAoEcm93cxgCIAEoDRIbChNnZW9tZXRyeV9nZW5lcmF0aW9uGAMgASgEIvABCgxJbnB1dFJlY2VpcHQSHQoVaW5fcmVwbHlfdG9fcmVjb3JkX2lkGAEgASgEEkQKDndyaXR0ZW5fdG9fcHR5GAogASgLMioudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRXcml0dGVuVG9QdHlIABI4CgdyZWZ1c2VkGAsgASgLMiUudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRSZWZ1c2VkSAASNgoGZmFpbGVkGAwgASgLMiQudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRGYWlsZWRIAEIJCgdvdXRjb21lIqMBChFJbnB1dFdyaXR0ZW5Ub1B0eRIrCh5pbnB1dF9iYXNlbGluZV9vdXRwdXRfc2VxdWVuY2UYASABKARIAIgBARIjChZhZ2VudF9ydW50aW1lX3JldmlzaW9uGAIgASgESAGIAQFCIQofX2lucHV0X2Jhc2VsaW5lX291dHB1dF9zZXF1ZW5jZUIZChdfYWdlbnRfcnVudGltZV9yZXZpc2lvbiJrCgxJbnB1dFJlZnVzZWQSOwoGcmVhc29uGAEgASgOMisudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRSZWZ1c2FsUmVhc29uEhMKBmRldGFpbBgCIAEoCUgAiAEBQgkKB19kZXRhaWwiagoLSW5wdXRGYWlsZWQSOwoGcmVhc29uGAEgASgOMisudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRGYWlsdXJlUmVhc29uEhMKBmRldGFpbBgCIAEoCUgAiAEBQgkKB19kZXRhaWwi/gEKDVJlc2l6ZVJlY2VpcHQSHQoVaW5fcmVwbHlfdG9fcmVjb3JkX2lkGAEgASgEEk8KE2FwcGxpZWRfdG9fdGVybWluYWwYCiABKAsyMC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVBcHBsaWVkVG9UZXJtaW5hbEgAEjkKB3JlZnVzZWQYCyABKAsyJi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVSZWZ1c2VkSAASNwoGZmFpbGVkGAwgASgLMiUudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUmVzaXplRmFpbGVkSABCCQoHb3V0Y29tZSI4ChdSZXNpemVBcHBsaWVkVG9UZXJtaW5hbBIPCgdjb2x1bW5zGAEgASgNEgwKBHJvd3MYAiABKA0iTQoNUmVzaXplUmVmdXNlZBI8CgZyZWFzb24YASABKA4yLC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVSZWZ1c2FsUmVhc29uIkwKDFJlc2l6ZUZhaWxlZBI8CgZyZWFzb24YASABKA4yLC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVGYWlsdXJlUmVhc29uIokBChdEcmFmdEd1YXJkZWRJbnB1dEludGVudBIMCgR1dGY4GAEgASgMEg4KBnN1Ym1pdBgCIAEoCBIZChFhZG1pc3Npb25fd2FpdF9tcxgDIAEoDRI1CgRrZXlzGAQgAygLMicudGVybWluYWwuc3RhdGUuaW5wdXQudjEuS2V5SW5wdXRJbnRlbnQidAocQXR0ZW50aW9uUmVzcG9uc2VJbnB1dEludGVudBIdChVleHBlY3RlZF9hdHRlbnRpb25faWQYASABKAkSNQoEa2V5cxgCIAMoCzInLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLktleUlucHV0SW50ZW50InsKGkRyYWZ0UmVzb2x1dGlvbklucHV0SW50ZW50Eh8KF2V4cGVjdGVkX2RyYWZ0X3JldmlzaW9uGAEgASgEEjwKCnJlc29sdXRpb24YAiABKA4yKC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5EcmFmdFJlc29sdXRpb24qhgEKC1BvaW50ZXJLaW5kEhwKGFBPSU5URVJfS0lORF9VTlNQRUNJRklFRBAAEhUKEVBPSU5URVJfS0lORF9ET1dOEAESEwoPUE9JTlRFUl9LSU5EX1VQEAISFQoRUE9JTlRFUl9LSU5EX01PVkUQAxIWChJQT0lOVEVSX0tJTkRfV0hFRUwQBCrrAwoSSW5wdXRSZWZ1c2FsUmVhc29uEiQKIElOUFVUX1JFRlVTQUxfUkVBU09OX1VOU1BFQ0lGSUVEEAASLQopSU5QVVRfUkVGVVNBTF9SRUFTT05fU1RBTEVfVEVSTUlOQUxfRVBPQ0gQARItCilJTlBVVF9SRUZVU0FMX1JFQVNPTl9BVVRIT1JJWkFUSU9OX0RFTklFRBACEigKJElOUFVUX1JFRlVTQUxfUkVBU09OX0lOUFVUX1RPT19MQVJHRRADEicKI0lOUFVUX1JFRlVTQUxfUkVBU09OX1JFU09VUkNFX0xJTUlUEAQSJQohSU5QVVRfUkVGVVNBTF9SRUFTT05fSE9TVF9FWElUSU5HEAUSLgoqSU5QVVRfUkVGVVNBTF9SRUFTT05fQUdFTlRfUlVOVElNRV9DSEFOR0VEEAYSKgomSU5QVVRfUkVGVVNBTF9SRUFTT05fVU5TVUJNSVRURURfRFJBRlQQBxIqCiZJTlBVVF9SRUZVU0FMX1JFQVNPTl9BVFRFTlRJT05fQ0hBTkdFRBAIEicKI0lOUFVUX1JFRlVTQUxfUkVBU09OX1BST1ZJREVSX0xJTUlUEAkSJgoiSU5QVVRfUkVGVVNBTF9SRUFTT05fRFJBRlRfQ0hBTkdFRBAKKrUBChJJbnB1dEZhaWx1cmVSZWFzb24SJAogSU5QVVRfRkFJTFVSRV9SRUFTT05fVU5TUEVDSUZJRUQQABIpCiVJTlBVVF9GQUlMVVJFX1JFQVNPTl9QVFlfV1JJVEVfRkFJTEVEEAESJwojSU5QVVRfRkFJTFVSRV9SRUFTT05fUkVTT1VSQ0VfTElNSVQQAhIlCiFJTlBVVF9GQUlMVVJFX1JFQVNPTl9IT1NUX0VYSVRJTkcQAyraAgoTUmVzaXplUmVmdXNhbFJlYXNvbhIlCiFSRVNJWkVfUkVGVVNBTF9SRUFTT05fVU5TUEVDSUZJRUQQABIuCipSRVNJWkVfUkVGVVNBTF9SRUFTT05fU1RBTEVfVEVSTUlOQUxfRVBPQ0gQARIzCi9SRVNJWkVfUkVGVVNBTF9SRUFTT05fU1RBTEVfR0VPTUVUUllfR0VORVJBVElPThACEi4KKlJFU0laRV9SRUZVU0FMX1JFQVNPTl9BVVRIT1JJWkFUSU9OX0RFTklFRBADEjUKMVJFU0laRV9SRUZVU0FMX1JFQVNPTl9JTlZBTElEX1RFUk1JTkFMX0RJTUVOU0lPTlMQBBIoCiRSRVNJWkVfUkVGVVNBTF9SRUFTT05fUkVTT1VSQ0VfTElNSVQQBRImCiJSRVNJWkVfUkVGVVNBTF9SRUFTT05fSE9TVF9FWElUSU5HEAYqwAEKE1Jlc2l6ZUZhaWx1cmVSZWFzb24SJQohUkVTSVpFX0ZBSUxVUkVfUkVBU09OX1VOU1BFQ0lGSUVEEAASMAosUkVTSVpFX0ZBSUxVUkVfUkVBU09OX1BMQVRGT1JNX1JFU0laRV9GQUlMRUQQARIoCiRSRVNJWkVfRkFJTFVSRV9SRUFTT05fUkVTT1VSQ0VfTElNSVQQAhImCiJSRVNJWkVfRkFJTFVSRV9SRUFTT05fSE9TVF9FWElUSU5HEAMqbAoPRHJhZnRSZXNvbHV0aW9uEiAKHERSQUZUX1JFU09MVVRJT05fVU5TUEVDSUZJRUQQABIbChdEUkFGVF9SRVNPTFVUSU9OX1NVQk1JVBABEhoKFkRSQUZUX1JFU09MVVRJT05fQ0xFQVIQAmIGcHJvdG8z",
+		"CiN0ZXJtaW5hbC9zdGF0ZS9pbnB1dC92MS9pbnB1dC5wcm90bxIXdGVybWluYWwuc3RhdGUuaW5wdXQudjEiywUKC0lucHV0SW50ZW50EjgKBHRleHQYCiABKAsyKC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5UZXh0SW5wdXRJbnRlbnRIABI2CgNrZXkYCyABKAsyJy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5LZXlJbnB1dEludGVudEgAEjoKBXBhc3RlGAwgASgLMikudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUGFzdGVJbnB1dEludGVudEgAEj4KB3BvaW50ZXIYDSABKAsyKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5Qb2ludGVySW5wdXRJbnRlbnRIABI6CgVmb2N1cxgOIAEoCzIpLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkZvY3VzSW5wdXRJbnRlbnRIABI8CgZyZXNpemUYDyABKAsyKi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVJbnB1dEludGVudEgAEkcKDGFnZW50X3Byb21wdBgQIAEoCzIvLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkFnZW50UHJvbXB0SW5wdXRJbnRlbnRIABJJCg1kcmFmdF9ndWFyZGVkGBEgASgLMjAudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRHJhZnRHdWFyZGVkSW5wdXRJbnRlbnRIABJTChJhdHRlbnRpb25fcmVzcG9uc2UYEiABKAsyNS50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5BdHRlbnRpb25SZXNwb25zZUlucHV0SW50ZW50SAASTwoQZHJhZnRfcmVzb2x1dGlvbhgTIAEoCzIzLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkRyYWZ0UmVzb2x1dGlvbklucHV0SW50ZW50SABCCAoGaW50ZW50SgQIARACSgQIAhADSgQIAxAEIh8KD1RleHRJbnB1dEludGVudBIMCgR1dGY4GAEgASgMItcCChZBZ2VudFByb21wdElucHV0SW50ZW50EgwKBHV0ZjgYASABKAwSGQoRYWRtaXNzaW9uX3dhaXRfbXMYAiABKA0SRgoLZnJlc2hfYWdlbnQYAyABKAsyLy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5GcmVzaEFnZW50UHJvbXB0VGFyZ2V0SAASWgoVZXhpc3RpbmdfY29udmVyc2F0aW9uGAQgASgLMjkudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRXhpc3RpbmdDb252ZXJzYXRpb25Qcm9tcHRUYXJnZXRIABJmChxwcm9jZXNzX29ic2VydmVkX2ZyZXNoX2FnZW50GAUgASgLMj4udGVybWluYWwuc3RhdGUuaW5wdXQudjEuUHJvY2Vzc09ic2VydmVkRnJlc2hBZ2VudFByb21wdFRhcmdldEgAQggKBnRhcmdldCIYChZGcmVzaEFnZW50UHJvbXB0VGFyZ2V0IicKJVByb2Nlc3NPYnNlcnZlZEZyZXNoQWdlbnRQcm9tcHRUYXJnZXQi5wEKIEV4aXN0aW5nQ29udmVyc2F0aW9uUHJvbXB0VGFyZ2V0EhwKFGV4cGVjdGVkX3Byb3ZpZGVyX2lkGAEgASgJEiAKGGV4cGVjdGVkX2NvbnZlcnNhdGlvbl9pZBgCIAEoCRIjChthY2NlcHRzX2lucHV0X3doaWxlX3dvcmtpbmcYAyABKAgSIAoYbGltaXRfaG9sZF91bnRpbF91bml4X21zGAQgASgEEjwKDWhlbGRfbWVzc2FnZXMYBSABKAsyJS50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5IZWxkTWVzc2FnZXMiWwoMSGVsZE1lc3NhZ2VzEg0KBWNvdW50GAEgASgNEjwKB3NlbmRlcnMYAiADKAsyKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5IZWxkTWVzc2FnZXNTZW5kZXIiVQoSSGVsZE1lc3NhZ2VzU2VuZGVyEhIKCGFnZW50X2lkGAEgASgJSAASDwoFbGFiZWwYAiABKAlIABIQCghtZXNzYWdlcxgDIAEoDUIICgZzZW5kZXIiTgoOS2V5SW5wdXRJbnRlbnQSCwoDa2V5GAEgASgJEgwKBGNvZGUYAiABKAkSEQoJbW9kaWZpZXJzGAMgASgNEg4KBnJlcGVhdBgEIAEoCCImChBQYXN0ZUlucHV0SW50ZW50EgwKBHV0ZjgYASABKAxKBAgCEAMiowMKElBvaW50ZXJJbnB1dEludGVudBIyCgRraW5kGAEgASgOMiQudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUG9pbnRlcktpbmQSDgoGY29sdW1uGAIgASgNEgsKA3JvdxgDIAEoDRIOCgZidXR0b24YBCABKA0SEQoJbW9kaWZpZXJzGAUgASgNEhUKDXdoZWVsX2RlbHRhX3gYBiABKBESFQoNd2hlZWxfZGVsdGFfeRgHIAEoERIPCgdwaXhlbF94GAggASgNEg8KB3BpeGVsX3kYCSABKA0SFQoNc3VyZmFjZV93aWR0aBgKIAEoDRIWCg5zdXJmYWNlX2hlaWdodBgLIAEoDRISCgpjZWxsX3dpZHRoGAwgASgNEhMKC2NlbGxfaGVpZ2h0GA0gASgNEhMKC3BhZGRpbmdfdG9wGA4gASgNEhYKDnBhZGRpbmdfYm90dG9tGA8gASgNEhUKDXBhZGRpbmdfcmlnaHQYECABKA0SFAoMcGFkZGluZ19sZWZ0GBEgASgNEhcKD3ByZXNzZWRfYnV0dG9ucxgSIAEoDSIjChBGb2N1c0lucHV0SW50ZW50Eg8KB2ZvY3VzZWQYASABKAgiTwoRUmVzaXplSW5wdXRJbnRlbnQSDwoHY29sdW1ucxgBIAEoDRIMCgRyb3dzGAIgASgNEhsKE2dlb21ldHJ5X2dlbmVyYXRpb24YAyABKAQi8AEKDElucHV0UmVjZWlwdBIdChVpbl9yZXBseV90b19yZWNvcmRfaWQYASABKAQSRAoOd3JpdHRlbl90b19wdHkYCiABKAsyKi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5JbnB1dFdyaXR0ZW5Ub1B0eUgAEjgKB3JlZnVzZWQYCyABKAsyJS50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5JbnB1dFJlZnVzZWRIABI2CgZmYWlsZWQYDCABKAsyJC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5JbnB1dEZhaWxlZEgAQgkKB291dGNvbWUiowEKEUlucHV0V3JpdHRlblRvUHR5EisKHmlucHV0X2Jhc2VsaW5lX291dHB1dF9zZXF1ZW5jZRgBIAEoBEgAiAEBEiMKFmFnZW50X3J1bnRpbWVfcmV2aXNpb24YAiABKARIAYgBAUIhCh9faW5wdXRfYmFzZWxpbmVfb3V0cHV0X3NlcXVlbmNlQhkKF19hZ2VudF9ydW50aW1lX3JldmlzaW9uImsKDElucHV0UmVmdXNlZBI7CgZyZWFzb24YASABKA4yKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5JbnB1dFJlZnVzYWxSZWFzb24SEwoGZGV0YWlsGAIgASgJSACIAQFCCQoHX2RldGFpbCJqCgtJbnB1dEZhaWxlZBI7CgZyZWFzb24YASABKA4yKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5JbnB1dEZhaWx1cmVSZWFzb24SEwoGZGV0YWlsGAIgASgJSACIAQFCCQoHX2RldGFpbCL+AQoNUmVzaXplUmVjZWlwdBIdChVpbl9yZXBseV90b19yZWNvcmRfaWQYASABKAQSTwoTYXBwbGllZF90b190ZXJtaW5hbBgKIAEoCzIwLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlJlc2l6ZUFwcGxpZWRUb1Rlcm1pbmFsSAASOQoHcmVmdXNlZBgLIAEoCzImLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlJlc2l6ZVJlZnVzZWRIABI3CgZmYWlsZWQYDCABKAsyJS50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVGYWlsZWRIAEIJCgdvdXRjb21lIjgKF1Jlc2l6ZUFwcGxpZWRUb1Rlcm1pbmFsEg8KB2NvbHVtbnMYASABKA0SDAoEcm93cxgCIAEoDSJNCg1SZXNpemVSZWZ1c2VkEjwKBnJlYXNvbhgBIAEoDjIsLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlJlc2l6ZVJlZnVzYWxSZWFzb24iTAoMUmVzaXplRmFpbGVkEjwKBnJlYXNvbhgBIAEoDjIsLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlJlc2l6ZUZhaWx1cmVSZWFzb24iiQEKF0RyYWZ0R3VhcmRlZElucHV0SW50ZW50EgwKBHV0ZjgYASABKAwSDgoGc3VibWl0GAIgASgIEhkKEWFkbWlzc2lvbl93YWl0X21zGAMgASgNEjUKBGtleXMYBCADKAsyJy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5LZXlJbnB1dEludGVudCJ0ChxBdHRlbnRpb25SZXNwb25zZUlucHV0SW50ZW50Eh0KFWV4cGVjdGVkX2F0dGVudGlvbl9pZBgBIAEoCRI1CgRrZXlzGAIgAygLMicudGVybWluYWwuc3RhdGUuaW5wdXQudjEuS2V5SW5wdXRJbnRlbnQiewoaRHJhZnRSZXNvbHV0aW9uSW5wdXRJbnRlbnQSHwoXZXhwZWN0ZWRfZHJhZnRfcmV2aXNpb24YASABKAQSPAoKcmVzb2x1dGlvbhgCIAEoDjIoLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkRyYWZ0UmVzb2x1dGlvbiqGAQoLUG9pbnRlcktpbmQSHAoYUE9JTlRFUl9LSU5EX1VOU1BFQ0lGSUVEEAASFQoRUE9JTlRFUl9LSU5EX0RPV04QARITCg9QT0lOVEVSX0tJTkRfVVAQAhIVChFQT0lOVEVSX0tJTkRfTU9WRRADEhYKElBPSU5URVJfS0lORF9XSEVFTBAEKusDChJJbnB1dFJlZnVzYWxSZWFzb24SJAogSU5QVVRfUkVGVVNBTF9SRUFTT05fVU5TUEVDSUZJRUQQABItCilJTlBVVF9SRUZVU0FMX1JFQVNPTl9TVEFMRV9URVJNSU5BTF9FUE9DSBABEi0KKUlOUFVUX1JFRlVTQUxfUkVBU09OX0FVVEhPUklaQVRJT05fREVOSUVEEAISKAokSU5QVVRfUkVGVVNBTF9SRUFTT05fSU5QVVRfVE9PX0xBUkdFEAMSJwojSU5QVVRfUkVGVVNBTF9SRUFTT05fUkVTT1VSQ0VfTElNSVQQBBIlCiFJTlBVVF9SRUZVU0FMX1JFQVNPTl9IT1NUX0VYSVRJTkcQBRIuCipJTlBVVF9SRUZVU0FMX1JFQVNPTl9BR0VOVF9SVU5USU1FX0NIQU5HRUQQBhIqCiZJTlBVVF9SRUZVU0FMX1JFQVNPTl9VTlNVQk1JVFRFRF9EUkFGVBAHEioKJklOUFVUX1JFRlVTQUxfUkVBU09OX0FUVEVOVElPTl9DSEFOR0VEEAgSJwojSU5QVVRfUkVGVVNBTF9SRUFTT05fUFJPVklERVJfTElNSVQQCRImCiJJTlBVVF9SRUZVU0FMX1JFQVNPTl9EUkFGVF9DSEFOR0VEEAoqtQEKEklucHV0RmFpbHVyZVJlYXNvbhIkCiBJTlBVVF9GQUlMVVJFX1JFQVNPTl9VTlNQRUNJRklFRBAAEikKJUlOUFVUX0ZBSUxVUkVfUkVBU09OX1BUWV9XUklURV9GQUlMRUQQARInCiNJTlBVVF9GQUlMVVJFX1JFQVNPTl9SRVNPVVJDRV9MSU1JVBACEiUKIUlOUFVUX0ZBSUxVUkVfUkVBU09OX0hPU1RfRVhJVElORxADKtoCChNSZXNpemVSZWZ1c2FsUmVhc29uEiUKIVJFU0laRV9SRUZVU0FMX1JFQVNPTl9VTlNQRUNJRklFRBAAEi4KKlJFU0laRV9SRUZVU0FMX1JFQVNPTl9TVEFMRV9URVJNSU5BTF9FUE9DSBABEjMKL1JFU0laRV9SRUZVU0FMX1JFQVNPTl9TVEFMRV9HRU9NRVRSWV9HRU5FUkFUSU9OEAISLgoqUkVTSVpFX1JFRlVTQUxfUkVBU09OX0FVVEhPUklaQVRJT05fREVOSUVEEAMSNQoxUkVTSVpFX1JFRlVTQUxfUkVBU09OX0lOVkFMSURfVEVSTUlOQUxfRElNRU5TSU9OUxAEEigKJFJFU0laRV9SRUZVU0FMX1JFQVNPTl9SRVNPVVJDRV9MSU1JVBAFEiYKIlJFU0laRV9SRUZVU0FMX1JFQVNPTl9IT1NUX0VYSVRJTkcQBirAAQoTUmVzaXplRmFpbHVyZVJlYXNvbhIlCiFSRVNJWkVfRkFJTFVSRV9SRUFTT05fVU5TUEVDSUZJRUQQABIwCixSRVNJWkVfRkFJTFVSRV9SRUFTT05fUExBVEZPUk1fUkVTSVpFX0ZBSUxFRBABEigKJFJFU0laRV9GQUlMVVJFX1JFQVNPTl9SRVNPVVJDRV9MSU1JVBACEiYKIlJFU0laRV9GQUlMVVJFX1JFQVNPTl9IT1NUX0VYSVRJTkcQAypsCg9EcmFmdFJlc29sdXRpb24SIAocRFJBRlRfUkVTT0xVVElPTl9VTlNQRUNJRklFRBAAEhsKF0RSQUZUX1JFU09MVVRJT05fU1VCTUlUEAESGgoWRFJBRlRfUkVTT0xVVElPTl9DTEVBUhACYgZwcm90bzM",
 	);
 
 /**
@@ -259,6 +259,20 @@ export type ExistingConversationPromptTarget =
 		 * @generated from field: uint64 limit_hold_until_unix_ms = 4;
 		 */
 		limitHoldUntilUnixMs: bigint;
+
+		/**
+		 * The sender delivers an inbox wake and counted the distinct messages that
+		 * wait behind this conversation's prompt, the wake's own included, by
+		 * sender: a message a newer repeat or replacement superseded counts once.
+		 * While the person's unsent input holds the prompt, the Host publishes the
+		 * newest such count as the held prompts' count, and its senders beside it,
+		 * instead of counting this prompt by its text. Absent declares nothing,
+		 * and the Host counts the prompt by its text. Hosts that predate the field
+		 * count every prompt by its text.
+		 *
+		 * @generated from field: terminal.state.input.v1.HeldMessages held_messages = 5;
+		 */
+		heldMessages?: HeldMessages | undefined;
 	};
 
 /**
@@ -268,6 +282,82 @@ export type ExistingConversationPromptTarget =
 export const ExistingConversationPromptTargetSchema: GenMessage<ExistingConversationPromptTarget> =
 	/*@__PURE__*/
 	messageDesc(file_terminal_state_input_v1_input, 5);
+
+/**
+ * Distinct messages waiting behind a conversation's prompt, by sender.
+ *
+ * @generated from message terminal.state.input.v1.HeldMessages
+ */
+export type HeldMessages = Message<"terminal.state.input.v1.HeldMessages"> & {
+	/**
+	 * Every distinct message waiting, at least the senders' sum.
+	 *
+	 * @generated from field: uint32 count = 1;
+	 */
+	count: number;
+
+	/**
+	 * The senders of the most of them, most first, at most five; the rest of
+	 * `count` came from other senders.
+	 *
+	 * @generated from field: repeated terminal.state.input.v1.HeldMessagesSender senders = 2;
+	 */
+	senders: HeldMessagesSender[];
+};
+
+/**
+ * Describes the message terminal.state.input.v1.HeldMessages.
+ * Use `create(HeldMessagesSchema)` to create a new message.
+ */
+export const HeldMessagesSchema: GenMessage<HeldMessages> =
+	/*@__PURE__*/
+	messageDesc(file_terminal_state_input_v1_input, 6);
+
+/**
+ * @generated from message terminal.state.input.v1.HeldMessagesSender
+ */
+export type HeldMessagesSender =
+	Message<"terminal.state.input.v1.HeldMessagesSender"> & {
+		/**
+		 * Who sent them, as the sender's Backend recorded it. Neither names an
+		 * unknown sender. Never read from the messages' text.
+		 *
+		 * @generated from oneof terminal.state.input.v1.HeldMessagesSender.sender
+		 */
+		sender:
+			| {
+					/**
+					 * The Dure Agent whose Session sent them.
+					 *
+					 * @generated from field: string agent_id = 1;
+					 */
+					value: string;
+					case: "agentId";
+			  }
+			| {
+					/**
+					 * The label the sender chose, when no Agent was resolved.
+					 *
+					 * @generated from field: string label = 2;
+					 */
+					value: string;
+					case: "label";
+			  }
+			| { case: undefined; value?: undefined };
+
+		/**
+		 * @generated from field: uint32 messages = 3;
+		 */
+		messages: number;
+	};
+
+/**
+ * Describes the message terminal.state.input.v1.HeldMessagesSender.
+ * Use `create(HeldMessagesSenderSchema)` to create a new message.
+ */
+export const HeldMessagesSenderSchema: GenMessage<HeldMessagesSender> =
+	/*@__PURE__*/
+	messageDesc(file_terminal_state_input_v1_input, 7);
 
 /**
  * @generated from message terminal.state.input.v1.KeyInputIntent
@@ -303,7 +393,7 @@ export type KeyInputIntent =
  */
 export const KeyInputIntentSchema: GenMessage<KeyInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 6);
+	messageDesc(file_terminal_state_input_v1_input, 8);
 
 /**
  * Bracketed-paste encoding is selected by the Host terminal actor from its
@@ -325,7 +415,7 @@ export type PasteInputIntent =
  */
 export const PasteInputIntentSchema: GenMessage<PasteInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 7);
+	messageDesc(file_terminal_state_input_v1_input, 9);
 
 /**
  * @generated from message terminal.state.input.v1.PointerInputIntent
@@ -441,7 +531,7 @@ export type PointerInputIntent =
  */
 export const PointerInputIntentSchema: GenMessage<PointerInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 8);
+	messageDesc(file_terminal_state_input_v1_input, 10);
 
 /**
  * @generated from message terminal.state.input.v1.FocusInputIntent
@@ -460,7 +550,7 @@ export type FocusInputIntent =
  */
 export const FocusInputIntentSchema: GenMessage<FocusInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 9);
+	messageDesc(file_terminal_state_input_v1_input, 11);
 
 /**
  * @generated from message terminal.state.input.v1.ResizeInputIntent
@@ -492,7 +582,7 @@ export type ResizeInputIntent =
  */
 export const ResizeInputIntentSchema: GenMessage<ResizeInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 10);
+	messageDesc(file_terminal_state_input_v1_input, 12);
 
 /**
  * Final downstream result for one semantic input record. The outer terminal
@@ -540,7 +630,7 @@ export type InputReceipt = Message<"terminal.state.input.v1.InputReceipt"> & {
  */
 export const InputReceiptSchema: GenMessage<InputReceipt> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 11);
+	messageDesc(file_terminal_state_input_v1_input, 13);
 
 /**
  * @generated from message terminal.state.input.v1.InputWrittenToPty
@@ -571,7 +661,7 @@ export type InputWrittenToPty =
  */
 export const InputWrittenToPtySchema: GenMessage<InputWrittenToPty> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 12);
+	messageDesc(file_terminal_state_input_v1_input, 14);
 
 /**
  * @generated from message terminal.state.input.v1.InputRefused
@@ -600,7 +690,7 @@ export type InputRefused = Message<"terminal.state.input.v1.InputRefused"> & {
  */
 export const InputRefusedSchema: GenMessage<InputRefused> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 13);
+	messageDesc(file_terminal_state_input_v1_input, 15);
 
 /**
  * @generated from message terminal.state.input.v1.InputFailed
@@ -626,7 +716,7 @@ export type InputFailed = Message<"terminal.state.input.v1.InputFailed"> & {
  */
 export const InputFailedSchema: GenMessage<InputFailed> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 14);
+	messageDesc(file_terminal_state_input_v1_input, 16);
 
 /**
  * Final downstream result for one semantic resize record. Applied dimensions
@@ -674,7 +764,7 @@ export type ResizeReceipt = Message<"terminal.state.input.v1.ResizeReceipt"> & {
  */
 export const ResizeReceiptSchema: GenMessage<ResizeReceipt> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 15);
+	messageDesc(file_terminal_state_input_v1_input, 17);
 
 /**
  * @generated from message terminal.state.input.v1.ResizeAppliedToTerminal
@@ -698,7 +788,7 @@ export type ResizeAppliedToTerminal =
  */
 export const ResizeAppliedToTerminalSchema: GenMessage<ResizeAppliedToTerminal> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 16);
+	messageDesc(file_terminal_state_input_v1_input, 18);
 
 /**
  * @generated from message terminal.state.input.v1.ResizeRefused
@@ -716,7 +806,7 @@ export type ResizeRefused = Message<"terminal.state.input.v1.ResizeRefused"> & {
  */
 export const ResizeRefusedSchema: GenMessage<ResizeRefused> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 17);
+	messageDesc(file_terminal_state_input_v1_input, 19);
 
 /**
  * @generated from message terminal.state.input.v1.ResizeFailed
@@ -734,7 +824,7 @@ export type ResizeFailed = Message<"terminal.state.input.v1.ResizeFailed"> & {
  */
 export const ResizeFailedSchema: GenMessage<ResizeFailed> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 18);
+	messageDesc(file_terminal_state_input_v1_input, 20);
 
 /**
  * Automated command text written as one paste-plus-optional-submit PTY
@@ -780,7 +870,7 @@ export type DraftGuardedInputIntent =
  */
 export const DraftGuardedInputIntentSchema: GenMessage<DraftGuardedInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 19);
+	messageDesc(file_terminal_state_input_v1_input, 21);
 
 /**
  * Keys that answer one pending agent attention, such as an approval prompt,
@@ -812,7 +902,7 @@ export type AttentionResponseInputIntent =
  */
 export const AttentionResponseInputIntentSchema: GenMessage<AttentionResponseInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 20);
+	messageDesc(file_terminal_state_input_v1_input, 22);
 
 /**
  * The person's decision about the unsent text the Host counted at the
@@ -851,7 +941,7 @@ export type DraftResolutionInputIntent =
  */
 export const DraftResolutionInputIntentSchema: GenMessage<DraftResolutionInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 21);
+	messageDesc(file_terminal_state_input_v1_input, 23);
 
 /**
  * @generated from enum terminal.state.input.v1.PointerKind
