@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Which prompts of the running turn its provider holds without taking them up. Read by dure-app's waiting_prompts and the desktop's observedWaitingPrompts. Each case lists the rows of a page that ends at the newest row, the running turn, and the held prompts by client message id, sorted.",
+  "about": "Which prompts of the running turn its provider holds without taking them up. Read by dure-app's waiting_prompts and by waitingPrompts in cli/lib/contracts/agent-prompt-take-up.mjs, which the desktop chat and dure transcript use. Each case lists the rows of a page that ends at the newest row, the running turn, and the held prompts by client message id, sorted.",
   "cases": [
     {
       "case": "the turn's own prompt and a steer, both held",

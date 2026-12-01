@@ -2,8 +2,8 @@
 //! up, read from the [`AGENT_PROMPT_STATE_EVIDENCE_KIND_V1`] rows a runtime
 //! records.
 //!
-//! The desktop chat reads the same rule from the page it shows
-//! (`observedWaitingPrompts` in `src/lib/agents/chat/observedRuntimeFacts.ts`).
+//! The desktop chat and `dure transcript` read the same rule from the page
+//! they show (`waitingPrompts` in `cli/lib/contracts/agent-prompt-take-up.mjs`).
 //! Both copies are held to `testdata/waiting-prompts-v1.json`, so a reader on
 //! either side shows the same messages as held.
 
