@@ -1543,19 +1543,55 @@ function unverifiedSkipReceiptFailure() {
   };
 }
 
-export function settleDevDeployAttempt(
-  state,
-  {
-    attemptGeneration,
-    exitCode,
-    receipt,
-    stderr,
-    settlementFailure,
-    nowMs = Date.now(),
-    pollMs,
-  },
-) {
-  const current = parseQueuedDeployState(state);
+// The failure each receipt the proof reducer could not accept records.
+const UNPROVEN_RECEIPT_FAILURES = new Map([
+  ["unverified_deployment", unverifiedDeployReceiptFailure],
+  ["unverified_skip", unverifiedSkipReceiptFailure],
+  ["invalid_receipt", invalidDeployReceiptFailure],
+]);
+
+// Every settled attempt leaves the queue without an active attempt and keeps
+// what the attempt observed as its last attempt.
+function pendingSettlement(base, { lastAttempt, nowMs, pollMs }, fields) {
+  return {
+    ...base,
+    status: DEV_DEPLOY_QUEUE_STATUS.PENDING,
+    nextAttemptAtMs: nowMs + pollMs,
+    lastAttempt,
+    activeAttempt: undefined,
+    ...fields,
+  };
+}
+
+function failedSettlement(base, { lastAttempt, nowMs }, failure) {
+  return {
+    ...base,
+    status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
+    completedAtMs: nowMs,
+    failure,
+    lastAttempt,
+    activeAttempt: undefined,
+  };
+}
+
+function projectedDeployment(projection) {
+  return {
+    priorFailure: projection.priorFailure,
+    ...(projection.deployed
+      ? { lastSuccessfulDeployment: projection.deployed }
+      : {}),
+  };
+}
+
+function parseAttemptSettlement({
+  attemptGeneration,
+  exitCode,
+  receipt,
+  stderr,
+  settlementFailure,
+  nowMs = Date.now(),
+  pollMs,
+}) {
   requireTimestamp(nowMs, "nowMs");
   requirePositiveDuration(pollMs, "pollMs");
   if (!Number.isSafeInteger(attemptGeneration) || attemptGeneration < 1) {
@@ -1575,412 +1611,386 @@ export function settleDevDeployAttempt(
   ) {
     throw new Error("attempt settlement failure is invalid");
   }
-  if (current.status === DEV_DEPLOY_QUEUE_STATUS.CANCELED) return current;
-  if (current.status !== DEV_DEPLOY_QUEUE_STATUS.ATTEMPTING) {
-    throw new Error(`cannot settle deploy from ${current.status}`);
-  }
-  if (current.activeAttempt.generation !== attemptGeneration) {
-    throw new Error("attempt generation does not match the active transaction");
-  }
-  const attemptedTransaction = current.activeAttempt.transaction;
+  return {
+    attemptGeneration,
+    exitCode,
+    receipt,
+    stderr,
+    settlementFailure,
+    nowMs,
+    pollMs,
+  };
+}
+
+// What the outcome reducers below read about one finished attempt. The proof
+// is the receipt as reduced for its attempted transaction; a failed attempt
+// is accepted as no proof at all.
+function finishedAttempt(current, settlement) {
+  const { attemptGeneration, exitCode, receipt, stderr, settlementFailure } =
+    settlement;
+  const transaction = current.activeAttempt.transaction;
+  const failed = exitCode !== 0 || Boolean(settlementFailure);
   const lastAttempt = attemptReceipt({
     activeAttempt: current.activeAttempt,
     exitCode,
     receipt,
     stderr,
-    nowMs,
+    nowMs: settlement.nowMs,
   });
-  const settlementProof = reduceDevDeploySettlementProof({
+  const proof = reduceDevDeploySettlementProof({
     receipt,
     worktree: current.worktree,
-    transaction: attemptedTransaction,
+    transaction,
     reconciliationRequest: current.request.reconciliation,
     priorFailure: current.priorFailure,
   });
-  const acceptedSettlementProof =
-    exitCode === 0 && !settlementFailure
-      ? settlementProof
-      : { kind: "invalid_receipt" };
-  const predecessorRetired = completedColdBootstrapRetirement(
+  return {
+    ...settlement,
+    current,
+    transaction,
+    failed,
+    lastAttempt,
+    proof,
+    acceptedProof: failed ? { kind: "invalid_receipt" } : proof,
+    superseded: current.generation !== attemptGeneration,
+    desiredTransactionMatchesAttempt: sameDevDeployTransaction(
+      current.request.transaction,
+      transaction,
+    ),
+  };
+}
+
+// A submitted cold bootstrap, or the acknowledgement of a retired one, stays
+// unresolved until the receipt proves its exact terminal settlement.
+function coldBootstrapHandover({
+  current,
+  receipt,
+  lastAttempt,
+  failed,
+  proof,
+  acceptedProof,
+}) {
+  const retired = completedColdBootstrapRetirement(
     current,
     receipt,
-    acceptedSettlementProof,
+    acceptedProof,
   );
-  const predecessorAcknowledged =
-    completedColdBootstrapRetirementAcknowledgement(
-      current,
-      receipt,
-      acceptedSettlementProof,
-    );
-  const predecessorRefused = coldBootstrapWasRefused(
+  const acknowledged = completedColdBootstrapRetirementAcknowledgement(
+    current,
+    receipt,
+    acceptedProof,
+  );
+  const refused = coldBootstrapWasRefused(
     { ...current, lastAttempt },
     current.request.coldBootstrapOperationId,
   );
-  const submittedSettlementAccepted =
-    exitCode === 0 &&
-    !settlementFailure &&
-    (settlementProof.kind === "defer" ||
-      settlementProof.kind === "deployment" ||
-      settlementProof.kind === "parent_reconciliation");
+  const submissionSettled =
+    !failed &&
+    (proof.kind === "defer" ||
+      proof.kind === "deployment" ||
+      proof.kind === "parent_reconciliation");
+  const pendingAcknowledgement =
+    current.activeAttempt?.coldBootstrapRetirementAcknowledgement;
   const acknowledgementRefused =
-    current.activeAttempt?.coldBootstrapRetirementAcknowledgement &&
+    pendingAcknowledgement &&
     receipt?.plannedTransition?.kind ===
       "cold_bootstrap_retirement_acknowledgement" &&
     receipt.plannedTransition.hmuxOutcome === "refused";
+  return {
+    retired,
+    acknowledged,
+    unresolved: Boolean(
+      (pendingAcknowledgement && !acknowledged && !acknowledgementRefused) ||
+        (unresolvedSubmittedColdBootstrap(current) &&
+          !retired &&
+          !refused &&
+          !submissionSettled),
+    ),
+  };
+}
+
+function mismatchedAttemptSettlement(attempt) {
+  const failure = {
+    code: "deploy_transaction_mismatch",
+    reason:
+      "deploy receipt does not match the attempted target and executor generation",
+  };
+  if (!attempt.superseded) {
+    return failedSettlement(attempt.current, attempt, failure);
+  }
+  const { receipt } = attempt;
+  return pendingSettlement(attempt.current, attempt, {
+    priorFailure: {
+      failure,
+      ...(receipt ? { receipt } : {}),
+      transaction: attempt.transaction,
+    },
+  });
+}
+
+// The failure a superseded attempt leaves for the next attempt: a proven
+// activation clears it and a deferral keeps the one already recorded.
+function supersededAttemptFailure({
+  current,
+  failed,
+  settlementFailure,
+  receipt,
+  stderr,
+  exitCode,
+  proof,
+  transaction,
+}) {
+  const failure = failed
+    ? (settlementFailure ?? deployAttemptFailure(receipt, stderr, exitCode))
+    : UNPROVEN_RECEIPT_FAILURES.get(proof.kind)?.();
+  if (failure) {
+    return { failure, ...(receipt ? { receipt } : {}), transaction };
+  }
+  return proof.kind === "deployment" || proof.kind === "parent_reconciliation"
+    ? undefined
+    : current.priorFailure;
+}
+
+// A newer request replaced the attempted target while it ran: keep what the
+// attempt proved and wait for the next attempt at the newer target.
+function supersededAttemptSettlement(attempt, handover) {
+  const { current } = attempt;
+  const request = { ...current.request };
+  if (handover.acknowledged) {
+    delete request.coldBootstrapRetirementAcknowledgement;
+  }
+  const projection = settledDeploymentProjection({
+    request,
+    priorFailure: supersededAttemptFailure(attempt),
+    previousDeployment: current.lastSuccessfulDeployment,
+    receipt: attempt.receipt,
+    settledAtMs: attempt.nowMs,
+    settlementProof: attempt.acceptedProof,
+  });
+  return pendingSettlement(
+    { ...current, request: projection.request },
+    attempt,
+    projectedDeployment(projection),
+  );
+}
+
+// A retired cold bootstrap hands over to a fresh operation whose first step
+// acknowledges the predecessor's retirement.
+function successorColdBootstrapRequest(current, retirement) {
+  const successor = createColdBootstrapOperation();
+  const predecessor = current.activeAttempt.coldBootstrap;
+  return {
+    coldBootstrapOperationId: successor.operationId,
+    coldBootstrapInitialRows: successor.initialRows,
+    coldBootstrapInitialColumns: successor.initialColumns,
+    coldBootstrapRetirementAcknowledgement: {
+      operationId: retirement.operationId,
+      sessionName: retirement.sessionName,
+      command: predecessor.command,
+      ...(predecessor.hmuxBuildId === undefined
+        ? {}
+        : { hmuxBuildId: predecessor.hmuxBuildId }),
+      initialRows: predecessor.initialRows,
+      initialColumns: predecessor.initialColumns,
+      retirement,
+    },
+  };
+}
+
+// The queue as the attempt left it: the receipt's observed heads, the proven
+// transaction, and any cold-bootstrap handover, which restarts the wait window.
+function observedAttemptState(attempt, handover) {
+  const { current, nowMs, proof } = attempt;
+  const request = {
+    ...current.request,
+    ...(handover.retired
+      ? successorColdBootstrapRequest(current, handover.retired)
+      : {}),
+    transaction:
+      attempt.desiredTransactionMatchesAttempt && proof.transaction
+        ? proof.transaction
+        : current.request.transaction,
+    observed: observedRequest(attempt.receipt, current.request.observed),
+  };
+  if (handover.acknowledged) {
+    delete request.coldBootstrapRetirementAcknowledgement;
+  }
+  return {
+    ...current,
+    ...(handover.retired
+      ? {
+          firstQueuedAtMs: nowMs,
+          requestedAtMs: nowMs,
+          expiresAtMs: nowMs + (current.expiresAtMs - current.firstQueuedAtMs),
+        }
+      : {}),
+    request,
+  };
+}
+
+function withSettledParentReconciliation(observed, attempt, priorFailure) {
+  const { request } = observed;
+  return {
+    ...observed,
+    request: requestWithParentReconciliation(
+      request,
+      parentReconciliationAfter({
+        request,
+        priorFailure,
+        deployed: observed.lastSuccessfulDeployment,
+        receipt: attempt.receipt,
+        settlementProof: attempt.acceptedProof,
+      }),
+    ),
+  };
+}
+
+function rejectedAttemptSettlement(observed, attempt, failure) {
+  const { receipt } = attempt;
+  return failedSettlement(
+    withSettledParentReconciliation(observed, attempt, {
+      failure,
+      ...(receipt ? { receipt } : {}),
+    }),
+    attempt,
+    failure,
+  );
+}
+
+// A deploy or skip settles only when its activation, a requested parent
+// reconciliation and any prior failure are all proven.
+function unprovenActivationFailure(observed, { receipt, proof }, projection) {
+  if (projection.parentReconciliation || proof.kind === "deployment") {
+    return undefined;
+  }
+  if (observed.request.reconciliation && receipt.action === "skip") {
+    return {
+      code: "unverified_parent_reconciliation",
+      reason:
+        "the exact target parent, app runtime, and server generation were not proven",
+    };
+  }
+  if (observed.priorFailure) {
+    return {
+      code: "prior_deploy_failure_unresolved",
+      reason:
+        "the worktree is current but the prior deploy failure still requires recovery",
+    };
+  }
+  return receipt.action === "skip" ? unverifiedSkipReceiptFailure() : undefined;
+}
+
+// A deploy or skip receipt either succeeds, fails as unproven, or schedules
+// the parent reconciliation its deploy made necessary.
+function activationSettlement(observed, attempt) {
+  const { receipt, nowMs } = attempt;
+  const projection = settledDeploymentProjection({
+    request: observed.request,
+    priorFailure: observed.priorFailure,
+    previousDeployment: observed.lastSuccessfulDeployment,
+    receipt,
+    settledAtMs: nowMs,
+    settlementProof: attempt.proof,
+  });
+  const settled = { ...observed, request: projection.request };
   if (
-    (current.activeAttempt?.coldBootstrapRetirementAcknowledgement &&
-      !predecessorAcknowledged &&
-      !acknowledgementRefused) ||
-    (unresolvedSubmittedColdBootstrap(current) &&
-      !predecessorRetired &&
-      !predecessorRefused &&
-      !submittedSettlementAccepted)
+    observed.request.reconciliation &&
+    receipt.action === "deploy" &&
+    projection.request.reconciliation
   ) {
+    // The deploy moved the target, so its parent generation is reconciled
+    // by an immediate next attempt.
+    return pendingSettlement(settled, attempt, {
+      nextAttemptAtMs: nowMs,
+      ...projectedDeployment(projection),
+    });
+  }
+  const failure = unprovenActivationFailure(observed, attempt, projection);
+  if (failure) return failedSettlement(settled, attempt, failure);
+  return {
+    ...settled,
+    status: DEV_DEPLOY_QUEUE_STATUS.SUCCEEDED,
+    completedAtMs: nowMs,
+    finalReceipt: receipt,
+    lastAttempt: attempt.lastAttempt,
+    activeAttempt: undefined,
+    ...projectedDeployment(projection),
+  };
+}
+
+// The attempted target is still the one the queue wants, so the attempt's
+// outcome settles the queue.
+function currentAttemptSettlement(attempt, observed) {
+  const { receipt } = attempt;
+  if (attempt.failed) {
+    return rejectedAttemptSettlement(
+      observed,
+      attempt,
+      attempt.settlementFailure ??
+        deployAttemptFailure(receipt, attempt.stderr, attempt.exitCode),
+    );
+  }
+  if (receipt?.action === "defer") {
+    return pendingSettlement(
+      withSettledParentReconciliation(observed, attempt, observed.priorFailure),
+      attempt,
+    );
+  }
+  if (receipt?.action === "deploy" && attempt.proof.kind !== "deployment") {
+    return rejectedAttemptSettlement(
+      observed,
+      attempt,
+      unverifiedDeployReceiptFailure(),
+    );
+  }
+  if (receipt?.action === "deploy" || receipt?.action === "skip") {
+    return activationSettlement(observed, attempt);
+  }
+  return rejectedAttemptSettlement(
+    observed,
+    attempt,
+    invalidDeployReceiptFailure(),
+  );
+}
+
+// Settles the active attempt from its executor's result. Outcomes are decided
+// in order: an unresolved cold-bootstrap handover keeps it pending, a receipt
+// for another transaction is a mismatch, an attempt a newer request replaced
+// leaves its evidence for the next attempt, and otherwise the attempt's own
+// outcome settles the queue.
+export function settleDevDeployAttempt(state, input) {
+  const current = parseQueuedDeployState(state);
+  const settlement = parseAttemptSettlement(input);
+  if (current.status === DEV_DEPLOY_QUEUE_STATUS.CANCELED) return current;
+  if (current.status !== DEV_DEPLOY_QUEUE_STATUS.ATTEMPTING) {
+    throw new Error(`cannot settle deploy from ${current.status}`);
+  }
+  if (current.activeAttempt.generation !== settlement.attemptGeneration) {
+    throw new Error("attempt generation does not match the active transaction");
+  }
+  const attempt = finishedAttempt(current, settlement);
+  const handover = coldBootstrapHandover(attempt);
+  if (handover.unresolved) {
     return pendingInterruptedAttempt(
       current,
-      current.activeAttempt,
       {
         code: "cold_bootstrap_settlement_pending",
         reason:
           "the submitted cold-bootstrap operation has no exact terminal settlement and must be reconciled",
       },
-      lastAttempt,
-      nowMs,
-      pollMs,
+      attempt,
     );
   }
-  const transactionMatches =
-    settlementProof.kind !== "transaction_mismatch";
-  const transactionMismatchFailure = {
-    code: "deploy_transaction_mismatch",
-    reason:
-      "deploy receipt does not match the attempted target and executor generation",
-  };
-  const desiredTransactionMatchesAttempt = sameDevDeployTransaction(
-    current.request.transaction,
-    attemptedTransaction,
+  if (attempt.proof.kind === "transaction_mismatch") {
+    return mismatchedAttemptSettlement(attempt);
+  }
+  if (attempt.superseded && !attempt.desiredTransactionMatchesAttempt) {
+    return supersededAttemptSettlement(attempt, handover);
+  }
+  return currentAttemptSettlement(
+    attempt,
+    observedAttemptState(attempt, handover),
   );
-  if (
-    !transactionMatches &&
-    current.generation !== attemptGeneration
-  ) {
-    return {
-      ...current,
-      status: DEV_DEPLOY_QUEUE_STATUS.PENDING,
-      nextAttemptAtMs: nowMs + pollMs,
-      lastAttempt,
-      activeAttempt: undefined,
-      priorFailure: {
-        failure: transactionMismatchFailure,
-        ...(receipt ? { receipt } : {}),
-        transaction: attemptedTransaction,
-      },
-    };
-  }
-  if (!transactionMatches) {
-    return {
-      ...current,
-      status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-      completedAtMs: nowMs,
-      failure: transactionMismatchFailure,
-      lastAttempt,
-      activeAttempt: undefined,
-    };
-  }
-  const successorOperation = predecessorRetired
-    ? createColdBootstrapOperation()
-    : undefined;
-  const observedState = {
-    ...current,
-    ...(predecessorRetired
-      ? {
-          firstQueuedAtMs: nowMs,
-          requestedAtMs: nowMs,
-          expiresAtMs:
-            nowMs + (current.expiresAtMs - current.firstQueuedAtMs),
-        }
-      : {}),
-    request: (() => {
-      const request = {
-        ...current.request,
-        ...(successorOperation
-          ? {
-              coldBootstrapOperationId: successorOperation.operationId,
-              coldBootstrapInitialRows: successorOperation.initialRows,
-              coldBootstrapInitialColumns: successorOperation.initialColumns,
-              coldBootstrapRetirementAcknowledgement: {
-                operationId: predecessorRetired.operationId,
-                sessionName: predecessorRetired.sessionName,
-                command: current.activeAttempt.coldBootstrap.command,
-                ...(current.activeAttempt.coldBootstrap.hmuxBuildId === undefined
-                  ? {}
-                  : {
-                      hmuxBuildId:
-                        current.activeAttempt.coldBootstrap.hmuxBuildId,
-                    }),
-                initialRows: current.activeAttempt.coldBootstrap.initialRows,
-                initialColumns:
-                  current.activeAttempt.coldBootstrap.initialColumns,
-                retirement: predecessorRetired,
-              },
-            }
-          : {}),
-        transaction:
-          desiredTransactionMatchesAttempt && settlementProof.transaction
-            ? settlementProof.transaction
-            : current.request.transaction,
-        observed: observedRequest(receipt, current.request.observed),
-      };
-      if (predecessorAcknowledged) {
-        delete request.coldBootstrapRetirementAcknowledgement;
-      }
-      return request;
-    })(),
-  };
-  const requestAfterSettlement = ({
-    request,
-    priorFailure,
-    deployed,
-  }) =>
-    requestWithParentReconciliation(
-      request,
-      parentReconciliationAfter({
-        request,
-        priorFailure,
-        deployed,
-        receipt,
-        settlementProof: acceptedSettlementProof,
-      }),
-    );
-  if (
-    current.generation !== attemptGeneration &&
-    !desiredTransactionMatchesAttempt
-  ) {
-    const supersedingRequest = { ...current.request };
-    if (predecessorAcknowledged) {
-      delete supersedingRequest.coldBootstrapRetirementAcknowledgement;
-    }
-    let priorFailure = current.priorFailure;
-    if (exitCode !== 0 || settlementFailure) {
-      priorFailure = {
-        failure:
-          settlementFailure ?? deployAttemptFailure(receipt, stderr, exitCode),
-        ...(receipt ? { receipt } : {}),
-        transaction: attemptedTransaction,
-      };
-    } else if (
-      settlementProof.kind === "deployment" ||
-      settlementProof.kind === "parent_reconciliation"
-    ) {
-      priorFailure = undefined;
-    } else if (settlementProof.kind === "unverified_deployment") {
-      priorFailure = {
-        failure: unverifiedDeployReceiptFailure(),
-        receipt,
-        transaction: attemptedTransaction,
-      };
-    } else if (settlementProof.kind === "unverified_skip") {
-      priorFailure = {
-        failure: unverifiedSkipReceiptFailure(),
-        receipt,
-        transaction: attemptedTransaction,
-      };
-    } else if (settlementProof.kind === "invalid_receipt") {
-      priorFailure = {
-        failure: invalidDeployReceiptFailure(),
-        ...(receipt ? { receipt } : {}),
-        transaction: attemptedTransaction,
-      };
-    }
-    const projection = settledDeploymentProjection({
-      request: supersedingRequest,
-      priorFailure,
-      previousDeployment: current.lastSuccessfulDeployment,
-      receipt,
-      settledAtMs: nowMs,
-      settlementProof: acceptedSettlementProof,
-    });
-    return {
-      ...current,
-      request: projection.request,
-      status: DEV_DEPLOY_QUEUE_STATUS.PENDING,
-      nextAttemptAtMs: nowMs + pollMs,
-      lastAttempt,
-      activeAttempt: undefined,
-      priorFailure: projection.priorFailure,
-      ...(projection.deployed
-        ? { lastSuccessfulDeployment: projection.deployed }
-        : {}),
-    };
-  }
-  if (exitCode !== 0 || settlementFailure) {
-    const priorFailure = {
-      failure:
-        settlementFailure ?? deployAttemptFailure(receipt, stderr, exitCode),
-      ...(receipt ? { receipt } : {}),
-    };
-    return {
-      ...observedState,
-      request: requestAfterSettlement({
-        request: observedState.request,
-        priorFailure,
-        deployed: observedState.lastSuccessfulDeployment,
-      }),
-      status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-      completedAtMs: nowMs,
-      failure: priorFailure.failure,
-      lastAttempt,
-      activeAttempt: undefined,
-    };
-  }
-  if (receipt?.action === "defer") {
-    return {
-      ...observedState,
-      request: requestAfterSettlement({
-        request: observedState.request,
-        priorFailure: observedState.priorFailure,
-        deployed: observedState.lastSuccessfulDeployment,
-      }),
-      status: DEV_DEPLOY_QUEUE_STATUS.PENDING,
-      nextAttemptAtMs: nowMs + pollMs,
-      lastAttempt,
-      activeAttempt: undefined,
-    };
-  }
-  if (receipt?.action === "deploy" || receipt?.action === "skip") {
-    if (
-      receipt.action === "deploy" &&
-      settlementProof.kind !== "deployment"
-    ) {
-      const priorFailure = {
-        failure: unverifiedDeployReceiptFailure(),
-        receipt,
-      };
-      return {
-        ...observedState,
-        request: requestAfterSettlement({
-          request: observedState.request,
-          priorFailure,
-          deployed: observedState.lastSuccessfulDeployment,
-        }),
-        status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-        completedAtMs: nowMs,
-        failure: priorFailure.failure,
-        lastAttempt,
-        activeAttempt: undefined,
-      };
-    }
-    const reconciliationRequest = observedState.request.reconciliation;
-    const projection = settledDeploymentProjection({
-      request: observedState.request,
-      priorFailure: observedState.priorFailure,
-      previousDeployment: observedState.lastSuccessfulDeployment,
-      receipt,
-      settledAtMs: nowMs,
-      settlementProof,
-    });
-    if (
-      reconciliationRequest &&
-      receipt.action === "deploy" &&
-      projection.request.reconciliation
-    ) {
-      return {
-        ...observedState,
-        request: projection.request,
-        status: DEV_DEPLOY_QUEUE_STATUS.PENDING,
-        nextAttemptAtMs: nowMs,
-        lastAttempt,
-        activeAttempt: undefined,
-        priorFailure: projection.priorFailure,
-        ...(projection.deployed
-          ? { lastSuccessfulDeployment: projection.deployed }
-          : {}),
-      };
-    }
-    if (
-      reconciliationRequest &&
-      receipt.action === "skip" &&
-      !projection.parentReconciliation &&
-      settlementProof.kind !== "deployment"
-    ) {
-      return {
-        ...observedState,
-        request: projection.request,
-        status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-        completedAtMs: nowMs,
-        failure: {
-          code: "unverified_parent_reconciliation",
-          reason:
-            "the exact target parent, app runtime, and server generation were not proven",
-        },
-        lastAttempt,
-        activeAttempt: undefined,
-      };
-    }
-    if (
-      !projection.parentReconciliation &&
-      observedState.priorFailure &&
-      settlementProof.kind !== "deployment"
-    ) {
-      return {
-        ...observedState,
-        request: projection.request,
-        status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-        completedAtMs: nowMs,
-        failure: {
-          code: "prior_deploy_failure_unresolved",
-          reason:
-            "the worktree is current but the prior deploy failure still requires recovery",
-        },
-        lastAttempt,
-        activeAttempt: undefined,
-      };
-    }
-    if (
-      receipt.action === "skip" &&
-      !projection.parentReconciliation &&
-      settlementProof.kind !== "deployment"
-    ) {
-      return {
-        ...observedState,
-        request: projection.request,
-        status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-        completedAtMs: nowMs,
-        failure: unverifiedSkipReceiptFailure(),
-        lastAttempt,
-        activeAttempt: undefined,
-      };
-    }
-    return {
-      ...observedState,
-      request: projection.request,
-      status: DEV_DEPLOY_QUEUE_STATUS.SUCCEEDED,
-      completedAtMs: nowMs,
-      finalReceipt: receipt,
-      lastAttempt,
-      activeAttempt: undefined,
-      priorFailure: projection.priorFailure,
-      ...(projection.deployed
-        ? { lastSuccessfulDeployment: projection.deployed }
-        : {}),
-    };
-  }
-  return {
-    ...observedState,
-    request: requestAfterSettlement({
-      request: observedState.request,
-      priorFailure: {
-        failure: invalidDeployReceiptFailure(),
-        ...(receipt ? { receipt } : {}),
-      },
-      deployed: observedState.lastSuccessfulDeployment,
-    }),
-    status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-    completedAtMs: nowMs,
-    failure: invalidDeployReceiptFailure(),
-    lastAttempt,
-    activeAttempt: undefined,
-  };
 }
 
 function interruptedAttemptEvidence(activeAttempt) {
@@ -2019,27 +2029,15 @@ function interruptedAttemptRecord(activeAttempt, nowMs) {
   };
 }
 
-function pendingInterruptedAttempt(
-  current,
-  activeAttempt,
-  failure,
-  lastAttempt,
-  nowMs,
-  pollMs,
-) {
-  const evidence = lastAttempt.evidence;
-  return {
-    ...current,
-    status: DEV_DEPLOY_QUEUE_STATUS.PENDING,
-    nextAttemptAtMs: nowMs + pollMs,
-    lastAttempt,
-    activeAttempt: undefined,
+function pendingInterruptedAttempt(current, failure, settlement) {
+  const { evidence } = settlement.lastAttempt;
+  return pendingSettlement(current, settlement, {
     priorFailure: {
       failure,
-      transaction: activeAttempt.transaction,
+      transaction: current.activeAttempt.transaction,
       ...(evidence ? { evidence } : {}),
     },
-  };
+  });
 }
 
 function interruptedDevDeployAttempt(current, nowMs, pollMs) {
@@ -2048,42 +2046,23 @@ function interruptedDevDeployAttempt(current, nowMs, pollMs) {
     reason:
       "the runner disappeared during a deploy attempt; inspect the live app before retrying",
   };
-  const activeAttempt = current.activeAttempt;
-  const lastAttempt = interruptedAttemptRecord(activeAttempt, nowMs);
-  if (protectedColdBootstrapLifecycle(current)) {
-    return pendingInterruptedAttempt(
-      current,
-      activeAttempt,
-      failure,
-      lastAttempt,
-      nowMs,
-      pollMs,
-    );
-  }
-  if (
-    current.generation !== activeAttempt.generation &&
-    !sameDevDeployTransaction(
-      current.request.transaction,
-      activeAttempt.transaction,
-    )
-  ) {
-    return pendingInterruptedAttempt(
-      current,
-      activeAttempt,
-      failure,
-      lastAttempt,
-      nowMs,
-      pollMs,
-    );
-  }
-  return {
-    ...current,
-    status: DEV_DEPLOY_QUEUE_STATUS.FAILED,
-    completedAtMs: nowMs,
-    failure,
-    lastAttempt,
-    activeAttempt: undefined,
+  const { activeAttempt } = current;
+  const settlement = {
+    lastAttempt: interruptedAttemptRecord(activeAttempt, nowMs),
+    nowMs,
+    pollMs,
   };
+  if (
+    protectedColdBootstrapLifecycle(current) ||
+    (current.generation !== activeAttempt.generation &&
+      !sameDevDeployTransaction(
+        current.request.transaction,
+        activeAttempt.transaction,
+      ))
+  ) {
+    return pendingInterruptedAttempt(current, failure, settlement);
+  }
+  return failedSettlement(current, settlement, failure);
 }
 
 function sameRuntimeAuthority(expected, observed) {
@@ -2235,15 +2214,16 @@ export function reconcileDevDeployAttempt(
     if (!receiptlessAttemptRecoveryFailure(current, authority, nowMs)) {
       return pendingInterruptedAttempt(
         current,
-        current.activeAttempt,
         {
           code: "deploy_attempt_interrupted",
           reason:
             "the exact executor disappeared; checkout and dev-chain absence were proven before bounded same-generation retry",
         },
-        interruptedAttemptRecord(current.activeAttempt, nowMs),
-        nowMs,
-        pollMs,
+        {
+          lastAttempt: interruptedAttemptRecord(current.activeAttempt, nowMs),
+          nowMs,
+          pollMs,
+        },
       );
     }
     return interruptedDevDeployAttempt(current, nowMs, pollMs);
