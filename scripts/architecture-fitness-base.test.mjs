@@ -6,7 +6,6 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   architectureFitnessBaseSha,
   readGodFileLinesAtRevision,
-  resolveArchitectureFitnessCiBase,
 } from "./lib/architecture-fitness-base.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 
@@ -34,31 +33,19 @@ afterEach(() => {
 });
 
 describe("architecture fitness base", () => {
-  test("prefers the Dure base while accepting the legacy verification base", () => {
-    const dure = "a".repeat(40);
-    const legacy = "b".repeat(40);
+  test("reads the base from DURE_ARCHITECTURE_BASE_SHA and treats an absent one as none", () => {
+    const base = "a".repeat(40);
+    expect(architectureFitnessBaseSha({ DURE_ARCHITECTURE_BASE_SHA: base })).toBe(base);
     expect(
-      architectureFitnessBaseSha({
-        DURE_ARCHITECTURE_BASE_SHA: dure,
-        HEBBIAN_VERIFICATION_BASE_SHA: legacy,
-      }),
-    ).toBe(dure);
-    expect(
-      architectureFitnessBaseSha({
-        HEBBIAN_VERIFICATION_BASE_SHA: legacy,
-      }),
-    ).toBe(legacy);
-    expect(
-      architectureFitnessBaseSha({
-        DURE_ARCHITECTURE_BASE_SHA: "",
-        HEBBIAN_VERIFICATION_BASE_SHA: legacy,
-      }),
-    ).toBe(legacy);
-    expect(
-      architectureFitnessBaseSha({
-        DURE_ARCHITECTURE_BASE_SHA: "0".repeat(40),
-      }),
-    ).toBeNull();
+      architectureFitnessBaseSha({ DURE_ARCHITECTURE_BASE_SHA: base.toUpperCase() }),
+    ).toBe(base);
+    for (const environment of [
+      {},
+      { DURE_ARCHITECTURE_BASE_SHA: "" },
+      { DURE_ARCHITECTURE_BASE_SHA: "0".repeat(40) },
+    ]) {
+      expect(architectureFitnessBaseSha(environment)).toBeNull();
+    }
   });
 
   test("reads exact base line counts without creating paths for missing files", () => {
@@ -92,12 +79,6 @@ describe("architecture fitness base", () => {
       "src/missing.ts": 0,
     });
     expect(fs.existsSync(path.join(root, "src/missing.ts"))).toBe(false);
-
-    fs.appendFileSync(path.join(root, "src/big.ts"), "three\n");
-    git(root, "add", "src/big.ts");
-    git(root, "commit", "-m", "head");
-    expect(resolveArchitectureFitnessCiBase(root, "")).toBe(base);
-    expect(resolveArchitectureFitnessCiBase(root, base)).toBe(base);
   });
 
   test("carries a god-file line count across a detected Git rename", () => {
