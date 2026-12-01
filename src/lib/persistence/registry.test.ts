@@ -452,9 +452,9 @@ describe("agent registry runtime binding", () => {
 
 describe("client projection pane titles", () => {
 	const project = {
-		id: "project-quant",
-		name: "quant",
-		path: "/repo/quant",
+		id: "project-app",
+		name: "app",
+		path: "/repo/app",
 		kind: "local" as const,
 		isRepo: true,
 	};
@@ -478,17 +478,17 @@ describe("client projection pane titles", () => {
 	const savedSpace = (agents: readonly Agent[]) => ({
 		spaces: [
 			{ id: "space-open", name: "Open" },
-			{ id: "space-quant", name: "quant" },
+			{ id: "space-app", name: "app" },
 		],
 		layouts: {
-			"space-quant": {
+			"space-app": {
 				panels: Object.fromEntries(
 					agents.map((agent) => [
 						`pane-${agent.id}`,
 						{
 							id: `pane-${agent.id}`,
 							contentComponent: "agent",
-							title: "quant",
+							title: "app",
 							params: { agentRef: { agentId: agent.id } },
 						},
 					]),
@@ -499,7 +499,7 @@ describe("client projection pane titles", () => {
 	const paneTitles = () =>
 		Object.fromEntries(
 			buildRegistry()
-				.clientPresentation.spaces.find((space) => space.id === "space-quant")!
+				.clientPresentation.spaces.find((space) => space.id === "space-app")!
 				.panes.map((pane) => [pane.agentId, pane.title]),
 		);
 
@@ -509,8 +509,8 @@ describe("client projection pane titles", () => {
 
 	it("titles a named Run's pane by its name once the fact is read, though its Space is not open", () => {
 		const agents = [
-			runAgent("agent-infra", "infra-ops2"),
-			runAgent("agent-refit", "weekly-refit"),
+			runAgent("agent-api", "api-lead"),
+			runAgent("agent-docs", "docs-refresh"),
 			// A name other Runs share; the fact is read by the Run's operation.
 			runAgent("agent-shared", "claude-1"),
 			// A name Dure made up from the Run's key.
@@ -529,12 +529,12 @@ describe("client projection pane titles", () => {
 		];
 		useStore.setState({ projects: [project], agents, ...savedSpace(agents) });
 		expect(paneTitles()).toEqual({
-			"agent-infra": "quant",
-			"agent-refit": "quant",
-			"agent-shared": "quant",
-			"agent-made-up": "quant",
+			"agent-api": "app",
+			"agent-docs": "app",
+			"agent-shared": "app",
+			"agent-made-up": "app",
 			"agent-worker": "work-7",
-			"agent-imported": "quant",
+			"agent-imported": "app",
 		});
 
 		// The main window reads each Run's fact and keeps it on its Agent.
@@ -547,39 +547,39 @@ describe("client projection pane titles", () => {
 		}));
 
 		expect(paneTitles()).toEqual({
-			"agent-infra": "infra-ops2",
-			"agent-refit": "weekly-refit",
+			"agent-api": "api-lead",
+			"agent-docs": "docs-refresh",
 			"agent-shared": "claude-1",
-			"agent-made-up": "quant",
+			"agent-made-up": "app",
 			"agent-worker": "work-7",
-			"agent-imported": "quant",
+			"agent-imported": "app",
 		});
 	});
 
 	it("keeps a person's titles ahead of a Run's name", () => {
 		const agents = [
-			runAgent("agent-renamed", "infra-ops2", {
+			runAgent("agent-renamed", "api-lead", {
 				nameSupplied: true,
-				displayName: "Infra lead",
+				displayName: "API lead",
 			}),
-			runAgent("agent-pane-titled", "weekly-refit", { nameSupplied: true }),
+			runAgent("agent-pane-titled", "docs-refresh", { nameSupplied: true }),
 		];
 		useStore.setState({ projects: [project], agents, ...savedSpace(agents) });
 		usePaneTitleOverrides.setState({
 			overrides: {
-				"pane-agent-pane-titled": { title: "Refit", fallback: "quant" },
+				"pane-agent-pane-titled": { title: "Docs", fallback: "app" },
 			},
 		});
 
 		expect(paneTitles()).toEqual({
-			"agent-renamed": "Infra lead",
-			"agent-pane-titled": "Refit",
+			"agent-renamed": "API lead",
+			"agent-pane-titled": "Docs",
 		});
 	});
 
 	it("publishes again when a person titles a pane", async () => {
 		mocks.invoke.mockClear();
-		const agents = [runAgent("agent-refit", "weekly-refit", { nameSupplied: true })];
+		const agents = [runAgent("agent-docs", "docs-refresh", { nameSupplied: true })];
 		useStore.setState({
 			projects: [project],
 			agents,
@@ -597,11 +597,11 @@ describe("client projection pane titles", () => {
 		const stop = startRegistrySync();
 
 		try {
-			await vi.waitFor(() => expect(published()).toContain("weekly-refit"));
+			await vi.waitFor(() => expect(published()).toContain("docs-refresh"));
 			usePaneTitleOverrides
 				.getState()
-				.setOverride("pane-agent-refit", "Refit", "weekly-refit");
-			await vi.waitFor(() => expect(published().pop()).toBe("Refit"));
+				.setOverride("pane-agent-docs", "Docs", "docs-refresh");
+			await vi.waitFor(() => expect(published().pop()).toBe("Docs"));
 		} finally {
 			stop();
 		}

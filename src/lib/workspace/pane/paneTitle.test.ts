@@ -141,28 +141,28 @@ describe("pane title policy", () => {
   });
 
   it("titles a saved pane by the titles that stand ahead of what its view last saved", () => {
-    const savedTitle = "quant";
+    const savedTitle = "app";
     // A Run's name read after its pane was last open.
     expect(
       savedPaneTitle({
-        agent: { name: "infra-ops2", nameSupplied: true },
+        agent: { name: "api-lead", nameSupplied: true },
         savedTitle,
       }),
-    ).toBe("infra-ops2");
+    ).toBe("api-lead");
     expect(
       savedPaneTitle({
-        agent: { name: "infra-ops2", displayName: "Infra lead", nameSupplied: true },
+        agent: { name: "api-lead", displayName: "API lead", nameSupplied: true },
         savedTitle,
       }),
-    ).toBe("Infra lead");
+    ).toBe("API lead");
     // A person's title for the pane stands over every Agent title.
     expect(
       savedPaneTitle({
-        paneTitle: "Refit",
-        agent: { name: "infra-ops2", nameSupplied: true },
+        paneTitle: "Docs",
+        agent: { name: "api-lead", nameSupplied: true },
         savedTitle,
       }),
-    ).toBe("Refit");
+    ).toBe("Docs");
     expect(savedPaneTitle({ paneTitle: "Logs", savedTitle })).toBe("Logs");
     // Without a chosen title, what the view last saved stays.
     expect(
@@ -170,11 +170,11 @@ describe("pane title policy", () => {
         agent: { name: "claude-f02f7327753c", nameSupplied: false },
         savedTitle,
       }),
-    ).toBe("quant");
+    ).toBe("app");
     expect(savedPaneTitle({ agent: { name: "claude-2" }, savedTitle })).toBe(
-      "quant",
+      "app",
     );
-    expect(savedPaneTitle({ savedTitle })).toBe("quant");
+    expect(savedPaneTitle({ savedTitle })).toBe("app");
     expect(savedPaneTitle({})).toBeUndefined();
   });
 
