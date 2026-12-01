@@ -151,6 +151,11 @@ Started from a Chat agent's tool shell, where the chat runtime sets
 (`summary.parentAgent`, `parentAgent` in the Run list;
 `agent_spawn.parent_agent.v1`), and `dure wait --children` from the same shell
 finds those Runs.
+A backend with `agent_spawn.parent_claim.v1` records the parent Agent
+(`parentAgent`) beside its Session (`parent`) from its own bindings: the
+Session the Agent runs in now, even if the app hasn't shown a rehost yet, and
+for a pane's Session the one Agent bound to it. Child results then follow the
+Agent to its current Session.
 `--no-parent` starts an unlinked Run; `--parent AGENT` links it to another agent
 on the same backend by name, Agent ID or Session ID — a Chat agent by its Agent
 ID — and `--parent SESSION_ID --parent-workspace ID` needs no app. An explicit

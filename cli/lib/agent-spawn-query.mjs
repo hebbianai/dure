@@ -33,6 +33,9 @@ export const AGENT_SPAWN_PARENT_LINK_CAPABILITY = "agent_spawn.parent_link.v1";
 export const AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY =
   "agent_spawn.conversation_observation.v1";
 export const AGENT_SPAWN_PARENT_AGENT_CAPABILITY = "agent_spawn.parent_agent.v1";
+/** The backend takes a `parentClaim` and records the claimed parent from its
+ * own binding authority: the Agent and the Session that Agent runs in now. */
+export const AGENT_SPAWN_PARENT_CLAIM_CAPABILITY = "agent_spawn.parent_claim.v1";
 export const AGENT_SPAWN_SEND_DELIVERY_CAPABILITY = "agent_spawn.send_delivery.v1";
 /** The backend records `agentNameSupplied`: the caller gave the Run's Agent
  * name, so clients title the Agent with it ahead of its runtime's title. */
@@ -209,11 +212,54 @@ export function validSpawnParentAgent(value) {
   return exactKeys(value, ["agentId"]) && isDureDomainIdV1(value.agentId);
 }
 
-/** A Run's parent as the CLI resolves it — an exact Session or an Agent —
- * in the spawn request field the backend records it under. */
+/** A Run's recorded parent — an exact Session or an Agent — in the request
+ * field the backend records it under. */
 export function spawnParentFields(parent) {
   if (parent === undefined) return {};
   return validSpawnParentAgent(parent) ? { parentAgent: parent } : { parent };
+}
+
+/** What a caller knows about the agent starting a Run (a parent claim): its
+ * Agent, the exact Session it runs in, or both. */
+export function validSpawnParentClaim(value) {
+  return record(value) &&
+    (value.agentId !== undefined || value.session !== undefined) &&
+    Object.keys(value).every((key) => ["agentId", "session"].includes(key)) &&
+    (value.agentId === undefined || isDureDomainIdV1(value.agentId)) &&
+    (value.session === undefined || validSpawnParent(value.session));
+}
+
+/** A claim as the plain parent fields record it: the Session when it names
+ * one, otherwise the Agent. A backend without
+ * agent_spawn.parent_claim.v1 records this. */
+export function reportedSpawnParent(claim) {
+  return claim.session ?? { agentId: claim.agentId };
+}
+
+function backendRecordsParentClaims(backend) {
+  return backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_PARENT_CLAIM_CAPABILITY) === true;
+}
+
+/** A parent claim in the preview fields this backend reads: the claim
+ * itself, or the parent an older backend records as reported. */
+function spawnParentClaimFields(claim, backend) {
+  if (claim === undefined) return {};
+  return backendRecordsParentClaims(backend)
+    ? { parentClaim: claim }
+    : spawnParentFields(reportedSpawnParent(claim));
+}
+
+/** Whether a Run's request holds the parent recorded for `claim`: the
+ * claimed Agent, or exactly the claimed Session where the backend recorded
+ * no Agent or the claim names none. */
+function recordsParentClaim(request, claim) {
+  const claimedSession = request.parent !== undefined &&
+    request.parent.sessionId === claim.session?.sessionId &&
+    request.parent.workspaceId === claim.session?.workspaceId;
+  const agentId = request.parentAgent?.agentId;
+  return claim.agentId === undefined
+    ? claimedSession
+    : agentId === claim.agentId || (agentId === undefined && claimedSession);
 }
 
 export function validExecutionProfile(value, { allowMissing = false } = {}) {
@@ -336,13 +382,14 @@ function validPreviewRequest(value) {
       ...conversationKeys,
       "promptDigest",
       ...setupKeys,
-      ...["model", "effort", "executionProfile", "parent", "parentAgent", "sendDelivery", "agentNameSupplied"]
-        .filter((key) => value[key] !== undefined),
+      ...["model", "effort", "executionProfile", "parent", "parentAgent", "parentClaim", "sendDelivery",
+        "agentNameSupplied"].filter((key) => value[key] !== undefined),
     ]) &&
     (value.providerConversationRef === undefined ||
       isDureProviderConversationRefV1(value.providerConversationRef)) &&
     (value.parent === undefined || validSpawnParent(value.parent)) &&
     (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
+    (value.parentClaim === undefined || validSpawnParentClaim(value.parentClaim)) &&
     validSendDelivery(value) &&
     validAgentNameSupplied(value) &&
     value.schemaVersion === AGENT_SPAWN_QUERY_SCHEMA_VERSION &&
@@ -1100,6 +1147,12 @@ function previewRequestMatches(plan, expectedRequest) {
             : actual.permissionMode,
   };
   delete expected.permissionOverride;
+  // The backend records a claimed parent from its own binding authority.
+  if (expected.parentClaim !== undefined) {
+    if (!recordsParentClaim(actual, expected.parentClaim)) return false;
+    delete expected.parentClaim;
+    Object.assign(expected, spawnParentFieldsOf(actual));
+  }
   // A plan recorded before the backend recorded agentNameSupplied replays
   // without it: its key and name, matched here, say the same.
   if (actual.agentNameSupplied === undefined) delete expected.agentNameSupplied;
@@ -1320,6 +1373,14 @@ function validPromptHint(prompt) {
   return prompt === undefined || boundedText(prompt, 16 * 1024, { multiline: true, rejectC1: true });
 }
 
+/** The parent fields a Run's request recorded. */
+function spawnParentFieldsOf(request) {
+  return {
+    ...(request.parent === undefined ? {} : { parent: request.parent }),
+    ...(request.parentAgent === undefined ? {} : { parentAgent: request.parentAgent }),
+  };
+}
+
 function previewRequest(options) {
   return {
     schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
@@ -1334,7 +1395,7 @@ function previewRequest(options) {
     ...(options.executionProfile === undefined ? {} : { executionProfile: options.executionProfile }),
     ...(options.interactionPreference === undefined ? {} : { interactionPreference: options.interactionPreference }),
     ...(options.providerConversationRef === undefined ? {} : { providerConversationRef: options.providerConversationRef }),
-    ...spawnParentFields(options.parent),
+    ...options.parentFields,
     ...(options.sendDelivery === undefined ? {} : { sendDelivery: options.sendDelivery }),
     agentName: options.agentName,
     ...(options.agentNameSupplied ? { agentNameSupplied: true } : {}),
@@ -1406,7 +1467,7 @@ export async function collectAgentSpawnQuery({
           executionProfile,
           interactionPreference,
           providerConversationRef,
-          parent,
+          parentFields: spawnParentClaimFields(parent, backend),
           sendDelivery,
           includePresentationProject: presentationProjectSupported,
           setupCommand,
@@ -1477,6 +1538,7 @@ export async function collectAgentSpawnQuery({
                 : []),
               ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
               ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
+              ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
               ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
               ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
               ...(request.worktree.kind === "existing_checkout_path"
@@ -1574,7 +1636,7 @@ export function formatAgentSpawnQuery(report) {
     `agent\t${receipt.plan.request.agentName}`,
     `account\t${receipt.plan.request.executionProfile?.kind === "credential_reference" ? receipt.plan.request.executionProfile.reference_id : "provider_default"}`,
     ...(receipt.plan.request.parent ? [`parent\t${receipt.plan.request.parent.sessionId}`] : []),
-    ...(receipt.plan.request.parentAgent ? [`parent\t${receipt.plan.request.parentAgent.agentId}`] : []),
+    ...(receipt.plan.request.parentAgent ? [`parent_agent\t${receipt.plan.request.parentAgent.agentId}`] : []),
     ...(receipt.plan.request.sendDelivery ? [`send_delivery\t${receipt.plan.request.sendDelivery}`] : []),
   ];
   lines.push(

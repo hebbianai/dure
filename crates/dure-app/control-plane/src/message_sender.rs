@@ -8,7 +8,7 @@
 use agent_orchestration::domain::{InteractionSender, SenderAgentRef};
 use serde::Deserialize;
 
-use crate::agent_runtime_session_lookup::session_owners;
+use crate::agent_runtime_session_lookup::session_agent;
 use crate::{BackendDispatchError, ServiceState, valid_token};
 
 /// What the sending CLI reports about itself.
@@ -42,7 +42,7 @@ pub(crate) async fn resolve(
     let invalid = || BackendDispatchError::terminal("orchestration_request_invalid");
     let agent = match &claim.session {
         Some(session) if valid_token(&session.session_id) && valid_token(&session.workspace_id) => {
-            session_agent(state, session).await
+            sender_agent(state, session).await
         }
         Some(_) => return Err(invalid()),
         None => None,
@@ -58,8 +58,7 @@ pub(crate) async fn resolve(
     Ok(Some(sender))
 }
 
-async fn session_agent(state: &ServiceState, session: &SenderSessionV1) -> Option<SenderAgentRef> {
-    let owners = session_owners(state, &session.session_id, Some(&session.workspace_id), 2).await?;
-    let [owner] = <[_; 1]>::try_from(owners).ok()?;
-    SenderAgentRef::new(owner.binding.agent_id.as_str()).ok()
+async fn sender_agent(state: &ServiceState, session: &SenderSessionV1) -> Option<SenderAgentRef> {
+    let agent_id = session_agent(state, &session.session_id, &session.workspace_id).await?;
+    SenderAgentRef::new(agent_id.as_str()).ok()
 }
