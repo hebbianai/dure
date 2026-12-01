@@ -1,11 +1,10 @@
 name: Hosted macOS turn
 
-# Every job on a hosted macOS runner in a workflow that pull requests run needs
-# a job that calls this workflow. In pull request work (a pull request, or a
-# dispatch on a branch other than main) it waits, on a Linux runner, while main
-# and release work still needs hosted macOS runners. In main and release work
-# (pushes to main, dispatches on main or a release tag) it ends at once. See
-# scripts/hosted-macos-turn.mjs, which decides both.
+# Every job on a hosted macOS runner outside the release needs a job that calls
+# this workflow. Main and release work (the release on main, and the public
+# checks on main or a release tag) ends here at once; anything else waits, on
+# a Linux runner, while main and release work still needs hosted macOS
+# runners. scripts/hosted-macos-turn.mjs decides both.
 on:
   workflow_call:
 

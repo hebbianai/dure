@@ -31,8 +31,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A measurement, not release work: its hosted macOS job waits while main and
+  # release runs need those runners, also when dispatched on main (#836).
+  macos-turn:
+    name: Hosted macOS turn
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
   rehearse:
     name: Rehearse the release build
+    needs: macos-turn
     runs-on: macos-15
     # Three release builds of about 70 minutes each at most.
     timeout-minutes: 330
