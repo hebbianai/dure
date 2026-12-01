@@ -1,9 +1,5 @@
 export { loadSessionClientProjection } from "./client-registry.mjs";
-import {
-  backendReleaseCurrency,
-  backendReleaseNotice,
-  observeBackendRelease,
-} from "./backend-release.mjs";
+import { backendReleaseNotice } from "./backend-release.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
@@ -13,7 +9,6 @@ import {
   findAgentPane,
   parseClientPresentation,
 } from "./client-presentation-state.mjs";
-import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
@@ -31,7 +26,7 @@ import {
 } from "./session-runtime-projection.mjs";
 
 export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
-const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
+export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
 const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
 const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
 const MAX_SESSION_QUERY_ITEMS = 128;
@@ -1021,70 +1016,6 @@ export function collectAliveSessionQuery(options, collect = collectSessionQuery)
     (session) => session.liveness.state === "alive",
     collect,
   );
-}
-
-/** Each row's Agents whose recovery continues them by itself after a usage
- * limit resets, as the backend that owns the listing reports them: a backend
- * listing uses its own list, and a Hmux listing of this machine the managed
- * local backend's (`localBackend`). `recoveryWaits` is null when that backend
- * cannot say. The list is read alongside the listing, within its deadline. */
-export function withRecoveryWaits(collect, {
-  localBackend = null,
-  readWaits = readRecoveryWaits,
-} = {}) {
-  return async (query) => {
-    const [report, waits] = await Promise.all([
-      collect(query),
-      readWaits(query.backend ?? localBackend, {
-        requestBackend: query.requestBackend,
-        deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
-        signal: query.signal,
-      }),
-    ]);
-    const attach = (session) => ({
-      ...session,
-      recoveryWaits: waits && waits.filter((wait) =>
-        session.clientProjection.agents.some((agent) => agent.id === wait.agentId)),
-    });
-    if (report.kind === "dure.sessions.list") {
-      return { ...report, sessions: report.sessions.map(attach) };
-    }
-    return report.kind === "dure.sessions.show"
-      ? { ...report, session: attach(report.session) }
-      : report;
-  };
-}
-
-/** A listing also says how current its backend's release is (#1133), read
- * alongside the listing within its deadline. Like recovery waits, a Hmux
- * listing of this machine asks the managed local backend. */
-export function withBackendRelease(collect, {
-  clientVersion,
-  localBackend = null,
-  observe = observeBackendRelease,
-} = {}) {
-  return async (query) => {
-    const backend = query.backend
-      ? (query.backend.profile ? query.backend : null)
-      : localBackend;
-    if (query.action !== "list" || !backend) return collect(query);
-    const [report, observation] = await Promise.all([
-      collect(query),
-      observe({
-        profile: backend.profile,
-        transportOptions: backend.transportOptions,
-        deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
-      }),
-    ]);
-    if (report.kind !== "dure.sessions.list") return report;
-    return {
-      ...report,
-      backendRelease: {
-        profileId: backend.profile.id,
-        ...backendReleaseCurrency(observation, clientVersion),
-      },
-    };
-  };
 }
 
 export function sessionQueryExitCode(report) {
