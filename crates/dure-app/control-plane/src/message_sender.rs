@@ -1,9 +1,10 @@
 //! Who a tracked message is sent for. The sending CLI names the Hmux Session
-//! it runs in and the sender's own `--from` label; the backend resolves that
-//! Session to its one bound Agent and records the Agent on the Message. Only
-//! an Agent resolved this way lets a later exact repeat take over the
-//! Message's wake (`InteractionRecord::repeats`). Neither is an authenticated
-//! identity: the Session is whatever the CLI's environment names, as for the
+//! it runs in, the sender's own `--from` label and its `--replaces` key; the
+//! backend resolves that Session to its one bound Agent and records the Agent
+//! on the Message. Only an Agent resolved this way lets a later exact repeat,
+//! or the next Message of the same replace key, take over the Message's wake
+//! (`InteractionRecord::supersedes`). Neither is an authenticated identity:
+//! the Session is whatever the CLI's environment names, as for the
 //! `dure send` header, so the sender grants no authority.
 use agent_orchestration::domain::{InteractionSender, SenderAgentRef};
 use serde::Deserialize;
@@ -19,6 +20,8 @@ pub(crate) struct MessageSenderClaimV1 {
     session: Option<SenderSessionV1>,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    replace_key: Option<String>,
 }
 
 /// The exact Hmux Session the sending CLI runs in, from its environment.
@@ -31,7 +34,8 @@ struct SenderSessionV1 {
 
 /// The sender to record. A Session that no single Agent's binding names, or
 /// a store that cannot say, records no Agent: the message is still sent, and
-/// its sender is the label alone, or unknown.
+/// its sender is the label and replace key alone, which replace nothing, or
+/// unknown.
 pub(crate) async fn resolve(
     state: &ServiceState,
     claim: Option<MessageSenderClaimV1>,
@@ -47,12 +51,13 @@ pub(crate) async fn resolve(
         Some(_) => return Err(invalid()),
         None => None,
     };
-    if agent.is_none() && claim.label.is_none() {
+    if agent.is_none() && claim.label.is_none() && claim.replace_key.is_none() {
         return Ok(None);
     }
     let sender = InteractionSender {
         agent,
         label: claim.label,
+        replace_key: claim.replace_key,
     };
     sender.validate().map_err(|_| invalid())?;
     Ok(Some(sender))

@@ -100,6 +100,68 @@ async fn a_tracked_message_records_its_resolved_sender_and_a_repeat_takes_over_i
     );
 }
 
+#[tokio::test]
+async fn the_next_message_of_a_replace_key_takes_over_the_wake_of_the_one_it_replaces() {
+    let (_root, state, _launcher, deliverer) =
+        fixture_with_delivery(Vec::new(), vec![held()]).await;
+    seed_native_owner(&state, "lead-agent", "lead-session", "lead-workspace").await;
+    assert!(
+        control_plane_capabilities()
+            .contains(&"orchestration.interaction.replace_key_v1".to_string())
+    );
+    let (context, mut body) = prepare_exact_session_message(&state).await;
+    body["descriptionMarkdown"] = json!("Building: 10%.");
+    body["sender"] = json!({
+        "session": { "sessionId": "lead-session", "workspaceId": "lead-workspace" },
+        "replaceKey": "build-status",
+    });
+    let first = invoke_orchestration(&state, "replace-first", OPEN, body.clone()).await;
+    assert_eq!(
+        first["receipt"]["interaction"]["common"]["sender"],
+        json!({ "agent": "lead-agent", "replaceKey": "build-status" })
+    );
+
+    let first_id = body["interactionId"].clone();
+    body["idempotencyKey"] = json!("replace-next");
+    body["interactionId"] = json!("assignment-existing-session-next");
+    body["descriptionMarkdown"] = json!("Building: 60%.");
+    body["openedAtMs"] = json!(1_200);
+    let next = invoke_orchestration(&state, "replace-next", OPEN, body).await;
+    assert_eq!(
+        next["receipt"]["deliveries"][0]["wake"], first["receipt"]["deliveries"][0]["wake"],
+        "the next status takes over the held wake as it is"
+    );
+    let older = invoke_orchestration(
+        &state,
+        "replace-older-progress",
+        "interaction.progress",
+        json!({
+            "schemaVersion": 1, "authority": context["target"]["authority"],
+            "interactionId": first_id,
+            "participant": context["coordinatorGrant"]["participant"],
+            "readCapability": context["interactionCapability"],
+        }),
+    )
+    .await;
+    assert_eq!(wake_of(&older)["state"], "queued_until_next_turn");
+    assert_eq!(wake_of(&older)["reasonCode"], "superseded_by_replacement");
+    assert_eq!(
+        older["receipt"]["deliveries"][0]["guidance"],
+        "await_inbox_read"
+    );
+    assert_eq!(deliverer.requests().len(), 1);
+    let queued = state
+        .store
+        .queued_orchestration_wakes(&["hmux_input_draft_pending"], i64::MAX, 0, 16)
+        .await
+        .unwrap();
+    assert_eq!(queued.len(), 1, "a retry pass finds only the newest status");
+    assert_eq!(
+        serde_json::to_value(&queued[0].delivery.receipt_id).unwrap(),
+        next["receipt"]["deliveries"][0]["receiptId"]
+    );
+}
+
 /// The lead's #1036 review case: a worker's wake is held by unsent text, a
 /// repeat is opened and its own wake step never runs (the control plane
 /// stops between the two), then the text is cleared. The held wake moved
@@ -145,6 +207,7 @@ async fn a_repeat_whose_own_wake_step_never_runs_still_wakes_the_worker_once() {
             sender: Some(InteractionSender {
                 agent: Some(SenderAgentRef::new("lead-agent").unwrap()),
                 label: Some("nightly".into()),
+                replace_key: None,
             }),
         })
         .await
@@ -222,6 +285,8 @@ async fn a_sender_without_one_bound_agent_records_its_label_alone() {
     for sender in [
         json!({ "session": { "sessionId": "bad session", "workspaceId": "w" } }),
         json!({ "label": "two\nlines" }),
+        json!({ "replaceKey": "two\nlines" }),
+        json!({ "replaceKey": "" }),
         json!({ "agent": "lead-agent" }),
     ] {
         assert_eq!(

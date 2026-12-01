@@ -147,6 +147,7 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("once the limit resets");
   expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("for up to 24 hours after that");
   expect(deferredWake(queued("superseded_by_repeat"))).toMatchObject({ wakeReasonCode: "superseded_by_repeat", message: expect.stringContaining("The newer copy carries the wake") });
+  expect(deferredWake(queued("superseded_by_replacement"))).toMatchObject({ wakeReasonCode: "superseded_by_replacement", message: expect.stringContaining("same --replaces key") });
   expect(deferredWake(queued("constructor")).message).toContain("not idle at its prompt");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();

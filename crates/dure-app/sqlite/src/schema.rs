@@ -3239,6 +3239,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            59 => {
+                // A Message's sender can carry a replace key. The table keeps
+                // its shape; the version tells an older host, which cannot
+                // read such a sender, to refuse this store instead.
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    59,
+                    60,
+                    &[],
+                    "migrate_v59_to_v60",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

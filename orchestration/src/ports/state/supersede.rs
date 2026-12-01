@@ -1,46 +1,49 @@
-//! Exact repeats in one inbox.
+//! Superseded Messages in one inbox: exact repeats and replacements.
 //!
-//! A sender that sends the same Message again before its recipient read the
-//! first adds nothing the recipient lacks. The newest copy takes over the
-//! held wake of the copy it repeats in the transition that opens it: the wake
+//! A sender that sends the same Message again, or the next Message of the
+//! same replace key, before its recipient read the earlier one leaves the
+//! earlier one with nothing the recipient still needs to be woken for
+//! (`InteractionRecord::supersedes`). The newest Message takes over the held
+//! wake of the one it supersedes in the transition that opens it: the wake
 //! moves as it is, with its reason and last attempt, so it is retried as it
-//! would have been and nothing can drop it before the newest copy's own
-//! attempt. The older copy stays in the inbox, readable as before, and its
+//! would have been and nothing can drop it before the newest Message's own
+//! attempt. The older Message stays in the inbox, readable as before, and its
 //! wake is marked superseded, so neither a retry nor a later claim writes
 //! it. Only a held wake moves: a pending or claimed one may be in flight, and
 //! a triggered one is already written.
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use super::*;
-use crate::contract::SUPERSEDED_WAKE_REASON;
+use crate::contract::superseded_wake_reason;
+use crate::domain::Supersession;
 
 impl StoreState {
-    /// Moves onto each of `deliveries`, the new copy's, the held wake of the
-    /// latest attempted older unread copy of a Message `record` repeats to
-    /// the same recipient.
-    pub(super) fn supersede_repeats(
+    /// Moves onto each of `deliveries`, the new Message's, the held wake of
+    /// the latest attempted older unread Message `record` supersedes for the
+    /// same recipient.
+    pub(super) fn supersede(
         &mut self,
         record: &InteractionRecord,
         deliveries: &mut [DeliveryReceipt],
         at_ms: i64,
     ) {
-        let repeated: BTreeSet<&crate::domain::InteractionId> = self
+        let superseded: BTreeMap<&crate::domain::InteractionId, Supersession> = self
             .interactions
             .iter()
-            .filter(|earlier| record.repeats(earlier))
-            .map(|earlier| &earlier.common().id)
+            .filter_map(|earlier| Some((&earlier.common().id, record.supersedes(earlier)?)))
             .collect();
-        if repeated.is_empty() {
+        if superseded.is_empty() {
             return;
         }
-        let cursors: BTreeSet<EventCursor> = self
+        let by_cursor: BTreeMap<EventCursor, Supersession> = self
             .events
             .iter()
-            .filter(|event| {
-                matches!(&event.kind, EventKind::InteractionOpened { interaction_id }
-                    if repeated.contains(interaction_id))
+            .filter_map(|event| match &event.kind {
+                EventKind::InteractionOpened { interaction_id } => {
+                    Some((event.cursor, *superseded.get(interaction_id)?))
+                }
+                _ => None,
             })
-            .map(|event| event.cursor)
             .collect();
         for delivery in deliveries.iter_mut() {
             let Some(held) = self
@@ -51,7 +54,7 @@ impl StoreState {
                     let receipt = &entry.receipt;
                     let wake = receipt.wake.as_ref()?;
                     (receipt.state == DeliveryState::Queued
-                        && cursors.contains(&receipt.event_cursor)
+                        && by_cursor.contains_key(&receipt.event_cursor)
                         && receipt.participant == delivery.participant
                         && receipt.endpoint == delivery.endpoint
                         && wake.state == DeliveryWakeState::QueuedUntilNextTurn
@@ -71,12 +74,13 @@ impl StoreState {
                 continue;
             };
             let older = &mut self.deliveries[held].receipt;
+            let by = by_cursor[&older.event_cursor];
             let wake = older.wake.take();
             older.wake = Some(DeliveryWakeReceipt {
                 state: DeliveryWakeState::QueuedUntilNextTurn,
                 effect_ref: None,
                 reason_code: Some(
-                    WakeReasonCode::new(SUPERSEDED_WAKE_REASON)
+                    WakeReasonCode::new(superseded_wake_reason(by))
                         .expect("static wake reason is valid"),
                 ),
                 updated_at_ms: wake

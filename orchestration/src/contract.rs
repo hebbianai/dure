@@ -360,18 +360,34 @@ pub struct DeliveryWakeReceipt {
 }
 
 /// The wake reason of a delivery whose Message a later exact repeat replaced
-/// in the same inbox (`InteractionRecord::repeats`). The Message stays unread
-/// in the inbox and is read with its repeat, which carries the wake.
+/// in the same inbox (`InteractionRecord::supersedes`). The Message stays
+/// unread in the inbox and is read with its repeat, which carries the wake.
 pub const SUPERSEDED_WAKE_REASON: &str = "superseded_by_repeat";
 
+/// The wake reason of a delivery whose Message a later Message with the same
+/// sender and replace key replaced in the same inbox. The Message stays
+/// unread in the inbox; the newer one carries the wake.
+pub const REPLACED_WAKE_REASON: &str = "superseded_by_replacement";
+
+/// The wake reason of a delivery whose Message `by` superseded.
+pub fn superseded_wake_reason(by: crate::domain::Supersession) -> &'static str {
+    match by {
+        crate::domain::Supersession::Repeat => SUPERSEDED_WAKE_REASON,
+        crate::domain::Supersession::Replacement => REPLACED_WAKE_REASON,
+    }
+}
+
 impl DeliveryWakeReceipt {
-    /// Whether a later repeat of the Message carries this delivery's wake.
+    /// Whether a newer Message that superseded this delivery's carries its
+    /// wake.
     pub fn superseded(&self) -> bool {
         self.state == DeliveryWakeState::QueuedUntilNextTurn
-            && self
-                .reason_code
-                .as_ref()
-                .is_some_and(|reason| reason.as_str() == SUPERSEDED_WAKE_REASON)
+            && self.reason_code.as_ref().is_some_and(|reason| {
+                matches!(
+                    reason.as_str(),
+                    SUPERSEDED_WAKE_REASON | REPLACED_WAKE_REASON
+                )
+            })
     }
 }
 
