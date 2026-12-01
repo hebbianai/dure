@@ -19,11 +19,15 @@ export function InlineConfirmRow({
 	onConfirm,
 	onCancel,
 	busy = false,
+	confirmVariant = "destructive",
 	className,
 }: {
 	question: string;
 	/** Names the exact result, e.g. "Remove" — never a bare "OK". */
 	confirmLabel: string;
+	/** Destructive by default; an action that loses nothing, such as sending
+	 * the person's own text, confirms in the default tone. */
+	confirmVariant?: "default" | "destructive";
 	cancelLabel?: string;
 	onConfirm: () => void;
 	onCancel: () => void;
@@ -73,7 +77,7 @@ export function InlineConfirmRow({
 				type="button"
 				disabled={busy}
 				onClick={onConfirm}
-				variant="destructive"
+				variant={confirmVariant}
 				size="xs"
 				className="text-meta"
 			>
