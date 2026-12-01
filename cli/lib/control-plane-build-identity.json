@@ -113,6 +113,7 @@
       "orchestration.interaction.progress_v1",
       "orchestration.interaction.sender_v1",
       "orchestration.interaction.replace_key_v1",
+      "orchestration.interaction.answer_sender_v1",
       "orchestration.dispatch.deadline_v1",
       "plugin.slack",
       "slack.connector.v1",
