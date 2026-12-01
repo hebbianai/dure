@@ -351,6 +351,7 @@ mod tests {
             agent_prompt_while_working: true,
             draft_guarded_input: DraftGuardedInput::Unavailable,
             attention_response_input: false,
+            draft_resolution_input: false,
             wheel,
             default_colors: false,
             history_find: false,

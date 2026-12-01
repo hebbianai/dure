@@ -277,7 +277,10 @@ fn a_draft_typed_after_a_dialog_answer_keeps_its_own_hold() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     answer_in_terminal(&mut replay);
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay.ingest_output(DONE).unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
@@ -290,7 +293,10 @@ fn a_draft_typed_after_a_dialog_answer_keeps_its_own_hold() {
     replay.ingest_output(DIALOG_OPEN).unwrap();
     answer_in_terminal(&mut replay);
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
         .record_controller_draft_edit(ControllerDraftEdit::Erased(3), ProgramStatusRead::Settled)
@@ -324,7 +330,10 @@ fn an_enter_that_submits_text_is_never_a_dialog_answer() {
     let (mut replay, _) = turn_ended();
     replay.ingest_output(DIALOG_OPEN).unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
         .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
@@ -507,15 +516,15 @@ fn a_second_enter_after_uncounted_keys_is_a_prompt() {
 /// typed text then Left or Tab, or Down then typed text, is never an answer.
 #[test]
 fn counted_text_behind_uncounted_keys_is_never_an_answer() {
-    let typed = ControllerDraftEdit::Inserted(3);
+    let typed = ControllerDraftEdit::inserted("xxx");
     for edits in [
-        [typed, ControllerDraftEdit::EditedUncounted],
-        [typed, ControllerDraftEdit::InsertedUncounted],
+        [typed.clone(), ControllerDraftEdit::EditedUncounted],
+        [typed.clone(), ControllerDraftEdit::InsertedUncounted],
         [ControllerDraftEdit::InsertedUncounted, typed],
     ] {
         let (mut replay, _) = turn_ended();
         replay.ingest_output(DIALOG_OPEN).unwrap();
-        for edit in edits {
+        for edit in edits.clone() {
             replay
                 .record_controller_draft_edit(edit, ProgramStatusRead::Settled)
                 .unwrap();

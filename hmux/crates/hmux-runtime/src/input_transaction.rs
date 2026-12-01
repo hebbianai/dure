@@ -35,6 +35,24 @@ pub(crate) enum InputAdmission {
     AttentionResponse {
         expected_attention_id: String,
     },
+    /// The person's Enter or Backspaces for the unsent draft the Host
+    /// counted, admitted only while that exact draft revision is current and
+    /// no dialog, question or approval holds the keys.
+    #[cfg(feature = "terminal-state-stream")]
+    DraftResolution {
+        expected_draft_revision: u64,
+    },
+}
+
+/// The fenced writes one writable attachment may send, as the capabilities
+/// it selected grant them. Each one that is not granted refuses rather than
+/// degrading to ordinary keys.
+#[cfg(feature = "terminal-state-stream")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct FencedInputGrants {
+    pub(crate) draft_guarded: hmux_runtime_contract::DraftGuardedInput,
+    pub(crate) attention_response: bool,
+    pub(crate) draft_resolution: bool,
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -55,15 +73,26 @@ impl InputAdmission {
         process_observed_agent_prompt: bool,
         agent_prompt_while_working: bool,
         host_provider_id: &str,
-        draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
-        attention_response_input: bool,
+        fenced: FencedInputGrants,
     ) -> Result<Self, &'static str> {
         use terminal_state_protocol::{agent_prompt_input_intent, input_intent};
+
+        if let input_intent::Intent::DraftResolution(resolution) = intent {
+            // Never degrade to ordinary keys: an unnegotiated decision is an
+            // authorization refusal, not an unfenced Enter or Backspace.
+            return if fenced.draft_resolution {
+                Ok(Self::DraftResolution {
+                    expected_draft_revision: resolution.expected_draft_revision,
+                })
+            } else {
+                Err(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY)
+            };
+        }
 
         if let input_intent::Intent::AttentionResponse(response) = intent {
             // Never degrade to ordinary keys: an unnegotiated answer is an
             // authorization refusal, not unfenced input.
-            return if attention_response_input {
+            return if fenced.attention_response {
                 Ok(Self::AttentionResponse {
                     expected_attention_id: response.expected_attention_id.clone(),
                 })
@@ -75,7 +104,10 @@ impl InputAdmission {
             // Never degrade to an ordinary write: an unnegotiated guard, or
             // keys the attachment did not negotiate, is an authorization
             // refusal, not an unguarded paste.
-            return match draft_guarded_input.missing_capability(!guarded.keys.is_empty()) {
+            return match fenced
+                .draft_guarded
+                .missing_capability(!guarded.keys.is_empty())
+            {
                 Some(capability) => Err(capability),
                 None => Ok(Self::DraftGuarded {
                     wait: Duration::from_millis(u64::from(guarded.admission_wait_ms)),
@@ -152,14 +184,17 @@ impl InputAdmission {
     /// The write an accepted Enter of this input arrived in, as far as the
     /// Host can tell. Ordinary input is unguarded: a person typing in an
     /// attached terminal, but also `hmux send-keys` and a `dure send` or
-    /// `dure enter` that skips or falls back from its draft guard. Every
-    /// admitted kind writes for a sender. An attention answer records no
-    /// submit (its keys are a write only), so it never reaches the Host as
-    /// one.
+    /// `dure enter` that skips or falls back from its draft guard. A draft
+    /// resolution is the person's own Enter on the line as it stands. Every
+    /// other admitted kind writes for a sender. An attention answer records
+    /// no submit (its keys are a write only), so it never reaches the Host
+    /// as one.
     pub(crate) fn submit_write(&self, text_before_submit: bool) -> SubmitWrite {
         match self {
             Self::Ordinary if text_before_submit => SubmitWrite::OrdinaryText,
             Self::Ordinary => SubmitWrite::OrdinaryEnter,
+            #[cfg(feature = "terminal-state-stream")]
+            Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
             #[cfg(feature = "terminal-state-stream")]
             Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
                 SubmitWrite::Admitted
@@ -173,7 +208,10 @@ impl InputAdmission {
     ) -> Option<(&hmux_host::terminal_replay::AgentPromptTarget, Duration)> {
         match self {
             Self::AgentPrompt(prompt) => Some((&prompt.target, prompt.wait)),
-            Self::Ordinary | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => None,
+            Self::Ordinary
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse { .. }
+            | Self::DraftResolution { .. } => None,
         }
     }
 
@@ -219,8 +257,10 @@ impl InputAdmission {
     /// Why this admission refuses before its first byte, read under the
     /// serialized PTY writer: a draft-guarded write finds a person's
     /// unsubmitted draft, or an open question, approval prompt or dialog that
-    /// its text would answer, or an attention response finds its attention
-    /// answered or replaced. Agent prompts recheck their own authority.
+    /// its text would answer, an attention response finds its attention
+    /// answered or replaced, or a draft resolution finds a different draft,
+    /// one the Host no longer counts, or keys a dialog would take. Agent
+    /// prompts recheck their own authority.
     /// An open prompt refuses with the draft's reason: either way the
     /// terminal's input is the person's now, and the wire keeps one stable
     /// refusal that older clients already retry.
@@ -238,15 +278,19 @@ impl InputAdmission {
                 expected_attention_id,
             } => (!host.attention_response_admitted(fence, expected_attention_id)?)
                 .then_some(OperationReceiptReason::AttentionChanged),
+            Self::DraftResolution {
+                expected_draft_revision,
+            } => (!host.draft_resolution_admitted(fence, *expected_draft_revision)?)
+                .then_some(OperationReceiptReason::DraftChanged),
             Self::Ordinary | Self::AgentPrompt(_) => None,
         })
     }
 
     /// Whether a pass of this write applies the provider's readable output
     /// before it decides: every pass before the first byte, since each one
-    /// decides again. A sender's write always does: a program draws a
-    /// dialog before it reports it, and those bytes may still sit in the
-    /// PTY. Any other write does while the Host sees a dialog
+    /// decides again. A sender's write and a draft resolution always do: a
+    /// program draws a dialog before it reports it, and those bytes may
+    /// still sit in the PTY. Any other write does while the Host sees a dialog
     /// (`terminal_dialog_open`, read only then): its keys count as that
     /// dialog's answer, which a report of rest still in the PTY would
     /// correct.
@@ -257,8 +301,10 @@ impl InputAdmission {
         terminal_dialog_open: impl FnOnce() -> bool,
     ) -> bool {
         before_first_byte
-            && (matches!(self, Self::AgentPrompt(_) | Self::DraftGuarded { .. })
-                || terminal_dialog_open())
+            && (matches!(
+                self,
+                Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::DraftResolution { .. }
+            ) || terminal_dialog_open())
     }
 
     /// What remains of the sender's Host wait after `elapsed`, for a write
@@ -278,7 +324,10 @@ impl InputAdmission {
     pub(crate) fn draft_guard_wait(&self) -> Option<Duration> {
         match self {
             Self::DraftGuarded { wait } => Some(*wait),
-            Self::Ordinary | Self::AgentPrompt(_) | Self::AttentionResponse { .. } => None,
+            Self::Ordinary
+            | Self::AgentPrompt(_)
+            | Self::AttentionResponse { .. }
+            | Self::DraftResolution { .. } => None,
         }
     }
 
@@ -309,9 +358,10 @@ impl InputAdmission {
             Self::DraftGuarded { .. } if host.input_reserved_for_person(fence)? => {
                 AgentPromptAdmission::Pending
             }
-            Self::Ordinary | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
-                AgentPromptAdmission::Eligible
-            }
+            Self::Ordinary
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse { .. }
+            | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
         })
     }
 
@@ -346,9 +396,10 @@ impl InputAdmission {
             {
                 (OperationReceiptReason::UnsubmittedDraft, None)
             }
-            Self::Ordinary | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
-                (OperationReceiptReason::HostExiting, None)
-            }
+            Self::Ordinary
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse { .. }
+            | Self::DraftResolution { .. } => (OperationReceiptReason::HostExiting, None),
         }
     }
 }

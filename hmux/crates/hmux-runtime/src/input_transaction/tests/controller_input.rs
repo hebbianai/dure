@@ -772,6 +772,11 @@ fn unsent_input_publishes_the_inbox_messages_it_holds_until_it_is_submitted() {
         .expect("the projection names the held messages");
     assert_eq!(first.count, 1);
     assert!(first.since_unix_ms >= before);
+    assert_eq!(
+        first.draft.as_ref().map(|draft| draft.preview.as_str()),
+        Some("half typed"),
+        "the person's own text is shown beside what it holds"
+    );
 
     assert_eq!(
         inbox_wake(&mut host, &mut scanner, "0123456789ab"),
@@ -785,6 +790,7 @@ fn unsent_input_publishes_the_inbox_messages_it_holds_until_it_is_submitted() {
         Some(hmux_host::local_protocol::HeldAgentPromptsProjection {
             count: 2,
             since_unix_ms: first.since_unix_ms,
+            draft: first.draft.clone(),
         })
     );
 
@@ -803,7 +809,15 @@ fn erasing_unsent_input_publishes_that_it_holds_nothing_any_more() {
         assert_eq!(outcome, HELD);
         assert!(published.unwrap().held_prompts.is_some());
 
-        assert_eq!(press(&mut host, &mut scanner, &erase), None, "{erase:?}");
+        let shorter = press(&mut host, &mut scanner, &erase)
+            .unwrap_or_else(|| panic!("{erase:?}: the shorter draft is published"))
+            .held_prompts
+            .unwrap_or_else(|| panic!("{erase:?}: one character still holds them"));
+        assert_eq!(
+            shorter.draft.map(|draft| draft.preview).as_deref(),
+            Some("a"),
+            "{erase:?}"
+        );
         let released = press(&mut host, &mut scanner, &erase)
             .unwrap_or_else(|| panic!("{erase:?}: an empty line publishes the release"));
         assert_eq!(released.held_prompts, None);

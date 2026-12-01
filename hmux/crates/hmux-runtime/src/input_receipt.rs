@@ -89,6 +89,9 @@ pub(crate) fn not_written(
         OperationReceiptReason::ProviderLimit => {
             refused(record_id, InputRefusalReason::ProviderLimit, None)
         }
+        OperationReceiptReason::DraftChanged => {
+            refused(record_id, InputRefusalReason::DraftChanged, None)
+        }
         OperationReceiptReason::ResourceLimit => {
             refused(record_id, InputRefusalReason::ResourceLimit, detail)
         }
@@ -177,6 +180,10 @@ mod tests {
             (
                 OperationReceiptReason::ProviderLimit,
                 InputRefusalReason::ProviderLimit,
+            ),
+            (
+                OperationReceiptReason::DraftChanged,
+                InputRefusalReason::DraftChanged,
             ),
         ] {
             let receipt = not_written(11, operation, None);

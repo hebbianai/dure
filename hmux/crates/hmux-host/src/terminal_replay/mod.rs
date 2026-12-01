@@ -12,6 +12,8 @@ mod command_bridge_markers;
 #[cfg(feature = "ghostty-core-proof")]
 mod composite_viewport_source;
 mod delta_retention;
+mod draft_resolution;
+mod draft_text;
 mod execution_location;
 #[cfg(feature = "ghostty-core-proof")]
 mod ghostty_core_proof;
@@ -53,6 +55,7 @@ pub use agent_runtime::{
 };
 use agent_runtime::{ControllerDraft, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
+pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
 pub use held_prompts::AgentPromptKey;
 use held_prompts::HeldAgentPrompts;
@@ -565,6 +568,10 @@ pub struct TerminalReplay {
     // submit, so a draft-guarded write can tell a person's unsubmitted text
     // from a turn that is merely awaiting its provider report.
     unsubmitted_controller_draft: ControllerDraft,
+    // Changes with every change to the draft above, so a person's decision
+    // about the draft they saw (`held_prompts.draft`) lands on that draft
+    // or nowhere. See `draft_resolution_admitted`.
+    draft_revision: u64,
     // Agent prompts that unsent input refused. Presentation-only: it never
     // admits or refuses anything itself, and the draft above releases it.
     // Once due it raises a person-wait (see `held_prompts`).
@@ -913,6 +920,7 @@ impl TerminalReplay {
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
+            draft_revision: 0,
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
@@ -966,6 +974,7 @@ impl TerminalReplay {
             recovered_presentation: None,
             pending_controller_input: PendingControllerInput::None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
+            draft_revision: 0,
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
@@ -1383,6 +1392,11 @@ impl TerminalReplay {
         &mut self,
         intent: &terminal_state_protocol::InputIntent,
     ) -> Result<Vec<u8>, TerminalReplayError> {
+        if let Some(terminal_state_protocol::input_intent::Intent::DraftResolution(resolution)) =
+            &intent.intent
+        {
+            return self.encode_draft_resolution(resolution);
+        }
         self.terminal.encode_input(intent)
     }
 

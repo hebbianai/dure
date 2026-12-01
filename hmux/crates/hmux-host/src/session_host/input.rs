@@ -219,6 +219,23 @@ impl SessionHost {
         Ok(replay.attention_response_admitted(expected_attention_id))
     }
 
+    /// Rechecks one draft resolution under the caller's serialized PTY
+    /// writer: the draft it names is current and counted, and no dialog
+    /// would take its keys.
+    pub fn draft_resolution_admitted(
+        &self,
+        expected_fence: &SessionFence,
+        expected_draft_revision: u64,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.draft_resolution_admitted(expected_draft_revision))
+    }
+
     /// Observes whether the Host should wait for provider-event startup,
     /// proceed to the serialized PTY cut, or refuse this attempt.
     pub fn agent_prompt_admission(

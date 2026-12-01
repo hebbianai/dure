@@ -14,6 +14,7 @@ message InputIntent {
     AgentPromptInputIntent agent_prompt = 16;
     DraftGuardedInputIntent draft_guarded = 17;
     AttentionResponseInputIntent attention_response = 18;
+    DraftResolutionInputIntent draft_resolution = 19;
   }
 }
 message TextInputIntent { bytes utf8 = 1; }
@@ -163,6 +164,11 @@ enum InputRefusalReason {
   // Nothing was written; the sender may retry once the limit resets or the
   // conversation continues. Only a prompt that declared the hold receives it.
   INPUT_REFUSAL_REASON_PROVIDER_LIMIT = 9;
+  // A draft resolution named a draft revision that is no longer the
+  // current one, the Host no longer counts every character of the draft, or
+  // a dialog, question or approval now holds the keys. Nothing was written;
+  // the person decides again on the current draft.
+  INPUT_REFUSAL_REASON_DRAFT_CHANGED = 10;
 }
 
 message InputFailed {
@@ -247,4 +253,26 @@ message DraftGuardedInputIntent {
 message AttentionResponseInputIntent {
   string expected_attention_id = 1;
   repeated KeyInputIntent keys = 2;
+}
+
+// The person's decision about the unsent text the Host counted at the
+// prompt (`held_prompts.draft` beside a running agent): submit it with one
+// Enter, or erase it with one Backspace per character the Host counted.
+// Each key is encoded from the terminal's current keyboard mode and written
+// as one serialized PTY transaction. The Host admits it only while the
+// draft is still the one `expected_draft_revision` names, so a decision
+// made on a stale view can neither submit nor erase other text, and a
+// submit only while no dialog, question or approval holds the keys.
+// Otherwise it refuses with INPUT_REFUSAL_REASON_DRAFT_CHANGED and nothing
+// written. Only a Host that selected terminal_draft_resolution_input_v1
+// accepts it; it is person input, never an automated sender's.
+message DraftResolutionInputIntent {
+  uint64 expected_draft_revision = 1;
+  DraftResolution resolution = 2;
+}
+
+enum DraftResolution {
+  DRAFT_RESOLUTION_UNSPECIFIED = 0;
+  DRAFT_RESOLUTION_SUBMIT = 1;
+  DRAFT_RESOLUTION_CLEAR = 2;
 }

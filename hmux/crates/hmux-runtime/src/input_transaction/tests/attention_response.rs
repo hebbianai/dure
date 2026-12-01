@@ -48,8 +48,10 @@ fn answer_admission(input: &InputIntent) -> InputAdmission {
         false,
         false,
         "claude",
-        DraftGuardedInput::Unavailable,
-        true,
+        FencedInputGrants {
+            attention_response: true,
+            ..FencedInputGrants::default()
+        },
     )
     .unwrap()
 }
@@ -208,8 +210,10 @@ fn an_answer_requires_its_negotiated_capability() {
             true,
             false,
             "claude",
-            DraftGuardedInput::TextAndKeys,
-            false,
+            FencedInputGrants {
+                draft_guarded: DraftGuardedInput::TextAndKeys,
+                ..FencedInputGrants::default()
+            },
         ),
         Err(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
     );

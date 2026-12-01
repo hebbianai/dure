@@ -4,7 +4,7 @@
 pub struct InputIntent {
     #[prost(
         oneof = "input_intent::Intent",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19"
     )]
     pub intent: ::core::option::Option<input_intent::Intent>,
 }
@@ -31,6 +31,8 @@ pub mod input_intent {
         DraftGuarded(super::DraftGuardedInputIntent),
         #[prost(message, tag = "18")]
         AttentionResponse(super::AttentionResponseInputIntent),
+        #[prost(message, tag = "19")]
+        DraftResolution(super::DraftResolutionInputIntent),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -330,6 +332,25 @@ pub struct AttentionResponseInputIntent {
     #[prost(message, repeated, tag = "2")]
     pub keys: ::prost::alloc::vec::Vec<KeyInputIntent>,
 }
+/// The person's decision about the unsent text the Host counted at the
+/// prompt (`held_prompts.draft` beside a running agent): submit it with one
+/// Enter, or erase it with one Backspace per character the Host counted.
+/// Each key is encoded from the terminal's current keyboard mode and written
+/// as one serialized PTY transaction. The Host admits it only while the
+/// draft is still the one `expected_draft_revision` names, so a decision
+/// made on a stale view can neither submit nor erase other text, and a
+/// submit only while no dialog, question or approval holds the keys.
+/// Otherwise it refuses with INPUT_REFUSAL_REASON_DRAFT_CHANGED and nothing
+/// written. Only a Host that selected terminal_draft_resolution_input_v1
+/// accepts it; it is person input, never an automated sender's.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct DraftResolutionInputIntent {
+    #[prost(uint64, tag = "1")]
+    pub expected_draft_revision: u64,
+    #[prost(enumeration = "DraftResolution", tag = "2")]
+    pub resolution: i32,
+}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum PointerKind {
@@ -387,6 +408,11 @@ pub enum InputRefusalReason {
     /// Nothing was written; the sender may retry once the limit resets or the
     /// conversation continues. Only a prompt that declared the hold receives it.
     ProviderLimit = 9,
+    /// A draft resolution named a draft revision that is no longer the
+    /// current one, the Host no longer counts every character of the draft, or
+    /// a dialog, question or approval now holds the keys. Nothing was written;
+    /// the person decides again on the current draft.
+    DraftChanged = 10,
 }
 impl InputRefusalReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -405,6 +431,7 @@ impl InputRefusalReason {
             Self::UnsubmittedDraft => "INPUT_REFUSAL_REASON_UNSUBMITTED_DRAFT",
             Self::AttentionChanged => "INPUT_REFUSAL_REASON_ATTENTION_CHANGED",
             Self::ProviderLimit => "INPUT_REFUSAL_REASON_PROVIDER_LIMIT",
+            Self::DraftChanged => "INPUT_REFUSAL_REASON_DRAFT_CHANGED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -420,6 +447,7 @@ impl InputRefusalReason {
             "INPUT_REFUSAL_REASON_UNSUBMITTED_DRAFT" => Some(Self::UnsubmittedDraft),
             "INPUT_REFUSAL_REASON_ATTENTION_CHANGED" => Some(Self::AttentionChanged),
             "INPUT_REFUSAL_REASON_PROVIDER_LIMIT" => Some(Self::ProviderLimit),
+            "INPUT_REFUSAL_REASON_DRAFT_CHANGED" => Some(Self::DraftChanged),
             _ => None,
         }
     }
@@ -529,6 +557,35 @@ impl ResizeFailureReason {
             "RESIZE_FAILURE_REASON_PLATFORM_RESIZE_FAILED" => Some(Self::PlatformResizeFailed),
             "RESIZE_FAILURE_REASON_RESOURCE_LIMIT" => Some(Self::ResourceLimit),
             "RESIZE_FAILURE_REASON_HOST_EXITING" => Some(Self::HostExiting),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum DraftResolution {
+    Unspecified = 0,
+    Submit = 1,
+    Clear = 2,
+}
+impl DraftResolution {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "DRAFT_RESOLUTION_UNSPECIFIED",
+            Self::Submit => "DRAFT_RESOLUTION_SUBMIT",
+            Self::Clear => "DRAFT_RESOLUTION_CLEAR",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "DRAFT_RESOLUTION_UNSPECIFIED" => Some(Self::Unspecified),
+            "DRAFT_RESOLUTION_SUBMIT" => Some(Self::Submit),
+            "DRAFT_RESOLUTION_CLEAR" => Some(Self::Clear),
             _ => None,
         }
     }
