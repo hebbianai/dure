@@ -1,3 +1,4 @@
+use clap::{Args, Subcommand};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -242,6 +243,40 @@ struct SourceStatus {
     observed_at_ms: u64,
     source_age_ms: u64,
     reason_code: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum RuntimeCommand {
+    /// Emit a bounded aggregate from Hmux discovery and observer probes.
+    Status(RuntimeStatusArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct RuntimeStatusArgs {
+    /// Override the census-sized wall-clock budget shared by all Host probes.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(0..=10_000))]
+    pub(crate) probe_budget_ms: Option<u64>,
+}
+
+pub(crate) fn execute(
+    command: RuntimeCommand,
+    catalog: Result<LocalSessionCatalog, ClientError>,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let RuntimeCommand::Status(args) = command;
+    let status = collect(
+        catalog,
+        args.probe_budget_ms.map(Duration::from_millis),
+        env!("CARGO_PKG_VERSION"),
+        crate::CLI_BUILD_ID,
+        crate::capabilities::CLI_CAPABILITIES,
+    );
+    if json {
+        cli_println!("{}", serde_json::to_string(&status)?)?;
+    } else {
+        cli_print!("{}", render(&status))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn collect(
@@ -1062,6 +1097,39 @@ fn resource_pressure(observed_at_ms: u64) -> ResourcePressure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn parses_bounded_runtime_status() {
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "runtime",
+            "status",
+            "--probe-budget-ms",
+            "200",
+            "--json",
+        ])
+        .unwrap();
+        let Command::Runtime {
+            command: RuntimeCommand::Status(args),
+        } = cli.command
+        else {
+            panic!("expected runtime status")
+        };
+        assert_eq!(args.probe_budget_ms, Some(200));
+        assert!(cli.json);
+
+        let cli = Cli::try_parse_from(["hmux", "runtime", "status"]).unwrap();
+        let Command::Runtime {
+            command: RuntimeCommand::Status(args),
+        } = cli.command
+        else {
+            panic!("expected runtime status")
+        };
+        assert_eq!(args.probe_budget_ms, None);
+    }
+
     use hmux_client::{ProcessDescriptor, ProtocolVersion, VersionRange};
 
     const CAPABILITIES: &[&str] = &[RUNTIME_STATUS_CAPABILITY];
