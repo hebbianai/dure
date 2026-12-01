@@ -66,11 +66,20 @@ const releaseChip = () =>
 const tooltip = () =>
 	document.querySelector<HTMLElement>('[data-slot="tooltip-content"]');
 
-/** The QA window never takes focus, so hover and focus never reach the
- * chip; a focus event opens its tooltip as keyboard focus would. */
+/** Tab moves focus to the chip, which opens its tooltip. The QA window takes
+ * no focus of its own, so when focus() fires no focus event the probe
+ * delivers the one a focused window would. */
 function openTooltip(chip: HTMLElement) {
-	if (!tooltip())
+	if (chip.getAttribute("data-state")?.endsWith("open")) return;
+	const key = (type: string) =>
+		document.body.dispatchEvent(
+			new KeyboardEvent(type, { key: "Tab", bubbles: true, cancelable: true }),
+		);
+	key("keydown");
+	chip.focus();
+	if (!chip.getAttribute("data-state")?.endsWith("open"))
 		chip.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+	key("keyup");
 }
 
 /** Ask the app's watch for a pass now instead of at its next minute. */
