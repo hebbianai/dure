@@ -27,8 +27,9 @@ export const MAX_WAIT_MS = 90 * 60_000;
 // Holds last tens of minutes on a busy day, and each waiting job spends up to
 // three requests per check, so it checks rarely.
 export const RECHECK_MS = 5 * 60_000;
-// GITHUB_TOKEN has 1,000 requests per hour for the whole repository. Below this
-// many, pull requests stop waiting and leave the rest to push and release runs.
+// Every workflow run of the repository shares GITHUB_TOKEN's hourly API budget
+// (5,000 requests here). Below this many, pull requests stop waiting and leave
+// the rest to push and release runs.
 export const API_RESERVE = 300;
 
 const isHostedMacos = (job) =>
