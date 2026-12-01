@@ -67,18 +67,6 @@ sha2.workspace = true
 terminal-core-ghostty = { path = "../terminal-core-ghostty", optional = true, default-features = false }
 terminal-state-protocol = { path = "../terminal-state-protocol", optional = true }
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Pipes",
-    "Win32_System_SystemServices",
-    "Win32_System_Threading",
-] }
-
 [dev-dependencies]
 # Test runs build the session host, so `cargo test -p hmux-host` exercises it
 # while every consumer's build stays core-free.

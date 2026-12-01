@@ -1,4 +1,5 @@
 import type { TerminalDecodeDiagnostic } from "./protocol/terminalStateLimits";
+import type { HeldDraft } from "@/lib/agents/heldPrompts";
 import type {
 	HmuxAgentIdentity,
 	HmuxAgentRuntimeState,
@@ -23,6 +24,9 @@ export type StructuredTerminalAdapterRecord =
 	| {
 			readonly kind: "agent_runtime_state";
 			readonly state: HmuxAgentRuntimeState;
+			/** The unsent text that holds the agent's prompts, beside the state
+			 * the store keeps rather than in it. */
+			readonly heldDraft?: HeldDraft;
 	  }
 	| {
 			readonly kind: "provider_conversation_identity";

@@ -38,7 +38,6 @@ const PRESENTATION_HANDOFF_MAX_BYTES: usize = PRESENTATION_CHECKPOINT_MAX_BYTES;
 const LIFETIME_LOCK_FILE_NAME: &str = "lifetime.lock";
 const RETIRED_DIRECTORY_NAME: &str = "retired";
 const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
-const MAX_CURRENT_MANIFEST_OPEN_ATTEMPTS: usize = 3;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "session-host")]
@@ -1149,7 +1148,7 @@ pub(super) fn read_current_manifest_at(
     path: &Path,
     limits: &ManifestLimits,
 ) -> Result<DiscoveryManifest, DiscoveryError> {
-    let file = retry_current_manifest_open(|| private_storage::open_existing_file(path))?;
+    let file = private_storage::open_current_file(path)?;
     read_manifest_file(path, limits, file)
 }
 
@@ -1175,25 +1174,6 @@ fn read_manifest_file(
         .map_err(DiscoveryError::Serialization)?;
     manifest.validate(limits)?;
     Ok(manifest)
-}
-
-fn retry_current_manifest_open<T>(
-    mut open: impl FnMut() -> Result<T, DiscoveryError>,
-) -> Result<T, DiscoveryError> {
-    // Atomic publication can replace the entry while a reader opens it. Unix
-    // observes an identity change; ReplaceFileW briefly exposes its documented
-    // exclusive replacement handle. Retry only those platform-owned races.
-    for attempt in 1..=MAX_CURRENT_MANIFEST_OPEN_ATTEMPTS {
-        let result = open();
-        let replacement_race = result
-            .as_ref()
-            .is_err_and(private_storage::is_atomic_replacement_open_error);
-        if !replacement_race || attempt == MAX_CURRENT_MANIFEST_OPEN_ATTEMPTS {
-            return result;
-        }
-        std::thread::yield_now();
-    }
-    unreachable!("manifest open attempt range is non-empty")
 }
 
 #[derive(Debug)]

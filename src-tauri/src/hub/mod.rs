@@ -11,6 +11,7 @@
 
 pub mod agent_chat;
 pub mod agent_setting;
+mod attach;
 mod autostart;
 pub mod push;
 pub mod catalog;
@@ -28,6 +29,7 @@ mod screen;
 pub mod layout;
 pub mod commands;
 pub mod devices;
+mod dispatch;
 pub mod identity;
 pub mod listener;
 pub mod pairing;

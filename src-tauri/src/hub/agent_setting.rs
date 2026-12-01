@@ -13,6 +13,7 @@
 //! Only that the request names an agent. Whether this desktop has that agent
 //! is the screen's to say.
 
+use super::roundtrip::{deliver_or, Deliver};
 use dure_hub_protocol::agent_setting::{AgentSetting, AgentSettingRefusal, HubAgentSettingResult};
 use serde::Serialize;
 use std::time::Duration;
@@ -26,9 +27,7 @@ pub struct AgentSettingRequest {
 }
 
 /// The side that owns the Agent record — the desktop screen.
-pub trait AgentSettingSink: Send + Sync {
-    fn deliver(&self, request: AgentSettingRequest) -> HubAgentSettingResult;
-}
+pub type AgentSettingSink = dyn Deliver<AgentSettingRequest, HubAgentSettingResult>;
 
 /// Round trips still waiting for the screen. The rules are [`super::roundtrip`]'s.
 pub type PendingAgentSetting = super::roundtrip::PendingRoundTrips<HubAgentSettingResult>;
@@ -60,7 +59,7 @@ impl super::roundtrip::RoundTrip for HubAgentSettingResult {
 
 /// Change the setting, once the request names an agent.
 pub fn answer(
-    sink: Option<&dyn AgentSettingSink>,
+    sink: Option<&AgentSettingSink>,
     agent_id: String,
     setting: AgentSetting,
 ) -> HubAgentSettingResult {
@@ -70,13 +69,12 @@ pub fn answer(
             AgentSettingRefusal::InvalidRequest,
         );
     }
-    match sink {
-        Some(sink) => sink.deliver(AgentSettingRequest { agent_id, setting }),
-        None => HubAgentSettingResult::refused(
+    deliver_or(sink, AgentSettingRequest { agent_id, setting }, |_| {
+        HubAgentSettingResult::refused(
             "This desktop cannot change agent settings",
             AgentSettingRefusal::ScreenUnreachable,
-        ),
-    }
+        )
+    })
 }
 
 #[cfg(test)]
@@ -87,7 +85,7 @@ mod tests {
     #[derive(Default)]
     struct Recorder(Mutex<Vec<serde_json::Value>>);
 
-    impl AgentSettingSink for Recorder {
+    impl Deliver<AgentSettingRequest, HubAgentSettingResult> for Recorder {
         fn deliver(&self, request: AgentSettingRequest) -> HubAgentSettingResult {
             self.0
                 .lock()
@@ -136,80 +134,20 @@ mod tests {
         assert_eq!(result.code, Some(AgentSettingRefusal::ScreenUnreachable));
     }
 
-    struct NoSessions;
-
-    impl crate::hub::server::CatalogSource for NoSessions {
-        fn catalog(&self) -> dure_hub_protocol::HubCatalog {
-            dure_hub_protocol::HubCatalog {
-                hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
-                sessions: Vec::new(),
-                unreachable: Vec::new(),
-                layout: None,
-                chat_sessions: Vec::new(),
-                push_registration: None,
-            }
-        }
-    }
-
     /// A paired phone's greeting reaches the screen's side and its answer
     /// comes back framed, the path `mobile/src-tauri` reads.
     #[test]
     fn a_paired_phone_hears_whether_its_setting_was_applied() {
-        use std::io::Write as _;
-        use std::sync::Arc;
+        let screen = std::sync::Arc::new(Recorder::default());
+        let hub = crate::hub::test_hub::TestHub::start(|services| {
+            services.changing_agent_settings(screen.clone())
+        });
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(crate::hub::devices::DeviceRegistry::new(root.path()));
-        let token = registry.register("test phone".into()).unwrap().token;
-        let screen = Arc::new(Recorder::default());
-        let server = crate::hub::server::HubServer::default();
-        let port = server
-            .start_with_gateway(
-                "127.0.0.1",
-                0,
-                &certificate,
-                registry,
-                crate::hub::server::HubServices::catalog_only(Arc::new(NoSessions))
-                    .changing_agent_settings(screen.clone()),
-            )
-            .unwrap()
-            .port
-            .unwrap();
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(rustls::pki_types::CertificateDer::from(certificate.der))
-            .unwrap();
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let mut tls = rustls::StreamOwned::new(
-            rustls::ClientConnection::new(
-                Arc::new(config),
-                "hebbian-hub.local".try_into().unwrap(),
-            )
-            .unwrap(),
-            socket,
-        );
-
-        let greeting = dure_hub_protocol::hello::encode_hello_for(
-            &token,
-            dure_hub_protocol::hello::HubRequest::SetAgentSettingV1 {
-                agent_id: "agent-1".to_string(),
-                setting: MUTE,
-            },
-        )
-        .unwrap();
-        tls.write_all(&greeting).unwrap();
-        tls.flush().unwrap();
-        dure_hub_protocol::hello::read_ack(&mut tls).unwrap();
-        let result = dure_hub_protocol::agent_setting::read(&mut tls).unwrap();
-        server.stop();
+        let mut stream = hub.ask(dure_hub_protocol::hello::HubRequest::SetAgentSettingV1 {
+            agent_id: "agent-1".to_string(),
+            setting: MUTE,
+        });
+        let result = dure_hub_protocol::agent_setting::read(&mut stream).unwrap();
 
         assert!(result.applied);
         assert_eq!(screen.0.lock().unwrap().len(), 1);

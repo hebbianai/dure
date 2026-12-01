@@ -1,5 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import {
+	DraftResolution,
+	DraftResolutionInputIntentSchema,
 	FocusInputIntentSchema,
 	type InputIntent,
 	InputIntentSchema,
@@ -116,6 +118,33 @@ export function encodeTerminalKeyIntent(
 					code: event.code,
 					modifiers,
 					repeat: event.repeat,
+				}),
+			},
+		}),
+	);
+}
+
+/** The person's decision about the unsent text the Host counted, fenced on
+ * the draft revision they saw: one Enter, or one Backspace per counted
+ * character, written by the Host only while that exact draft stands. */
+export function encodeTerminalDraftResolutionIntent(
+	recordId: bigint,
+	fence: TerminalInputFence,
+	revision: bigint,
+	resolution: "submit" | "clear",
+): Uint8Array {
+	return encodeIntent(
+		recordId,
+		fence,
+		create(InputIntentSchema, {
+			intent: {
+				case: "draftResolution",
+				value: create(DraftResolutionInputIntentSchema, {
+					expectedDraftRevision: revision,
+					resolution:
+						resolution === "submit"
+							? DraftResolution.SUBMIT
+							: DraftResolution.CLEAR,
 				}),
 			},
 		}),

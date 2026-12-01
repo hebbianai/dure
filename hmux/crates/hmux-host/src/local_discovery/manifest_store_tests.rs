@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(unix)]
+use crate::local_discovery::SecurityViolation;
 use crate::local_discovery::{
     ClaimLinkage, ExitedManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
-    ManifestCommon, ManifestValidationError, SecurityViolation, SessionClass, SessionLookupKey,
+    ManifestCommon, ManifestValidationError, SessionClass, SessionLookupKey,
     SessionRetirementPolicy, StaleDiscoveryReason,
 };
 use crate::local_protocol::{
@@ -2503,6 +2505,7 @@ fn concurrent_registration_creators_cannot_overshoot_capacity() {
 
 #[path = "manifest_store_tests/creation_lookup.rs"]
 mod creation_lookup;
+#[cfg(windows)]
 #[path = "manifest_publication_tests.rs"]
 mod publication;
 
