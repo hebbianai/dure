@@ -15,6 +15,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { cn } from "@/lib/utils";
+import { requestHeldDraftReview } from "@/lib/workspace/pane/paneHeldDraft";
 
 const STATUS_LABEL: Record<
 	Exclude<AgentRowStatus["kind"], "held_prompts">,
@@ -193,8 +194,14 @@ export function AgentRow({
 	const path = row.path?.join(" › ");
 	const managed = row.managed ? agentRowManagedText(row.managed) : undefined;
 	const activity = row.activity ? activityText(row.activity) : undefined;
+	// A row that says unsent text holds messages opens them in the agent's
+	// pane: the text and the Send and Clear actions are there.
 	const select = onSelect
-		? (event: MouseEvent<HTMLButtonElement>) => onSelect(row.agentId, event)
+		? (event: MouseEvent<HTMLButtonElement>) => {
+				if (row.status?.kind === "held_prompts")
+					requestHeldDraftReview(row.agentId);
+				onSelect(row.agentId, event);
+			}
 		: undefined;
 	const dot = <ActivityDot activity={row.dot.state} unread={row.dot.unread} />;
 

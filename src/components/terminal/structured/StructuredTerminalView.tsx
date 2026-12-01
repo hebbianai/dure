@@ -226,8 +226,10 @@ export function StructuredTerminalView({
 		quickCommandReceiptObserverRef,
 		inputLatencyReceiptObserverRef,
 		inputLatencyFrameObserverRef,
+		heldDraftObserverRef,
 		onInputReceipt,
 		onViewportFrameReceived,
+		onHeldDraft,
 	} = useStructuredTerminalReceiptObservers(publishPaneHealth);
 	const onLargeViewReturnPrepared = useCallback(() => {
 		terminalProbe?.onLargeViewReturnPrepared?.();
@@ -260,6 +262,7 @@ export function StructuredTerminalView({
 		onEvent: onTerminalEvent,
 		onProviderConversationIdentity,
 		onWorkingDirectory,
+		onHeldDraft,
 		onInputReceipt,
 		onViewportFrameReceived,
 		onPaneConnectionState: (state, reason) =>
@@ -431,6 +434,7 @@ export function StructuredTerminalView({
 		inputReady,
 		observerIdRef,
 		receiptObserverRef: quickCommandReceiptObserverRef,
+		heldDraftObserverRef,
 		readLatestCompleteFrame,
 		sendUserInput: sendUserInput,
 		focus: structuredTextInput.focusPaneInput,

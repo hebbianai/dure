@@ -554,7 +554,8 @@ impl TerminalSurfaceAttachment {
                 .with_terminal_input_intents()
                 .with_terminal_default_colors()
                 .with_terminal_draft_guarded_keys_input()
-                .with_terminal_attention_response_input(),
+                .with_terminal_attention_response_input()
+                .with_terminal_draft_resolution_input(),
         }
     }
 

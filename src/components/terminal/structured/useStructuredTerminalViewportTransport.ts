@@ -74,6 +74,7 @@ export function useStructuredTerminalViewportTransport({
 	onSessionMetadata,
 	onProviderConversationIdentity,
 	onWorkingDirectory,
+	onHeldDraft,
 	onInputReceipt,
 	onViewportFrameReceived,
 	onPaneConnectionState,
@@ -142,6 +143,7 @@ export function useStructuredTerminalViewportTransport({
 		onProviderConversationIdentity,
 	);
 	const onWorkingDirectoryRef = useRef(onWorkingDirectory);
+	const onHeldDraftRef = useRef(onHeldDraft);
 	const callbacksRef = useRef({
 		onInputReceipt,
 		onViewportFrameReceived,
@@ -157,6 +159,7 @@ export function useStructuredTerminalViewportTransport({
 	onSessionMetadataRef.current = onSessionMetadata;
 	onProviderConversationIdentityRef.current = onProviderConversationIdentity;
 	onWorkingDirectoryRef.current = onWorkingDirectory;
+	onHeldDraftRef.current = onHeldDraft;
 	callbacksRef.current = {
 		onInputReceipt,
 		onViewportFrameReceived,
@@ -664,8 +667,10 @@ export function useStructuredTerminalViewportTransport({
 						state.setSessionAgentPin(sessionId, null);
 						state.setSessionAgent(sessionId, identity.agent);
 					},
-					agentRuntimeState: (_sessionId, state) =>
-						runtimeObservation.publish(state),
+					agentRuntimeState: (_sessionId, state, heldDraft) => {
+						runtimeObservation.publish(state);
+						onHeldDraftRef.current?.(heldDraft);
+					},
 					workingDirectory: (sessionId, workingDirectory) => {
 						useStore.getState().setSessionCwd(sessionId, workingDirectory.path);
 						onWorkingDirectoryRef.current?.(workingDirectory, binding);

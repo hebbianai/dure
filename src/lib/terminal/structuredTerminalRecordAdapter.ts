@@ -1,6 +1,6 @@
 import { parseAgentProgress } from "@/lib/agents/agentProgress";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
-import { parseHeldPrompts } from "@/lib/agents/heldPrompts";
+import { parseHeldDraft, parseHeldPrompts } from "@/lib/agents/heldPrompts";
 import { parseInputReason } from "@/lib/agents/inputReason";
 import { parseStartupGate } from "@/lib/agents/startupGate";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
@@ -332,9 +332,14 @@ function validateAdapterRecord(
 		};
 	}
 	if (value.kind === "agent_runtime_state") {
+		const state = validateAgentRuntimeState(value.state);
+		const heldDraft = state.heldPrompts
+			? parseHeldDraft(value.heldDraft)
+			: undefined;
 		return {
 			kind: "agent_runtime_state",
-			state: validateAgentRuntimeState(value.state),
+			state,
+			...(heldDraft ? { heldDraft } : {}),
 		};
 	}
 	if (value.kind === "working_directory") {

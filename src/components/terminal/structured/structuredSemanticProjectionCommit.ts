@@ -1,3 +1,4 @@
+import type { HeldDraft } from "@/lib/agents/heldPrompts";
 import {
 	applyStructuredAgentProjection,
 	type StructuredAgentRuntimeAttachmentFence,
@@ -13,7 +14,12 @@ import type { StructuredTerminalAdapterRecord } from "@/lib/terminal/structuredT
  * fence logic stays testable without a live attachment. */
 export interface SemanticProjectionCommits {
 	agentIdentity: (sessionId: string, identity: HmuxAgentIdentity) => void;
-	agentRuntimeState: (sessionId: string, state: HmuxAgentRuntimeState) => void;
+	/** `heldDraft` stays with the pane: the store keeps the state alone. */
+	agentRuntimeState: (
+		sessionId: string,
+		state: HmuxAgentRuntimeState,
+		heldDraft: HeldDraft | undefined,
+	) => void;
 	workingDirectory: (
 		sessionId: string,
 		workingDirectory: HmuxWorkingDirectory,
@@ -54,10 +60,8 @@ export function applySemanticProjectionRecord(input: {
 		return install(record.identity, "agent identity", commits.agentIdentity);
 	}
 	if (record.kind === "agent_runtime_state") {
-		return install(
-			record.state,
-			"agent runtime state",
-			commits.agentRuntimeState,
+		return install(record.state, "agent runtime state", (sessionId, state) =>
+			commits.agentRuntimeState(sessionId, state, record.heldDraft),
 		);
 	}
 	if (record.kind === "working_directory") {

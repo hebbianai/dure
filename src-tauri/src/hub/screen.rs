@@ -18,18 +18,7 @@
 //! "no screen heard it, so answer at once" in several places, and a copy that
 //! forgot it would show on no screen: the phone would only wait.
 
-use super::agent_setting::{AgentSettingRequest, AgentSettingSink};
-use super::file_diff::{FileDiffRequest, FileDiffSink};
-use super::git_status::{GitStatusRequest, GitStatusSink};
-use super::roundtrip::{PendingRoundTrips, RoundTrip};
-use super::session_account::{SessionAccountRequest, SessionAccountSink};
-use super::session_file::{SessionFileRequest, SessionFileSink};
-use super::start_agent::{StartAgentRequest, StartAgentSink};
-use dure_hub_protocol::agent_setting::HubAgentSettingResult;
-use dure_hub_protocol::session_account::HubSessionAccountResult;
-use dure_hub_protocol::session_file::SessionFileResult;
-use dure_hub_protocol::start_agent::HubStartAgentResult;
-use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
+use super::roundtrip::{Deliver, PendingRoundTrips, RoundTrip};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
@@ -91,38 +80,9 @@ impl<T: RoundTrip, R: Runtime> ScreenRoundTrip<T, R> {
     }
 }
 
-impl GitStatusSink for ScreenRoundTrip<HubGitStatusResult> {
-    fn deliver(&self, request: GitStatusRequest) -> HubGitStatusResult {
-        self.ask(request)
-    }
-}
-
-impl StartAgentSink for ScreenRoundTrip<HubStartAgentResult> {
-    fn deliver(&self, request: StartAgentRequest) -> HubStartAgentResult {
-        self.ask(request)
-    }
-}
-
-impl FileDiffSink for ScreenRoundTrip<HubFileDiffResult> {
-    fn deliver(&self, request: FileDiffRequest) -> HubFileDiffResult {
-        self.ask(request)
-    }
-}
-
-impl SessionFileSink for ScreenRoundTrip<SessionFileResult> {
-    fn deliver(&self, request: SessionFileRequest) -> SessionFileResult {
-        self.ask(request)
-    }
-}
-
-impl SessionAccountSink for ScreenRoundTrip<HubSessionAccountResult> {
-    fn deliver(&self, request: SessionAccountRequest) -> HubSessionAccountResult {
-        self.ask(request)
-    }
-}
-
-impl AgentSettingSink for ScreenRoundTrip<HubAgentSettingResult> {
-    fn deliver(&self, request: AgentSettingRequest) -> HubAgentSettingResult {
+/// Every kind reaches the screen the same way; what differs is in `T`.
+impl<Q: Serialize + Clone, T: RoundTrip + Send> Deliver<Q, T> for ScreenRoundTrip<T> {
+    fn deliver(&self, request: Q) -> T {
         self.ask(request)
     }
 }
@@ -130,6 +90,11 @@ impl AgentSettingSink for ScreenRoundTrip<HubAgentSettingResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::agent_setting::HubAgentSettingResult;
+    use dure_hub_protocol::session_account::HubSessionAccountResult;
+    use dure_hub_protocol::session_file::SessionFileResult;
+    use dure_hub_protocol::start_agent::HubStartAgentResult;
+    use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
     use std::fmt::Debug;
     use std::time::{Duration, Instant};
     use tauri::Listener as _;

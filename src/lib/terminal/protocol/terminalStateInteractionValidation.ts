@@ -1,5 +1,6 @@
 import {
 	ClipboardFormat,
+	DraftResolution,
 	InputFailureReason,
 	type InputIntent,
 	type InputReceipt,
@@ -166,6 +167,21 @@ export function validateTerminalInputIntent(intent: InputIntent): void {
 			return;
 		case "focus":
 			return;
+		case "draftResolution":
+			validateUint64(
+				intent.intent.value.expectedDraftRevision,
+				"draft resolution revision is not a uint64",
+			);
+			if (intent.intent.value.expectedDraftRevision === 0n) {
+				fail("draft resolution revision must be nonzero");
+			}
+			if (
+				intent.intent.value.resolution !== DraftResolution.SUBMIT &&
+				intent.intent.value.resolution !== DraftResolution.CLEAR
+			) {
+				fail("draft resolution is unspecified or unknown");
+			}
+			return;
 		case "resize":
 			validateUint32(
 				intent.intent.value.columns,
@@ -274,6 +290,8 @@ export function validateTerminalInputReceipt(receipt: InputReceipt): void {
 					InputRefusalReason.RESOURCE_LIMIT,
 					InputRefusalReason.HOST_EXITING,
 					InputRefusalReason.AGENT_RUNTIME_CHANGED,
+					// The person's Send or Clear met a draft or dialog that changed.
+					InputRefusalReason.DRAFT_CHANGED,
 				],
 				"input refusal reason is invalid",
 			);

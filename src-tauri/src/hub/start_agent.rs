@@ -14,6 +14,7 @@
 //! 것과 사람이 한 번 더 누른 것을 갈라야 한다. 그 이름이 `action_id` 이고, 그것을
 //! 짓는 쪽은 폰이다 — 누름은 폰에서 일어난 사건이라 다른 쪽은 이름 지을 수 없다.
 
+use super::roundtrip::{deliver_or, Deliver};
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use serde::Serialize;
 
@@ -36,8 +37,16 @@ pub struct StartAgentRequest {
 }
 
 /// 에이전트를 띄워 줄 수 있는 쪽에게 넘기고, 결과를 기다리는 길.
-pub trait StartAgentSink: Send + Sync {
-    fn deliver(&self, request: StartAgentRequest) -> HubStartAgentResult;
+pub type StartAgentSink = dyn Deliver<StartAgentRequest, HubStartAgentResult>;
+
+/// 띄우는 것은 화면이다 — 저널과 스폰 사가가 거기 있다(모듈 머리말).
+pub fn answer(sink: Option<&StartAgentSink>, request: StartAgentRequest) -> HubStartAgentResult {
+    deliver_or(sink, request, |_| {
+        HubStartAgentResult::refused_with_code(
+            "This desktop cannot launch agents",
+            "screen_unreachable",
+        )
+    })
 }
 
 /// 아직 화면의 답을 기다리는 왕복들. 규칙은 [`super::roundtrip`] 한 벌이다.

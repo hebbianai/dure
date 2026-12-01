@@ -460,6 +460,89 @@ describe("structured terminal record carrier", () => {
 		]);
 	});
 
+	it("carries the unsent text beside the state, only while it holds messages", async () => {
+		const runtimeState = (
+			revision: string,
+			heldPrompts: unknown,
+			heldDraft: unknown,
+		) =>
+			new TextEncoder().encode(
+				JSON.stringify({
+					kind: "agent_runtime_state",
+					state: {
+						terminalEpoch: "terminal-1",
+						revision,
+						observedThroughOutputSeq: "1",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "none",
+						source: "provider_event",
+						turnCompletedCount: "0",
+						heldPrompts,
+					},
+					heldDraft,
+				}),
+			);
+		const held = { count: 6, sinceUnixMs: 1_700_000_000_000 };
+		const draft = { revision: "12", preview: "fix the flaky test" };
+		mocks.attachLocal.mockImplementation(
+			(request: { onRecord(record: ArrayBuffer): void }) => {
+				for (const record of [
+					runtimeState("7", held, draft),
+					runtimeState("8", undefined, draft),
+					runtimeState("9", held, { revision: "0", preview: "x" }),
+					runtimeState("10", held, { revision: "12", preview: "" }),
+					runtimeState("11", held, {
+						revision: "12",
+						preview: "x".repeat(202),
+					}),
+					runtimeState("12", held, { revision: 12, preview: "x" }),
+				]) {
+					request.onRecord(record.buffer as ArrayBuffer);
+				}
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 6 });
+			},
+		);
+
+		const attached = await attachStructuredTerminalRecords({
+			observerId: "observer-a",
+			surfaceId: "surface-a",
+			binding: hmuxStandaloneBinding("session-a", "workspace-a"),
+			sshHosts: [],
+		});
+
+		const records = attached
+			.startDelivery()
+			.map((delivered) =>
+				delivered.kind === "adapter" &&
+				delivered.record.kind === "agent_runtime_state"
+					? delivered.record
+					: undefined,
+			);
+		expect(records.map((record) => record?.state.revision)).toEqual([
+			"7",
+			"8",
+			"9",
+			"10",
+			"11",
+			"12",
+		]);
+		expect(records.map((record) => record?.heldDraft)).toEqual([
+			{ revision: 12n, preview: "fix the flaky test" },
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+		]);
+		expect(
+			JSON.stringify(records[0]?.state, (_key, value) =>
+				typeof value === "bigint" ? value.toString() : value,
+			),
+			"the state the store keeps never carries the text",
+		).not.toContain("flaky");
+	});
+
 	it("carries the Host's own input reasons only beside input it waits on", async () => {
 		const held = { count: 5, sinceUnixMs: 1_700_000_000_000 };
 		const runtimeState = (

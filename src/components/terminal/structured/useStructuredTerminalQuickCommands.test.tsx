@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	type InputReceipt,
 	InputReceiptSchema,
+	InputRefusalReason,
+	InputRefusedSchema,
 	InputWrittenToPtySchema,
 } from "@/contracts/terminalStateProtocol";
 import {
@@ -16,6 +18,7 @@ import {
 	invokePaneAction,
 	registerPaneActions,
 } from "@/lib/workspace/pane/paneActionRegistry";
+import { readPaneHeldDraft } from "@/lib/workspace/pane/paneHeldDraft";
 import { capturePaneQuickCommandTarget } from "@/lib/workspace/pane/paneQuickCommandTarget";
 import { useStructuredTerminalQuickCommands } from "./useStructuredTerminalQuickCommands";
 
@@ -55,6 +58,7 @@ describe("ordinary terminal pane input", () => {
 				inputReady: true,
 				observerIdRef: { current: "attachment-original" },
 				receiptObserverRef,
+				heldDraftObserverRef: { current: undefined },
 				readLatestCompleteFrame: () => null,
 				sendUserInput,
 				focus: vi.fn(),
@@ -138,6 +142,7 @@ describe("ordinary terminal pane input", () => {
 				receiptObserverRef: {
 					current: undefined as ((receipt: InputReceipt) => void) | undefined,
 				},
+				heldDraftObserverRef: { current: undefined },
 				readLatestCompleteFrame: () => null,
 				sendUserInput: vi.fn(() => ++recordId),
 				focus: vi.fn(() => terminal.focus()),
@@ -222,4 +227,128 @@ describe("ordinary terminal pane input", () => {
 			}
 		},
 	);
+});
+
+describe("the unsent text that holds the agent's messages", () => {
+	const written = (recordId: bigint) =>
+		create(InputReceiptSchema, {
+			inReplyToRecordId: recordId,
+			outcome: { case: "writtenToPty", value: create(InputWrittenToPtySchema) },
+		});
+	const refused = (recordId: bigint, reason: InputRefusalReason) =>
+		create(InputReceiptSchema, {
+			inReplyToRecordId: recordId,
+			outcome: {
+				case: "refused",
+				value: create(InputRefusedSchema, { reason }),
+			},
+		});
+
+	it("is published for the pane and decided on its own receipt", async () => {
+		const surfaceId = "main:space:agent-held";
+		let recordId = 70n;
+		const options = {
+			paneId: "agent-held",
+			surfaceId,
+			attachmentId: "attachment-1",
+			terminalEpoch: "terminal-1",
+			inputReady: true,
+			observerIdRef: { current: "attachment-1" },
+			receiptObserverRef: {
+				current: undefined as ((receipt: InputReceipt) => void) | undefined,
+			},
+			heldDraftObserverRef: {
+				current: undefined as
+					| ((draft: { revision: bigint; preview: string } | undefined) => void)
+					| undefined,
+			},
+			readLatestCompleteFrame: () => null,
+			sendUserInput: vi.fn(() => ++recordId),
+			focus: vi.fn(),
+		};
+		const view = renderHook(() => useStructuredTerminalQuickCommands(options));
+		try {
+			act(() =>
+				options.heldDraftObserverRef.current?.({
+					revision: 4n,
+					preview: "fix the flaky test",
+				}),
+			);
+			const pane = readPaneHeldDraft(surfaceId);
+			expect(pane.draft).toEqual({
+				revision: 4n,
+				preview: "fix the flaky test",
+			});
+			expect(pane.resolve).toBeDefined();
+
+			const sent = pane.resolve?.(4n, "submit");
+			expect(options.sendUserInput).toHaveBeenCalledOnce();
+			// A second decision while the first is unsettled writes nothing.
+			expect(await pane.resolve?.(4n, "clear")).toBe("unavailable");
+			expect(options.sendUserInput).toHaveBeenCalledOnce();
+			options.receiptObserverRef.current?.(written(71n));
+			expect(await sent).toBe("written");
+
+			const stale = pane.resolve?.(4n, "clear");
+			options.receiptObserverRef.current?.(
+				refused(72n, InputRefusalReason.DRAFT_CHANGED),
+			);
+			expect(await stale).toBe("changed");
+
+			const refusedOtherwise = pane.resolve?.(4n, "clear");
+			options.receiptObserverRef.current?.(
+				refused(73n, InputRefusalReason.AUTHORIZATION_DENIED),
+			);
+			expect(await refusedOtherwise).toBe("unavailable");
+
+			act(() => options.heldDraftObserverRef.current?.(undefined));
+			expect(readPaneHeldDraft(surfaceId).draft).toBeUndefined();
+			act(() =>
+				options.heldDraftObserverRef.current?.({
+					revision: 5n,
+					preview: "again",
+				}),
+			);
+		} finally {
+			view.unmount();
+		}
+		expect(
+			readPaneHeldDraft(surfaceId),
+			"the text lives only as long as the pane",
+		).toEqual({});
+	});
+
+	it("is shown but cannot be decided while the pane cannot write", () => {
+		const surfaceId = "main:space:agent-read-only";
+		const options = {
+			surfaceId,
+			attachmentId: "attachment-1",
+			terminalEpoch: "terminal-1",
+			inputReady: false,
+			observerIdRef: { current: "attachment-1" },
+			receiptObserverRef: { current: undefined },
+			heldDraftObserverRef: {
+				current: undefined as
+					| ((draft: { revision: bigint; preview: string } | undefined) => void)
+					| undefined,
+			},
+			readLatestCompleteFrame: () => null,
+			sendUserInput: vi.fn(() => 1n),
+			focus: vi.fn(),
+		};
+		const view = renderHook(() => useStructuredTerminalQuickCommands(options));
+		try {
+			act(() =>
+				options.heldDraftObserverRef.current?.({
+					revision: 2n,
+					preview: "text",
+				}),
+			);
+			expect(readPaneHeldDraft(surfaceId)).toEqual({
+				draft: { revision: 2n, preview: "text" },
+			});
+		} finally {
+			view.unmount();
+		}
+	});
 });
