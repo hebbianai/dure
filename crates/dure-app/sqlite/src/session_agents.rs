@@ -1,0 +1,171 @@
+//! The Agents this store recorded on an exact runtime Session, at any time.
+//!
+//! An Agent outlives its Sessions: a rehost, an account or interface switch
+//! and a restart each replace the Session and keep the Agent. Every binding
+//! authority write records both the Session it leaves and the Session it
+//! names in `agent_runtime_session_history`, so each Session an Agent ran in
+//! keeps naming it however often it moved since. Schema 59 seeded the history
+//! from every journal that already named a Session beside its Agent. Nothing
+//! is inferred from Session or workspace names.
+use dure_app::{
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentSpawnParentV1, DomainStoreErrorV1,
+};
+use sqlx::{SqliteConnection, SqlitePool};
+
+use crate::error::{corrupt_identifier, map_sqlx, serialization};
+
+/// Each Session an Agent's binding authority named, appended once and never
+/// rewritten. A removed Agent's history goes with it.
+pub(crate) const CREATE_SESSION_HISTORY: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_runtime_session_history (
+    session_id TEXT NOT NULL,
+    runtime_workspace_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+    first_bound_at_ms INTEGER NOT NULL CHECK (first_bound_at_ms >= 0),
+    PRIMARY KEY (session_id, runtime_workspace_id, agent_id)
+)
+"#;
+
+/// The Sessions the journals of a schema-57 store name beside their Agent:
+/// the current binding, both ends of the latest native rehost, every runtime
+/// transition's source and committed target, and each Run's planned launch
+/// Session. A structured transition end names no Session, so its JSON path
+/// reads NULL and is skipped; an Agent the store no longer has is skipped.
+pub(crate) const SEED_SESSION_HISTORY: &str = r#"
+INSERT OR IGNORE INTO agent_runtime_session_history (
+    session_id, runtime_workspace_id, agent_id, first_bound_at_ms
+)
+SELECT session_id, workspace_id, agent_id, MIN(at_ms)
+FROM (
+    SELECT authority.session_id, authority.runtime_workspace_id AS workspace_id,
+           authority.agent_id, binding.bound_at_ms AS at_ms
+    FROM agent_checkpoint_binding_authorities AS authority
+    JOIN session_bindings AS binding ON binding.agent_id = authority.agent_id
+    UNION ALL
+    SELECT source_session_id, source_workspace_id, agent_id, committed_at_ms
+    FROM agent_runtime_native_rehost_receipts
+    UNION ALL
+    SELECT session_id, workspace_id, agent_id, committed_at_ms
+    FROM agent_runtime_native_rehost_receipts
+    UNION ALL
+    SELECT json_extract(record_json, '$.intent.sourceAuthority.authority.binding.sessionId'),
+           json_extract(record_json, '$.intent.sourceAuthority.authority.runtimeWorkspaceId'),
+           agent_id, created_at_ms
+    FROM agent_runtime_transitions
+    UNION ALL
+    SELECT json_extract(record_json, '$.targetAuthority.authority.binding.sessionId'),
+           json_extract(record_json, '$.targetAuthority.authority.runtimeWorkspaceId'),
+           agent_id, updated_at_ms
+    FROM agent_runtime_transitions
+    WHERE state = 'committed'
+    UNION ALL
+    SELECT json_extract(receipt_json, '$.plan.launch.sessionId'),
+           json_extract(receipt_json, '$.plan.workspaceId'),
+           json_extract(receipt_json, '$.plan.agentId'), created_at_ms
+    FROM agent_spawn_receipts
+)
+WHERE session_id IS NOT NULL
+  AND workspace_id IS NOT NULL
+  AND agent_id IN (SELECT agent_id FROM agents)
+GROUP BY session_id, workspace_id, agent_id
+"#;
+
+/// Records the Session this authority names for its Agent, in the same
+/// transaction as the authority write.
+pub(crate) async fn record_on(
+    connection: &mut SqliteConnection,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        r#"
+        INSERT INTO agent_runtime_session_history (
+            session_id, runtime_workspace_id, agent_id, first_bound_at_ms
+        ) VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .bind(&authority.binding.session_id)
+    .bind(&authority.runtime_workspace_id)
+    .bind(authority.binding.agent_id.as_str())
+    .bind(authority.binding.bound_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("record_runtime_session_history", error))?;
+    Ok(())
+}
+
+/// Records the Session an Agent's current authority names before a write
+/// replaces it, so the Session it leaves stays named.
+pub(crate) async fn record_current_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        r#"
+        INSERT INTO agent_runtime_session_history (
+            session_id, runtime_workspace_id, agent_id, first_bound_at_ms
+        )
+        SELECT session_id, runtime_workspace_id, agent_id, updated_at_ms
+        FROM agent_checkpoint_binding_authorities
+        WHERE agent_id = ?1
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .bind(agent_id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("record_runtime_session_history", error))?;
+    Ok(())
+}
+
+/// Each requested Session's history rows, found by the primary key.
+const RECORDED_SESSION_AGENTS: &str = r#"
+    WITH wanted(session_id, workspace_id) AS (
+        SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+        FROM json_each(?1)
+    )
+    SELECT DISTINCT history.session_id, history.runtime_workspace_id, history.agent_id
+    FROM wanted
+    JOIN agent_runtime_session_history AS history
+      ON history.session_id = wanted.session_id
+     AND history.runtime_workspace_id = wanted.workspace_id
+    ORDER BY history.session_id, history.runtime_workspace_id, history.agent_id
+"#;
+
+/// Each Agent recorded on one of these exact Sessions (a Session with its
+/// runtime workspace, the way Hmux identifies it), as `(Session, Agent)`
+/// pairs. A Session nothing recorded has no pair; one several Agents ran in
+/// has a pair for each, and the caller decides what that means.
+pub(crate) async fn recorded_agents(
+    pool: &SqlitePool,
+    sessions: &[AgentSpawnParentV1],
+) -> Result<Vec<(AgentSpawnParentV1, AgentIdV1)>, DomainStoreErrorV1> {
+    if sessions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let wanted = serde_json::to_string(
+        &sessions
+            .iter()
+            .map(|session| [&session.session_id, &session.workspace_id])
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|error| serialization("recorded Session list", error))?;
+    let rows: Vec<(String, String, String)> = sqlx::query_as(RECORDED_SESSION_AGENTS)
+        .bind(wanted)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| map_sqlx("read_recorded_session_agents", error))?;
+    rows.into_iter()
+        .map(|(session_id, workspace_id, agent_id)| {
+            let agent_id = AgentIdV1::new(agent_id)
+                .map_err(|error| corrupt_identifier("recorded Session agent_id", error))?;
+            Ok((
+                AgentSpawnParentV1 {
+                    session_id,
+                    workspace_id,
+                },
+                agent_id,
+            ))
+        })
+        .collect()
+}

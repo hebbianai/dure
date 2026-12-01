@@ -1000,3 +1000,82 @@ async fn runs_are_listed_by_their_recorded_parent_session_or_agent() {
         ["child-ab"]
     );
 }
+
+/// The upgrade to schema 59 seeds the Session history from a Run's planned
+/// launch Session too, so a worker started from a lead that is itself a Run
+/// names that lead after the lead moved on (#1054).
+#[tokio::test]
+async fn the_upgrade_records_a_runs_planned_launch_session_for_its_agent() {
+    use dure_app::DomainStore as _;
+    let root = tempfile::tempdir().unwrap();
+    let path = database_path(&root);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let plan = spawn_plan("lead-run", "lead-run", false);
+    store
+        .append_agent_spawn_event(&planned(&plan))
+        .await
+        .unwrap();
+    store
+        .upsert_project(&dure_app::ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: "/workspace/project".into(),
+            display_name: "Project".into(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&dure_app::WorkspaceRecordV1 {
+            workspace_id: plan.workspace_id.clone(),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: "/workspace/project".into(),
+            base_commit_sha: None,
+            created_at_ms: 20,
+            updated_at_ms: 20,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_agent(&dure_app::AgentRecordV1 {
+            agent_id: plan.agent_id.clone(),
+            workspace_id: plan.workspace_id.clone(),
+            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+            display_name: "Lead".into(),
+            created_at_ms: 30,
+            updated_at_ms: 30,
+        })
+        .await
+        .unwrap();
+    for statement in [
+        "DROP TABLE agent_runtime_session_history",
+        "UPDATE store_metadata SET schema_version = 57",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    let (session_id, _) = native_launch(&plan);
+    let launch = dure_app::AgentSpawnParentV1 {
+        session_id: session_id.into(),
+        workspace_id: plan.workspace_id.as_str().into(),
+    };
+    assert_eq!(
+        migrated
+            .recorded_session_agents(std::slice::from_ref(&launch))
+            .await
+            .unwrap(),
+        [(launch, plan.agent_id.clone())]
+    );
+    assert!(
+        migrated
+            .recorded_session_agents(&[dure_app::AgentSpawnParentV1 {
+                session_id: session_id.into(),
+                workspace_id: "another-workspace".into(),
+            }])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
