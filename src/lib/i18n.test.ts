@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { ensureLangLoaded, resolveLang, setLang, t } from "./i18n";
+import { en } from "@/locales/en";
+import { es } from "@/locales/es";
+import { fr } from "@/locales/fr";
+import { ja } from "@/locales/ja";
+import { ko } from "@/locales/ko";
+import { pt } from "@/locales/pt";
+import { zh } from "@/locales/zh";
+import { ensureLangLoaded, type Lang, resolveLang, setLang, t } from "./i18n";
 
 describe("i18n", () => {
 	afterEach(() => setLang("ko"));
@@ -38,12 +45,6 @@ describe("semantic message IDs", () => {
 		expect(t("common.closePane")).toBe("pane 닫기");
 	});
 
-	it("resolves Korean for an ID whose last segment is a wire value with an underscore", async () => {
-		await ensureLangLoaded("ko");
-		setLang("ko");
-		expect(t("agents.chat.lifecycle.session_exited")).toBe("세션 종료됨");
-	});
-
 	it("falls back to canonical English (never the raw ID) for untranslated languages", async () => {
 		await ensureLangLoaded("zh");
 		setLang("zh");
@@ -59,4 +60,27 @@ describe("semantic message IDs", () => {
 		setLang("ko");
 		expect(t("아직 등록되지 않은 번역 키")).toBe("아직 등록되지 않은 번역 키");
 	});
+});
+
+/** Every catalog, keyed by every app language, so a new language must join. */
+const CATALOGS: Record<Lang, Record<string, string>> = { ko, en, zh, ja, es, fr, pt };
+
+// t() shows a catalog's own text for every entry the catalog has, never the
+// raw key (#1130: ko had "agents.chat.lifecycle.session_exited", but the ID
+// took the legacy chain and came back unchanged). A key with no entry in a
+// language is not checked here: "AI" is only in es, fr and pt, and reads "AI"
+// everywhere else.
+describe("catalog entries", () => {
+	afterEach(() => setLang("ko"));
+
+	for (const [lang, catalog] of Object.entries(CATALOGS) as [Lang, Record<string, string>][]) {
+		it(`every ${lang} entry resolves to its own text, never the raw key`, async () => {
+			await ensureLangLoaded(lang);
+			setLang(lang);
+			const wrong = Object.entries(catalog)
+				.filter(([key, text]) => t(key) !== text || text === key)
+				.map(([key]) => `${key} → ${t(key)}`);
+			expect(wrong).toEqual([]);
+		});
+	}
 });
