@@ -68,7 +68,7 @@ describe("held senders", () => {
 	const name = (agentId: string) =>
 		agentId === "agent-lead" ? "dure lead" : undefined;
 
-	it("names this app's Agents, quotes labels, calls answers Answer, and counts the rest", () => {
+	it("names this app's Agents, quotes labels, calls answers answers, and counts the rest", () => {
 		const held = {
 			count: 16,
 			sinceUnixMs: 0,
@@ -91,7 +91,7 @@ describe("held senders", () => {
 					count("dure lead", 8),
 					count(t("agents.heldPrompts.labelSender", { label: "nightly" }), 3),
 					count(t("agents.heldPrompts.unknownSender"), 2),
-					count(t("agents.heldPrompts.answerSender"), 1),
+					count(t("agents.heldPrompts.answerSender.one"), 1),
 					count(t("agents.heldPrompts.unnamedAgent"), 1),
 					t("agents.heldPrompts.otherSenders", { n: 1 }),
 				].join(t("agents.heldPrompts.senderSeparator")),
@@ -107,6 +107,20 @@ describe("held senders", () => {
 		};
 		expect(heldSendersBadge(alone, name)).toBe(
 			t("agents.heldPrompts.badgeSender", { sender: "dure lead" }),
+		);
+		const answers = {
+			count: 2,
+			sinceUnixMs: 0,
+			senders: [{ decisionAnswer: true as const, messages: 2 }],
+		};
+		const plural = t("agents.heldPrompts.answerSender.other");
+		expect(heldSendersBadge(answers, name)).toBe(
+			t("agents.heldPrompts.badgeSender", { sender: plural }),
+		);
+		expect(heldSendersLine(answers, name)).toBe(
+			t("agents.heldPrompts.from", {
+				senders: t("agents.heldPrompts.senderCount", { sender: plural, n: 2 }),
+			}),
 		);
 		const unnamed = { count: 5, sinceUnixMs: 0 };
 		expect(heldSendersBadge(unnamed, name)).toBeUndefined();

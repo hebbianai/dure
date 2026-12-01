@@ -79,7 +79,7 @@ export function parseHeldPrompts(value: unknown): HmuxHeldPrompts | undefined {
 }
 
 /** The name a held message's sender reads as: the app's own name for its
- * Agent, the sender's label in quotes, "Answer" for answers to the agent's
+ * Agent, the sender's label in quotes, "answers" for answers to the agent's
  * own questions, or that the sender is unknown. Only the Backend's records
  * name a sender, never a message's text. */
 function heldSenderName(
@@ -90,7 +90,10 @@ function heldSenderName(
 		return agentName(sender.agentId) ?? t("agents.heldPrompts.unnamedAgent");
 	if (sender.label !== undefined)
 		return t("agents.heldPrompts.labelSender", { label: sender.label });
-	if (sender.decisionAnswer) return t("agents.heldPrompts.answerSender");
+	if (sender.decisionAnswer)
+		return sender.messages === 1
+			? t("agents.heldPrompts.answerSender.one")
+			: t("agents.heldPrompts.answerSender.other");
 	return t("agents.heldPrompts.unknownSender");
 }
 
