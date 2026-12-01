@@ -560,8 +560,9 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
     let executable = |path: &Path| {
         write_fixture_executable(path, "#!/bin/sh\nexit 0\n");
     };
-    // The installed layout: a private runtime and internal executables share
-    // the version's bin directory; staging adds a commands directory for PATH.
+    // A version outside a channel install with a launcher (development and QA
+    // layouts): a private runtime and internal executables share the
+    // version's bin directory; staging adds a commands directory for PATH.
     let root = tempfile::tempdir().unwrap();
     let version = root.path().join("versions").join("fixture");
     let bin = version.join("bin");
@@ -622,6 +623,90 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
         super::launch::agent_command_directory(&bin.join("dure-control-plane")),
         None
     );
+}
+
+#[test]
+fn an_agent_from_an_installed_channel_runs_its_current_cli_after_an_update() {
+    use std::os::unix::fs::symlink;
+    // The channel install `dure install` lays out: immutable versions, the
+    // `current` pointer, and `bin/dure` served by the channel launcher. This
+    // stand-in launcher runs the current version, as the real one does after
+    // verifying it.
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    for version in ["0.2.81", "0.2.85"] {
+        let bin = root.join("versions").join(version).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["node", "hmux", "hmux-runtime", "dure-control-plane"] {
+            write_fixture_executable(bin.join(name), "#!/bin/sh\nexit 0\n");
+        }
+        write_fixture_executable(
+            bin.join("dure"),
+            format!("#!/bin/sh\nprintf 'dure {version}\\n'\n"),
+        );
+        let commands = root.join("versions").join(version).join("commands");
+        std::fs::create_dir(&commands).unwrap();
+        symlink("../bin/dure", commands.join("dure")).unwrap();
+    }
+    symlink("versions/0.2.81", root.join("current")).unwrap();
+    std::fs::create_dir(root.join("launcher")).unwrap();
+    write_fixture_executable(
+        root.join("launcher").join("dure.mjs"),
+        format!(
+            "#!/bin/sh\nexec '{}/current/bin/dure' \"$@\"\n",
+            root.display()
+        ),
+    );
+    std::fs::create_dir(root.join("bin")).unwrap();
+    symlink("../launcher/dure.mjs", root.join("bin").join("dure")).unwrap();
+    symlink(
+        "../current/bin/dure-control-plane",
+        root.join("bin").join("dure-control-plane"),
+    )
+    .unwrap();
+
+    // The agent is launched by the control plane of the version current then.
+    let control_plane = root.join("versions/0.2.81/bin/dure-control-plane");
+    let directory = super::launch::agent_command_directory(&control_plane);
+    assert_eq!(directory, Some(root.join("bin")));
+    let mut recorded = AgentProviderLaunchPlanV1 {
+        executable: "/bin/sh".into(),
+        arguments: vec![
+            "-c".into(),
+            "dure; for name in node hmux hmux-runtime; do \
+             printf '%s=%s\\n' \"$name\" \"$(command -v \"$name\")\"; done"
+                .into(),
+        ],
+    };
+    super::launch::wrap_launch_channel(&mut recorded, "stable", directory.as_deref());
+    let user = root.join("user-toolchain");
+    std::fs::create_dir(&user).unwrap();
+    for name in ["node", "hmux"] {
+        write_fixture_executable(user.join(name), "#!/bin/sh\nexit 0\n");
+    }
+    let run = || {
+        let output = std::process::Command::new(&recorded.executable)
+            .args(&recorded.arguments)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", user.display()))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let toolchain = format!(
+        "node={}\nhmux={}\nhmux-runtime=\n",
+        user.join("node").display(),
+        user.join("hmux").display()
+    );
+    assert_eq!(run(), format!("dure 0.2.81\n{toolchain}"));
+
+    // An update installs a newer version and moves `current`. The same
+    // recorded launch, as a running agent or its rehost sees it, now runs the
+    // newer CLI without a restart.
+    std::fs::remove_file(root.join("current")).unwrap();
+    symlink("versions/0.2.85", root.join("current")).unwrap();
+    assert_eq!(run(), format!("dure 0.2.85\n{toolchain}"));
 }
 
 #[test]

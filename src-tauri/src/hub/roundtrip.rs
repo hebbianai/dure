@@ -59,6 +59,30 @@ pub trait RoundTrip: Sized {
     fn undeliverable() -> Self;
 }
 
+/// The side that answers one kind of question: the screen in the app
+/// ([`super::screen`]), a recorder in tests.
+///
+/// Every kind is delivered the same way, handing over the question and
+/// returning the answer, so one trait names them all by their question and
+/// answer. Each family module names its own pairing (`GitStatusSink` and so on).
+pub trait Deliver<Request, Reply>: Send + Sync {
+    fn deliver(&self, request: Request) -> Reply;
+}
+
+/// Ask `sink`, or answer `unavailable` when this hub has nobody to ask, such
+/// as a listener started without a screen. Saying so keeps the phone from
+/// reading a closed connection as an unexplained refusal.
+pub fn deliver_or<Request, Reply>(
+    sink: Option<&dyn Deliver<Request, Reply>>,
+    request: Request,
+    unavailable: impl FnOnce(Request) -> Reply,
+) -> Reply {
+    match sink {
+        Some(sink) => sink.deliver(request),
+        None => unavailable(request),
+    }
+}
+
 /// 아직 화면의 답을 기다리는 왕복들.
 pub struct PendingRoundTrips<T> {
     waiting: Mutex<HashMap<String, SyncSender<T>>>,

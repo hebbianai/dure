@@ -1,4 +1,5 @@
-//! Read-only provider login status and display identity (email and plan).
+//! Read-only provider login status and display identity (email and plan),
+//! and stamps of where a login is stored, which tell when it changed.
 //!
 //! Only authentication state and display-safe identity fields cross IPC;
 //! outbound credential transfers keep tokens inside the native adapter.
@@ -55,6 +56,54 @@ fn claude_identity_at(config_root: &Path, status: LoginStatus) -> LoginIdentity 
     }
 }
 
+/// How one place a provider keeps a login was last written, read without the
+/// secret. A sign-in, sign-out, account switch or token refresh rewrites it.
+/// It is only compared, never stored or shown.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum StoredLoginStamp {
+    Absent,
+    /// The store could not be looked at, so it says nothing.
+    Unknown,
+    /// A credential file's metadata, never its contents.
+    File {
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+        node: FileNode,
+    },
+    /// A Keychain item's attributes, its modification time included, never
+    /// its secret.
+    #[cfg(target_os = "macos")]
+    KeychainItem(Vec<u8>),
+}
+
+/// The inode and its last status change, which a replace by rename or any
+/// rewrite moves even within one modification-time tick.
+#[cfg(unix)]
+type FileNode = (u64, i64, i64);
+#[cfg(not(unix))]
+type FileNode = ();
+
+/// A credential file's stamp, through a symlink as the provider reads it.
+pub(crate) fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return StoredLoginStamp::Absent,
+        Err(_) => return StoredLoginStamp::Unknown,
+    };
+    #[cfg(unix)]
+    let node = {
+        use std::os::unix::fs::MetadataExt as _;
+        (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let node = ();
+    StoredLoginStamp::File {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        node,
+    }
+}
+
 fn file_credential_status(path: &Path) -> LoginStatus {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() && metadata.len() > 0 => LoginStatus::Authenticated,
@@ -102,18 +151,11 @@ pub(crate) fn read_claude_keychain_login(
     keychain: Option<&Path>,
 ) -> Result<Option<Vec<u8>>, String> {
     const MAX_CREDENTIAL_BYTES: usize = 4 * 1024 * 1024;
-    let service = claude_keychain_service(scoped_config_root);
-    let mut command = hebbian_bounded_process::CommandSpec::new("/usr/bin/security");
-    command.args(["find-generic-password", "-s", &service, "-w"]);
-    if let Some(keychain) = keychain {
-        command.arg(keychain);
-    }
-    let output = hebbian_bounded_process::run(
-        &command,
-        std::time::Duration::from_secs(10),
-        MAX_CREDENTIAL_BYTES,
-    )
-    .map_err(|_| "credential_transfer_unavailable: cannot read Claude Keychain".to_string())?;
+    let output =
+        find_claude_keychain_item(scoped_config_root, keychain, &["-w"], MAX_CREDENTIAL_BYTES)
+            .map_err(|_| {
+                "credential_transfer_unavailable: cannot read Claude Keychain".to_string()
+            })?;
     if output.status.code() == Some(44) {
         return Ok(None);
     }
@@ -134,6 +176,51 @@ pub(crate) fn read_claude_keychain_login(
         );
     }
     Ok(Some(output.stdout))
+}
+
+/// Run `security find-generic-password` on the item Claude Code keeps a login
+/// in for one config directory, in `keychain` when given. Without `-w` among
+/// `options` it prints only the item's attributes.
+#[cfg(target_os = "macos")]
+fn find_claude_keychain_item(
+    scoped_config_root: Option<&str>,
+    keychain: Option<&Path>,
+    options: &[&str],
+    max_bytes: usize,
+) -> Result<hebbian_bounded_process::CommandOutput, hebbian_bounded_process::CommandFailure> {
+    let service = claude_keychain_service(scoped_config_root);
+    let mut command = hebbian_bounded_process::CommandSpec::new("/usr/bin/security");
+    command.args(["find-generic-password", "-s", &service]);
+    command.args(options);
+    if let Some(keychain) = keychain {
+        command.arg(keychain);
+    }
+    hebbian_bounded_process::run(&command, std::time::Duration::from_secs(10), max_bytes)
+}
+
+/// The stamp of the Keychain item Claude Code keeps a login in for one config
+/// directory (`None` is its default login). `security find-generic-password`
+/// without `-w` lists only the item's attributes, so this never reads the
+/// secret or asks the person for access.
+#[cfg(target_os = "macos")]
+pub(crate) fn claude_keychain_item_stamp(
+    scoped_config_root: Option<&str>,
+    keychain: Option<&Path>,
+) -> StoredLoginStamp {
+    use dure_provider_profile::claude_login::{keychain_item, StoredCredential};
+    const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+    let Ok(output) =
+        find_claude_keychain_item(scoped_config_root, keychain, &[], MAX_ATTRIBUTE_BYTES)
+    else {
+        return StoredLoginStamp::Unknown;
+    };
+    match keychain_item(output.status.code()) {
+        StoredCredential::Present if !output.exceeded_limit => {
+            StoredLoginStamp::KeychainItem(output.stdout)
+        }
+        StoredCredential::Absent => StoredLoginStamp::Absent,
+        _ => StoredLoginStamp::Unknown,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -314,6 +401,107 @@ mod tests {
         assert_eq!(file_credential_status(&path), LoginStatus::Unknown);
         std::fs::write(&path, "credential").unwrap();
         assert_eq!(file_credential_status(&path), LoginStatus::Authenticated);
+    }
+
+    /// A credential file's stamp holds while the file is untouched and moves
+    /// with every sign-in that rewrites or replaces it.
+    #[test]
+    fn a_credential_file_stamp_moves_with_each_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        assert_eq!(credential_file_stamp(&path), StoredLoginStamp::Absent);
+        std::fs::write(&path, "first-secret").unwrap();
+        let first = credential_file_stamp(&path);
+        assert_eq!(credential_file_stamp(&path), first);
+
+        let rewritten_at = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::write(&path, "other-secret").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(rewritten_at)
+            .unwrap();
+        let rewritten = credential_file_stamp(&path);
+        assert_ne!(rewritten, first);
+
+        let replacement = dir.path().join("auth.json.tmp");
+        std::fs::write(&replacement, "third-secret").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(rewritten_at)
+            .unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        // Same length and modification time: only a Unix inode tells.
+        #[cfg(unix)]
+        assert_ne!(credential_file_stamp(&path), rewritten);
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(credential_file_stamp(&path), StoredLoginStamp::Absent);
+    }
+
+    /// The Keychain item's stamp moves when Claude Code writes the login
+    /// again, from its attributes alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_claude_keychain_item_stamp_moves_with_each_write_and_never_holds_the_secret() {
+        use hebbian_bounded_process::CommandSpec;
+        let home = tempfile::tempdir().unwrap();
+        let config_root = home.path().join("claude-stamp-test");
+        let config_root = config_root.to_str().unwrap();
+        let service = claude_keychain_service(Some(config_root));
+        // A keychain outside Library/Keychains is private: create never adds
+        // it to the user's search list. Every write and lookup names this file.
+        let keychain = home.path().join("stamp.keychain");
+        let keychain_path = keychain.to_str().unwrap();
+        let security = |arguments: &[&str]| {
+            let mut command = CommandSpec::new("/usr/bin/security");
+            command.args(arguments);
+            hebbian_bounded_process::run(&command, std::time::Duration::from_secs(10), 64 * 1024)
+                .expect("the private keychain fixture must finish without user interaction")
+                .status
+                .success()
+        };
+        let stamp = || claude_keychain_item_stamp(Some(config_root), Some(&keychain));
+        assert!(security(&[
+            "create-keychain",
+            "-p",
+            "disposable-fixture",
+            keychain_path
+        ]));
+        assert_eq!(stamp(), StoredLoginStamp::Absent);
+        let write = |secret: &str| {
+            assert!(security(&[
+                "add-generic-password",
+                "-U",
+                "-s",
+                &service,
+                "-a",
+                "dure-stamp-test",
+                "-w",
+                secret,
+                keychain_path,
+            ]));
+        };
+        write("first-secret");
+        let first = stamp();
+        let StoredLoginStamp::KeychainItem(attributes) = &first else {
+            panic!("a stored item has attributes: {first:?}");
+        };
+        assert!(!attributes
+            .windows(b"first-secret".len())
+            .any(|window| window == b"first-secret"));
+        assert_eq!(stamp(), first);
+        // The item records its modification time to the second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write("other-secret");
+        assert_ne!(stamp(), first);
+        assert_eq!(
+            claude_keychain_item_stamp(Some("/elsewhere"), Some(&keychain)),
+            StoredLoginStamp::Absent
+        );
     }
 
     #[cfg(target_os = "macos")]

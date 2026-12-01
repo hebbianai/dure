@@ -73,8 +73,22 @@ pub fn open_lock_file(path: &Path) -> Result<File, StorageError> {
     Ok(file)
 }
 
+#[cfg(test)]
+type ExistingFileCheckObserver = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once between the next existing-file path check and its open.
+    pub(super) static AFTER_EXISTING_FILE_CHECK: std::cell::RefCell<Option<ExistingFileCheckObserver>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn open_existing_file(path: &Path) -> Result<File, StorageError> {
     let lstat = secure_file_metadata(path)?;
+    #[cfg(test)]
+    if let Some(observer) = AFTER_EXISTING_FILE_CHECK.with_borrow_mut(Option::take) {
+        observer(path);
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)

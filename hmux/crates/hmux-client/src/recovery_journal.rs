@@ -2837,6 +2837,12 @@ fn open_private_existing(path: &Path, label: &str) -> Result<File, String> {
         .map_err(|_| format!("hmux_recovery_journal_invalid: {label} is unreadable"))
 }
 
+/// Opens a file that a reader outside its lock can see atomically replaced.
+fn open_private_current(path: &Path, label: &str) -> Result<File, String> {
+    private_storage::open_current_file(path)
+        .map_err(|_| format!("hmux_recovery_journal_invalid: {label} is unreadable"))
+}
+
 fn open_private_existing_lock(path: &Path) -> Result<File, String> {
     private_storage::open_existing_lock_file(path)
         .map_err(|_| "hmux_recovery_journal_invalid: lock is unreadable".to_string())

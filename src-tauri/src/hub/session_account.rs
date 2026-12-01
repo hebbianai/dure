@@ -15,6 +15,7 @@
 //! that does not carry the person's confirmation is refused before the screen
 //! hears of it — the protocol twin of `--confirm-restart`.
 
+use super::roundtrip::{deliver_or, Deliver};
 use dure_hub_protocol::session_account::HubSessionAccountResult;
 use serde::Serialize;
 
@@ -37,9 +38,7 @@ pub struct SessionAccountSwitch {
 }
 
 /// The side that can read and switch accounts — the desktop screen.
-pub trait SessionAccountSink: Send + Sync {
-    fn deliver(&self, request: SessionAccountRequest) -> HubSessionAccountResult;
-}
+pub type SessionAccountSink = dyn Deliver<SessionAccountRequest, HubSessionAccountResult>;
 
 /// Round trips still waiting for the screen. The rules are [`super::roundtrip`]'s.
 pub type PendingSessionAccount = super::roundtrip::PendingRoundTrips<HubSessionAccountResult>;
@@ -68,21 +67,19 @@ impl super::roundtrip::RoundTrip for HubSessionAccountResult {
 
 /// Read the session's accounts.
 pub fn answer_read(
-    sink: Option<&dyn SessionAccountSink>,
+    sink: Option<&SessionAccountSink>,
     session_id: String,
 ) -> HubSessionAccountResult {
-    match sink {
-        Some(sink) => sink.deliver(SessionAccountRequest {
-            session_id,
-            switch: None,
-        }),
-        None => unavailable(),
-    }
+    let request = SessionAccountRequest {
+        session_id,
+        switch: None,
+    };
+    deliver_or(sink, request, |_| unavailable())
 }
 
 /// Switch the session's account, once the restart is confirmed.
 pub fn answer_switch(
-    sink: Option<&dyn SessionAccountSink>,
+    sink: Option<&SessionAccountSink>,
     session_id: String,
     action_id: String,
     account_id: Option<String>,
@@ -97,16 +94,14 @@ pub fn answer_switch(
     if action_id.trim().is_empty() {
         return HubSessionAccountResult::refused("The switch has no name", "invalid_request");
     }
-    match sink {
-        Some(sink) => sink.deliver(SessionAccountRequest {
-            session_id,
-            switch: Some(SessionAccountSwitch {
-                action_id,
-                account_id,
-            }),
+    let request = SessionAccountRequest {
+        session_id,
+        switch: Some(SessionAccountSwitch {
+            action_id,
+            account_id,
         }),
-        None => unavailable(),
-    }
+    };
+    deliver_or(sink, request, |_| unavailable())
 }
 
 fn unavailable() -> HubSessionAccountResult {
@@ -125,7 +120,7 @@ mod tests {
     #[derive(Default)]
     struct Recorder(Mutex<Vec<serde_json::Value>>);
 
-    impl SessionAccountSink for Recorder {
+    impl Deliver<SessionAccountRequest, HubSessionAccountResult> for Recorder {
         fn deliver(&self, request: SessionAccountRequest) -> HubSessionAccountResult {
             self.0
                 .lock()

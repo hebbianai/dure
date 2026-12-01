@@ -21,7 +21,6 @@
 use super::agent_setting;
 use super::conversation;
 use super::file_diff;
-use super::folder_browser;
 use super::git_status;
 use super::session_account;
 use super::start_agent;
@@ -29,14 +28,10 @@ use super::catalog::{self, HubCatalog, HubCatalogEntry, UnreachableBox, HUB_CATA
 use super::devices::DeviceRegistry;
 use super::identity::HubCertificate;
 use super::listener;
-use super::terminal_width::{self, ConnectionObserver, Direction, TerminalWidths};
-use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
-use dure_hub_protocol::hello::HubRequest;
+use super::terminal_width::TerminalWidths;
 use serde::Serialize;
-use std::io::Write as _;
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -97,19 +92,19 @@ pub(super) struct ServedHub<'a> {
     pub source: &'a dyn CatalogSource,
     pub gateway: Option<&'a GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽. 답과 무관하게 없을 수 있다.
-    pub statuses: Option<&'a dyn git_status::GitStatusSink>,
+    pub statuses: Option<&'a git_status::GitStatusSink>,
     /// 에이전트를 띄워 줄 수 있는 쪽.
-    pub launches: Option<&'a dyn start_agent::StartAgentSink>,
+    pub launches: Option<&'a start_agent::StartAgentSink>,
     /// 화면이 내려보낸 자리 목록. 화면이 없는 빌드에서는 "아직 안 보냄" 이다.
     pub launch: Option<&'a start_agent::LaunchOfferState>,
     /// 파일 하나의 패치를 읽어 줄 수 있는 쪽. 목록과 같은 화면이지만 다른
     /// 왕복이라 따로 붙는다 — 목록만 아는 빌드가 패치를 아는 척하면 안 된다.
-    pub diffs: Option<&'a dyn file_diff::FileDiffSink>,
-    pub files: Option<&'a dyn super::session_file::SessionFileSink>,
+    pub diffs: Option<&'a file_diff::FileDiffSink>,
+    pub files: Option<&'a super::session_file::SessionFileSink>,
     /// The side that reads and switches a session's provider account.
-    pub accounts: Option<&'a dyn session_account::SessionAccountSink>,
+    pub accounts: Option<&'a session_account::SessionAccountSink>,
     /// The side that changes a setting of the desktop's Agent.
-    pub agent_settings: Option<&'a dyn agent_setting::AgentSettingSink>,
+    pub agent_settings: Option<&'a agent_setting::AgentSettingSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -117,23 +112,37 @@ pub(super) struct ServedHub<'a> {
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
 }
 
+impl ServedHub<'_> {
+    /// Whether a request's box is this desktop's own, a remote host it
+    /// reaches, or neither — the same distinction `Attach` makes.
+    pub(super) fn box_route(&self, box_id: &str) -> conversation::BoxRoute {
+        if self.gateway.is_some_and(|gateway| gateway.box_id == box_id) {
+            conversation::BoxRoute::Local
+        } else if self.source.remote_host(box_id).is_some() {
+            conversation::BoxRoute::Remote
+        } else {
+            conversation::BoxRoute::Unknown
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct HubServices {
     pub source: Arc<dyn CatalogSource>,
     pub gateway: Option<GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽.
-    pub statuses: Option<Arc<dyn git_status::GitStatusSink>>,
+    pub statuses: Option<Arc<git_status::GitStatusSink>>,
     /// 에이전트를 띄워 줄 수 있는 쪽.
-    pub launches: Option<Arc<dyn start_agent::StartAgentSink>>,
+    pub launches: Option<Arc<start_agent::StartAgentSink>>,
     /// 화면이 내려보낸 자리 목록.
     pub launch: Option<Arc<start_agent::LaunchOfferState>>,
     /// 파일 하나의 패치를 읽어 줄 수 있는 쪽.
-    pub diffs: Option<Arc<dyn file_diff::FileDiffSink>>,
-    pub files: Option<Arc<dyn super::session_file::SessionFileSink>>,
+    pub diffs: Option<Arc<file_diff::FileDiffSink>>,
+    pub files: Option<Arc<super::session_file::SessionFileSink>>,
     /// The side that reads and switches a session's provider account.
-    pub accounts: Option<Arc<dyn session_account::SessionAccountSink>>,
+    pub accounts: Option<Arc<session_account::SessionAccountSink>>,
     /// The side that changes a setting of the desktop's Agent.
-    pub agent_settings: Option<Arc<dyn agent_setting::AgentSettingSink>>,
+    pub agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -149,7 +158,7 @@ impl HubServices {
 
     pub(super) fn receiving_files(
         mut self,
-        files: Arc<dyn super::session_file::SessionFileSink>,
+        files: Arc<super::session_file::SessionFileSink>,
     ) -> Self {
         self.files = Some(files);
         self
@@ -205,7 +214,7 @@ impl HubServices {
     #[must_use]
     pub(super) fn launching(
         mut self,
-        launches: Arc<dyn start_agent::StartAgentSink>,
+        launches: Arc<start_agent::StartAgentSink>,
         launch: Arc<start_agent::LaunchOfferState>,
     ) -> Self {
         self.launches = Some(launches);
@@ -217,7 +226,7 @@ impl HubServices {
     #[must_use]
     pub(super) fn reporting_status(
         mut self,
-        statuses: Arc<dyn git_status::GitStatusSink>,
+        statuses: Arc<git_status::GitStatusSink>,
     ) -> Self {
         self.statuses = Some(statuses);
         self
@@ -225,7 +234,7 @@ impl HubServices {
 
     /// 패치를 읽어 줄 쪽을 붙인다. 없으면 패치 요청은 이유와 함께 거절된다.
     #[must_use]
-    pub(super) fn reporting_diffs(mut self, diffs: Arc<dyn file_diff::FileDiffSink>) -> Self {
+    pub(super) fn reporting_diffs(mut self, diffs: Arc<file_diff::FileDiffSink>) -> Self {
         self.diffs = Some(diffs);
         self
     }
@@ -235,7 +244,7 @@ impl HubServices {
     #[must_use]
     pub(super) fn switching_accounts(
         mut self,
-        accounts: Arc<dyn session_account::SessionAccountSink>,
+        accounts: Arc<session_account::SessionAccountSink>,
     ) -> Self {
         self.accounts = Some(accounts);
         self
@@ -246,7 +255,7 @@ impl HubServices {
     #[must_use]
     pub(super) fn changing_agent_settings(
         mut self,
-        agent_settings: Arc<dyn agent_setting::AgentSettingSink>,
+        agent_settings: Arc<agent_setting::AgentSettingSink>,
     ) -> Self {
         self.agent_settings = Some(agent_settings);
         self
@@ -917,731 +926,7 @@ fn serve_one(
         return;
     }
 
-    // 이 빌드가 모르는 질문. 답할 말은 하나뿐이고, 그 하나를 **말하는** 것이
-    // 요점이다: 아래로 흘려보내면 폰은 자기가 물은 것과 다른 문서(목록)를
-    // 받아서 "형식 오류" 로 읽고, 그건 사람에게 다시 페어링하라는 뜻이 된다.
-    // ack 는 위에서 이미 나갔으므로 폰이 보는 것은 조용한 종료이고, 그것이
-    // 이 경우의 정직한 모양이다 — 이 노트북을 갱신하면 된다.
-    //
-    // A V2 push registration is the same case (#660): this build reads its
-    // shape but does not register grants yet, so it does not advertise
-    // `push_registration` and answers a phone that sends it anyway as a
-    // desktop that predates the request would.
-    if matches!(
-        hello.request,
-        HubRequest::Unsupported | HubRequest::UpdatePushSubscriptionV2 { .. }
-    ) {
-        return;
-    }
-
-    if let HubRequest::UpdatePushSubscriptionV1 { subscription } = &hello.request {
-        use dure_hub_protocol::push::PushSubscriptionResult;
-        let saved = super::push::update_subscription(
-            registry,
-            &hello.device.token,
-            subscription.clone(),
-            |subscription| super::push::check_registration(registry, subscription),
-        );
-        let result = match saved {
-            Ok(()) => PushSubscriptionResult::Saved,
-            Err(detail) => PushSubscriptionResult::Refused { detail },
-        };
-        if let Ok(frame) =
-            dure_hub_protocol::frame::encode(&result, dure_hub_protocol::push::MAX_RESULT_BYTES)
-        {
-            let _ = tls.write_all(&frame);
-            let _ = tls.flush();
-        }
-        return;
-    }
-
-    if let HubRequest::StageSessionFileV1 { session_id } = &hello.request {
-        super::session_file::serve(&mut tls, session_id.clone(), hub.files);
-        return;
-    }
-
-    if let HubRequest::BrowseFolder { path } = &hello.request {
-        let result = folder_browser::browse(path.as_deref());
-        match dure_hub_protocol::folder_browser::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the folder list in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::CreateFolder { parent, name } = &hello.request {
-        let result = folder_browser::create(parent, name);
-        match dure_hub_protocol::folder_browser::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the folder creation result in a frame: {error}"),
-        }
-        return;
-    }
-
-    if hello.request == HubRequest::LaunchOffer {
-        // 화면이 내려보낸 그대로. 여기서 폴더를 세지 않는 이유는 `launch_offer.rs`
-        // 머리말에 있다 — 스페이스·프로젝트·설치된 제공자는 전부 앱의 개념이고,
-        // 같은 표를 Rust 에 한 벌 더 만들면 두 벌이 갈리는 날 폰은 없는 폴더를
-        // 고를 수 있게 된다.
-        let offer = match hub.launch {
-            Some(state) => state.get(),
-            // 화면이 없는 빌드(시험용 리스너). 빈 목록이 아니라 "아직 안 보냄"
-            // 이다 — 그 둘은 사람이 할 일이 다르다.
-            None => dure_hub_protocol::launch_offer::HubLaunchOffer::unpublished(),
-        };
-        match dure_hub_protocol::launch_offer::encode(&offer) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the location list in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::StartAgent {
-        target_id,
-        kind_id,
-        action_id,
-        use_worktree,
-        branch,
-    } = hello.request
-    {
-        // 띄우는 것은 화면이다 — 저널과 스폰 사가가 거기 있다(`start_agent.rs`).
-        let result = match hub.launches {
-            Some(sink) => sink.deliver(start_agent::StartAgentRequest {
-                target_id,
-                kind_id,
-                action_id,
-                use_worktree,
-                branch,
-                folder_path: None,
-            }),
-            None => dure_hub_protocol::start_agent::HubStartAgentResult::refused_with_code(
-                "This desktop cannot launch agents",
-                "screen_unreachable",
-            ),
-        };
-        match dure_hub_protocol::start_agent::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the launch result in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::StartAgentInFolder {
-        target_id,
-        folder_path,
-        kind_id,
-        action_id,
-        use_worktree,
-        branch,
-    } = hello.request
-    {
-        let result = match folder_browser::resolve(&folder_path) {
-            Ok(folder_path) => match hub.launches {
-                Some(sink) => sink.deliver(start_agent::StartAgentRequest {
-                    target_id,
-                    kind_id,
-                    action_id,
-                    use_worktree,
-                    branch,
-                    folder_path: Some(folder_path),
-                }),
-                None => dure_hub_protocol::start_agent::HubStartAgentResult::refused_with_code(
-                    "This desktop cannot launch agents",
-                    "screen_unreachable",
-                ),
-            },
-            Err(detail) => dure_hub_protocol::start_agent::HubStartAgentResult::refused_with_code(
-                detail,
-                "folder_unavailable",
-            ),
-        };
-        match dure_hub_protocol::start_agent::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the launch result in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::SessionAccountsV1 { session_id } = hello.request {
-        let result = session_account::answer_read(hub.accounts, session_id);
-        write_session_account(&mut tls, &result);
-        return;
-    }
-
-    if let HubRequest::SwitchSessionAccountV1 {
-        session_id,
-        action_id,
-        account_id,
-        confirm_restart,
-    } = hello.request
-    {
-        let result = session_account::answer_switch(
-            hub.accounts,
-            session_id,
-            action_id,
-            account_id,
-            confirm_restart,
-        );
-        write_session_account(&mut tls, &result);
-        return;
-    }
-
-    if let HubRequest::SetAgentSettingV1 { agent_id, setting } = hello.request {
-        let result = agent_setting::answer(hub.agent_settings, agent_id, setting);
-        match dure_hub_protocol::agent_setting::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => {
-                eprintln!("[hub] Could not encode the setting answer in a frame: {error}")
-            }
-        }
-        return;
-    }
-
-    if let HubRequest::ConversationTranscriptV1 {
-        box_id,
-        workspace_id,
-        session_id,
-        limit,
-        after,
-    } = hello.request
-    {
-        // The desktop reads only its own sessions' transcripts; which box the
-        // request names decides that before any session is looked up.
-        let result = conversation::answer_transcript(
-            hub.conversations,
-            box_route(&hub, &box_id),
-            conversation::TranscriptRequest {
-                workspace_id,
-                session_id,
-                limit,
-                after,
-            },
-        );
-        match dure_hub_protocol::conversation::encode_transcript(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the conversation in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::ConversationImageV1 {
-        box_id,
-        workspace_id,
-        session_id,
-        expected_conversation_id,
-        record,
-        index,
-    } = hello.request
-    {
-        let result = conversation::answer_image(
-            hub.conversations,
-            box_route(&hub, &box_id),
-            conversation::ImageRequest {
-                workspace_id,
-                session_id,
-                expected_conversation_id,
-                record,
-                index,
-            },
-        );
-        match dure_hub_protocol::conversation::encode_image(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the image in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::AgentBackgroundWorkV1 {
-        box_id,
-        workspace_id,
-        session_id,
-    } = hello.request
-    {
-        let result = conversation::answer_background_work(
-            hub.conversations,
-            box_route(&hub, &box_id),
-            conversation::SessionRequest {
-                workspace_id,
-                session_id,
-            },
-        );
-        match dure_hub_protocol::background_work::encode_background_work(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => {
-                eprintln!("[hub] Could not encode the background work in a frame: {error}")
-            }
-        }
-        return;
-    }
-
-    if let HubRequest::AgentPromptV1 {
-        box_id,
-        workspace_id,
-        session_id,
-        text,
-        expected_terminal_epoch,
-        expected_conversation_id,
-    } = hello.request
-    {
-        // The Hmux Host admits the prompt (`conversation.rs`); an answer that
-        // never arrives would read as "refused" and invite a second send.
-        let result = conversation::answer_prompt(
-            hub.conversations,
-            box_route(&hub, &box_id),
-            conversation::PromptRequest {
-                workspace_id,
-                session_id,
-                text,
-                expected_terminal_epoch,
-                expected_conversation_id,
-            },
-        );
-        match dure_hub_protocol::conversation::encode_prompt(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the prompt result in a frame: {error}"),
-        }
-        return;
-    }
-
-    // A watch keeps the connection while the phone shows the chat, and ends
-    // when what it watches does or a write finds the phone gone.
-    if let HubRequest::ConversationWatchV1 {
-        box_id,
-        workspace_id,
-        session_id,
-    } = hello.request
-    {
-        super::conversation_watch::serve_watch(
-            &mut tls,
-            hub.conversations,
-            box_route(&hub, &box_id),
-            conversation::SessionRequest {
-                workspace_id,
-                session_id,
-            },
-            super::conversation_watch::WATCH_PACE,
-        );
-        return;
-    }
-
-    if let HubRequest::AgentChatWatchV1 { box_id, agent_id } = &hello.request {
-        super::agent_chat::serve_watch(
-            &mut tls,
-            hub.agent_chats,
-            box_route(&hub, box_id),
-            agent_id,
-            super::agent_chat::WATCH_PACE,
-        );
-        return;
-    }
-
-    // A chat-owned agent's conversation lives on this desktop's backend
-    // (`agent_chat.rs`). An answer that never arrives would read as "refused"
-    // and invite a second send, so every outcome is written.
-    if let Some(framed) = super::agent_chat::answer_request(
-        hub.agent_chats,
-        |box_id| box_route(&hub, box_id),
-        &hello.request,
-    ) {
-        match framed {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the chat answer in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::AgentApprovalAnswerV1 {
-        box_id,
-        workspace_id,
-        session_id,
-        expected_terminal_epoch,
-        attention_id,
-        choice,
-    } = hello.request
-    {
-        // The Hmux Host admits the answer (`conversation.rs`); an answer that
-        // never arrives would read as "refused" and invite a second press.
-        let result = conversation::answer_approval(
-            hub.conversations,
-            box_route(&hub, &box_id),
-            conversation::ApprovalAnswerRequest {
-                workspace_id,
-                session_id,
-                expected_terminal_epoch,
-                attention_id,
-                choice,
-            },
-        );
-        match dure_hub_protocol::conversation::encode_prompt(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the answer result in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::GitStatus { session_id, want } = hello.request {
-        // 어느 저장소인지 아는 것은 화면이다 — 폰이 보낸 것은 hmux 세션 id 이고,
-        // 그것을 워크트리로 옮기는 표는 앱의 개념 위에 있다(`git_status.rs`).
-        let result = match hub.statuses {
-            Some(sink) => sink.deliver(git_status::GitStatusRequest {
-                session_id,
-                want,
-                intent: git_status::GitStatusIntent::Read,
-            }),
-            // 이 빌드에 화면이 없다(시험용 리스너). 조용히 닫으면 폰은 응답
-            // 없음과 구별하지 못한다.
-            None => HubGitStatusResult::refused("This desktop cannot read the change list"),
-        };
-        match dure_hub_protocol::git_status::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            // 아무것도 안 쓰고 끊으면 폰은 그것을 거절로 읽는다 — 그리고 왜
-            // 그런지는 양쪽 어디에도 안 남는다.
-            Err(error) => eprintln!("[hub] Could not encode the change list in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::FileDiff {
-        session_id,
-        path,
-        commit,
-    } = hello.request
-    {
-        // 같은 화면이 답한다 — 어느 워크트리인지 아는 것은 화면뿐이다. 경로가
-        // 그 워크트리의 목록에 실제로 있는지도 거기서 확인한다.
-        let result = match hub.diffs {
-            Some(sink) => sink.deliver(file_diff::FileDiffRequest {
-                session_id,
-                path,
-                commit,
-            }),
-            None => HubFileDiffResult::refused(path, "This desktop cannot read patches"),
-        };
-        match dure_hub_protocol::file_diff::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the patch in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::CreatePullRequest {
-        session_id,
-        title,
-        body,
-        draft,
-    } = hello.request
-    {
-        // 같은 화면이 답한다 — 어느 워크트리인지 아는 것은 화면뿐이고, 그것은
-        // 읽기든 쓰기든 같다.
-        let result = match hub.statuses {
-            Some(sink) => sink.deliver(git_status::GitStatusRequest {
-                session_id,
-                want: dure_hub_protocol::hello::GitStatusWant::PullRequest,
-                intent: git_status::GitStatusIntent::CreateReview { title, body, draft },
-            }),
-            None => HubGitStatusResult::refused("This desktop cannot open reviews"),
-        };
-        match dure_hub_protocol::git_status::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the review result in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::CommitDetail { session_id, commit } = hello.request {
-        // 같은 화면이 답한다 — 어느 워크트리인지 아는 것은 화면뿐이다. 그
-        // sha 가 이 저장소의 커밋인지도 거기서 확인한다.
-        let result = match hub.statuses {
-            Some(sink) => sink.deliver(git_status::GitStatusRequest {
-                session_id,
-                want: dure_hub_protocol::hello::GitStatusWant::Commits,
-                intent: git_status::GitStatusIntent::CommitDetail { commit },
-            }),
-            None => HubGitStatusResult::refused("This desktop cannot read commits"),
-        };
-        match dure_hub_protocol::git_status::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode commit details in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::SetReviewers {
-        session_id,
-        action_id,
-        number,
-        add,
-        remove,
-    } = hello.request
-    {
-        // 같은 화면이 답한다 — 어느 워크트리인지 아는 것은 화면뿐이다. 로그인의
-        // 모양은 `forge.rs` 가 확인하고, 답은 바뀐 뒤의 리뷰다.
-        let result = match hub.statuses {
-            Some(sink) => sink.deliver(git_status::GitStatusRequest {
-                session_id,
-                want: dure_hub_protocol::hello::GitStatusWant::PullRequest,
-                intent: git_status::GitStatusIntent::SetReviewers {
-                    action_id,
-                    number,
-                    add,
-                    remove,
-                },
-            }),
-            None => HubGitStatusResult::refused("This desktop cannot change reviewers"),
-        };
-        match dure_hub_protocol::git_status::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the reviewer result in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::SourceControlWrite {
-        session_id,
-        action_id,
-        action,
-    } = hello.request
-    {
-        // 같은 화면이 답한다 — 어느 워크트리인지 아는 것은 화면뿐이고, 그것은
-        // 읽기든 쓰기든 같다. 무엇이 허용되는지는 `scm_write.rs` 가 정한다.
-        //
-        // 답은 바뀐 뒤의 변경 목록이다. "보냈다" 로 끝내면 폰은 실패를 성공으로
-        // 그리고, 목록을 다시 물으면 그 사이에 화면이 닫혀 있을 수 있다.
-        let result = match hub.statuses {
-            Some(sink) => sink.deliver(git_status::GitStatusRequest {
-                session_id,
-                want: dure_hub_protocol::hello::GitStatusWant::Changes,
-                intent: git_status::GitStatusIntent::Write { action_id, action },
-            }),
-            None => HubGitStatusResult::refused("This desktop cannot modify the repository"),
-        };
-        match dure_hub_protocol::git_status::encode(&result) {
-            Ok(framed) => {
-                let _ = tls.write_all(&framed);
-                let _ = tls.flush();
-            }
-            Err(error) => eprintln!("[hub] Could not encode the change result in a frame: {error}"),
-        }
-        return;
-    }
-
-    if let HubRequest::Attach { writable, box_id } = hello.request {
-        if let Some(gateway) = hub.gateway.filter(|gateway| gateway.box_id == box_id) {
-            let observer = hub.terminal_widths
-                .map(|widths| widths.connect(terminal_width::Route::local()));
-            serve_gateway(tls, gateway, writable, observer);
-        } else if let Some(host) = hub.source.remote_host(&box_id) {
-            match crate::remote_hmux::hub_remote_gateway_config(&host, writable) {
-                Ok(config) => {
-                    let observer = hub.terminal_widths
-                        .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
-                    serve_remote_gateway(tls, config, observer);
-                }
-                Err(error) => eprintln!("[hub] Could not open the remote Hmux gateway: {error}"),
-            }
-        }
-        return;
-    }
-
-    let framed = match catalog::encode(&hub.source.catalog()) {
-        Ok(framed) => framed,
-        Err(error) => {
-            // 목록이 프레임 상한을 넘으면 여기서 끝난다. 조용히 닫으면 폰에는
-            // "프로토콜 오류" 만 뜨고 노트북에는 아무것도 남지 않는다 — 위
-            // `registry.load()` 실패가 같은 이유로 이유를 찍는다.
-            eprintln!("[hub] Could not send the session list: {error}");
-            return;
-        }
-    };
-    let _ = tls.write_all(&framed);
-    let _ = tls.flush();
-}
-
-/// Whether a request's box is this desktop's own, a remote host it reaches,
-/// or neither — the same distinction `Attach` makes.
-fn box_route(hub: &ServedHub<'_>, box_id: &str) -> conversation::BoxRoute {
-    if hub.gateway.is_some_and(|gateway| gateway.box_id == box_id) {
-        conversation::BoxRoute::Local
-    } else if hub.source.remote_host(box_id).is_some() {
-        conversation::BoxRoute::Remote
-    } else {
-        conversation::BoxRoute::Unknown
-    }
-}
-
-fn write_session_account(
-    tls: &mut impl std::io::Write,
-    result: &dure_hub_protocol::session_account::HubSessionAccountResult,
-) {
-    match dure_hub_protocol::session_account::encode(result) {
-        Ok(framed) => {
-            let _ = tls.write_all(&framed);
-            let _ = tls.flush();
-        }
-        Err(error) => eprintln!("[hub] Could not encode the account answer in a frame: {error}"),
-    }
-}
-
-fn serve_remote_gateway(
-    tls: rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>,
-    config: hmux_ssh_transport::SshExecConfig,
-    observer: Option<Arc<ConnectionObserver>>,
-) {
-    use hmux_client::transport::{
-        DEFAULT_MAX_FRAME_BYTES, FrameWriter as _, TransportInterrupt as _,
-    };
-
-    let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
-        return;
-    };
-    let Ok(mut ssh) = hmux_ssh_transport::SshExecDialer::open_halves(config) else {
-        return;
-    };
-    std::thread::scope(|scope| {
-        let ssh_interrupt = Arc::clone(&ssh.interrupt);
-        let upstream_observer = observer.clone();
-        let upstream = scope.spawn(move || {
-            while let Ok(Some(frame)) = read_hmux_frame(&mut reader, DEFAULT_MAX_FRAME_BYTES) {
-                if let Some(observer) = &upstream_observer {
-                    observer.observe(Direction::Upstream, &frame);
-                }
-                if ssh.writer.write_frame(&frame).is_err() {
-                    break;
-                }
-            }
-            if let Some(observer) = &upstream_observer {
-                observer.close();
-            }
-        });
-        let _ = terminal_width::copy_observed(
-            &mut ssh.reader, &mut writer, observer.as_deref(), Direction::Downstream,
-        );
-        interrupt.interrupt();
-        ssh_interrupt.interrupt();
-        let _ = upstream.join();
-    });
-}
-
-fn read_hmux_frame(
-    reader: &mut impl std::io::Read,
-    maximum: usize,
-) -> std::io::Result<Option<Vec<u8>>> {
-    let mut prefix = [0_u8; 4];
-    if reader.read(&mut prefix[..1])? == 0 {
-        return Ok(None);
-    }
-    reader.read_exact(&mut prefix[1..])?;
-    let length = u32::from_be_bytes(prefix) as usize;
-    if length > maximum {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Hmux frame exceeds the protocol limit",
-        ));
-    }
-    let mut frame = Vec::with_capacity(4 + length);
-    frame.extend_from_slice(&prefix);
-    frame.resize(4 + length, 0);
-    reader.read_exact(&mut frame[4..])?;
-    Ok(Some(frame))
-}
-
-fn serve_gateway(
-    tls: rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>,
-    gateway: &GatewayProcess,
-    writable: bool,
-    observer: Option<Arc<ConnectionObserver>>,
-) {
-    let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
-        return;
-    };
-    let mut child = match std::process::Command::new(&gateway.binary)
-        .arg("--discovery-root")
-        .arg(&gateway.discovery_root)
-        .arg("mobile-gateway")
-        .arg("--role")
-        .arg(if writable { "controller" } else { "observer" })
-        .env("SSH_ORIGINAL_COMMAND", "dure-hub")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            eprintln!("[hub] Could not start hmux mobile-gateway: {error}");
-            return;
-        }
-    };
-    let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return;
-    };
-
-    std::thread::scope(|scope| {
-        let upstream_observer = observer.clone();
-        let upstream = scope.spawn(move || terminal_width::copy_observed(
-            &mut reader, &mut input, upstream_observer.as_deref(), Direction::Upstream,
-        ));
-        let _ = terminal_width::copy_observed(
-            &mut output, &mut writer, observer.as_deref(), Direction::Downstream,
-        );
-        interrupt.interrupt();
-        let _ = child.kill();
-        let _ = upstream.join();
-    });
-    let _ = child.wait();
+    super::dispatch::serve(tls, registry, hello.device, hello.request, &hub);
 }
 
 #[cfg(test)]
@@ -1668,20 +953,6 @@ mod tests {
             sessions: Vec::new(),
             unreachable: Vec::new(),
         }))
-    }
-
-    #[test]
-    fn remote_gateway_frame_boundary_is_preserved_and_bounded() {
-        let mut encoded = 3_u32.to_be_bytes().to_vec();
-        encoded.extend_from_slice(b"abc");
-        assert_eq!(
-            read_hmux_frame(&mut encoded.as_slice(), 3).unwrap(),
-            Some(encoded)
-        );
-
-        let error = read_hmux_frame(&mut 4_u32.to_be_bytes().as_slice(), 3).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(read_hmux_frame(&mut [].as_slice(), 3).unwrap(), None);
     }
 
     /// 소켓이 *닫혔는지*. 타임아웃은 닫힌 것이 아니라 아직 살아 있는 것이다.

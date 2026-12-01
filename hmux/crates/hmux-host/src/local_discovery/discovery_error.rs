@@ -99,14 +99,6 @@ impl DiscoveryError {
             source,
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn security(path: &Path, violation: SecurityViolation) -> Self {
-        Self::Security {
-            path: path.to_path_buf(),
-            violation,
-        }
-    }
 }
 
 impl fmt::Display for DiscoveryError {

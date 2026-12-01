@@ -4,6 +4,7 @@ import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
+import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSessionParent } from "./run-parent.mjs";
 
@@ -288,6 +289,8 @@ async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery })
   try {
     delivery = await sendDelivery(agent);
   } catch (error) {
+    // --track needs the same backend, so only a readable backend leaves it open.
+    if (isSendBackendUnavailable(error)) return { refusal: error.message };
     return { refusal: `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
       "Retry, or send with --track." };
   }
