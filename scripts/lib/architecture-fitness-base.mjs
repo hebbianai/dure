@@ -10,12 +10,13 @@ function isInsideGodFileRoot(filename) {
   return GOD_FILE_PATHSPECS.some((prefix) => filename.startsWith(prefix));
 }
 
+/**
+ * The commit a change is compared against for god-file growth. Public CI sets
+ * it from the plan job's verified comparison base; unset, empty or all-zero
+ * means there is no base to compare against.
+ */
 export function architectureFitnessBaseSha(environment = process.env) {
-  const canonical = environment.DURE_ARCHITECTURE_BASE_SHA;
-  const candidate =
-    canonical === undefined || canonical === ""
-      ? environment.HEBBIAN_VERIFICATION_BASE_SHA
-      : canonical;
+  const candidate = environment.DURE_ARCHITECTURE_BASE_SHA;
   if (candidate === undefined || candidate === "" || ZERO_SHA.test(candidate)) {
     return null;
   }
@@ -98,28 +99,6 @@ function pathAtRevision(root, sha, filename, run) {
     throw new Error(`architecture fitness base path is ambiguous: ${filename}`);
   }
   return true;
-}
-
-export function resolveArchitectureFitnessCiBase(
-  root,
-  candidate,
-  run = spawnSync,
-) {
-  const requested = architectureFitnessBaseSha({
-    DURE_ARCHITECTURE_BASE_SHA: candidate,
-  });
-  const revision = requested ? `${requested}^{commit}` : "HEAD^";
-  const resolved = requireGit(root, ["rev-parse", revision], "resolve CI base", run)
-    .toString("utf8")
-    .trim()
-    .toLowerCase();
-  const normalized = architectureFitnessBaseSha({
-    DURE_ARCHITECTURE_BASE_SHA: resolved,
-  });
-  if (!normalized || (requested && normalized !== requested)) {
-    throw new Error("architecture fitness CI base did not resolve exactly");
-  }
-  return normalized;
 }
 
 export function readGodFileLinesAtRevision(

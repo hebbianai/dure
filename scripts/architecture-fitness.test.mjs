@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   evaluateArchitectureFitness,
@@ -141,6 +142,7 @@ describe("architecture fitness baseline", () => {
     const plan = planArchitectureRatchet(root, committed);
     expect(plan.changes).toEqual([
       {
+        rule: "godFileLines",
         filename: "src/bigFeature.ts",
         previousAllowed: 951,
         nextAllowed: 926,
@@ -208,6 +210,7 @@ describe("architecture fitness baseline", () => {
     const plan = planArchitectureRatchet(root, committed);
     expect(plan.changes).toEqual([
       {
+        rule: "godFileLines",
         filename: "src/bigFeature.ts",
         previousAllowed: 951,
         nextAllowed: null,
@@ -227,6 +230,7 @@ describe("architecture fitness baseline", () => {
     write(root, "src/bigFeature.ts", `${lines.slice(0, 900).join("\n")}\n`);
     const plan = planArchitectureRatchet(root, committed);
     expect(plan.changes[0]).toEqual({
+      rule: "godFileLines",
       filename: "src/bigFeature.ts",
       previousAllowed: 951,
       nextAllowed: 901,
@@ -243,15 +247,139 @@ describe("architecture fitness baseline", () => {
     write(root, "src/bigFeature.ts", `${lines.join("\n")}\n`);
     const committed = baseline(root);
     fs.unlinkSync(path.join(root, "src/bigFeature.ts"));
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+      "godFileLines: baseline allows 951 line(s) in src/bigFeature.ts, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+    ]);
 
     const plan = planArchitectureRatchet(root, committed);
     expect(plan.changes[0]).toEqual({
+      rule: "godFileLines",
       filename: "src/bigFeature.ts",
       previousAllowed: 951,
       nextAllowed: null,
       count: 0,
     });
     expect(plan.baseline.godFileLines).toEqual({});
+  });
+
+  test("rejects a god-file allowance for a path the gate stopped counting", () => {
+    const root = temporaryDirectory();
+    const lines = Array.from({ length: 950 }, (_, i) => `export const v${i} = ${i};`);
+    write(root, "src/lib/ipc/hmux.ts", `${lines.join("\n")}\n`);
+    const committed = {
+      schemaVersion: 1,
+      godFileLines: { "src/lib/ipc/hmux.ts": 951 },
+    };
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+      "godFileLines: baseline allows 951 line(s) in src/lib/ipc/hmux.ts, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+    ]);
+    expect(planArchitectureRatchet(root, committed).baseline.godFileLines).toEqual({});
+  });
+
+  test("rejects count allowances above the current count, including missing files", () => {
+    const root = temporaryDirectory();
+    write(
+      root,
+      "src/lib/feature/bridge.ts",
+      'import { invoke } from "@tauri-apps/api/core";\ninvoke("kept");\n',
+    );
+    write(root, "src/components/panels/Detached.tsx", "export {};\n");
+    const committed = {
+      ...baseline(root),
+      directTauriInvoke: { "src/lib/feature/bridge.ts": 3, "src/lib/feature/deleted.ts": 1 },
+      componentStoreCoupling: { "src/components/panels/Detached.tsx": 1 },
+      flatRootFiles: { "src/lib": 1, "src/components": 1 },
+    };
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+      "directTauriInvoke: baseline allows 3 site(s) in src/lib/feature/bridge.ts, which now has 1 — run pnpm architecture:ratchet to lower the stale allowance",
+      "directTauriInvoke: baseline allows 1 site(s) in src/lib/feature/deleted.ts, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+      "flatRootFiles: baseline allows 1 file(s) in src/components, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+      "flatRootFiles: baseline allows 1 file(s) in src/lib, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+      "componentStoreCoupling: baseline allows 1 direct @/store import in src/components/panels/Detached.tsx, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+    ]);
+  });
+
+  test("ratchets every count section to its current count without raising any", () => {
+    const root = temporaryDirectory();
+    write(
+      root,
+      "src/lib/feature/bridge.ts",
+      'import { invoke } from "@tauri-apps/api/core";\ninvoke("kept");\n',
+    );
+    write(
+      root,
+      "src/lib/feature/grown.ts",
+      'import { invoke } from "@tauri-apps/api/core";\ninvoke("a");\ninvoke("b");\n',
+    );
+    const committed = {
+      schemaVersion: 1,
+      directTauriInvoke: {
+        "src/lib/feature/grown.ts": 1,
+        "src/lib/feature/deleted.ts": 1,
+        "src/lib/feature/bridge.ts": 3,
+      },
+      concreteProviderBranch: { "src/lib/feature/bridge.ts": 2 },
+    };
+
+    const plan = planArchitectureRatchet(root, committed);
+    expect(plan.changes).toEqual([
+      {
+        rule: "directTauriInvoke",
+        filename: "src/lib/feature/bridge.ts",
+        previousAllowed: 3,
+        nextAllowed: 1,
+        count: 1,
+      },
+      {
+        rule: "directTauriInvoke",
+        filename: "src/lib/feature/deleted.ts",
+        previousAllowed: 1,
+        nextAllowed: null,
+        count: 0,
+      },
+      {
+        rule: "concreteProviderBranch",
+        filename: "src/lib/feature/bridge.ts",
+        previousAllowed: 2,
+        nextAllowed: null,
+        count: 0,
+      },
+    ]);
+    expect(plan.baseline).toEqual({
+      schemaVersion: 1,
+      directTauriInvoke: { "src/lib/feature/grown.ts": 1, "src/lib/feature/bridge.ts": 1 },
+      concreteProviderBranch: {},
+    });
+    // Growth is never ratcheted into the baseline; the gate still rejects it.
+    expect(evaluateArchitectureFitness(root, plan.baseline)).toEqual([
+      "directTauriInvoke: src/lib/feature/grown.ts has 2 site(s), baseline allows 1",
+    ]);
+  });
+
+  test("rejects a baseline section the gate does not measure", () => {
+    const root = temporaryDirectory();
+    expect(
+      evaluateArchitectureFitness(root, { schemaVersion: 1, retiredRule: {} }),
+    ).toEqual(["baseline: unknown section retiredRule"]);
+  });
+
+  test("allows direct Tauri core imports exactly where the fitness baseline allows invokes", () => {
+    const committed = JSON.parse(
+      fs.readFileSync(
+        path.resolve("scripts/architecture-fitness-baseline.json"),
+        "utf8",
+      ),
+    );
+    const rule = createRequire(import.meta.url)(
+      path.resolve(".dependency-cruiser.cjs"),
+    ).forbidden.find(({ name }) => name === "invoke-outside-ipc");
+    const debt = rule.from.pathNot.slice(1);
+    expect(rule.from.pathNot[0]).toBe("^src/lib/ipc(\\.|/)");
+    expect(debt).toHaveLength(Object.keys(committed.directTauriInvoke).length);
+    for (const [index, filename] of Object.keys(committed.directTauriInvoke).entries()) {
+      expect(new RegExp(debt[index]).test(filename), filename).toBe(true);
+      expect(new RegExp(debt[index]).test(`${filename}x`), filename).toBe(false);
+    }
   });
 
   test("orders multi-file ratchet changes by repository path", () => {
@@ -410,12 +538,14 @@ describe("architecture fitness baseline", () => {
     const plan = planArchitectureRatchet(root, committed);
     expect(plan.changes).toEqual([
       {
+        rule: "godFileLines",
         filename: "mobile/src/app.ts",
         previousAllowed: 951,
         nextAllowed: null,
         count: 900,
       },
       {
+        rule: "godFileLines",
         filename: "scripts/lib/big.mjs",
         previousAllowed: 951,
         nextAllowed: 926,
