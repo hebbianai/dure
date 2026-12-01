@@ -486,7 +486,6 @@ describe("UsageBadge", () => {
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
 		expect(await screen.findAllByText("claude-work")).toHaveLength(1);
 		expect(screen.queryByText("codex-work")).toBeNull();
-		expect(screen.queryByText("Codex · rate limit")).toBeNull();
 
 		fireEvent.click(screen.getByLabelText(CODEX_METER));
 		expect(await screen.findAllByText("codex-work")).toHaveLength(1);

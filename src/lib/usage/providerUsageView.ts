@@ -1,0 +1,513 @@
+// What a provider's usage surfaces say about the active account: the badge
+// ring and tooltip, limit rows, token rows, notices and whether to offer the
+// Claude collector install. The badge popover and Settings → Stats & Usage
+// both render this one view, so the two screens cannot drift apart again.
+import { type Lang, t } from "@/lib/i18n";
+import type {
+	ClaudeCollectorState,
+	ClaudeUsageSnapshot,
+	CodexUsageSnapshot,
+	UsageRecentReport,
+} from "@/lib/ipc";
+import {
+	accountSnapshotForCredential,
+	applyClaudeSnapshot,
+	applyCodexSnapshot,
+	claudeCheckIsNewer,
+	claudeSeparateMeters,
+} from "@/lib/usage/accountUsageSnapshots";
+import {
+	claudeUsageForAccount,
+	codexUnattributedUsage,
+	codexUsageForAccount,
+} from "@/lib/usage/usageAccounts";
+import {
+	separateLimitTipLines,
+	separateLimitView,
+	usageDurationLabel,
+	usageResetLabel,
+} from "@/lib/usage/usageLabels";
+import {
+	type CodexMeter,
+	claudeMeter,
+	claudeUsedTokens,
+	codexMeter,
+	codexModelMeters,
+	fmtAgo,
+	fmtReset,
+	fmtTokens,
+	highestPct,
+	type NamedLimitMeter,
+	type ProviderUsage,
+} from "@/lib/usage/usageMeter";
+
+/** One limit with its use bar. `kind` says whether it is the provider's
+ * general budget or a separate one, such as one model's own. */
+export interface UsageLimitRow {
+	id: string;
+	kind: "general" | "model";
+	label: string;
+	value: string;
+	pct: number | null;
+	reset: string | null;
+}
+
+export interface UsageMetricRow {
+	label: string;
+	value?: string | null;
+	mutedValue?: boolean;
+}
+
+export interface ProviderUsageView {
+	/** The fullest limit, for the badge ring; null without a reading. */
+	pct: number | null;
+	/** The badge tooltip. */
+	tip: string;
+	limits: UsageLimitRow[];
+	metrics: UsageMetricRow[];
+	notices: string[];
+	/** Offer to install the statusLine collector that measures Claude's %. */
+	offerCollectorInstall: boolean;
+}
+
+interface UsageViewInput {
+	u5: UsageRecentReport;
+	u24: UsageRecentReport | null;
+	/** Agents of this provider working now. */
+	working: number;
+	nowSec: number;
+}
+
+const pctValue = (pct: number) => `${Math.round(pct)}%`;
+
+const resetIn = (duration: string | null) =>
+	usageResetLabel(usageDurationLabel(duration));
+
+const withInlineReset = (line: string, reset: string | null) =>
+	reset ? `${line} ${t("usage.reset.inlineDotted", { reset })}` : line;
+
+const presentNotices = (notices: readonly (string | null)[]) =>
+	notices.filter((notice): notice is string => notice != null);
+
+function separateLimitRows(
+	meters: readonly NamedLimitMeter[],
+	fallbackName: string,
+): UsageLimitRow[] {
+	return meters.map((meter) => {
+		const view = separateLimitView(meter, fallbackName);
+		return {
+			id: view.id,
+			kind: "model",
+			label: view.label,
+			value: pctValue(view.pct),
+			pct: view.pct,
+			reset: resetIn(view.resetLabel),
+		};
+	});
+}
+
+// ── Claude ────────────────────────────────────────────────────────────────
+
+interface ClaudeFacts {
+	/** Per-account readings exist, so a missing one is this account's own. */
+	scoped: boolean;
+	snapshot: ClaudeUsageSnapshot | undefined;
+	/** The limits came from the account usage check, not the statusLine. */
+	fromCheck: boolean;
+	usage: ProviderUsage;
+	usedTokens: number;
+	meter: CodexMeter;
+	separateMeters: NamedLimitMeter[];
+	/** When the meter's window resets, else the first reset known. */
+	reset: string | null;
+}
+
+function claudeFacts(
+	u5: UsageRecentReport,
+	account: { id?: string; dir?: string } | undefined,
+	nowSec: number,
+): ClaudeFacts {
+	// Limits are the active account's; tokens are the shared store's total.
+	const resolved = claudeUsageForAccount(
+		u5.claude,
+		u5.claudeAccounts,
+		account?.dir,
+	);
+	const snapshot = accountSnapshotForCredential(
+		u5.claudeAccountSnapshots,
+		account?.id,
+	);
+	const usage = applyClaudeSnapshot(resolved.usage, snapshot, nowSec);
+	const meter = claudeMeter(usage, nowSec);
+	return {
+		scoped: resolved.scoped,
+		snapshot,
+		fromCheck: claudeCheckIsNewer(
+			snapshot,
+			resolved.usage.usedPercentCapturedAt,
+		),
+		usage,
+		usedTokens: claudeUsedTokens(usage),
+		meter,
+		separateMeters: claudeSeparateMeters(snapshot, nowSec),
+		reset:
+			meter.resetLabel ??
+			fmtReset(usage.resetsAt ?? usage.weeklyResetsAt, nowSec),
+	};
+}
+
+function claudeTip(facts: ClaudeFacts): string {
+	const { usage, meter, fromCheck } = facts;
+	const pct = meter.pct == null ? null : Math.round(meter.pct);
+	const headline =
+		pct == null
+			? t("usage.claude.tipFiveHourTokens", { used: fmtTokens(facts.usedTokens) })
+			: withInlineReset(
+					meter.window === "weekly"
+						? fromCheck
+							? t("usage.claude.tipWeeklyPctChecked", { pct })
+							: t("usage.claude.tipWeeklyPct", { pct })
+						: fromCheck
+							? t("usage.claude.tipFiveHourPctChecked", { pct })
+							: t("usage.claude.tipFiveHourPct", { pct }),
+					facts.reset,
+				);
+	return [
+		headline,
+		...separateLimitTipLines(
+			facts.separateMeters,
+			t("usage.limit.separateModel"),
+		),
+		t("usage.tokens.breakdown", {
+			input: fmtTokens(usage.input),
+			output: fmtTokens(usage.output),
+			cacheWrite: fmtTokens(usage.cacheWrite),
+		}),
+	].join("\n");
+}
+
+function weekdayResetLabel(
+	resetAt: number | null,
+	nowSec: number,
+	language: Lang,
+): string | null {
+	if (!resetAt || resetAt <= nowSec) return null;
+	const date = new Date(resetAt * 1000);
+	const weekday = new Intl.DateTimeFormat(language, {
+		weekday: "short",
+	}).format(date);
+	const time = new Intl.DateTimeFormat(language, {
+		hour: "numeric",
+		minute: "2-digit",
+	}).format(date);
+	return t("usage.reset.atWeekdayTime", { weekday, time });
+}
+
+/** Each row resets with its own window. */
+function claudeLimits(
+	facts: ClaudeFacts,
+	nowSec: number,
+	language: Lang,
+): UsageLimitRow[] {
+	const { usage } = facts;
+	return [
+		...(usage.usedPercent != null
+			? [
+					{
+						id: "claude-5h",
+						kind: "general",
+						label: t("usage.limit.fiveHour"),
+						value: pctValue(usage.usedPercent),
+						pct: usage.usedPercent,
+						reset: resetIn(fmtReset(usage.resetsAt, nowSec)),
+					} satisfies UsageLimitRow,
+				]
+			: []),
+		...(usage.usedPercentWeekly != null
+			? [
+					{
+						id: "claude-weekly",
+						kind: "general",
+						label: t("usage.window.weeklyAllModels"),
+						value: pctValue(usage.usedPercentWeekly),
+						pct: usage.usedPercentWeekly,
+						reset: weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
+					} satisfies UsageLimitRow,
+				]
+			: []),
+		...separateLimitRows(facts.separateMeters, t("usage.limit.separateModel")),
+	];
+}
+
+/** Before any limit is measured, tokens are all there is, so the rows stay
+ * short and carry the reset; beside limits, they break the tokens down. */
+function claudeMetrics(
+	facts: ClaudeFacts,
+	limitsShown: boolean,
+	u24: UsageRecentReport | null,
+	working: number,
+): UsageMetricRow[] {
+	const { usage } = facts;
+	const fiveHour = {
+		label: t("usage.tokens.fiveHour"),
+		value: fmtTokens(facts.usedTokens),
+	};
+	const dailyTotal = fmtTokens(u24?.claude.total ?? 0);
+	if (!limitsShown) {
+		const reset = usageDurationLabel(facts.reset);
+		return [
+			fiveHour,
+			{
+				label: t("usage.tokens.last24hWithWorking", {
+					total: dailyTotal,
+					n: working,
+				}),
+				value: reset ? t("usage.reset.rowValue", { reset }) : null,
+				mutedValue: true,
+			},
+		];
+	}
+	return [
+		fiveHour,
+		{
+			label: t("usage.tokens.breakdownLabel"),
+			value: `${fmtTokens(usage.input)} · ${fmtTokens(usage.output)} · ${fmtTokens(usage.cacheWrite)}`,
+		},
+		{ label: t("usage.tokens.last24hTotal"), value: dailyTotal },
+		{ label: t("usage.agents.working"), value: String(working) },
+	];
+}
+
+/** Exactly one sentence says where the numbers came from, or why there are
+ * none. With the collector installed, advice to install it would be wrong,
+ * so that state has its own sentence. */
+function claudeSource(
+	facts: ClaudeFacts,
+	collector: ClaudeCollectorState | null,
+	nowSec: number,
+): string {
+	const { snapshot, meter } = facts;
+	if (facts.fromCheck && snapshot?.capturedAt) {
+		const ago = usageDurationLabel(fmtAgo(snapshot.capturedAt, nowSec)) ?? "—";
+		return snapshot.error
+			? t("usage.source.accountCheckFailedKeepLast", { ago })
+			: t("usage.source.accountCheckCaptured", { ago });
+	}
+	if (meter.pct != null) {
+		const ago = usageDurationLabel(
+			fmtAgo(facts.usage.usedPercentCapturedAt, nowSec),
+		);
+		return ago
+			? t("usage.source.statusLineCapturedDetail", { ago })
+			: t("usage.source.statusLine");
+	}
+	if (collector === "foreign") return t("usage.collector.foreignStatusLine");
+	if (facts.scoped) return t("usage.account.noHistoryYet");
+	return collector === "installed"
+		? t("usage.collector.installedNotice")
+		: t("usage.collector.missingPct");
+}
+
+export function claudeUsageView({
+	u5,
+	u24,
+	working,
+	nowSec,
+	account,
+	collector,
+	language,
+}: UsageViewInput & {
+	/** The active credential; undefined is the default login. */
+	account: { id?: string; dir?: string } | undefined;
+	collector: ClaudeCollectorState | null;
+	/** The language `t()` renders in, for the weekday and time of a reset. */
+	language: Lang;
+}): ProviderUsageView {
+	const facts = claudeFacts(u5, account, nowSec);
+	const limits = claudeLimits(facts, nowSec, language);
+	const limitsShown = limits.length > 0;
+	return {
+		pct: highestPct([facts.meter, ...facts.separateMeters]),
+		tip: claudeTip(facts),
+		limits,
+		metrics: claudeMetrics(facts, limitsShown, u24, working),
+		notices: presentNotices([
+			claudeSource(facts, collector, nowSec),
+			// The check failed and the limits shown are not its own.
+			facts.snapshot?.error && !facts.fromCheck
+				? t("usage.status.checkFailed")
+				: null,
+			limitsShown
+				? t("usage.attribution.sharedTokens").replace(" %", " %")
+				: null,
+		]),
+		offerCollectorInstall:
+			facts.meter.pct == null && collector === "not_installed",
+	};
+}
+
+// ── Codex ─────────────────────────────────────────────────────────────────
+
+interface CodexFacts {
+	/** Some sessions are attributed to accounts, so the numbers are this
+	 * account's alone. */
+	scoped: boolean;
+	/** This account is known only from reattach observations. */
+	observedOnly: boolean;
+	snapshot: CodexUsageSnapshot | undefined;
+	usage: ProviderUsage;
+	dailyTotal: number;
+	unattributedTotal: number;
+	meter: CodexMeter;
+	modelMeters: NamedLimitMeter[];
+	weeklyReset: string | null;
+}
+
+function codexFacts(
+	u5: UsageRecentReport,
+	u24: UsageRecentReport | null,
+	credentialId: string | undefined,
+	nowSec: number,
+): CodexFacts {
+	const resolved = codexUsageForAccount(
+		u5.codex,
+		u5.codexAccounts,
+		credentialId,
+	);
+	const snapshot = accountSnapshotForCredential(
+		u5.codexAccountSnapshots,
+		credentialId,
+	);
+	const usage = applyCodexSnapshot(resolved.usage, snapshot);
+	return {
+		scoped: resolved.scoped,
+		observedOnly: Boolean(resolved.observedOnly),
+		snapshot,
+		usage,
+		dailyTotal: u24
+			? codexUsageForAccount(u24.codex, u24.codexAccounts, credentialId).usage
+					.total
+			: 0,
+		unattributedTotal:
+			codexUnattributedUsage(u5.codexAccounts)?.usage.total ?? 0,
+		meter: codexMeter(usage, nowSec),
+		modelMeters: codexModelMeters(usage, nowSec),
+		weeklyReset: fmtReset(usage.weeklyResetsAt, nowSec),
+	};
+}
+
+function codexTip(facts: CodexFacts, working: number): string {
+	const { meter, usage, modelMeters } = facts;
+	const headline =
+		meter.pct == null
+			? modelMeters.length > 0
+				? t("usage.codex.generalLimitNoData")
+				: t("usage.codex.noRateLimitData")
+			: meter.window === "weekly"
+				? t("usage.codex.tipWeeklyPct", { pct: Math.round(meter.pct) })
+				: t("usage.codex.tipFiveHourPct", { pct: Math.round(meter.pct) });
+	return [
+		withInlineReset(headline, meter.resetLabel),
+		meter.window !== "weekly" && usage.usedPercentWeekly != null
+			? withInlineReset(
+					t("usage.codex.tipWeeklyBare", {
+						pct: Math.round(usage.usedPercentWeekly),
+					}),
+					facts.weeklyReset,
+				)
+			: null,
+		...separateLimitTipLines(modelMeters, t("usage.codex.separateModel")),
+		t("usage.tokens.last24hWithAgents", {
+			total: fmtTokens(facts.dailyTotal),
+			n: working,
+		}),
+	]
+		.filter((line) => line != null)
+		.join("\n");
+}
+
+/** The general budget shows its weekly window when Codex reports one. */
+function codexGeneralLimit(facts: CodexFacts): UsageLimitRow | null {
+	const { usage, meter } = facts;
+	if (usage.usedPercentWeekly != null) {
+		return {
+			id: "codex",
+			kind: "general",
+			label: t("usage.window.weeklyAllModels"),
+			value: pctValue(usage.usedPercentWeekly),
+			pct: usage.usedPercentWeekly,
+			reset: resetIn(facts.weeklyReset),
+		};
+	}
+	if (meter.pct == null) return null;
+	return {
+		id: "codex",
+		kind: "general",
+		label:
+			meter.window === "weekly"
+				? t("usage.window.weeklyAllModels")
+				: t("usage.window.fiveHourAllModels"),
+		value: pctValue(meter.pct),
+		pct: meter.pct,
+		reset: resetIn(meter.resetLabel),
+	};
+}
+
+function codexNotices(facts: CodexFacts, nowSec: number): string[] {
+	const { snapshot } = facts;
+	const ago = fmtAgo(snapshot?.capturedAt, nowSec) ?? "—";
+	const source = snapshot?.capturedAt
+		? snapshot.error
+			? t("usage.source.appServerFailedKeepLast", { ago })
+			: t("usage.source.appServerCaptured", { ago })
+		: snapshot?.error
+			? t("usage.status.checkFailed")
+			: facts.meter.pct == null && facts.modelMeters.length === 0
+				? t("usage.status.noneObserved")
+				: t("usage.source.sessionRecord");
+	// Sessions from before the attribution journal, or started outside the
+	// app, belong to no known account: say so rather than count them as the
+	// active account's.
+	if (!facts.scoped) {
+		return [source, t("usage.attribution.noneTotal")];
+	}
+	return presentNotices([
+		source,
+		facts.observedOnly ? t("usage.attribution.observedOnly") : null,
+		facts.unattributedTotal > 0
+			? t("usage.attribution.unattributedExcluded", {
+					total: fmtTokens(facts.unattributedTotal),
+				})
+			: null,
+	]);
+}
+
+export function codexUsageView({
+	u5,
+	u24,
+	working,
+	nowSec,
+	credentialId,
+}: UsageViewInput & {
+	credentialId: string | undefined;
+}): ProviderUsageView {
+	const facts = codexFacts(u5, u24, credentialId, nowSec);
+	const general = codexGeneralLimit(facts);
+	return {
+		pct: highestPct([facts.meter, ...facts.modelMeters]),
+		tip: codexTip(facts, working),
+		limits: [
+			...(general ? [general] : []),
+			...separateLimitRows(facts.modelMeters, t("usage.codex.separateModel")),
+		],
+		metrics: [
+			{
+				label: t("usage.tokens.last24hTotal"),
+				value: fmtTokens(facts.dailyTotal),
+			},
+			{ label: t("usage.agents.working"), value: String(working) },
+		],
+		notices: codexNotices(facts, nowSec),
+		offerCollectorInstall: false,
+	};
+}

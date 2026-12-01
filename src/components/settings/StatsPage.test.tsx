@@ -26,6 +26,7 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 import { StatsPage } from "@/components/settings/StatsPage";
+import { t } from "@/lib/i18n";
 import { DEFAULT_SCAN_DAYS } from "@/lib/usage/usageScope";
 import { useStore } from "@/store";
 
@@ -126,6 +127,61 @@ describe("StatsPage", () => {
     expect(await screen.findByText("42%")).toBeTruthy();
     expect(usageRecentMock).toHaveBeenCalledWith(5);
     expect(usageRecentMock).toHaveBeenCalledWith(24);
+  });
+
+  it("says the same single source sentence as the badge popover", async () => {
+    usageRecentMock.mockResolvedValue({
+      claude: providerUsage(),
+      codex: providerUsage(),
+      claudeAccounts: [],
+      codexAccounts: [],
+    });
+    render(<StatsPage />);
+    await waitFor(() => expect(usageRecentMock).toHaveBeenCalled());
+
+    await selectScope("Claude");
+
+    // The collector is installed: no advice to install it beside that.
+    expect(await screen.findByText(t("usage.collector.installedNotice"))).toBeTruthy();
+    expect(screen.queryByText(t("usage.collector.missingPct"))).toBeNull();
+    expect(screen.queryByRole("button", { name: t("usage.collector.install") })).toBeNull();
+  });
+
+  it("offers the collector install with the popover's action", async () => {
+    collectorStatusMock.mockResolvedValue("not_installed");
+    usageRecentMock.mockResolvedValue({
+      claude: providerUsage(),
+      codex: providerUsage(),
+      claudeAccounts: [],
+      codexAccounts: [],
+    });
+    render(<StatsPage />);
+    await waitFor(() => expect(usageRecentMock).toHaveBeenCalled());
+
+    await selectScope("Claude");
+
+    expect(await screen.findByText(t("usage.collector.missingPct"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("usage.collector.install") }));
+    expect(await screen.findByText(t("usage.collector.installedNotice"))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("usage.collector.install") })).toBeNull();
+  });
+
+  it("shows Codex's limit rows and notices from the shared view", async () => {
+    usageRecentMock.mockResolvedValue({
+      claude: providerUsage(),
+      codex: providerUsage({ usedPercent: 12 }),
+      claudeAccounts: [],
+      codexAccounts: [],
+    });
+    render(<StatsPage />);
+    await waitFor(() => expect(usageRecentMock).toHaveBeenCalled());
+
+    await selectScope("Codex");
+
+    expect(await screen.findByText(t("usage.window.fiveHourAllModels"))).toBeTruthy();
+    expect(screen.getByText("12%")).toBeTruthy();
+    expect(screen.getByText(t("usage.source.sessionRecord"))).toBeTruthy();
+    expect(screen.getByText(t("usage.attribution.noneTotal"))).toBeTruthy();
   });
 
   it("개요에서는 한도 상세 대신 빈 상태와 스캔 토글을 보여준다", async () => {
