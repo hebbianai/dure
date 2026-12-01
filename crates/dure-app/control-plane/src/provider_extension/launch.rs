@@ -1,6 +1,6 @@
 use super::*;
 use dure_app::{AgentProviderSessionLaunchPlanV1, AgentProviderSessionLaunchRequestV1};
-use dure_provider_adapter::cli_channel::{channel_dure_command, versioned_install_root};
+use dure_provider_adapter::cli_channel::agent_command_directory;
 use dure_provider_adapter::{
     merge_native_provider_launch_settings, native_provider_launch_settings,
     native_provider_project_move, native_provider_session_launch_plan,
@@ -111,29 +111,6 @@ fn bind_launch_channel(
         .and_then(|executable| agent_command_directory(&executable));
     wrap_launch_channel(plan, channel, directory.as_deref());
     Ok(())
-}
-
-/// A version's directory of user-facing commands, beside the `bin` directory
-/// that holds this executable. That `bin` also holds the version's private
-/// Node runtime and internal executables; on PATH they would shadow the user's
-/// toolchain, and package managers that derive a global prefix from `node`
-/// would then write into the immutable version.
-const AGENT_COMMAND_DIRECTORY: &str = "commands";
-
-/// The directory a managed launch puts first on PATH for `dure`. From an
-/// installed channel it is the channel's command directory, whose launcher
-/// runs the channel's current version: the agent, and the rehost recipe
-/// recorded for it, then use the installed CLI after an update without a
-/// restart, the way the desktop's own launches already do. A build outside a
-/// channel install with a launcher keeps its version's command directory.
-pub(super) fn agent_command_directory(executable: &Path) -> Option<PathBuf> {
-    let channel = versioned_install_root(executable)
-        .and_then(|root| channel_dure_command(&root).ok().flatten());
-    if let Some(command) = channel {
-        return Some(command.directory);
-    }
-    let directory = executable.parent()?.parent()?.join(AGENT_COMMAND_DIRECTORY);
-    directory.join("dure").is_file().then_some(directory)
 }
 
 pub(super) fn wrap_launch_channel(

@@ -585,7 +585,9 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
         executable(&user.join(name));
     }
 
-    let directory = super::launch::agent_command_directory(&bin.join("dure-control-plane"));
+    let directory = dure_provider_adapter::cli_channel::agent_command_directory(
+        &bin.join("dure-control-plane"),
+    );
     let mut plan = AgentProviderLaunchPlanV1 {
         executable: "/bin/sh".into(),
         arguments: vec![
@@ -620,7 +622,9 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
     // A build without the commands directory exposes nothing rather than bin.
     std::fs::remove_dir_all(version.join("commands")).unwrap();
     assert_eq!(
-        super::launch::agent_command_directory(&bin.join("dure-control-plane")),
+        dure_provider_adapter::cli_channel::agent_command_directory(
+            &bin.join("dure-control-plane")
+        ),
         None
     );
 }
@@ -667,7 +671,7 @@ fn an_agent_from_an_installed_channel_runs_its_current_cli_after_an_update() {
 
     // The agent is launched by the control plane of the version current then.
     let control_plane = root.join("versions/0.2.81/bin/dure-control-plane");
-    let directory = super::launch::agent_command_directory(&control_plane);
+    let directory = dure_provider_adapter::cli_channel::agent_command_directory(&control_plane);
     assert_eq!(directory, Some(root.join("bin")));
     let mut recorded = AgentProviderLaunchPlanV1 {
         executable: "/bin/sh".into(),
