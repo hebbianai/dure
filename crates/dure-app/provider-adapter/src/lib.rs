@@ -5,6 +5,7 @@
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
 pub mod claude_continuation;
+pub mod cli_channel;
 pub mod managed_environment;
 pub mod native_approval;
 
