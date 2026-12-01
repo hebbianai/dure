@@ -6,6 +6,8 @@ const WAKE_WAITS = {
     "The target's last turn stopped at its provider's usage limit, which this machine's usage readings show has not reset, so its Host holds the wake prompt instead of spending it on a turn that would stop the same way. Dure retries the wake once the limit resets, someone types into the target's terminal or its conversation continues, and for up to 24 hours after that; the message stays in the inbox.",
   superseded_by_repeat:
     "The same Agent sent this message again before the target read it. The newer copy carries the wake; this one stays in the inbox and is read with it.",
+  superseded_by_replacement:
+    "The same Agent sent a newer message with the same --replaces key before the target read this one. The newer message carries the wake; this one stays in the inbox and is read with it.",
   provider_wake_signed_out:
     "The target is signed out: its provider account's sign-in expired, so no wake prompt was written yet. Dure retries the wake for up to 24 hours once it signs in again or account recovery moves it to another account; the message stays in the inbox.",
 };

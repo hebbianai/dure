@@ -25,6 +25,8 @@ Options:
                          open question, approval prompt or dialog (the text answers it)
   --track                Send through the durable inbox; retain a private message tracking file
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
+  --replaces KEY         Let this tracked message replace your older unread one with the same
+                         KEY (up to 64 characters), such as a status you keep updating
   --json                 Print the delivery receipt as JSON, without prompt text
   --window-label LABEL   Select the app window for input delivery
   --idempotency-key KEY   Reuse an input key through the running app broker
@@ -79,7 +81,11 @@ A current backend also records who sent a tracked message: the Agent the backend
 from the Session the CLI runs in, and the --from label apart from it. Like the header,
 neither is an authenticated identity. When that
 Agent sends the same title and text again before the target reads the first, the older
-copy stays in the inbox and the newest takes over its held wake.
+copy stays in the inbox and the newest takes over its held wake. --replaces KEY does the
+same for any text: the newest message with that KEY from the same Agent and label takes
+over the held wake of the older unread one, which stays in the inbox, still readable. It
+needs a tracked message and a backend that records replace keys; otherwise nothing is
+sent. A label alone, or a send from outside an Agent's Session, never replaces.
 Tracked send cannot be combined with --no-enter, --idempotency-key, --window-label,
 --draft-wait or --ignore-draft, which apply only to terminal input.
 An Agent whose Run was started with 'dure run --send-delivery inbox' takes dure send only
@@ -172,35 +178,39 @@ function extractSource(args) {
 
 const MAX_SENDER_CHARACTERS = 64;
 
-function senderName(value) {
-  const name = value?.startsWith("-") ? "" : value?.trim();
-  if (!name) throw new Error("--from requires a sender name");
-  if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) throw new Error("--from must be one line without control characters");
-  if ([...name].length > MAX_SENDER_CHARACTERS) {
-    throw new Error(`--from accepts at most ${MAX_SENDER_CHARACTERS} characters`);
+/** The sender's own words about a message, by flag: one trimmed line each. */
+const SENDER_FLAGS = { "--from": "a sender name", "--replaces": "a key" };
+
+function senderValue(flag, value) {
+  const text = value?.startsWith("-") ? "" : value?.trim();
+  if (!text) throw new Error(`${flag} requires ${SENDER_FLAGS[flag]}`);
+  if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) throw new Error(`${flag} must be one line without control characters`);
+  if ([...text].length > MAX_SENDER_CHARACTERS) {
+    throw new Error(`${flag} accepts at most ${MAX_SENDER_CHARACTERS} characters`);
   }
-  return name;
+  return text;
 }
 
-/** `--from NAME` precedes `--` like the other send flags. The shared option
- * parser would otherwise consume it silently, so send reads it first. */
+/** `--from NAME` and `--replaces KEY` precede `--` like the other send flags.
+ * The shared option parser would otherwise consume them silently, so send
+ * reads them first. */
 function extractSender(args) {
   const remaining = [];
-  let sender;
+  const values = {};
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === "--") {
       remaining.push(...args.slice(index));
       break;
     }
-    if (argument !== "--from") {
+    if (!Object.hasOwn(SENDER_FLAGS, argument)) {
       remaining.push(argument);
       continue;
     }
-    if (sender !== undefined) throw new Error("Choose --from once");
-    sender = senderName(args[++index]);
+    if (values[argument] !== undefined) throw new Error(`Choose ${argument} once`);
+    values[argument] = senderValue(argument, args[++index]);
   }
-  return { sender, remaining };
+  return { sender: values["--from"], replaceKey: values["--replaces"], remaining };
 }
 
 /** Options only terminal and chat input have. An inbox message is always
@@ -329,11 +339,13 @@ export async function runSendCommand(
     return;
   }
   let sender;
+  let replaceKey;
   let parsed;
   let guard;
   try {
     const attributed = extractSender(args);
     sender = attributed.sender;
+    replaceKey = attributed.replaceKey;
     parsed = extractSource(attributed.remaining);
     guard = extractDraftGuard(parsed.remaining);
   } catch (error) {
@@ -379,6 +391,9 @@ export async function runSendCommand(
   const route = await deliveryRoute({ track, agent, text, terminalOnly, sendDelivery });
   if (route.refusal) return fail(route.refusal);
   const { inbox } = route;
+  if (replaceKey !== undefined && !inbox) {
+    return fail("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
+  }
   // A provider command must start the input, as the chat composer reads it.
   const command = !inbox && Boolean(parseSlashCommandDraft(text)?.name);
   if (command && sender !== undefined) {
@@ -386,8 +401,8 @@ export async function runSendCommand(
   }
   opts.messageTitle = header;
   // A tracked message also names its sender as data: the backend resolves the
-  // Session to its Agent, and keeps the label apart from that identity.
-  opts.messageSender = { session: callerSessionParent(environment), label: sender };
+  // Session to its Agent, and keeps the label and replace key apart from it.
+  opts.messageSender = { session: callerSessionParent(environment), label: sender, replaceKey };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;
   if (inbox) {

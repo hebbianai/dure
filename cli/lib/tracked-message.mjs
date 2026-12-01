@@ -50,19 +50,30 @@ export function readMessageTracking(file) {
 }
 
 const MESSAGE_SENDER_CAPABILITY = "orchestration.interaction.sender_v1";
+const MESSAGE_REPLACE_KEY_CAPABILITY = "orchestration.interaction.replace_key_v1";
+
+function advertises(backend, capability) {
+  return backend?.profile?.expected?.capabilities?.includes(capability) === true;
+}
 
 /** Who the message is sent for, as this CLI knows it: the exact Session it
- * runs in and the --from label. A backend that records senders resolves the
- * Session to its Agent; an older one is sent neither. Like the header, this
- * is not an authenticated identity. */
-function senderClaim(backend, { session, label } = {}) {
-  if (backend?.profile?.expected?.capabilities?.includes(MESSAGE_SENDER_CAPABILITY) !== true) return undefined;
-  const claim = { ...(session ? { session } : {}), ...(label !== undefined ? { label } : {}) };
+ * runs in, the --from label and the --replaces key. A backend that records
+ * senders resolves the Session to its Agent; an older one is sent none of
+ * them. Like the header, this is not an authenticated identity. */
+function senderClaim(backend, { session, label, replaceKey } = {}) {
+  if (!advertises(backend, MESSAGE_SENDER_CAPABILITY)) return undefined;
+  const claim = { ...(session ? { session } : {}), ...(label !== undefined ? { label } : {}),
+    ...(replaceKey !== undefined ? { replaceKey } : {}) };
   return Object.keys(claim).length ? claim : undefined;
 }
 
 /** The file retains only the exact read authority, never a second delivery state machine. */
 export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
+  // A sender that asked to replace must never believe it did: an older
+  // backend would keep both messages' wakes.
+  if (sender?.replaceKey !== undefined && !backend?.error && !advertises(backend, MESSAGE_REPLACE_KEY_CAPABILITY)) {
+    throw Object.assign(new Error("The backend does not record replace keys, so --replaces cannot take effect. Update Dure where the backend runs, or send without --replaces. Nothing was sent."), { code: "dure_send_replace_key_unsupported" });
+  }
   const report = await querySession({ action: "show", ...target, backend, hmuxCommand });
   const live = report.session;
   // An exited Session keeps its exact generation but can no longer resolve a message context.

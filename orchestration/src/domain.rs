@@ -20,6 +20,8 @@ pub const MAX_CAPABILITIES_PER_PARTICIPANT: usize = 16;
 pub const MAX_SELECT_OPTIONS: usize = 64;
 /// A sender's label is at most 64 characters of up to four bytes each.
 pub const MAX_SENDER_LABEL_BYTES: usize = 256;
+/// A replace key is at most 64 characters of up to four bytes each.
+pub const MAX_REPLACE_KEY_BYTES: usize = 256;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidationError {
@@ -666,7 +668,10 @@ pub enum DecisionState {
 /// author stays the participant the inbox addresses. `agent` is the Agent the
 /// service resolved from the Session the sender reported, never a value a
 /// request names; `label` is the sender's own text. Neither is an
-/// authenticated identity: a process can report any Session.
+/// authenticated identity: a process can report any Session. `replace_key`
+/// names a stream of the sender's Messages, such as a status it keeps
+/// updating, in which only the newest unread one matters
+/// (`InteractionRecord::supersedes`).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionSender {
@@ -674,11 +679,13 @@ pub struct InteractionSender {
     pub agent: Option<SenderAgentRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_key: Option<String>,
 }
 
 impl InteractionSender {
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.agent.is_none() && self.label.is_none() {
+        if self.agent.is_none() && self.label.is_none() && self.replace_key.is_none() {
             return Err(invalid("sender", "empty"));
         }
         if let Some(agent) = &self.agent {
@@ -687,8 +694,21 @@ impl InteractionSender {
         if let Some(label) = &self.label {
             validate_plain_text("sender.label", label, MAX_SENDER_LABEL_BYTES, false)?;
         }
+        if let Some(key) = &self.replace_key {
+            validate_plain_text("sender.replaceKey", key, MAX_REPLACE_KEY_BYTES, false)?;
+        }
         Ok(())
     }
+}
+
+/// How a newer Message leaves an older unread one with nothing its
+/// recipient still needs (`InteractionRecord::supersedes`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Supersession {
+    /// The same title and body again.
+    Repeat,
+    /// The next Message of the same replace key, with any title or body.
+    Replacement,
 }
 
 /// Whose messages these are, for grouping and selecting an inbox: the
@@ -784,10 +804,13 @@ impl InteractionRecord {
         }
     }
 
-    /// Whether this Message repeats `earlier`: the same sender, with an Agent
-    /// the service resolved from its Session, sent the same title and body to
-    /// the same Dispatch. A sender with a label alone never repeats.
-    pub fn repeats(&self, earlier: &Self) -> bool {
+    /// Whether this Message supersedes `earlier`, and how. Both come from the
+    /// same sender (the same Agent, label and replace key) with an Agent the
+    /// service resolved from its Session, and go to the same Dispatch for
+    /// the same purpose. A repeat has the same title and body; a replacement
+    /// carries a replace key and may say anything. A sender with a label
+    /// alone never supersedes.
+    pub fn supersedes(&self, earlier: &Self) -> Option<Supersession> {
         let (
             Self::Message { common, purpose },
             Self::Message {
@@ -796,18 +819,29 @@ impl InteractionRecord {
             },
         ) = (self, earlier)
         else {
-            return false;
+            return None;
         };
-        common
+        let sender = common
             .sender
             .as_ref()
-            .is_some_and(|sender| sender.agent.is_some())
-            && common.sender == earlier_common.sender
-            && common.id != earlier_common.id
-            && purpose == earlier_purpose
-            && common.target == earlier_common.target
-            && common.title == earlier_common.title
+            .filter(|sender| sender.agent.is_some())?;
+        if common.sender != earlier_common.sender
+            || common.id == earlier_common.id
+            || purpose != earlier_purpose
+            || common.target != earlier_common.target
+        {
+            return None;
+        }
+        if common.title == earlier_common.title
             && common.description_markdown == earlier_common.description_markdown
+        {
+            Some(Supersession::Repeat)
+        } else {
+            sender
+                .replace_key
+                .as_ref()
+                .map(|_| Supersession::Replacement)
+        }
     }
 
     pub fn validate(&self) -> Result<(), ValidationError> {
