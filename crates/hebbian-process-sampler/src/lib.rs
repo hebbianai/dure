@@ -103,118 +103,56 @@ const LOCAL_FALLBACK_FRESHNESS: Duration = PEER_RECOVERY_INTERVAL;
 /// Announced at most once per process — see `announce_local_fallback`.
 static LOCAL_FALLBACK_ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
-/// 앱이 아는 에이전트 CLI. `as_str`은 앱의 `src/types.ts` Provider id와 같은 문자열이며,
-/// 그 값이 그대로 프레임에 실려 UI의 로고·라벨로 이어진다.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AgentProvider {
-    Claude,
-    Codex,
-    Kimi,
-    Gemini,
-    Cursor,
-    Copilot,
-    Opencode,
-    Amp,
-    Goose,
-    Droid,
-    Auggie,
-    Grok,
-    Hermes,
-    QwenCode,
-    Cline,
-    Continue,
-    Charm,
-    Codebuff,
-    Kilocode,
-    Kiro,
-    RovoDev,
-    MistralVibe,
-    Antigravity,
-    Openclaude,
-    Pi,
-    OhMyPi,
-    CommandCode,
-}
+pub use hebbian_agent_provider::AgentProvider;
 
-impl AgentProvider {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Kimi => "kimi",
-            Self::Gemini => "gemini",
-            Self::Cursor => "cursor",
-            Self::Copilot => "copilot",
-            Self::Opencode => "opencode",
-            Self::Amp => "amp",
-            Self::Goose => "goose",
-            Self::Droid => "droid",
-            Self::Auggie => "auggie",
-            Self::Grok => "grok",
-            Self::Hermes => "hermes",
-            Self::QwenCode => "qwen-code",
-            Self::Cline => "cline",
-            Self::Continue => "continue",
-            Self::Charm => "charm",
-            Self::Codebuff => "codebuff",
-            Self::Kilocode => "kilocode",
-            Self::Kiro => "kiro",
-            Self::RovoDev => "rovo-dev",
-            Self::MistralVibe => "mistral-vibe",
-            Self::Antigravity => "antigravity",
-            Self::Openclaude => "openclaude",
-            Self::Pi => "pi",
-            Self::OhMyPi => "oh-my-pi",
-            Self::CommandCode => "command-code",
-        }
-    }
-
-    /// 프레임에 싣는 코드. 값은 영구적이다 — 기존 코드를 재사용하면 구버전 클라이언트가
-    /// 다른 프로바이더로 읽는다. 새 프로바이더는 항상 뒤에 붙인다.
-    fn wire_code(self) -> u8 {
-        match self {
-            Self::Claude => 1,
-            Self::Codex => 2,
-            Self::Kimi => 3,
-            Self::Gemini => 4,
-            Self::Cursor => 5,
-            Self::Copilot => 6,
-            Self::Opencode => 7,
-            Self::Amp => 8,
-            Self::Goose => 9,
-            Self::Droid => 10,
-            Self::Auggie => 11,
-            Self::Grok => 12,
-            Self::Hermes => 13,
-            Self::QwenCode => 14,
-            Self::Cline => 15,
-            Self::Continue => 16,
-            Self::Charm => 17,
-            Self::Codebuff => 18,
-            Self::Kilocode => 19,
-            Self::Kiro => 20,
-            Self::RovoDev => 21,
-            Self::MistralVibe => 22,
-            Self::Antigravity => 23,
-            Self::Openclaude => 24,
-            Self::Pi => 25,
-            Self::OhMyPi => 26,
-            Self::CommandCode => 27,
-        }
-    }
-
-    /// 모르는 코드는 None — 구버전 데몬/클라이언트와 섞여도 엉뚱한 프로바이더로 읽지 않는다.
-    fn from_wire_code(code: u8) -> Option<Self> {
-        AGENT_BINARIES
-            .iter()
-            .map(|spec| spec.provider)
-            .find(|provider| provider.wire_code() == code)
+/// The provider's code in an agent frame. Codes are permanent: reusing one
+/// makes an older client read a different provider, so a new provider always
+/// takes the next free code.
+fn provider_wire_code(provider: AgentProvider) -> u8 {
+    match provider {
+        AgentProvider::Claude => 1,
+        AgentProvider::Codex => 2,
+        AgentProvider::Kimi => 3,
+        AgentProvider::Gemini => 4,
+        AgentProvider::Cursor => 5,
+        AgentProvider::Copilot => 6,
+        AgentProvider::Opencode => 7,
+        AgentProvider::Amp => 8,
+        AgentProvider::Goose => 9,
+        AgentProvider::Droid => 10,
+        AgentProvider::Auggie => 11,
+        AgentProvider::Grok => 12,
+        AgentProvider::Hermes => 13,
+        AgentProvider::QwenCode => 14,
+        AgentProvider::Cline => 15,
+        AgentProvider::Continue => 16,
+        AgentProvider::Charm => 17,
+        AgentProvider::Codebuff => 18,
+        AgentProvider::Kilocode => 19,
+        AgentProvider::Kiro => 20,
+        AgentProvider::RovoDev => 21,
+        AgentProvider::MistralVibe => 22,
+        AgentProvider::Antigravity => 23,
+        AgentProvider::Openclaude => 24,
+        AgentProvider::Pi => 25,
+        AgentProvider::OhMyPi => 26,
+        AgentProvider::CommandCode => 27,
     }
 }
 
-/// 실행 파일 이름 → 프로바이더. 앱 `src/types.ts` PROVIDERS의
-/// `cmd` 첫 낱말 + `detectNames`와 짝을 맞춘다(패키지 이름이 아니라 실제 실행 파일).
+/// An unknown code is `None`, so a daemon or client from another build never
+/// reads a code as the wrong provider.
+fn provider_from_wire_code(code: u8) -> Option<AgentProvider> {
+    AgentProvider::ALL
+        .iter()
+        .copied()
+        .find(|provider| provider_wire_code(*provider) == code)
+}
+
+/// Executable name → provider. These are the real executable names, not
+/// package names. `testdata/agent-executables-v1.json` holds this table and the
+/// app's provider catalog (each launch command's first word plus
+/// `detectNames`) to the same list.
 struct AgentBinary {
     provider: AgentProvider,
     name: &'static str,
@@ -1362,7 +1300,7 @@ fn encode_response(response: SamplerResponse) -> io::Result<Vec<u8>> {
         SamplerResponse::Unavailable => (STATUS_UNAVAILABLE, Vec::new()),
         SamplerResponse::Agent(process) => {
             let mut payload = vec![0_u8; AGENT_PAYLOAD_BYTES];
-            payload[0] = process.provider.wire_code();
+            payload[0] = provider_wire_code(process.provider);
             payload[4..8].copy_from_slice(&process.pid.to_be_bytes());
             payload[8..16].copy_from_slice(&process.start_time.to_be_bytes());
             (STATUS_AGENT, payload)
@@ -1483,7 +1421,7 @@ fn decode_response(
                     "invalid process sampler agent payload length",
                 ));
             }
-            let provider = AgentProvider::from_wire_code(payload[0]).ok_or_else(|| {
+            let provider = provider_from_wire_code(payload[0]).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid process sampler provider",
@@ -2519,129 +2457,6 @@ pub fn foreground_process_argv(process: ForegroundProcess) -> Option<Vec<String>
     (process_start_time(process.pid) == Some(process.start_time)).then_some(arguments)
 }
 
-/// Project an OpenSSH client argument vector to its remote destination.
-///
-/// Unknown options and transport-only modes fail closed so a background
-/// tunnel or local query cannot masquerade as an interactive remote shell.
-#[must_use]
-pub fn ssh_target_from_argv(arguments: &[String]) -> Option<String> {
-    let executable = arguments.first()?.rsplit('/').next()?;
-    if executable != "ssh" {
-        return None;
-    }
-
-    let mut index = 1;
-    let mut login_name: Option<&str> = None;
-    while index < arguments.len() {
-        let argument = arguments[index].as_str();
-        if argument == "--" {
-            index += 1;
-            break;
-        }
-        if argument == "-" || !argument.starts_with('-') {
-            break;
-        }
-
-        let options = argument[1..].char_indices();
-        for (offset, option) in options {
-            if matches!(option, 'G' | 'N' | 'O' | 'Q' | 'V' | 'W') {
-                return None;
-            }
-            if ssh_option_without_value(option) {
-                continue;
-            }
-            if !ssh_option_requires_value(option) {
-                return None;
-            }
-
-            let value_offset = 1 + offset + option.len_utf8();
-            let attached = &argument[value_offset..];
-            let value = if attached.is_empty() {
-                index += 1;
-                arguments.get(index)?.as_str()
-            } else {
-                attached
-            };
-            if value.is_empty() || value.chars().any(char::is_control) {
-                return None;
-            }
-            if option == 'l' {
-                login_name = Some(value);
-            }
-            break;
-        }
-        index += 1;
-    }
-
-    let destination = arguments.get(index)?.trim();
-    if destination.is_empty()
-        || destination.starts_with('-')
-        || destination.len() > 512
-        || destination
-            .chars()
-            .any(|character| character.is_control() || character.is_whitespace())
-    {
-        return None;
-    }
-    let target = if let Some(login_name) =
-        login_name.filter(|_| !destination.contains('@') && !destination.starts_with("ssh://"))
-    {
-        format!("{login_name}@{destination}")
-    } else {
-        destination.to_string()
-    };
-    (target.len() <= 512).then_some(target)
-}
-
-fn ssh_option_without_value(option: char) -> bool {
-    matches!(
-        option,
-        '4' | '6'
-            | 'A'
-            | 'a'
-            | 'C'
-            | 'f'
-            | 'g'
-            | 'K'
-            | 'k'
-            | 'M'
-            | 'n'
-            | 'q'
-            | 's'
-            | 'T'
-            | 't'
-            | 'v'
-            | 'X'
-            | 'x'
-            | 'Y'
-            | 'y'
-    )
-}
-
-fn ssh_option_requires_value(option: char) -> bool {
-    matches!(
-        option,
-        'B' | 'b'
-            | 'c'
-            | 'D'
-            | 'E'
-            | 'e'
-            | 'F'
-            | 'I'
-            | 'i'
-            | 'J'
-            | 'L'
-            | 'l'
-            | 'm'
-            | 'o'
-            | 'P'
-            | 'p'
-            | 'R'
-            | 'S'
-            | 'w'
-    )
-}
-
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn process_start_time(pid: u32) -> Option<u64> {
@@ -2794,6 +2609,7 @@ pub fn process_resources(_pid: u32) -> ProcessResources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountingSource {
@@ -3026,47 +2842,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_target_parser_handles_options_and_fails_closed() {
-        let args = |values: &[&str]| {
-            values
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect::<Vec<_>>()
-        };
-
-        assert_eq!(
-            ssh_target_from_argv(&args(&["/usr/bin/ssh", "rts@211.181.122.124"])),
-            Some("rts@211.181.122.124".into()),
-        );
-        assert_eq!(
-            ssh_target_from_argv(&args(&[
-                "ssh",
-                "-vv",
-                "-p",
-                "2222",
-                "-loperator",
-                "build-box",
-            ])),
-            Some("operator@build-box".into()),
-        );
-        assert_eq!(
-            ssh_target_from_argv(&args(&["ssh", "-o", "ServerAliveInterval=30", "desk-a"])),
-            Some("desk-a".into()),
-        );
-        assert_eq!(
-            ssh_target_from_argv(&args(&["ssh", "-N", "-L", "8080:localhost:80", "desk-a"])),
-            None,
-        );
-        assert_eq!(
-            ssh_target_from_argv(&args(&["ssh", "--unknown", "desk-a"])),
-            None,
-        );
-        assert_eq!(ssh_target_from_argv(&args(&["ssh", "-p"])), None,);
-    }
-
-    #[test]
-    fn every_agent_binary_and_wire_code_round_trips() {
-        let mut providers = Vec::new();
+    fn every_agent_binary_is_classified_and_every_provider_has_one() {
         for spec in AGENT_BINARIES {
             let command = format!(
                 "/opt/agents/{}{}",
@@ -3075,22 +2851,50 @@ mod tests {
                     .map_or(String::new(), |token| format!(" {token}")),
             );
             assert_eq!(classify_agent(&command), Some(spec.provider), "{command}");
-            if !providers.contains(&spec.provider) {
-                providers.push(spec.provider);
-            }
         }
-
-        assert_eq!(providers.len(), 27);
-        let mut ids = HashSet::new();
-        let mut wire_codes = HashSet::new();
-        for provider in providers {
-            assert!(ids.insert(provider.as_str()));
-            assert_eq!(
-                AgentProvider::from_wire_code(provider.wire_code()),
-                Some(provider),
+        for provider in AgentProvider::ALL {
+            assert!(
+                AGENT_BINARIES.iter().any(|spec| spec.provider == *provider),
+                "{provider:?} has no executable"
             );
-            assert!(wire_codes.insert(provider.wire_code()));
         }
+    }
+
+    /// The app checks its provider catalog against the same vector in
+    /// `src/lib/agents/agentDetection.test.ts`.
+    #[test]
+    fn agent_binaries_match_the_shared_executable_vector() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Vector {
+            schema_version: u32,
+            providers: BTreeMap<String, BTreeSet<String>>,
+        }
+        let vector: Vector =
+            serde_json::from_str(include_str!("../testdata/agent-executables-v1.json")).unwrap();
+        assert_eq!(vector.schema_version, 1);
+
+        let mut actual = BTreeMap::<String, BTreeSet<String>>::new();
+        for spec in AGENT_BINARIES {
+            actual
+                .entry(spec.provider.as_str().to_string())
+                .or_default()
+                .insert(spec.name.to_string());
+        }
+        assert_eq!(actual, vector.providers);
+    }
+
+    #[test]
+    fn every_provider_wire_code_is_unique_and_round_trips() {
+        let mut wire_codes = HashSet::new();
+        for provider in AgentProvider::ALL.iter().copied() {
+            let code = provider_wire_code(provider);
+            assert_ne!(code, 0, "{provider:?}");
+            assert!(wire_codes.insert(code), "{provider:?} reuses code {code}");
+            assert_eq!(provider_from_wire_code(code), Some(provider));
+        }
+        assert_eq!(provider_from_wire_code(0), None);
+        assert_eq!(provider_from_wire_code(u8::MAX), None);
     }
 
     #[test]

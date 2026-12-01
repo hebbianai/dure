@@ -1115,6 +1115,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
+name = "hebbian-agent-provider"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "hebbian-bounded-process"
 version = "0.1.0"
 dependencies = [
@@ -1128,6 +1135,7 @@ name = "hebbian-process-sampler"
 version = "0.1.0"
 dependencies = [
  "fs2",
+ "hebbian-agent-provider",
  "hebbian-bounded-process",
  "libc",
 ]
@@ -1306,6 +1314,7 @@ name = "hmux-session-protocol"
 version = "0.2.84"
 dependencies = [
  "base64 0.23.1",
+ "hebbian-agent-provider",
  "serde",
  "serde_json",
 ]

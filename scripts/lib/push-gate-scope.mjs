@@ -428,6 +428,16 @@ function scopesForKnownPath(path) {
       "sampler",
     ];
   }
+  // The sampler's executable table and the frontend provider catalog are
+  // both held to this vector, so it gates the two tests that read it.
+  if (path.startsWith("crates/hebbian-process-sampler/testdata/")) {
+    return ["frontend", "sampler"];
+  }
+  // The agent provider identity is also linked by hmux-session-protocol, so
+  // its consumers in crates/dure-app are gated with the sampler's.
+  if (path.startsWith("crates/hebbian-process-sampler/agent-provider/")) {
+    return ["app-core", "desktop", "hmux-core", "sampler"];
+  }
   if (path.startsWith("crates/hebbian-process-sampler/")) {
     return ["desktop", "hmux-core", "sampler"];
   }

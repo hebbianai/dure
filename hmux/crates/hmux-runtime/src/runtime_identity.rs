@@ -1,6 +1,5 @@
 use hebbian_process_sampler::{
-    AgentProvider as SampledAgentProvider, DEFAULT_FRESHNESS, SharedProcessSampler,
-    foreground_process_argv, process_cwd, ssh_target_from_argv,
+    DEFAULT_FRESHNESS, SharedProcessSampler, foreground_process_argv, process_cwd,
 };
 use hmux_host::local_protocol::AgentProvider;
 use hmux_host::terminal_replay::{AgentIdentityObservation, ExecutionLocationObservation};
@@ -50,7 +49,7 @@ pub fn inspect(root_pid: u32, sampler: &SharedProcessSampler) -> Option<RuntimeI
         .map(|arguments| execution_location_from_argv(&arguments));
     Some(RuntimeIdentity {
         cwd,
-        agent: agent.map(|process| map_provider(process.provider)),
+        agent: agent.map(|process| process.provider),
         execution_location,
     })
 }
@@ -62,38 +61,126 @@ fn execution_location_from_argv(arguments: &[String]) -> ExecutionLocationObserv
     )
 }
 
-/// 샘플러 프로바이더 → 프로토콜 프로바이더. 새 에이전트를 추가하면 컴파일러가
-/// 이 match에서 막아 준다 — 프레임에 실리지 않고 조용히 사라지는 일이 없도록.
-fn map_provider(provider: SampledAgentProvider) -> AgentProvider {
-    match provider {
-        SampledAgentProvider::Claude => AgentProvider::Claude,
-        SampledAgentProvider::Codex => AgentProvider::Codex,
-        SampledAgentProvider::Kimi => AgentProvider::Kimi,
-        SampledAgentProvider::Gemini => AgentProvider::Gemini,
-        SampledAgentProvider::Cursor => AgentProvider::Cursor,
-        SampledAgentProvider::Copilot => AgentProvider::Copilot,
-        SampledAgentProvider::Opencode => AgentProvider::Opencode,
-        SampledAgentProvider::Amp => AgentProvider::Amp,
-        SampledAgentProvider::Goose => AgentProvider::Goose,
-        SampledAgentProvider::Droid => AgentProvider::Droid,
-        SampledAgentProvider::Auggie => AgentProvider::Auggie,
-        SampledAgentProvider::Grok => AgentProvider::Grok,
-        SampledAgentProvider::Hermes => AgentProvider::Hermes,
-        SampledAgentProvider::QwenCode => AgentProvider::QwenCode,
-        SampledAgentProvider::Cline => AgentProvider::Cline,
-        SampledAgentProvider::Continue => AgentProvider::Continue,
-        SampledAgentProvider::Charm => AgentProvider::Charm,
-        SampledAgentProvider::Codebuff => AgentProvider::Codebuff,
-        SampledAgentProvider::Kilocode => AgentProvider::Kilocode,
-        SampledAgentProvider::Kiro => AgentProvider::Kiro,
-        SampledAgentProvider::RovoDev => AgentProvider::RovoDev,
-        SampledAgentProvider::MistralVibe => AgentProvider::MistralVibe,
-        SampledAgentProvider::Antigravity => AgentProvider::Antigravity,
-        SampledAgentProvider::Openclaude => AgentProvider::Openclaude,
-        SampledAgentProvider::Pi => AgentProvider::Pi,
-        SampledAgentProvider::OhMyPi => AgentProvider::OhMyPi,
-        SampledAgentProvider::CommandCode => AgentProvider::CommandCode,
+/// Project an OpenSSH client argument vector to its remote destination.
+///
+/// Unknown options and transport-only modes fail closed so a background
+/// tunnel or local query cannot masquerade as an interactive remote shell.
+fn ssh_target_from_argv(arguments: &[String]) -> Option<String> {
+    let executable = arguments.first()?.rsplit('/').next()?;
+    if executable != "ssh" {
+        return None;
     }
+
+    let mut index = 1;
+    let mut login_name: Option<&str> = None;
+    while index < arguments.len() {
+        let argument = arguments[index].as_str();
+        if argument == "--" {
+            index += 1;
+            break;
+        }
+        if argument == "-" || !argument.starts_with('-') {
+            break;
+        }
+
+        let options = argument[1..].char_indices();
+        for (offset, option) in options {
+            if matches!(option, 'G' | 'N' | 'O' | 'Q' | 'V' | 'W') {
+                return None;
+            }
+            if ssh_option_without_value(option) {
+                continue;
+            }
+            if !ssh_option_requires_value(option) {
+                return None;
+            }
+
+            let value_offset = 1 + offset + option.len_utf8();
+            let attached = &argument[value_offset..];
+            let value = if attached.is_empty() {
+                index += 1;
+                arguments.get(index)?.as_str()
+            } else {
+                attached
+            };
+            if value.is_empty() || value.chars().any(char::is_control) {
+                return None;
+            }
+            if option == 'l' {
+                login_name = Some(value);
+            }
+            break;
+        }
+        index += 1;
+    }
+
+    let destination = arguments.get(index)?.trim();
+    if destination.is_empty()
+        || destination.starts_with('-')
+        || destination.len() > 512
+        || destination
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return None;
+    }
+    let target = if let Some(login_name) =
+        login_name.filter(|_| !destination.contains('@') && !destination.starts_with("ssh://"))
+    {
+        format!("{login_name}@{destination}")
+    } else {
+        destination.to_string()
+    };
+    (target.len() <= 512).then_some(target)
+}
+
+fn ssh_option_without_value(option: char) -> bool {
+    matches!(
+        option,
+        '4' | '6'
+            | 'A'
+            | 'a'
+            | 'C'
+            | 'f'
+            | 'g'
+            | 'K'
+            | 'k'
+            | 'M'
+            | 'n'
+            | 'q'
+            | 's'
+            | 'T'
+            | 't'
+            | 'v'
+            | 'X'
+            | 'x'
+            | 'Y'
+            | 'y'
+    )
+}
+
+fn ssh_option_requires_value(option: char) -> bool {
+    matches!(
+        option,
+        'B' | 'b'
+            | 'c'
+            | 'D'
+            | 'E'
+            | 'e'
+            | 'F'
+            | 'I'
+            | 'i'
+            | 'J'
+            | 'L'
+            | 'l'
+            | 'm'
+            | 'o'
+            | 'P'
+            | 'p'
+            | 'R'
+            | 'S'
+            | 'w'
+    )
 }
 
 #[cfg(test)]
@@ -128,5 +215,37 @@ mod tests {
                 ExecutionLocationObservation::local()
             );
         }
+    }
+
+    #[test]
+    fn ssh_target_parser_handles_options_and_fails_closed() {
+        assert_eq!(
+            ssh_target_from_argv(&argv(&["/usr/bin/ssh", "rts@211.181.122.124"])),
+            Some("rts@211.181.122.124".into()),
+        );
+        assert_eq!(
+            ssh_target_from_argv(&argv(&[
+                "ssh",
+                "-vv",
+                "-p",
+                "2222",
+                "-loperator",
+                "build-box",
+            ])),
+            Some("operator@build-box".into()),
+        );
+        assert_eq!(
+            ssh_target_from_argv(&argv(&["ssh", "-o", "ServerAliveInterval=30", "desk-a"])),
+            Some("desk-a".into()),
+        );
+        assert_eq!(
+            ssh_target_from_argv(&argv(&["ssh", "-N", "-L", "8080:localhost:80", "desk-a"])),
+            None,
+        );
+        assert_eq!(
+            ssh_target_from_argv(&argv(&["ssh", "--unknown", "desk-a"])),
+            None,
+        );
+        assert_eq!(ssh_target_from_argv(&argv(&["ssh", "-p"])), None,);
     }
 }

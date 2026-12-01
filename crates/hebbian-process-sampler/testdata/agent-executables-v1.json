@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "providers": {
+    "claude": ["claude"],
+    "codex": ["codex"],
+    "kimi": ["kimi", "kimi-code"],
+    "gemini": ["gemini"],
+    "cursor": ["cursor-agent"],
+    "copilot": ["copilot"],
+    "opencode": ["opencode"],
+    "amp": ["amp"],
+    "goose": ["goose"],
+    "droid": ["droid"],
+    "auggie": ["auggie"],
+    "grok": ["grok"],
+    "hermes": ["hermes"],
+    "qwen-code": ["qwen"],
+    "cline": ["cline"],
+    "continue": ["cn"],
+    "charm": ["crush"],
+    "codebuff": ["codebuff"],
+    "kilocode": ["kilo"],
+    "kiro": ["kiro", "kiro-cli"],
+    "rovo-dev": ["acli"],
+    "mistral-vibe": ["vibe", "vibe-acp"],
+    "antigravity": ["agy"],
+    "openclaude": ["openclaude"],
+    "pi": ["pi"],
+    "oh-my-pi": ["omp"],
+    "command-code": ["cmd", "command-code"]
+  }
+}
