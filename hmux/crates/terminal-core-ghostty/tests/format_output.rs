@@ -1,7 +1,7 @@
 #![cfg(feature = "external-proof")]
 
 use sha2::{Digest, Sha256};
-use terminal_core_ghostty_proof::{Core, Format};
+use terminal_core_ghostty::{Core, Format};
 
 #[test]
 fn formatting_preserves_history_styles_modes_and_fresh_mutations() {

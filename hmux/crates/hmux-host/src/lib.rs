@@ -19,12 +19,19 @@ pub mod browser_resource;
 pub mod browser_workspace;
 pub mod local_transport;
 pub mod provider_epoch;
-// Hosting a session is a property of the machine the PTY lives on. Nothing
-// outside this crate's own runtime consumes either module — the client crate
-// touches only discovery, protocol, transport, attestation and provider
-// epochs — so gating them here costs no consumer a single edit while keeping
-// the replay engine out of a build that can never run one.
-#[cfg(feature = "local-runtime")]
+// Hosting a session is a property of the process that owns the PTY. Only the
+// Hmux runtime consumes either module — the client crate touches only
+// discovery, protocol, transport, attestation and provider epochs — so gating
+// them here keeps the replay engine and its terminal core out of every build
+// that can never run one.
+#[cfg(feature = "session-host")]
 pub mod session_host;
-#[cfg(feature = "local-runtime")]
+pub mod tab_stop_repaint;
+#[cfg(feature = "session-host")]
 pub mod terminal_replay;
+
+#[cfg(all(
+    feature = "session-host",
+    not(any(feature = "ghostty-core", feature = "alacritty-core"))
+))]
+compile_error!("the session host needs a terminal core: enable `ghostty-core`");

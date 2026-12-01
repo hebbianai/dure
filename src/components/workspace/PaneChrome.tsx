@@ -593,7 +593,11 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
             description={t("agents.progress.unconfirmedDescription")} />
         )}
       <ProgramStatusBadge runtime={sessionAgentRuntimeState} />
-      <HeldPromptsBadge runtime={sessionAgentRuntimeState} />
+      <HeldPromptsBadge
+        runtime={sessionAgentRuntimeState}
+        paneId={paneRuntimeId}
+        agentId={agent?.id}
+      />
       {gitError && (
         <Titled title={t("workspace.pane.gitStatusRefreshFailed", { error: gitError })}>
           <span

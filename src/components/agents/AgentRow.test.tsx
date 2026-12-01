@@ -6,6 +6,7 @@ import { AgentRow, agentRecoveryText } from "@/components/agents/AgentRow";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
+import { takeHeldDraftReview } from "@/lib/workspace/pane/paneHeldDraft";
 
 afterEach(cleanup);
 
@@ -192,6 +193,26 @@ describe("AgentRow", () => {
 		expect(screen.getByRole("button").textContent).toContain(
 			t("agents.row.signInExit"),
 		);
+	});
+
+	it("opens a row for held messages with their popover asked for", () => {
+		const held = agentRowModel({
+			agentId: "held-worker",
+			title: "Fix the build",
+			state: "input",
+			needsPerson: { reason: "input" },
+			hostWait: { reason: "held_prompts", count: 6 },
+		});
+		const onSelect = vi.fn();
+		render(<AgentRow row={held} onSelect={onSelect} />);
+		fireEvent.click(screen.getByRole("button"));
+		expect(onSelect).toHaveBeenCalledWith("held-worker", expect.anything());
+		expect(takeHeldDraftReview("held-worker")).toBe(true);
+
+		cleanup();
+		render(<AgentRow row={row} onSelect={onSelect} />);
+		fireEvent.click(screen.getByRole("button"));
+		expect(takeHeldDraftReview("worker"), "other rows ask for nothing").toBe(false);
 	});
 
 	it("leaves selecting to the caller, with the click's modifiers", () => {

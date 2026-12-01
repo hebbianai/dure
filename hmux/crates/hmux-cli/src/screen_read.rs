@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::session_resolution::resolve_standalone;
 use crate::{CliError, output};
 use base64::Engine as _;
-use hmux_host::terminal_replay::home_column_after_tab_stops;
+use hmux_host::tab_stop_repaint::home_column_after_tab_stops;
 
 #[derive(Args, Debug)]
 pub(crate) struct ReadArgs {

@@ -363,9 +363,10 @@ shards. `test:scripts` parses every script module and runs the script and CLI
 fixture suites with the repository's existing project boundaries; CI runs the
 same projects as separate jobs, one job per file where a project requires its
 own invocation. `verify:push:hmux-core` formats, tests and lints the Hmux workspace,
-including the exact-pin Ghostty terminal core. It also lints the Windows Hmux
-runtime for `x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim
-needs the Windows SDK. `app:verify` checks the
+including the exact-pin Ghostty terminal core, and lints the core-free
+`hmux-host` build that the desktop app and the CLI link. It also lints the
+Windows Hmux runtime for `x86_64-pc-windows-msvc`, without the Ghostty core,
+whose C shim needs the Windows SDK. `app:verify` checks the
 generated extension contracts and formats, tests and lints the `crates/dure-app`
 workspace and its provider driver. `verify:push:desktop` stages the Hmux runtime
 sidecar, then tests and lints the desktop crate in `src-tauri`. None of these commands proves a native app or
@@ -428,14 +429,14 @@ AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
 a virtual display. It is not part of `Public repository checks`.
 
 Hosted macOS runners are the account's scarcest runners, and main and release
-work gets them first. In pull request work, each job on a hosted macOS runner
-(the Hmux, desktop and shared-protocol checks and the Windows installer's macOS
-supply) waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml),
-a Linux job that waits while a release is unfinished or while a run on `main`
-or a release tag still has hosted macOS jobs waiting for a runner. Pushes to
-`main` and dispatches on `main` or a release tag never wait; a dispatch on any
-other branch, such as the checks the Dependabot jobs start, is pull request
-work. The wait ends after 90 minutes, on any API error, or when the
+work gets them first: the Release workflow on `main`, and the public checks on
+`main` or a release tag. Every other job on a hosted macOS runner (the Hmux,
+desktop and shared-protocol checks of a pull request, the Windows installer's
+macOS supply, a dispatch on another branch such as the checks the Dependabot
+jobs start, and the release build rehearsal) first waits for its
+[hosted macOS turn](.github/workflows/hosted-macos-turn.yml): a Linux job that
+waits while a release is unfinished or while main and release work still has
+hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
 repository's API budget runs low, so it can delay checks but never skips or
 fails them; its step summary names the runs it waited for. The Linux package
 workflow's macOS job does not wait, because releases call that workflow.

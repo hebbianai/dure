@@ -23,14 +23,16 @@
 //!   manifest), `default_discovery_root` and `transport::unix_socket` (the
 //!   filesystem dialer, and the only constructor that can mint a colocation
 //!   witness).
-//! - `hmux-host`: the session state machine and the terminal replay engine,
-//!   plus `alacritty_terminal`.
+//! - `hmux-host`: the browser resource hosts, and behind `session-host` (which
+//!   requires `local-runtime`) the session state machine, the terminal replay
+//!   engine and its terminal cores.
 //!
-//! `alacritty_terminal`'s absence from the package graph is asserted too. It
-//! is the one dependency edge that only the local-runtime half pulls in, so it
-//! is a second, independent witness that does not rely on reading a feature
-//! list correctly. `dirs` is deliberately *not* used that way: `tauri` and
-//! `wry` both depend on it, so its presence proves nothing either direction.
+//! The absence of the packages only that half pulls in is asserted too: the
+//! process sampler (`hmux-client/local-runtime`) and both terminal cores
+//! (`hmux-host`'s core features). They are a second, independent witness that
+//! does not rely on reading a feature list correctly. `dirs` is deliberately
+//! *not* used that way: `tauri` and `wry` both depend on it, so its presence
+//! proves nothing either direction.
 
 use std::collections::BTreeSet;
 use std::process::Command;
@@ -41,10 +43,15 @@ const LOCAL_RUNTIME: &str = "local-runtime";
 /// Crates that must be present but lean.
 const LEAN_CRATES: [&str; 2] = ["hmux-client", "hmux-host"];
 
-/// Pulled in only by `hmux-host/local-runtime`. A phone renders frames it is
-/// sent and hosts no PTY, so a terminal emulator in the graph means the split
-/// leaked.
-const LOCAL_RUNTIME_ONLY_PACKAGE: &str = "alacritty_terminal";
+/// Pulled in only by the local-runtime half: `hmux-client/local-runtime` takes
+/// the process sampler, and `hmux-host` takes a terminal core only for its
+/// session host. A phone renders frames it is sent and hosts no PTY, so any of
+/// them in the graph means the split leaked.
+const LOCAL_RUNTIME_ONLY_PACKAGES: [&str; 3] = [
+    "hebbian-process-sampler",
+    "alacritty_terminal",
+    "terminal-core-ghostty",
+];
 
 struct Metadata {
     /// Package name -> resolved feature set, for the crates under test.
@@ -142,22 +149,25 @@ fn the_mobile_build_resolves_hmux_crates_without_local_runtime() {
 
 /// A second witness that does not depend on reading a feature list correctly.
 #[test]
-fn the_terminal_replay_engine_is_not_in_the_mobile_dependency_graph() {
+fn the_local_runtime_packages_are_not_in_the_mobile_dependency_graph() {
     let metadata = metadata();
 
-    assert!(
-        !metadata.package_names.contains(LOCAL_RUNTIME_ONLY_PACKAGE),
-        "{LOCAL_RUNTIME_ONLY_PACKAGE} is in the mobile graph. Only hmux-host's `local-runtime` \
-         feature pulls it in, so the split has leaked."
-    );
+    for package in LOCAL_RUNTIME_ONLY_PACKAGES {
+        assert!(
+            !metadata.package_names.contains(package),
+            "{package} is in the mobile graph. Only the local-runtime half of hmux-client and \
+             hmux-host pulls it in, so the split has leaked."
+        );
+    }
 }
 
 /// Guards the test above from becoming vacuous.
 ///
 /// Both assertions are negative, so a typo in a crate name, a renamed feature
 /// or a metadata shape change would make them pass while proving nothing. This
-/// asserts the positive half: the crates really are in the graph, and the
-/// feature name really is one `hmux-client` declares.
+/// asserts the positive half: the crates really are in the graph, the feature
+/// name really is one `hmux-client` declares, and every witness package really
+/// is a dependency of one of them.
 #[test]
 fn the_crates_under_test_are_actually_present_and_declare_the_feature() {
     let metadata = metadata();
@@ -169,14 +179,26 @@ fn the_crates_under_test_are_actually_present_and_declare_the_feature() {
         );
     }
 
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../hmux/crates/hmux-client/Cargo.toml");
-    let text = std::fs::read_to_string(&manifest)
-        .unwrap_or_else(|error| panic!("read {}: {error}", manifest.display()));
+    let manifests = LEAN_CRATES.map(|crate_name| {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../hmux/crates/{crate_name}/Cargo.toml"));
+        std::fs::read_to_string(&manifest)
+            .unwrap_or_else(|error| panic!("read {}: {error}", manifest.display()))
+    });
+    let [client, _] = &manifests;
     assert!(
-        text.contains(LOCAL_RUNTIME),
+        client.contains(LOCAL_RUNTIME),
         "hmux-client no longer declares a `{LOCAL_RUNTIME}` feature; the exclusion checks above \
          are now asserting the absence of something that cannot exist. Re-derive what the mobile \
          build must exclude before deleting them."
     );
+    for package in LOCAL_RUNTIME_ONLY_PACKAGES {
+        assert!(
+            manifests
+                .iter()
+                .any(|manifest| manifest.contains(&format!("{package} = "))),
+            "neither hmux-client nor hmux-host depends on {package} any more; the witness above \
+             asserts the absence of something that cannot appear."
+        );
+    }
 }
