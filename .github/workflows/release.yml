@@ -52,21 +52,28 @@ jobs:
       source_sha: ${{ steps.admission.outputs.sourceSha }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
       macos_runner: ${{ steps.runner.outputs.labels }}
+      linux_signing_runner: ${{ steps.runner.outputs.linux_signing_labels }}
     steps:
-      # One place maps the input to runs-on for host-preflight, verification
-      # and build. A dispatch without the input keeps the restricted
-      # self-hosted group; the hosted runner is opt-in.
+      # One place maps the input to runs-on for host-preflight, verification,
+      # build and linux-sign. A dispatch without the input keeps the restricted
+      # self-hosted group; the hosted runner is opt-in. Linux signing needs no
+      # macOS: on the self-hosted group it stays on the signing host, so the
+      # updater key reaches no other machine, and a hosted release signs on a
+      # hosted Linux VM, as disposable as the hosted macOS VM that already gets
+      # the key for the build, instead of queueing for another hosted macOS
+      # runner (#836).
       - name: Select the macOS runner
         id: runner
         env:
           MACOS_RUNNER: ${{ inputs.macos_runner }}
         run: |
           case "${MACOS_RUNNER:-self-hosted}" in
-            github-hosted) labels='"macos-15"' ;;
-            self-hosted) labels='{"group":"dure-release","labels":["self-hosted","macOS","ARM64","dure-release"]}' ;;
+            github-hosted) labels='"macos-15"' linux_signing='"ubuntu-24.04"' ;;
+            self-hosted) labels='{"group":"dure-release","labels":["self-hosted","macOS","ARM64","dure-release"]}' linux_signing="$labels" ;;
             *) echo "unknown macOS runner: $MACOS_RUNNER" >&2; exit 1 ;;
           esac
           echo "labels=$labels" >> "$GITHUB_OUTPUT"
+          echo "linux_signing_labels=$linux_signing" >> "$GITHUB_OUTPUT"
           echo "macOS release jobs run on the ${MACOS_RUNNER:-self-hosted} runner." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -530,16 +537,17 @@ jobs:
       artifact-prefix: linux-packages-${{ needs.version.outputs.tag }}
       telemetry: true
 
-  # The updater key never leaves the protected signing host. This job builds
-  # nothing: it signs the hosted packages, checks every signature against the
-  # tag's public key and keeps packages and signatures for the draft.
+  # Only this protected job and the macOS build receive the updater key. It
+  # builds nothing: it signs the hosted packages, checks every signature against
+  # the tag's public key and keeps packages and signatures for the draft.
   linux-sign:
     needs: [source, version, linux-packages]
     if: >-
       always() && !cancelled() && needs.source.result == 'success' &&
       needs.version.result == 'success' && needs.linux-packages.result == 'success'
-    # The same selected runner as build, so the updater key reaches no other host.
-    runs-on: ${{ fromJSON(needs.source.outputs.macos_runner) }}
+    # The signing host itself on the self-hosted group, a hosted Linux VM for a
+    # hosted release (see the source job's runner selection).
+    runs-on: ${{ fromJSON(needs.source.outputs.linux_signing_runner) }}
     environment: macos-release
     # Two bounded download attempts, the install, signing and the upload.
     timeout-minutes: 60
@@ -573,8 +581,9 @@ jobs:
         run: node ../scripts/release-host-lease.mjs hold --ttl-minutes 75
       - name: Install the pinned Tauri CLI
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      # This host's download speed swings from 77 KB/s to 4 MB/s, and one
-      # stalled download used the job's whole two hours (v0.2.70, #836). Both
+      # The self-hosted signing host's download speed swings from 77 KB/s to
+      # 4 MB/s, and one stalled download used the job's whole two hours
+      # (v0.2.70, #836). Both
       # architectures download in parallel, about 3 minutes when healthy, within
       # 10 minutes and with one retry, which rewrites any partial file. The
       # action fails on an archive digest mismatch, and signing first checks

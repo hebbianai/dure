@@ -1,0 +1,43 @@
+name: Dependabot Windows installer batch
+
+# Dependabot pull requests skip the Windows desktop installer when they open or
+# update (windows-desktop.yml), so a batch of bumps no longer crowds the hosted
+# macOS runners during the day (#836). Each night this starts that build once
+# for every open Dependabot pull request that touches its paths and has no
+# build of its head yet; see scripts/dependabot-windows-batch.mjs.
+on:
+  schedule:
+    # 02:43 in Seoul, off the hour.
+    - cron: "43 17 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-windows-batch
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start missing Windows installer builds
+    if: github.repository == 'hebbianai/dure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # dispatch windows-desktop.yml on each Dependabot branch
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Start a build for each Dependabot pull request without one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/dependabot-windows-batch.mjs

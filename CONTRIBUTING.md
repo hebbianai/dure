@@ -428,15 +428,32 @@ AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
 a virtual display. It is not part of `Public repository checks`.
 
 Hosted macOS runners are the account's scarcest runners, and main and release
-work gets them first. On a pull request, each job on a hosted macOS runner (the
-Hmux, desktop and shared-protocol checks and the Windows installer's macOS
+work gets them first. In pull request work, each job on a hosted macOS runner
+(the Hmux, desktop and shared-protocol checks and the Windows installer's macOS
 supply) waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml),
-a Linux job that waits while a release is unfinished or while a push or dispatch
-run still has hosted macOS jobs waiting for a runner. Push and dispatch runs
-never wait. The wait ends after 90 minutes, on any API error, or when the
+a Linux job that waits while a release is unfinished or while a run on `main`
+or a release tag still has hosted macOS jobs waiting for a runner. Pushes to
+`main` and dispatches on `main` or a release tag never wait; a dispatch on any
+other branch, such as the checks the Dependabot jobs start, is pull request
+work. The wait ends after 90 minutes, on any API error, or when the
 repository's API budget runs low, so it can delay checks but never skips or
 fails them; its step summary names the runs it waited for. The Linux package
 workflow's macOS job does not wait, because releases call that workflow.
+
+Dependabot pull requests skip the Windows desktop installer when they open or
+update, so a batch of dependency bumps does not crowd those runners during the
+day. Each night the
+[Dependabot Windows installer batch](.github/workflows/dependabot-windows-batch.yml)
+starts it once on the branch of every open Dependabot pull request that touches
+its paths and has no build of its head yet, and the result shows on the pull
+request. To get it sooner, run
+`gh workflow run windows-desktop.yml --ref <dependabot-branch>`. Merge a
+Dependabot pull request whose installer run was skipped only after that build
+passes.
+
+Every workflow that pull requests run keeps one run in flight per pull request:
+a newer update cancels the older run. Runs for pushes, dispatches, releases and
+schedules are never cancelled by a newer run.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks, an up-to-date branch, and resolved review conversations.

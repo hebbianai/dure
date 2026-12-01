@@ -40,10 +40,15 @@ env:
   BUILD_REF: ${{ inputs.ref || github.sha }}
 
 jobs:
-  # On a pull request the macOS supply waits here while push and dispatch runs
-  # need hosted macOS runners first (#836).
+  # In pull request work the macOS supply waits here while main and release
+  # runs need hosted macOS runners first (#836). A Dependabot pull request
+  # skips the whole build when it opens or updates: the nightly Dependabot
+  # batch (dependabot-windows-batch.yml) dispatches it on the pull request's
+  # branch, and anyone can start that build sooner with
+  # `gh workflow run windows-desktop.yml --ref <branch>`.
   macos-turn:
     name: Hosted macOS turn
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
       actions: read
       contents: read
