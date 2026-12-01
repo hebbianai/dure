@@ -70,6 +70,7 @@ mod event_canary_tests;
 mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
+mod inbox_digest_tests;
 mod managed_create_reconcile_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
@@ -1293,6 +1294,7 @@ async fn fixture_with_source_launch_authority(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
+        agent_runtime_changes: Default::default(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
@@ -1566,6 +1568,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
+        agent_runtime_changes: Default::default(),
         agent_runtime_recovery_wake: Notify::new(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),

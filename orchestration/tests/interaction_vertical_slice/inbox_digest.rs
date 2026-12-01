@@ -1,0 +1,199 @@
+use super::message_repeats::{Inbox, sender};
+use super::*;
+use agent_orchestration::contract::{
+    DeliveryProgressGuidance, InboxBacklog, SUPERSEDED_WAKE_REASON, SenderBacklog,
+};
+use agent_orchestration::domain::{SenderAgentRef, SenderSelector, WakeEffectRef};
+
+fn agent(id: &str) -> SenderSelector {
+    SenderSelector::Agent(reference(id, SenderAgentRef::new))
+}
+
+fn lead() -> Option<agent_orchestration::domain::InteractionSender> {
+    sender(Some("agent-lead"), None)
+}
+
+#[tokio::test]
+async fn a_claimed_wake_reports_its_unacknowledged_backlog_by_sender() {
+    let inbox = Inbox::new();
+    let handled = inbox.send("handled", lead(), "Done.", 500).await;
+    inbox
+        .service
+        .read_events(inbox.worker_read(None))
+        .await
+        .unwrap();
+    let mut acknowledge = inbox.worker_read(None);
+    acknowledge.after = handled.event_cursor;
+    acknowledge.acknowledgement = Some(EventAcknowledgement {
+        through: handled.event_cursor,
+        idempotency_key: "ack-handled".into(),
+        acknowledgement_capability: endpoint_fence(&inbox.target).acknowledgement_capability,
+    });
+    inbox.service.read_events(acknowledge).await.unwrap();
+
+    let nightly = || sender(None, Some("nightly"));
+    for (id, from, at) in [
+        ("lead-1", lead(), 1_000),
+        ("lead-2", lead(), 1_100),
+        ("nightly-1", nightly(), 1_200),
+        ("lead-3", lead(), 1_300),
+        ("nightly-2", nightly(), 1_400),
+    ] {
+        inbox.send(id, from, &format!("Note {id}."), at).await;
+    }
+    let newest = inbox.send("anonymous", None, "Note.", 1_500).await;
+    let requested = inbox
+        .wake(&newest, DeliveryWakeTransition::Request, 1_510)
+        .await;
+    assert_eq!(requested.backlog, None, "only a claim counts the backlog");
+
+    let claimed = inbox
+        .wake(&newest, DeliveryWakeTransition::Claim, 2_000)
+        .await;
+    assert!(claimed.applied);
+    assert_eq!(
+        claimed.backlog,
+        Some(InboxBacklog {
+            messages: 6,
+            oldest_recorded_at_ms: 1_000,
+            through: newest.event_cursor,
+            senders: vec![
+                SenderBacklog {
+                    sender: agent("agent-lead"),
+                    messages: 3,
+                },
+                SenderBacklog {
+                    sender: SenderSelector::Label("nightly".into()),
+                    messages: 2,
+                },
+                SenderBacklog {
+                    sender: SenderSelector::Unknown,
+                    messages: 1,
+                },
+            ],
+            named: newest.receipt_id.clone(),
+        }),
+        "the acknowledged message is not part of it"
+    );
+}
+
+#[tokio::test]
+async fn a_written_digest_stands_for_the_held_wakes_it_counted() {
+    let inbox = Inbox::new();
+    let mut held = Vec::new();
+    let mut oldest = None;
+    for (n, at) in [(1, 1_000), (2, 1_100), (3, 1_200)] {
+        let id = format!("held-{n}");
+        let delivery = inbox.send(&id, lead(), &format!("Update {n}."), at).await;
+        inbox.hold(&delivery, at + 10).await;
+        oldest.get_or_insert(delivery.receipt_id);
+        held.push(id);
+    }
+    let oldest = oldest.unwrap();
+    // An exact repeat already left its wake to its newer copy.
+    let older = inbox.send("repeat-old", lead(), "Same.", 1_300).await;
+    inbox.hold(&older, 1_310).await;
+    inbox.send("repeat-new", lead(), "Same.", 1_350).await;
+    held.push("repeat-new".into());
+    // A wake already on its way stays as it is.
+    let in_flight = inbox.send("in-flight", lead(), "Update 4.", 1_400).await;
+    for (step, at) in [
+        (DeliveryWakeTransition::Request, 1_410),
+        (DeliveryWakeTransition::Claim, 1_420),
+    ] {
+        assert!(inbox.wake(&in_flight, step, at).await.applied);
+    }
+    let newest = inbox.send("newest", lead(), "Update 5.", 1_500).await;
+    inbox.hold(&newest, 1_510).await;
+
+    let claim = inbox
+        .wake(&newest, DeliveryWakeTransition::Claim, 2_000)
+        .await;
+    let backlog = claim.backlog.unwrap();
+    assert_eq!(backlog.messages, 7);
+    assert_eq!(
+        backlog.named, oldest,
+        "the digest names the oldest held wake, whichever wake is claimed"
+    );
+    // A message the digest did not count keeps its own wake.
+    let later = inbox.send("later", lead(), "Update 6.", 2_100).await;
+    inbox.hold(&later, 2_110).await;
+
+    let effect = reference("wake-effect-digest", WakeEffectRef::new);
+    let written = inbox
+        .wake(
+            &newest,
+            DeliveryWakeTransition::TriggeredDigest {
+                effect_ref: effect.clone(),
+                through: backlog.through,
+            },
+            2_200,
+        )
+        .await;
+    assert!(written.applied);
+    assert_eq!(written.backlog, None);
+    for id in held.iter().map(String::as_str).chain(["newest"]) {
+        let progress = inbox.progress(id).await;
+        let delivery = &progress.deliveries[0];
+        let wake = delivery.delivery.wake.as_ref().unwrap();
+        assert_eq!(wake.state, DeliveryWakeState::Triggered, "{id}");
+        assert_eq!(wake.effect_ref.as_ref(), Some(&effect), "{id}");
+        assert_eq!(wake.updated_at_ms, 2_200, "{id}");
+        assert_eq!(
+            delivery.guidance,
+            DeliveryProgressGuidance::AwaitInboxRead,
+            "{id}"
+        );
+        let named = (delivery.delivery.receipt_id != oldest).then(|| oldest.clone());
+        assert_eq!(delivery.wake_named_receipt_id, named, "{id}");
+    }
+    let later_progress = inbox.progress("later").await;
+    assert_eq!(later_progress.deliveries[0].wake_named_receipt_id, None);
+    assert_eq!(
+        inbox.wake_reason("repeat-old").await.as_deref(),
+        Some(SUPERSEDED_WAKE_REASON)
+    );
+    let in_flight = inbox.progress("in-flight").await.deliveries[0]
+        .delivery
+        .wake
+        .clone()
+        .unwrap();
+    assert_eq!(in_flight.state, DeliveryWakeState::Uncertain);
+    assert_eq!(
+        inbox.wake_reason("later").await.as_deref(),
+        Some("hmux_input_draft_pending")
+    );
+    // Nothing was marked read: the worker reads every message.
+    let read = inbox
+        .service
+        .read_events(inbox.worker_read(None))
+        .await
+        .unwrap();
+    assert_eq!(read.events.len(), 8);
+}
+
+#[tokio::test]
+async fn a_written_digest_is_idempotent_and_a_covered_wake_has_nothing_to_claim() {
+    let inbox = Inbox::new();
+    let first = inbox.send("first", lead(), "One.", 1_000).await;
+    inbox.hold(&first, 1_010).await;
+    let second = inbox.send("second", lead(), "Two.", 1_100).await;
+    inbox.hold(&second, 1_110).await;
+    let backlog = inbox
+        .wake(&second, DeliveryWakeTransition::Claim, 2_000)
+        .await
+        .backlog
+        .unwrap();
+    let digest = DeliveryWakeTransition::TriggeredDigest {
+        effect_ref: reference("wake-effect-digest", WakeEffectRef::new),
+        through: backlog.through,
+    };
+    assert!(inbox.wake(&second, digest.clone(), 2_100).await.applied);
+    assert!(!inbox.wake(&second, digest, 2_200).await.applied);
+    assert!(
+        !inbox
+            .wake(&first, DeliveryWakeTransition::Claim, 2_300)
+            .await
+            .applied
+    );
+}

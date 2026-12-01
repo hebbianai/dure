@@ -1,5 +1,4 @@
 use hmux_client::{
-    AgentRuntimeActivity as ClientActivity, AgentRuntimeAttention as ClientAttention,
     AgentStateReport as ClientReport, AgentStateReportObservationFence,
     AgentStateReportOutcome as ClientOutcome, ClientError, LocalProcessGenerationStatus,
     LocalSession, LocalSessionCatalog, ManagedAttachRequest, ProcessDescriptor,
@@ -7,8 +6,7 @@ use hmux_client::{
     prepare_managed_attach_receipt, probe_local_process_generation,
 };
 use hmux_host::local_protocol::{
-    AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentStateReport, AgentStateReportOutcome,
+    AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AgentStateReport, AgentStateReportOutcome,
 };
 use hmux_runtime_contract::{
     ManagedAgentStateReportBrokerResponse, ManagedAgentStateReportFailure,
@@ -122,16 +120,8 @@ fn into_client_report(
     ClientReport {
         progress: report.progress,
         identity_only: report.identity_only,
-        activity: match report.activity {
-            AgentRuntimeActivity::Working => ClientActivity::Working,
-            AgentRuntimeActivity::Waiting => ClientActivity::Waiting,
-        },
-        attention: match report.attention {
-            AgentRuntimeAttention::None => ClientAttention::None,
-            AgentRuntimeAttention::InputRequired => ClientAttention::InputRequired,
-            AgentRuntimeAttention::ApprovalRequired => ClientAttention::ApprovalRequired,
-            AgentRuntimeAttention::Error => ClientAttention::Error,
-        },
+        activity: report.activity,
+        attention: report.attention,
         turn_completed: report.turn_completed,
         turn_completion_id: report.turn_completion_id,
         causality: report.causality,

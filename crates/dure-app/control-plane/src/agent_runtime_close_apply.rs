@@ -178,11 +178,7 @@ async fn advance_close(
         })
         .await
         .map_err(store_error)?;
-    // A hint only: the committed close is the authority.
-    let _ = state
-        .agent_conversations
-        .publish_runtime_change(&close.intent.source.agent_id)
-        .await;
+    crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;
     Ok(advanced)
 }
 

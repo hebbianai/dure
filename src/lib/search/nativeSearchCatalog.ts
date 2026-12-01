@@ -340,8 +340,12 @@ export function buildNativeSearchCatalog(
 			keywords: branches,
 			action: {
 				type: "open-repository",
-				projectId: project.id,
-				name: project.name,
+				repository: {
+					path: project.path,
+					kind: project.kind,
+					sshHostId: project.sshHostId,
+					name: project.name,
+				},
 			},
 		});
 	}

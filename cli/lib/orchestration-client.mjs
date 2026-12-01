@@ -10,6 +10,7 @@ export const ORCHESTRATION_CLIENT_CAPABILITIES = Object.freeze([
   "interaction_message_v1",
   "interaction_decision_v1",
   "mcp_stdio_v1",
+  "event_read_selection_v1",
 ]);
 
 export function orchestrationIntegrationInstallRootRef(provider, digest) {

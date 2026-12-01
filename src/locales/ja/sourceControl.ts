@@ -55,6 +55,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.pane.resizeHeight": "ドラッグして高さを調整 (ダブルクリック: 自動)",
 	"scm.pane.selectPanelHint": "パネル（エージェント・ターミナル）を選択すると、その作業フォルダの git リポジトリがここに表示されます。",
 	"scm.status.noChanges": "変更なし",
+	"scm.status.unreadable": "Git がこのフォルダーを読み取れません。移動または削除された可能性があります。",
 	"scm.sync.diverged": "ブランチとリモートの両方が変更されています。マージかリベースでプルしてから、もう一度同期してください。",
 	"scm.sync.failed": "同期できませんでした。",
 	"scm.sync.remoteAhead": "リモートにまだ取得していないコミットがあります。先にプルしてから、プッシュしてください。",

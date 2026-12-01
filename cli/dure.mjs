@@ -24,7 +24,7 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { agentDisplayName, agentsInSession, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
   approvedOrchestrationIntegrationRefreshProviders,
@@ -172,39 +172,31 @@ function fail(msg) {
   throw new CommandExit(1);
 }
 
-/** 이름(또는 project/name)으로 에이전트 하나를 특정 */
+/** The Agents a name, project/name or Session ID that this process gives
+ * selects. A name several projects share means the calling Agent's own. */
+function callerScopedAgents(reg, query) {
+  const matches = matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID });
+  if (matches.length > 1) fail(ambiguousAgentsMessage(query, matches));
+  return matches;
+}
+
+/** The one registered Agent a name selects. */
 function resolve(reg, query) {
   if (!query) fail("An agent name is required.");
-  const matches = matchingAgents(reg, query);
-  if (matches.length === 0)
+  const [agent] = callerScopedAgents(reg, query);
+  if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
       `Check the selected app with: ${CLI_COMMAND} diagnostics --json`,
     );
-  if (matches.length > 1)
-    fail(
-      `Multiple agents match '${query}'. Specify project/name or a session ID:\n` +
-        matches
-          .map((a) => `  ${a.project}/${agentDisplayName(a)} (${a.sessionId})`)
-          .join("\n"),
-    );
-  return matches[0];
+  return agent;
 }
 
+/** The registered Agent a name selects, or the query itself as an exact
+ * Session ID. */
 function resolveReadTarget(reg, query) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
-  const matches = matchingAgents(reg, query);
-  if (matches.length > 1) {
-    fail(
-      `'${query}' matches multiple Agents; use project/name or a session ID:\n` +
-        matches
-          .map((agent) =>
-            `  ${agent.project}/${agentDisplayName(agent)} (${agent.sessionId})`,
-          )
-          .join("\n"),
-    );
-  }
-  return matches[0] ?? query;
+  return callerScopedAgents(reg, query)[0] ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {

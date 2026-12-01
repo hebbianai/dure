@@ -6,6 +6,7 @@ import {
 	openExternalWorkspaceNative,
 } from "@/lib/ipc/externalWorkspace";
 import { normalizeSlashPath } from "@/lib/files/paths";
+import { gitPaneLocation } from "@/lib/scm/gitPaneTarget";
 import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
@@ -39,6 +40,14 @@ export class ExternalWorkspaceActionError extends Error {
 		super(message);
 		this.name = "ExternalWorkspaceActionError";
 	}
+}
+
+/** A local application cannot open a folder on an SSH host. */
+function remoteWorkspaceError(): ExternalWorkspaceActionError {
+	return new ExternalWorkspaceActionError(
+		"workspace_remote",
+		"Remote workspaces cannot be opened by a local application.",
+	);
 }
 
 interface PaneLike {
@@ -125,10 +134,7 @@ function localAgentPath(agent: Agent, project: Project | undefined): string {
 		sessionKindExecutionProfile(agent.sessionKind).locationOverride() !==
 			undefined
 	) {
-		throw new ExternalWorkspaceActionError(
-			"workspace_remote",
-			"Remote workspaces cannot be opened by a local application.",
-		);
+		throw remoteWorkspaceError();
 	}
 	if (!agent.worktreePath.trim()) {
 		throw new ExternalWorkspaceActionError(
@@ -244,7 +250,19 @@ function resolveWorkspace(
 		};
 	}
 
-	const projectId = ["git", "github", "diff"].includes(component ?? "")
+	// A Git pane names its checkout, which opens as a project folder.
+	const checkout = gitPaneLocation(pane);
+	if (checkout) {
+		if (checkout.kind !== "local") throw remoteWorkspaceError();
+		return {
+			dockview,
+			panel,
+			kind: "project" as const,
+			path: checkout.path,
+		};
+	}
+
+	const projectId = ["github", "diff"].includes(component ?? "")
 		? stringMember(params, "projectId")
 		: undefined;
 	if (projectId) {
@@ -257,12 +275,7 @@ function resolveWorkspace(
 				`Project ${projectId} is no longer available.`,
 			);
 		}
-		if (project.kind !== "local") {
-			throw new ExternalWorkspaceActionError(
-				"workspace_remote",
-				"Remote workspaces cannot be opened by a local application.",
-			);
-		}
+		if (project.kind !== "local") throw remoteWorkspaceError();
 		return {
 			dockview,
 			panel,
@@ -273,12 +286,7 @@ function resolveWorkspace(
 
 	if (component === "fileviewer") {
 		const source = stringMember(params, "source");
-		if (source === "ssh") {
-			throw new ExternalWorkspaceActionError(
-				"workspace_remote",
-				"Remote workspaces cannot be opened by a local application.",
-			);
-		}
+		if (source === "ssh") throw remoteWorkspaceError();
 		const filePath = source === "local" ? stringMember(params, "path") : undefined;
 		if (!filePath) {
 			throw new ExternalWorkspaceActionError(
@@ -315,10 +323,7 @@ function resolveWorkspace(
 		(stringMember(params, "hostId") !== undefined &&
 			stringMember(params, "hostId") !== "local");
 	if (remote) {
-		throw new ExternalWorkspaceActionError(
-			"workspace_remote",
-			"Remote workspaces cannot be opened by a local application.",
-		);
+		throw remoteWorkspaceError();
 	}
 	const path =
 		(sessionId ? state.sessionCwd[sessionId]?.trim() : undefined) ??

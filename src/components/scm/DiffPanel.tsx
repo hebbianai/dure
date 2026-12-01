@@ -34,6 +34,7 @@ import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
 import { SplitDiffView } from "@/components/scm/SplitDiffView";
 import { usePaneFirstReveal } from "@/components/workspace/usePaneFirstReveal";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
+import { GitFailureScreen } from "@/components/scm/GitFailureNote";
 import { IconButton } from "@/components/ui/icon-button";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -344,17 +345,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
         readFailure === null ? (
           <LoadingStatus className="min-h-0 flex-1" />
         ) : (
-          <PanelStatus role="alert" size="xs" className="min-h-0 flex-1 px-6 text-center">
-            <p className="max-w-sm">{readFailure.message}</p>
-            {readFailure.detail && (
-              <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
-                {readFailure.detail}
-              </p>
-            )}
-            <Button type="button" size="xs" variant="outline" onClick={refresh} disabled={busy}>
-              {t("common.refresh")}
-            </Button>
-          </PanelStatus>
+          <GitFailureScreen failure={readFailure} onRefresh={refresh} busy={busy} />
         )
       ) : (
       <div className="flex min-h-0 flex-1">

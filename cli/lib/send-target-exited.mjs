@@ -1,4 +1,4 @@
-import { agentDisplayName } from "./client-registry.mjs";
+import { agentDisplayName, qualifiedAgentName } from "./client-registry.mjs";
 
 /** The refusal of a `dure send` whose target Session has exited, before
  * anything was written. Terminal input, structured chat input and tracked
@@ -21,8 +21,6 @@ function nameWords(name) {
   return String(name).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1);
 }
 
-const qualifiedName = (agent) =>
-  agent.project ? `${agent.project}/${agentDisplayName(agent)}` : agentDisplayName(agent);
 const FIND_LIVE = "Find a live Agent with: dure ls --alive";
 
 /** What a failed send prints. A name selects a registry record, not a live
@@ -37,9 +35,9 @@ export function sendFailureMessage(error, registry, agent) {
   const similar = (registry?.agents ?? []).filter((candidate) =>
     candidate !== agent && candidate.sessionId !== error.sessionId &&
     nameWords(agentDisplayName(candidate)).some((word) => words.has(word)))
-    .slice(0, 5).map(qualifiedName);
+    .slice(0, 5).map(qualifiedAgentName);
   return [
-    `${qualifiedName(agent)} matched Session ${error.sessionId}, which has exited. Nothing was sent.`,
+    `${qualifiedAgentName(agent)} matched Session ${error.sessionId}, which has exited. Nothing was sent.`,
     ...(similar.length ? [`Agents with similar names: ${similar.join(", ")}`] : []),
     FIND_LIVE,
   ].join("\n");

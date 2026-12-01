@@ -1,4 +1,4 @@
-import { agentDisplayName, agentsInSession } from "./client-registry.mjs";
+import { agentDisplayName, agentsInSession, qualifiedAgentName } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
@@ -32,6 +32,9 @@ Options:
   --                     Stop parsing options
 
 The recipient may be an agent name, project/name, or exact local managed Session ID.
+A name that Agents in several projects share selects the one in the sending Agent's
+own project when exactly one there has it; otherwise nothing is sent and the
+candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
@@ -250,13 +253,13 @@ export function formatDelivery(agent, input, opts) {
     return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
-    return `\x1b[32m✓\x1b[0m ${agent.name} chat · ${input.receipt.delivery}\n`;
+    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}\n`;
   }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
   const guarded = input?.receipt?.atomic === true ? " (one draft-guarded write)" : "";
   const unread = opts.trackable ? "; use --track to learn when it is read" : "";
-  return `\x1b[32m✓\x1b[0m ${agent.name} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
+  return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
 }
 
 function printDelivery(agent, input, opts) {
@@ -467,5 +470,5 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, resolv
     throw error;
   }
   warnUnguarded("dure enter", agent, input, guard.draftGuard);
-  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${agent.name}\n`);
+  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${qualifiedAgentName(agent)}\n`);
 }

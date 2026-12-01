@@ -2,7 +2,6 @@ use crate::connection::{ConnectionOptions, LocalAttachRole};
 use crate::error::host_refused;
 #[cfg(feature = "local-runtime")]
 use crate::managed_attach::ManagedSessionAttacher;
-use crate::observer::{AgentRuntimeActivity, AgentRuntimeAttention};
 use crate::{ClientError, LocalSession, SessionFence};
 #[cfg(feature = "local-runtime")]
 use crate::{ManagedAttachRequest, SessionDescriptor};
@@ -12,9 +11,8 @@ use hmux_session_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY;
 use hmux_session_protocol::{AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AgentApprovalRequest};
 use hmux_session_protocol::{
     AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
-    AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
-    AgentRuntimeActivity as HostAgentRuntimeActivity,
-    AgentRuntimeAttention as HostAgentRuntimeAttention, AgentStateReport as AgentStateReportFrame,
+    AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentStateReport as AgentStateReportFrame,
     AgentStateReportObservationFence as HostAgentStateReportObservationFence,
     AgentStateReportOutcome as HostAgentStateReportOutcome,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody,
@@ -650,20 +648,8 @@ impl LocalSession {
                 progress,
                 request_id: request_id.clone(),
                 identity_only,
-                activity: match report.activity {
-                    AgentRuntimeActivity::Working => HostAgentRuntimeActivity::Working,
-                    AgentRuntimeActivity::Waiting => HostAgentRuntimeActivity::Waiting,
-                },
-                attention: match report.attention {
-                    AgentRuntimeAttention::None => HostAgentRuntimeAttention::None,
-                    AgentRuntimeAttention::InputRequired => {
-                        HostAgentRuntimeAttention::InputRequired
-                    }
-                    AgentRuntimeAttention::ApprovalRequired => {
-                        HostAgentRuntimeAttention::ApprovalRequired
-                    }
-                    AgentRuntimeAttention::Error => HostAgentRuntimeAttention::Error,
-                },
+                activity: report.activity,
+                attention: report.attention,
                 turn_completed: report.turn_completed,
                 turn_completion_id: report.turn_completion_id,
                 causality: report.causality,

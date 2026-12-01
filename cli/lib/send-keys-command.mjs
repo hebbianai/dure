@@ -144,7 +144,8 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
     return failure("invalid_arguments", "Specify one recipient and 1..64 keys. See dure send-keys --help.");
   }
   const workspaceId = parsed.values.workspace;
-  const matches = workspaceId === undefined ? matchingAgents(loadRegistry(), name) : [];
+  const matches = workspaceId === undefined
+    ? matchingAgents(loadRegistry(), name, { callerSessionId: process.env.HMUX_SESSION_ID }) : [];
   if (matches.length > 1) {
     return failure("target_not_unique", "Recipient matches multiple agents; use project/name or an exact Session ID with --workspace.");
   }

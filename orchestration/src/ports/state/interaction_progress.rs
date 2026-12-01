@@ -51,6 +51,7 @@ impl StoreState {
                         &entry.receipt,
                         completion.is_some_and(|completed| completed.cursor >= event.cursor),
                     ),
+                    wake_named_receipt_id: self.wake_named(entry),
                 });
             }
         }

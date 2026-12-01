@@ -1,5 +1,6 @@
 mod dispatch_deadline;
 mod event_reads;
+mod inbox;
 mod interaction_progress;
 mod repeats;
 
@@ -747,6 +748,14 @@ impl StoreState {
         let unacknowledged =
             self.deliveries[delivery_index].receipt.state != DeliveryState::Acknowledged;
         let current = self.deliveries[delivery_index].receipt.wake.as_ref();
+        let claim = matches!(request.transition, DeliveryWakeTransition::Claim);
+        let digest = match &request.transition {
+            DeliveryWakeTransition::TriggeredDigest {
+                effect_ref,
+                through,
+            } => Some((effect_ref.clone(), *through)),
+            _ => None,
+        };
         let replacement = match request.transition {
             DeliveryWakeTransition::Request if current.is_none() => Some(
                 request.wake_capability.map_or_else(
@@ -786,6 +795,7 @@ impl StoreState {
                 })
             }
             DeliveryWakeTransition::Triggered { effect_ref }
+            | DeliveryWakeTransition::TriggeredDigest { effect_ref, .. }
                 if current.is_some_and(|wake| wake.state == DeliveryWakeState::Uncertain) =>
             {
                 Some(DeliveryWakeReceipt {
@@ -808,6 +818,7 @@ impl StoreState {
             DeliveryWakeTransition::Request => None,
             DeliveryWakeTransition::Claim => None,
             DeliveryWakeTransition::Triggered { effect_ref }
+            | DeliveryWakeTransition::TriggeredDigest { effect_ref, .. }
                 if current.is_some_and(|wake| {
                     wake.state == DeliveryWakeState::Triggered
                         && wake.effect_ref.as_ref() == Some(&effect_ref)
@@ -824,6 +835,7 @@ impl StoreState {
                 None
             }
             DeliveryWakeTransition::Triggered { .. }
+            | DeliveryWakeTransition::TriggeredDigest { .. }
             | DeliveryWakeTransition::QueuedUntilNextTurn { .. } => {
                 return Err(StoreError::StateConflict {
                     code: "wake_outcome_conflict",
@@ -841,10 +853,19 @@ impl StoreState {
         let applied = replacement.is_some();
         if let Some(replacement) = replacement {
             self.deliveries[delivery_index].receipt.wake = Some(replacement);
+            if let Some((effect_ref, through)) = digest {
+                self.cover_digested_wakes(
+                    delivery_index,
+                    through,
+                    &effect_ref,
+                    request.transitioned_at_ms,
+                );
+            }
         }
         Ok(TransitionDeliveryWakeReceipt {
             delivery: self.deliveries[delivery_index].receipt.clone(),
             applied,
+            backlog: (claim && applied).then(|| self.inbox_backlog(delivery_index)),
         })
     }
 

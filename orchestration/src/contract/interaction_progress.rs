@@ -32,6 +32,11 @@ pub struct InteractionDeliveryProgress {
     pub observed_at_ms: Option<i64>,
     pub acknowledged_at_ms: Option<i64>,
     pub guidance: DeliveryProgressGuidance,
+    /// The delivery whose reference the written wake prompt named, when it
+    /// is another one: a digest wake names one delivery for every held wake
+    /// it covered, so the provider turn it started carries that reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_named_receipt_id: Option<DeliveryReceiptId>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

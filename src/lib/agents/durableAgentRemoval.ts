@@ -12,7 +12,6 @@ import {
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { panePinKey } from "@/lib/workspace/pane/panePin";
-import { gitProjectIdFromPane } from "@/lib/scm/gitPaneTarget";
 import { terminalSessionFromPanel } from "@/lib/workspace/layout/terminalSessionRefs";
 import {
 	DURABLE_APP_STORE_NAME,
@@ -51,7 +50,8 @@ export interface DurableAgentProjectionTarget {
 
 interface DurableProjectProjectionTarget {
 	readonly projectId: string;
-	/** Legacy orphan-pin hints; current Git panes carry an explicit project reference. */
+	/** Legacy orphan-pin hints. A project owns no pane: its Git pane names a
+	 * location and stays open (gitPaneTarget). */
 	readonly panelIds?: readonly string[];
 	readonly applies: (project: Project) => boolean;
 }
@@ -122,7 +122,6 @@ function removablePaneOccurrences(
 	layouts: Readonly<Record<string, unknown>>,
 	panes: readonly RemovablePane[],
 	agentIds: ReadonlySet<string>,
-	projectIds: ReadonlySet<string>,
 ): RemovedPaneOccurrence[] {
 	const exact = new Map(
 		panes.map((pane) => [`${pane.spaceId}\0${pane.panelId}`, pane] as const),
@@ -138,11 +137,9 @@ function removablePaneOccurrences(
 				panel.component === "agent"
 					? agentIdFromPaneParameters(panel.params)
 					: undefined;
-			const projectId = gitProjectIdFromPane(panel);
 			if (
 				selectedExplicitly ||
-				(agentId !== undefined && agentIds.has(agentId)) ||
-				(projectId !== undefined && projectIds.has(projectId))
+				(agentId !== undefined && agentIds.has(agentId))
 			) {
 				const session = terminalSessionFromPanel(panel);
 				occurrences.push({
@@ -352,7 +349,6 @@ async function removeAgentProjectionDurablyUnlocked(
 				state.layouts,
 				panes,
 				new Set(removedOrAbsentAgentIds),
-				new Set(removedOrAbsentProjectIds),
 			);
 			const occurrenceIdsBySpace = new Map<string, Set<string>>();
 			for (const occurrence of paneOccurrences) {

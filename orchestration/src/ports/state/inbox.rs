@@ -1,0 +1,189 @@
+//! One worker inbox as a whole: who its unread Events are from, the backlog a
+//! claimed wake reports, and the held wakes a digest of that backlog stands
+//! for once it is written.
+use super::*;
+use crate::contract::{InboxBacklog, SenderBacklog};
+use crate::domain::{DeliveryReceiptId, InteractionId, SenderSelector, WakeEffectRef};
+
+/// The sender of the Message each Event opened, looked up once per pass.
+/// Events that opened no Message, and Messages without a recorded sender,
+/// have an unknown sender.
+pub(super) struct Senders<'a> {
+    index: RecordIndex<'a>,
+    interactions: BTreeMap<&'a InteractionId, &'a InteractionRecord>,
+}
+
+impl<'a> Senders<'a> {
+    pub(super) fn new(state: &'a StoreState) -> Self {
+        let mut interactions = BTreeMap::new();
+        for record in &state.interactions {
+            interactions.entry(&record.common().id).or_insert(record);
+        }
+        Self {
+            index: RecordIndex::new(&state.dispatches, &state.events),
+            interactions,
+        }
+    }
+
+    pub(super) fn event(&self, cursor: EventCursor) -> Option<&'a Event> {
+        self.index.event(cursor)
+    }
+
+    pub(super) fn of(&self, cursor: EventCursor) -> SenderSelector {
+        let sender = self
+            .event(cursor)
+            .and_then(|event| match &event.kind {
+                EventKind::InteractionOpened { interaction_id } => {
+                    self.interactions.get(interaction_id)
+                }
+                _ => None,
+            })
+            .and_then(|record| record.common().sender.as_ref());
+        SenderSelector::of(sender)
+    }
+}
+
+impl StoreState {
+    /// The Messages and Decisions waiting for `delivery_index`'s recipient:
+    /// opened on the same Dispatch, delivered to the same participant and
+    /// endpoint, and not acknowledged. Other Events, such as the Run's own
+    /// creation, carry no message and are left out.
+    fn backlog_of(&self, senders: &Senders<'_>, delivery_index: usize) -> Vec<usize> {
+        let own = &self.deliveries[delivery_index];
+        let Some(target) = senders
+            .event(own.receipt.event_cursor)
+            .map(|event| &event.target)
+        else {
+            return Vec::new();
+        };
+        self.deliveries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                entry.receipt.state != DeliveryState::Acknowledged
+                    && entry.receipt.participant == own.receipt.participant
+                    && entry.delivery_capability == own.delivery_capability
+                    && entry.receipt.endpoint == own.receipt.endpoint
+                    && senders
+                        .event(entry.receipt.event_cursor)
+                        .is_some_and(|event| {
+                            &event.target == target
+                                && matches!(event.kind, EventKind::InteractionOpened { .. })
+                        })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub(super) fn inbox_backlog(&self, delivery_index: usize) -> InboxBacklog {
+        let senders = Senders::new(self);
+        let backlog = self.backlog_of(&senders, delivery_index);
+        let cursors: Vec<_> = backlog
+            .iter()
+            .map(|&index| self.deliveries[index].receipt.event_cursor)
+            .collect();
+        let mut counts = BTreeMap::<SenderSelector, usize>::new();
+        for &cursor in &cursors {
+            *counts.entry(senders.of(cursor)).or_default() += 1;
+        }
+        let mut by_sender: Vec<_> = counts
+            .into_iter()
+            .map(|(sender, messages)| SenderBacklog { sender, messages })
+            .collect();
+        by_sender.sort_by_key(|entry| std::cmp::Reverse(entry.messages));
+        // The oldest delivery whose wake is held, or the one being claimed:
+        // the same set whichever of them is being claimed.
+        let named = backlog
+            .iter()
+            .copied()
+            .filter(|&index| {
+                self.deliveries[index]
+                    .receipt
+                    .wake
+                    .as_ref()
+                    .is_some_and(|wake| {
+                        wake.state == DeliveryWakeState::QueuedUntilNextTurn && !wake.superseded()
+                    })
+            })
+            .chain([delivery_index])
+            .min_by_key(|&index| self.deliveries[index].receipt.event_cursor)
+            .unwrap_or(delivery_index);
+        InboxBacklog {
+            messages: cursors.len(),
+            oldest_recorded_at_ms: cursors
+                .iter()
+                .filter_map(|&cursor| senders.event(cursor))
+                .map(|event| event.recorded_at_ms)
+                .min()
+                .unwrap_or_default(),
+            through: cursors
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(self.deliveries[delivery_index].receipt.event_cursor),
+            senders: by_sender,
+            named: self.deliveries[named].receipt.receipt_id.clone(),
+        }
+    }
+
+    /// The delivery a written digest wake named for `entry`, when that is
+    /// another one. The digest and the held wakes it covered share its
+    /// effect, and it named the oldest of them.
+    pub(super) fn wake_named(&self, entry: &DeliveryEntry) -> Option<DeliveryReceiptId> {
+        let wake = entry.receipt.wake.as_ref()?;
+        let effect = wake.effect_ref.as_ref()?;
+        if wake.state != DeliveryWakeState::Triggered {
+            return None;
+        }
+        let named = self
+            .deliveries
+            .iter()
+            .filter(|other| {
+                other.receipt.participant == entry.receipt.participant
+                    && other.delivery_capability == entry.delivery_capability
+                    && other.receipt.endpoint == entry.receipt.endpoint
+                    && other.receipt.wake.as_ref().is_some_and(|other| {
+                        other.state == DeliveryWakeState::Triggered
+                            && other.effect_ref.as_ref() == Some(effect)
+                    })
+            })
+            .min_by_key(|other| other.receipt.event_cursor)?;
+        (named.receipt.receipt_id != entry.receipt.receipt_id)
+            .then(|| named.receipt.receipt_id.clone())
+    }
+
+    /// Records the held wakes of the backlog a written digest counted as
+    /// triggered by it. Only held wakes change: a pending or claimed one may
+    /// be on its way, a written one stays, and a superseded one already left
+    /// its wake to its repeat.
+    pub(super) fn cover_digested_wakes(
+        &mut self,
+        delivery_index: usize,
+        through: EventCursor,
+        effect_ref: &WakeEffectRef,
+        at_ms: i64,
+    ) {
+        let covered = {
+            let senders = Senders::new(self);
+            self.backlog_of(&senders, delivery_index)
+        };
+        for index in covered {
+            let receipt = &mut self.deliveries[index].receipt;
+            if index == delivery_index || receipt.event_cursor > through {
+                continue;
+            }
+            let Some(wake) = receipt.wake.as_mut() else {
+                continue;
+            };
+            if wake.state != DeliveryWakeState::QueuedUntilNextTurn || wake.superseded() {
+                continue;
+            }
+            *wake = DeliveryWakeReceipt {
+                state: DeliveryWakeState::Triggered,
+                effect_ref: Some(effect_ref.clone()),
+                reason_code: None,
+                updated_at_ms: at_ms.max(wake.updated_at_ms),
+            };
+        }
+    }
+}

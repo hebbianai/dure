@@ -16,7 +16,9 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
 
 - **Agent name** (`worker`, or `project/worker` when ambiguous) — `read`,
   `send`, `send-keys`, `wait`, `logs`, `enter`, `stop`. Resolved through the client
-  registry, so only for an agent a client has seen.
+  registry, so only for an agent a client has seen. A name agents in several
+  projects share selects your own project's agent (not for `stop`); a name
+  that still matches several is refused with exit 1 and nothing is sent.
 - **Agent id** (`agent-…`) — `stop` also accepts this exact identity; it is not
   the Session ID consumed by `attach` or backend session reads.
 - **Session id + workspace id** (`session_…`, `agent-workspace:…`) — the

@@ -55,6 +55,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.pane.resizeHeight": "드래그하여 높이 조절 (더블클릭: 자동)",
 	"scm.pane.selectPanelHint": "패널(에이전트·터미널)을 선택하면 그 작업 폴더의 git 저장소가 여기 표시됩니다.",
 	"scm.status.noChanges": "변경 없음",
+	"scm.status.unreadable": "Git이 이 폴더를 읽을 수 없습니다. 옮겨졌거나 삭제되었을 수 있습니다.",
 	"scm.sync.diverged": "내 브랜치와 원격이 모두 바뀌었습니다. 병합이나 리베이스로 풀한 뒤 다시 동기화하세요.",
 	"scm.sync.failed": "동기화하지 못했습니다.",
 	"scm.sync.remoteAhead": "원격에 아직 받지 않은 커밋이 있습니다. 먼저 풀한 뒤 푸시하세요.",

@@ -286,6 +286,7 @@ it("reconciles concurrent agents without another agent overtaking an inspection 
 		runtime.request({
 			agentId: agent.id,
 			evidence: "source-retired",
+			origin: "hmux",
 		});
 	try {
 		request(agents[0]);
@@ -654,7 +655,11 @@ it("bounds a backend that remains transitioning", async () => {
 		routeAuthority,
 	});
 
-	runtime.request({ agentId: agent.id, evidence: "source-retired" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "source-retired",
+		origin: "hmux",
+	});
 	await vi.runAllTimersAsync();
 
 	// Eight inspections per read: the first read and its six rereads.
@@ -662,7 +667,11 @@ it("bounds a backend that remains transitioning", async () => {
 	expect(projectRuntime).not.toHaveBeenCalled();
 
 	// A backend that never settled leaves the evidence unhandled.
-	runtime.request({ agentId: agent.id, evidence: "source-retired" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "source-retired",
+		origin: "hmux",
+	});
 	await vi.advanceTimersByTimeAsync(0);
 	expect(inspect).toHaveBeenCalledTimes(8 * 7 + 1);
 	runtime.stop();
@@ -682,7 +691,11 @@ it("adopts a successor published after an early read still named the retired sou
 		.mockResolvedValueOnce(stableNative(source))
 		.mockResolvedValue(stableNative(successor));
 
-	runtime.request({ agentId: source.id, evidence: "semantic_source_retired" });
+	runtime.request({
+		agentId: source.id,
+		evidence: "semantic_source_retired",
+		origin: "hmux",
+	});
 	await vi.advanceTimersByTimeAsync(0);
 	expect(inspect).toHaveBeenCalledOnce();
 	expect(projectRuntime).not.toHaveBeenCalled();
@@ -711,9 +724,17 @@ it("records an unchanged answer as handled only after its bounded rereads", asyn
 	const { inspect, projectRuntime, runtime } = harness();
 	inspect.mockResolvedValue(stableNative(agent));
 
-	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "semantic_runtime_exited",
+		origin: "hmux",
+	});
 	await vi.advanceTimersByTimeAsync(0);
-	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "semantic_runtime_exited",
+		origin: "hmux",
+	});
 	expect(inspect).toHaveBeenCalledOnce();
 
 	// One read, then rereads after 1, 2, 4, 8, 15 and 30 s: about 60 s.
@@ -724,10 +745,73 @@ it("records an unchanged answer as handled only after its bounded rereads", asyn
 	await vi.runAllTimersAsync();
 	expect(inspect).toHaveBeenCalledTimes(7);
 
-	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "semantic_runtime_exited",
+		origin: "hmux",
+	});
 	await vi.runAllTimersAsync();
 	expect(inspect).toHaveBeenCalledTimes(7);
 	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("settles a backend announcement with one read", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, projectRuntime, runtime } = harness();
+	inspect.mockResolvedValue(stableNative(agent));
+	const announced = {
+		agentId: agent.id,
+		evidence: "backend_runtime_changed:1",
+		origin: "backend",
+	} as const;
+
+	// The window already shows what the backend committed (its own change).
+	runtime.request(announced);
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledOnce();
+	runtime.request(announced);
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledOnce();
+	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("adopts a CLI rehost at once when the backend announces it during a reread", async () => {
+	vi.useFakeTimers();
+	const source = nativeAgent();
+	const successor = { ...nativeAgent(2), id: source.id };
+	setAgents([source]);
+	const { inspect, projectRuntime, runtime } = harness();
+	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
+	inspect
+		.mockResolvedValueOnce(stableNative(source))
+		.mockResolvedValue(stableNative(successor));
+
+	// Hmux sees the source exit before the CLI publishes its successor.
+	runtime.request({
+		agentId: source.id,
+		evidence: "semantic_runtime_exited",
+		origin: "hmux",
+	});
+	await vi.advanceTimersByTimeAsync(0);
+	expect(inspect).toHaveBeenCalledOnce();
+
+	runtime.request({
+		agentId: source.id,
+		evidence: "backend_runtime_changed:1",
+		origin: "backend",
+	});
+	await vi.advanceTimersByTimeAsync(0);
+	expect(inspect).toHaveBeenCalledTimes(2);
+	expect(useStore.getState().agents[0]).toMatchObject({
+		sessionId: "session-2",
+		runtimeBinding: { sessionId: "session-2" },
+	});
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledTimes(2);
 	runtime.stop();
 });
 
@@ -738,9 +822,17 @@ it("reads new evidence at once instead of waiting out a reread", async () => {
 	const { inspect, runtime } = harness();
 	inspect.mockResolvedValue(stableNative(agent));
 
-	runtime.request({ agentId: agent.id, evidence: "semantic_runtime_exited" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "semantic_runtime_exited",
+		origin: "hmux",
+	});
 	await vi.advanceTimersByTimeAsync(0);
-	runtime.request({ agentId: agent.id, evidence: "semantic_source_retired" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "semantic_source_retired",
+		origin: "hmux",
+	});
 	await vi.advanceTimersByTimeAsync(0);
 	expect(inspect).toHaveBeenCalledTimes(2);
 
@@ -766,7 +858,11 @@ it.each([
 	const { inspect, runtime } = harness();
 	inspect.mockResolvedValue(stableNative(agent));
 
-	runtime.request({ agentId: agent.id, evidence: "semantic_source_retired" });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "semantic_source_retired",
+		origin: "hmux",
+	});
 	await vi.advanceTimersByTimeAsync(0);
 	expect(inspect).toHaveBeenCalledOnce();
 	if (change) change();
@@ -827,6 +923,7 @@ it("accepts an SSH semantic hint without treating the local census as SSH author
 	runtime.request({
 		agentId: remoteAgent.id,
 		evidence: "semantic_runtime_exited:terminal-remote:2",
+		origin: "hmux",
 	});
 	await vi.waitFor(() => expect(projectRuntime).toHaveBeenCalledOnce());
 	expect(inspect).toHaveBeenCalledWith({
@@ -882,7 +979,11 @@ it("rejects an SSH snapshot whose exact backend target was remapped", async () =
 	const { inspect, projectRuntime, runtime, warn } = harness();
 	inspect.mockResolvedValue(stableStructured(remoteAgent, "ssh-profile"));
 
-	runtime.request({ agentId: remoteAgent.id, evidence: "source-retired" });
+	runtime.request({
+		agentId: remoteAgent.id,
+		evidence: "source-retired",
+		origin: "hmux",
+	});
 	await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
 	expect(projectRuntime).not.toHaveBeenCalled();
 	runtime.stop();

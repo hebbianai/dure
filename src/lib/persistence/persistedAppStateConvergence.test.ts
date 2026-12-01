@@ -107,13 +107,37 @@ function dockviewLayout(panelIds: readonly string[]): Record<string, unknown> {
 					id: panelId,
 					// Legacy Agent fixtures still carry explicit content, without agentRef.
 					...(panelId.startsWith("agent:") ? { contentComponent: "agent" } : {}),
+					// A Git pane names a checkout; a local one has no owner.
 					...(panelId.startsWith("git:")
-						? { contentComponent: "git", params: { projectId: panelId.slice(4) } }
+						? { contentComponent: "git", params: { path: "/repo", source: "local" } }
 						: {}),
 				},
 			]),
 		),
 		activeGroup: panelIds.length > 0 ? `group:${panelIds[0]}` : undefined,
+	};
+}
+
+/** The Git pane of a checkout on `hostId`, which that host owns. */
+function sshCheckoutPane(
+	layout: Record<string, unknown>,
+	paneId: string,
+	hostId: string,
+): Record<string, unknown> {
+	(layout.panels as Record<string, { params?: Record<string, unknown> }>)[
+		paneId
+	].params = { path: "/srv/app", source: "ssh", hostId };
+	return layout;
+}
+
+/** An SSH host that one window replaces with a same-id successor while another
+ *  removes it, and the Git pane of a checkout on it. */
+function hostSuccessor() {
+	const source = host("host-a", "source.example.test");
+	return {
+		source,
+		successor: { ...source, host: "successor.example.test" },
+		successorPaneId: "git:checkout",
 	};
 }
 
@@ -219,30 +243,12 @@ function convergeOrder(
 		: convergePersistedAppState(base, removal, change);
 }
 
-function successorPlacementFixture(kind: "project" | "host" | "agent"): {
+function successorPlacementFixture(kind: "host" | "agent"): {
 	base: PersistedAppState;
 	change: PersistedAppState;
 	removal: PersistedAppState;
 	paneId: string;
 } {
-	if (kind === "project") {
-		const source = project("project-a", "/repo/source");
-		const paneId = `git:${source.id}`;
-		const layout = floatingLayout(paneId, {
-			[paneId]: { id: paneId, contentComponent: "git", params: { projectId: source.id } },
-		});
-		const base = appState({ projects: [source], layouts: { "space-a": layout } });
-		return {
-			base,
-			change: { ...base, projects: [{ ...source, path: "/repo/successor" }] },
-			removal: {
-				...base,
-				projects: [],
-				layouts: { "space-a": dockviewLayout([]) },
-			},
-			paneId,
-		};
-	}
 	if (kind === "host") {
 		const source = host("host-a", "source.example.test");
 		const paneId = "ssh:loose";
@@ -524,6 +530,7 @@ describe("Project and SSH-host removal convergence", () => {
 					"space-a:file:base": true,
 				},
 			});
+			// A project's removal leaves the Git pane of its checkout open.
 			const removal = {
 				...base,
 				projects: [],
@@ -532,13 +539,13 @@ describe("Project and SSH-host removal convergence", () => {
 				layouts: {
 					"space-a": removePanelIdsFromLayout(
 						sourceLayout,
-						new Set([
-							`git:${sourceProject.id}`,
-							`agent:${sourceAgent.id}`,
-						]),
+						new Set([`agent:${sourceAgent.id}`]),
 					),
 				},
-				pinnedPanes: { "space-a:file:base": true },
+				pinnedPanes: {
+					[`space-a:git:${sourceProject.id}`]: true,
+					"space-a:file:base": true,
+				},
 			};
 			const change = { ...base, projects: [successor] };
 
@@ -559,8 +566,6 @@ describe("Project and SSH-host removal convergence", () => {
 	);
 
 	it.each([
-		["project", "removal-first"],
-		["project", "change-first"],
 		["host", "removal-first"],
 		["host", "change-first"],
 		["agent", "removal-first"],
@@ -582,13 +587,15 @@ describe("Project and SSH-host removal convergence", () => {
 	it.each(["removal-first", "change-first"] as const)(
 		"keeps successor placement and an unrelated move from the removal snapshot (%s)",
 		(order) => {
-			const source = project("project-a", "/repo/source");
-			const successor = { ...source, path: "/repo/successor" };
-			const successorPaneId = `git:${source.id}`;
+			const { source, successor, successorPaneId } = hostSuccessor();
 			const movedPaneId = "file:moved";
-			const baseLayout = dockviewLayout([successorPaneId, movedPaneId]);
+			const baseLayout = sshCheckoutPane(
+				dockviewLayout([successorPaneId, movedPaneId]),
+				successorPaneId,
+				source.id,
+			);
 			const base = appState({
-				projects: [source],
+				sshHosts: [source],
 				layouts: { "space-a": baseLayout },
 			});
 			const successorLayout = floatingLayout(
@@ -598,12 +605,12 @@ describe("Project and SSH-host removal convergence", () => {
 			successorLayout.grid = dockviewLayout([movedPaneId]).grid;
 			const change = {
 				...base,
-				projects: [successor],
+				sshHosts: [successor],
 				layouts: { "space-a": successorLayout },
 			};
 			const removal = {
 				...base,
-				projects: [],
+				sshHosts: [],
 				layouts: {
 					"space-a": floatingLayout(movedPaneId, {
 						[movedPaneId]: (
@@ -626,26 +633,28 @@ describe("Project and SSH-host removal convergence", () => {
 	it.each(["removal-first", "change-first"] as const)(
 		"keeps panes moved together in one tab group while restoring a successor (%s)",
 		(order) => {
-			const source = project("project-a", "/repo/source");
-			const successor = { ...source, path: "/repo/successor" };
-			const successorPaneId = `git:${source.id}`;
+			const { source, successor, successorPaneId } = hostSuccessor();
 			const movedPaneIds = ["file:first", "file:second"] as const;
-			const baseLayout = dockviewLayout([successorPaneId, ...movedPaneIds]);
+			const baseLayout = sshCheckoutPane(
+				dockviewLayout([successorPaneId, ...movedPaneIds]),
+				successorPaneId,
+				source.id,
+			);
 			const definitions = baseLayout.panels as Record<string, unknown>;
 			const base = appState({
-				projects: [source],
+				sshHosts: [source],
 				layouts: { "space-a": baseLayout },
 			});
 			const successorLayout = floatingLayout(successorPaneId, definitions);
 			successorLayout.grid = dockviewLayout(movedPaneIds).grid;
 			const change = {
 				...base,
-				projects: [successor],
+				sshHosts: [successor],
 				layouts: { "space-a": successorLayout },
 			};
 			const removal = {
 				...base,
-				projects: [],
+				sshHosts: [],
 				layouts: {
 					"space-a": floatingTabbedLayout(movedPaneIds, {
 						[movedPaneIds[0]]: definitions[movedPaneIds[0]],
@@ -672,11 +681,13 @@ describe("Project and SSH-host removal convergence", () => {
 	it.each(["removal-first", "change-first"] as const)(
 		"keeps a one-sided grid resize while restoring a successor (%s)",
 		(order) => {
-			const source = project("project-a", "/repo/source");
-			const successor = { ...source, path: "/repo/successor" };
-			const successorPaneId = `git:${source.id}`;
+			const { source, successor, successorPaneId } = hostSuccessor();
 			const resizedPaneIds = ["file:first", "file:second"] as const;
-			const baseLayout = dockviewLayout([successorPaneId, ...resizedPaneIds]);
+			const baseLayout = sshCheckoutPane(
+				dockviewLayout([successorPaneId, ...resizedPaneIds]),
+				successorPaneId,
+				source.id,
+			);
 			const baseChildren = (
 				(baseLayout.grid as { root: { data: { size: number }[] } }).root.data
 			);
@@ -684,10 +695,10 @@ describe("Project and SSH-host removal convergence", () => {
 				child.size = 200;
 			});
 			const base = appState({
-				projects: [source],
+				sshHosts: [source],
 				layouts: { "space-a": baseLayout },
 			});
-			const change = { ...base, projects: [successor] };
+			const change = { ...base, sshHosts: [successor] };
 			const resizedLayout = dockviewLayout(resizedPaneIds);
 			const resizedChildren = (
 				(resizedLayout.grid as { root: { data: { size: number }[] } }).root.data
@@ -696,7 +707,7 @@ describe("Project and SSH-host removal convergence", () => {
 			resizedChildren[1].size = 250;
 			const removal = {
 				...base,
-				projects: [],
+				sshHosts: [],
 				layouts: { "space-a": resizedLayout },
 			};
 
@@ -763,22 +774,20 @@ describe("Project and SSH-host removal convergence", () => {
 	it.each(["removal-first", "change-first"] as const)(
 		"keeps an unrelated sibling reorder while restoring a successor (%s)",
 		(order) => {
-			const source = project("project-a", "/repo/source");
-			const successor = { ...source, path: "/repo/successor" };
-			const successorPaneId = `git:${source.id}`;
-			const baseLayout = dockviewLayout([
+			const { source, successor, successorPaneId } = hostSuccessor();
+			const baseLayout = sshCheckoutPane(
+				dockviewLayout([successorPaneId, "file:first", "file:second"]),
 				successorPaneId,
-				"file:first",
-				"file:second",
-			]);
+				source.id,
+			);
 			const base = appState({
-				projects: [source],
+				sshHosts: [source],
 				layouts: { "space-a": baseLayout },
 			});
-			const change = { ...base, projects: [successor] };
+			const change = { ...base, sshHosts: [successor] };
 			const removal = {
 				...base,
-				projects: [],
+				sshHosts: [],
 				layouts: {
 					"space-a": dockviewLayout(["file:second", "file:first"]),
 				},
@@ -990,6 +999,7 @@ describe("Project and SSH-host removal convergence", () => {
 				...stalePanels["ssh:late"],
 				params: { hostId: sourceHost.id, sessionId: "session-late" },
 			};
+			sshCheckoutPane(staleLayout, `git:${sourceProject.id}`, sourceHost.id);
 			const change = { ...base, layouts: { "space-a": staleLayout } };
 
 			const merged = convergeOrder(base, change, removal, order);
@@ -1304,13 +1314,19 @@ describe("Project and SSH-host removal convergence", () => {
 					"space-a:file:base": true,
 				},
 			});
+			// A project's removal leaves the Git pane of its checkout open.
 			const removal = {
 				...base,
 				projects: [],
 				pinnedProjects: [],
 				agents: [],
-				layouts: { "space-a": dockviewLayout(["file:base"]) },
-				pinnedPanes: { "space-a:file:base": true },
+				layouts: {
+					"space-a": dockviewLayout([`git:${sourceProject.id}`, "file:base"]),
+				},
+				pinnedPanes: {
+					[`space-a:git:${sourceProject.id}`]: true,
+					"space-a:file:base": true,
+				},
 			};
 			const change = {
 				...base,

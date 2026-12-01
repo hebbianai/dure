@@ -4,16 +4,9 @@
 
 import { pathBasename } from "@/lib/files/paths";
 import type { FocusCtxSnapshot } from "@/lib/scm/focusCtxBroadcast";
+import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
 import type { Project } from "@/types";
-
-export interface RepositoryLocation {
-	path: string;
-	kind: Project["kind"];
-	sshHostId?: string;
-	/** Defaults to the folder's name. */
-	name?: string;
-}
 
 export function repositoryProject({
 	path,
@@ -47,8 +40,7 @@ export function projectForFocus(
 
 /** The registered project whose checkout this repository is: the same root on
  *  the same host, matched as project registration matches. A linked worktree
- *  or a folder nobody added has none — a project's own panes would show a
- *  different checkout than the one reached here. */
+ *  or a folder nobody added has none. */
 export function registeredRepositoryProject(
 	projects: readonly Project[],
 	{ path, kind, sshHostId }: RepositoryLocation,
