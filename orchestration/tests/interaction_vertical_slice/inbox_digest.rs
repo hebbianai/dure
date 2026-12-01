@@ -76,6 +76,7 @@ async fn a_claimed_wake_reports_its_unacknowledged_backlog_by_sender() {
                 sender: SenderSelector::Unknown,
                 messages: 1,
             }],
+            held_answers: 0,
         }),
         "the acknowledged message is not part of it, and only the claimed wake waits"
     );
@@ -330,20 +331,18 @@ async fn a_held_decision_answer_counts_beside_the_held_notes() {
         .wake(&answer, DeliveryWakeTransition::Claim, 2_020)
         .await;
     assert!(claim.applied);
-    // The store records only which participant answered, so the answer is
-    // from an unknown sender; it still counts once.
+    // The answer counts once, as an answer: the store records only which
+    // participant gave it, so it has no sender to count it by.
+    let backlog = claim.backlog.unwrap();
     assert_eq!(
-        claim.backlog.unwrap().held,
-        vec![
-            SenderBacklog {
+        (backlog.held, backlog.held_answers),
+        (
+            vec![SenderBacklog {
                 sender: agent("agent-lead"),
                 messages: 4,
-            },
-            SenderBacklog {
-                sender: SenderSelector::Unknown,
-                messages: 1,
-            },
-        ],
+            }],
+            1
+        ),
         "four held notes and the claimed answer are five"
     );
 
@@ -369,17 +368,14 @@ async fn a_held_decision_answer_counts_beside_the_held_notes() {
         .backlog
         .unwrap();
     assert_eq!(
-        backlog.held,
-        vec![
-            SenderBacklog {
+        (backlog.held, backlog.held_answers),
+        (
+            vec![SenderBacklog {
                 sender: agent("agent-lead"),
                 messages: 5,
-            },
-            SenderBacklog {
-                sender: SenderSelector::Unknown,
-                messages: 1,
-            },
-        ]
+            }],
+            1
+        )
     );
     assert_eq!(
         backlog.messages, 5,

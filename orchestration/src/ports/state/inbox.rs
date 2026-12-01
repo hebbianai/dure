@@ -7,9 +7,8 @@ use crate::domain::{DeliveryReceiptId, InteractionId, SenderSelector, WakeEffect
 
 /// The sender of the Message each Event opened, looked up once per pass.
 /// Events that opened no Message, and Messages without a recorded sender,
-/// have an unknown sender. That includes a decision answer: it records only
-/// the participant that answered, the Run's coordinator grant, whether the
-/// lead or a person in the app used it, so it names no Agent or label.
+/// have an unknown sender. A decision answer is counted as an answer
+/// instead (`InboxBacklog::held_answers`).
 pub(super) struct Senders<'a> {
     index: RecordIndex<'a>,
     interactions: BTreeMap<&'a InteractionId, &'a InteractionRecord>,
@@ -119,12 +118,19 @@ impl StoreState {
         // Everything whose wake waits behind the prompt, whatever its Event:
         // a decision answer as much as a Message. The claimed delivery counts
         // once, whatever its Event, since it is the wake being written.
+        let (answers, held): (Vec<usize>, Vec<usize>) = self
+            .recipient_deliveries(&senders, delivery_index, |_| true)
+            .into_iter()
+            .filter(|&index| index != delivery_index && self.wake_held(index))
+            .chain([delivery_index])
+            .partition(|&index| {
+                senders
+                    .event(self.deliveries[index].receipt.event_cursor)
+                    .is_some_and(|event| matches!(event.kind, EventKind::DecisionAnswered { .. }))
+            });
         let held = count_by_sender(
-            self.recipient_deliveries(&senders, delivery_index, |_| true)
-                .into_iter()
-                .filter(|&index| index != delivery_index && self.wake_held(index))
-                .chain([delivery_index])
-                .map(|index| senders.of(self.deliveries[index].receipt.event_cursor)),
+            held.iter()
+                .map(|&index| senders.of(self.deliveries[index].receipt.event_cursor)),
         );
         InboxBacklog {
             messages: cursors.len(),
@@ -142,6 +148,7 @@ impl StoreState {
             senders: by_sender,
             named: self.deliveries[named].receipt.receipt_id.clone(),
             held,
+            held_answers: answers.len(),
         }
     }
 

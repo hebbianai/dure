@@ -8618,6 +8618,7 @@ async fn exact_existing_session_persists_then_wakes_once_without_replaying_messa
                 senders: vec![dure_app::HeldMessagesSenderV1 {
                     agent_id: None,
                     label: None,
+                    decision_answer: false,
                     messages: 1,
                 }],
             }),

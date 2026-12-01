@@ -88,6 +88,7 @@ fn held_messages(
                     Some(Sender::Label(label)) => Some(label.clone()),
                     _ => None,
                 },
+                decision_answer: matches!(sender.sender, Some(Sender::DecisionAnswer(_))),
                 messages: u64::from(sender.messages),
             })
             .collect(),

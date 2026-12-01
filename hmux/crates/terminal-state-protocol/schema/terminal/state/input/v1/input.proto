@@ -77,16 +77,20 @@ message HeldMessages {
   repeated HeldMessagesSender senders = 2;
 }
 message HeldMessagesSender {
-  // Who sent them, as the sender's Backend recorded it. Neither names an
-  // unknown sender. Never read from the messages' text.
+  // Who sent them, as the sender's Backend recorded it. None of these names
+  // a message from an unknown sender. Never read from the messages' text.
   oneof sender {
     // The Dure Agent whose Session sent them.
     string agent_id = 1;
     // The label the sender chose, when no Agent was resolved.
     string label = 2;
+    // Answers to the agent's own questions: an answer records which
+    // participant gave it, never an Agent or a label.
+    HeldDecisionAnswer decision_answer = 4;
   }
   uint32 messages = 3;
 }
+message HeldDecisionAnswer {}
 message KeyInputIntent {
   string key = 1;
   string code = 2;

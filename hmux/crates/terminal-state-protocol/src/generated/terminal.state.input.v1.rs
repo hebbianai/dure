@@ -133,15 +133,15 @@ pub struct HeldMessages {
 pub struct HeldMessagesSender {
     #[prost(uint32, tag = "3")]
     pub messages: u32,
-    /// Who sent them, as the sender's Backend recorded it. Neither names an
-    /// unknown sender. Never read from the messages' text.
-    #[prost(oneof = "held_messages_sender::Sender", tags = "1, 2")]
+    /// Who sent them, as the sender's Backend recorded it. None of these names
+    /// a message from an unknown sender. Never read from the messages' text.
+    #[prost(oneof = "held_messages_sender::Sender", tags = "1, 2, 4")]
     pub sender: ::core::option::Option<held_messages_sender::Sender>,
 }
 /// Nested message and enum types in `HeldMessagesSender`.
 pub mod held_messages_sender {
-    /// Who sent them, as the sender's Backend recorded it. Neither names an
-    /// unknown sender. Never read from the messages' text.
+    /// Who sent them, as the sender's Backend recorded it. None of these names
+    /// a message from an unknown sender. Never read from the messages' text.
     #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
     #[prost(skip_debug)]
     pub enum Sender {
@@ -151,8 +151,15 @@ pub mod held_messages_sender {
         /// The label the sender chose, when no Agent was resolved.
         #[prost(string, tag = "2")]
         Label(::prost::alloc::string::String),
+        /// Answers to the agent's own questions: an answer records which
+        /// participant gave it, never an Agent or a label.
+        #[prost(message, tag = "4")]
+        DecisionAnswer(super::HeldDecisionAnswer),
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct HeldDecisionAnswer {}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct KeyInputIntent {

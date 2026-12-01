@@ -1993,6 +1993,7 @@ mod tests {
         let sender = |agent_id: Option<&str>, label: Option<&str>, messages| HeldMessageSender {
             agent_id: agent_id.map(str::to_owned),
             label: label.map(str::to_owned),
+            decision_answer: false,
             messages,
         };
         let valid = |state: AgentRuntimeStateProjection| {
@@ -2001,12 +2002,17 @@ mod tests {
                 .is_ok()
         };
 
+        let answers = |messages| HeldMessageSender {
+            decision_answer: true,
+            ..sender(None, None, messages)
+        };
         let state = held(
-            6,
+            7,
             vec![
                 sender(Some("agent-lead"), None, 3),
                 sender(None, Some("nightly"), 2),
                 sender(None, None, 1),
+                answers(1),
             ],
         );
         assert!(valid(state.clone()));
@@ -2016,6 +2022,7 @@ mod tests {
                 { "agent_id": "agent-lead", "messages": "3" },
                 { "label": "nightly", "messages": "2" },
                 { "messages": "1" },
+                { "decision_answer": true, "messages": "1" },
             ])
         );
         assert!(valid(held(
@@ -2027,6 +2034,13 @@ mod tests {
             (2, vec![sender(Some("agent-lead"), None, 3)]),
             (1, vec![sender(None, None, 0)]),
             (1, vec![sender(Some("agent-lead"), Some("lead"), 1)]),
+            (
+                1,
+                vec![HeldMessageSender {
+                    decision_answer: true,
+                    ..sender(None, Some("lead"), 1)
+                }],
+            ),
             (1, vec![sender(None, Some(""), 1)]),
             (1, vec![sender(None, Some("a\u{1b}[31m"), 1)]),
             (

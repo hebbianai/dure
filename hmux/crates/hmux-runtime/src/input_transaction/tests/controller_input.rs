@@ -815,10 +815,10 @@ fn a_wake_that_counts_its_backlog_publishes_the_distinct_messages_and_their_send
         ..
     })) = prompt.intent.as_mut()
     {
-        // Seven unread, of which a repeat and a replacement superseded
-        // four: three distinct messages wait.
+        // Eight unread, of which a repeat and a replacement superseded
+        // four: three distinct messages and one answer wait.
         target.held_messages = Some(HeldMessages {
-            count: 3,
+            count: 4,
             senders: vec![
                 HeldMessagesSender {
                     sender: Some(Sender::AgentId("agent-lead".into())),
@@ -826,6 +826,12 @@ fn a_wake_that_counts_its_backlog_publishes_the_distinct_messages_and_their_send
                 },
                 HeldMessagesSender {
                     sender: Some(Sender::Label("nightly".into())),
+                    messages: 1,
+                },
+                HeldMessagesSender {
+                    sender: Some(Sender::DecisionAnswer(
+                        terminal_state_protocol::HeldDecisionAnswer {},
+                    )),
                     messages: 1,
                 },
             ],
@@ -846,18 +852,26 @@ fn a_wake_that_counts_its_backlog_publishes_the_distinct_messages_and_their_send
         .runtime_state
         .and_then(|state| state.held_prompts)
         .expect("the held messages are published");
-    assert_eq!(held.count, 3, "the sender's distinct count, not one prompt");
+    assert_eq!(held.count, 4, "the sender's distinct count, not one prompt");
     assert_eq!(
         held.senders,
         vec![
             hmux_host::local_protocol::HeldMessageSender {
                 agent_id: Some("agent-lead".into()),
                 label: None,
+                decision_answer: false,
                 messages: 2,
             },
             hmux_host::local_protocol::HeldMessageSender {
                 agent_id: None,
                 label: Some("nightly".into()),
+                decision_answer: false,
+                messages: 1,
+            },
+            hmux_host::local_protocol::HeldMessageSender {
+                agent_id: None,
+                label: None,
+                decision_answer: true,
                 messages: 1,
             },
         ]

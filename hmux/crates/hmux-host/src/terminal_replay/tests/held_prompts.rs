@@ -112,6 +112,7 @@ fn hold_counted(
     let lead = crate::local_protocol::HeldMessageSender {
         agent_id: Some("agent-lead".into()),
         label: None,
+        decision_answer: false,
         messages: count,
     };
     replay

@@ -400,8 +400,18 @@ fn held_messages_name_a_few_bounded_senders_within_their_count() {
     let nightly = || sender(Some(Sender::Label("nightly".into())), 1);
 
     validate_input_intent(&prompt(HeldMessages {
-        count: 5,
-        senders: vec![lead(), nightly(), sender(None, 1)],
+        count: 6,
+        senders: vec![
+            lead(),
+            nightly(),
+            sender(None, 1),
+            sender(
+                Some(Sender::DecisionAnswer(
+                    terminal_state_protocol::HeldDecisionAnswer {},
+                )),
+                1,
+            ),
+        ],
     }))
     .unwrap();
     validate_input_intent(&prompt(HeldMessages {

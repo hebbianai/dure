@@ -262,31 +262,41 @@ async fn prepare_wake_request(
 const HELD_MESSAGE_SENDERS: usize = 5;
 
 /// The distinct messages waiting behind the worker's prompt, by sender, as
-/// a wake tells the Host: the backlog's held deliveries, the most frequent
-/// senders named. Senders come from the inbox's own records, never from a
-/// message's text.
+/// a wake tells the Host: the backlog's held Messages by sender and its held
+/// answers to the worker's own Decisions, most first, the five most frequent
+/// named and the rest summed into the count. Senders come from the inbox's
+/// own records, never from a message's text.
 fn held_messages(backlog: &InboxBacklog) -> Option<HeldMessagesV1> {
-    let count: usize = backlog.held.iter().map(|entry| entry.messages).sum();
-    (count != 0).then(|| HeldMessagesV1 {
-        count: count as u64,
-        senders: backlog
-            .held
-            .iter()
-            .take(HELD_MESSAGE_SENDERS)
-            .map(|entry| {
-                let (agent_id, label) = match &entry.sender {
-                    SenderSelector::Agent(agent) => (Some(agent.as_str().to_owned()), None),
-                    SenderSelector::Label(label) => (None, Some(label.clone())),
-                    SenderSelector::Unknown => (None, None),
-                };
-                HeldMessagesSenderV1 {
-                    agent_id,
-                    label,
-                    messages: entry.messages as u64,
-                }
-            })
-            .collect(),
-    })
+    let mut senders: Vec<HeldMessagesSenderV1> = backlog
+        .held
+        .iter()
+        .map(|entry| {
+            let (agent_id, label) = match &entry.sender {
+                SenderSelector::Agent(agent) => (Some(agent.as_str().to_owned()), None),
+                SenderSelector::Label(label) => (None, Some(label.clone())),
+                SenderSelector::Unknown => (None, None),
+            };
+            HeldMessagesSenderV1 {
+                agent_id,
+                label,
+                decision_answer: false,
+                messages: entry.messages as u64,
+            }
+        })
+        .collect();
+    if backlog.held_answers > 0 {
+        senders.push(HeldMessagesSenderV1 {
+            agent_id: None,
+            label: None,
+            decision_answer: true,
+            messages: backlog.held_answers as u64,
+        });
+    }
+    // Stable: answers follow the senders of as many messages.
+    senders.sort_by_key(|sender| std::cmp::Reverse(sender.messages));
+    let count: u64 = senders.iter().map(|sender| sender.messages).sum();
+    senders.truncate(HELD_MESSAGE_SENDERS);
+    (count != 0).then_some(HeldMessagesV1 { count, senders })
 }
 
 /// When the limit the Session's provider stopped at resets, as this host's
@@ -562,6 +572,7 @@ mod tests {
                 .into_iter()
                 .map(|(sender, messages)| SenderBacklog { sender, messages })
                 .collect(),
+            held_answers: 0,
         }
     }
 
@@ -569,50 +580,52 @@ mod tests {
         SenderSelector::Agent(SenderAgentRef::new(id).unwrap())
     }
 
+    fn sender(
+        agent_id: Option<&str>,
+        label: Option<&str>,
+        decision_answer: bool,
+        messages: u64,
+    ) -> HeldMessagesSenderV1 {
+        HeldMessagesSenderV1 {
+            agent_id: agent_id.map(str::to_owned),
+            label: label.map(str::to_owned),
+            decision_answer,
+            messages,
+        }
+    }
+
     #[test]
     fn a_wake_tells_the_host_the_distinct_held_messages_and_the_five_most_frequent_senders() {
-        let held = held_messages(&backlog(vec![
+        let mut held = backlog(vec![
             (agent("agent-lead"), 8),
             (SenderSelector::Label("nightly".into()), 3),
             (SenderSelector::Unknown, 2),
             (agent("agent-a"), 1),
             (agent("agent-b"), 1),
-            (agent("agent-c"), 1),
-        ]))
-        .unwrap();
+        ]);
+        held.held_answers = 2;
+        let held = held_messages(&held).unwrap();
         assert_eq!(
-            held.count, 16,
-            "every held message, the unnamed sender's too"
+            held.count, 17,
+            "every held message and answer, the unnamed senders' too"
         );
         assert_eq!(
             held.senders,
             vec![
-                HeldMessagesSenderV1 {
-                    agent_id: Some("agent-lead".into()),
-                    label: None,
-                    messages: 8,
-                },
-                HeldMessagesSenderV1 {
-                    agent_id: None,
-                    label: Some("nightly".into()),
-                    messages: 3,
-                },
-                HeldMessagesSenderV1 {
-                    agent_id: None,
-                    label: None,
-                    messages: 2,
-                },
-                HeldMessagesSenderV1 {
-                    agent_id: Some("agent-a".into()),
-                    label: None,
-                    messages: 1,
-                },
-                HeldMessagesSenderV1 {
-                    agent_id: Some("agent-b".into()),
-                    label: None,
-                    messages: 1,
-                },
-            ]
+                sender(Some("agent-lead"), None, false, 8),
+                sender(None, Some("nightly"), false, 3),
+                sender(None, None, false, 2),
+                sender(None, None, true, 2),
+                sender(Some("agent-a"), None, false, 1),
+            ],
+            "answers are their own kind, after the senders of as many"
+        );
+
+        let mut answers_only = backlog(Vec::new());
+        answers_only.held_answers = 1;
+        assert_eq!(
+            held_messages(&answers_only).map(|held| held.senders),
+            Some(vec![sender(None, None, true, 1)])
         );
         assert_eq!(
             held_messages(&backlog(Vec::new())),
