@@ -8,8 +8,9 @@ use dure_app::{
     ContributionDescriptorV2, ContributionFamilyIdV2, ContributionFamilySupportV2,
     ContributionIdV2, IssueTrackerAgentBindingSourceV1, IssueTrackerOperationV1,
     IssueTrackerProviderV1, PermissionKindIdV2, PhysicalTargetKeyV2, PluginCompatibilityOutcomeV2,
-    PluginHostContractV2, PluginManifestV2, PluginPlacementV2, PluginResourcePathV2, PluginViewsV1,
-    negotiate_plugin_manifest, plan_agent_integration_install, plan_agent_integration_uninstall,
+    PluginHostContractV2, PluginLocalizedTextV1, PluginManifestV2, PluginPlacementV2,
+    PluginResourcePathV2, PluginViewsV1, negotiate_plugin_manifest, plan_agent_integration_install,
+    plan_agent_integration_uninstall,
 };
 
 fn beads_manifest() -> PluginManifestV2 {
@@ -65,9 +66,17 @@ fn bundled_beads_manifest_is_self_contained_and_valid() {
     let manifest = beads_manifest();
     manifest.validate().unwrap();
     assert_eq!(manifest.id.as_str(), "dure.beads");
+    let description = manifest
+        .description
+        .as_ref()
+        .expect("Beads describes itself");
     assert_eq!(
-        manifest.description.as_deref(),
-        Some("Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다.")
+        description.default,
+        "The Beads package includes integration plugins for Codex and Claude Code."
+    );
+    assert_eq!(
+        description.translations["ko"],
+        "Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다."
     );
     assert_eq!(manifest.contributions.len(), 3);
     assert_eq!(manifest.agent_integrations.len(), 2);
@@ -159,15 +168,42 @@ fn bundled_beads_views_use_the_same_typed_contribution_contract_as_external_plug
 
 #[test]
 fn plugin_description_is_optional_but_bounded_when_present() {
+    let description = |default: String, translation: String| {
+        Some(PluginLocalizedTextV1 {
+            default,
+            translations: BTreeMap::from([("ko".to_owned(), translation)]),
+        })
+    };
     let mut manifest = beads_manifest();
     manifest.description = None;
     manifest.validate().unwrap();
 
-    manifest.description = Some(" ".to_owned());
+    manifest.description = description("a".repeat(512), "가".repeat(170));
+    manifest.validate().unwrap();
+
+    manifest.description = description(" ".to_owned(), "설명".to_owned());
     assert!(manifest.validate().is_err());
 
-    manifest.description = Some("a".repeat(513));
+    manifest.description = description("a".repeat(513), "설명".to_owned());
     assert!(manifest.validate().is_err());
+
+    manifest.description = description("Package".to_owned(), "가".repeat(171));
+    assert!(manifest.validate().is_err());
+}
+
+#[test]
+fn a_manifest_written_with_a_bare_string_description_still_loads() {
+    let mut manifest = serde_json::to_value(beads_manifest()).unwrap();
+    manifest["description"] = serde_json::json!("Issues for this workspace.");
+    let manifest: PluginManifestV2 = serde_json::from_value(manifest).unwrap();
+    manifest.validate().unwrap();
+    assert_eq!(
+        manifest.description,
+        Some(PluginLocalizedTextV1 {
+            default: "Issues for this workspace.".to_owned(),
+            translations: BTreeMap::new(),
+        })
+    );
 }
 
 #[test]

@@ -91,7 +91,6 @@ export const plugins: Record<string, string> = {
 	"plugins.slack.tokenFailed": "Slack a refusé les jetons enregistrés. Mettez-les à jour et reconnectez-vous.",
 	"plugins.slack.launchFailed": "Ce serveur n’a pas pu démarrer le connecteur Slack. Mettez Dure CLI à jour sur ce serveur et reconnectez-vous.",
 	"plugins.slack.connectionFailed": "La connexion s’est arrêtée sur une erreur. Modifiez la connexion pour réessayer.",
-	"plugins.slack.description": "Poursuivez la même conversation avec l’agent dans Dure et Slack.",
 	"plugins.catalog.noDescription": "L’extension n’a pas fourni de description.",
 	"plugins.claims.incomplete": "Vérification des attributions incomplète",
 	"plugins.claims.more": "{n} de plus",

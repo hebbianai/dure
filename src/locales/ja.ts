@@ -10,7 +10,6 @@ import { work } from "./ja/work";
 import { agents } from "./ja/agents";
 import { sessions } from "./ja/sessions";
 import { plugins } from "./ja/plugins";
-import { bundledPluginKeys } from "./ja/bundledPluginKeys";
 import { panels } from "./ja/panels";
 import { usage } from "./ja/usage";
 import { spaces } from "./ja/spaces";
@@ -44,7 +43,6 @@ export const ja: Record<string, string> = {
 	...agents,
 	...sessions,
 	...plugins,
-	...bundledPluginKeys,
 	...panels,
 	...usage,
 	...spaces,

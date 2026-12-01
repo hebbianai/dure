@@ -52,7 +52,7 @@ function outcomeTitle(outcome: DurePluginCatalogOutcomeV2): string {
 }
 
 function outcomeDescription(outcome: DurePluginCatalogOutcomeV2): string {
-  if (outcome.status === "available") return t(pluginDescription(outcome.entry));
+  if (outcome.status === "available") return pluginDescription(outcome.entry);
   if (outcome.status === "conflict") {
     return t("sidebar.plugins.duplicateFound");
   }
@@ -299,7 +299,7 @@ export function DurePluginsPane() {
                         </span>
                       </div>
                       <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
-                        {t(pluginDescription(detailEntry))}
+                        {pluginDescription(detailEntry)}
                       </p>
                       {/* Chips lose their fill and merge into one mono line (Glass v2
                           §1 column D). With only two adapters it never needs to wrap. */}

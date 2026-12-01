@@ -4,8 +4,28 @@
     {
       "kind": "integer",
       "key": "watch_interval_seconds",
-      "title": "Refresh interval",
-      "description": "How often the active workspace's GitHub issues are read again, in seconds.",
+      "title": {
+        "default": "Refresh interval",
+        "translations": {
+          "ko": "새로고침 주기",
+          "es": "Intervalo de actualización",
+          "fr": "Intervalle d’actualisation",
+          "ja": "更新間隔",
+          "pt": "Intervalo de atualização",
+          "zh": "刷新间隔"
+        }
+      },
+      "description": {
+        "default": "How often the active workspace's GitHub issues are read again, in seconds.",
+        "translations": {
+          "ko": "활성 워크스페이스의 GitHub 이슈를 다시 읽는 간격(초)입니다.",
+          "es": "Cada cuántos segundos se vuelven a leer las issues de GitHub del espacio de trabajo activo.",
+          "fr": "Fréquence, en secondes, à laquelle les issues GitHub de l’espace de travail actif sont relues.",
+          "ja": "アクティブなワークスペースの GitHub Issue を再読み込みする間隔(秒)です。",
+          "pt": "Com que frequência, em segundos, as issues do GitHub do espaço de trabalho ativo são lidas novamente.",
+          "zh": "重新读取活动工作区 GitHub 议题的间隔(秒)。"
+        }
+      },
       "scope": "workspace",
       "default": 30,
       "minimum": 5,
@@ -14,18 +34,58 @@
     {
       "kind": "choice",
       "key": "default_view",
-      "title": "Default issue list",
-      "description": "The list shown first when the GitHub panel opens.",
+      "title": {
+        "default": "Default issue list",
+        "translations": {
+          "ko": "기본 이슈 목록",
+          "es": "Lista de issues predeterminada",
+          "fr": "Liste d’issues par défaut",
+          "ja": "既定の Issue 一覧",
+          "pt": "Lista de issues padrão",
+          "zh": "默认议题列表"
+        }
+      },
+      "description": {
+        "default": "The list shown first when the GitHub panel opens.",
+        "translations": {
+          "ko": "GitHub 패널을 열었을 때 처음 표시할 목록입니다.",
+          "es": "La lista que se muestra primero al abrir el panel de GitHub.",
+          "fr": "La liste affichée en premier à l’ouverture du panneau GitHub.",
+          "ja": "GitHub パネルを開いたときに最初に表示する一覧です。",
+          "pt": "A lista exibida primeiro ao abrir o painel do GitHub.",
+          "zh": "打开 GitHub 面板时首先显示的列表。"
+        }
+      },
       "scope": "workspace",
       "default": "list",
       "options": [
         {
           "value": "list",
-          "label": "Open issues"
+          "label": {
+            "default": "Open issues",
+            "translations": {
+              "ko": "열린 이슈",
+              "es": "Issues abiertas",
+              "fr": "Issues ouvertes",
+              "ja": "オープンな Issue",
+              "pt": "Issues abertas",
+              "zh": "未关闭的议题"
+            }
+          }
         },
         {
           "value": "ready",
-          "label": "Assigned to me"
+          "label": {
+            "default": "Assigned to me",
+            "translations": {
+              "ko": "나에게 할당됨",
+              "es": "Asignadas a mí",
+              "fr": "Assignées à moi",
+              "ja": "自分に割り当て",
+              "pt": "Atribuídas a mim",
+              "zh": "分配给我"
+            }
+          }
         }
       ]
     }

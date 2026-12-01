@@ -15,9 +15,14 @@
       "id": "dure.beads.issues.list",
       "container_id": "dure.beads.issues",
       "title": {
-        "default": "이슈",
+        "default": "Issues",
         "translations": {
-          "en": "Issues"
+          "ko": "이슈",
+          "es": "Issues",
+          "fr": "Issues",
+          "ja": "Issue",
+          "pt": "Issues",
+          "zh": "议题"
         }
       },
       "kind": "issue_tracker",
@@ -27,9 +32,14 @@
       "watch_interval_setting_key": "watch_interval_seconds",
       "agent_claims": {
         "title": {
-          "default": "Pane별 claim",
+          "default": "Claims by pane",
           "translations": {
-            "en": "Claims by pane"
+            "ko": "Pane별 claim",
+            "es": "Claims por pane",
+            "fr": "Claims par pane",
+            "ja": "Pane ごとの claim",
+            "pt": "Claims por pane",
+            "zh": "按 pane 的 claim"
           }
         },
         "setting_key": "show_agent_claims",

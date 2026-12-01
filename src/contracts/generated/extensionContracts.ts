@@ -118,7 +118,7 @@ export type AgentIntegrationDescriptorV2 = { id: AgentIntegrationIdV2, adapter: 
 
 export type PermissionRequestV2 = { kind: PermissionKindIdV2, parameters?: { [key in string]: Array<string> }, };
 
-export type PluginManifestV2 = { schema_version: number, id: PluginIdV2, publisher: PluginPublisherIdV2, version: PluginVersionV2, display_name: string, description?: string | null, host_api: ContractVersionRangeV2, activation?: Array<PluginActivationEventV2>, contributions?: Array<ContributionDescriptorV2>, agent_integrations?: Array<AgentIntegrationDescriptorV2>, permissions?: Array<PermissionRequestV2>, };
+export type PluginManifestV2 = { schema_version: number, id: PluginIdV2, publisher: PluginPublisherIdV2, version: PluginVersionV2, display_name: string, description?: PluginLocalizedTextV1 | null, host_api: ContractVersionRangeV2, activation?: Array<PluginActivationEventV2>, contributions?: Array<ContributionDescriptorV2>, agent_integrations?: Array<AgentIntegrationDescriptorV2>, permissions?: Array<PermissionRequestV2>, };
 
 export type PluginPackageSourceIdV2 = string;
 
@@ -192,9 +192,9 @@ export type PluginSettingKeyV1 = string;
 
 export type PluginSettingScopeV1 = "user" | "workspace" | "profile";
 
-export type PluginSettingChoiceV1 = { value: string, label: string, };
+export type PluginSettingChoiceV1 = { value: string, label: PluginLocalizedTextV1, };
 
-export type PluginSettingDefinitionV1 = { "kind": "boolean", key: PluginSettingKeyV1, title: string, description: string, scope: PluginSettingScopeV1, default: boolean, } | { "kind": "integer", key: PluginSettingKeyV1, title: string, description: string, scope: PluginSettingScopeV1, default: number, minimum: number, maximum: number, } | { "kind": "choice", key: PluginSettingKeyV1, title: string, description: string, scope: PluginSettingScopeV1, default: string, options: Array<PluginSettingChoiceV1>, };
+export type PluginSettingDefinitionV1 = { "kind": "boolean", key: PluginSettingKeyV1, title: PluginLocalizedTextV1, description: PluginLocalizedTextV1, scope: PluginSettingScopeV1, default: boolean, } | { "kind": "integer", key: PluginSettingKeyV1, title: PluginLocalizedTextV1, description: PluginLocalizedTextV1, scope: PluginSettingScopeV1, default: number, minimum: number, maximum: number, } | { "kind": "choice", key: PluginSettingKeyV1, title: PluginLocalizedTextV1, description: PluginLocalizedTextV1, scope: PluginSettingScopeV1, default: string, options: Array<PluginSettingChoiceV1>, };
 
 export type PluginSettingValueV1 = boolean | number | string;
 

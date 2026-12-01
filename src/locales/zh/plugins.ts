@@ -91,7 +91,6 @@ export const plugins: Record<string, string> = {
 	"plugins.slack.tokenFailed": "Slack 拒绝了已保存的令牌。请更新后重新连接。",
 	"plugins.slack.launchFailed": "此服务器无法启动 Slack 连接程序。请更新服务器上的 Dure CLI 后重新连接。",
 	"plugins.slack.connectionFailed": "连接因错误而停止。可编辑连接设置后重试。",
-	"plugins.slack.description": "在Dure和Slack中继续同一智能体对话。",
 	"plugins.catalog.noDescription": "插件未提供说明。",
 	"plugins.claims.incomplete": "认领状态确认不完整",
 	"plugins.claims.more": "另有 {n} 个",
