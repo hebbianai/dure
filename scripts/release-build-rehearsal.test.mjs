@@ -14,8 +14,9 @@ import {
 
 const workflow = (file) => parse(fs.readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 const rehearsal = workflow("release-build-rehearsal.yml");
+const rehearsalBuild = workflow("release-build-rehearsal-build.yml");
 const release = workflow("release.yml");
-const rehearsalJob = rehearsal.jobs.rehearse;
+const rehearsalJob = rehearsalBuild.jobs.build;
 const step = (job, name) => job.steps.find((entry) => entry.name === name);
 
 describe("release build rehearsal measurements", () => {
@@ -107,14 +108,19 @@ describe("release build rehearsal wiring", () => {
 
   it("runs only on dispatch, on the release's hosted runner, read-only and without secrets", () => {
     expect(Object.keys(rehearsal.on)).toEqual(["workflow_dispatch"]);
-    expect(rehearsal.permissions).toEqual({ contents: "read" });
-    expect(rehearsalJob["runs-on"]).toBe("macos-15");
-    expect(rehearsalJob.environment).toBeUndefined();
-    expect(JSON.stringify(rehearsal)).not.toMatch(/secrets\.|github\.token|APPLE_|TAURI_SIGNING/);
-    for (const entry of rehearsalJob.steps.filter((entry) => entry.uses)) {
-      expect(entry.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
-      if (entry.uses.startsWith("actions/checkout@")) expect(entry.with["persist-credentials"]).toBe(false);
+    expect(Object.keys(rehearsalBuild.on)).toEqual(["workflow_call"]);
+    for (const definition of [rehearsal, rehearsalBuild]) {
+      expect(definition.permissions).toEqual({ contents: "read" });
+      expect(JSON.stringify(definition)).not.toMatch(/secrets\.|github\.token|APPLE_|TAURI_SIGNING/);
+      for (const job of Object.values(definition.jobs)) {
+        expect(job.environment).toBeUndefined();
+        for (const entry of (job.steps ?? []).filter((entry) => entry.uses)) {
+          expect(entry.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+          if (entry.uses.startsWith("actions/checkout@")) expect(entry.with["persist-credentials"]).toBe(false);
+        }
+      }
     }
+    expect(rehearsalJob["runs-on"]).toBe("macos-15");
   });
 
   it("sets up the toolchain exactly as the release build does", () => {
@@ -136,15 +142,25 @@ describe("release build rehearsal wiring", () => {
   });
 
   it("builds the source cold, fills the cache from the earlier commit, then builds the source warm", () => {
-    const builds = rehearsalJob.steps.filter((entry) => entry.run?.startsWith("node scripts/release-build-rehearsal.mjs build"));
-    expect(builds.map((entry) => entry.run.match(/--label (\S+) --ref "\$(\w+)" --compile-cache (\S+)/).slice(1))).toEqual([
-      ["baseline", "SOURCE_REF", "none"],
-      ["fill", "CACHE_REF", "sccache"],
-      ["warm", "SOURCE_REF", "sccache"],
-    ]);
-    expect(rehearsalJob.env.SOURCE_REF).toBe("${{ inputs.source_ref || github.sha }}");
-    expect(rehearsalJob.env.CACHE_REF).toBe("${{ inputs.cache_ref }}");
-    expect(step(rehearsalJob, "Compare the builds").if).toBe("always()");
+    const source = "${{ inputs.source_ref || github.sha }}";
+    const { baseline, fill, warm, report } = rehearsal.jobs;
+    for (const job of [baseline, fill, warm]) expect(job.uses).toBe("./.github/workflows/release-build-rehearsal-build.yml");
+    expect(baseline.with).toEqual({ label: "baseline", ref: source, compile_cache: "none" });
+    expect(fill.with).toEqual({ label: "fill", ref: "${{ inputs.cache_ref }}", compile_cache: "sccache", save_cache: true });
+    expect(warm.with).toEqual({ label: "warm", ref: source, compile_cache: "sccache", restore_cache: true });
+    // One build after another, so main and release runs can take the runner between them.
+    expect([baseline.needs, fill.needs, warm.needs]).toEqual([undefined, "baseline", "fill"]);
+    expect(report.needs).toEqual(["baseline", "fill", "warm"]);
+    expect(report.if).toBe("always()");
+    expect(step(rehearsalJob, "Build").run).toBe(
+      'node scripts/release-build-rehearsal.mjs build --label "$LABEL" --ref "$REF" --compile-cache "$COMPILE_CACHE" --out "$RUNNER_TEMP/rehearsal/$LABEL.json"',
+    );
+    // The warm build starts from exactly the cache the fill build saved in this run.
+    const saved = step(rehearsalJob, "Save the cache for a later build");
+    const restored = step(rehearsalJob, "Restore the cache an earlier build saved");
+    expect(saved.with.name).toBe(restored.with.name);
+    expect(saved.with.path).toBe(restored.with.path);
+    expect(rehearsalBuild.env.CACHE_ARTIFACT).toBe("release-build-rehearsal-cache-${{ github.run_id }}");
   });
 
   it("installs sccache only after its archive matched the pinned digest", () => {

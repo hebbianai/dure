@@ -443,14 +443,16 @@ its 70 minutes are nine sequential release Cargo builds (#836). To measure a
 build change before it enters the release path, dispatch the
 [release build rehearsal](../../.github/workflows/release-build-rehearsal.yml).
 It runs the release's toolchain setup and build command without signing or
-any secret, and builds three times from clean outputs:
+any secret, and builds three times from clean outputs, one job after another:
 - `source_ref` without a compile cache;
 - `cache_ref` (for example the previous release's source) with an empty
-  sccache compile cache;
-- `source_ref` again with that cache.
+  sccache compile cache, which it keeps as a run artifact;
+- `source_ref` again, starting from that artifact.
 
-Its summary compares the times and cache hits. It fails if the two builds of
-`source_ref` staged different bytes, because a cache may only save time:
+It is a measurement, not release work. Each build first waits its hosted macOS
+turn, so main CI and releases go first, also between builds. Its summary
+compares the times and cache hits. It fails if the two builds of `source_ref`
+staged different bytes, because a cache may only save time:
 
 ```sh
 gh workflow run release-build-rehearsal.yml --repo hebbianai/dure --ref main -f cache_ref=<previous release source>

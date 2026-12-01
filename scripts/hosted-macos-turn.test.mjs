@@ -351,7 +351,7 @@ describe("hosted macOS turn wiring", () => {
       "public-repository.yml desktop",
       "public-repository.yml hmux",
       "public-repository.yml shared-protocol",
-      "release-build-rehearsal.yml rehearse",
+      "release-build-rehearsal-build.yml build",
       "windows-desktop.yml supply",
     ]);
     for (const file of Object.keys(UNGATED)) {
