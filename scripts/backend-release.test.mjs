@@ -12,7 +12,7 @@ import {
   observeBackendRelease,
 } from "../cli/lib/backend-release.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { withBackendRelease } from "../cli/lib/session-query.mjs";
+import { withBackendRelease } from "../cli/lib/session-query-collector.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import {
   hmuxSession,
