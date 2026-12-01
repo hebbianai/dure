@@ -1098,6 +1098,64 @@ describe("TranscriptContents", () => {
 		).toBe("sent");
 	});
 
+	it("shows a message its agent holds as queued until the agent takes it up", () => {
+		const source = page();
+		const turn = { turnId: "turn-held", clientMessageId: "client-held" };
+		const row = (
+			sequence: number,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `held-${sequence}`,
+				turnId: body.type === "message" ? turn.turnId : null,
+				clientMessageId: turn.clientMessageId,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		const state = (sequence: number, value: string) =>
+			row(sequence, {
+				type: "provider_evidence",
+				namespace: "provider.claude",
+				kind: "prompt_state",
+				value: { state: value },
+			});
+		source.rows = [
+			row(2, { type: "message", role: "user", markdown: "run the tests" }),
+			state(3, "waiting"),
+		];
+		source.activeTurn = turn;
+		source.finalCursor = { epoch: "timeline-1", sequence: 3 };
+		const transcript = (rendered: AgentTimelinePageV1) => (
+			<TranscriptContents
+				page={rendered}
+				active
+				shimmerTurn={turn}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>
+		);
+		const view = render(transcript(source));
+		const bubble = () =>
+			view.getByText("run the tests").closest("article")?.dataset.frame;
+		expect(bubble()).toBe("queued");
+		expect(view.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+		// Nothing claims a response the agent has not started.
+		expect(view.queryByText(t("agents.chat.streaming"))).toBeNull();
+
+		const takenUp = {
+			...source,
+			rows: [...source.rows, state(4, "started")],
+			finalCursor: { epoch: "timeline-1", sequence: 4 },
+		};
+		view.rerender(transcript(takenUp));
+		expect(bubble()).toBe("sent");
+		expect(view.queryByText(t("agents.chat.queuedInput"))).toBeNull();
+		expect(view.getByText(t("agents.chat.streaming"))).toBeTruthy();
+	});
+
 	it("shows elapsed time since the live turn's user message while active", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(95_000);

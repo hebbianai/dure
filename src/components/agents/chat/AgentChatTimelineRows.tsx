@@ -52,6 +52,7 @@ import {
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { presentUserMessage } from "@/lib/agents/chat/messageImages";
+import { observedWaitingPrompts } from "@/lib/agents/chat/observedRuntimeFacts";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -309,9 +310,12 @@ function HistoryBoundaryRow({ itemId }: { itemId: string }) {
 function TimelineRow({
 	projected,
 	dimmed = false,
+	queued = false,
 }: {
 	projected: AgentChatProjectedRow;
 	dimmed?: boolean;
+	/** A person's message its agent has not taken up yet. */
+	queued?: boolean;
 }) {
 	const { body } = projected.timeline.item;
 	switch (body.type) {
@@ -328,6 +332,7 @@ function TimelineRow({
 					markdown={body.markdown}
 					images={body.images}
 					dimmed={dimmed}
+					queued={queued}
 				/>
 			);
 		}
@@ -520,10 +525,14 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
 	shimmerTarget,
+	waitingPrompts,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
+	/** The running turn's prompts its agent has not taken up yet
+	 * (`observedWaitingPrompts`). */
+	waitingPrompts: ReadonlySet<string>;
 }) {
 	const { segment, turn, closesTurn, gap } = item;
 	return (
@@ -554,6 +563,10 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 					dimmed={
 						isUserMessageRow(segment.row) && segment.row.key !== lastUserKey
 					}
+					queued={
+						isUserMessageRow(segment.row) &&
+						waitingPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
+					}
 				/>
 			)}
 			{closesTurn && turn && <TurnFooter turn={turn} />}
@@ -583,6 +596,11 @@ export const TranscriptContents = memo(function TranscriptContents({
 		[page.rows],
 	);
 	const transcript = useMemo(() => projectAgentChatTranscript(rows), [rows]);
+	const waitingPrompts = useMemo(
+		() =>
+			observedWaitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
+		[page.rows, page.activeTurn],
+	);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
 	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
@@ -608,10 +626,11 @@ export const TranscriptContents = memo(function TranscriptContents({
 						item={item}
 						lastUserKey={lastUserKey}
 						shimmerTarget={activeTurnRunningTool}
+						waitingPrompts={waitingPrompts}
 					/>
 				),
 			})),
-		[transcript, lastUserKey, activeTurnRunningTool],
+		[transcript, lastUserKey, activeTurnRunningTool, waitingPrompts],
 	);
 	const items: ChatTimelineContent[] = [];
 	let header: ReactNode;
@@ -694,9 +713,13 @@ export const TranscriptContents = memo(function TranscriptContents({
 			key: "active",
 			content: (
 				<div className="flex items-baseline gap-2 text-[0.85em]">
-					{shimmerTurn && activeTurnRunningTool === null && (
-						<span className="chat-shimmer">{t("agents.chat.streaming")}</span>
-					)}
+					{/* Until its agent takes the turn's prompt up, the turn's queued
+					    message says so and nothing here claims a response. */}
+					{shimmerTurn &&
+						activeTurnRunningTool === null &&
+						!waitingPrompts.has(shimmerTurn.clientMessageId) && (
+							<span className="chat-shimmer">{t("agents.chat.streaming")}</span>
+						)}
 					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
 				</div>
 			),

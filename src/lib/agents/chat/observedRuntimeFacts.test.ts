@@ -6,6 +6,7 @@ import {
 	observedProviderCatalog,
 	observedProviderExit,
 	observedSessionInit,
+	observedWaitingPrompts,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 
 describe("observedProviderExit", () => {
@@ -237,5 +238,81 @@ describe("observedProviderCatalog", () => {
 				page([evidence("blank", 1, "conversation_title", { title: "  " })]),
 			),
 		).toBeNull();
+	});
+});
+
+describe("observedWaitingPrompts", () => {
+	const ACTIVE = { turnId: "turn-2", clientMessageId: "prompt-2" };
+	const prompt = (
+		clientMessageId: string,
+		sequence: number,
+		turnId: string,
+	): AgentTimelinePageV1["rows"][number] => ({
+		cursor: { epoch: "timeline-1", sequence },
+		item: {
+			itemId: `user-${clientMessageId}`,
+			turnId,
+			clientMessageId,
+			providerMessageId: null,
+			body: { type: "message", role: "user", markdown: clientMessageId },
+			createdAtMs: sequence,
+		},
+	});
+	const held = (
+		clientMessageId: string,
+		sequence: number,
+		state: string,
+	): AgentTimelinePageV1["rows"][number] => {
+		const row = evidence(`state-${sequence}`, sequence, "prompt_state", {
+			state,
+		});
+		return { ...row, item: { ...row.item, clientMessageId } };
+	};
+	const waiting = (
+		rows: AgentTimelinePageV1["rows"],
+		activeTurn: AgentTimelinePageV1["activeTurn"] = ACTIVE,
+	) => [...observedWaitingPrompts({ ...page(rows), activeTurn })];
+
+	it("names each prompt of the running turn the provider still holds", () => {
+		const rows = [
+			prompt("prompt-2", 1, "turn-2"),
+			held("prompt-2", 2, "waiting"),
+			prompt("steer-3", 3, "turn-2"),
+			held("steer-3", 4, "waiting"),
+		];
+		expect(waiting(rows)).toEqual(["prompt-2", "steer-3"]);
+		// The turn's own prompt reads as waiting even when its message has
+		// scrolled above the loaded rows.
+		expect(waiting([held("prompt-2", 9, "waiting")])).toEqual(["prompt-2"]);
+	});
+
+	it("stops once the provider takes a prompt up or drops it", () => {
+		expect(
+			waiting([
+				prompt("prompt-2", 1, "turn-2"),
+				held("prompt-2", 2, "waiting"),
+				prompt("steer-3", 3, "turn-2"),
+				held("steer-3", 4, "waiting"),
+				held("prompt-2", 5, "started"),
+				held("steer-3", 6, "canceled"),
+			]),
+		).toEqual([]);
+	});
+
+	it("says nothing without a running turn, for an earlier turn, or without evidence", () => {
+		const rows = [
+			prompt("steer-1", 1, "turn-1"),
+			held("steer-1", 2, "waiting"),
+			prompt("prompt-2", 3, "turn-2"),
+		];
+		expect(waiting(rows)).toEqual([]);
+		expect(
+			waiting(
+				[prompt("prompt-2", 1, "turn-2"), held("prompt-2", 2, "waiting")],
+				null,
+			),
+		).toEqual([]);
+		// A provider that reports no take-up leaves every prompt as it was.
+		expect(waiting([prompt("prompt-2", 1, "turn-2")])).toEqual([]);
 	});
 });
