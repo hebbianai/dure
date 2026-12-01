@@ -1,7 +1,5 @@
-use super::managed_create::{
-    project_created, ManagedCreateProjectionContext, ManagedCreateSummary,
-};
-use super::{product_catalog, validate_identifier, HmuxManager};
+use super::managed_create::{project_created, ManagedCreateProjectionContext};
+use super::{product_catalog, validate_identifier, HmuxManager, ManagedCreateSummary};
 use hmux_client::{
     LocalSessionCatalog, LocalSessionObserver, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,

@@ -6,17 +6,13 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use hmux_client::{
-    ClientError, ConnectionRecord, FrameBody, RetryDirective, SessionDescriptor, SessionSelector,
-    TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
-    project_agent_identity as project_agent_identity_descriptor,
-    project_agent_runtime_state as project_agent_runtime_state_descriptor,
     project_provider_conversation_identity as project_provider_conversation_identity_descriptor,
-    project_working_directory_projection as project_working_directory_descriptor,
+    ClientError, ConnectionRecord, FrameBody, SessionDescriptor, SessionSelector,
+    TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
 };
 use hmux_ssh_transport::{
     attach_terminal_surface_over_ssh, AttachError, SessionFence, SshExecConfig,
 };
-use serde::Serialize;
 use tauri::{
     ipc::Response,
     Manager, State, WebviewWindow,
@@ -25,12 +21,13 @@ use tauri::{
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 use crate::AppState;
 
+use super::wire::stream::{
+    encode_closed_pull_record, encode_control_pull_record, encode_initial_records,
+    StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt, StructuredTerminalPullRecord,
+};
 use super::{
-    observer_webview_lifecycle::ObserverWebviewBinding, product_catalog,
-    project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
-    project_session, project_working_directory, retirement::PaneAttachmentIdentity,
-    validate_identifier, HmuxManager, ObserverAgentIdentity, ObserverAgentRuntimeState,
-    ObserverProviderConversationIdentity, ObserverWorkingDirectory, SessionSummary,
+    observer_webview_lifecycle::ObserverWebviewBinding, product_catalog, project_session,
+    retirement::PaneAttachmentIdentity, validate_identifier, HmuxManager, SessionSummary,
 };
 
 mod upstream_actor;
@@ -193,65 +190,11 @@ impl Drop for StructuredTerminalAttachGuard {
     }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StructuredTerminalAttachReceipt {
-    terminal_epoch: String,
-    through_output_seq: String,
-    state_revision: String,
-    initial_delivery_record_count: usize,
-    selected_capabilities: Vec<String>,
-    /// Tauri-adapter command duration. This is not part of the Hmux protocol.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    backend_command_us: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session: Option<SessionSummary>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StructuredTerminalAttachFailure {
-    code: String,
-    message: String,
-    retry_directive: RetryDirective,
-}
-
-impl StructuredTerminalAttachFailure {
-    pub(crate) fn adapter(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            retry_directive: RetryDirective::Never,
-        }
-    }
-
-    fn client(error: ClientError) -> Self {
-        let retry_directive = error.retry_directive();
-        Self {
-            code: error.code().to_owned(),
-            message: error.to_string(),
-            retry_directive,
-        }
-    }
-}
-
-impl From<String> for StructuredTerminalAttachFailure {
-    fn from(message: String) -> Self {
-        Self::adapter("hmux_structured_attach_failed", message)
-    }
-}
-
-impl From<ClientError> for StructuredTerminalAttachFailure {
-    fn from(error: ClientError) -> Self {
-        Self::client(error)
-    }
-}
-
 impl From<AttachError> for StructuredTerminalAttachFailure {
     fn from(error: AttachError) -> Self {
         match error {
-            AttachError::Ssh(error) => Self::client(error.into()),
-            AttachError::Session(error) => Self::client(error),
+            AttachError::Ssh(error) => ClientError::from(error).into(),
+            AttachError::Session(error) => error.into(),
         }
     }
 }
@@ -476,108 +419,6 @@ pub(crate) fn hmux_structured_terminal_upstream(
         .structured_terminal_upstream(&observer_id, record)
 }
 
-/// The unsent text that holds this agent's prompts, as the Host counted it,
-/// for this pane's person to send or clear (`DraftResolutionInputIntent`).
-/// Only the pane's own terminal stream carries it, beside the runtime state
-/// rather than inside it: session listings, the store and the window mirror
-/// keep the count alone, so the person's text stays with the terminal it is
-/// in. `Debug` never prints the text.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-struct ObserverHeldDraft {
-    /// Decimal, like every other u64 the frontend reads.
-    revision: String,
-    preview: String,
-}
-
-impl std::fmt::Debug for ObserverHeldDraft {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ObserverHeldDraft")
-            .field("revision", &self.revision)
-            .field("preview_chars", &self.preview.chars().count())
-            .finish()
-    }
-}
-
-fn held_draft(state: &hmux_client::AgentRuntimeStateDescriptor) -> Option<ObserverHeldDraft> {
-    if state.lifecycle != hmux_client::AgentRuntimeLifecycle::Running {
-        return None;
-    }
-    let draft = state.held_prompts.as_ref()?.draft.as_ref()?;
-    Some(ObserverHeldDraft {
-        revision: draft.revision.to_string(),
-        preview: draft.preview.clone(),
-    })
-}
-
-/// One pane-stream record of the agent's runtime state, with the draft that
-/// holds its prompts beside it.
-fn agent_runtime_state_record<'a>(
-    state: hmux_client::AgentRuntimeStateDescriptor,
-) -> AdapterRecord<'a> {
-    let held_draft = held_draft(&state).map(Box::new);
-    AdapterRecord::AgentRuntimeState {
-        state: project_agent_runtime_state(state),
-        held_draft,
-    }
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum AdapterRecord<'a> {
-    Control { body: &'a FrameBody },
-    AgentIdentity { identity: ObserverAgentIdentity },
-    AgentRuntimeState {
-        state: ObserverAgentRuntimeState,
-        /// Boxed: few records carry one, and every record is this size.
-        #[serde(rename = "heldDraft", skip_serializing_if = "Option::is_none")]
-        held_draft: Option<Box<ObserverHeldDraft>>,
-    },
-    WorkingDirectory {
-        /// Explicit rename: the container's `rename_all` renames variants, not
-        /// struct-variant fields.
-        #[serde(rename = "workingDirectory")]
-        working_directory: ObserverWorkingDirectory,
-    },
-    ProviderConversationIdentity {
-        identity: ObserverProviderConversationIdentity,
-    },
-    Closed {
-        code: &'a str,
-        message: String,
-        /// Explicit rename: the container's `rename_all` renames variants, not
-        /// struct-variant fields, so an unrenamed field would ship as
-        /// `retry_directive` and the frontend would never see the posture.
-        #[serde(rename = "retryDirective")]
-        retry_directive: RetryDirective,
-    },
-}
-
-fn project_control_record(body: &FrameBody) -> Result<AdapterRecord<'_>, String> {
-    Ok(match body {
-        FrameBody::AgentIdentity(identity) => AdapterRecord::AgentIdentity {
-            identity: project_agent_identity(project_agent_identity_descriptor(identity.clone())),
-        },
-        FrameBody::AgentRuntimeState(state) => agent_runtime_state_record(
-            project_agent_runtime_state_descriptor(state.clone())
-                .map_err(|error| format!("{}: {error}", error.code()))?,
-        ),
-        FrameBody::WorkingDirectory(projection) => AdapterRecord::WorkingDirectory {
-            working_directory: project_working_directory(project_working_directory_descriptor(
-                projection.clone(),
-            )),
-        },
-        FrameBody::ProviderConversationIdentity(identity) => {
-            AdapterRecord::ProviderConversationIdentity {
-                identity: project_provider_conversation_identity(
-                    project_provider_conversation_identity_descriptor(identity.clone()),
-                ),
-            }
-        }
-        body => AdapterRecord::Control { body },
-    })
-}
-
 pub(super) struct StructuredTerminalTask {
     observer_id: String,
     pane_attachment: PaneAttachmentIdentity,
@@ -618,11 +459,6 @@ struct StructuredTerminalPull {
 struct StructuredTerminalPullState {
     initial_records: VecDeque<Vec<u8>>,
     surface: Option<TerminalSurfaceAttachment>,
-}
-
-struct StructuredTerminalPullRecord {
-    encoded: Vec<u8>,
-    terminal: bool,
 }
 
 #[derive(Debug)]
@@ -748,14 +584,7 @@ impl StructuredTerminalPull {
                     return Err(StructuredTerminalPullFailure::Retired);
                 }
                 self.ended.store(true, Ordering::Release);
-                // Project the posture the client boundary owns; re-deriving it
-                // downstream from the code string is what error.rs:352 forbids.
-                let retry_directive = error.retry_directive();
-                Ok(encode_closed_pull_record(
-                    error.code(),
-                    error.to_string(),
-                    retry_directive,
-                ))
+                Ok(encode_closed_pull_record(&error))
             }
         }
     }
@@ -1040,7 +869,7 @@ impl HmuxManager {
                     "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
                     error.code()
                 ));
-                StructuredTerminalAttachFailure::client(error)
+                StructuredTerminalAttachFailure::from(error)
             })?;
             self.attach_structured_terminal_surface(
                 &reservation,
@@ -1135,32 +964,12 @@ impl HmuxManager {
             let initial = surface.current_frame().clone();
             let departure = surface.detach_handle();
             let selected_capabilities = surface.selected_capabilities().to_vec();
-            let mut initial_records = VecDeque::new();
-            if let Some(identity) = surface.initial_agent_identity().cloned() {
-                initial_records.push_back(encode_json(&AdapterRecord::AgentIdentity {
-                    identity: project_agent_identity(identity),
-                })?);
-            }
-            if let Some(state) = surface.initial_agent_runtime_state().cloned() {
-                initial_records.push_back(encode_json(&agent_runtime_state_record(state))?);
-            }
-            if let Some(working_directory) = surface.initial_working_directory().cloned() {
-                initial_records.push_back(encode_json(&AdapterRecord::WorkingDirectory {
-                    working_directory: project_working_directory(working_directory),
-                })?);
-            }
-            if let Some(identity) = surface.initial_provider_conversation_identity().cloned() {
+            let initial_records = encode_initial_records(&surface, |identity| {
                 observe_structured_provider_conversation_identity(
                     generation_proof.as_ref(),
-                    &identity,
-                );
-                initial_records.push_back(encode_json(
-                    &AdapterRecord::ProviderConversationIdentity {
-                        identity: project_provider_conversation_identity(identity),
-                    },
-                )?);
-            }
-            initial_records.extend(surface.initial_delivery_records().iter().cloned());
+                    identity,
+                )
+            })?;
             let upstream_handles = surface.upstream_handles();
             let interrupt = surface
                 .interrupt_handle()
@@ -1435,18 +1244,6 @@ fn detach_uncommitted_surface(
     }
 }
 
-fn encode_json(record: &impl Serialize) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(record)
-        .map_err(|error| format!("encode structured terminal record failed: {error}"))
-}
-
-fn encode_control_pull_record(body: &FrameBody) -> Result<StructuredTerminalPullRecord, String> {
-    Ok(StructuredTerminalPullRecord {
-        encoded: encode_json(&project_control_record(body)?)?,
-        terminal: matches!(body, FrameBody::Exit(_) | FrameBody::Error(_)),
-    })
-}
-
 fn observe_structured_provider_conversation_identity(
     generation: Option<&StructuredTerminalGenerationProof>,
     identity: &hmux_client::ProviderConversationIdentityDescriptor,
@@ -1463,17 +1260,6 @@ fn observe_structured_provider_conversation_identity(
         // Attribution is observational. Storage or stale-generation evidence
         // must never prevent the terminal surface from attaching or replaying.
         eprintln!("credential session binding observation failed: {error}");
-    }
-}
-
-fn encode_closed_pull_record(
-    code: &str,
-    message: String,
-    retry_directive: RetryDirective,
-) -> StructuredTerminalPullRecord {
-    StructuredTerminalPullRecord {
-        encoded: encode_closed_record(code, message, retry_directive),
-        terminal: true,
     }
 }
 
@@ -1526,18 +1312,6 @@ fn exact_pull_authority(
     current_observer_id == expected_observer_id && current.same_authority(expected)
 }
 
-fn encode_closed_record(code: &str, message: String, retry_directive: RetryDirective) -> Vec<u8> {
-    serde_json::to_vec(&AdapterRecord::Closed {
-        code,
-        message,
-        retry_directive,
-    })
-    .unwrap_or_else(|_| {
-        br#"{"kind":"closed","code":"hmux_adapter_encoding_failed","retryDirective":"never"}"#
-            .to_vec()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     mod observation;
@@ -1546,9 +1320,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::hmux::wire::stream::{encode_closed_record, project_control_record, AdapterRecord};
     use hmux_client::{
-        EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion, SessionClass,
-        SessionLifecycle, VersionRange,
+        EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion, RetryDirective,
+        SessionClass, SessionLifecycle, VersionRange,
     };
     use hmux_host::local_protocol::{
         AgentIdentityProjection, AgentIdentitySource, AgentProvider, AgentRuntimeActivity,
@@ -1928,7 +1703,7 @@ mod tests {
 
     #[test]
     fn legacy_viewport_seed_eof_preserves_its_retry_authority_for_the_webview() {
-        let failure = StructuredTerminalAttachFailure::client(
+        let failure = StructuredTerminalAttachFailure::from(
             ClientError::TerminalViewportAttachTransportClosed,
         );
 
@@ -2447,11 +2222,10 @@ mod tests {
 
         assert!(encode_control_pull_record(&exit).unwrap().terminal);
         assert!(
-            encode_closed_pull_record(
-                "hmux_transport_closed",
-                "eof".to_string(),
-                RetryDirective::Reconnect,
-            )
+            encode_closed_pull_record(&ClientError::Transport {
+                code: "hmux_transport_closed",
+                message: "eof".to_string(),
+            })
             .terminal
         );
         assert!(exact_pull_authority(
