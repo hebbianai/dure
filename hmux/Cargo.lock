@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-cli"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1212,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "fs2",
  "hebbian-process-sampler",
@@ -1294,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -2728,7 +2728,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-core-ghostty-proof"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "cc",
  "flate2",
@@ -2740,14 +2740,14 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "prost",
 ]
 
 [[package]]
 name = "terminal-state-protocol-codegen"
-version = "0.2.85"
+version = "0.2.86"
 dependencies = [
  "prost-build",
  "protoc-bin-vendored",
