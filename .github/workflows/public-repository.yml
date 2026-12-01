@@ -398,9 +398,20 @@ jobs:
       - name: Verify mobile web source
         run: pnpm verify:push:mobile-web
 
+  # Pull request jobs on hosted macOS wait here while push and dispatch runs
+  # need those runners first (#836). The matrix's other runners wait with them.
+  macos-turn:
+    name: Hosted macOS turn
+    needs: plan
+    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
-    needs: plan
+    needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     strategy:
       fail-fast: false
@@ -427,7 +438,7 @@ jobs:
 
   hmux:
     name: Hmux checks
-    needs: plan
+    needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
     # The terminal-state tests and lints link the exact-pin Ghostty core, whose
     # pinned build inputs carry a macOS ARM64 Zig. Linux cannot prepare it.
@@ -497,7 +508,7 @@ jobs:
 
   desktop:
     name: Desktop checks
-    needs: plan
+    needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_desktop_checks == 'true' }}
     # The gate stages the product Hmux runtime sidecar the desktop crate
     # bundles, and that build links the exact-pin Ghostty core, so it runs on
@@ -632,6 +643,7 @@ jobs:
       - scripts-deadline
       - scripts-process
       - mobile-web
+      - macos-turn
       - shared-protocol
       - hmux
       - app
@@ -666,6 +678,7 @@ jobs:
           SCRIPTS_DEADLINE_RESULT: ${{ needs.scripts-deadline.result }}
           SCRIPTS_PROCESS_RESULT: ${{ needs.scripts-process.result }}
           MOBILE_WEB_RESULT: ${{ needs.mobile-web.result }}
+          MACOS_TURN_RESULT: ${{ needs.macos-turn.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
           APP_RESULT: ${{ needs.app.result }}
