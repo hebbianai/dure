@@ -3,7 +3,8 @@
 // 누르면 Claude 사용량만, Codex를 누르면 Codex 사용량만.
 // 숫자는 활성 계정 범위다 — 계정별 귀속의 한계는 usageAccounts가 정한다.
 // DesktopBar에서 추출(2026-07-29, god-file 다이어트 + 컴포넌트 테스트 가능화).
-// 팝오버 본문은 설정 > 통계 및 사용량과 공유한다 → usage/ProviderUsageDetail.
+// The popover's usage readout is the same view Settings → Stats & Usage draws:
+// lib/usage/providerUsageView builds it, usage/ProviderUsageReadout renders it.
 
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { useRef, useState } from "react";
