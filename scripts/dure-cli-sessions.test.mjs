@@ -708,8 +708,12 @@ describe("dure sessions list/show/read", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(listRequests).toHaveLength(1);
-    expect(listRequests[0]).toMatchObject({
+    // The listing also asks the backend's release (#1133).
+    expect(listRequests.map((request) => request.operation).sort()).toEqual([
+      "backend.release",
+      "sessions.list",
+    ]);
+    expect(listRequests.find((request) => request.operation === "sessions.list")).toMatchObject({
       operation: "sessions.list",
       body: {
         schemaVersion: 1,

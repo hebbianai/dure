@@ -1,11 +1,11 @@
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 mod cold_history_storage;
 mod discovery_error;
 mod discovery_key;
 mod discovery_state_gc;
 mod file_lock;
 mod manifest_store;
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 mod presentation_checkpoint;
 #[doc(hidden)]
 pub mod private_storage;
@@ -13,7 +13,7 @@ mod registration_capacity;
 mod session_lookup;
 mod workspace_identity;
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 pub(crate) use cold_history_storage::ColdHistoryStorage;
 pub use discovery_error::{DiscoveryError, SecurityViolation, StaleDiscoveryReason};
 pub use discovery_key::{
@@ -31,9 +31,9 @@ pub use hmux_session_protocol::discovery::{
     StartingManifest, launch_program_label,
 };
 pub use manifest_store::{DiscoveryRoot, LifetimeLock, SessionDiscovery};
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 pub use manifest_store::{PresentationCheckpointWriteError, PresentationCheckpointWritePhase};
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 pub use presentation_checkpoint::{
     PRESENTATION_CHECKPOINT_MAX_BYTES, PresentationCheckpoint, PresentationCheckpointHandoff,
     PresentationCheckpointSource,

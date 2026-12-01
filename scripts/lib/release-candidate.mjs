@@ -44,7 +44,7 @@ export const RELEASE_CARGO_WORKSPACES = [
       "hmux-runtime-contract",
       "hmux-session-protocol",
       "hmux-ssh-transport",
-      "terminal-core-ghostty-proof",
+      "terminal-core-ghostty",
       "terminal-state-protocol",
       "terminal-state-protocol-codegen",
     ],

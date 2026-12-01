@@ -24,12 +24,9 @@ import {
 import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { RECOVERY_WAITS_CAPABILITY } from "../cli/lib/recovery-waits.mjs";
-import {
-  collectSessionQuery,
-  sessionQueryExitCode,
-  withRecoveryWaits,
-} from "../cli/lib/session-query.mjs";
+import { collectSessionQuery, sessionQueryExitCode } from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
+import { withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
 
 const temporaryRoots = [];
 
@@ -698,10 +695,18 @@ describe("dure ls canonical session projection", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({
-      operation: "sessions.list",
+    // The listing and the backend's release, which requires no capability
+    // the profile might not declare.
+    expect(requests.map((request) => request.operation).sort()).toEqual([
+      "backend.release",
+      "sessions.list",
+    ]);
+    expect(requests.find((request) => request.operation === "sessions.list")).toMatchObject({
       expected: { requiredCapabilities: ["sessions.list"] },
+    });
+    expect(requests.find((request) => request.operation === "backend.release")).toMatchObject({
+      expected: { requiredCapabilities: [] },
+      body: { schemaVersion: 1 },
     });
   });
 });
@@ -1084,7 +1089,8 @@ describe("dure ls recovery waits", () => {
     expect(rowOf(table.stdout, "session-1").at(-1)).toBe("in 2h 10m");
     expect(rowOf(table.stdout, "session-2").at(-1)).toBe("-");
     expect(requestedOperations(remote)).toEqual([
-      "agent_recovery.waits", "agent_recovery.waits", "sessions.list", "sessions.list",
+      "agent_recovery.waits", "agent_recovery.waits", "backend.release", "backend.release",
+      "sessions.list", "sessions.list",
     ]);
   });
 
@@ -1103,7 +1109,9 @@ describe("dure ls recovery waits", () => {
     // Only a row that names an Agent has a wait to be unknown.
     expect(rowOf(table.stdout, "session-1").at(-1)).toBe("unknown");
     expect(rowOf(table.stdout, "session-2").at(-1)).toBe("-");
-    expect(requestedOperations(remote)).toEqual(["sessions.list", "sessions.list"]);
+    expect(requestedOperations(remote)).toEqual([
+      "backend.release", "backend.release", "sessions.list", "sessions.list",
+    ]);
   });
 
   function managedLocalCatalog(root, capabilities) {
@@ -1215,7 +1223,10 @@ describe("dure ls recovery waits", () => {
       expect(report.sessions[0].recoveryWaits).toEqual([
         { agentId: "agent-local", attemptId: "attempt-1", resumeAtMs },
       ]);
-      expect(backend.requests.map((request) => request.operation)).toEqual(["agent_recovery.waits"]);
+      expect(backend.requests.map((request) => request.operation).sort()).toEqual([
+        "agent_recovery.waits",
+        "backend.release",
+      ]);
     } finally {
       await new Promise((resolve) => backend.server.close(resolve));
     }
