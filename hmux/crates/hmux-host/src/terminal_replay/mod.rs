@@ -55,6 +55,7 @@ pub use agent_runtime::{
 };
 use agent_runtime::{ControllerDraft, PendingControllerInput};
 pub use canonical_snapshot::TerminalProjections;
+pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
 pub use held_prompts::AgentPromptKey;
@@ -570,8 +571,15 @@ pub struct TerminalReplay {
     unsubmitted_controller_draft: ControllerDraft,
     // Changes with every change to the draft above, so a person's decision
     // about the draft they saw (`held_prompts.draft`) lands on that draft
-    // or nowhere. See `draft_resolution_admitted`.
+    // or nowhere. Unique within the Host process (`next_draft_revision`);
+    // the record's terminal epoch fences other Hosts. See
+    // `draft_resolution_admitted`.
     draft_revision: u64,
+    // A key the Host does not follow reached the line since its last counted
+    // edit: Escape, Ctrl+C or another key that inserts nothing, which some
+    // line editors act on (a vim-mode motion, a clear). Dure then neither
+    // shows nor resolves the draft until the person edits it again.
+    draft_unfollowed_key: bool,
     // Agent prompts that unsent input refused. Presentation-only: it never
     // admits or refuses anything itself, and the draft above releases it.
     // Once due it raises a person-wait (see `held_prompts`).
@@ -921,6 +929,7 @@ impl TerminalReplay {
             pending_controller_input: PendingControllerInput::None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
+            draft_unfollowed_key: false,
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
@@ -975,6 +984,7 @@ impl TerminalReplay {
             pending_controller_input: PendingControllerInput::None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
+            draft_unfollowed_key: false,
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,

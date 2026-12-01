@@ -17,7 +17,7 @@ const BACKSPACE: DraftFold = DraftFold::Edit(ControllerDraftEdit::Erased(1));
 const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
     // Escape, which also asks a working agent turn to stop, and Shift+Tab.
     (b"\x1b", DraftFold::InterruptRequest),
-    (b"\x1b[Z", DraftFold::WriteOnly),
+    (b"\x1b[Z", DraftFold::NonInsertingKey),
     // Left and Home move the cursor into the line, in normal and application
     // cursor-key mode; Right and End leave a cursor at its end where it is.
     (b"\x1b[D", LEFT_OR_HOME),
@@ -25,34 +25,34 @@ const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
     (b"\x1b[H", LEFT_OR_HOME),
     (b"\x1bOH", LEFT_OR_HOME),
     (b"\x1b[1~", LEFT_OR_HOME),
-    (b"\x1b[C", DraftFold::WriteOnly),
-    (b"\x1bOC", DraftFold::WriteOnly),
-    (b"\x1b[F", DraftFold::WriteOnly),
-    (b"\x1bOF", DraftFold::WriteOnly),
-    (b"\x1b[4~", DraftFold::WriteOnly),
+    (b"\x1b[C", DraftFold::NonInsertingKey),
+    (b"\x1bOC", DraftFold::NonInsertingKey),
+    (b"\x1b[F", DraftFold::NonInsertingKey),
+    (b"\x1bOF", DraftFold::NonInsertingKey),
+    (b"\x1b[4~", DraftFold::NonInsertingKey),
     // Backspace in both encodings; Insert, Delete and Ctrl+C.
     (b"\x7f", BACKSPACE),
     (b"\x08", BACKSPACE),
-    (b"\x1b[2~", DraftFold::WriteOnly),
-    (b"\x1b[3~", DraftFold::WriteOnly),
-    (b"\x03", DraftFold::WriteOnly),
+    (b"\x1b[2~", DraftFold::NonInsertingKey),
+    (b"\x1b[3~", DraftFold::NonInsertingKey),
+    (b"\x03", DraftFold::NonInsertingKey),
     // F1-F12.
-    (b"\x1bOP", DraftFold::WriteOnly),
-    (b"\x1bOQ", DraftFold::WriteOnly),
-    (b"\x1bOR", DraftFold::WriteOnly),
-    (b"\x1bOS", DraftFold::WriteOnly),
-    (b"\x1b[11~", DraftFold::WriteOnly),
-    (b"\x1b[12~", DraftFold::WriteOnly),
-    (b"\x1b[13~", DraftFold::WriteOnly),
-    (b"\x1b[14~", DraftFold::WriteOnly),
-    (b"\x1b[15~", DraftFold::WriteOnly),
-    (b"\x1b[17~", DraftFold::WriteOnly),
-    (b"\x1b[18~", DraftFold::WriteOnly),
-    (b"\x1b[19~", DraftFold::WriteOnly),
-    (b"\x1b[20~", DraftFold::WriteOnly),
-    (b"\x1b[21~", DraftFold::WriteOnly),
-    (b"\x1b[23~", DraftFold::WriteOnly),
-    (b"\x1b[24~", DraftFold::WriteOnly),
+    (b"\x1bOP", DraftFold::NonInsertingKey),
+    (b"\x1bOQ", DraftFold::NonInsertingKey),
+    (b"\x1bOR", DraftFold::NonInsertingKey),
+    (b"\x1bOS", DraftFold::NonInsertingKey),
+    (b"\x1b[11~", DraftFold::NonInsertingKey),
+    (b"\x1b[12~", DraftFold::NonInsertingKey),
+    (b"\x1b[13~", DraftFold::NonInsertingKey),
+    (b"\x1b[14~", DraftFold::NonInsertingKey),
+    (b"\x1b[15~", DraftFold::NonInsertingKey),
+    (b"\x1b[17~", DraftFold::NonInsertingKey),
+    (b"\x1b[18~", DraftFold::NonInsertingKey),
+    (b"\x1b[19~", DraftFold::NonInsertingKey),
+    (b"\x1b[20~", DraftFold::NonInsertingKey),
+    (b"\x1b[21~", DraftFold::NonInsertingKey),
+    (b"\x1b[23~", DraftFold::NonInsertingKey),
+    (b"\x1b[24~", DraftFold::NonInsertingKey),
 ];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -333,6 +333,7 @@ pub(crate) fn fold_written_input_prefix(
             return match fold {
                 DraftFold::Edit(edit) => host.record_controller_draft_edit(fence, edit, read),
                 DraftFold::InterruptRequest => host.record_controller_interrupt_request(fence),
+                DraftFold::NonInsertingKey => host.record_controller_non_inserting_key(fence),
                 DraftFold::Bytes | DraftFold::WriteOnly => {
                     host.record_controller_write(fence)?;
                     Ok(None)

@@ -446,6 +446,60 @@ mod tests {
         .unwrap()
     }
 
+    fn draft_resolution_envelope() -> Vec<u8> {
+        let minor = hmux_runtime_contract::TERMINAL_STATE_BASE_PROTOCOL_MINOR;
+        encode_record_for_minor(
+            minor,
+            11,
+            &TerminalStateRecord {
+                schema_minor: u32::from(minor),
+                terminal_epoch: "terminal-a".into(),
+                through_output_seq: 3,
+                state_revision: 4,
+                body: Some(terminal_state_record::Body::InputIntent(InputIntent {
+                    intent: Some(input_intent::Intent::DraftResolution(
+                        terminal_state_protocol::DraftResolutionInputIntent {
+                            expected_draft_revision: 9,
+                            resolution: terminal_state_protocol::DraftResolution::Clear as i32,
+                        },
+                    )),
+                })),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_draft_resolution_requires_its_capability_and_a_writer() {
+        assert!(matches!(
+            decode_upstream(&draft_resolution_envelope(), permissions(false)).unwrap(),
+            StructuredUpstream::Unauthorized(
+                hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY
+            )
+        ));
+        let mut reader_only = permissions(false);
+        reader_only.input = false;
+        reader_only.draft_resolution_input = true;
+        assert!(matches!(
+            decode_upstream(&draft_resolution_envelope(), reader_only).unwrap(),
+            StructuredUpstream::Unauthorized(
+                hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY
+            )
+        ));
+        let mut selected = permissions(false);
+        selected.draft_resolution_input = true;
+        let StructuredUpstream::Input {
+            admission, record, ..
+        } = decode_upstream(&draft_resolution_envelope(), selected).unwrap()
+        else {
+            panic!("a negotiated draft resolution must admit the record")
+        };
+        assert!(admission.agent_prompt().is_none());
+        // The record names its terminal epoch, which `apply_input` checks
+        // against the Host's before any admission.
+        assert_eq!(record.terminal_epoch, "terminal-a");
+    }
+
     #[test]
     fn draft_guarded_input_requires_its_capability_and_never_degrades_to_ordinary() {
         assert!(matches!(

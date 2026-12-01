@@ -475,10 +475,11 @@ pub struct HeldAgentPromptsProjection {
     /// When the first of them was refused, in Unix milliseconds.
     #[serde(with = "super::json_u64")]
     pub since_unix_ms: u64,
-    /// The unsent text that holds them, while the Host counts every
-    /// character of it, for the person to send or clear. Absent while the
-    /// Host cannot follow the line. Additive, so older decoders ignore it and
-    /// older Hosts never send it.
+    /// The unsent text that holds them, for the person to send or clear:
+    /// present only while the Host counts every character of it and could
+    /// resolve it (`DraftResolutionInputIntent`), absent otherwise, when the
+    /// person sends or clears it in the terminal. Additive, so older decoders
+    /// ignore it and older Hosts never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<HeldDraftProjection>,
 }

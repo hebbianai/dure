@@ -141,3 +141,102 @@ fn sending_or_erasing_the_counted_draft_releases_what_it_held() {
     assert_eq!(sent.held_prompts, None);
     assert!(!replay.draft_resolution_admitted(revision));
 }
+
+/// A draft is offered only while every published preview would validate on
+/// the wire: one that previews as nothing (a pasted blank line erased to its
+/// carriage return, spaces) is never published, so no subscriber's frame
+/// fails to encode.
+#[test]
+fn a_draft_with_nothing_to_show_is_never_published() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("\r\n"),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
+        .unwrap();
+    let held = replay
+        .hold_agent_prompt(AgentPromptKey::of(b"Dure inbox message: 0123"), 1_000)
+        .unwrap()
+        .expect("the held message is published");
+    assert_eq!(held.held_prompts.as_ref().map(|held| held.count), Some(1));
+    assert_eq!(draft_of(&held), None);
+    assert!(!replay.draft_resolution_admitted(replay.draft_revision));
+
+    for blank in ["   ", "\t\n"] {
+        let (replay, held) = held_behind(blank);
+        assert_eq!(draft_of(&held), None, "{blank:?}");
+        assert!(!replay.draft_resolution_admitted(replay.draft_revision));
+    }
+}
+
+#[test]
+fn escape_or_another_key_that_inserts_nothing_retires_the_draft_until_an_edit() {
+    for key in ["escape", "ctrl+c"] {
+        let (mut replay, held) = held_behind("fix the flaky test");
+        let shown = draft_of(&held).unwrap().revision;
+        // In a vim-mode line editor Escape leaves insert mode and Backspace
+        // then only moves the cursor: Clear would erase nothing.
+        let after = match key {
+            "escape" => replay.record_controller_interrupt_request(),
+            _ => replay.record_controller_non_inserting_key(),
+        }
+        .unwrap()
+        .expect("the preview leaving is published");
+        assert_eq!(draft_of(&after), None, "{key}");
+        assert_eq!(after.held_prompts.as_ref().map(|held| held.count), Some(1));
+        assert!(!replay.draft_resolution_admitted(shown), "{key}");
+        assert!(
+            !replay.draft_resolution_admitted(replay.draft_revision),
+            "{key}: no revision resolves it until the person edits again"
+        );
+
+        let edited = edit(&mut replay, ControllerDraftEdit::inserted("!"));
+        let again = draft_of(&edited).expect("an edit offers it again");
+        assert_eq!(again.preview, "fix the flaky test!");
+        assert!(again.revision != shown);
+        assert!(replay.draft_resolution_admitted(again.revision));
+    }
+}
+
+#[test]
+fn a_draft_ending_in_a_backslash_is_not_offered() {
+    // Backslash and Enter insert a newline in some line editors: Send would
+    // not submit, yet the Host would release what the draft held.
+    let (replay, held) = held_behind("continue on the next line \\");
+    assert_eq!(draft_of(&held), None);
+    assert!(!replay.draft_resolution_admitted(replay.draft_revision));
+
+    let (mut replay, held) = held_behind("a \\ in the middle");
+    assert!(draft_of(&held).is_some());
+    let ended = edit(&mut replay, ControllerDraftEdit::inserted(" \\"));
+    assert_eq!(draft_of(&ended), None);
+    let erased = edit(&mut replay, ControllerDraftEdit::Erased(2));
+    assert!(draft_of(&erased).is_some());
+}
+
+#[test]
+fn a_draft_too_long_for_a_bounded_clear_is_not_offered() {
+    use super::super::draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
+
+    let (replay, held) = held_behind(&"x".repeat(MAX_RESOLVABLE_DRAFT_CHARS));
+    assert!(draft_of(&held).is_some());
+    assert!(replay.draft_resolution_admitted(draft_of(&held).unwrap().revision));
+    let (replay, held) = held_behind(&"x".repeat(MAX_RESOLVABLE_DRAFT_CHARS + 1));
+    assert_eq!(draft_of(&held), None);
+    assert!(!replay.draft_resolution_admitted(replay.draft_revision));
+}
+
+#[test]
+fn no_two_drafts_in_one_host_share_a_revision() {
+    let (_, first) = held_behind("same text");
+    let (_, second) = held_behind("same text");
+    assert_ne!(
+        draft_of(&first).unwrap().revision,
+        draft_of(&second).unwrap().revision,
+        "a decision about one replay's draft never matches another's"
+    );
+}

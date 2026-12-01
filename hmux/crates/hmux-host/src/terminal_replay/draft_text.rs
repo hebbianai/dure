@@ -25,6 +25,20 @@ pub struct DraftText {
     head_chars: usize,
     /// Continuation bytes after the last leading byte in `head`.
     trailing: u8,
+    /// The last character, as far as the Host still knows it, even past the
+    /// kept head: a line ending in a backslash does not submit in some line
+    /// editors, where backslash and Enter insert a newline.
+    last: LastCharacter,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum LastCharacter {
+    /// No character, or one that is not a backslash.
+    #[default]
+    NotBackslash,
+    Backslash,
+    /// An erase reached past the kept head, so the Host no longer knows it.
+    Unknown,
 }
 
 impl DraftText {
@@ -32,12 +46,19 @@ impl DraftText {
     /// continuation byte completes the character before it.
     pub fn push(&mut self, byte: u8) {
         if matches!(byte, 0x80..=0xbf) {
+            // A backslash is one byte: what this completes is not one.
+            self.last = LastCharacter::NotBackslash;
             if self.head_chars == self.chars && self.trailing < MAX_CONTINUATION_BYTES {
                 self.head.push(byte);
                 self.trailing += 1;
             }
             return;
         }
+        self.last = if byte == b'\\' {
+            LastCharacter::Backslash
+        } else {
+            LastCharacter::NotBackslash
+        };
         self.chars = self.chars.saturating_add(1);
         if self.head_chars < MAX_HELD_DRAFT_PREVIEW_CHARS {
             self.head.push(byte);
@@ -57,10 +78,12 @@ impl DraftText {
         for byte in text.head {
             self.push(byte);
         }
-        // Characters past the kept head of `text` lie past this head too.
-        self.chars = self
-            .chars
-            .saturating_add(text.chars.saturating_sub(text.head_chars));
+        // Characters past the kept head of `text` lie past this head too,
+        // and the last of them is the last character now.
+        if text.chars > text.head_chars {
+            self.chars = self.chars.saturating_add(text.chars - text.head_chars);
+            self.last = text.last;
+        }
     }
 
     /// Erases up to `count` characters from the end.
@@ -78,6 +101,19 @@ impl DraftText {
             {}
             self.head_chars -= 1;
         }
+        self.last = if self.head_chars < self.chars {
+            LastCharacter::Unknown
+        } else if self
+            .head
+            .iter()
+            .rev()
+            .find(|byte| !matches!(byte, 0x80..=0xbf))
+            == Some(&b'\\')
+        {
+            LastCharacter::Backslash
+        } else {
+            LastCharacter::NotBackslash
+        };
         self.trailing = self
             .head
             .iter()
@@ -86,6 +122,21 @@ impl DraftText {
             .count()
             .try_into()
             .unwrap_or(MAX_CONTINUATION_BYTES);
+    }
+
+    /// Whether the text may end in a backslash, or the Host no longer knows.
+    #[must_use]
+    pub(super) fn may_end_in_backslash(&self) -> bool {
+        self.last != LastCharacter::NotBackslash
+    }
+
+    /// Whether its preview shows anything to recognize: a draft of blank
+    /// lines or spaces previews as nothing.
+    #[must_use]
+    pub(super) fn has_visible_text(&self) -> bool {
+        String::from_utf8_lossy(&self.head)
+            .chars()
+            .any(|character| !character.is_whitespace())
     }
 
     /// The start of the text for a person to recognize it: at most
@@ -213,6 +264,41 @@ mod tests {
         }
         assert_eq!(draft.chars(), 1);
         assert!(draft.head.len() <= 1 + usize::from(MAX_CONTINUATION_BYTES));
+    }
+
+    #[test]
+    fn knows_whether_the_text_ends_in_a_backslash_even_past_its_head() {
+        assert!(DraftText::from("fix this \\").may_end_in_backslash());
+        assert!(!DraftText::from("fix \\ this").may_end_in_backslash());
+        assert!(!DraftText::from("").may_end_in_backslash());
+        let mut long = DraftText::from("x".repeat(MAX_HELD_DRAFT_PREVIEW_CHARS + 10).as_str());
+        long.append(DraftText::from("tail \\"));
+        assert!(long.may_end_in_backslash(), "past the kept head");
+        long.append(DraftText::from("é"));
+        assert!(!long.may_end_in_backslash());
+
+        let mut erased = DraftText::from("ab\\c");
+        erased.erase(1);
+        assert!(erased.may_end_in_backslash(), "the erase uncovers it");
+        erased.erase(1);
+        assert!(!erased.may_end_in_backslash());
+        // An erase that ends past the kept head no longer knows the end.
+        let mut past = DraftText::from("x".repeat(MAX_HELD_DRAFT_PREVIEW_CHARS + 10).as_str());
+        past.erase(1);
+        assert!(past.may_end_in_backslash());
+    }
+
+    #[test]
+    fn blank_text_has_nothing_to_show() {
+        for blank in ["\r", "\r\n\r", "   ", "\t\n "] {
+            let draft = DraftText::from(blank);
+            assert!(!draft.has_visible_text(), "{blank:?}");
+        }
+        assert!(DraftText::from(" \n x").has_visible_text());
+        assert!(
+            DraftText::from("\u{1b}").has_visible_text(),
+            "shown as U+FFFD"
+        );
     }
 
     #[test]
