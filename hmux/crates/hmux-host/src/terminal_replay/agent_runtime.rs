@@ -1,6 +1,6 @@
 use super::terminal_dialog::SignInConfirmation;
 use super::{
-    DEFAULT_WORKING_TTL_MS, TerminalReplay, TerminalReplayError, WorkingDeadline,
+    DEFAULT_WORKING_TTL_MS, DraftText, TerminalReplay, TerminalReplayError, WorkingDeadline,
     validate_agent_runtime_observation,
 };
 use std::time::{Duration, Instant};
@@ -283,12 +283,13 @@ impl PendingControllerInput {
 
 /// One change to the provider's unsubmitted line, derived from accepted
 /// controller input. The Host never reads the line editor: it counts the
-/// characters it wrote and the Backspaces that erase them, and stops
-/// counting at the first input it cannot follow.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// characters it wrote and the Backspaces that erase them, keeps the start
+/// of that text (`DraftText`), and stops counting at the first input it
+/// cannot follow.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControllerDraftEdit {
-    /// This many characters typed or pasted at the end of the line.
-    Inserted(usize),
+    /// These characters typed or pasted at the end of the line.
+    Inserted(DraftText),
     /// Backspace erased up to this many characters before the cursor.
     Erased(usize),
     /// Text may have been inserted in a way the Host cannot count:
@@ -301,8 +302,14 @@ pub enum ControllerDraftEdit {
 }
 
 impl ControllerDraftEdit {
+    /// `text` typed or pasted at the end of the line.
+    #[must_use]
+    pub fn inserted(text: &str) -> Self {
+        Self::Inserted(DraftText::from(text))
+    }
+
     /// A key whose effect the Host cannot count, such as an arrow.
-    fn is_uncounted(self) -> bool {
+    fn is_uncounted(&self) -> bool {
         matches!(self, Self::InsertedUncounted | Self::EditedUncounted)
     }
 }
@@ -310,14 +317,14 @@ impl ControllerDraftEdit {
 /// The Host's estimate of the unsubmitted text in the provider's line
 /// editor. Counting is intentionally independent of terminal output: line
 /// editors may retain or erase a draft without echoing it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ControllerDraft {
     /// Nothing typed since the last accepted submit, or every typed
     /// character was erased again.
     Empty,
-    /// This many characters (never zero) stand at the end of the line, with
-    /// the cursor after them.
-    Counted(usize),
+    /// These characters (never none) stand at the end of the line, with the
+    /// cursor after them.
+    Counted(DraftText),
     /// Text whose length the Host cannot follow. Only a submit clears it.
     /// Keys the Host cannot count, such as an arrow choosing a dialog option
     /// or recalling history, may have put it there; `with_counted_text` says
@@ -327,17 +334,32 @@ pub(super) enum ControllerDraft {
 
 impl ControllerDraft {
     #[must_use]
-    pub(super) fn is_empty(self) -> bool {
-        self == Self::Empty
+    pub(super) fn is_empty(&self) -> bool {
+        *self == Self::Empty
+    }
+
+    /// The text, while the Host counts every character of it.
+    #[must_use]
+    pub(super) fn counted(&self) -> Option<&DraftText> {
+        match self {
+            Self::Counted(text) => Some(text),
+            Self::Empty | Self::Uncounted { .. } => None,
+        }
     }
 
     /// Folds one accepted edit. An erase counts only against characters the
     /// Host counted, so the estimate never reports an empty line while text
-    /// the Host did not count may remain.
+    /// the Host did not count may remain. Inserted bytes that complete a
+    /// character written earlier (no new character) only join that text.
     #[must_use]
     pub(super) fn apply(self, edit: ControllerDraftEdit) -> Self {
         match (self, edit) {
-            (_, ControllerDraftEdit::Inserted(0) | ControllerDraftEdit::Erased(0)) => self,
+            (draft, ControllerDraftEdit::Erased(0)) => draft,
+            (Self::Counted(mut text), ControllerDraftEdit::Inserted(inserted)) => {
+                text.append(inserted);
+                Self::Counted(text)
+            }
+            (draft, ControllerDraftEdit::Inserted(inserted)) if inserted.chars() == 0 => draft,
             (Self::Uncounted { .. }, ControllerDraftEdit::Inserted(_))
             | (
                 Self::Counted(_),
@@ -345,7 +367,7 @@ impl ControllerDraft {
             ) => Self::Uncounted {
                 with_counted_text: true,
             },
-            (Self::Uncounted { .. }, _) => self,
+            (draft @ Self::Uncounted { .. }, _) => draft,
             (Self::Empty, ControllerDraftEdit::InsertedUncounted) => Self::Uncounted {
                 with_counted_text: false,
             },
@@ -353,15 +375,13 @@ impl ControllerDraft {
                 Self::Empty,
                 ControllerDraftEdit::Erased(_) | ControllerDraftEdit::EditedUncounted,
             ) => Self::Empty,
-            (Self::Empty, ControllerDraftEdit::Inserted(count)) => Self::Counted(count),
-            (Self::Counted(current), ControllerDraftEdit::Inserted(count)) => {
-                Self::Counted(current.saturating_add(count))
-            }
-            (Self::Counted(current), ControllerDraftEdit::Erased(count)) => {
-                if current > count {
-                    Self::Counted(current - count)
-                } else {
+            (Self::Empty, ControllerDraftEdit::Inserted(text)) => Self::Counted(text),
+            (Self::Counted(mut text), ControllerDraftEdit::Erased(count)) => {
+                text.erase(count);
+                if text.chars() == 0 {
                     Self::Empty
+                } else {
+                    Self::Counted(text)
                 }
             }
         }
@@ -463,14 +483,17 @@ impl TerminalReplay {
     /// prompt again, which releases draft-guarded automation, the
     /// pending-input fact and held agent prompts alike; input the Host
     /// cannot follow holds them until the next accepted submit. Returns the
-    /// projection to publish when released prompts leave it.
+    /// projection to publish when released prompts leave it, or when the
+    /// draft that holds them changed (`held_prompts.draft`).
     pub fn record_controller_draft_edit(
         &mut self,
         edit: ControllerDraftEdit,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.apply_controller_draft_edit(edit, read);
-        if !self.unsubmitted_controller_draft.is_empty() || !self.held_agent_prompts.release() {
+        let released =
+            self.unsubmitted_controller_draft.is_empty() && self.held_agent_prompts.release();
+        if !released && !self.held_agent_prompts.holds_any() {
             return Ok(None);
         }
         self.republish_presentation(Instant::now())
@@ -486,10 +509,11 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        let before = self.unsubmitted_controller_draft;
-        let after = before.apply(edit);
-        self.unsubmitted_controller_draft = after;
-        self.pending_controller_input = match (self.pending_controller_input, after.is_empty()) {
+        let before_empty = self.unsubmitted_controller_draft.is_empty();
+        let after = self.unsubmitted_controller_draft.clone().apply(edit);
+        let after_empty = after.is_empty();
+        self.replace_controller_draft(after);
+        self.pending_controller_input = match (self.pending_controller_input, after_empty) {
             (PendingControllerInput::None, false) => PendingControllerInput::Draft {
                 after_unacknowledged_submit: None,
             },
@@ -501,12 +525,23 @@ impl TerminalReplay {
                     after_unacknowledged_submit,
                 },
                 true,
-            ) if !before.is_empty() => after_unacknowledged_submit.map_or(
+            ) if !before_empty => after_unacknowledged_submit.map_or(
                 PendingControllerInput::None,
                 PendingControllerInput::Submitted,
             ),
             (pending, _) => pending,
         };
+    }
+
+    /// Replaces the draft estimate; a different draft is a new revision,
+    /// so a decision made about the old one is refused
+    /// (`draft_resolution_admitted`).
+    fn replace_controller_draft(&mut self, draft: ControllerDraft) {
+        if draft != self.unsubmitted_controller_draft {
+            self.draft_revision = super::draft_resolution::next_draft_revision();
+            self.unsubmitted_controller_draft = draft;
+            self.draft_unfollowed_key = false;
+        }
     }
 
     #[must_use]
@@ -625,6 +660,7 @@ impl TerminalReplay {
         &mut self,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.record_controller_write();
+        self.record_unfollowed_draft_key();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
                 && state.lifecycle == AgentRuntimeLifecycle::Running
@@ -810,7 +846,7 @@ impl TerminalReplay {
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
         // the turn it starts has its own reports to answer an earlier Escape.
-        self.unsubmitted_controller_draft = ControllerDraft::Empty;
+        self.replace_controller_draft(ControllerDraft::Empty);
         // The submitted input no longer holds prompts back; their senders'
         // next attempts meet the turn it starts instead. What it released is
         // published below with anything else the submit changed.
@@ -858,7 +894,7 @@ impl TerminalReplay {
     /// prompt, whatever the program reports. A program that has not drawn
     /// its dialog yet, or never reports one, leaves the stricter answer.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
-        let line_answers = match self.unsubmitted_controller_draft {
+        let line_answers = match &self.unsubmitted_controller_draft {
             ControllerDraft::Empty => true,
             ControllerDraft::Uncounted {
                 with_counted_text: false,

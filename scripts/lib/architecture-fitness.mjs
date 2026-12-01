@@ -104,19 +104,21 @@ function componentStoreCouplingByFile(root) {
   return coupled;
 }
 
-// god-file 다이어트 ratchet: 이 줄 수를 넘는 src/ 파일은 baseline에 등재된
-// 기존 부채만 허용된다. push/CI에서는 exact base와도 비교해 이번 변경의
-// 순증가를 막는다 — AGENTS.md "만진 부분은 슬라이스로 추출" 규칙의 기계적
-// 강제. baseline 감소는 일상 변경과 분리된 명시적 debt milestone에서만 한다.
+// god-file 다이어트 ratchet: 이 줄 수를 넘는 손으로 쓰는 소스 파일은
+// baseline에 등재된 기존 부채만 허용된다. push/CI에서는 exact base와도 비교해
+// 이번 변경의 순증가를 막는다 — AGENTS.md "만진 부분은 슬라이스로 추출"
+// 규칙의 기계적 강제. baseline 감소는 일상 변경과 분리된 명시적 debt
+// milestone에서만 한다.
 //
-// src/lib/ipc/ 면제: directTauriInvoke 규칙이 invoke 래퍼를 이 디렉토리로
-// 강제한다 — 여기서 성장까지 막으면 에이전트가 invoke를 컴포넌트에
-// 흩뿌리는 더 나쁜 우회를 하게 된다. 2026-08-01 도메인 분할(1단계)로 구
-// ipc.ts 단일 파일 면제가 디렉토리 면제로 승계됐다. 주의: 이 승계는 invoke
-// 면제와 달리 엄밀한 동일 강도가 아니다 — 래퍼가 아닌 파일을 이 디렉토리에
-// 두면 900줄 라쳇을 피할 수 있다(commandOwnership 테스트는 중복만 잡는다).
-// "디렉토리 내 파일은 invoke 래퍼(또는 그 계약)여야 한다" 규칙 강화가
-// 남은 부채다. (hmux.ts 1069줄은 2026-08-01 contracts 분리로 493+615 해소.)
+// Scope: every root of hand-written JS/TS (#1139). Until 2026-12-01 only src/
+// .ts/.tsx was counted, so scripts/, mobile/src and cli/ — and every .mjs
+// file — grew past the threshold unseen (cli/dure.mjs 5,189 lines, mobile
+// app.ts 4,978). Their debt on that day is the frozen baseline. A new root is
+// one entry here; the scan, the ratchet and the base-revision reader
+// (architecture-fitness-base.mjs) all read this list.
+export const GOD_FILE_ROOTS = ["src", "mobile/src", "scripts", "cli"];
+const GOD_FILE_EXTENSIONS = new Set([".ts", ".tsx", ".mjs"]);
+const GOD_FILE_TEST = /\.test\.(?:ts|tsx|mjs)$/;
 const GOD_FILE_LINE_THRESHOLD = 900;
 export const GOD_FILE_RATCHET_MINIMUM_REDUCTION = 25;
 const GOD_FILE_EXEMPT = new Set([
@@ -126,41 +128,61 @@ const GOD_FILE_EXEMPT = new Set([
   // 900줄을 자연스럽게 넘는다.
   "src/lib/theme/bundledThemes.ts",
 ]);
+const GOD_FILE_EXEMPT_PREFIXES = [
+  // src/lib/ipc/ 면제: directTauriInvoke 규칙이 invoke 래퍼를 이 디렉토리로
+  // 강제한다 — 여기서 성장까지 막으면 에이전트가 invoke를 컴포넌트에
+  // 흩뿌리는 더 나쁜 우회를 하게 된다. 2026-08-01 도메인 분할(1단계)로 구
+  // ipc.ts 단일 파일 면제가 디렉토리 면제로 승계됐다. 주의: 이 승계는 invoke
+  // 면제와 달리 엄밀한 동일 강도가 아니다 — 래퍼가 아닌 파일을 이 디렉토리에
+  // 두면 900줄 라쳇을 피할 수 있다(commandOwnership 테스트는 중복만 잡는다).
+  // "디렉토리 내 파일은 invoke 래퍼(또는 그 계약)여야 한다" 규칙 강화가
+  // 남은 부채다. (hmux.ts 1069줄은 2026-08-01 contracts 분리로 493+615 해소.)
+  "src/lib/ipc/",
+  // buf/protoc-gen-es output regenerated from the .proto schema by
+  // `pnpm terminal-state-protocol:generate` and checked for drift. It is never
+  // edited by hand, so the split-to-shrink ratchet cannot apply.
+  "src/contracts/generated/",
+  // i18n 사전 — 문자열이 늘 때마다 기계적으로 자라는 데이터 파일이라 "쪼개서
+  // 줄여라" 라쳇의 대상이 아니다. 정합성은 데스크톱 i18nCoverage와 모바일
+  // catalogCoverage vitest 게이트가 맡는다.
+  "src/locales/",
+  "mobile/src/locales/",
+];
 
-// i18n 사전(src/locales/*) — 문자열이 늘 때마다 기계적으로 자라는 데이터
-// 파일이라 "쪼개서 줄여라" 라쳇의 대상이 아니다. 정합성은 i18nCoverage
-// vitest 게이트가 맡는다.
-// src/contracts/generated/* — buf/protoc-gen-es output regenerated from the
-// .proto schema by `pnpm terminal-state-protocol:generate` and checked for drift.
-// It is never edited by hand, so the split-to-shrink ratchet cannot apply.
-function isGodFileExempt(filename) {
-  if (GOD_FILE_EXEMPT.has(filename)) return true;
-  if (filename.startsWith("src/lib/ipc/")) return true;
-  if (filename.startsWith("src/contracts/generated/")) return true;
-  return filename.startsWith("src/locales/") && filename.endsWith(".ts");
+/** True for a repository path the god-file ratchet counts. */
+export function isGodFileSource(filename) {
+  return (
+    GOD_FILE_ROOTS.some((sourceRoot) => filename.startsWith(`${sourceRoot}/`)) &&
+    GOD_FILE_EXTENSIONS.has(path.extname(filename)) &&
+    !GOD_FILE_TEST.test(filename) &&
+    !GOD_FILE_EXEMPT.has(filename) &&
+    !GOD_FILE_EXEMPT_PREFIXES.some((prefix) => filename.startsWith(prefix))
+  );
+}
+
+function lineCount(pathname) {
+  return fs.readFileSync(pathname, "utf8").split(/\r?\n/).length;
 }
 
 function godFileLinesByFile(root) {
   const counts = {};
-  for (const pathname of walk(path.join(root, "src")).sort()) {
-    if (!SOURCE_EXTENSIONS.has(path.extname(pathname))) continue;
-    const filename = relative(root, pathname);
-    if (isGodFileExempt(filename)) continue;
-    if (filename.endsWith(".test.ts") || filename.endsWith(".test.tsx")) continue;
-    const lines = fs.readFileSync(pathname, "utf8").split(/\r?\n/).length;
-    if (lines > GOD_FILE_LINE_THRESHOLD) counts[filename] = lines;
+  for (const sourceRoot of GOD_FILE_ROOTS) {
+    for (const pathname of walk(path.join(root, sourceRoot)).sort()) {
+      const filename = relative(root, pathname);
+      if (!isGodFileSource(filename)) continue;
+      const lines = lineCount(pathname);
+      if (lines > GOD_FILE_LINE_THRESHOLD) counts[filename] = lines;
+    }
   }
   return counts;
 }
 
 function godFileLineCount(root, filename) {
-  const sourceRoot = path.resolve(root, "src");
   const pathname = path.resolve(root, filename);
-  const isInsideSource =
-    pathname.startsWith(`${sourceRoot}${path.sep}`) &&
-    SOURCE_EXTENSIONS.has(path.extname(pathname));
-  if (!isInsideSource || !fs.existsSync(pathname)) return 0;
-  return fs.readFileSync(pathname, "utf8").split(/\r?\n/).length;
+  const isCounted =
+    relative(root, pathname) === filename && isGodFileSource(filename);
+  if (!isCounted || !fs.existsSync(pathname)) return 0;
+  return lineCount(pathname);
 }
 
 // Root-level source files may only shrink relative to the frozen baseline.
@@ -190,7 +212,7 @@ export function scanArchitecture(root) {
     // invoke 래퍼의 유일한 집(2026-08-01 도메인 분할 후 barrel + src/lib/ipc/
     // 디렉토리). 그 밖의 모든 파일은 여전히 직접 invoke가 차단된다 — invoke
     // 면제는 파일→디렉토리로 범위만 옮긴 동일 강도다. (900줄 god-file 면제의
-    // 디렉토리 승계는 isGodFileExempt 주석 참조 — 그쪽은 2단계 부채가 남는다.)
+    // 디렉토리 승계는 GOD_FILE_EXEMPT_PREFIXES 주석 참조 — 그쪽은 2단계 부채가 남는다.)
     directTauriInvoke: countByFile(root, DIRECT_INVOKE, (filename) =>
       filename === "src/lib/ipc.ts" || filename.startsWith("src/lib/ipc/"),
     ),

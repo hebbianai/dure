@@ -5,7 +5,7 @@ use terminal_state_protocol::{
 };
 
 use crate::Result;
-use crate::input_transaction::InputAdmission;
+use crate::input_transaction::{FencedInputGrants, InputAdmission};
 
 pub(crate) struct IngressPermissions<'a> {
     pub(crate) viewport: bool,
@@ -15,6 +15,7 @@ pub(crate) struct IngressPermissions<'a> {
     pub(crate) agent_prompt_while_working: bool,
     pub(crate) draft_guarded_input: DraftGuardedInput,
     pub(crate) attention_response_input: bool,
+    pub(crate) draft_resolution_input: bool,
     pub(crate) wheel: bool,
     pub(crate) default_colors: bool,
     pub(crate) history_find: bool,
@@ -68,12 +69,15 @@ pub(crate) fn decode_upstream(
                 permissions.process_observed_agent_prompt,
                 permissions.agent_prompt_while_working,
                 permissions.host_provider_id,
-                if permissions.input {
-                    permissions.draft_guarded_input
-                } else {
-                    DraftGuardedInput::Unavailable
+                FencedInputGrants {
+                    draft_guarded: if permissions.input {
+                        permissions.draft_guarded_input
+                    } else {
+                        DraftGuardedInput::Unavailable
+                    },
+                    attention_response: permissions.input && permissions.attention_response_input,
+                    draft_resolution: permissions.input && permissions.draft_resolution_input,
                 },
-                permissions.input && permissions.attention_response_input,
             ))
         }
         _ => None,

@@ -66,6 +66,7 @@
       "agent_spawn.send_delivery.v1",
       "agent_spawn.status",
       "backend.connection.persistent",
+      "backend.release.v1",
       "backend.transport.ssh_gateway",
       "browser.capture.v1",
       "browser.files.v1",

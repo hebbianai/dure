@@ -3126,6 +3126,50 @@ fn ambient_discovery_change_requires_explicit_activation() {
 }
 
 #[test]
+fn the_backend_reports_the_dure_release_it_ships_in() {
+    let _fixture = process_fixture_lock();
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-backend-release-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = temporary.path();
+    let hmux = root.join("unused-hmux");
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+    let started = output_with_recovery(&mut cli_command(
+        root,
+        &hmux,
+        &["profiles", "list", "--json"],
+    ));
+    assert!(started.status.success());
+    let descriptor = read_descriptor(root);
+
+    let release = backend_request(
+        root,
+        &descriptor,
+        "backend.release",
+        &["backend.release.v1"],
+        json!({ "schemaVersion": 1 }),
+    );
+    let package: Value =
+        serde_json::from_slice(&fs::read(repository_root().join("cli/package.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        release["result"],
+        json!({ "schemaVersion": 1, "version": package["version"] })
+    );
+    let refused = backend_request(
+        root,
+        &descriptor,
+        "backend.release",
+        &[],
+        json!({ "schemaVersion": 1, "extra": true }),
+    );
+    assert_eq!(refused["kind"], "dure.backend.error");
+    stop_owned_service(root, &descriptor);
+}
+
+#[test]
 fn slow_clients_are_bounded_without_shedding_accepted_connections() {
     let _fixture = process_fixture_lock();
     let temporary = tempfile::Builder::new()

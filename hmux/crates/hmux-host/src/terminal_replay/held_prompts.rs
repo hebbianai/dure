@@ -16,6 +16,7 @@
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, HeldAgentPromptsProjection,
+    HeldDraftProjection,
 };
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -68,6 +69,11 @@ impl HeldAgentPrompts {
         self.prompts.len() < MAX_HELD_AGENT_PROMPTS && self.prompts.insert(prompt)
     }
 
+    /// Whether any prompt is held now.
+    pub(super) fn holds_any(&self) -> bool {
+        !self.prompts.is_empty()
+    }
+
     /// Returns whether any prompt was held.
     pub(super) fn release(&mut self) -> bool {
         let held = !self.prompts.is_empty();
@@ -85,10 +91,14 @@ impl HeldAgentPrompts {
                 .is_some_and(|since| now.saturating_duration_since(since) >= HELD_PROMPTS_GRACE)
     }
 
-    fn projection(&self) -> Option<HeldAgentPromptsProjection> {
-        (!self.prompts.is_empty()).then_some(HeldAgentPromptsProjection {
+    fn projection(
+        &self,
+        draft: impl FnOnce() -> Option<HeldDraftProjection>,
+    ) -> Option<HeldAgentPromptsProjection> {
+        (!self.prompts.is_empty()).then(|| HeldAgentPromptsProjection {
             count: self.prompts.len() as u64,
             since_unix_ms: self.since_unix_ms,
+            draft: draft(),
         })
     }
 }
@@ -122,13 +132,14 @@ impl TerminalReplay {
         self.republish_presentation(now)
     }
 
-    /// Held prompts are published only beside a running agent.
+    /// Held prompts are published only beside a running agent, with the
+    /// draft that holds them while the Host counts every character of it.
     pub(super) fn held_prompts_projection(
         &self,
         lifecycle: AgentRuntimeLifecycle,
     ) -> Option<HeldAgentPromptsProjection> {
         (lifecycle == AgentRuntimeLifecycle::Running)
-            .then(|| self.held_agent_prompts.projection())
+            .then(|| self.held_agent_prompts.projection(|| self.held_draft()))
             .flatten()
     }
 }
@@ -157,7 +168,8 @@ mod tests {
         }
         assert!(held.due(later));
         assert_eq!(
-            held.projection().map(|projection| projection.since_unix_ms),
+            held.projection(|| None)
+                .map(|projection| projection.since_unix_ms),
             Some(1_000),
             "the first refusal dates them all"
         );
