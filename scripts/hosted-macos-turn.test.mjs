@@ -13,6 +13,7 @@ import {
   turnSummary,
   turnWarning,
   waitForHostedMacosTurn,
+  workflowPath,
 } from "./hosted-macos-turn.mjs";
 
 const repository = "hebbianai/dure";
@@ -66,20 +67,34 @@ function holdFor({ dispatches = [], pushes = [], jobs = {}, settled = new Set() 
 }
 
 describe("main and release work", () => {
-  it("is a push to main, or a dispatch on main or a release tag", () => {
-    expect(isMainOrReleaseWork({ event: "push", refName: "main" })).toBe(true);
-    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "main" })).toBe(true);
-    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "v0.2.84" })).toBe(true);
+  const PUBLIC = ".github/workflows/public-repository.yml";
+  const RELEASE = ".github/workflows/release.yml";
+  const work = (event, workflow, refName) => isMainOrReleaseWork({ event, workflow, refName });
+
+  it("is the release on main, and the public checks on main or a release tag", () => {
+    expect(work("workflow_dispatch", RELEASE, "main")).toBe(true);
+    expect(work("push", PUBLIC, "main")).toBe(true);
+    expect(work("workflow_dispatch", PUBLIC, "main")).toBe(true);
+    expect(work("workflow_dispatch", PUBLIC, "v0.2.84")).toBe(true);
   });
 
-  it("leaves pull requests and dispatches on other branches to wait their turn", () => {
-    expect(isMainOrReleaseWork({ event: "pull_request", refName: "1108/merge" })).toBe(false);
+  it("leaves everything else to wait its turn, measurements and manual builds on main too", () => {
+    expect(work("pull_request", PUBLIC, "1108/merge")).toBe(false);
     // The checks the Dependabot jobs start on a Dependabot branch are pull request work.
-    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "dependabot/cargo/hmux/cargo-3b7c4cc83d" })).toBe(false);
-    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "agent/roadmap-836" })).toBe(false);
-    expect(isMainOrReleaseWork({ event: "workflow_dispatch", refName: "v0.2" })).toBe(false);
-    expect(isMainOrReleaseWork({ event: "push", refName: "v0.2.84" })).toBe(false);
-    expect(isMainOrReleaseWork({ event: "schedule", refName: "main" })).toBe(false);
+    expect(work("workflow_dispatch", PUBLIC, "dependabot/cargo/hmux/cargo-3b7c4cc83d")).toBe(false);
+    expect(work("workflow_dispatch", PUBLIC, "agent/roadmap-836")).toBe(false);
+    expect(work("workflow_dispatch", PUBLIC, "v0.2")).toBe(false);
+    expect(work("workflow_dispatch", RELEASE, "agent/roadmap-836")).toBe(false);
+    expect(work("workflow_dispatch", ".github/workflows/release-build-rehearsal.yml", "main")).toBe(false);
+    expect(work("workflow_dispatch", ".github/workflows/windows-desktop.yml", "main")).toBe(false);
+    expect(work("schedule", PUBLIC, "main")).toBe(false);
+  });
+
+  it("names the calling workflow from GITHUB_WORKFLOW_REF", () => {
+    expect(workflowPath("hebbianai/dure/.github/workflows/public-repository.yml@refs/heads/main")).toBe(PUBLIC);
+    expect(workflowPath("hebbianai/dure/.github/workflows/release.yml@refs/pull/1/merge")).toBe(RELEASE);
+    expect(workflowPath(undefined)).toBeNull();
+    expect(workflowPath("public-repository.yml")).toBeNull();
   });
 });
 
@@ -321,10 +336,10 @@ describe("hosted macOS turn wiring", () => {
     });
   });
 
-  it("makes every pull request job on hosted macOS wait its turn", () => {
+  it("makes every hosted macOS job outside the release wait its turn", () => {
     const gated = [];
     for (const [file, workflow] of Object.entries(workflows)) {
-      if (!workflow.on?.pull_request || file in UNGATED) continue;
+      if (file === "release.yml" || file in UNGATED) continue;
       for (const [name, job] of macosJobs(workflow)) {
         const turns = [job.needs ?? []].flat().filter((need) => workflow.jobs[need]?.uses === TURN);
         expect(turns, `${file} ${name}`).toHaveLength(1);
@@ -336,6 +351,7 @@ describe("hosted macOS turn wiring", () => {
       "public-repository.yml desktop",
       "public-repository.yml hmux",
       "public-repository.yml shared-protocol",
+      "release-build-rehearsal-build.yml build",
       "windows-desktop.yml supply",
     ]);
     for (const file of Object.keys(UNGATED)) {
@@ -380,12 +396,27 @@ describe("hosted macOS turn wiring", () => {
         // No gh on PATH: any API request would fail the run.
         env: { PATH: "/nonexistent", GITHUB_REPOSITORY: repository, ...environment },
       });
+    const caller = (file) => `${repository}/.github/workflows/${file}@refs/heads/main`;
     for (const [event, refName] of [["push", "main"], ["workflow_dispatch", "v0.2.84"]]) {
-      const result = start({ GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: refName });
+      const result = start({ GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: refName, GITHUB_WORKFLOW_REF: caller("public-repository.yml") });
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toBe(`This ${event} run on ${refName} is main or release work, so its hosted macOS jobs never wait.\n`);
+      expect(result.stdout).toBe(
+        `This ${event} run of .github/workflows/public-repository.yml on ${refName} is main or release work, so its hosted macOS jobs never wait.\n`,
+      );
     }
-    // Pull request work without its run's identity is a wiring error.
+    // A run whose calling workflow is unknown starts its jobs, as on any failure.
+    for (const workflowRef of [undefined, caller("hosted-macos-turn.yml")]) {
+      const result = start({ GITHUB_EVENT_NAME: "push", GITHUB_REF_NAME: "main", ...(workflowRef ? { GITHUB_WORKFLOW_REF: workflowRef } : {}) });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toMatch(/^::warning::The calling workflow is unknown .*, so the hosted macOS jobs start now\.\n$/);
+    }
+    // The rehearsal on main is not main or release work: it tries to wait (and,
+    // with no API here, starts its jobs with a warning).
+    const rehearsal = start({ GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: "main", GITHUB_WORKFLOW_REF: caller("release-build-rehearsal.yml") });
+    expect(rehearsal.status).toBe(0);
+    expect(rehearsal.stdout).not.toContain("is main or release work");
+    expect(rehearsal.stdout).toContain("Stopped waiting early");
+    // A run without its own identity is a wiring error.
     expect(start({ GITHUB_EVENT_NAME: "pull_request" }).status).toBe(1);
   });
 });

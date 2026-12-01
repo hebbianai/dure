@@ -429,14 +429,14 @@ AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
 a virtual display. It is not part of `Public repository checks`.
 
 Hosted macOS runners are the account's scarcest runners, and main and release
-work gets them first. In pull request work, each job on a hosted macOS runner
-(the Hmux, desktop and shared-protocol checks and the Windows installer's macOS
-supply) waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml),
-a Linux job that waits while a release is unfinished or while a run on `main`
-or a release tag still has hosted macOS jobs waiting for a runner. Pushes to
-`main` and dispatches on `main` or a release tag never wait; a dispatch on any
-other branch, such as the checks the Dependabot jobs start, is pull request
-work. The wait ends after 90 minutes, on any API error, or when the
+work gets them first: the Release workflow on `main`, and the public checks on
+`main` or a release tag. Every other job on a hosted macOS runner (the Hmux,
+desktop and shared-protocol checks of a pull request, the Windows installer's
+macOS supply, a dispatch on another branch such as the checks the Dependabot
+jobs start, and the release build rehearsal) first waits for its
+[hosted macOS turn](.github/workflows/hosted-macos-turn.yml): a Linux job that
+waits while a release is unfinished or while main and release work still has
+hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
 repository's API budget runs low, so it can delay checks but never skips or
 fails them; its step summary names the runs it waited for. The Linux package
 workflow's macOS job does not wait, because releases call that workflow.
