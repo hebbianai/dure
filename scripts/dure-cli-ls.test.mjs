@@ -24,12 +24,9 @@ import {
 import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend.mjs";
 import { RECOVERY_WAITS_CAPABILITY } from "../cli/lib/recovery-waits.mjs";
-import {
-  collectSessionQuery,
-  sessionQueryExitCode,
-  withRecoveryWaits,
-} from "../cli/lib/session-query.mjs";
+import { collectSessionQuery, sessionQueryExitCode } from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
+import { withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
 
 const temporaryRoots = [];
 
