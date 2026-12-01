@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
-import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
+import { captureProbePhases } from "./lib/probe-phase-capture.mjs";
 
 const proof = process.env.DURE_QA_CHAT_PROVIDER_EXIT_PROOF;
 const evidence = process.env.DURE_QA_EVIDENCE_DIR;
@@ -14,12 +12,6 @@ assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state 
 
 const STATES = ["ended", "resuming", "did-not-restart", "refused"];
 const PHASES = ["light", "dark"].flatMap((theme) => STATES.map((state) => `${state}-${theme}`));
-
-function receipt(phase, timeoutMs = 240_000) {
-  return waitForQaLogReceipt(`chat-provider-exit-${phase}`, proof, {
-    timeoutMs, failedName: "chat-provider-exit-failed",
-  });
-}
 
 /** One surface: the notice heads the composer's box above the input, with a
  * hairline below it and no ring or fill of its own. Colour only where the
@@ -48,39 +40,11 @@ function verify(phase, facts) {
   if (outcome) assert.equal(colors.outcome, tokens.muted, `${phase}: the outcome is not muted`);
 }
 
-/** The probe's page load once no newer one replaced it: a cold worktree
- * spends minutes in Vite dependency reloads, and each restarts the probe. */
-async function settledStart() {
-  let started = await receipt("started", 480_000);
-  for (;;) {
-    await delay(15_000);
-    const latest = await receipt("started");
-    if (latest.run === started.run) return started;
-    started = latest;
-  }
-}
-
-const { run } = await settledStart();
-writeFileSync(join(home, `chat-provider-exit-go-${run}`), "");
-const windowId = appWindowId();
 const artifacts = process.env.DURE_QA_ARTIFACT_ROOT ?? "artifacts/qa";
 const imageDir = join(artifacts, `chat-provider-exit-${proof}`);
-mkdirSync(imageDir, { recursive: true });
-const reports = {};
-const images = [];
-for (const phase of PHASES) {
-  reports[phase] = await receipt(phase);
-  assert.equal(reports[phase].run, run, `${phase}: reported by another page load`);
-  const name = `${phase}.png`;
-  // An off-screen WKWebView window composites after the DOM settles; a
-  // theme switch can still be on its way to the window's backing store.
-  await delay(1_000);
-  captureAppWindow(windowId, join(evidence, name));
-  copyFileSync(join(evidence, name), join(imageDir, name));
-  images.push(name);
-  writeFileSync(join(home, `chat-provider-exit-captured-${run}-${phase}`), "");
-}
-await receipt("done");
+const { reports, images } = await captureProbePhases({
+  prefix: "chat-provider-exit", proof, phases: PHASES, home, evidence, imageDir,
+});
 
 const failures = [];
 for (const phase of PHASES) {

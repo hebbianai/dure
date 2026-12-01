@@ -2172,3 +2172,56 @@ fn a_reported_reset_stays_with_the_failed_turn_before_its_failure() {
         1
     );
 }
+
+#[test]
+fn a_prompt_claude_holds_is_kept_on_that_prompts_client_message() {
+    let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
+    let held = |payload: Value| {
+        map_event(
+            &session,
+            &identity(),
+            &ClaudeDch1ProviderEvent {
+                sequence: 9,
+                kind: "provider_prompt_state".into(),
+                payload,
+            },
+            1_000,
+        )
+        .map(|commit| commit.mutations)
+    };
+    for state in ["waiting", "started", "canceled"] {
+        let mutations =
+            held(json!({ "clientMessageId": "client-claude-1", "state": state })).unwrap();
+        let [AgentTimelineMutationV1::Append { item }] = mutations.as_slice() else {
+            panic!("expected one evidence row: {mutations:?}");
+        };
+        assert_eq!(
+            item.body,
+            AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "provider.claude".into(),
+                kind: dure_app::AGENT_PROMPT_STATE_EVIDENCE_KIND_V1.into(),
+                value: json!({ "state": state }),
+            }
+        );
+        assert_eq!(
+            item.client_message_id
+                .as_ref()
+                .map(AgentClientMessageIdV1::as_str),
+            Some("client-claude-1")
+        );
+        // Provider history matches rows by provider message id; this one is
+        // no message the provider recorded.
+        assert_eq!(item.provider_message_id, None);
+    }
+    // A state outside the shared vocabulary, or a report that names no
+    // prompt, is refused rather than kept as a fact readers would misread.
+    for payload in [
+        json!({ "clientMessageId": "client-claude-1", "state": "queued" }),
+        json!({ "state": "waiting" }),
+    ] {
+        assert_eq!(
+            held(payload).unwrap_err().reason(),
+            "provider_prompt_state_invalid"
+        );
+    }
+}

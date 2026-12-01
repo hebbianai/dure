@@ -8,6 +8,7 @@ import {
 } from "./claude-runtime-artifact.mjs";
 import { createClaudeRelaySpawner } from "./relay-spawned-process.mjs";
 import { fitsSharedClaudeSdkHostEvent } from "./shared-sdk-host.mjs";
+import { createTurnPrompts, PROMPT_WAITING_AFTER_MS } from "./turn-prompts.mjs";
 
 const DEFAULT_INITIALIZATION_TIMEOUT_MS = 30_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
@@ -514,7 +515,7 @@ function providerInitiatedResult(message, turn) {
 		return false;
 	}
 	if (!turn) return true;
-	return !turn.promptIds.has(message.user_message_uuid) && turn.waitingPromptIds.size > 0;
+	return !turn.prompts.has(message.user_message_uuid) && turn.prompts.someWaiting();
 }
 
 function mainToolResultBlocks(message) {
@@ -569,6 +570,7 @@ export function createClaudeAgentSdkQueryFactory({
 	closeTimeoutMs,
 	createRelaySpawner = createClaudeRelaySpawner,
 	initializationTimeoutMs,
+	promptWaitingAfterMs,
 	runtimeArtifact,
 	sdkVersion,
 	startup,
@@ -590,6 +592,11 @@ export function createClaudeAgentSdkQueryFactory({
 		"initialization_timeout_invalid",
 	);
 	closeTimeoutMs = timeout(closeTimeoutMs, DEFAULT_CLOSE_TIMEOUT_MS, "close_timeout_invalid");
+	promptWaitingAfterMs = timeout(
+		promptWaitingAfterMs,
+		PROMPT_WAITING_AFTER_MS,
+		"prompt_waiting_after_invalid",
+	);
 	if (typeof startup !== "function") throw adapterError("startup_export_required");
 	if (typeof createRelaySpawner !== "function") throw adapterError("relay_spawner_required");
 
@@ -640,6 +647,7 @@ export function createClaudeAgentSdkQueryFactory({
 			if (!activeTurn) return;
 			const turn = activeTurn;
 			activeTurn = undefined;
+			turn.prompts.close();
 			turn.reject(error);
 		};
 		const deliverTerminal = (value) => {
@@ -1034,12 +1042,14 @@ export function createClaudeAgentSdkQueryFactory({
 			// Claude reports each prompt it queued as started once it folds the
 			// prompt into the running turn or begins a turn for it, or as
 			// cancelled; either way that prompt is no longer owed a turn of its own.
-			if (
-				message.type === "command_lifecycle" &&
-				activeTurn &&
-				message.state !== "queued"
-			) {
-				activeTurn.waitingPromptIds.delete(message.command_uuid);
+			if (message.type === "command_lifecycle" && activeTurn) {
+				if (message.state === "queued") activeTurn.prompts.queued(message.command_uuid);
+				else {
+					activeTurn.prompts.settle(
+						message.command_uuid,
+						message.state === "cancelled" ? "canceled" : "started",
+					);
+				}
 			}
 			if (message.type === "result" && providerInitiatedResult(message, activeTurn)) {
 				// Claude's own turn ended before it took up every host prompt; its
@@ -1051,13 +1061,13 @@ export function createClaudeAgentSdkQueryFactory({
 				const turn = activeTurn;
 				if (
 					message.user_message_uuid !== undefined &&
-					!turn.promptIds.has(message.user_message_uuid)
+					!turn.prompts.has(message.user_message_uuid)
 				) {
 					throw adapterError("result_message_identity_mismatch");
 				}
 				// Claude takes prompts up in order, and only its own turns run
 				// ahead of them: any other result comes after the turn's prompt.
-				turn.waitingPromptIds.delete(turn.sdkUserMessageId);
+				turn.prompts.settle(turn.sdkUserMessageId, "started");
 				const summary = resultSummary(
 					message,
 					turn.sdkUserMessageId,
@@ -1088,7 +1098,7 @@ export function createClaudeAgentSdkQueryFactory({
 						});
 					}
 				}
-				if (turn.waitingPromptIds.size > 0) {
+				if (turn.prompts.someWaiting()) {
 					// A steer that reached Claude after the turn's last tool
 					// boundary is answered in a turn Claude runs right after this
 					// result. It was sent into this host turn, so the turn stays
@@ -1330,8 +1340,7 @@ export function createClaudeAgentSdkQueryFactory({
 						uuid: sdkUserMessageId,
 					}),
 				);
-				activeTurn.promptIds.add(sdkUserMessageId);
-				activeTurn.waitingPromptIds.add(sdkUserMessageId);
+				activeTurn.prompts.add(sdkUserMessageId, clientMessageId);
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 			},
 			startTurn({ clientMessageId, input: turnInput }) {
@@ -1341,19 +1350,23 @@ export function createClaudeAgentSdkQueryFactory({
 				if (typeof turnInput !== "string") throw adapterError("turn_input_invalid");
 				const completion = deferred();
 				const sdkUserMessageId = sdkPromptUuid(binding.identity, clientMessageId);
-				activeTurn = {
+				const turn = {
 					...completion,
 					clientMessageId,
 					finalAssistantTextBlock: null,
 					// Every prompt sent into this turn, its own and each steer;
-					// Claude's results for the turn name one of them.
-					promptIds: new Set([sdkUserMessageId]),
-					// The prompts Claude has not folded into a turn or begun one for
-					// yet. The turn ends at a result only once none is left.
-					waitingPromptIds: new Set([sdkUserMessageId]),
+					// Claude's results for the turn name one of them. The turn
+					// ends at a result only once Claude has taken up each of them.
+					prompts: createTurnPrompts({
+						emit,
+						isCurrent: () => activeTurn === turn && !closing && !terminalDelivered,
+						waitingAfterMs: promptWaitingAfterMs,
+					}),
 					sdkUserMessageId,
 					tools: new Map(),
 				};
+				turn.prompts.add(sdkUserMessageId, clientMessageId);
+				activeTurn = turn;
 				try {
 					input.push(
 						Object.freeze({
