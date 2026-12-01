@@ -2124,6 +2124,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_PENDING_ANSWER_EFFECTS,
     CREATE_AGENT_RUNTIME_SELECTIONS,
     CREATE_AGENT_RUNTIME_NATIVE_REHOST_RECEIPTS,
+    crate::session_agents::CREATE_SESSION_HISTORY,
     CREATE_AGENT_RUNTIME_TRANSITIONS,
     CREATE_AGENT_RUNTIME_TRANSITIONS_ACTIVE_INDEX,
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
@@ -3221,6 +3222,24 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             58 => {
+                // Each Session an Agent's binding names stays recorded after
+                // the Agent moves on, so a Run parent keeps naming its lead.
+                // The history starts with every Session the journals name.
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    58,
+                    59,
+                    &[
+                        crate::session_agents::CREATE_SESSION_HISTORY,
+                        crate::session_agents::SEED_SESSION_HISTORY,
+                    ],
+                    "migrate_v58_to_v59",
+                )
+                .await?;
+            }
+            59 => {
                 // A Message's sender can carry a replace key. The table keeps
                 // its shape; the version tells an older host, which cannot
                 // read such a sender, to refuse this store instead.
@@ -3228,10 +3247,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     path,
                     metadata.migration,
-                    58,
                     59,
+                    60,
                     &[],
-                    "migrate_v58_to_v59",
+                    "migrate_v59_to_v60",
                 )
                 .await?;
             }

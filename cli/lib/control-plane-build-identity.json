@@ -59,6 +59,7 @@
       "agent_spawn.list",
       "agent_spawn.parent_agent.v1",
       "agent_spawn.parent_link.v1",
+      "agent_spawn.parents.v1",
       "agent_spawn.presentation_project.v1",
       "agent_spawn.preview.v2",
       "agent_spawn.send_delivery.v1",

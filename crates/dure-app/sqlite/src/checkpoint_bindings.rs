@@ -87,7 +87,7 @@ async fn insert_authority(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("upsert_checkpoint_binding_authority", error))?;
-    Ok(())
+    crate::session_agents::record_on(connection, authority).await
 }
 
 pub(crate) async fn update_binding_on(
@@ -130,6 +130,8 @@ pub(crate) async fn update_authority(
     connection: &mut sqlx::SqliteConnection,
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<(), DomainStoreErrorV1> {
+    // The Session this write replaces stays named after it.
+    crate::session_agents::record_current_on(connection, &authority.binding.agent_id).await?;
     let updated = sqlx::query(
         r#"
         UPDATE agent_checkpoint_binding_authorities SET
@@ -167,7 +169,7 @@ pub(crate) async fn update_authority(
             "the current authority disappeared before update",
         ));
     }
-    Ok(())
+    crate::session_agents::record_on(connection, authority).await
 }
 
 pub(crate) async fn get(

@@ -1,5 +1,6 @@
 import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifier";
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
+import { installAgentRunParentSync } from "@/lib/agents/agentRunParentSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
 import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
 import {
@@ -46,6 +47,7 @@ interface MainWindowGlobalServices {
 		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
 	): () => void;
 	installProviderConversationMetadata(): () => void;
+	installRunParentSync(): () => void;
 	installNotificationActivation(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
@@ -68,6 +70,7 @@ const defaultServices: MainWindowGlobalServices = {
 	installRuntimeChangeWatch: (refreshRuntimeProjection) =>
 		installAgentRuntimeChangeWatch(refreshRuntimeProjection),
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
+	installRunParentSync: () => installAgentRunParentSync(),
 	installNotificationActivation: installNotificationActivationHandler,
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
@@ -126,6 +129,7 @@ export function startMainWindowGlobalServices(
 			services.installRuntimeChangeWatch(runtimeProjectionReconciler.request),
 		);
 		cleanups.push(services.installProviderConversationMetadata());
+		cleanups.push(services.installRunParentSync());
 		cleanups.push(services.installNotificationActivation());
 		cleanups.push(services.installDiscoveryStateGc());
 		cleanups.push(services.installLowDiskWorktrees());

@@ -64,6 +64,7 @@ mod schedule_runs;
 mod schedule_schema;
 mod schedules;
 mod schema;
+mod session_agents;
 mod session_checkout;
 mod work_claims;
 mod workflow;
@@ -155,6 +156,15 @@ impl SqliteDomainStore {
             limit,
         )
         .await
+    }
+
+    /// Every Agent this store recorded on one of these exact runtime
+    /// Sessions, current or replaced since, as `(Session, Agent)` pairs.
+    pub async fn recorded_session_agents(
+        &self,
+        sessions: &[dure_app::AgentSpawnParentV1],
+    ) -> Result<Vec<(dure_app::AgentSpawnParentV1, AgentIdV1)>, DomainStoreErrorV1> {
+        session_agents::recorded_agents(&self.pool, sessions).await
     }
 
     pub async fn list_agent_spawn_receipts(

@@ -1,0 +1,324 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import {
+  API_RESERVE,
+  MAX_WAIT_MS,
+  nextHold,
+  RECHECK_MS,
+  turnSummary,
+  turnWarning,
+  waitForHostedMacosTurn,
+} from "./hosted-macos-turn.mjs";
+
+const repository = "hebbianai/dure";
+const MINUTE = 60_000;
+
+const run = (id, overrides = {}) => ({
+  id,
+  name: "Public repository",
+  path: ".github/workflows/public-repository.yml",
+  event: "push",
+  head_branch: "main",
+  status: "in_progress",
+  run_attempt: 1,
+  html_url: `https://github.com/${repository}/actions/runs/${id}`,
+  ...overrides,
+});
+const release = (id, overrides = {}) =>
+  run(id, {
+    name: "Release",
+    path: ".github/workflows/release.yml",
+    event: "workflow_dispatch",
+    ...overrides,
+  });
+// Queued jobs list an empty runner name, and skipped jobs none at all.
+const job = (label, status, overrides = {}) => ({
+  labels: [label],
+  status,
+  conclusion: status === "completed" ? "success" : null,
+  runner_name: status === "queued" ? "" : "GitHub Actions 1000000001",
+  ...overrides,
+});
+const plan = (status) => job("ubuntu-24.04", status);
+const mac = (status, overrides) => job("macos-15", status, overrides);
+const skippedMac = mac("completed", { conclusion: "skipped", runner_name: null });
+
+function holdFor({ dispatches = [], pushes = [], jobs = {}, settled = new Set() }) {
+  const listed = [];
+  const read = [];
+  const hold = nextHold({
+    listRuns: (event) => {
+      listed.push(event);
+      return { workflow_dispatch: dispatches, push: pushes }[event];
+    },
+    jobsOf: (candidate) => {
+      read.push(candidate.id);
+      return jobs[candidate.id];
+    },
+    settled,
+  });
+  return { hold, listed, read, settled };
+}
+
+describe("which push and dispatch runs a pull request's hosted macOS jobs yield to", () => {
+  it("holds for an unfinished release without reading its jobs or any push run", () => {
+    for (const status of ["requested", "queued", "waiting", "in_progress"]) {
+      const { hold, listed, read } = holdFor({ dispatches: [release(1, { status })] });
+      expect(hold.run.id, status).toBe(1);
+      expect(hold.reason).toBe("starts its hosted macOS jobs in stages and has not finished");
+      expect(listed).toEqual(["workflow_dispatch"]);
+      expect(read).toEqual([]);
+    }
+  });
+
+  it("ignores finished runs and runs still queued behind their concurrency group", () => {
+    const { hold, listed, read } = holdFor({
+      dispatches: [release(1, { status: "completed" }), release(2, { status: "pending" })],
+      pushes: [run(3, { status: "completed" }), run(4, { status: "pending" })],
+    });
+    expect(hold).toBeNull();
+    expect(listed).toEqual(["workflow_dispatch", "push"]);
+    expect(read).toEqual([]);
+  });
+
+  it("holds for a main push run whose plan job has not queued its hosted macOS jobs yet", () => {
+    const { hold } = holdFor({ pushes: [run(5)], jobs: { 5: [plan("in_progress")] } });
+    expect(hold.reason).toBe("has not started its hosted macOS jobs yet");
+    expect(hold.run.id).toBe(5);
+  });
+
+  it("holds while any of a run's hosted macOS jobs waits for a runner, even after another started", () => {
+    const { hold } = holdFor({
+      dispatches: [run(6, { event: "workflow_dispatch", head_branch: "v0.2.84" })],
+      jobs: { 6: [plan("completed"), mac("completed"), mac("in_progress"), mac("queued")] },
+    });
+    expect(hold.run.id).toBe(6);
+    expect(hold.reason).toBe("has hosted macOS jobs waiting for a runner");
+  });
+
+  it("lets pull requests go once every hosted macOS job has a runner, and never reads that run again", () => {
+    // Linux and Windows jobs never hold the hosted macOS pool.
+    const jobs = { 7: [plan("completed"), mac("in_progress"), mac("completed"), job("ubuntu-24.04", "queued")] };
+    const first = holdFor({ pushes: [run(7)], jobs });
+    expect(first.hold).toBeNull();
+    expect(first.read).toEqual([7]);
+    const again = holdFor({ pushes: [run(7)], jobs, settled: first.settled });
+    expect(again.hold).toBeNull();
+    expect(again.read).toEqual([]);
+    // A rerun queues new jobs, so its attempt is read again.
+    const rerun = holdFor({
+      pushes: [run(7, { run_attempt: 2 })],
+      jobs: { 7: [plan("completed"), mac("queued")] },
+      settled: first.settled,
+    });
+    expect(rerun.hold.reason).toBe("has hosted macOS jobs waiting for a runner");
+  });
+
+  it("holds for a run without a started hosted macOS job until it finishes", () => {
+    // A documentation-only main push skips its macOS jobs and ends in seconds.
+    const { hold } = holdFor({
+      pushes: [run(8)],
+      jobs: { 8: [plan("completed"), skippedMac, job("ubuntu-24.04", "in_progress")] },
+    });
+    expect(hold.reason).toBe("has not started its hosted macOS jobs yet");
+  });
+});
+
+function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], jobs = {} } = {}) {
+  const state = { remaining, dispatches, pushes, jobs, fail: null };
+  const requested = [];
+  const listing = (event) =>
+    `repos/${repository}/actions/runs?event=${event}&per_page=30&exclude_pull_requests=true`;
+  const api = (route) => {
+    requested.push(route);
+    if (state.fail) throw state.fail;
+    if (route === "rate_limit") return { resources: { core: { remaining: state.remaining } } };
+    if (route === listing("workflow_dispatch")) return { workflow_runs: state.dispatches };
+    if (route === listing("push")) return { workflow_runs: state.pushes };
+    const id = route.match(/^repos\/hebbianai\/dure\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100&page=1$/)?.[1];
+    if (id && state.jobs[id]) return { total_count: state.jobs[id].length, jobs: state.jobs[id] };
+    throw new Error(`unexpected route ${route}`);
+  };
+  return { api, state, requested, listing };
+}
+
+function fakeClock(onSleep = () => {}) {
+  const clock = { now: 0, sleeps: [], logs: [] };
+  return {
+    clock,
+    now: () => clock.now,
+    log: (line) => clock.logs.push(line),
+    sleep: async (milliseconds) => {
+      clock.sleeps.push(milliseconds);
+      clock.now += milliseconds;
+      onSleep(clock.sleeps.length);
+    },
+  };
+}
+
+describe("waiting for the hosted macOS turn", () => {
+  it("starts at once when no push or dispatch run needs hosted macOS runners", async () => {
+    const github = fakeGitHub({ pushes: [run(1, { status: "completed" })] });
+    const clock = fakeClock();
+    const result = await waitForHostedMacosTurn({ api: github.api, repository, ...clock });
+    expect(result).toEqual({ outcome: "turn", detail: null, waitedMs: 0, heldBy: [] });
+    expect(clock.clock.sleeps).toEqual([]);
+    expect(turnWarning(result)).toBeNull();
+    expect(turnSummary(result)).toBe(
+      "### Hosted macOS turn\n\nNo push or dispatch run needed hosted macOS runners, so this pull request's jobs started at once.\n",
+    );
+  });
+
+  it("waits until the release finishes and main CI has its runners", async () => {
+    const github = fakeGitHub({ dispatches: [release(10)], pushes: [run(11)], jobs: { 11: [plan("in_progress")] } });
+    const clock = fakeClock((sleeps) => {
+      if (sleeps === 1) github.state.dispatches = [release(10, { status: "completed" })];
+      if (sleeps === 2) github.state.jobs[11] = [plan("completed"), mac("in_progress"), mac("in_progress")];
+    });
+    const result = await waitForHostedMacosTurn({ api: github.api, repository, ...clock });
+    expect(result.outcome).toBe("turn");
+    expect(RECHECK_MS).toBe(5 * MINUTE);
+    expect(result.waitedMs).toBe(2 * RECHECK_MS);
+    expect(clock.clock.sleeps).toEqual([RECHECK_MS, RECHECK_MS]);
+    expect(clock.clock.logs).toEqual([
+      "Waiting for Release run 10 (workflow_dispatch on main), which starts its hosted macOS jobs in stages and has not finished; checking again in 5m 00s (1000 API requests left this hour).",
+      "Waiting for Public repository run 11 (push on main), which has not started its hosted macOS jobs yet; checking again in 5m 00s (1000 API requests left this hour).",
+    ]);
+    // While the release held, no push run was listed and no jobs were read.
+    expect(github.requested.slice(0, 2)).toEqual(["rate_limit", github.listing("workflow_dispatch")]);
+    expect(turnSummary(result)).toBe(
+      [
+        "### Hosted macOS turn",
+        "",
+        "Waited 10m 00s while these runs went first:",
+        "",
+        `- Release run [10](https://github.com/${repository}/actions/runs/10) (workflow_dispatch on \`main\`), which starts its hosted macOS jobs in stages and has not finished`,
+        `- Public repository run [11](https://github.com/${repository}/actions/runs/11) (push on \`main\`), which has not started its hosted macOS jobs yet`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("stops waiting after the bound and lets the jobs start with a warning", async () => {
+    const github = fakeGitHub({ dispatches: [release(12)] });
+    const clock = fakeClock();
+    const result = await waitForHostedMacosTurn({ api: github.api, repository, ...clock });
+    expect(result.outcome).toBe("timeout");
+    expect(result.waitedMs).toBe(MAX_WAIT_MS);
+    expect(clock.clock.sleeps).toEqual(Array(MAX_WAIT_MS / RECHECK_MS).fill(RECHECK_MS));
+    expect(turnWarning(result)).toBe(
+      "Stopped waiting after 1h 30m. This pull request's hosted macOS jobs start now.",
+    );
+    expect(turnSummary(result)).toContain("Waited 1h 30m while these runs went first:");
+  });
+
+  it("stops early, before reading any run, when the repository's API budget runs low", async () => {
+    const github = fakeGitHub({ remaining: API_RESERVE - 1, dispatches: [release(13)] });
+    const clock = fakeClock();
+    const result = await waitForHostedMacosTurn({ api: github.api, repository, ...clock });
+    expect(result).toMatchObject({ outcome: "budget", heldBy: [] });
+    expect(github.requested).toEqual(["rate_limit"]);
+    expect(turnWarning(result)).toBe(
+      `Stopped waiting early: ${API_RESERVE - 1} API requests remain this hour, and push and release runs need them. This pull request's hosted macOS jobs start now.`,
+    );
+  });
+
+  it("stops early on any API error or an unreadable budget", async () => {
+    const failing = fakeGitHub({ dispatches: [release(14)] });
+    const clock = fakeClock(() => {
+      failing.state.fail = new Error("HTTP 502");
+    });
+    const failed = await waitForHostedMacosTurn({ api: failing.api, repository, ...clock });
+    expect(failed).toMatchObject({ outcome: "error", detail: "HTTP 502", waitedMs: RECHECK_MS });
+    expect(failed.heldBy.map((hold) => hold.run.id)).toEqual([14]);
+    expect(turnWarning(failed)).toBe(
+      "Stopped waiting early: HTTP 502. This pull request's hosted macOS jobs start now.",
+    );
+
+    const unreadable = fakeGitHub({ remaining: null });
+    const result = await waitForHostedMacosTurn({ api: unreadable.api, repository, ...fakeClock() });
+    expect(result).toMatchObject({ outcome: "error", detail: "the API budget is unreadable" });
+    expect(turnSummary(result)).toBe(
+      "### Hosted macOS turn\n\nStopped waiting early: the API budget is unreadable. This pull request's hosted macOS jobs start now.\n",
+    );
+  });
+});
+
+describe("hosted macOS turn wiring", () => {
+  const workflowsDirectory = new URL("../.github/workflows/", import.meta.url);
+  const workflows = Object.fromEntries(
+    readdirSync(workflowsDirectory)
+      .filter((file) => file.endsWith(".yml"))
+      .map((file) => [file, parse(readFileSync(new URL(file, workflowsDirectory), "utf8"))]),
+  );
+  const TURN = "./.github/workflows/hosted-macos-turn.yml";
+  // The release calls this workflow, so a turn job there would add a job and a
+  // wider token to every release run, a path no pull request exercises. Its
+  // pull request trigger covers only Linux packaging files.
+  const UNGATED = { "linux-desktop.yml": "called by release.yml" };
+
+  const runnerLabels = (job) => {
+    const runsOn = job["runs-on"];
+    const matrixKey = typeof runsOn === "string" ? runsOn.match(/^\$\{\{\s*matrix\.(\w+)\s*\}\}$/)?.[1] : null;
+    if (!matrixKey) return [runsOn].flat();
+    const matrix = job.strategy.matrix;
+    return [...(matrix[matrixKey] ?? []), ...(matrix.include ?? []).map((entry) => entry[matrixKey])];
+  };
+  const onHostedMacos = (job) => runnerLabels(job).some((label) => /^macos-/i.test(label ?? ""));
+  const macosJobs = (workflow) => Object.entries(workflow.jobs).filter(([, job]) => onHostedMacos(job));
+
+  it("waits only on pull requests, on Linux, read-only, longer than the script's bound", () => {
+    const turn = workflows["hosted-macos-turn.yml"];
+    expect(Object.keys(turn.on)).toEqual(["workflow_call"]);
+    expect(turn.permissions).toEqual({ contents: "read" });
+    const jobs = Object.values(turn.jobs);
+    expect(jobs).toHaveLength(1);
+    const [job] = jobs;
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(job.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(job["timeout-minutes"] * MINUTE).toBeGreaterThan(MAX_WAIT_MS);
+    for (const step of job.steps) {
+      expect(step.if, step.name ?? step.uses).toBe("github.event_name == 'pull_request'");
+      if (step.uses) expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+    }
+    expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
+    expect(job.steps.at(-1)).toMatchObject({
+      run: "node scripts/hosted-macos-turn.mjs",
+      env: { GH_TOKEN: "${{ github.token }}" },
+    });
+  });
+
+  it("makes every pull request job on hosted macOS wait its turn", () => {
+    const gated = [];
+    for (const [file, workflow] of Object.entries(workflows)) {
+      if (!workflow.on?.pull_request || file in UNGATED) continue;
+      for (const [name, job] of macosJobs(workflow)) {
+        const turns = [job.needs ?? []].flat().filter((need) => workflow.jobs[need]?.uses === TURN);
+        expect(turns, `${file} ${name}`).toHaveLength(1);
+        expect(workflow.jobs[turns[0]].permissions, file).toEqual({ actions: "read", contents: "read" });
+        gated.push(`${file} ${name}`);
+      }
+    }
+    expect(gated.sort()).toEqual([
+      "public-repository.yml desktop",
+      "public-repository.yml hmux",
+      "public-repository.yml shared-protocol",
+      "windows-desktop.yml supply",
+    ]);
+    for (const file of Object.keys(UNGATED)) {
+      expect(macosJobs(workflows[file]).length, file).toBeGreaterThan(0);
+      expect(JSON.stringify(workflows["release.yml"].jobs), file).toContain(`./.github/workflows/${file}`);
+    }
+  });
+
+  it("keeps every workflow but the release to one stage of hosted macOS jobs", () => {
+    // Pull requests stop yielding to a push or dispatch run once its hosted macOS
+    // jobs all have runners, which holds only if they are queued together.
+    for (const [file, workflow] of Object.entries(workflows)) {
+      if (file === "release.yml") continue;
+      const stages = new Set(macosJobs(workflow).map(([, job]) => JSON.stringify([job.needs ?? []].flat().sort())));
+      expect(stages.size, file).toBeLessThanOrEqual(1);
+    }
+  });
+});

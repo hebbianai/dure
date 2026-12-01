@@ -11,6 +11,7 @@ const serviceNames = [
 	"managed-agent-semantic",
 	"runtime-changes",
 	"provider-conversation-metadata",
+	"run-parent-sync",
 	"notification-activation",
 	"discovery-state-gc",
 	"low-disk-worktrees",
@@ -58,6 +59,7 @@ function lifecycleFixture(failedStart?: ServiceName) {
 			installRuntimeChangeWatch: () => install("runtime-changes"),
 			installProviderConversationMetadata: () =>
 				install("provider-conversation-metadata"),
+			installRunParentSync: () => install("run-parent-sync"),
 			installNotificationActivation: () => install("notification-activation"),
 			installDiscoveryStateGc: () => install("discovery-state-gc"),
 			installLowDiskWorktrees: () => install("low-disk-worktrees"),
@@ -189,6 +191,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		installManagedAgentSemanticObserver,
 		installRuntimeChangeWatch,
 		installProviderConversationMetadata: start("provider-conversation-metadata"),
+		installRunParentSync: start("run-parent-sync"),
 		installNotificationActivation: start("notification-activation"),
 		installDiscoveryStateGc: start("discovery-state-gc"),
 		installLowDiskWorktrees: start("low-disk-worktrees"),
@@ -205,6 +208,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		"start:managed-agent-semantic",
 		"start:runtime-changes",
 		"start:provider-conversation-metadata",
+		"start:run-parent-sync",
 		"start:notification-activation",
 		"start:discovery-state-gc",
 		"start:low-disk-worktrees",
@@ -221,12 +225,14 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		requestRuntimeProjection,
 	);
 
+	const started = calls.length;
 	stop();
-	expect(calls.slice(13)).toEqual([
+	expect(calls.slice(started)).toEqual([
 		"stop:registry",
 		"stop:low-disk-worktrees",
 		"stop:discovery-state-gc",
 		"stop:notification-activation",
+		"stop:run-parent-sync",
 		"stop:provider-conversation-metadata",
 		"stop:runtime-changes",
 		"stop:managed-agent-semantic",
