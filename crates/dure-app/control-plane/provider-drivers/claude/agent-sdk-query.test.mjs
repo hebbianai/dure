@@ -2336,6 +2336,130 @@ test("a host prompt Claude folds into a turn of its own ends with that turn's re
 	await controller.close();
 });
 
+// hebbianai/dure#1135: what the driver publishes about each prompt Claude has
+// not taken up. A short hold keeps these tests fast; a release waits 1 s.
+const PROMPT_WAITING_AFTER_MS = 20;
+
+function promptStates(observed) {
+	return observed.events
+		.filter(({ kind }) => kind === "provider_prompt_state")
+		.map(({ payload }) => payload);
+}
+
+test("a prompt Claude holds behind a turn of its own reads as waiting until Claude takes it up", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			// Claude is inside a turn of its own, a background task's report,
+			// with no tool boundary ahead: it queues the prompt, finishes its
+			// own turn, then answers the prompt in a turn for it.
+			const prompt = inputs[0].uuid;
+			output.push(commandLifecycle(prompt, "queued"));
+			setTimeout(() => {
+				pushProviderInitiatedTurn(output, observed.bindings.at(-1), "the task finished");
+				output.push(commandLifecycle(prompt, "started"));
+				pushAssistantMessage(output, { delta: "answered", providerMessageId: "message-1" });
+				output.push(successResult(prompt, "answered"));
+				output.push(commandLifecycle(prompt, "completed"));
+			}, 10 * PROMPT_WAITING_AFTER_MS);
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	const result = await controller.startTurn({ clientMessageId: "held-prompt-message-1", input: "go" });
+	assert.equal(result.sdkUserMessageId, observed.inputs[0].uuid);
+	assert.deepEqual(promptStates(observed), [
+		{ clientMessageId: "held-prompt-message-1", state: "waiting" },
+		{ clientMessageId: "held-prompt-message-1", state: "started" },
+	]);
+	const kinds = observed.events.map(({ kind }) => kind);
+	assert.ok(
+		kinds.indexOf("provider_prompt_state") < kinds.indexOf("assistant_delta"),
+		"it reads as waiting while Claude still works on its own turn",
+	);
+	await controller.close();
+});
+
+test("a prompt Claude takes up at once publishes no state", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			const prompt = inputs.at(-1).uuid;
+			output.push(commandLifecycle(prompt, "queued"));
+			output.push(commandLifecycle(prompt, "started"));
+			pushAssistantMessage(output, { delta: "answered", providerMessageId: `message-${inputs.length}` });
+			output.push(successResult(prompt, "answered"));
+			output.push(commandLifecycle(prompt, "completed"));
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	await controller.startTurn({ clientMessageId: "prompt-taken-up-message-1", input: "go" });
+	await new Promise((resolve) => setTimeout(resolve, 3 * PROMPT_WAITING_AFTER_MS));
+	assert.deepEqual(promptStates(observed), []);
+	await controller.close();
+});
+
+test("a steer Claude holds behind a tool call and then drops reads as waiting, then canceled", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			const [prompt, steer] = inputs.map(({ uuid }) => uuid);
+			if (inputs.length === 1) {
+				output.push(commandLifecycle(prompt, "queued"));
+				output.push(commandLifecycle(prompt, "started"));
+				pushAssistantMessage(output, { delta: "working", providerMessageId: "message-1", toolUse: true });
+				return;
+			}
+			// The steer waits for the running tool call to return; Claude then
+			// drops it and ends the turn.
+			output.push(commandLifecycle(steer, "queued"));
+			setTimeout(() => {
+				output.push(commandLifecycle(steer, "cancelled"));
+				output.push(successResult(prompt, "done"));
+			}, 10 * PROMPT_WAITING_AFTER_MS);
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	const turn = controller.startTurn({ clientMessageId: "dropped-steer-message-1", input: "work" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "dropped-steer-message-2", input: "also this" });
+	await turn;
+	assert.deepEqual(promptStates(observed), [
+		{ clientMessageId: "dropped-steer-message-2", state: "waiting" },
+		{ clientMessageId: "dropped-steer-message-2", state: "canceled" },
+	]);
+	await controller.close();
+});
+
+test("a held prompt whose turn ended publishes nothing more", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			output.push(commandLifecycle(inputs[0].uuid, "queued"));
+			output.fail(new Error("stream ended"));
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	await assert.rejects(controller.startTurn({ clientMessageId: "ended-turn-message-1", input: "go" }));
+	await new Promise((resolve) => setTimeout(resolve, 3 * PROMPT_WAITING_AFTER_MS));
+	assert.deepEqual(promptStates(observed), []);
+});
+
 // The plain case of hebbianai/dure#1075, with no turn of Claude's own: a
 // steer lands in a running turn, then two inputs queued behind it start one
 // after the other, each as soon as the turn ahead of it has ended. The steer

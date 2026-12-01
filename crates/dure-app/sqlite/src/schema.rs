@@ -3254,6 +3254,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            60 => {
+                // A Decision's answer can record who gave it. The table keeps
+                // its shape; the version tells an older host, which cannot
+                // read such an answer, to refuse this store instead.
+                migrate_schema(
+                    pool,
+                    path,
+                    metadata.migration,
+                    60,
+                    61,
+                    &[],
+                    "migrate_v60_to_v61",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

@@ -206,6 +206,10 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         // Test runs enable a terminal core on the crate itself, so its own
         // tests build the session host while consumers stay core-free.
         dev_edge("hmux-host", "hmux-host"),
+        // The provider-owned reading of a Claude hook event (serde_json/std
+        // and the session protocol only), shared with the desktop so the
+        // broker decides a remote session's state by the same rules.
+        parent_edge("hmux-runtime", "dure-provider-hooks"),
         edge("hmux-runtime", "hmux-client"),
         edge("hmux-runtime", "hmux-host"),
         edge("hmux-runtime", "hmux-local-platform"),

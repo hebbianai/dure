@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "about": "Which prompts of the running turn its provider holds without taking them up. Read by dure-app's waiting_prompts and the desktop's observedWaitingPrompts. Each case lists the rows of a page that ends at the newest row, the running turn, and the held prompts by client message id, sorted.",
+  "cases": [
+    {
+      "case": "the turn's own prompt and a steer, both held",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Fix the build" }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 2 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 3 }, "item": { "itemId": "item-3", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Also run lint" }, "createdAtMs": 3 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 4 }, "item": { "itemId": "item-4", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 4 } }
+      ],
+      "waiting": ["prompt-2", "steer-3"]
+    },
+    {
+      "case": "the turn's own prompt holds although its message is above the rows",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 9 }, "item": { "itemId": "item-9", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 9 } }
+      ],
+      "waiting": ["prompt-2"]
+    },
+    {
+      "case": "a steer whose message is above the rows is not known as a prompt",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 9 }, "item": { "itemId": "item-9", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 9 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "a prompt taken up or dropped waits no more",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Fix the build" }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 2 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 3 }, "item": { "itemId": "item-3", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Also run lint" }, "createdAtMs": 3 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 4 }, "item": { "itemId": "item-4", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 4 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 5 }, "item": { "itemId": "item-5", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "started" } }, "createdAtMs": 5 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 6 }, "item": { "itemId": "item-6", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "canceled" } }, "createdAtMs": 6 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "the newest state decides",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "started" } }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 2 } }
+      ],
+      "waiting": ["prompt-2"]
+    },
+    {
+      "case": "nothing waits without a running turn",
+      "activeTurn": null,
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Fix the build" }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 2 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "a prompt of an earlier turn waits for nothing",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-1", "clientMessageId": "steer-1", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Earlier steer" }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-1", "clientMessageId": "steer-1", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 2 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 3 }, "item": { "itemId": "item-3", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Fix the build" }, "createdAtMs": 3 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "a prompt without take-up evidence reads as taken up",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Fix the build" }, "createdAtMs": 1 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "the agent's own message is no prompt",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "reply-2", "providerMessageId": "provider-1", "body": { "type": "message", "role": "assistant", "markdown": "On it" }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "reply-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 2 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "any provider's take-up evidence counts",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.another", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 1 } }
+      ],
+      "waiting": ["prompt-2"]
+    },
+    {
+      "case": "other evidence kinds say nothing about take-up",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "session_init", "value": { "state": "waiting" } }, "createdAtMs": 1 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "a newest row without a known state ends the wait",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "paused" } }, "createdAtMs": 2 } }
+      ],
+      "waiting": []
+    },
+    {
+      "case": "a value that is not an object says no state",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": ["waiting"] }, "createdAtMs": 2 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 3 }, "item": { "itemId": "item-3", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Also run lint" }, "createdAtMs": 3 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 4 }, "item": { "itemId": "item-4", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 4 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 5 }, "item": { "itemId": "item-5", "turnId": "turn-2", "clientMessageId": "steer-3", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": "waiting" }, "createdAtMs": 5 } }
+      ],
+      "waiting": []
+    }
+  ]
+}

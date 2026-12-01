@@ -1,0 +1,9 @@
+//! What a native provider's hook events say about its agent, read once for
+//! every reporter.
+//!
+//! The desktop reads the hooks of local sessions and the Hmux runtime's
+//! state-report broker reads those of remote ones, with these same rules, so
+//! a session reports the same state wherever its provider runs.
+
+pub mod claude;
+pub mod native_approval;

@@ -178,8 +178,7 @@ pub(crate) async fn invoke_orchestration(
             .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
         }
         "interaction.answer" => {
-            let request: AnswerDecisionRequest = serde_json::from_value(envelope.body)
-                .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
+            let request = message_sender::answer_request(state, envelope.body).await?;
             serde_json::to_value(
                 state
                     .store

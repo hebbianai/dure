@@ -107,6 +107,9 @@ const MANAGED_AGENT_STATE_REPORT_CAUSAL_SCHEMA_VERSION: u16 = 2;
 /// A broker that predates background work must refuse it rather than drop it:
 /// without the field, a turn-end report would read as idle.
 const MANAGED_AGENT_STATE_REPORT_BACKGROUND_WORK_SCHEMA_VERSION: u16 = 3;
+/// A Claude hook event the broker decides itself. A broker that predates it
+/// refuses the request.
+const MANAGED_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION: u16 = 4;
 const MANAGED_CREATE_SCHEMA: &str = "hmux-managed-create-v1";
 const MANAGED_CREATE_SCHEMA_VERSION: u16 = 1;
 const MANAGED_CREATE_PROVIDER_STATE_SCHEMA: &str = "hmux-managed-create-v2";
@@ -3100,17 +3103,18 @@ impl ManagedCreateBrokerResponse {
     }
 }
 
-/// One exact-generation, provider-neutral lifecycle observation delivered by
-/// a managed provider adapter directly to Hmux. The runtime broker mints the
-/// short-lived managed authorization proof; neither the adapter nor an app
-/// server ever receives it.
+/// One exact-generation lifecycle observation delivered by a managed provider
+/// adapter directly to Hmux. The runtime broker mints the short-lived managed
+/// authorization proof; neither the adapter nor an app server ever receives
+/// it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedAgentStateReportRequest {
     schema: String,
     schema_version: u16,
     expected_fence: SessionFence,
-    report: AgentStateReport,
+    #[serde(flatten)]
+    observation: ManagedAgentStateObservation,
     /// The provider process that announced the report's conversation as the
     /// one it runs from now on, after it moved there in place, as the adapter
     /// observed it. The broker continues the Host's current conversation into
@@ -3120,16 +3124,48 @@ pub struct ManagedAgentStateReportRequest {
     announced_by_process: Option<u32>,
 }
 
+/// What a managed provider adapter observed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ManagedAgentStateObservation {
+    /// The provider-neutral report the adapter decided itself.
+    Report(Box<AgentStateReport>),
+    /// A Claude Code hook event, which the broker decides with the same
+    /// provider-owned rules the desktop applies to local sessions.
+    ClaudeHook(ClaudeHookObservation),
+}
+
+/// One Claude Code hook event as Claude delivered it to the hook.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeHookObservation {
+    pub event: serde_json::Value,
+    /// The event's place in the source order, captured by the hook before it
+    /// read the event.
+    #[serde(with = "hmux_session_protocol::json_u64")]
+    pub source_sequence: u64,
+}
+
 impl ManagedAgentStateReportRequest {
     pub fn new(
         expected_fence: SessionFence,
         report: AgentStateReport,
     ) -> Result<Self, RuntimeContractError> {
+        Self::observed(
+            expected_fence,
+            ManagedAgentStateObservation::Report(Box::new(report)),
+        )
+    }
+
+    fn observed(
+        expected_fence: SessionFence,
+        observation: ManagedAgentStateObservation,
+    ) -> Result<Self, RuntimeContractError> {
         let request = Self {
             schema: MANAGED_AGENT_STATE_REPORT_SCHEMA.to_string(),
-            schema_version: managed_agent_state_report_schema_version(&report),
+            schema_version: observation.schema_version(),
             expected_fence,
-            report,
+            observation,
             announced_by_process: None,
         };
         request.validate()?;
@@ -3145,13 +3181,25 @@ impl ManagedAgentStateReportRequest {
         Ok(self)
     }
 
-    pub fn into_parts(self) -> (SessionFence, AgentStateReport, Option<u32>) {
-        (self.expected_fence, self.report, self.announced_by_process)
+    pub fn into_parts(self) -> (SessionFence, ManagedAgentStateObservation, Option<u32>) {
+        (
+            self.expected_fence,
+            self.observation,
+            self.announced_by_process,
+        )
+    }
+
+    #[cfg(test)]
+    fn report_mut(&mut self) -> &mut AgentStateReport {
+        match &mut self.observation {
+            ManagedAgentStateObservation::Report(report) => report.as_mut(),
+            ManagedAgentStateObservation::ClaudeHook(_) => panic!("not a decided report"),
+        }
     }
 
     pub fn validate(&self) -> Result<(), RuntimeContractError> {
         if self.schema != MANAGED_AGENT_STATE_REPORT_SCHEMA
-            || self.schema_version != managed_agent_state_report_schema_version(&self.report)
+            || self.schema_version != self.observation.schema_version()
         {
             return Err(RuntimeContractError::new(
                 "managed agent state report has an unsupported schema",
@@ -3190,48 +3238,84 @@ impl ManagedAgentStateReportRequest {
         ] {
             validate_identifier(value, name)?;
         }
-        if self
-            .report
-            .conversation_identity
-            .as_ref()
-            .and_then(|identity| identity.expected_fence.as_ref())
-            .is_some()
-        {
-            return Err(RuntimeContractError::new(
-                "managed agent state report carries a duplicate conversation fence",
-            ));
+        match &self.observation {
+            ManagedAgentStateObservation::Report(report) => {
+                validate_managed_agent_state_report(report, self.announced_by_process)
+            }
+            // The broker validates the report it decides from the event like
+            // an adapter's own.
+            ManagedAgentStateObservation::ClaudeHook(hook) => {
+                if !hook.event.is_object() || hook.source_sequence == 0 {
+                    return Err(RuntimeContractError::new(
+                        "managed agent state report Claude hook event is invalid",
+                    ));
+                }
+                validate_announcing_process(self.announced_by_process)
+            }
         }
-        // Only a report that names the announced conversation says which
-        // process announced it, and the Host accepts the continuation the
-        // broker derives from it only in causal order. No provider process
-        // is the init process.
-        if self.announced_by_process.is_some_and(|process| {
-            process <= 1
-                || self.report.conversation_identity.is_none()
-                || self.report.causality.is_none()
-        }) {
-            return Err(RuntimeContractError::new(
-                "managed agent state report announcement is invalid",
-            ));
-        }
-        WireFrame {
-            protocol_version: PROTOCOL_V1,
-            frame_id: 1,
-            body: FrameBody::AgentStateReport(self.report.clone()),
-        }
-        .validate(&FrameLimits::default())
-        .map_err(|error| RuntimeContractError::new(error.to_string()))
     }
 }
 
-fn managed_agent_state_report_schema_version(report: &AgentStateReport) -> u16 {
-    if report.background_work {
-        MANAGED_AGENT_STATE_REPORT_BACKGROUND_WORK_SCHEMA_VERSION
-    } else if report.causality.is_some() {
-        MANAGED_AGENT_STATE_REPORT_CAUSAL_SCHEMA_VERSION
-    } else {
-        MANAGED_AGENT_STATE_REPORT_SCHEMA_VERSION
+impl ManagedAgentStateObservation {
+    fn schema_version(&self) -> u16 {
+        match self {
+            Self::Report(report) if report.background_work => {
+                MANAGED_AGENT_STATE_REPORT_BACKGROUND_WORK_SCHEMA_VERSION
+            }
+            Self::Report(report) if report.causality.is_some() => {
+                MANAGED_AGENT_STATE_REPORT_CAUSAL_SCHEMA_VERSION
+            }
+            Self::Report(_) => MANAGED_AGENT_STATE_REPORT_SCHEMA_VERSION,
+            Self::ClaudeHook(_) => MANAGED_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION,
+        }
     }
+}
+
+/// Whether a broker may deliver `report` for an adapter, with the process
+/// that announced its conversation: as the adapter sent it, or as the broker
+/// decided it from the provider's own event.
+pub fn validate_managed_agent_state_report(
+    report: &AgentStateReport,
+    announced_by_process: Option<u32>,
+) -> Result<(), RuntimeContractError> {
+    if report
+        .conversation_identity
+        .as_ref()
+        .and_then(|identity| identity.expected_fence.as_ref())
+        .is_some()
+    {
+        return Err(RuntimeContractError::new(
+            "managed agent state report carries a duplicate conversation fence",
+        ));
+    }
+    validate_announcing_process(announced_by_process)?;
+    // Only a report that names the announced conversation says which process
+    // announced it, and the Host accepts the continuation the broker derives
+    // from it only in causal order.
+    if announced_by_process.is_some()
+        && (report.conversation_identity.is_none() || report.causality.is_none())
+    {
+        return Err(RuntimeContractError::new(
+            "managed agent state report announcement is invalid",
+        ));
+    }
+    WireFrame {
+        protocol_version: PROTOCOL_V1,
+        frame_id: 1,
+        body: FrameBody::AgentStateReport(report.clone()),
+    }
+    .validate(&FrameLimits::default())
+    .map_err(|error| RuntimeContractError::new(error.to_string()))
+}
+
+/// No provider process is the init process.
+fn validate_announcing_process(process: Option<u32>) -> Result<(), RuntimeContractError> {
+    if process.is_some_and(|process| process <= 1) {
+        return Err(RuntimeContractError::new(
+            "managed agent state report announcement is invalid",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -3241,25 +3325,52 @@ pub struct ManagedAgentStateReportFailure {
     pub message: String,
 }
 
+/// The broker's answer to one report.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedAgentStateReportBrokerResponse {
+    #[serde(flatten)]
+    result: ManagedAgentStateReportResult,
+    /// The conversation a completed report named, so an adapter can retire
+    /// what it kept until the Host heard of that conversation. Adapters that
+    /// predate it ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reported_conversation_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", content = "payload", rename_all = "snake_case")]
-pub enum ManagedAgentStateReportBrokerResponse {
+enum ManagedAgentStateReportResult {
     Completed(AgentStateReportOutcome),
     Refused(ManagedAgentStateReportFailure),
 }
 
 impl ManagedAgentStateReportBrokerResponse {
     #[must_use]
-    pub fn completed(outcome: AgentStateReportOutcome) -> Self {
-        Self::Completed(outcome)
+    pub fn completed(
+        outcome: AgentStateReportOutcome,
+        reported_conversation_id: Option<String>,
+    ) -> Self {
+        Self {
+            result: ManagedAgentStateReportResult::Completed(outcome),
+            reported_conversation_id,
+        }
     }
 
     #[must_use]
     pub fn refused(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::Refused(ManagedAgentStateReportFailure {
+        Self::refusal(ManagedAgentStateReportFailure {
             code: code.into(),
             message: message.into(),
         })
+    }
+
+    #[must_use]
+    pub fn refusal(failure: ManagedAgentStateReportFailure) -> Self {
+        Self {
+            result: ManagedAgentStateReportResult::Refused(failure),
+            reported_conversation_id: None,
+        }
     }
 }
 
@@ -6023,7 +6134,7 @@ mod tests {
         );
 
         let mut causal = request.clone();
-        causal.report.causality = Some(hmux_session_protocol::AgentStateReportCausality {
+        causal.report_mut().causality = Some(hmux_session_protocol::AgentStateReportCausality {
             sequence: 17,
             work_id: Some("current-work".into()),
         });
@@ -6039,15 +6150,15 @@ mod tests {
             read_managed_agent_state_report_request(&mut causal_frame.as_slice()).unwrap(),
             causal
         );
-        causal.report.causality = None;
+        causal.report_mut().causality = None;
         assert!(
             causal.validate().is_err(),
             "v2 requires its causal envelope"
         );
 
         let mut background = request.clone();
-        background.report.activity = hmux_session_protocol::AgentRuntimeActivity::Waiting;
-        background.report.background_work = true;
+        background.report_mut().activity = hmux_session_protocol::AgentRuntimeActivity::Waiting;
+        background.report_mut().background_work = true;
         assert!(
             background.validate().is_err(),
             "an older broker must refuse, not erase, background work"
@@ -6055,7 +6166,8 @@ mod tests {
         background.schema_version = MANAGED_AGENT_STATE_REPORT_BACKGROUND_WORK_SCHEMA_VERSION;
         background.validate().unwrap();
         assert_eq!(
-            ManagedAgentStateReportRequest::new(fence.clone(), background.report.clone()).unwrap(),
+            ManagedAgentStateReportRequest::new(fence.clone(), background.report_mut().clone())
+                .unwrap(),
             background
         );
         let mut background_frame = Vec::new();
@@ -6064,7 +6176,7 @@ mod tests {
             read_managed_agent_state_report_request(&mut background_frame.as_slice()).unwrap(),
             background
         );
-        background.report.background_work = false;
+        background.report_mut().background_work = false;
         assert!(
             background.validate().is_err(),
             "v3 requires its background fact"
@@ -6137,7 +6249,11 @@ mod tests {
         assert_eq!(read, announced);
         assert_eq!(
             read.into_parts(),
-            (fence.clone(), report.clone(), Some(4242))
+            (
+                fence.clone(),
+                ManagedAgentStateObservation::Report(Box::new(report.clone())),
+                Some(4242)
+            )
         );
 
         // An adapter that names no process reads as before.
@@ -6171,6 +6287,127 @@ mod tests {
                 .unwrap()
                 .announced_by(4242)
                 .is_err()
+        );
+    }
+
+    /// The script hook of a remote Claude sends the event as Claude gave it
+    /// and the broker decides the report.
+    #[test]
+    fn a_claude_hook_event_reaches_the_broker_as_claude_delivered_it() {
+        let fence = SessionFence {
+            workspace_id: "workspace-1".into(),
+            session_id: "session-1".into(),
+            runner_principal: "local-user".into(),
+            runner_instance: "runner-1".into(),
+            channel_epoch: 7,
+            host_instance_id: "host-1".into(),
+            terminal_epoch: "terminal-1".into(),
+        };
+        let event = serde_json::json!({
+            "hook_event_name": "Stop", "session_id": "conversation-1",
+            "background_tasks": [{ "type": "shell" }],
+        });
+        let hook = |event: serde_json::Value, source_sequence| {
+            ManagedAgentStateObservation::ClaudeHook(ClaudeHookObservation {
+                event,
+                source_sequence,
+            })
+        };
+        let request =
+            ManagedAgentStateReportRequest::observed(fence.clone(), hook(event.clone(), 17))
+                .unwrap()
+                .announced_by(4242)
+                .unwrap();
+        let encoded = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "schema": "hmux-managed-agent-state-report-v1",
+                "schemaVersion": MANAGED_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION,
+                "expectedFence": serde_json::to_value(&fence).unwrap(),
+                "claudeHook": { "event": event.clone(), "sourceSequence": "17" },
+                "announcedByProcess": 4242,
+            })
+        );
+        let mut framed = Vec::new();
+        write_json_frame(&mut framed, &encoded).unwrap();
+        let read = read_managed_agent_state_report_request(&mut framed.as_slice()).unwrap();
+        assert_eq!(read, request);
+        assert_eq!(
+            read.into_parts(),
+            (fence.clone(), hook(event.clone(), 17), Some(4242))
+        );
+
+        // An event that is not one, no source order, an init process, or a
+        // schema that does not say what the request carries.
+        let read_back = |value: &serde_json::Value| {
+            let mut framed = Vec::new();
+            write_json_frame(&mut framed, value).unwrap();
+            read_managed_agent_state_report_request(&mut framed.as_slice())
+        };
+        for (field, value) in [
+            (
+                "claudeHook",
+                serde_json::json!({ "event": [], "sourceSequence": "17" }),
+            ),
+            (
+                "claudeHook",
+                serde_json::json!({ "event": event.clone(), "sourceSequence": "0" }),
+            ),
+            (
+                "claudeHook",
+                serde_json::json!({ "event": event.clone(), "sourceSequence": 17 }),
+            ),
+            ("claudeHook", serde_json::json!({ "event": event.clone() })),
+            ("announcedByProcess", serde_json::json!(1)),
+            ("schemaVersion", serde_json::json!(3)),
+        ] {
+            let mut invalid = encoded.clone();
+            invalid[field] = value;
+            assert!(read_back(&invalid).is_err(), "{field}: {}", invalid[field]);
+        }
+        let mut neither = encoded.clone();
+        neither.as_object_mut().unwrap().remove("claudeHook");
+        assert!(read_back(&neither).is_err());
+    }
+
+    #[test]
+    fn the_broker_names_the_conversation_a_completed_report_named() {
+        let encode = |response: ManagedAgentStateReportBrokerResponse| {
+            let encoded = serde_json::to_value(&response).unwrap();
+            assert_eq!(
+                serde_json::from_value::<ManagedAgentStateReportBrokerResponse>(encoded.clone())
+                    .unwrap(),
+                response
+            );
+            encoded
+        };
+        assert_eq!(
+            encode(ManagedAgentStateReportBrokerResponse::completed(
+                AgentStateReportOutcome::Applied,
+                Some("conversation-1".into()),
+            )),
+            serde_json::json!({
+                "state": "completed", "payload": "applied",
+                "reportedConversationId": "conversation-1",
+            })
+        );
+        assert_eq!(
+            encode(ManagedAgentStateReportBrokerResponse::completed(
+                AgentStateReportOutcome::NoOp,
+                None,
+            )),
+            serde_json::json!({ "state": "completed", "payload": "no_op" })
+        );
+        assert_eq!(
+            encode(ManagedAgentStateReportBrokerResponse::refused(
+                "hmux_identity_mismatch",
+                "fixture",
+            )),
+            serde_json::json!({
+                "state": "refused",
+                "payload": { "code": "hmux_identity_mismatch", "message": "fixture" },
+            })
         );
     }
 

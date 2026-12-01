@@ -6,6 +6,7 @@ import {
   createPublicReleaseFixture,
   PUBLIC_CI_JOB_NAMES,
 } from "./fixtures/public-release-cli.mjs";
+import { RELEASE_CARGO_INVENTORY_PATH } from "./lib/release-candidate.mjs";
 
 const script = path.resolve("scripts/release-public.mjs"),
   roots = [];
@@ -261,6 +262,29 @@ test("read-only verification compares the successful run bytes and does not publ
   success(value.run(script, "verify", "v0.2.29"));
   expect(writes(value)).toHaveLength(before);
   expect(value.state().release.draft).toBe(true);
+});
+
+// Release tooling from a later main that renamed one of the tag's crates, as
+// #1161 did after v0.2.87's source was cut.
+function toolingAfterCrateRename(value) {
+  const tooling = path.join(value.root, "later-main");
+  fs.cpSync(path.resolve("scripts/lib"), path.join(tooling, "scripts/lib"), {
+    recursive: true,
+  });
+  fs.copyFileSync(script, path.join(tooling, "scripts/release-public.mjs"));
+  const inventory = path.join(tooling, RELEASE_CARGO_INVENTORY_PATH);
+  const renamed = fs
+    .readFileSync(inventory, "utf8")
+    .replace('"terminal-core-ghostty"', '"terminal-core-ghostty-renamed"');
+  expect(renamed).toContain("terminal-core-ghostty-renamed");
+  fs.writeFileSync(inventory, renamed);
+  return path.join(tooling, "scripts/release-public.mjs");
+}
+
+test("verifies the tag with its own crate inventory after main renamed a crate", () => {
+  const value = fixture();
+  success(stage(value));
+  success(value.run(toolingAfterCrateRename(value), "verify", "v0.2.29"));
 });
 
 const runDownloads = (value) =>

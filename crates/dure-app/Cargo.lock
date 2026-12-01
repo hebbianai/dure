@@ -589,6 +589,7 @@ dependencies = [
  "dure-app-sqlite",
  "dure-git-checkout",
  "dure-provider-adapter",
+ "dure-provider-hooks",
  "dure-provider-profile",
  "dure-session-runtime",
  "futures-util",
@@ -643,6 +644,15 @@ name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
  "dure-app",
+ "hmux-session-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "dure-provider-hooks"
+version = "0.1.0"
+dependencies = [
  "hmux-session-protocol",
  "serde_json",
  "tempfile",

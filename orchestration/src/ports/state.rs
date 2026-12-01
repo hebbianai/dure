@@ -574,12 +574,13 @@ impl StoreState {
             InteractionRecord::Decision { common, state, .. } => {
                 common.revision = next_revision(common.revision)?;
                 *state = DecisionState::Answered {
-                    receipt: AnswerRecord {
+                    receipt: Box::new(AnswerRecord {
                         answered_by: request.answered_by.clone(),
                         answer: request.answer,
                         answered_at_ms: request.answered_at_ms,
                         idempotency_key: request.idempotency_key.clone(),
-                    },
+                        sender: request.sender.clone(),
+                    }),
                 };
                 common.clone()
             }

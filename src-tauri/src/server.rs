@@ -1293,6 +1293,7 @@ fn apply_claude_hook_report(app: &AppHandle, report: managed_claude::ClaudeHookR
         let state = app.state::<crate::AppState>();
         Arc::clone(&state.hmux)
     };
+    let session_id = report.host_request.session_id.clone();
     match hmux.report_claude_agent_state(
         app,
         report.host_request,
@@ -1303,7 +1304,9 @@ fn apply_claude_hook_report(app: &AppHandle, report: managed_claude::ClaudeHookR
             // dev 관측성 — 훅 ingress가 Host까지 닿았는지 콘솔로 확인 가능.
             #[cfg(debug_assertions)]
             eprintln!("managed Claude hook applied: outcome={}", _receipt.outcome);
-            emit_claude_activity_projection(app, &report.presentation);
+            if let Some(prompt) = report.prompt {
+                emit_claude_prompt_activity(app, &session_id, &prompt);
+            }
         }
         Err(failure) => eprintln!(
             "managed Claude hook report was not applied: {}: {}",
@@ -1785,12 +1788,8 @@ fn normalize_claude_hook_report_with(
     managed_claude::normalize_hook_report(input, header)
 }
 
-fn emit_claude_activity_projection(app: &AppHandle, presentation: &Value) {
-    if presentation.get("event").and_then(Value::as_str) != Some("UserPromptSubmit")
-        || presentation.get("text").and_then(Value::as_str).is_none()
-    {
-        return;
-    }
+/// The prompt a person submitted, for the pane's activity line.
+fn emit_claude_prompt_activity(app: &AppHandle, session_id: &str, prompt: &str) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -1802,7 +1801,7 @@ fn emit_claude_activity_projection(app: &AppHandle, presentation: &Value) {
         serde_json::json!({
             "reqId": req_id,
             "action": "activity",
-            "params": presentation,
+            "params": { "sessionId": session_id, "provider": "claude", "text": prompt },
         }),
     );
 }
@@ -2378,13 +2377,14 @@ mod tests {
             })
             .unwrap()
             .expect("activity report");
-            assert_eq!(report.presentation["sessionId"], "managed-1", "{label}");
-            assert!(
-                report.presentation.get("conversationId").is_none(),
-                "{label} must not project a conversation id"
-            );
+            assert_eq!(report.host_request.session_id, "managed-1", "{label}");
             assert_eq!(
-                report.presentation["sessionFence"]["terminalEpoch"], "terminal-1",
+                report
+                    .host_request
+                    .expected_session_fence
+                    .unwrap()
+                    .terminal_epoch,
+                "terminal-1",
                 "{label}"
             );
             assert!(
@@ -2413,24 +2413,18 @@ mod tests {
         .unwrap()
         .expect("activity report");
 
-        assert_eq!(report.presentation["sessionId"], "managed-1");
-        assert_eq!(report.presentation["state"], "waiting");
+        assert_eq!(report.host_request.session_id, "managed-1");
         assert_eq!(
-            report.presentation["conversationId"],
-            "claude-conversation-1"
+            report.host_request.workspace_id.as_deref(),
+            Some("workspace-1")
         );
-        assert_eq!(
-            report.presentation["sessionFence"]["workspaceId"],
-            "workspace-1"
-        );
-        assert_eq!(report.presentation["terminalEvents"], true);
         assert_eq!(
             report.host_request.activity,
-            crate::hmux::ReportedAgentActivity::Waiting
+            hmux_client::AgentRuntimeActivity::Waiting
         );
         assert_eq!(
             report.host_request.attention,
-            crate::hmux::ReportedAgentAttention::None
+            hmux_client::AgentRuntimeAttention::None
         );
         assert!(!report.host_request.turn_completed);
         assert_eq!(report.host_request.turn_completion_id, None);
@@ -2466,8 +2460,8 @@ mod tests {
             (
                 "UserPromptSubmit",
                 None,
-                crate::hmux::ReportedAgentActivity::Working,
-                crate::hmux::ReportedAgentAttention::None,
+                hmux_client::AgentRuntimeActivity::Working,
+                hmux_client::AgentRuntimeAttention::None,
                 false,
                 Some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
             ),
@@ -2478,24 +2472,24 @@ mod tests {
             (
                 "PreToolUse",
                 None,
-                crate::hmux::ReportedAgentActivity::Working,
-                crate::hmux::ReportedAgentAttention::None,
+                hmux_client::AgentRuntimeActivity::Working,
+                hmux_client::AgentRuntimeAttention::None,
                 false,
                 Some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
             ),
             (
                 "Notification",
                 Some("permission_prompt"),
-                crate::hmux::ReportedAgentActivity::Waiting,
-                crate::hmux::ReportedAgentAttention::ApprovalRequired,
+                hmux_client::AgentRuntimeActivity::Waiting,
+                hmux_client::AgentRuntimeAttention::ApprovalRequired,
                 false,
                 None,
             ),
             (
                 "Stop",
                 None,
-                crate::hmux::ReportedAgentActivity::Waiting,
-                crate::hmux::ReportedAgentAttention::None,
+                hmux_client::AgentRuntimeActivity::Waiting,
+                hmux_client::AgentRuntimeAttention::None,
                 true,
                 None,
             ),
@@ -2722,8 +2716,8 @@ mod tests {
             managed_claude::ClaudeHookReport::host_session,
             move |report: managed_claude::ClaudeHookReport| {
                 released.lock().unwrap().recv().unwrap();
-                let event = report.presentation["event"].as_str().map(str::to_owned);
-                applied.lock().unwrap().send(event).unwrap();
+                let completed = report.host_request.turn_completion_id;
+                applied.lock().unwrap().send(completed).unwrap();
             },
         );
         let serving = std::thread::spawn(move || {
@@ -2769,7 +2763,7 @@ mod tests {
         release.send(()).unwrap();
         assert_eq!(
             reached_host.recv_timeout(Duration::from_secs(5)).unwrap(),
-            Some("Stop".to_owned())
+            Some("fixture-prompt-0001".to_owned())
         );
     }
 
