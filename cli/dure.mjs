@@ -4417,25 +4417,6 @@ Backend reads return the dure.sessions.read envelope, including exact sessionId 
 --follow redraws text and cannot be combined with --json.
 Reads do not send input, start a session or change focus. Use --workspace to disambiguate exact session IDs.`;
 
-const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
-
-Usage:
-  dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]
-
-Options:
-  -n N              Show the last N messages (default 20)
-  --all             Show the complete conversation history
-  --workspace ID    Select an agent by workspace ID when multiple agents share the same name
-  --backend ID      Use a specific backend profile
-  --json            Output structured JSON instead of formatted text
-
-The transcript includes conversation turns, agent responses, and tool calls. A chat
-session that did not end cleanly shows as "Session ended" with its exit status or the
-reason Dure ended it. A message the agent has received but not taken up yet, because
-it is still busy with work of its own, shows as queued ("held": true with --json).
---workspace helps disambiguate when multiple alive sessions use the same agent name.
-Backend transcripts use the agent's backend profile unless --backend is specified.`;
-
 const WORKFLOW_HELP = `dure workflow — delegated workflow control
 
 Usage:
@@ -4680,6 +4661,7 @@ async function main() {
     return;
   }
   if ((cmd === "help" && rest[0] === "transcript") || (cmd === "transcript" && (optionEnd < 0 ? rest : rest.slice(0, optionEnd)).some((arg) => arg === "--help" || arg === "-h"))) {
+    const { TRANSCRIPT_HELP } = await import("./lib/agent-transcript-command.mjs");
     process.stdout.write(`${TRANSCRIPT_HELP}\n`);
     return;
   }
