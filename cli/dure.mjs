@@ -4431,7 +4431,8 @@ Options:
 
 The transcript includes conversation turns, agent responses, and tool calls. A chat
 session that did not end cleanly shows as "Session ended" with its exit status or the
-reason Dure ended it.
+reason Dure ended it. A message the agent has received but not taken up yet, because
+it is still busy with work of its own, shows as queued ("held": true with --json).
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
 Backend transcripts use the agent's backend profile unless --backend is specified.`;
 

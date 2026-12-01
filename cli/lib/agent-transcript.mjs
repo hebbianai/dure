@@ -1,4 +1,5 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -72,6 +73,35 @@ function sameBinding(left, right) {
   );
 }
 
+function entryId(epoch, sequence) {
+  return `row:${epoch}:${sequence}`;
+}
+
+/** The running turn a page names, or null. */
+function activeTurn(value) {
+  if (value === null) return null;
+  if (!record(value) || !isDureDomainIdV1(value.turnId) || !isDureDomainIdV1(value.clientMessageId)) {
+    fail("agent_transcript_response_invalid", "The transcript's running turn is invalid.");
+  }
+  return { turnId: value.turnId, clientMessageId: value.clientMessageId };
+}
+
+/** Marks each person's message its agent holds without having taken it up
+ * (`waitingPrompts`). `rows` are every row read, which end at the newest one,
+ * and `turn` is the newest page's running turn. */
+function markHeldPrompts(entries, rows, turn, epoch) {
+  const waiting = waitingPrompts({ rows, activeTurn: turn });
+  if (waiting.size === 0) return entries;
+  const held = new Set(
+    rows.flatMap(({ cursor, item }) =>
+      item.body.type === "message" && item.body.role === "user" && waiting.has(item.clientMessageId)
+        ? [entryId(epoch, cursor.sequence)]
+        : [],
+    ),
+  );
+  return entries.map((entry) => (held.has(entry.id) ? { ...entry, held: true } : entry));
+}
+
 function transcriptEntry(row, epoch) {
   if (
     !record(row) ||
@@ -86,7 +116,7 @@ function transcriptEntry(row, epoch) {
     fail("agent_transcript_response_invalid", "A transcript row is invalid.");
   }
   const base = {
-    id: `row:${epoch}:${row.cursor.sequence}`,
+    id: entryId(epoch, row.cursor.sequence),
     createdAtMs: row.item.createdAtMs,
   };
   const body = row.item.body;
@@ -296,6 +326,8 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
     .filter((entry) => entry !== null);
   return {
     binding: parsedBinding,
+    rows: page.rows,
+    activeTurn: activeTurn(page.activeTurn),
     entries,
     liveEntries,
     hasMore: page.hasMore,
@@ -540,8 +572,10 @@ export async function collectAgentTranscript({
     limit: PAGE_ROWS,
   };
   let transcriptBinding;
+  let turn = null;
   let liveEntries = [];
   let entries = [];
+  let rows = [];
 
   for (let pageNumber = 0; pageNumber < MAX_PAGES; pageNumber += 1) {
     const page = parsePage(await readPage(request), request, transcriptBinding, {
@@ -549,8 +583,12 @@ export async function collectAgentTranscript({
       providerId,
     });
     transcriptBinding ??= page.binding;
-    if (request.direction === "tail") liveEntries = page.liveEntries;
+    if (request.direction === "tail") {
+      liveEntries = page.liveEntries;
+      turn = page.activeTurn;
+    }
     entries = [...page.entries, ...entries];
+    rows = [...page.rows, ...rows];
     if (entryLimit === null && entries.length + liveEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
       fail(
         "agent_transcript_entry_limit",
@@ -559,7 +597,10 @@ export async function collectAgentTranscript({
     }
     const selectedCount = entries.length + liveEntries.length;
     if (!page.hasMore || (entryLimit !== null && selectedCount >= entryLimit)) {
-      const selected = [...entries, ...liveEntries];
+      const selected = [
+        ...markHeldPrompts(entries, rows, turn, transcriptBinding.timelineEpoch),
+        ...liveEntries,
+      ];
       return transcriptResult(
         { ...transcriptBinding, source: { kind: "canonical_timeline" } },
         selected,
@@ -604,7 +645,9 @@ function indentedJson(value) {
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
-      return `## ${entry.role === "user" ? "User" : "Assistant"}\n\n${entry.text}`;
+      return `## ${entry.role === "user" ? "User" : "Assistant"}${
+        entry.held ? " (queued: the agent has not taken it up yet)" : ""
+      }\n\n${entry.text}`;
     case "goal_continuation":
       return `## Goal continuation\n\n${entry.text}`;
     case "pending_answer":

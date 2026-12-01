@@ -52,7 +52,6 @@ import {
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { presentUserMessage } from "@/lib/agents/chat/messageImages";
-import { observedWaitingPrompts } from "@/lib/agents/chat/observedRuntimeFacts";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -63,6 +62,7 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
+import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 
 /** Marks input that arrived through `dure send`, apart from what the person
  * typed. The header is in-band text, so this is a reading aid, not proof of
@@ -527,14 +527,14 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
 	shimmerTarget,
-	waitingPrompts,
+	heldPrompts,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 	/** The running turn's prompts its agent has not taken up yet
-	 * (`observedWaitingPrompts`). */
-	waitingPrompts: ReadonlySet<string>;
+	 * (`waitingPrompts`). */
+	heldPrompts: ReadonlySet<string>;
 }) {
 	const { segment, turn, closesTurn, gap } = item;
 	return (
@@ -567,7 +567,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 					}
 					queued={
 						isUserMessageRow(segment.row) &&
-						waitingPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
+						heldPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
 					}
 				/>
 			)}
@@ -598,9 +598,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 		[page.rows],
 	);
 	const transcript = useMemo(() => projectAgentChatTranscript(rows), [rows]);
-	const waitingPrompts = useMemo(
-		() =>
-			observedWaitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
+	const heldPrompts = useMemo(
+		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
 		[page.rows, page.activeTurn],
 	);
 	const shimmerTurnId = shimmerTurn?.turnId;
@@ -628,11 +627,11 @@ export const TranscriptContents = memo(function TranscriptContents({
 						item={item}
 						lastUserKey={lastUserKey}
 						shimmerTarget={activeTurnRunningTool}
-						waitingPrompts={waitingPrompts}
+						heldPrompts={heldPrompts}
 					/>
 				),
 			})),
-		[transcript, lastUserKey, activeTurnRunningTool, waitingPrompts],
+		[transcript, lastUserKey, activeTurnRunningTool, heldPrompts],
 	);
 	const items: ChatTimelineContent[] = [];
 	let header: ReactNode;
@@ -719,7 +718,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 					    message says so and nothing here claims a response. */}
 					{shimmerTurn &&
 						activeTurnRunningTool === null &&
-						!waitingPrompts.has(shimmerTurn.clientMessageId) && (
+						!heldPrompts.has(shimmerTurn.clientMessageId) && (
 							<span className="chat-shimmer">{t("agents.chat.streaming")}</span>
 						)}
 					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
