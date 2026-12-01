@@ -3716,6 +3716,30 @@ fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
         };
         assert_eq!(target.limit_hold_until_unix_ms, 1_900_000_000_000);
         assert!(!target.accepts_input_while_working);
+        let held = target
+            .held_messages
+            .expect("an agent message carries the messages its sender counted");
+        assert_eq!(held.count, 4);
+        assert_eq!(held.senders.len(), 3);
+        assert!(matches!(
+            &held.senders[0].sender,
+            Some(terminal_state_protocol::held_messages_sender::Sender::AgentId(agent))
+                if agent == "agent-lead"
+        ));
+        assert_eq!(held.senders[0].messages, 2);
+        assert!(
+            held.senders[1].sender.is_none(),
+            "an unknown sender names none"
+        );
+        assert_eq!(held.senders[1].messages, 1);
+        assert!(
+            matches!(
+                held.senders[2].sender,
+                Some(terminal_state_protocol::held_messages_sender::Sender::DecisionAnswer(_))
+            ),
+            "answers are their own kind on the wire"
+        );
+        assert_eq!(held.senders[2].messages, 1);
         write_opaque_payload(
             &mut host,
             &encode_record(
@@ -3744,6 +3768,29 @@ fn an_agent_message_declares_itself_and_names_a_hold_at_a_provider_limit() {
             "read your inbox".into(),
             &expected,
             Some(1_900_000_000_000),
+            Some(&crate::HeldMessages {
+                count: 4,
+                senders: vec![
+                    crate::HeldMessageSender {
+                        agent_id: Some("agent-lead".into()),
+                        label: None,
+                        decision_answer: false,
+                        messages: 2,
+                    },
+                    crate::HeldMessageSender {
+                        agent_id: None,
+                        label: None,
+                        decision_answer: false,
+                        messages: 1,
+                    },
+                    crate::HeldMessageSender {
+                        agent_id: None,
+                        label: None,
+                        decision_answer: true,
+                        messages: 1,
+                    },
+                ],
+            }),
             Duration::from_secs(1),
         )
         .unwrap_err();

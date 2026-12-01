@@ -391,6 +391,7 @@ mod tests {
                 expected_conversation_id: "conversation-1".into(),
                 accepts_input_while_working: true,
                 limit_hold_until_unix_ms: 0,
+                held_messages: None,
             },
         ));
         let mut legacy = permissions(false);

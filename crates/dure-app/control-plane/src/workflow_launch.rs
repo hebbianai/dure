@@ -1293,10 +1293,12 @@ fn deliver_agent_prompt(
         WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
             limit_resets_at_ms,
+            held_messages,
         } => surface.send_existing_agent_message_confirmed(
             request.handoff.clone(),
             &expected_conversation(request, provider_conversation_id)?,
             limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
+            held_messages.as_ref().map(hmux_held_messages).as_ref(),
             PROMPT_DELIVERY_TIMEOUT,
         ),
     };
@@ -1314,6 +1316,24 @@ fn deliver_agent_prompt(
         });
     let _ = surface.detach();
     result
+}
+
+/// The Host's form of the distinct messages a wake counted behind the
+/// worker's prompt.
+fn hmux_held_messages(held: &dure_app::HeldMessagesV1) -> hmux_client::HeldMessages {
+    hmux_client::HeldMessages {
+        count: held.count,
+        senders: held
+            .senders
+            .iter()
+            .map(|sender| hmux_client::HeldMessageSender {
+                agent_id: sender.agent_id.clone(),
+                label: sender.label.clone(),
+                decision_answer: sender.decision_answer,
+                messages: sender.messages,
+            })
+            .collect(),
+    }
 }
 
 fn expected_conversation(
