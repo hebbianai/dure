@@ -378,9 +378,13 @@ How the packages are made:
    `usr/lib/Dure/resources/dure-cli`; the smoke requires the app to install
    that CLI and start its backend. Ubuntu 22.04 sets the glibc 2.35 floor.
    None of these jobs receive credentials.
-2. `linux-sign` runs on the same runner as `build`, in the `macos-release`
-   environment. That is the `dure-release` signing host unless the dispatch
-   selects `macos_runner=github-hosted`. It builds nothing. It downloads both
+2. `linux-sign` runs in the `macos-release` environment. On the self-hosted
+   group it runs on the `dure-release` signing host, like `build`, so the
+   updater key reaches no other machine. With `macos_runner=github-hosted` it
+   runs on a hosted `ubuntu-24.04` VM: signing needs no macOS, and that VM is as
+   disposable as the hosted macOS VM that already receives the key for the
+   build, without queueing for another hosted macOS runner (#836). It builds
+   nothing. It downloads both
    architectures' packages in parallel within 10 minutes, retrying once (a
    stalled download once used the job's whole two hours, #836). The download
    action checks each archive's digest, and signing refuses anything but this

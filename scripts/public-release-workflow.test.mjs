@@ -189,8 +189,10 @@ test("public PR checks remain on hosted runners with no signing secrets", () => 
     expect(JSON.stringify(job)).not.toContain("secrets.");
   }
   for (const name of SIGNING_RUNNER_JOBS) {
+    // Linux signing needs no macOS; the source job picks its runner too.
+    const output = name === "linux-sign" ? "linux_signing_runner" : "macos_runner";
     expect(workflow.jobs[name]["runs-on"]).toBe(
-      "${{ fromJSON(needs.source.outputs.macos_runner) }}",
+      `\${{ fromJSON(needs.source.outputs.${output}) }}`,
     );
     expect(workflow.jobs[name].needs).toContain("source");
     expect(workflow.jobs[name].environment).toBe("macos-release");
@@ -207,6 +209,9 @@ test("a dispatch keeps the restricted self-hosted group unless it opts into the 
   expect(workflow.jobs.source.outputs.macos_runner).toBe(
     "${{ steps.runner.outputs.labels }}",
   );
+  expect(workflow.jobs.source.outputs.linux_signing_runner).toBe(
+    "${{ steps.runner.outputs.linux_signing_labels }}",
+  );
   const selection = workflow.jobs.source.steps.find((step) => step.id === "runner");
   expect(selection.env).toEqual({ MACOS_RUNNER: "${{ inputs.macos_runner }}" });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-runner-"));
@@ -219,16 +224,24 @@ test("a dispatch keeps the restricted self-hosted group unless it opts into the 
         GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: summary,
       });
-      const labels = fs.existsSync(output)
-        ? fs.readFileSync(output, "utf8").trim().replace(/^labels=/, "")
+      const outputs = fs.existsSync(output)
+        ? Object.fromEntries(
+            fs.readFileSync(output, "utf8").trim().split("\n").map((line) => {
+              const [name, ...value] = line.split("=");
+              return [name, JSON.parse(value.join("="))];
+            }),
+          )
         : null;
-      return { status: result.status, labels: labels && JSON.parse(labels) };
+      return { status: result.status, labels: outputs?.labels ?? null, linuxSigning: outputs?.linux_signing_labels ?? null };
     };
-    expect(select("github-hosted")).toEqual({ status: 0, labels: "macos-15" });
-    expect(select("self-hosted")).toEqual({ status: 0, labels: SELF_HOSTED_RUNNER });
+    // A hosted release signs its Linux packages on a hosted Linux VM instead of
+    // queueing for another hosted macOS runner; the self-hosted group keeps the
+    // updater key on its signing host.
+    expect(select("github-hosted")).toEqual({ status: 0, labels: "macos-15", linuxSigning: "ubuntu-24.04" });
+    expect(select("self-hosted")).toEqual({ status: 0, labels: SELF_HOSTED_RUNNER, linuxSigning: SELF_HOSTED_RUNNER });
     // A dispatch that predates the input, or omits it, selects the same group.
-    expect(select("")).toEqual({ status: 0, labels: SELF_HOSTED_RUNNER });
-    expect(select("ubuntu-24.04")).toMatchObject({ status: 1, labels: null });
+    expect(select("")).toEqual({ status: 0, labels: SELF_HOSTED_RUNNER, linuxSigning: SELF_HOSTED_RUNNER });
+    expect(select("ubuntu-24.04")).toMatchObject({ status: 1, labels: null, linuxSigning: null });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -771,7 +784,7 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
 test("only the protected Linux signing step receives the updater key, and nothing else", () => {
   const job = workflow.jobs["linux-sign"];
   expect(job.needs).toEqual(["source", "version", "linux-packages"]);
-  expect(job["runs-on"]).toEqual(workflow.jobs.build["runs-on"]);
+  expect(job["runs-on"]).toBe("${{ fromJSON(needs.source.outputs.linux_signing_runner) }}");
   expect(job.environment).toBe("macos-release");
   const signing = job.steps.find((step) => step.name === "Sign the Linux packages");
   expect(signing.env).toEqual({

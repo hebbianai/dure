@@ -47,12 +47,13 @@ export function isReleaseRunJob(name) {
   return RELEASE_RUN_JOBS.includes(name) || name.startsWith(LINUX_PACKAGE_JOB_PREFIX);
 }
 
+/** Whether a ref name has the shape of a release tag, such as v0.2.84. */
+export function isReleaseTag(tag) {
+  return /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) && tag.trim() === tag;
+}
+
 export function releaseVersion(tag) {
-  if (
-    !/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) ||
-    tag.trim() !== tag
-  )
-    throw new Error("release_tag_invalid");
+  if (!isReleaseTag(tag)) throw new Error("release_tag_invalid");
   const version = tag.slice(1);
   const parts = parseVersion(version);
   if (!parts.every(Number.isSafeInteger))
