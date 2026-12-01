@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { PointerKind } from "@/contracts/terminalStateProtocol";
+import {
+	DraftResolution,
+	PointerKind,
+} from "@/contracts/terminalStateProtocol";
 import { decodeTerminalStateRecord } from "../protocol/terminalStateProtocol";
 import {
+	encodeTerminalDraftResolutionIntent,
 	encodeTerminalKeyIntent,
 	encodeTerminalPasteIntent,
 	encodeTerminalPointerIntent,
@@ -60,6 +64,23 @@ describe("structured terminal input intents", () => {
 			case: "key",
 			value: { key: "Enter", code: "Enter" },
 		});
+	});
+
+	it("fences the person's Send or Clear on the draft revision they saw", () => {
+		for (const [resolution, expected] of [
+			["submit", DraftResolution.SUBMIT],
+			["clear", DraftResolution.CLEAR],
+		] as const) {
+			const decoded = decodeTerminalStateRecord(
+				encodeTerminalDraftResolutionIntent(9n, fence, 12n, resolution),
+			);
+			expect(decoded.metadata.recordId).toBe(9n);
+			if (decoded.record.body.case !== "inputIntent") throw new Error("input");
+			expect(decoded.record.body.value.intent).toMatchObject({
+				case: "draftResolution",
+				value: { expectedDraftRevision: 12n, resolution: expected },
+			});
+		}
 	});
 
 	it("keeps paste semantic and leaves bracketed mode to the Host", () => {

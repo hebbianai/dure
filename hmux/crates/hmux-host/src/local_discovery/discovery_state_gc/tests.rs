@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 use crate::local_discovery::PresentationCheckpointSource;
 use crate::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryManifest, ExitedManifest, HostLifetimeIdentity,
@@ -10,12 +10,12 @@ use crate::local_protocol::{
     Exit, ProcessProof, ProtocolVersion, RuntimeContext, SessionFence, VersionRange,
 };
 use crate::provider_epoch::{ExitTombstone, ProviderExitKind};
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 use crate::terminal_replay::{
     TERMINAL_COLD_HISTORY_CHECKPOINT_SCHEMA_VERSION, TerminalCheckpoint,
     TerminalCheckpointEncoding, TerminalColdHistoryCheckpoint,
 };
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 use fs2::FileExt;
 use std::io::Write;
 use tempfile::TempDir;
@@ -418,7 +418,7 @@ fn deferred_registration_sweep_preserves_a_replaced_quarantine_directory() {
     assert!(retained.is_dir());
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 fn create_cold_history_directory(root: &DiscoveryRoot, namespace: &str, store_id: &str) -> PathBuf {
     let history_root = root.path().join(COLD_HISTORY_DIRECTORY_NAME);
     private_storage::create_directory(&history_root).unwrap();
@@ -430,7 +430,7 @@ fn create_cold_history_directory(root: &DiscoveryRoot, namespace: &str, store_id
     path
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 fn prepare_cold_sweep(root: &DiscoveryRoot) -> DiscoveryGcSweep {
     let plan = root
         .plan_registration_garbage(&immediate_policy(), |_| DiscoveryGcProcessStatus::Unknown)
@@ -447,7 +447,7 @@ fn prepare_cold_sweep(root: &DiscoveryRoot) -> DiscoveryGcSweep {
         .unwrap()
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn cold_history_deletion_waits_for_unlocked_sweep() {
     let temp = TempDir::new().unwrap();
@@ -479,7 +479,7 @@ fn cold_history_deletion_waits_for_unlocked_sweep() {
     drop(shared);
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn pending_cold_sweep_retains_its_archive_lease_against_another_collector() {
     let temp = TempDir::new().unwrap();
@@ -495,7 +495,7 @@ fn pending_cold_sweep_retains_its_archive_lease_against_another_collector() {
     assert!(!quarantine.exists());
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn deferred_cold_sweep_preserves_a_replaced_quarantine_directory() {
     let temp = TempDir::new().unwrap();
@@ -513,7 +513,7 @@ fn deferred_cold_sweep_preserves_a_replaced_quarantine_directory() {
     assert!(retained.is_dir());
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn cold_residue_without_a_lease_is_read_only_in_preview_and_recoverable_in_apply() {
     let temp = TempDir::new().unwrap();
@@ -545,7 +545,7 @@ fn cold_residue_without_a_lease_is_read_only_in_preview_and_recoverable_in_apply
     assert!(!quarantine.exists());
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn cold_quarantine_requires_exact_identity_and_durable_rename_before_sweep() {
     let temp = TempDir::new().unwrap();
@@ -609,7 +609,7 @@ fn cold_quarantine_requires_exact_identity_and_durable_rename_before_sweep() {
     assert!(retained.exists());
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn incomplete_cold_archive_census_does_not_detach_earlier_candidates() {
     let temp = TempDir::new().unwrap();
@@ -635,7 +635,7 @@ fn incomplete_cold_archive_census_does_not_detach_earlier_candidates() {
     assert!(second.exists());
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn cold_history_gc_gives_each_complete_census_its_own_scan_budget() {
     let temp = TempDir::new().unwrap();
@@ -669,7 +669,7 @@ fn cold_history_gc_gives_each_complete_census_its_own_scan_budget() {
     assert!(report.scanned_entries > policy.max_scan_entries);
 }
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 #[test]
 fn cold_history_gc_preserves_checkpoint_references_and_busy_leases() {
     let temp = TempDir::new().unwrap();

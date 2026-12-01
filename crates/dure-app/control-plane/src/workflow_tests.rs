@@ -8612,6 +8612,16 @@ async fn exact_existing_session_persists_then_wakes_once_without_replaying_messa
         WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id: "coordinator-conversation".into(),
             limit_resets_at_ms: None,
+            // The one message waits, from no recorded sender.
+            held_messages: Some(dure_app::HeldMessagesV1 {
+                count: 1,
+                senders: vec![dure_app::HeldMessagesSenderV1 {
+                    agent_id: None,
+                    label: None,
+                    decision_answer: false,
+                    messages: 1,
+                }],
+            }),
         }
     );
     assert_eq!(

@@ -9,6 +9,8 @@ import {
 	CellStyleSchema,
 	CursorShape,
 	CursorStateSchema,
+	DraftResolution,
+	DraftResolutionInputIntentSchema,
 	ExistingConversationPromptTargetSchema,
 	FreshAgentPromptTargetSchema,
 	GraphemeSchema,
@@ -16,6 +18,8 @@ import {
 	InputModesSchema,
 	InputOutputTimingSchema,
 	InputReceiptSchema,
+	InputRefusalReason,
+	InputRefusedSchema,
 	InputWrittenToPtySchema,
 	MouseEncoding,
 	MouseTrackingMode,
@@ -331,6 +335,65 @@ describe("TerminalSurface binary protocol", () => {
 		});
 
 		expect(() => encodeTerminalStateRecord(2n, input)).not.toThrow();
+	});
+
+	it("carries the person's draft resolution and its draft-changed refusal", () => {
+		const intent = (revision: bigint, resolution: DraftResolution) =>
+			create(TerminalStateRecordSchema, {
+				schemaMinor: 4,
+				terminalEpoch: "draft",
+				throughOutputSeq: 0n,
+				stateRevision: 1n,
+				body: {
+					case: "inputIntent",
+					value: create(InputIntentSchema, {
+						intent: {
+							case: "draftResolution",
+							value: create(DraftResolutionInputIntentSchema, {
+								expectedDraftRevision: revision,
+								resolution,
+							}),
+						},
+					}),
+				},
+			});
+		expect(() =>
+			encodeTerminalStateRecord(3n, intent(7n, DraftResolution.CLEAR)),
+		).not.toThrow();
+		expect(() =>
+			encodeTerminalStateRecord(3n, intent(0n, DraftResolution.SUBMIT)),
+		).toThrow(/draft resolution revision must be nonzero/);
+		expect(() =>
+			encodeTerminalStateRecord(3n, intent(7n, DraftResolution.UNSPECIFIED)),
+		).toThrow(/draft resolution is unspecified or unknown/);
+
+		const refused = create(TerminalStateRecordSchema, {
+			schemaMinor: 4,
+			terminalEpoch: "draft",
+			throughOutputSeq: 0n,
+			stateRevision: 1n,
+			body: {
+				case: "inputReceipt",
+				value: create(InputReceiptSchema, {
+					inReplyToRecordId: 3n,
+					outcome: {
+						case: "refused",
+						value: create(InputRefusedSchema, {
+							reason: InputRefusalReason.DRAFT_CHANGED,
+						}),
+					},
+				}),
+			},
+		});
+		const decoded = decodeTerminalStateRecord(
+			encodeTerminalStateRecord(3n, refused),
+		).record;
+		expect(
+			decoded.body.case === "inputReceipt" &&
+				decoded.body.value.outcome.case === "refused"
+				? decoded.body.value.outcome.value.reason
+				: undefined,
+		).toBe(InputRefusalReason.DRAFT_CHANGED);
 	});
 
 	it("preserves exact input write baselines within the receipt high-water", () => {

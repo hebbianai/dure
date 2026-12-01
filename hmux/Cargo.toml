@@ -8,17 +8,17 @@ members = [
     "crates/hmux-runtime-contract",
     "crates/hmux-session-protocol",
     "crates/hmux-ssh-transport",
-    "crates/terminal-core-ghostty-proof",
+    "crates/terminal-core-ghostty",
     "crates/terminal-state-protocol",
     "xtask/terminal-state-protocol-codegen",
 ]
 resolver = "2"
 
-[profile.dev.package.terminal-core-ghostty-proof]
+[profile.dev.package.terminal-core-ghostty]
 opt-level = 2
 
 [workspace.package]
-version = "0.2.86"
+version = "0.2.87"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"

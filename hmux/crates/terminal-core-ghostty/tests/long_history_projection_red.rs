@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use terminal_core_ghostty_proof::{Core, NativeHistoryAnchor, NativeHistoryArchive};
+use terminal_core_ghostty::{Core, NativeHistoryAnchor, NativeHistoryArchive};
 
 const COLUMNS: u16 = 80;
 const VIEWPORT_ROWS: u16 = 24;

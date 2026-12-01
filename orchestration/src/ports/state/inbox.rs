@@ -7,7 +7,8 @@ use crate::domain::{DeliveryReceiptId, InteractionId, SenderSelector, WakeEffect
 
 /// The sender of the Message each Event opened, looked up once per pass.
 /// Events that opened no Message, and Messages without a recorded sender,
-/// have an unknown sender.
+/// have an unknown sender. A decision answer is counted as an answer
+/// instead (`InboxBacklog::held_answers`).
 pub(super) struct Senders<'a> {
     index: RecordIndex<'a>,
     interactions: BTreeMap<&'a InteractionId, &'a InteractionRecord>,
@@ -49,6 +50,19 @@ impl StoreState {
     /// endpoint, and not acknowledged. Other Events, such as the Run's own
     /// creation, carry no message and are left out.
     fn backlog_of(&self, senders: &Senders<'_>, delivery_index: usize) -> Vec<usize> {
+        self.recipient_deliveries(senders, delivery_index, |kind| {
+            matches!(kind, EventKind::InteractionOpened { .. })
+        })
+    }
+
+    /// The unacknowledged deliveries to `delivery_index`'s recipient, on the
+    /// same Dispatch, whose Event is of a `kind` asked for.
+    fn recipient_deliveries(
+        &self,
+        senders: &Senders<'_>,
+        delivery_index: usize,
+        kind: impl Fn(&EventKind) -> bool,
+    ) -> Vec<usize> {
         let own = &self.deliveries[delivery_index];
         let Some(target) = senders
             .event(own.receipt.event_cursor)
@@ -66,13 +80,22 @@ impl StoreState {
                     && entry.receipt.endpoint == own.receipt.endpoint
                     && senders
                         .event(entry.receipt.event_cursor)
-                        .is_some_and(|event| {
-                            &event.target == target
-                                && matches!(event.kind, EventKind::InteractionOpened { .. })
-                        })
+                        .is_some_and(|event| &event.target == target && kind(&event.kind))
             })
             .map(|(index, _)| index)
             .collect()
+    }
+
+    /// Whether a newer turn is what `index`'s wake waits for: held, and not
+    /// left to a newer repeat or replacement.
+    fn wake_held(&self, index: usize) -> bool {
+        self.deliveries[index]
+            .receipt
+            .wake
+            .as_ref()
+            .is_some_and(|wake| {
+                wake.state == DeliveryWakeState::QueuedUntilNextTurn && !wake.superseded()
+            })
     }
 
     pub(super) fn inbox_backlog(&self, delivery_index: usize) -> InboxBacklog {
@@ -82,32 +105,33 @@ impl StoreState {
             .iter()
             .map(|&index| self.deliveries[index].receipt.event_cursor)
             .collect();
-        let mut counts = BTreeMap::<SenderSelector, usize>::new();
-        for &cursor in &cursors {
-            *counts.entry(senders.of(cursor)).or_default() += 1;
-        }
-        let mut by_sender: Vec<_> = counts
-            .into_iter()
-            .map(|(sender, messages)| SenderBacklog { sender, messages })
-            .collect();
-        by_sender.sort_by_key(|entry| std::cmp::Reverse(entry.messages));
+        let by_sender = count_by_sender(cursors.iter().map(|&cursor| senders.of(cursor)));
         // The oldest delivery whose wake is held, or the one being claimed:
         // the same set whichever of them is being claimed.
         let named = backlog
             .iter()
             .copied()
-            .filter(|&index| {
-                self.deliveries[index]
-                    .receipt
-                    .wake
-                    .as_ref()
-                    .is_some_and(|wake| {
-                        wake.state == DeliveryWakeState::QueuedUntilNextTurn && !wake.superseded()
-                    })
-            })
+            .filter(|&index| self.wake_held(index))
             .chain([delivery_index])
             .min_by_key(|&index| self.deliveries[index].receipt.event_cursor)
             .unwrap_or(delivery_index);
+        // Everything whose wake waits behind the prompt, whatever its Event:
+        // a decision answer as much as a Message. The claimed delivery counts
+        // once, whatever its Event, since it is the wake being written.
+        let (answers, held): (Vec<usize>, Vec<usize>) = self
+            .recipient_deliveries(&senders, delivery_index, |_| true)
+            .into_iter()
+            .filter(|&index| index != delivery_index && self.wake_held(index))
+            .chain([delivery_index])
+            .partition(|&index| {
+                senders
+                    .event(self.deliveries[index].receipt.event_cursor)
+                    .is_some_and(|event| matches!(event.kind, EventKind::DecisionAnswered { .. }))
+            });
+        let held = count_by_sender(
+            held.iter()
+                .map(|&index| senders.of(self.deliveries[index].receipt.event_cursor)),
+        );
         InboxBacklog {
             messages: cursors.len(),
             oldest_recorded_at_ms: cursors
@@ -123,6 +147,8 @@ impl StoreState {
                 .unwrap_or(self.deliveries[delivery_index].receipt.event_cursor),
             senders: by_sender,
             named: self.deliveries[named].receipt.receipt_id.clone(),
+            held,
+            held_answers: answers.len(),
         }
     }
 
@@ -186,4 +212,19 @@ impl StoreState {
             };
         }
     }
+}
+
+/// How many of `senders` each sender sent, most first; equal counts keep the
+/// senders' order.
+fn count_by_sender(senders: impl Iterator<Item = SenderSelector>) -> Vec<SenderBacklog> {
+    let mut counts = BTreeMap::<SenderSelector, usize>::new();
+    for sender in senders {
+        *counts.entry(sender).or_default() += 1;
+    }
+    let mut by_sender: Vec<_> = counts
+        .into_iter()
+        .map(|(sender, messages)| SenderBacklog { sender, messages })
+        .collect();
+    by_sender.sort_by_key(|entry| std::cmp::Reverse(entry.messages));
+    by_sender
 }

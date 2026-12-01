@@ -1,0 +1,58 @@
+[
+  {
+    "manifestPath": "src-tauri/Cargo.toml",
+    "lockPath": "src-tauri/Cargo.lock",
+    "versionedPackages": [
+      "dure",
+      "hmux-client",
+      "hmux-host",
+      "hmux-local-platform",
+      "hmux-runtime-contract",
+      "hmux-session-protocol",
+      "hmux-ssh-transport",
+      "terminal-state-protocol"
+    ]
+  },
+  {
+    "manifestPath": "hmux/Cargo.toml",
+    "lockPath": "hmux/Cargo.lock",
+    "versionedPackages": [
+      "hmux-cli",
+      "hmux-client",
+      "hmux-host",
+      "hmux-local-platform",
+      "hmux-runtime",
+      "hmux-runtime-contract",
+      "hmux-session-protocol",
+      "hmux-ssh-transport",
+      "terminal-core-ghostty",
+      "terminal-state-protocol",
+      "terminal-state-protocol-codegen"
+    ]
+  },
+  {
+    "manifestPath": "crates/dure-app/Cargo.toml",
+    "lockPath": "crates/dure-app/Cargo.lock",
+    "versionedPackages": [
+      "hmux-client",
+      "hmux-host",
+      "hmux-local-platform",
+      "hmux-runtime-contract",
+      "hmux-session-protocol",
+      "terminal-state-protocol"
+    ]
+  },
+  {
+    "manifestPath": "mobile/src-tauri/Cargo.toml",
+    "lockPath": "mobile/src-tauri/Cargo.lock",
+    "versionedPackages": [
+      "hmux-client",
+      "hmux-host",
+      "hmux-local-platform",
+      "hmux-runtime-contract",
+      "hmux-session-protocol",
+      "hmux-ssh-transport",
+      "terminal-state-protocol"
+    ]
+  }
+]

@@ -137,8 +137,12 @@ git commit -am "chore(release): reconcile versions through v0.2.53"
 The command reads the tag's commit from `hebbianai/dure` and fetches the tag by
 exact name when it is missing locally; a local tag that differs is refused. The
 tag must be a single-parent commit that changes only the nine files' version
-fields. Only those fields are projected onto current `main`; the tag's file
-snapshot is never copied, so newer product changes in the same files survive.
+fields. Its lockfiles are checked against the Cargo crate inventory that the
+tag's own source declares in `scripts/lib/release-cargo-workspaces.json`, so a
+crate renamed on `main` after the release does not invalidate the tag. Only
+those fields are projected onto current `main`, with `main`'s inventory; the
+tag's file snapshot is never copied, so newer product changes in the same files
+survive.
 A downgrade, a dirty checkout or one that changed after planning is refused.
 With `--apply`, Cargo then regenerates each lockfile with
 `cargo metadata --offline` and accepts it with `--locked`; the command stops if
@@ -443,14 +447,16 @@ its 70 minutes are nine sequential release Cargo builds (#836). To measure a
 build change before it enters the release path, dispatch the
 [release build rehearsal](../../.github/workflows/release-build-rehearsal.yml).
 It runs the release's toolchain setup and build command without signing or
-any secret, and builds three times from clean outputs:
+any secret, and builds three times from clean outputs, one job after another:
 - `source_ref` without a compile cache;
 - `cache_ref` (for example the previous release's source) with an empty
-  sccache compile cache;
-- `source_ref` again with that cache.
+  sccache compile cache, which it keeps as a run artifact;
+- `source_ref` again, starting from that artifact.
 
-Its summary compares the times and cache hits. It fails if the two builds of
-`source_ref` staged different bytes, because a cache may only save time:
+It is a measurement, not release work. Each build first waits its hosted macOS
+turn, so main CI and releases go first, also between builds. Its summary
+compares the times and cache hits. It fails if the two builds of `source_ref`
+staged different bytes, because a cache may only save time:
 
 ```sh
 gh workflow run release-build-rehearsal.yml --repo hebbianai/dure --ref main -f cache_ref=<previous release source>

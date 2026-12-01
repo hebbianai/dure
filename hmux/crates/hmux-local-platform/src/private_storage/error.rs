@@ -48,6 +48,27 @@ impl StorageError {
             violation,
         }
     }
+
+    /// An open that met a writer's atomic replacement of the same path. Unix
+    /// sees the entry change identity between the path check and the open;
+    /// Windows can refuse the open with a sharing violation while the rename
+    /// holds the entry.
+    pub(super) fn is_atomic_replacement_open(&self) -> bool {
+        match self {
+            Self::Security {
+                violation: SecurityViolation::ReplacedDuringOpen,
+                ..
+            } => true,
+            #[cfg(windows)]
+            Self::Io { source, .. } => {
+                source
+                    .raw_os_error()
+                    .and_then(|code| u32::try_from(code).ok())
+                    == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for StorageError {

@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
+use crate::login_identity::{credential_file_stamp, StoredLoginStamp};
 use crate::usage::{CodexRateLimitUsage as CodexPolledRateLimit, CodexUsageReading};
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(40);
@@ -21,6 +22,8 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_LINE_BYTES: u64 = 1024 * 1024;
 const MARKETPLACE_STAGING_ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
 const MAX_MARKETPLACE_STAGING_SWEEP: usize = 256;
+/// The login App Server signs in with, in the profile's CODEX_HOME.
+const CODEX_AUTH_FILE: &str = "auth.json";
 const AMBIENT_PROVIDER_AUTH_ENVIRONMENT: [&str; 7] = [
     "OPENAI_API_KEY",
     "CODEX_ACCESS_TOKEN",
@@ -50,6 +53,8 @@ impl AccountUsageReader for CodexUsage {
     const CREDENTIAL_UNAVAILABLE: &'static str = "codex_usage_credential_unavailable";
     type Reading = CodexUsageReading;
     type Context = CodexUsageContext;
+    /// The profile's `auth.json`, which App Server signs in with.
+    type Login = StoredLoginStamp;
 
     fn default_directory(home: &Path) -> PathBuf {
         home.join(".codex")
@@ -64,6 +69,10 @@ impl AccountUsageReader for CodexUsage {
             resolved,
             sqlite_home,
         })
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, codex_home: &'a Path) -> Self::Login {
+        credential_file_stamp(&codex_home.join(CODEX_AUTH_FILE))
     }
 
     async fn read<'a>(
@@ -102,7 +111,8 @@ async fn probe_profile(
     sqlite_home: &Path,
     codex_home: &Path,
 ) -> Result<CodexUsageReading, &'static str> {
-    if !std::fs::metadata(codex_home.join("auth.json")).is_ok_and(|metadata| metadata.is_file()) {
+    if !std::fs::metadata(codex_home.join(CODEX_AUTH_FILE)).is_ok_and(|metadata| metadata.is_file())
+    {
         return Err("codex_usage_not_signed_in");
     }
     let mut command = Command::new(&resolved.executable);

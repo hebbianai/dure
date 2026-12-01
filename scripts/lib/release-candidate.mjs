@@ -17,70 +17,6 @@ import {
   writeVersion,
 } from "./release-version.mjs";
 
-export const RELEASE_CARGO_WORKSPACES = [
-  {
-    manifestPath: "src-tauri/Cargo.toml",
-    lockPath: "src-tauri/Cargo.lock",
-    versionedPackages: [
-      "dure",
-      "hmux-client",
-      "hmux-host",
-      "hmux-local-platform",
-      "hmux-runtime-contract",
-      "hmux-session-protocol",
-      "hmux-ssh-transport",
-      "terminal-state-protocol",
-    ],
-  },
-  {
-    manifestPath: "hmux/Cargo.toml",
-    lockPath: "hmux/Cargo.lock",
-    versionedPackages: [
-      "hmux-cli",
-      "hmux-client",
-      "hmux-host",
-      "hmux-local-platform",
-      "hmux-runtime",
-      "hmux-runtime-contract",
-      "hmux-session-protocol",
-      "hmux-ssh-transport",
-      "terminal-core-ghostty-proof",
-      "terminal-state-protocol",
-      "terminal-state-protocol-codegen",
-    ],
-  },
-  {
-    manifestPath: "crates/dure-app/Cargo.toml",
-    lockPath: "crates/dure-app/Cargo.lock",
-    versionedPackages: [
-      "hmux-client",
-      "hmux-host",
-      "hmux-local-platform",
-      "hmux-runtime-contract",
-      "hmux-session-protocol",
-      "terminal-state-protocol",
-    ],
-  },
-  {
-    manifestPath: "mobile/src-tauri/Cargo.toml",
-    lockPath: "mobile/src-tauri/Cargo.lock",
-    versionedPackages: [
-      "hmux-client",
-      "hmux-host",
-      "hmux-local-platform",
-      "hmux-runtime-contract",
-      "hmux-session-protocol",
-      "hmux-ssh-transport",
-      "terminal-state-protocol",
-    ],
-  },
-];
-
-export const RELEASE_CANDIDATE_FILES = [
-  ...VERSION_FILES.map((file) => file.path),
-  ...RELEASE_CARGO_WORKSPACES.map(({ lockPath }) => lockPath),
-];
-
 const gitEnvironment = withoutLocalGitOverrides();
 
 function run(command, args, root, encoding = "utf8") {
@@ -96,6 +32,71 @@ function run(command, args, root, encoding = "utf8") {
 function git(root, ...args) {
   return run("git", args, root).trim();
 }
+
+/** Where a commit declares the local Cargo packages that carry the release
+ * version. Tag validation reads it from the tag's own source, so a crate
+ * renamed on main after a release cannot invalidate that release's tag. */
+export const RELEASE_CARGO_INVENTORY_PATH =
+  "scripts/lib/release-cargo-workspaces.json";
+// Tags through v0.2.87 declared the same inventory as this module's literal.
+const LEGACY_CARGO_INVENTORY = {
+  path: "scripts/lib/release-candidate.mjs",
+  literal: /^export const RELEASE_CARGO_WORKSPACES = (\[\n[\s\S]*?\n\]);$/m,
+};
+const CARGO_WORKSPACE_KEYS = '["lockPath","manifestPath","versionedPackages"]';
+
+function cargoWorkspaces(value, source) {
+  const names = (items) =>
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.every((item) => typeof item === "string" && item !== "");
+  const workspace = (entry) =>
+    JSON.stringify(Object.keys(entry ?? {}).sort()) === CARGO_WORKSPACE_KEYS &&
+    names([entry.manifestPath, entry.lockPath]) &&
+    names(entry.versionedPackages);
+  if (!Array.isArray(value) || value.length === 0 || !value.every(workspace))
+    throw new Error(`release_cargo_inventory_invalid: ${source}`);
+  return value;
+}
+
+/** The Cargo inventory a commit declares, read as data: a historical module is
+ * never run. */
+export function releaseCargoWorkspacesAt(root, sha) {
+  const show = (file) => run("git", ["show", `${sha}:${file}`], root);
+  const has = (file) => git(root, "ls-tree", "--name-only", sha, "--", file);
+  if (has(RELEASE_CARGO_INVENTORY_PATH))
+    return cargoWorkspaces(JSON.parse(show(RELEASE_CARGO_INVENTORY_PATH)), sha);
+  const legacy = has(LEGACY_CARGO_INVENTORY.path)
+    ? show(LEGACY_CARGO_INVENTORY.path).match(LEGACY_CARGO_INVENTORY.literal)
+    : null;
+  if (!legacy) throw new Error(`release_cargo_inventory_missing: ${sha}`);
+  const json = legacy[1]
+    .replace(/^(\s*)(\w+):/gm, '$1"$2":')
+    .replace(/,(?=\s*[\]}])/g, "");
+  return cargoWorkspaces(JSON.parse(json), sha);
+}
+
+export const RELEASE_CARGO_WORKSPACES = cargoWorkspaces(
+  JSON.parse(
+    readFileSync(
+      new URL(`../../${RELEASE_CARGO_INVENTORY_PATH}`, import.meta.url),
+      "utf8",
+    ),
+  ),
+  RELEASE_CARGO_INVENTORY_PATH,
+);
+
+/** The files a release commit changes for this inventory, in commit order. */
+export function releaseCandidateFiles(workspaces) {
+  return [
+    ...VERSION_FILES.map((file) => file.path),
+    ...workspaces.map(({ lockPath }) => lockPath),
+  ];
+}
+
+export const RELEASE_CANDIDATE_FILES = releaseCandidateFiles(
+  RELEASE_CARGO_WORKSPACES,
+);
 
 function updateCargoLocks(root) {
   for (const { manifestPath } of RELEASE_CARGO_WORKSPACES) {

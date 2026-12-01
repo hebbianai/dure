@@ -1,8 +1,16 @@
+use crate::SESSION_INSPECTION_WORKERS;
+use crate::local_state_gc::{gc_human_lines, gc_policy};
+use crate::session_list::print_incomplete_census;
 use clap::Args;
-use hmux_client::{LocalStateGcReport, SessionHealth};
+use hmux_client::{
+    CatalogCensusWorker, LocalSessionCatalog, LocalStateGcReport, SessionHealth,
+    collect_local_state, inspect_local_sessions, list_local_sessions_isolated,
+};
+use hmux_host::local_discovery::DiscoveryGcMode;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[derive(Args, Debug)]
 pub(crate) struct DoctorArgs {
@@ -129,9 +137,101 @@ pub(crate) fn session_summary(
     summary
 }
 
+pub(crate) fn execute(
+    args: DoctorArgs,
+    catalog: &LocalSessionCatalog,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let budget = Duration::from_millis(args.probe_budget_ms);
+    let census_started = Instant::now();
+    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let descriptors = match list_local_sessions_isolated(catalog, &worker, budget) {
+        Ok(descriptors) => descriptors,
+        Err(error) => {
+            if json {
+                print_incomplete_census(&error)?;
+            }
+            return Err(Box::new(error));
+        }
+    };
+    let remaining_budget = budget.saturating_sub(census_started.elapsed());
+    let sessions = inspect_local_sessions(
+        catalog,
+        descriptors,
+        SESSION_INSPECTION_WORKERS,
+        remaining_budget,
+    );
+    let policy = gc_policy(true);
+    let state_gc =
+        collect_local_state(catalog.discovery_root(), DiscoveryGcMode::Preview, &policy)?;
+    let (scanned_sessions, eligible_orphans, oldest_orphan_age_ms) = state_gc
+        .discovery
+        .as_ref()
+        .map(|discovery| {
+            (
+                discovery.scanned_sessions,
+                discovery.eligible_sessions,
+                discovery.eligible_oldest_age_ms,
+            )
+        })
+        .unwrap_or_default();
+    let session_candidates = session_summary(
+        sessions.iter().map(|session| session.health),
+        scanned_sessions,
+        eligible_orphans,
+        oldest_orphan_age_ms,
+    );
+    if json {
+        cli_println!(
+            "{}",
+            serde_json::to_string_pretty(&LocalDoctorReport {
+                schema_version: 1,
+                discovery_root: catalog.discovery_root().to_path_buf(),
+                probe_budget_ms: args.probe_budget_ms,
+                session_candidates,
+                state_gc,
+            })?
+        )?;
+    } else {
+        cli_println!(
+            "Sessions: {} healthy, {} stale, {} orphan cleanup candidates, {} indeterminate.",
+            session_candidates.healthy,
+            session_candidates.stale,
+            session_candidates.orphan,
+            session_candidates.indeterminate
+        )?;
+        cli_println!(
+            "  probe coverage: {}/{} ({} basis points, complete={})",
+            session_candidates.probed,
+            session_candidates.probe_targets,
+            session_candidates.probe_coverage_basis_points,
+            session_candidates.probe_complete
+        )?;
+        for reason in &session_candidates.reasons {
+            cli_println!("  {}: {}", reason.reason, reason.count)?;
+        }
+        for line in gc_human_lines(state_gc, false, false) {
+            cli_println!("{line}")?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn doctor_is_read_only_and_has_a_bounded_probe_budget() {
+        let doctor = Cli::try_parse_from(["hmux", "doctor", "--probe-budget-ms", "250"]).unwrap();
+        let Command::Doctor(doctor) = doctor.command else {
+            panic!("doctor command must parse");
+        };
+        assert_eq!(doctor.probe_budget_ms, 250);
+        assert!(Cli::try_parse_from(["hmux", "doctor", "--apply"]).is_err());
+    }
 
     #[test]
     fn orphan_proof_stays_separate_from_indeterminate_state() {

@@ -1,19 +1,21 @@
 use super::*;
+#[cfg(unix)]
+use crate::local_discovery::SecurityViolation;
 use crate::local_discovery::{
     ClaimLinkage, ExitedManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
-    ManifestCommon, ManifestValidationError, SecurityViolation, SessionClass, SessionLookupKey,
+    ManifestCommon, ManifestValidationError, SessionClass, SessionLookupKey,
     SessionRetirementPolicy, StaleDiscoveryReason,
 };
 use crate::local_protocol::{
     Exit, ProcessProof, ProtocolVersion, RuntimeContext, SessionFence, VersionRange,
 };
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 use crate::local_protocol::{ScreenSnapshot, ScreenSnapshotEncoding};
 use crate::provider_epoch::{
     ExitTombstone, ProviderExitKind, SessionFailureCapsule, SessionFailurePhase,
     SessionFailureRetryPosture,
 };
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 use crate::terminal_replay::{
     TERMINAL_COLD_HISTORY_CHECKPOINT_SCHEMA_VERSION, TerminalCheckpoint,
     TerminalCheckpointEncoding, TerminalColdHistoryCheckpoint,
@@ -387,12 +389,12 @@ enum NamedSessionLifecycle {
     Exited,
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 fn presentation_checkpoint(ready: &ReadyManifest) -> PresentationCheckpoint {
     presentation_checkpoint_at(ready, 7, 24, 80, b"\x1b[Hscreen-before-reboot")
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 fn presentation_checkpoint_at(
     ready: &ReadyManifest,
     sequence_through: u64,
@@ -428,7 +430,7 @@ fn presentation_checkpoint_at(
     .unwrap()
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CheckpointIoPhase {
     WriteAll,
@@ -438,14 +440,14 @@ enum CheckpointIoPhase {
     DirectorySync,
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 struct FailOnceCheckpointIo {
     phase: CheckpointIoPhase,
     failed: bool,
     system: SystemPresentationCheckpointIo,
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl FailOnceCheckpointIo {
     fn new(phase: CheckpointIoPhase) -> Self {
         Self {
@@ -472,7 +474,7 @@ impl FailOnceCheckpointIo {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl PresentationCheckpointIo for FailOnceCheckpointIo {
     fn write_all(
         &mut self,
@@ -512,13 +514,13 @@ impl PresentationCheckpointIo for FailOnceCheckpointIo {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 struct CrashAfterCheckpointIo {
     phase: CheckpointIoPhase,
     system: SystemPresentationCheckpointIo,
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl CrashAfterCheckpointIo {
     fn new(phase: CheckpointIoPhase) -> Self {
         Self {
@@ -535,7 +537,7 @@ impl CrashAfterCheckpointIo {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl PresentationCheckpointIo for CrashAfterCheckpointIo {
     fn write_all(
         &mut self,
@@ -567,7 +569,7 @@ impl PresentationCheckpointIo for CrashAfterCheckpointIo {
     }
 }
 
-#[cfg(all(feature = "local-runtime", unix))]
+#[cfg(all(feature = "session-host", unix))]
 #[test]
 fn presentation_checkpoint_is_private_atomic_and_exactly_fenced() {
     use std::os::unix::fs::PermissionsExt;
@@ -608,7 +610,7 @@ fn presentation_checkpoint_is_private_atomic_and_exactly_fenced() {
     }));
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[test]
 fn engine_native_checkpoint_roundtrips_without_exposing_state_bytes() {
     let temp = TempDir::new().unwrap();
@@ -655,7 +657,7 @@ fn engine_native_checkpoint_roundtrips_without_exposing_state_bytes() {
     assert!(!debug.contains("opaque-native-state-secret"));
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[test]
 fn presentation_checkpoint_pre_replace_fault_preserves_last_valid_checkpoint() {
     for phase in [
@@ -707,7 +709,7 @@ fn presentation_checkpoint_pre_replace_fault_preserves_last_valid_checkpoint() {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[test]
 fn presentation_checkpoint_post_replace_fault_retries_uncertain_commit() {
     for phase in [
@@ -757,7 +759,7 @@ fn presentation_checkpoint_post_replace_fault_retries_uncertain_commit() {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[test]
 fn presentation_checkpoint_reader_ignores_crash_temporary_residue() {
     let temp = TempDir::new().unwrap();
@@ -781,7 +783,7 @@ fn presentation_checkpoint_reader_ignores_crash_temporary_residue() {
     );
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[test]
 fn presentation_checkpoint_crash_boundaries_reopen_only_valid_monotonic_state() {
     for phase in [
@@ -840,7 +842,7 @@ fn presentation_checkpoint_crash_boundaries_reopen_only_valid_monotonic_state() 
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[test]
 fn presentation_checkpoint_rejects_corruption_wrong_fence_and_oversize() {
     let temp = TempDir::new().unwrap();
@@ -888,7 +890,7 @@ fn presentation_checkpoint_rejects_corruption_wrong_fence_and_oversize() {
     ));
 }
 
-#[cfg(all(feature = "local-runtime", unix))]
+#[cfg(all(feature = "session-host", unix))]
 #[test]
 fn presentation_checkpoint_symlink_is_refused() {
     use std::os::unix::fs::symlink;
@@ -2503,6 +2505,7 @@ fn concurrent_registration_creators_cannot_overshoot_capacity() {
 
 #[path = "manifest_store_tests/creation_lookup.rs"]
 mod creation_lookup;
+#[cfg(windows)]
 #[path = "manifest_publication_tests.rs"]
 mod publication;
 

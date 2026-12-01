@@ -1,9 +1,9 @@
 //! Authenticated file staging through the desktop's existing session location
 //! and private-file transfer owners. No path or SSH destination comes from the phone.
-use dure_hub_protocol::frame;
+use super::roundtrip::{deliver_or, Deliver};
 use dure_hub_protocol::session_file::{self, SessionFile, SessionFileResult};
 use serde::Serialize;
-use std::io::{Read, Write};
+use std::io::Read;
 
 #[derive(Clone, Serialize)]
 pub struct SessionFileRequest {
@@ -11,9 +11,7 @@ pub struct SessionFileRequest {
     pub file: SessionFile,
 }
 
-pub trait SessionFileSink: Send + Sync {
-    fn deliver(&self, request: SessionFileRequest) -> SessionFileResult;
-}
+pub type SessionFileSink = dyn Deliver<SessionFileRequest, SessionFileResult>;
 
 impl super::roundtrip::RoundTrip for SessionFileResult {
     const PREFIX: &'static str = "session-file";
@@ -26,20 +24,17 @@ impl super::roundtrip::RoundTrip for SessionFileResult {
     }
 }
 
-pub(super) fn serve(
-    stream: &mut (impl Read + Write),
+/// Read the file the phone sends after its greeting and stage it.
+pub(super) fn receive(
+    stream: &mut impl Read,
     session_id: String,
-    sink: Option<&dyn SessionFileSink>,
-) {
-    let result = match session_file::read_file(stream) {
-        Ok(file) => match sink {
-            Some(sink) => sink.deliver(SessionFileRequest { session_id, file }),
-            None => SessionFileResult::refused("This desktop cannot receive pasted files"),
-        },
+    sink: Option<&SessionFileSink>,
+) -> SessionFileResult {
+    match session_file::read_file(stream) {
+        Ok(file) => deliver_or(sink, SessionFileRequest { session_id, file }, |_| {
+            SessionFileResult::refused("This desktop cannot receive pasted files")
+        }),
         Err(error) => SessionFileResult::refused(error.to_string()),
-    };
-    if let Ok(bytes) = frame::encode(&result, session_file::MAX_RESULT_BYTES) {
-        let _ = stream.write_all(&bytes).and_then(|()| stream.flush());
     }
 }
 

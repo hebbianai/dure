@@ -497,7 +497,7 @@ mod tests {
                     }),
                 ),
             ),
-            terminal_core_ghostty_proof::NativeHistoryArchiveChunk {
+            terminal_core_ghostty::NativeHistoryArchiveChunk {
                 bytes: native_archive,
                 first_logical_line_id: 1,
                 next_logical_line_id: 2,

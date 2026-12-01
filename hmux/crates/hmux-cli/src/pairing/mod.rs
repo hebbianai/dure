@@ -63,6 +63,7 @@ pub(crate) mod token;
 
 use crate::CliError;
 use base64::Engine as _;
+use clap::Subcommand;
 use devices::{DeviceRegistry, DeviceRegistryLease, PairedDevice, PairedHostRecord};
 use entry::{AuthorizedKeyEntry, PhonePublicKey};
 use hmux_client::online_pairing::{
@@ -80,13 +81,55 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use token::{PairingSession, PairingToken, RedeemRefusal};
 
-macro_rules! cli_println {
-    ($($argument:tt)*) => {
-        crate::output::writeln(format_args!($($argument)*))
-    };
+pub(crate) type CommandResult = Result<(), Box<dyn Error>>;
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PairCommand {
+    /// Show a pairing QR and accept one proven request.
+    Start(PairStartArgs),
+
+    /// List paired devices and where their keys were installed.
+    List,
+
+    /// Pair with no network between the phone and this laptop.
+    ///
+    /// `start` needs one round trip: the phone dials this laptop to prove a
+    /// token. That works on one wifi and nowhere else. This generates the key
+    /// pair here, installs the public half itself, and seals the private half
+    /// into the QR under a short code printed beside it.
+    Offline(offline::PairOfflineArgs),
+
+    /// Remove one paired device's key from every host it reached.
+    Revoke(PairRevokeArgs),
+
+    /// Apply one pairing entry to this account's authorized_keys.
+    ///
+    /// The far side of the laptop's ssh hop, and hidden because it is not an
+    /// operator-facing command: the laptop pipes it a request over ssh so the
+    /// append rules have one implementation instead of a Rust one and a shell
+    /// one. Runs as the invoking account and refuses anything that is not a
+    /// restricted forced-command entry.
+    #[command(name = "apply-authorized-key", hide = true)]
+    ApplyAuthorizedKey,
+
+    /// Remove one pairing entry from this account's authorized_keys.
+    #[command(name = "remove-authorized-key", hide = true)]
+    RemoveAuthorizedKey,
 }
 
-pub(crate) type CommandResult = Result<(), Box<dyn Error>>;
+/// Pairing distributes keys and never reads a session manifest, so it runs on
+/// a machine that has never run a session — including the freshly provisioned
+/// server that receives `apply-authorized-key` over ssh.
+pub(crate) fn execute(command: PairCommand, json: bool) -> CommandResult {
+    match command {
+        PairCommand::Start(args) => start(args, json),
+        PairCommand::Offline(args) => offline::run(args, json),
+        PairCommand::List => list(json),
+        PairCommand::Revoke(args) => revoke(args, json),
+        PairCommand::ApplyAuthorizedKey => apply_authorized_key_stdio(false),
+        PairCommand::RemoveAuthorizedKey => apply_authorized_key_stdio(true),
+    }
+}
 
 /// How long an unattended listening socket may block a connected phone.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);

@@ -2,8 +2,8 @@ pub use hmux_session_protocol::{
     AgentIdentitySource, AgentInputReason, AgentMessageTurn, AgentProgressPhase,
     AgentProgressProjection, AgentProgressReport, AgentProvider, AgentRuntimeActivity,
     AgentRuntimeAttention, AgentRuntimeLifecycle, ExecutionLocation, ExecutionLocationSource,
-    ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
-    ProviderConversationIdentitySource, WorkingDirectorySource,
+    HeldMessageSender, HeldMessages, ProgramStatusBlockedKind, ProgramStatusProjection,
+    ProgramStatusState, ProviderConversationIdentitySource, WorkingDirectorySource,
 };
 mod catalog;
 #[cfg(feature = "local-runtime")]
