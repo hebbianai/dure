@@ -38,10 +38,6 @@ const POOL_IDLE_TTL: Duration = Duration::from_secs(90);
 /// session; anything beyond this is closed on release instead of parked.
 const POOL_MAX_IDLE_PER_TARGET: usize = 3;
 
-pub(crate) fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
 fn home_directory() -> Option<String> {
     #[cfg(windows)]
     {

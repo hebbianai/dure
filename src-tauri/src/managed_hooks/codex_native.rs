@@ -1,4 +1,5 @@
-use super::{published_codex_notify, shell_quote, validate_published_file, write_owner_only_file};
+use super::{published_codex_notify, validate_published_file, write_owner_only_file};
+use crate::shell_words;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
@@ -49,7 +50,7 @@ fn launcher_script(
     let path = |path: &Path| {
         path.to_str()
             .filter(|_| path.is_absolute())
-            .map(shell_quote)
+            .map(shell_words::quote)
             .ok_or_else(|| {
                 std::io::Error::other("native provider executable must be an absolute UTF-8 path")
             })
@@ -61,7 +62,7 @@ fn launcher_script(
             .collect::<Vec<_>>(),
     )?;
     Ok(format!("#!/bin/sh\nprovider_executable=$1\nshift\nexec {} codex-native-driver --runtime {} -- \"$provider_executable\" -c {} \"$@\"\n",
-        path(companion)?, path(runtime)?, shell_quote(&format!("notify={notification}"))).into_bytes())
+        path(companion)?, path(runtime)?, shell_words::quote(&format!("notify={notification}"))).into_bytes())
 }
 
 pub(super) fn launcher_path() -> Result<Option<String>, String> {

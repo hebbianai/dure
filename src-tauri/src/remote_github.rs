@@ -4,7 +4,7 @@
 
 mod query;
 
-use crate::{remote_path::RemotePosixPath, ssh};
+use crate::{remote_path::RemotePosixPath, shell_words, ssh};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -132,9 +132,9 @@ fn connect(
     );
     let command = format!(
         "exec python3 -u -c {} {} {}",
-        ssh::shell_quote(&script),
-        ssh::shell_quote(directory),
-        ssh::shell_quote(cwd)
+        shell_words::quote(&script),
+        shell_words::quote(directory),
+        shell_words::quote(cwd)
     );
     let mut transport = session
         .channel_session()
@@ -252,12 +252,8 @@ mod tests {
                 &options,
                 &format!(
                     "GH_CONFIG_DIR={} {}",
-                    ssh::shell_quote(&format!("{root}/empty-gh")),
-                    command
-                        .iter()
-                        .map(|word| ssh::shell_quote(word))
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                    shell_words::quote(&format!("{root}/empty-gh")),
+                    shell_words::join(command)
                 ),
             )
             .unwrap()
@@ -291,9 +287,15 @@ while path.read_text() == before and time.monotonic() < deadline:
     time.sleep(0.1)
 assert path.read_text() != before, 'desktop did not reconnect the existing bridge'
 "#;
-        let result = ssh::exec_once(&options, &format!(
-            "python3 -c {} {}", ssh::shell_quote(fault), ssh::shell_quote(&directory)
-        )).unwrap();
+        let result = ssh::exec_once(
+            &options,
+            &format!(
+                "python3 -c {} {}",
+                shell_words::quote(fault),
+                shell_words::quote(&directory)
+            ),
+        )
+        .unwrap();
         assert_eq!(result.code, 0, "{}", result.stderr);
         let result = remote("issue view 1 --json number,title,comments");
         assert_eq!(result.code, 0, "{}", result.stderr);

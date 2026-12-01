@@ -79,7 +79,7 @@ impl Fixture {
                 terminal_env: None,
                 command_line: Some(format!(
                     "printf started >> {}; exec /bin/sh",
-                    crate::ssh::shell_quote(self.marker.to_str().unwrap()),
+                    crate::shell_words::quote(self.marker.to_str().unwrap()),
                 )),
                 terminal_default_colors: TerminalDefaultColors::default(),
             },

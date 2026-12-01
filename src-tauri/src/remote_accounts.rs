@@ -7,6 +7,7 @@
 //! or the journaled remote-managed broker after this preflight succeeds.
 
 use crate::{accounts, remote_path::RemotePosixPath, ssh};
+use crate::shell_words;
 use dure_app::provider_credential_environment_policy_v1;
 use hmux_client::ProviderStateEnvironment;
 use serde::Serialize;
@@ -107,10 +108,6 @@ pub(crate) fn validate_remote_directory(
         ));
     }
     Ok(())
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
 const REMOTE_OVERLAY_SCRIPT: &str = r#"set -eu
@@ -631,7 +628,7 @@ fn overlay_command(
         ));
     }
     let policy = accounts::reviewed_overlay_policy(provider)?;
-    let arguments = [
+    let arguments = shell_words::join([
         operation.to_string(),
         provider.to_string(),
         remote_directory.to_string(),
@@ -646,11 +643,7 @@ fn overlay_command(
         fail_after
             .map(|value| value.to_string())
             .unwrap_or_default(),
-    ]
-    .iter()
-    .map(|argument| shell_quote(argument))
-    .collect::<Vec<_>>()
-    .join(" ");
+    ]);
     Ok(format!(
         "/bin/sh -s -- {arguments} <<'HEBBIAN_REMOTE_OVERLAY_V1'\n{REMOTE_OVERLAY_SCRIPT}\nHEBBIAN_REMOTE_OVERLAY_V1"
     ))

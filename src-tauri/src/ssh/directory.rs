@@ -4,7 +4,8 @@ use base64::Engine;
 use serde::Serialize;
 use ssh2::Sftp;
 
-use super::{acquire_sftp, exec_on, shell_quote, SshOptions};
+use super::{acquire_sftp, exec_on, SshOptions};
+use crate::shell_words;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,9 +167,9 @@ fn project_command(path: &str) -> String {
             base64::engine::general_purpose::STANDARD.encode(bytes)
         )
     } else {
-        let literal = shell_quote(path);
+        let literal = shell_words::quote(path);
         let script = format!("if [ \"$(git -C {literal} rev-parse --is-inside-work-tree 2>/dev/null)\" = true ]; then printf 'true\\n'; git -C {literal} remote get-url origin 2>/dev/null || :; else printf 'false\\n'; fi");
-        format!("sh -c {}", shell_quote(&script))
+        format!("sh -c {}", shell_words::quote(&script))
     }
 }
 

@@ -32,6 +32,7 @@ use claude::native_hook_shim;
 
 #[cfg(test)]
 use crate::managed_hook_rendering::MANAGED_PROVIDER_HOOK_SCRIPT;
+use crate::shell_words;
 use dure_app::codex_lifecycle_hook_arguments_v1;
 #[cfg(test)]
 use dure_app::{ProviderIdV1, ProviderRuntimeIntegrationV1};
@@ -219,10 +220,6 @@ pub(crate) fn codex_notify_command() -> Option<String> {
     Some(published.script_path.to_string_lossy().into_owned())
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
 fn codex_notify_chain(config_root: &Path) -> Result<Vec<String>, String> {
     let path = config_root.join("config.toml");
     let current = match std::fs::read_to_string(&path) {
@@ -369,14 +366,10 @@ fn inject_provider_settings_from(
                     .map_err(|error| format!("managed_codex_lifecycle_unavailable: {error}"))?,
                 );
             }
-            let config_arguments = arguments
-                .into_iter()
-                .map(|argument| shell_quote(&argument))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let config_arguments = shell_words::join(arguments);
             let separator = if suffix.is_empty() { "" } else { " " };
             let prefix = native_launcher
-                .map(|path| format!("{} ", shell_quote(path)))
+                .map(|path| format!("{} ", shell_words::quote(path)))
                 .unwrap_or_default();
             Ok(format!("{prefix}codex {config_arguments}{separator}{suffix}"))
         }
@@ -422,7 +415,7 @@ fn claude_command(
     let _ = (provider_state_environment, cwd, home);
     Ok(format!(
         "claude --settings {}{suffix}",
-        shell_quote(&settings)
+        shell_words::quote(&settings)
     ))
 }
 
@@ -512,11 +505,9 @@ pub(crate) fn inject_provider_settings(
 }
 
 fn inject_app_channel_from(command: &str, channel: &str) -> String {
-    let prefix = dure_provider_adapter::managed_environment::unix_managed_environment_prefix(channel)
-        .iter()
-        .map(|argument| shell_quote(argument))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let prefix = shell_words::join(
+        dure_provider_adapter::managed_environment::unix_managed_environment_prefix(channel),
+    );
     format!("{prefix} {command}")
 }
 
@@ -531,11 +522,11 @@ fn inject_dure_command_path_from(
     // Interactive-only entries follow the login PATH so they never shadow a
     // command the login shell already resolves.
     let supplement = path_supplement
-        .map(|entries| format!(":{}", shell_quote(entries)))
+        .map(|entries| format!(":{}", shell_words::quote(entries)))
         .unwrap_or_default();
     Ok(format!(
         "PATH={}:{}{supplement} {command}",
-        shell_quote(directory),
+        shell_words::quote(directory),
         crate::login_shell::USER_COMMAND_PATH,
     ))
 }
@@ -549,7 +540,7 @@ pub(crate) struct PreparedManagedExec(String);
 impl PreparedManagedExec {
     pub(crate) fn with_shell_argument(mut self, argument: &str) -> Self {
         self.0.push(' ');
-        self.0.push_str(&shell_quote(argument));
+        self.0.push_str(&shell_words::quote(argument));
         self
     }
 
@@ -1102,7 +1093,7 @@ mod tests {
             launch("claude --resume conversation-1").unwrap(),
             format!(
                 "claude --settings {} --resume conversation-1",
-                shell_quote(&path.to_string_lossy())
+                shell_words::quote(&path.to_string_lossy())
             )
         );
         assert!(launch("claude-other").is_err());
@@ -1191,11 +1182,6 @@ mod tests {
             .contains("Claude channel handoff script changed after publication"));
 
         std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn shell_quote_handles_apostrophes_without_exposing_a_shell_fragment() {
-        assert_eq!(shell_quote("/tmp/a'b"), "'/tmp/a'\"'\"'b'");
     }
 
     #[test]

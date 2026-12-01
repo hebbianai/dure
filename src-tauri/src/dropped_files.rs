@@ -1,3 +1,4 @@
+use crate::shell_words;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -325,14 +326,10 @@ fn save_files_to_existing_directory(
         .collect())
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 fn remote_publish_directory_command(destination: &str) -> String {
     format!(
         "set -eu\ncd {}\nresolved=$(pwd -P)\numask 077\nmktemp -d \"${{resolved%/}}/{REMOTE_PUBLISH_DIRECTORY_PREFIX}XXXXXX\"",
-        shell_quote(destination)
+        shell_words::quote(destination)
     )
 }
 
@@ -374,7 +371,7 @@ fn parse_remote_directory(output: &str, prefix: &str) -> Result<(String, String)
 
 fn remote_publish_cleanup_command(directory: &str) -> Result<String, String> {
     parse_remote_publish_directory(directory)?;
-    Ok(format!("rm -rf {}", shell_quote(directory)))
+    Ok(format!("rm -rf {}", shell_words::quote(directory)))
 }
 
 /// A private per-drop directory under the remote `TMPDIR`. Terminal drops name
@@ -389,7 +386,7 @@ fn remote_drop_directory_command() -> String {
 
 fn remote_drop_cleanup_command(directory: &str) -> Result<String, String> {
     parse_remote_directory(directory, REMOTE_DROP_DIRECTORY_PREFIX)?;
-    Ok(format!("rm -rf {}", shell_quote(directory)))
+    Ok(format!("rm -rf {}", shell_words::quote(directory)))
 }
 
 fn remote_publish_paths(
@@ -420,16 +417,19 @@ fn remote_publish_command(directory: &str, staged: &[String], destinations: &[St
     for (staged, destination) in staged.iter().zip(destinations) {
         command.push_str(&format!(
             "  if [ -e {destination} ] && [ {destination} -ef {staged} ]; then rm -f {destination}; fi\n",
-            destination = shell_quote(destination),
-            staged = shell_quote(staged),
+            destination = shell_words::quote(destination),
+            staged = shell_words::quote(staged),
         ));
     }
-    command.push_str(&format!("  rm -rf {}\n}}\ntrap cleanup EXIT\n", shell_quote(directory)));
+    command.push_str(&format!(
+        "  rm -rf {}\n}}\ntrap cleanup EXIT\n",
+        shell_words::quote(directory)
+    ));
     for destination in destinations {
         command.push_str(&format!(
             "if [ -e {destination} ] || [ -L {destination} ]; then printf '%s\\n' {message} >&2; exit 73; fi\n",
-            destination = shell_quote(destination),
-            message = shell_quote(&format!(
+            destination = shell_words::quote(destination),
+            message = shell_words::quote(&format!(
                 "dropped_file_destination_exists: {}",
                 Path::new(destination)
                     .file_name()
@@ -441,13 +441,13 @@ fn remote_publish_command(directory: &str, staged: &[String], destinations: &[St
     for (staged, destination) in staged.iter().zip(destinations) {
         command.push_str(&format!(
             "ln {staged} {destination}\n",
-            staged = shell_quote(staged),
-            destination = shell_quote(destination),
+            staged = shell_words::quote(staged),
+            destination = shell_words::quote(destination),
         ));
     }
     command.push_str(&format!(
         "trap - EXIT\nrm -rf {} || :",
-        shell_quote(directory)
+        shell_words::quote(directory)
     ));
     command
 }
@@ -499,8 +499,8 @@ pub(crate) fn route_session_files(
         }
         let command = format!(
             "exec \"$HOME/.local/bin/hmux\" --json session route-files {} --workspace {} --terminal-epoch {} --paths-json {}",
-            shell_quote(&session_id), shell_quote(&workspace_id), shell_quote(&terminal_epoch),
-            shell_quote(&serde_json::to_string(&paths).map_err(|e| e.to_string())?),
+            shell_words::quote(&session_id), shell_words::quote(&workspace_id), shell_words::quote(&terminal_epoch),
+            shell_words::quote(&serde_json::to_string(&paths).map_err(|e| e.to_string())?),
         );
         let result = super::ssh::exec_once_with_timeout(
             &opts,

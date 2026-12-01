@@ -1,4 +1,5 @@
-use super::{shell_quote, write_owner_only_file};
+use super::write_owner_only_file;
+use crate::shell_words;
 use dure_app::ProviderRuntimeIntegrationV1;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -48,7 +49,7 @@ pub(super) fn publish(
     let launcher = control_dir.join(LAUNCHER_FILE);
     let script = format!(
         "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --settings {} \"$@\"\n",
-        shell_quote(&settings.to_string_lossy()),
+        shell_words::quote(&settings.to_string_lossy()),
     );
     write_owner_only_file(control_dir, &launcher, script.as_bytes(), 0o700)?;
     Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
@@ -57,7 +58,7 @@ pub(super) fn publish(
 }
 
 fn settings_document(hook: &Path) -> std::io::Result<Vec<u8>> {
-    let command = format!("node {}", shell_quote(&hook.to_string_lossy()));
+    let command = format!("node {}", shell_words::quote(&hook.to_string_lossy()));
     let hooks: Map<String, Value> = EVENTS
         .iter()
         .map(|event| {
@@ -97,7 +98,7 @@ mod tests {
         assert_eq!(hooks.len(), EVENTS.len());
         for event in EVENTS {
             let command = hooks[*event][0]["hooks"][0]["command"].as_str().unwrap();
-            let quoted = shell_quote(&control.join(HOOK_FILE).to_string_lossy());
+            let quoted = shell_words::quote(&control.join(HOOK_FILE).to_string_lossy());
             assert_eq!(command, format!("node {quoted}"));
         }
         for (file, mode) in [
@@ -148,12 +149,8 @@ mod tests {
         ];
         let command = format!(
             "{} {}",
-            shell_quote(&probe.to_string_lossy()),
-            original
-                .iter()
-                .map(|argument| shell_quote(argument))
-                .collect::<Vec<_>>()
-                .join(" ")
+            shell_words::quote(&probe.to_string_lossy()),
+            shell_words::join(&original)
         );
         let injected = inject_command_wrapper("openclaude", &command, &channel).unwrap();
         let mut plan = dure_app::AgentProviderLaunchPlanV1 {

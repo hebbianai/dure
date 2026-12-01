@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::shell_words;
 use dure_app::{sanitize_worktree_segment, worktree_directory_name};
 use serde::{Deserialize, Serialize};
 
@@ -148,12 +149,6 @@ pub struct WorktreeInfo {
 // The pure planner (src/lib/scm/worktrees/worktreePlan.ts) makes the plan and
 // the backend runs it. Both take a branch's directory from the one rule in
 // `dure_app::worktree_directory_name` and its CLI copy.
-
-/// 셸 인터폴레이션용 단일 인용 — `'` → `'\''`. SSH 명령 문자열에서 repo/경로/
-/// 브랜치/base 모든 값에 적용한다(레거시 quote-strip보다 강함, H3 방지).
-fn sh_squote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
 
 /// 기본 워크트리 루트 — planner(worktreePlan.ts)와 같은 값이어야 한다.
 const DEFAULT_WORKTREE_ROOT: &str = ".worktrees";
@@ -305,7 +300,7 @@ pub fn list_branches(repo: &str) -> Result<Vec<BranchInfo>, String> {
 /// SSH용 — 위와 동일 정보를 안정적인 라인 포맷(`B <name>` / `C <path>\t<branch>`)
 /// 으로 찍는 셸 명령. parse_branches로 파싱한다.
 pub fn list_branches_command(repo: &str) -> String {
-    let repo_q = sh_squote(repo);
+    let repo_q = shell_words::quote(repo);
     format!(
         r#"git -C {repo_q} for-each-ref --format='B %(refname:short)' refs/heads 2>/dev/null
 git -C {repo_q} worktree list --porcelain 2>/dev/null | while IFS= read -r line; do
@@ -425,14 +420,14 @@ pub fn provision_worktree(plan: &WorktreeProvisionPlan) -> Result<WorktreeInfo, 
 
 /// SSH용 — provision_worktree와 동일 의미의 셸 명령 + wt 경로를 돌려준다. 실제
 /// 브랜치는 stdout의 `worktree-branch <b>` 트레일러로 전달한다(git add 진행은
-/// stderr로 감). 모든 인터폴레이션은 sh_squote로 감싼다(H3).
+/// stderr로 감). 모든 인터폴레이션은 shell_words::quote로 감싼다(H3).
 pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, String) {
-    let repo_q = sh_squote(&plan.repo);
+    let repo_q = shell_words::quote(&plan.repo);
     let root = normalize_worktree_root(plan.worktree_root.as_deref());
-    let root_q = sh_squote(&root);
+    let root_q = shell_words::quote(&root);
     // 레포 밖(`../`) 루트는 무시 규칙을 넣을 대상이 아니다 — 디렉터리만 만든다.
     let exclude = if root_is_inside_repo(&root) {
-        let entry_q = sh_squote(&format!("{}/", root.trim_end_matches('/')));
+        let entry_q = shell_words::quote(&format!("{}/", root.trim_end_matches('/')));
         format!(
             "{{ excl=\"$(git rev-parse --git-path info/exclude 2>/dev/null)\"; \
                if [ -n \"$excl\" ]; then mkdir -p \"$(dirname \"$excl\")\"; \
@@ -446,9 +441,15 @@ pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, Stri
     match plan.action {
         WorktreeAction::CreateNewBranch => {
             let wt = derived_worktree_path(&plan.repo, &plan.branch, plan.worktree_root.as_deref());
-            let (wt_q, branch_q) = (sh_squote(&wt), sh_squote(&plan.branch));
-            let base = plan.base_ref.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let base_arg = base.map(|b| format!(" {}", sh_squote(b))).unwrap_or_default();
+            let (wt_q, branch_q) = (shell_words::quote(&wt), shell_words::quote(&plan.branch));
+            let base = plan
+                .base_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let base_arg = base
+                .map(|b| format!(" {}", shell_words::quote(b)))
+                .unwrap_or_default();
             (
                 format!(
                     "{scaffold} && git worktree add {wt_q} -b {branch_q}{base_arg} && \
@@ -459,7 +460,7 @@ pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, Stri
         }
         WorktreeAction::CheckoutExistingBranch => {
             let wt = derived_worktree_path(&plan.repo, &plan.branch, plan.worktree_root.as_deref());
-            let (wt_q, branch_q) = (sh_squote(&wt), sh_squote(&plan.branch));
+            let (wt_q, branch_q) = (shell_words::quote(&wt), shell_words::quote(&plan.branch));
             (
                 format!(
                     "{scaffold} && git worktree add {wt_q} {branch_q} && \
@@ -470,7 +471,10 @@ pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, Stri
         }
         WorktreeAction::AdoptWorktree => {
             let wt = plan.worktree_path.clone();
-            let (wt_q, line_q) = (sh_squote(&wt), sh_squote(&format!("worktree {wt}")));
+            let (wt_q, line_q) = (
+                shell_words::quote(&wt),
+                shell_words::quote(&format!("worktree {wt}")),
+            );
             (
                 format!(
                     "git -C {repo_q} worktree list --porcelain | grep -qxF {line_q} && \
@@ -488,21 +492,25 @@ pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, Stri
 pub fn worktree_command(repo: &str, name: &str, from: Option<&str>) -> (String, String, String) {
     let branch = format!("agent/{}", sanitize_worktree_segment(name));
     let wt_path = derived_worktree_path(repo, &branch, None);
-    let from_ref: String = from
-        .map(|f| f.chars().filter(|c| *c != '\'').collect::<String>())
+    let from_ref = from
         .filter(|f| !f.is_empty())
-        .map(|f| format!(" '{f}'"))
+        .map(|f| format!(" {}", shell_words::quote(f)))
         .unwrap_or_default();
+    let (repo_q, wt_q, branch_q) = (
+        shell_words::quote(repo),
+        shell_words::quote(&wt_path),
+        shell_words::quote(&branch),
+    );
     // .git이 파일인 경우(워크트리/서브모듈)나 info/ 폴더가 없을 수 있으므로
     // rev-parse로 실제 exclude 경로를 구하고, 이 단계는 실패해도 무시(best-effort).
     let cmd = format!(
-        "cd '{repo}' && mkdir -p .worktrees && \
+        "cd {repo_q} && mkdir -p .worktrees && \
          {{ excl=\"$(git rev-parse --git-path info/exclude 2>/dev/null)\"; \
             if [ -n \"$excl\" ]; then mkdir -p \"$(dirname \"$excl\")\"; \
             grep -qxF '.worktrees/' \"$excl\" 2>/dev/null || echo '.worktrees/' >> \"$excl\"; fi; }} ; \
          git worktree prune && \
-         if [ -d '{wt_path}' ]; then echo 'reusing existing worktree'; \
-         else git worktree add '{wt_path}' -b '{branch}'{from_ref} 2>&1 || git worktree add '{wt_path}' '{branch}' 2>&1; fi"
+         if [ -d {wt_q} ]; then echo 'reusing existing worktree'; \
+         else git worktree add {wt_q} -b {branch_q}{from_ref} 2>&1 || git worktree add {wt_q} {branch_q} 2>&1; fi"
     );
     (cmd, wt_path, branch)
 }
@@ -664,13 +672,6 @@ mod tests {
     }
 
     #[test]
-    fn sh_squote_escapes_apostrophes() {
-        // o'brien → 'o'\''brien'
-        assert_eq!(sh_squote("o'brien"), "'o'\\''brien'");
-        assert_eq!(sh_squote("plain"), "'plain'");
-    }
-
-    #[test]
     fn derived_worktree_path_strips_trailing_slash() {
         assert_eq!(derived_worktree_path("/r/", "agent/a", None), "/r/.worktrees/a");
         assert_eq!(derived_worktree_path("/r", "feature/b/c", None), "/r/.worktrees/c");
@@ -796,6 +797,38 @@ mod tests {
         let excl = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default();
         assert!(excl.lines().any(|l| l == "/.claude/worktrees/"), "{excl}");
 
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// A remote shell runs this command verbatim, so an apostrophe in the
+    /// project path must stay inside its quoted word (H3).
+    #[cfg(unix)]
+    #[test]
+    fn legacy_worktree_command_runs_for_a_repo_path_with_an_apostrophe() {
+        let repo = std::env::temp_dir().join(format!("dure-wt-it's-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo_s = repo.to_string_lossy().into_owned();
+        run_git(&repo_s, &["init", "-q", "-b", "main"]).unwrap();
+        run_git(&repo_s, &["config", "user.email", "t@t"]).unwrap();
+        run_git(&repo_s, &["config", "user.name", "t"]).unwrap();
+        run_git(&repo_s, &["config", "commit.gpgSign", "false"]).unwrap();
+        run_git(&repo_s, &["commit", "-q", "--allow-empty", "-m", "init"]).unwrap();
+
+        let (cmd, path, branch) = worktree_command(&repo_s, "fix", Some("main"));
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &cmd]);
+        scrub_git_environment(&mut shell);
+        let output = shell.output().unwrap();
+
+        assert!(output.status.success(), "{cmd}\n{output:?}");
+        assert_eq!(PathBuf::from(&path), repo.join(".worktrees").join("fix"));
+        assert_eq!(
+            run_git(&path, &["symbolic-ref", "--short", "HEAD"])
+                .unwrap()
+                .trim(),
+            branch
+        );
         let _ = std::fs::remove_dir_all(&repo);
     }
 

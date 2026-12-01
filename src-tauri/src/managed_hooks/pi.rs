@@ -1,4 +1,5 @@
-use super::{shell_quote, write_owner_only_file};
+use super::write_owner_only_file;
+use crate::shell_words;
 use dure_app::ProviderRuntimeIntegrationV1;
 use std::path::Path;
 
@@ -19,7 +20,7 @@ pub(super) fn publish(
     write_owner_only_file(control_dir, &extension, contents.as_bytes(), 0o600)?;
     let wrapper = format!(
         "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension {} \"$@\"\n",
-        shell_quote(&extension.to_string_lossy()),
+        shell_words::quote(&extension.to_string_lossy()),
     );
     write_owner_only_file(control_dir, &launcher, wrapper.as_bytes(), 0o700)?;
     Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
@@ -74,7 +75,7 @@ mod tests {
         .unwrap();
         let command = format!(
             "{} --model 'fixture/model b' --session exact-id --extension '/user/extension.ts'",
-            shell_quote(&probe.to_string_lossy())
+            shell_words::quote(&probe.to_string_lossy())
         );
         let injected = inject_command_wrapper("pi", &command, &channel).unwrap();
         let output = std::process::Command::new("/bin/sh")
