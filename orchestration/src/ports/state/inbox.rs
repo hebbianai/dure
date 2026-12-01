@@ -7,7 +7,9 @@ use crate::domain::{DeliveryReceiptId, InteractionId, SenderSelector, WakeEffect
 
 /// The sender of the Message each Event opened, looked up once per pass.
 /// Events that opened no Message, and Messages without a recorded sender,
-/// have an unknown sender.
+/// have an unknown sender. That includes a decision answer: it records only
+/// the participant that answered, the Run's coordinator grant, whether the
+/// lead or a person in the app used it, so it names no Agent or label.
 pub(super) struct Senders<'a> {
     index: RecordIndex<'a>,
     interactions: BTreeMap<&'a InteractionId, &'a InteractionRecord>,
@@ -49,6 +51,19 @@ impl StoreState {
     /// endpoint, and not acknowledged. Other Events, such as the Run's own
     /// creation, carry no message and are left out.
     fn backlog_of(&self, senders: &Senders<'_>, delivery_index: usize) -> Vec<usize> {
+        self.recipient_deliveries(senders, delivery_index, |kind| {
+            matches!(kind, EventKind::InteractionOpened { .. })
+        })
+    }
+
+    /// The unacknowledged deliveries to `delivery_index`'s recipient, on the
+    /// same Dispatch, whose Event is of a `kind` asked for.
+    fn recipient_deliveries(
+        &self,
+        senders: &Senders<'_>,
+        delivery_index: usize,
+        kind: impl Fn(&EventKind) -> bool,
+    ) -> Vec<usize> {
         let own = &self.deliveries[delivery_index];
         let Some(target) = senders
             .event(own.receipt.event_cursor)
@@ -66,13 +81,22 @@ impl StoreState {
                     && entry.receipt.endpoint == own.receipt.endpoint
                     && senders
                         .event(entry.receipt.event_cursor)
-                        .is_some_and(|event| {
-                            &event.target == target
-                                && matches!(event.kind, EventKind::InteractionOpened { .. })
-                        })
+                        .is_some_and(|event| &event.target == target && kind(&event.kind))
             })
             .map(|(index, _)| index)
             .collect()
+    }
+
+    /// Whether a newer turn is what `index`'s wake waits for: held, and not
+    /// left to a newer repeat or replacement.
+    fn wake_held(&self, index: usize) -> bool {
+        self.deliveries[index]
+            .receipt
+            .wake
+            .as_ref()
+            .is_some_and(|wake| {
+                wake.state == DeliveryWakeState::QueuedUntilNextTurn && !wake.superseded()
+            })
     }
 
     pub(super) fn inbox_backlog(&self, delivery_index: usize) -> InboxBacklog {
@@ -83,33 +107,24 @@ impl StoreState {
             .map(|&index| self.deliveries[index].receipt.event_cursor)
             .collect();
         let by_sender = count_by_sender(cursors.iter().map(|&cursor| senders.of(cursor)));
-        // The deliveries whose wakes are held, and the one being claimed:
+        // The oldest delivery whose wake is held, or the one being claimed:
         // the same set whichever of them is being claimed.
-        let held: Vec<usize> = backlog
+        let named = backlog
             .iter()
             .copied()
-            .filter(|&index| {
-                index == delivery_index
-                    || self.deliveries[index]
-                        .receipt
-                        .wake
-                        .as_ref()
-                        .is_some_and(|wake| {
-                            wake.state == DeliveryWakeState::QueuedUntilNextTurn
-                                && !wake.superseded()
-                        })
-            })
-            .collect();
-        // The oldest of them.
-        let named = held
-            .iter()
-            .copied()
+            .filter(|&index| self.wake_held(index))
             .chain([delivery_index])
             .min_by_key(|&index| self.deliveries[index].receipt.event_cursor)
             .unwrap_or(delivery_index);
+        // Everything whose wake waits behind the prompt, whatever its Event:
+        // a decision answer as much as a Message. The claimed delivery counts
+        // once, whatever its Event, since it is the wake being written.
         let held = count_by_sender(
-            held.iter()
-                .map(|&index| senders.of(self.deliveries[index].receipt.event_cursor)),
+            self.recipient_deliveries(&senders, delivery_index, |_| true)
+                .into_iter()
+                .filter(|&index| index != delivery_index && self.wake_held(index))
+                .chain([delivery_index])
+                .map(|index| senders.of(self.deliveries[index].receipt.event_cursor)),
         );
         InboxBacklog {
             messages: cursors.len(),

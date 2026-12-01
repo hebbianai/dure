@@ -1,7 +1,7 @@
 use super::message_repeats::{Inbox, sender};
 use super::*;
 use agent_orchestration::contract::{
-    DeliveryProgressGuidance, InboxBacklog, SUPERSEDED_WAKE_REASON, SenderBacklog,
+    DeliveryProgressGuidance, EventKind, InboxBacklog, SUPERSEDED_WAKE_REASON, SenderBacklog,
 };
 use agent_orchestration::domain::{SenderAgentRef, SenderSelector, WakeEffectRef};
 
@@ -269,5 +269,120 @@ async fn a_written_digest_is_idempotent_and_a_covered_wake_has_nothing_to_claim(
             .wake(&first, DeliveryWakeTransition::Claim, 2_300)
             .await
             .applied
+    );
+}
+
+#[tokio::test]
+async fn a_held_decision_answer_counts_beside_the_held_notes() {
+    let inbox = Inbox::new();
+    for (n, at) in [(1, 1_000), (2, 1_100), (3, 1_200), (4, 1_300)] {
+        let note = inbox
+            .send(&format!("note-{n}"), lead(), &format!("Note {n}."), at)
+            .await;
+        inbox.hold(&note, at + 10).await;
+    }
+    // A fifth note arrives; its wake is requested later.
+    let fifth = inbox.send("note-5", lead(), "Note 5.", 1_400).await;
+    // The worker asked the coordinator, who answered. The answer's wake is
+    // what is being claimed now.
+    inbox
+        .service
+        .open(super::decision_request(&inbox.target))
+        .await
+        .unwrap();
+    let answered = inbox
+        .service
+        .answer(AnswerDecisionRequest {
+            schema_version: INTERACTION_SCHEMA_VERSION,
+            idempotency_key: "answer-decision-1".into(),
+            interaction_id: reference("decision-1", InteractionId::new),
+            target: inbox.target.clone(),
+            expected_revision: Revision::INITIAL,
+            expected_dispatch_revision: Revision::new(2).unwrap(),
+            answered_by: participant("participant.human.coordinator"),
+            reply_capability: capability("capability.reply.decision-1"),
+            answer: DecisionAnswer::Select { option_ids: vec![] },
+            answered_at_ms: 2_000,
+        })
+        .await
+        .unwrap();
+    let answer_event = answered
+        .events
+        .iter()
+        .find(|event| matches!(event.kind, EventKind::DecisionAnswered { .. }))
+        .unwrap();
+    let answer = answered
+        .deliveries
+        .iter()
+        .find(|delivery| {
+            delivery.event_cursor == answer_event.cursor
+                && delivery.participant == participant("participant.worker.reviewer")
+        })
+        .expect("the answer is delivered to the worker that asked")
+        .clone();
+    assert!(
+        inbox
+            .wake(&answer, DeliveryWakeTransition::Request, 2_010)
+            .await
+            .applied
+    );
+    let claim = inbox
+        .wake(&answer, DeliveryWakeTransition::Claim, 2_020)
+        .await;
+    assert!(claim.applied);
+    // The store records only which participant answered, so the answer is
+    // from an unknown sender; it still counts once.
+    assert_eq!(
+        claim.backlog.unwrap().held,
+        vec![
+            SenderBacklog {
+                sender: agent("agent-lead"),
+                messages: 4,
+            },
+            SenderBacklog {
+                sender: SenderSelector::Unknown,
+                messages: 1,
+            },
+        ],
+        "four held notes and the claimed answer are five"
+    );
+
+    // Held behind the same text, the answer counts in the next note's claim.
+    inbox
+        .wake(
+            &answer,
+            DeliveryWakeTransition::QueuedUntilNextTurn {
+                reason_code: reference("hmux_input_draft_pending", WakeReasonCode::new),
+            },
+            2_030,
+        )
+        .await;
+    assert!(
+        inbox
+            .wake(&fifth, DeliveryWakeTransition::Request, 3_010)
+            .await
+            .applied
+    );
+    let backlog = inbox
+        .wake(&fifth, DeliveryWakeTransition::Claim, 3_020)
+        .await
+        .backlog
+        .unwrap();
+    assert_eq!(
+        backlog.held,
+        vec![
+            SenderBacklog {
+                sender: agent("agent-lead"),
+                messages: 5,
+            },
+            SenderBacklog {
+                sender: SenderSelector::Unknown,
+                messages: 1,
+            },
+        ]
+    );
+    assert_eq!(
+        backlog.messages, 5,
+        "the digest's own backlog still counts Messages alone"
     );
 }

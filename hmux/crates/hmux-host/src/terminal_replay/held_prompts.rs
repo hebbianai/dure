@@ -9,7 +9,7 @@
 //!
 //! An inbox wake's sender also counts the distinct messages waiting behind
 //! the prompt, by sender ([`HeldMessages`]): a repeat or replacement of a
-//! held message counts once, however its wake's text changed. The newest
+//! held message counts once, however its wake's text changed. The largest
 //! such count stands for every prompt that carried one; a prompt that
 //! carried none, from an older sender or not an inbox wake, still counts
 //! once by its text.
@@ -75,7 +75,7 @@ pub(super) const HELD_PROMPTS_GRACE: Duration = Duration::from_secs(5 * 60);
 /// grace.
 pub(super) const HELD_PROMPTS_DUE_COUNT: u64 = 5;
 
-/// Agent prompts the person's unsent input refused, the newest count of the
+/// Agent prompts the person's unsent input refused, the largest count of the
 /// messages behind them that a sender gave, and when the first of them was
 /// refused: in Unix time for the projection, and on the monotonic clock for
 /// the grace.
@@ -83,7 +83,7 @@ pub(super) const HELD_PROMPTS_DUE_COUNT: u64 = 5;
 pub(super) struct HeldAgentPrompts {
     prompts: BTreeSet<AgentPromptKey>,
     /// The held prompts whose sender counted the messages behind them: the
-    /// newest count, `messages`, stands for all of them.
+    /// largest count, `messages`, stands for all of them.
     counted: BTreeSet<AgentPromptKey>,
     messages: Option<HeldMessages>,
     since_unix_ms: u64,
@@ -105,12 +105,22 @@ impl HeldAgentPrompts {
             if known {
                 self.counted.insert(key);
             }
-            self.messages = Some(messages);
+            // Nothing can be read or acknowledged while the text stands, so
+            // the backlog behind it only grows. A smaller count is an older
+            // view of it, such as one claimed while a sibling wake was still
+            // on its way: the largest of the stretch stands, with its senders.
+            if self
+                .messages
+                .as_ref()
+                .is_none_or(|kept| messages.count >= kept.count)
+            {
+                self.messages = Some(messages);
+            }
         }
         (self.count(), self.senders()) != (before.0, before.1.as_slice())
     }
 
-    /// The distinct messages held: the newest count a sender gave, and
+    /// The distinct messages held: the largest count a sender gave, and
     /// every held prompt no sender counted, once by its text.
     fn count(&self) -> u64 {
         let uncounted = (self.prompts.len() - self.counted.len()) as u64;
@@ -296,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_count_stands_for_every_counted_prompt_and_the_rest_count_by_text() {
+    fn the_largest_count_stands_for_every_counted_prompt_and_the_rest_count_by_text() {
         let start = Instant::now();
         let mut held = HeldAgentPrompts::default();
         let nightly = HeldMessageSender {
@@ -326,13 +336,19 @@ mod tests {
         assert_eq!(projection.senders, vec![lead(2), nightly.clone()]);
         assert!(
             !held.hold(
-                counted(b"wake two", 3, vec![lead(2), nightly]),
+                counted(b"wake two", 3, vec![lead(2), nightly.clone()]),
                 1_300,
                 start
             ),
             "a second wake for the same backlog changes nothing"
         );
         assert_eq!(held.count(), 4);
+        assert!(
+            !held.hold(counted(b"wake one", 2, vec![lead(2)]), 1_400, start),
+            "a smaller count claimed earlier never lowers it"
+        );
+        assert_eq!(held.count(), 4);
+        assert_eq!(held.senders(), &[lead(2), nightly][..]);
 
         assert!(held.release());
         let released = held.projection(|| None);

@@ -173,6 +173,40 @@ fn repeats_of_one_message_never_raise_the_wait_but_as_many_distinct_messages_do(
 }
 
 #[test]
+fn a_smaller_count_from_an_earlier_claim_never_lowers_the_count_or_ends_the_wait() {
+    let mut replay = draft_at_idle_prompt();
+    let mut raised = None;
+    for count in 1..=HELD_PROMPTS_DUE_COUNT {
+        raised = hold_counted(&mut replay, &count.to_be_bytes(), count);
+    }
+    let raised = raised.expect("the fifth distinct message is published");
+    assert_eq!(wait_of(&raised), HELD_WAIT);
+
+    // M1's retry was claimed while M5's wake was still on its way, so its
+    // sender counted four. Nothing can be acknowledged while the text
+    // stands, so that is an older view, not fewer messages.
+    assert_eq!(
+        hold_counted(&mut replay, &1_u64.to_be_bytes(), 4),
+        None,
+        "a smaller count changes nothing"
+    );
+    assert_eq!(
+        replay
+            .agent_runtime_state
+            .as_ref()
+            .and_then(|state| state.held_prompts.as_ref())
+            .map(|held| held.count),
+        Some(5)
+    );
+    // The wait stands: the next message moves the count under the same
+    // attention, so nobody is notified twice.
+    let more = hold_counted(&mut replay, b"the sixth", 6).expect("the count moved");
+    assert_eq!(wait_of(&more), HELD_WAIT);
+    assert_eq!(more.attention_id, raised.attention_id);
+    assert_eq!(more.held_prompts.map(|held| held.count), Some(6));
+}
+
+#[test]
 fn enough_held_prompts_wait_on_the_person_at_once_until_the_text_is_sent() {
     let mut replay = draft_at_idle_prompt();
     for index in 1..HELD_PROMPTS_DUE_COUNT {

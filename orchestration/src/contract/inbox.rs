@@ -47,11 +47,12 @@ pub struct InboxBacklog {
     /// held or being claimed. Every attempt for the same backlog names the
     /// same one, and so does every delivery the written digest covers.
     pub named: DeliveryReceiptId,
-    /// The distinct Messages and Decisions waiting for the endpoint to take
-    /// a prompt, by sender, most first: those whose wakes are held, with the
-    /// one being claimed. A Message a newer repeat or replacement superseded
-    /// is left out, since its wake moved to the newer one. This is what the
-    /// worker's prompt holds back, as the Host shows it to a person.
+    /// The distinct deliveries waiting for the endpoint to take a prompt, by
+    /// sender, most first: those whose wakes are held, whatever their Event
+    /// (a Message, or the answer to a Decision), and the one being claimed.
+    /// A Message a newer repeat or replacement superseded is left out, since
+    /// its wake moved to the newer one. This is what the worker's prompt
+    /// holds back, as the Host shows it to a person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<SenderBacklog>,
 }
