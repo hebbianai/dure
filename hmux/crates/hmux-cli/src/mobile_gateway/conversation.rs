@@ -47,7 +47,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult, MAX_IMAGE_RESULT_BYTES, TranscriptParts,
 };
 use dure_provider_transcript::{
-    ProviderConversationTranscript, ProviderStateRoots, TranscriptImage, hub,
+    ProviderConversationTranscript, TranscriptImage, TranscriptRoots, hub,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, LocalSessionCatalog,
@@ -430,16 +430,12 @@ fn read_this_users_transcript(
 /// Where this user's providers keep their conversations: the default state
 /// roots (honouring `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as the providers do)
 /// and the provider's Dure account profiles, owned by this effective user.
-fn this_users_state(provider: &str) -> Result<(ProviderStateRoots, Vec<PathBuf>), String> {
+fn this_users_state(provider: &str) -> Result<(TranscriptRoots, Vec<PathBuf>), String> {
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| "this server's account has no home directory".to_string())?;
-    let roots = ProviderStateRoots::resolve(
-        &home,
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
-        std::env::var_os("CODEX_HOME"),
-    );
+    let roots = TranscriptRoots::resolve(&home, |name| std::env::var_os(name));
     let profiles =
         dure_provider_transcript::account_profile_directories(&home, provider, owned_by_this_user);
     Ok((roots, profiles))

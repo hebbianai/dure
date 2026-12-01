@@ -1,11 +1,11 @@
 //! Exact provider-owned presentation, independent of the capped recent inventory.
 //! Filesystem stamps invalidate bounded reads; they are never activity evidence.
 
-use super::{
-    codex_context_injection, codex_thread_index, codex_user_text, encode_cwd,
-    safe_conversation_id, user_text,
-};
+use super::{codex_thread_index, encode_cwd, user_text};
 use crate::usage_cache::FileStamp;
+use dure_provider_profile::transcript::{
+    claude_context_injection, codex_user_text, provider_context_injection, safe_id,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{sqlite::SqliteConnectOptions, Connection, QueryBuilder, Row, Sqlite, SqliteConnection};
@@ -46,10 +46,10 @@ fn cache() -> &'static Mutex<HashMap<CacheKey, CachedActivity>> {
 fn activity_timestamp(provider: &str, value: &Value) -> Option<String> {
     let kind = value.get("type")?.as_str()?;
     let injected_context = match provider {
-        "codex" => codex_user_text(value).is_some_and(|text| codex_context_injection(&text)),
-        "claude" if kind == "user" => user_text(value).is_some_and(|text| {
-            codex_context_injection(&text) || text.trim_start().starts_with("Caveat:")
-        }),
+        "codex" => codex_user_text(value).is_some_and(|text| provider_context_injection(&text)),
+        "claude" if kind == "user" => {
+            user_text(value).is_some_and(|text| claude_context_injection(&text))
+        }
         _ => false,
     };
     if injected_context {
@@ -248,7 +248,7 @@ fn prepare_targets(
         .into_iter()
         .map(|target| {
             let target = target?;
-            if !safe_conversation_id(&target.conversation_id)
+            if !safe_id(&target.conversation_id)
                 || !matches!(target.provider.as_str(), "codex" | "claude")
             {
                 return None;
@@ -377,7 +377,7 @@ pub(crate) async fn read_batch(
 }
 
 #[cfg(test)]
-async fn read(
+pub(super) async fn read(
     provider: &str,
     id: &str,
     cwd: &str,
