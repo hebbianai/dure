@@ -80,7 +80,7 @@ describe("backendNotices", () => {
 			)
 				.split("\n")
 				.filter((line) => line.startsWith("## "))
-				.map((line) => line.slice(3).trim().toLowerCase().replaceAll(" ", "-"));
+				.map((line) => line.slice(3).trim().toLowerCase().replace(/ /g, "-"));
 			expect(anchors).toContain(decodeURIComponent(href.hash.slice(1)));
 		}
 	});
