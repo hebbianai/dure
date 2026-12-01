@@ -2758,6 +2758,7 @@ mod tests {
                     revision: 4,
                     preview: "unsent text".into(),
                 }),
+                senders: Vec::new(),
             }),
             turn_failure: None,
             startup_gate: None,

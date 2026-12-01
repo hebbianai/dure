@@ -1,7 +1,7 @@
 use super::message_repeats::{Inbox, sender};
 use super::*;
 use agent_orchestration::contract::{
-    DeliveryProgressGuidance, InboxBacklog, SUPERSEDED_WAKE_REASON, SenderBacklog,
+    DeliveryProgressGuidance, EventKind, InboxBacklog, SUPERSEDED_WAKE_REASON, SenderBacklog,
 };
 use agent_orchestration::domain::{SenderAgentRef, SenderSelector, WakeEffectRef};
 
@@ -72,8 +72,83 @@ async fn a_claimed_wake_reports_its_unacknowledged_backlog_by_sender() {
                 },
             ],
             named: newest.receipt_id.clone(),
+            held: vec![SenderBacklog {
+                sender: SenderSelector::Unknown,
+                messages: 1,
+            }],
+            held_answers: 0,
         }),
-        "the acknowledged message is not part of it"
+        "the acknowledged message is not part of it, and only the claimed wake waits"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_counts_each_held_message_once_however_often_it_was_repeated() {
+    let inbox = Inbox::new();
+    // The lead sends the same note five times while unsent text holds the
+    // worker's prompt. Each copy takes over the held wake of the one before.
+    let first = inbox.send("same-1", lead(), "Same.", 1_000).await;
+    inbox.hold(&first, 1_010).await;
+    let mut newest = first;
+    for (n, at) in [(2, 1_100), (3, 1_200), (4, 1_300), (5, 1_400)] {
+        newest = inbox.send(&format!("same-{n}"), lead(), "Same.", at).await;
+    }
+    let claim = inbox
+        .wake(&newest, DeliveryWakeTransition::Claim, 2_000)
+        .await;
+    assert!(claim.applied);
+    let backlog = claim.backlog.unwrap();
+    assert_eq!(backlog.messages, 5, "every copy is still unread");
+    assert_eq!(
+        backlog.held,
+        vec![SenderBacklog {
+            sender: agent("agent-lead"),
+            messages: 1,
+        }],
+        "five copies of one note are one message waiting"
+    );
+    inbox
+        .wake(
+            &newest,
+            DeliveryWakeTransition::QueuedUntilNextTurn {
+                reason_code: reference(
+                    "hmux_input_draft_pending",
+                    agent_orchestration::domain::WakeReasonCode::new,
+                ),
+            },
+            2_010,
+        )
+        .await;
+
+    // Distinct notes, from the lead and from a label, each wait.
+    let nightly = || sender(None, Some("nightly"));
+    let mut last = newest;
+    for (id, from, at) in [
+        ("lead-a", lead(), 3_000),
+        ("lead-b", lead(), 3_100),
+        ("nightly-a", nightly(), 3_200),
+    ] {
+        last = inbox.send(id, from, &format!("Note {id}."), at).await;
+        inbox.hold(&last, at + 10).await;
+    }
+    let backlog = inbox
+        .wake(&last, DeliveryWakeTransition::Claim, 4_000)
+        .await
+        .backlog
+        .unwrap();
+    assert_eq!(backlog.messages, 8);
+    assert_eq!(
+        backlog.held,
+        vec![
+            SenderBacklog {
+                sender: agent("agent-lead"),
+                messages: 3,
+            },
+            SenderBacklog {
+                sender: SenderSelector::Label("nightly".into()),
+                messages: 1,
+            },
+        ]
     );
 }
 
@@ -195,5 +270,115 @@ async fn a_written_digest_is_idempotent_and_a_covered_wake_has_nothing_to_claim(
             .wake(&first, DeliveryWakeTransition::Claim, 2_300)
             .await
             .applied
+    );
+}
+
+#[tokio::test]
+async fn a_held_decision_answer_counts_beside_the_held_notes() {
+    let inbox = Inbox::new();
+    for (n, at) in [(1, 1_000), (2, 1_100), (3, 1_200), (4, 1_300)] {
+        let note = inbox
+            .send(&format!("note-{n}"), lead(), &format!("Note {n}."), at)
+            .await;
+        inbox.hold(&note, at + 10).await;
+    }
+    // A fifth note arrives; its wake is requested later.
+    let fifth = inbox.send("note-5", lead(), "Note 5.", 1_400).await;
+    // The worker asked the coordinator, who answered. The answer's wake is
+    // what is being claimed now.
+    inbox
+        .service
+        .open(super::decision_request(&inbox.target))
+        .await
+        .unwrap();
+    let answered = inbox
+        .service
+        .answer(AnswerDecisionRequest {
+            schema_version: INTERACTION_SCHEMA_VERSION,
+            idempotency_key: "answer-decision-1".into(),
+            interaction_id: reference("decision-1", InteractionId::new),
+            target: inbox.target.clone(),
+            expected_revision: Revision::INITIAL,
+            expected_dispatch_revision: Revision::new(2).unwrap(),
+            answered_by: participant("participant.human.coordinator"),
+            reply_capability: capability("capability.reply.decision-1"),
+            answer: DecisionAnswer::Select { option_ids: vec![] },
+            answered_at_ms: 2_000,
+        })
+        .await
+        .unwrap();
+    let answer_event = answered
+        .events
+        .iter()
+        .find(|event| matches!(event.kind, EventKind::DecisionAnswered { .. }))
+        .unwrap();
+    let answer = answered
+        .deliveries
+        .iter()
+        .find(|delivery| {
+            delivery.event_cursor == answer_event.cursor
+                && delivery.participant == participant("participant.worker.reviewer")
+        })
+        .expect("the answer is delivered to the worker that asked")
+        .clone();
+    assert!(
+        inbox
+            .wake(&answer, DeliveryWakeTransition::Request, 2_010)
+            .await
+            .applied
+    );
+    let claim = inbox
+        .wake(&answer, DeliveryWakeTransition::Claim, 2_020)
+        .await;
+    assert!(claim.applied);
+    // The answer counts once, as an answer: the store records only which
+    // participant gave it, so it has no sender to count it by.
+    let backlog = claim.backlog.unwrap();
+    assert_eq!(
+        (backlog.held, backlog.held_answers),
+        (
+            vec![SenderBacklog {
+                sender: agent("agent-lead"),
+                messages: 4,
+            }],
+            1
+        ),
+        "four held notes and the claimed answer are five"
+    );
+
+    // Held behind the same text, the answer counts in the next note's claim.
+    inbox
+        .wake(
+            &answer,
+            DeliveryWakeTransition::QueuedUntilNextTurn {
+                reason_code: reference("hmux_input_draft_pending", WakeReasonCode::new),
+            },
+            2_030,
+        )
+        .await;
+    assert!(
+        inbox
+            .wake(&fifth, DeliveryWakeTransition::Request, 3_010)
+            .await
+            .applied
+    );
+    let backlog = inbox
+        .wake(&fifth, DeliveryWakeTransition::Claim, 3_020)
+        .await
+        .backlog
+        .unwrap();
+    assert_eq!(
+        (backlog.held, backlog.held_answers),
+        (
+            vec![SenderBacklog {
+                sender: agent("agent-lead"),
+                messages: 5,
+            }],
+            1
+        )
+    );
+    assert_eq!(
+        backlog.messages, 5,
+        "the digest's own backlog still counts Messages alone"
     );
 }

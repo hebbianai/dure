@@ -16,9 +16,9 @@ pub use codec::*;
 pub use generated::*;
 pub use interaction::{
     InputIngressAuthority, MAX_AGENT_PROMPT_ADMISSION_WAIT_MS, MAX_ATTENTION_RESPONSE_KEYS,
-    MAX_DRAFT_GUARD_ADMISSION_WAIT_MS, MAX_DRAFT_GUARDED_KEYS, encode_input_at_writer,
-    encodes_lone_escape, validate_input_ingress, validate_input_intent, validate_input_receipt,
-    validate_resize_receipt,
+    MAX_DRAFT_GUARD_ADMISSION_WAIT_MS, MAX_DRAFT_GUARDED_KEYS, MAX_HELD_MESSAGE_SENDER_BYTES,
+    MAX_HELD_MESSAGE_SENDERS, encode_input_at_writer, encodes_lone_escape, validate_input_ingress,
+    validate_input_intent, validate_input_receipt, validate_resize_receipt,
 };
 pub use types::*;
 pub use viewport::{

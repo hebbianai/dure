@@ -1,12 +1,16 @@
-use super::{
-    CliError, UpgradeArgs, attach_foreground, resolve_runtime_executable, resolve_upgrade_source,
-    resurrection, runtime_build_id,
+use crate::session_resolution::require_standalone;
+use crate::standalone_attach::attach_foreground;
+use crate::terminal_attach_ui::refuse_nested_attach;
+use crate::{
+    CATALOG_CENSUS_BUDGET, CliError, resolve_runtime_executable, resurrection, runtime_build_id,
 };
+use clap::Args;
 use hmux_client::{
-    CompletedStandaloneTarget, CreatedStandaloneSession, LocalSession, LocalSessionCatalog,
-    SessionLifecycle, SessionProbeStatus, StandaloneCreateRequest, StandaloneRecipeRequirement,
-    StandaloneRecoveryCreateIdentity, StandaloneReplacementSource, StandaloneSessionCreator,
-    StandaloneUpgradeDecision, StandaloneUpgradePolicyInput, evaluate_standalone_upgrade_policy,
+    CatalogCensusWorker, CompletedStandaloneTarget, CreatedStandaloneSession, LocalSession,
+    LocalSessionCatalog, SessionClass, SessionLifecycle, SessionProbeStatus, SessionSelector,
+    StandaloneCreateRequest, StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity,
+    StandaloneReplacementSource, StandaloneSessionCreator, StandaloneUpgradeDecision,
+    StandaloneUpgradePolicyInput, evaluate_standalone_upgrade_policy, list_local_sessions_isolated,
     probe_local_session_exact,
     recovery_journal::{
         self as journal,
@@ -15,6 +19,7 @@ use hmux_client::{
             StandaloneUpgradeReplacement,
         },
     },
+    resolve_local_session_from_complete_census,
 };
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
@@ -30,11 +35,38 @@ struct LaunchContext {
     runtime: PathBuf,
 }
 
-pub(super) fn run(
-    catalog: &LocalSessionCatalog,
+#[derive(Args, Debug)]
+pub(crate) struct UpgradeArgs {
+    /// Standalone session name, exact id, or unique printed id prefix.
+    pub(crate) session: String,
+
+    /// Resume this exact saved upgrade, including after its source has stopped.
+    #[arg(long)]
+    pub(crate) operation_id: Option<String>,
+
+    /// Confirm terminating the healthy source before recreating it.
+    #[arg(long)]
+    pub(crate) confirm_restart: bool,
+
+    /// Attach immediately after the replacement session is ready.
+    #[arg(long)]
+    pub(crate) foreground: bool,
+
+    /// Runtime executable; defaults to HMUX_RUNTIME or a bundled/sibling binary.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) runtime: Option<PathBuf>,
+
+    /// Time to wait for the source Host to retire.
+    #[arg(long, default_value_t = 3000, value_parser = clap::value_parser!(u64).range(100..=30_000))]
+    pub(crate) timeout_ms: u64,
+}
+
+pub(crate) fn run(
     args: UpgradeArgs,
+    catalog: &LocalSessionCatalog,
     json: bool,
 ) -> Result<(), Error> {
+    refuse_nested_attach(args.foreground)?;
     if let Some(operation_id) = &args.operation_id {
         match standalone_upgrade::read_operation(catalog, operation_id, ACTION)? {
             Some(StandaloneUpgradeOperation::Rehosted(completed)) => {
@@ -277,7 +309,7 @@ fn execute(
             Err(error) => {
                 if json {
                     let source = &prepared.source.generation().fence;
-                    super::output::writeln(format_args!(
+                    cli_println!(
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
                             "ok": false,
@@ -289,7 +321,7 @@ fn execute(
                             "operationId": operation_id,
                             "recovery": format!("retry this saved upgrade with --operation-id {operation_id}"),
                         }))?
-                    ))?;
+                    )?;
                 }
                 return Err(error.into());
             }
@@ -351,7 +383,7 @@ fn print_receipt(
     let fence = &source.generation().fence;
     let target = replacement.descriptor();
     if json {
-        super::output::writeln(format_args!(
+        cli_println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "ok": true, "outcome": outcome, "operationId": operation_id,
@@ -360,12 +392,73 @@ fn print_receipt(
                 "replacementSessionId": target.session_id, "replacementWorkspaceId": target.workspace_id,
                 "sessionName": target.session_name,
             }))?
-        ))?;
+        )?;
     } else {
-        super::output::writeln(format_args!(
+        cli_println!(
             "Hmux shell \"{}\": {outcome} ({source_build_id} -> {target_build_id})",
             target.session_name.as_deref().unwrap_or("<unnamed>")
-        ))?;
+        )?;
     }
     Ok(())
+}
+
+fn resolve_upgrade_source(
+    catalog: &LocalSessionCatalog,
+    identifier: &str,
+) -> Result<LocalSession, Box<dyn std::error::Error>> {
+    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let sessions = list_local_sessions_isolated(catalog, &worker, CATALOG_CENSUS_BUDGET)?;
+    let mut ready_named = sessions
+        .iter()
+        .filter(|session| {
+            session.session_class == SessionClass::Standalone
+                && session.lifecycle == SessionLifecycle::Ready
+                && session.session_name.as_deref() == Some(identifier)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    match ready_named.len() {
+        0 => require_standalone(resolve_local_session_from_complete_census(
+            catalog, &sessions, identifier,
+        )?),
+        1 => {
+            let descriptor = ready_named.remove(0);
+            catalog
+                .open(&SessionSelector::new(
+                    descriptor.session_id,
+                    Some(descriptor.workspace_id),
+                ))
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+        }
+        count => Err(Box::new(CliError(format!(
+            "Hmux name `{identifier}` matches {count} running standalone sessions"
+        )))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn parses_live_upgrade_with_explicit_restart_confirmation() {
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "upgrade",
+            "dev",
+            "--confirm-restart",
+            "--timeout-ms",
+            "5000",
+            "--json",
+        ])
+        .unwrap();
+        let Command::Upgrade(args) = cli.command else {
+            panic!("expected upgrade")
+        };
+        assert_eq!(args.session, "dev");
+        assert!(args.confirm_restart);
+        assert_eq!(args.timeout_ms, 5000);
+        assert!(cli.json);
+    }
 }

@@ -2,7 +2,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
-use crate::terminal_replay::{AgentPromptKey, ControllerDraftEdit, ProgramStatusRead, SubmitWrite};
+use crate::terminal_replay::{
+    ControllerDraftEdit, HeldAgentPrompt, ProgramStatusRead, SubmitWrite,
+};
 
 impl SessionHost {
     /// Consumes fresh-prompt authority after a controller-to-PTY operation may
@@ -84,12 +86,12 @@ impl SessionHost {
 
     /// Records that the person's unsent input refused an agent prompt to the
     /// running conversation, so the pane and session listings can say how
-    /// many prompts it holds and since when. Returns the projection to
-    /// publish when that count changed.
+    /// many messages it holds, from whom and since when. Returns the
+    /// projection to publish when that changed.
     pub fn hold_agent_prompt(
         &mut self,
         expected_fence: &SessionFence,
-        prompt: AgentPromptKey,
+        prompt: impl Into<HeldAgentPrompt>,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
