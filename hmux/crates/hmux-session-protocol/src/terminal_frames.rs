@@ -407,20 +407,24 @@ pub struct HeldMessages {
 }
 
 /// Who sent some held messages, as the sender's Backend recorded it: the
-/// Agent whose Session sent them, else the label the sender chose, else
-/// neither, an unknown sender. Never read from the messages' text.
+/// Agent whose Session sent them, else the label the sender chose, or
+/// answers to the agent's own questions, which name neither; none of these
+/// is a message from an unknown sender. Never read from the messages' text.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HeldMessageSender {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decision_answer: bool,
     #[serde(with = "super::json_u64")]
     pub messages: u64,
 }
 
 impl HeldMessageSender {
-    /// At least one message, and at most one bounded plain-text identity.
+    /// At least one message, and at most one of a bounded plain-text
+    /// identity or the answers mark.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         let identity_valid = |identity: &String| {
@@ -428,8 +432,11 @@ impl HeldMessageSender {
                 && identity.len() <= MAX_HELD_MESSAGE_SENDER_BYTES
                 && !identity.chars().any(char::is_control)
         };
+        let kinds = usize::from(self.agent_id.is_some())
+            + usize::from(self.label.is_some())
+            + usize::from(self.decision_answer);
         self.messages != 0
-            && !(self.agent_id.is_some() && self.label.is_some())
+            && kinds <= 1
             && self.agent_id.as_ref().is_none_or(identity_valid)
             && self.label.as_ref().is_none_or(identity_valid)
     }

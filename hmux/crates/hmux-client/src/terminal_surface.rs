@@ -2291,6 +2291,9 @@ fn held_messages_wire(held: &crate::HeldMessages) -> terminal_state_protocol::He
                 sender: match (&sender.agent_id, &sender.label) {
                     (Some(agent_id), _) => Some(Sender::AgentId(agent_id.clone())),
                     (None, Some(label)) => Some(Sender::Label(label.clone())),
+                    (None, None) if sender.decision_answer => Some(Sender::DecisionAnswer(
+                        terminal_state_protocol::HeldDecisionAnswer {},
+                    )),
                     (None, None) => None,
                 },
                 messages: wire(sender.messages),

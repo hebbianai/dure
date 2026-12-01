@@ -1036,11 +1036,14 @@ pub struct HeldMessagesV1 {
 }
 
 /// Who sent some waiting messages, as the inbox recorded it: an Agent, else
-/// the sender's chosen label, else neither, an unknown sender.
+/// the sender's chosen label, or answers to the agent's own questions
+/// (`decision_answer`), which name neither. None of them is an unknown
+/// sender.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeldMessagesSenderV1 {
     pub agent_id: Option<String>,
     pub label: Option<String>,
+    pub decision_answer: bool,
     pub messages: u64,
 }
 

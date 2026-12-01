@@ -1329,6 +1329,7 @@ fn hmux_held_messages(held: &dure_app::HeldMessagesV1) -> hmux_client::HeldMessa
             .map(|sender| hmux_client::HeldMessageSender {
                 agent_id: sender.agent_id.clone(),
                 label: sender.label.clone(),
+                decision_answer: sender.decision_answer,
                 messages: sender.messages,
             })
             .collect(),

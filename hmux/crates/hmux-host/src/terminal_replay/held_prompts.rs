@@ -229,6 +229,7 @@ mod tests {
         HeldMessageSender {
             agent_id: Some("agent-lead".into()),
             label: None,
+            decision_answer: false,
             messages,
         }
     }
@@ -312,6 +313,7 @@ mod tests {
         let nightly = HeldMessageSender {
             agent_id: None,
             label: Some("nightly".into()),
+            decision_answer: false,
             messages: 1,
         };
         assert!(held.hold(
