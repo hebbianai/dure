@@ -527,8 +527,8 @@ pub struct AgentStateReportRequest {
     pub session_id: String,
     pub workspace_id: Option<String>,
     pub expected_session_fence: Option<ReportedSessionFence>,
-    pub activity: ReportedAgentActivity,
-    pub attention: ReportedAgentAttention,
+    pub activity: AgentRuntimeActivity,
+    pub attention: AgentRuntimeAttention,
     pub turn_completed: bool,
     pub turn_completion_id: Option<String>,
     pub causality: Option<hmux_client::AgentStateReportCausality>,
@@ -619,22 +619,6 @@ pub struct ReportedSessionFence {
     pub channel_epoch: String,
     pub host_instance_id: String,
     pub terminal_epoch: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReportedAgentActivity {
-    Working,
-    Waiting,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReportedAgentAttention {
-    None,
-    InputRequired,
-    ApprovalRequired,
-    Error,
 }
 
 /// Host admission outcome projected without reinterpretation.
@@ -1534,16 +1518,8 @@ impl HmuxManager {
         let report = AgentStateReport {
             progress: None,
             identity_only: false,
-            activity: match activity {
-                ReportedAgentActivity::Working => AgentRuntimeActivity::Working,
-                ReportedAgentActivity::Waiting => AgentRuntimeActivity::Waiting,
-            },
-            attention: match attention {
-                ReportedAgentAttention::None => AgentRuntimeAttention::None,
-                ReportedAgentAttention::InputRequired => AgentRuntimeAttention::InputRequired,
-                ReportedAgentAttention::ApprovalRequired => AgentRuntimeAttention::ApprovalRequired,
-                ReportedAgentAttention::Error => AgentRuntimeAttention::Error,
-            },
+            activity,
+            attention,
             turn_completed,
             turn_completion_id,
             causality,
@@ -2861,8 +2837,8 @@ mod tests {
             session_id: "session-1".into(),
             workspace_id: Some("workspace-1".into()),
             expected_session_fence: None,
-            activity: ReportedAgentActivity::Waiting,
-            attention: ReportedAgentAttention::None,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
             turn_completed: false,
             turn_completion_id: None,
             causality: None,

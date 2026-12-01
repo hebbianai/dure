@@ -1,6 +1,8 @@
 export const HMUX_DEV_RUNTIME_INPUTS = Object.freeze([
   Object.freeze({ path: "hmux", recursive: true }),
   Object.freeze({ path: "crates/hebbian-process-sampler", recursive: true }),
+  // The state-report broker reads Claude hook events with these rules.
+  Object.freeze({ path: "crates/dure-app/provider-hooks", recursive: true }),
   Object.freeze({ path: ".cargo/config.toml", recursive: false }),
   Object.freeze({ path: "rust-toolchain.toml", recursive: false }),
   Object.freeze({

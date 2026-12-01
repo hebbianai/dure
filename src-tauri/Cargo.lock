@@ -1421,6 +1421,7 @@ dependencies = [
  "dure-git-checkout",
  "dure-hub-protocol",
  "dure-provider-adapter",
+ "dure-provider-hooks",
  "dure-provider-profile",
  "dure-relay",
  "dure-session-runtime",
@@ -1536,6 +1537,14 @@ name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
  "dure-app",
+ "hmux-session-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "dure-provider-hooks"
+version = "0.1.0"
+dependencies = [
  "hmux-session-protocol",
  "serde_json",
 ]

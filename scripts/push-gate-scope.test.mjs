@@ -107,8 +107,10 @@ describe("push-gate-scope", () => {
       "desktop",
       "frontend",
     ]);
-    // `hmux mobile-gateway` reads with these, so Hmux is a consumer too.
+    // `hmux mobile-gateway` and the runtime's state-report broker read with
+    // these, so Hmux is a consumer too.
     for (const path of [
+      "crates/dure-app/provider-hooks/src/claude.rs",
       "crates/dure-app/provider-transcript/src/lib.rs",
       "crates/dure-app/source-control/src/numstat.rs",
       "crates/dure-app/source-control/Cargo.toml",

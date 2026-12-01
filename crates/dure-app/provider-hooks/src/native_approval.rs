@@ -6,7 +6,8 @@
 //! that exact approval is pending and no one has typed into the terminal
 //! since it was raised. Every Claude spelling lives here, so the hook path,
 //! the desktop answer and the paired-phone answer cannot drift apart. The
-//! Windows direct hook (`managed-claude-hook.py`) mirrors the prompt reading.
+//! script hook (`managed-claude-hook.py`) keeps a copy of the summary fields
+//! only to slim an oversized event without losing what its prompt asks.
 
 use serde_json::{Map, Value};
 

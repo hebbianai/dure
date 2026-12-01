@@ -215,7 +215,7 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
     // summarizes and whether "don't ask again" is offered. A large Write
     // keeps its path, never its content.
     if let Some(input) = object.get("tool_input").and_then(Value::as_object) {
-        let summarized = dure_provider_adapter::native_approval::claude_approval_summary_fields()
+        let summarized = dure_provider_hooks::native_approval::claude_approval_summary_fields()
             .filter_map(|field| {
                 input.get(field).and_then(Value::as_str).map(|value| {
                     (

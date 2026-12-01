@@ -34,7 +34,8 @@ mod frame_codec;
 mod handshake;
 #[doc(hidden)]
 pub mod json_bytes;
-pub(crate) mod json_u64;
+#[doc(hidden)]
+pub mod json_u64;
 mod session_identity;
 mod terminal_default_colors;
 mod terminal_frames;

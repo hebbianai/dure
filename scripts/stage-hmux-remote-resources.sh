@@ -18,7 +18,7 @@ if [ -n "${HMUX_BUILD_ID:-}" ]; then
 elif [ "$hmux_remote_profile" = debug ]; then
   hmux_remote_build_base=$(node scripts/hmux-dev-build-id.mjs)
 else
-  if [ -n "$(git status --porcelain -- hmux crates/hebbian-process-sampler)" ]; then
+  if [ -n "$(git status --porcelain -- hmux crates/hebbian-process-sampler crates/dure-app/provider-hooks)" ]; then
     echo "refusing a dirty release Hmux bundle without HMUX_BUILD_ID" >&2
     exit 1
   fi

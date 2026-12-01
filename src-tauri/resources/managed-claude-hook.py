@@ -36,10 +36,10 @@ HMUX_RUNTIME_EXECUTABLE = "__DURE_HMUX_RUNTIME_EXECUTABLE__"
 HMUX_AGENT_STATE_REPORT_SUBCOMMAND = "internal-hmux-managed-agent-state-report"
 HMUX_AGENT_STATE_REPORT_SCHEMA = "hmux-managed-agent-state-report-v1"
 HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
-HMUX_AGENT_STATE_REPORT_CAUSAL_SCHEMA_VERSION = 2
-# A broker that predates background work refuses this version as an invalid
-# request; the hook then sends the working report that broker understands.
-HMUX_AGENT_STATE_REPORT_BACKGROUND_WORK_SCHEMA_VERSION = 3
+# The broker decides what a Claude hook event reports, with the rules the
+# desktop applies to local sessions. It is the runtime embedded beside this
+# script, published together with it.
+HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION = 4
 AGENT_STATE_REPORT_MAX_WORKING_TTL_MS = 86_400_000
 MAX_CANDIDATES = 32
 MAX_DESCRIPTOR_BYTES = 16 * 1024
@@ -571,99 +571,19 @@ def codex_report(native, fence, deadline):
     }
 
 
-def claude_transcript_exists(native):
-    transcript_path = native.get("transcript_path")
-    return (
-        isinstance(transcript_path, str)
-        and os.path.isabs(transcript_path)
-        and os.path.isfile(transcript_path)
+# The input fields each tool's permission prompt is summarized from, kept so an
+# oversized event is slimmed without losing what its prompt asks. Mirrors
+# `claude_approval_summary_fields` in the provider-owned Claude hook rules.
+APPROVAL_SUMMARY_FIELDS = frozenset(
+    (
+        "command",
+        "file_path",
+        "notebook_path",
+        "url",
+        "query",
+        "pattern",
     )
-
-
-# Mirrors `permission_request` in the app's Claude hook normalizer: the
-# prompt's tool, a bounded summary of its input and the answers it offers.
-APPROVAL_SUMMARY_MAX_BYTES = 2048
-APPROVAL_TOOL_NAME_MAX_BYTES = 128
-APPROVAL_SUMMARY_FIELDS = {
-    "Bash": "command",
-    "Edit": "file_path",
-    "MultiEdit": "file_path",
-    "Write": "file_path",
-    "Read": "file_path",
-    "NotebookEdit": "notebook_path",
-    "WebFetch": "url",
-    "WebSearch": "query",
-    "Glob": "pattern",
-    "Grep": "pattern",
-}
-UNANSWERABLE_PERMISSION_TOOLS = ("AskUserQuestion", "ExitPlanMode")
-
-
-def bounded_summary(text):
-    printable = "".join(
-        " " if (ord(c) < 32 or 127 <= ord(c) < 160) and c not in "\n\t" else c
-        for c in text.strip()
-    )
-    encoded = printable.encode("utf-8")
-    if len(encoded) <= APPROVAL_SUMMARY_MAX_BYTES:
-        return printable
-    ellipsis = "\u2026"
-    budget = APPROVAL_SUMMARY_MAX_BYTES - len(ellipsis.encode("utf-8"))
-    return encoded[:budget].decode("utf-8", "ignore") + ellipsis
-
-
-def approval_request(native):
-    """The request a chat can answer, or None for a prompt that is not a
-    plain approval. Claude offers "don't ask again" exactly when it has
-    permission suggestions for the request."""
-    tool_name = native.get("tool_name")
-    if (
-        not isinstance(tool_name, str)
-        or not tool_name
-        or len(tool_name.encode("utf-8")) > APPROVAL_TOOL_NAME_MAX_BYTES
-        or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in tool_name)
-        or tool_name in UNANSWERABLE_PERMISSION_TOOLS
-    ):
-        return None
-    tool_input = native.get("tool_input")
-    field = APPROVAL_SUMMARY_FIELDS.get(tool_name)
-    if field is not None:
-        value = tool_input.get(field) if isinstance(tool_input, dict) else None
-        text = value if isinstance(value, str) else ""
-    elif tool_input is None:
-        text = ""
-    else:
-        try:
-            text = json.dumps(tool_input, separators=(",", ":"), ensure_ascii=False)
-        except Exception:
-            text = ""
-    choices = ["approve"]
-    suggestions = native.get("permission_suggestions")
-    if isinstance(suggestions, list) and suggestions:
-        choices.append("approve_always")
-    choices.append("deny")
-    request = {"tool_name": tool_name, "choices": choices}
-    summary = bounded_summary(text)
-    if summary:
-        request["summary"] = summary
-    return request
-
-
-# Claude's StopFailure error classes that say why a turn failed, in the
-# provider-neutral vocabulary the structured drivers use. A capacity refusal
-# Claude reports as rate_limit counts as one; every other class, and a missing
-# or malformed one, is a provider error.
-TURN_FAILURES = {
-    "rate_limit": "rate_limit",
-    "billing_error": "usage_limit",
-}
-
-
-def turn_failure(native):
-    error = native.get("error")
-    if not isinstance(error, str):
-        return "provider_error"
-    return TURN_FAILURES.get(error, "provider_error")
+)
 
 
 def claude_subagent(native):
@@ -672,171 +592,22 @@ def claude_subagent(native):
     return isinstance(agent_id, str) and agent_id != ""
 
 
-def claude_report(native, fence):
-    event = native.get("hook_event_name")
-    conversation_id = native.get("session_id")
-    if (
-        not isinstance(conversation_id, str)
-        or not 1 <= len(conversation_id) <= 256
-    ):
-        return None
-    prompt_id = native.get("prompt_id")
-    work_id = (
-        prompt_id
-        if isinstance(prompt_id, str)
-        and 8 <= len(prompt_id) <= 256
-        and IDENTIFIER_RE.fullmatch(prompt_id)
-        else None
-    )
-    background = False
-    request = None
-    failure = None
-    gate = None
-    resolved_gate = None
-    if event == "SessionStart":
-        activity, attention, completed, working_ttl_ms = (
-            "waiting",
-            "none",
-            False,
-            None,
-        )
-    elif event in ("UserPromptSubmit", "PreToolUse"):
-        # The lease is the protocol maximum, like the Codex and Pi reporters:
-        # a Claude turn ends at a complete Stop snapshot, not at a timer, so a
-        # single long tool call keeps the session visibly busy. A subagent's
-        # tool call is background work: it must not start the parent's turn.
-        background = event == "PreToolUse" and claude_subagent(native)
-        activity, attention, completed, working_ttl_ms = (
-            "working",
-            "none",
-            False,
-            AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
-        )
-    elif event == "Stop":
-        # Stop belongs to the parent, not necessarily its background work.
-        # The provider registry must prove both no in-flight tasks and no
-        # scheduled wakeups; absent/malformed evidence stays protected. The
-        # parent's turn still ended, so its prompt accepts input.
-        registries_empty = all(
-            native.get(field) == [] for field in ("background_tasks", "session_crons")
-        )
-        quiescent = work_id is not None and registries_empty
-        background = not registries_empty
-        activity, attention, completed, working_ttl_ms = (
-            "waiting" if quiescent or background else "working",
-            "none",
-            quiescent,
-            None if quiescent else AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
-        )
-    elif event == "Notification" and native.get("notification_type") == "permission_prompt":
-        activity, attention, completed, working_ttl_ms = (
-            "waiting",
-            "approval_required",
-            False,
-            None,
-        )
-    elif event == "Notification" and native.get("notification_type") == "auth_success":
-        # Claude Code signed in ("Claude Code login successful", Claude Code
-        # 2.1.332): the sign-in it was stopped at, if any, is past. Nothing
-        # runs yet. Its "Press Enter to continue" still shows, so the Host
-        # keeps the held prompts until the person's Enter or Escape closes it.
-        activity, attention, completed, working_ttl_ms = (
-            "waiting",
-            "none",
-            False,
-            None,
-        )
-        resolved_gate = "login"
-    elif event == "StopFailure" and not claude_subagent(native):
-        # Claude ends a turn that failed on an API error with StopFailure,
-        # never Stop, and does not retry it: the prompt is idle and nothing
-        # runs until someone sends input again. A missing or expired login
-        # stops Claude at its sign-in ("Please run /login") until a person
-        # signs in: the Host holds prompts there and names the sign-in gate,
-        # so recovery can move the conversation to a signed-in account. Any
-        # other failure (the API unreachable, rate limits, server errors, ...)
-        # is the turn's error, and why it failed lets a usage limit move the
-        # conversation too. A subagent's failure ends only its own work; the
-        # parent's turn reports its own end.
-        sign_in = native.get("error") == "authentication_failed"
-        activity, attention, completed, working_ttl_ms = (
-            "waiting",
-            "input_required" if sign_in else "error",
-            False,
-            None,
-        )
-        failure = None if sign_in else turn_failure(native)
-        gate = "login" if sign_in else None
-    elif event == "PermissionRequest":
-        question = native.get("tool_name") == "AskUserQuestion"
-        activity, attention, completed, working_ttl_ms = (
-            "waiting",
-            "input_required" if question else "approval_required",
-            False,
-            None,
-        )
-        request = None if question else approval_request(native)
-    else:
-        return None
-    report = {
-        "request_id": conversation_id,
-        "identity_only": False,
-        "activity": activity,
-        "attention": attention,
-        "turn_completed": completed,
-        "causality": {"sequence": str(HOOK_SOURCE_SEQUENCE)},
-    }
-    if work_id is not None:
-        report["causality"]["work_id"] = work_id
-    # A conversation identity is a promise that `claude --resume <id>` works.
-    # Claude Code hands out the session id at SessionStart but only writes the
-    # transcript once a prompt lands, so a fresh session that never got a
-    # prompt has an id and no conversation: resuming it exits with "No
-    # conversation found". The transcript on disk is the fact the promise
-    # rests on; until it exists the report carries activity only and a
-    # replacement launch starts fresh instead of resuming nothing.
-    if claude_transcript_exists(native):
-        report["conversation_identity"] = {
-            "provider_id": "claude",
-            "conversation_id": conversation_id,
-        }
-    if working_ttl_ms is not None:
-        report["working_ttl_ms"] = str(working_ttl_ms)
-    if completed:
-        report["turn_completion_id"] = work_id
-    if background:
-        report["background_work"] = True
-    if request is not None:
-        report["approval_request"] = request
-    if failure is not None:
-        report["turn_failure"] = failure
-    if gate is not None:
-        report["startup_gate"] = gate
-    if resolved_gate is not None:
-        report["resolved_startup_gate"] = resolved_gate
-    return {
+def claude_hook_request(native, fence):
+    """The broker request for one Claude hook event: the event as Claude gave
+    it, or slimmed to what the rules read when it is too large to send."""
+    request = {
         "schema": HMUX_AGENT_STATE_REPORT_SCHEMA,
-        "schemaVersion": (
-            HMUX_AGENT_STATE_REPORT_BACKGROUND_WORK_SCHEMA_VERSION
-            if background
-            else HMUX_AGENT_STATE_REPORT_CAUSAL_SCHEMA_VERSION
-        ),
+        "schemaVersion": HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION,
         "expectedFence": fence,
-        "report": report,
+        "claudeHook": {"event": native, "sourceSequence": str(HOOK_SOURCE_SEQUENCE)},
     }
-
-
-def older_host_report(request):
-    """The report a broker or Host without background work has always had."""
-    report = dict(request["report"])
-    if report.pop("background_work", False):
-        report["activity"] = "working"
-        report["working_ttl_ms"] = str(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS)
-    return dict(
-        request,
-        schemaVersion=HMUX_AGENT_STATE_REPORT_CAUSAL_SCHEMA_VERSION,
-        report=report,
-    )
+    try:
+        encoded = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    except Exception:
+        encoded = None
+    if encoded is None or len(encoded) > MAX_BODY_BYTES:
+        request["claudeHook"]["event"] = slim_event(native)
+    return request
 
 
 def hook_parent_process():
@@ -868,6 +639,7 @@ class ConversationAnnouncement:
     a report that carries it is delivered."""
 
     def __init__(self, root, fence, process):
+        self.process = process
         key = "\n".join(
             [fence[field] for field in sorted(fence)] + [str(process)]
         ).encode("utf-8")
@@ -906,48 +678,44 @@ class ConversationAnnouncement:
             pass
 
 
-def announce_conversation(request, native, fence, root):
-    """Name the Claude process that announced the report's conversation, and
-    return its announcement, or None."""
+def announced_conversation(native, fence, root):
+    """The announcement of the conversation this hook's event names, made by
+    the Claude process that ran the hook, or None.
+
+    `root` is where the hook may keep state, or None when it must not."""
     process = hook_parent_process()
-    if root is None or process is None:
+    conversation_id = native.get("session_id")
+    if root is None or process is None or not isinstance(conversation_id, str):
         return None
     announcement = ConversationAnnouncement(root, fence, process)
     # A subagent's SessionStart is about its own context, never about the
     # conversation its process runs.
     if native.get("hook_event_name") == "SessionStart" and not claude_subagent(native):
-        announcement.remember(native["session_id"])
-    identity = request["report"].get("conversation_identity")
-    if identity is None or not announcement.names(identity["conversation_id"]):
-        return None
-    request["announcedByProcess"] = process
-    return announcement
+        announcement.remember(conversation_id)
+    return announcement if announcement.names(conversation_id) else None
 
 
-def report_to_hmux(provider_id, native, fence, deadline, root=None):
-    """Return an exact Host refusal code, or None when reporting did not refuse.
+def report_claude(native, fence, deadline, root=None):
+    """Deliver one Claude hook event for the broker to decide. The broker
+    sends an announcement on only with a report that names its conversation,
+    and says so; the hook keeps it until then."""
+    request = claude_hook_request(native, fence)
+    announcement = announced_conversation(native, fence, root)
+    if announcement is not None:
+        request["announcedByProcess"] = announcement.process
+    response = deliver_to_hmux(request, deadline)
+    if announcement is not None and (response or {}).get(
+        "reportedConversationId"
+    ) == native.get("session_id"):
+        announcement.forget()
 
-    `root` is where the hook may keep state, or None when it must not."""
-    announcement = None
-    if provider_id == "codex":
-        request = codex_report(native, fence, deadline)
-    elif provider_id == "claude":
-        request = claude_report(native, fence)
-        if request is not None:
-            announcement = announce_conversation(request, native, fence, root)
-    else:
-        return None
+
+def report_codex(native, fence, deadline):
+    """Return an exact Host refusal code, or None when reporting did not refuse."""
+    request = codex_report(native, fence, deadline)
     if request is None:
         return None
-    response = deliver_to_hmux(request, deadline)
-    if (
-        broker_refusal(response) == "hmux_managed_agent_state_report_request_invalid"
-        and request["schemaVersion"] == HMUX_AGENT_STATE_REPORT_BACKGROUND_WORK_SCHEMA_VERSION
-    ):
-        response = deliver_to_hmux(older_host_report(request), deadline)
-    if announcement is not None and response is not None and response.get("state") == "completed":
-        announcement.forget()
-    return broker_refusal(response)
+    return broker_refusal(deliver_to_hmux(request, deadline))
 
 
 def broker_refusal(response):
@@ -993,7 +761,8 @@ def deliver_to_hmux(request, deadline):
         return None
 
 
-def slim_body(native):
+def slim_event(native):
+    """The fields of an oversized event that the Claude hook rules read."""
     minimal = {}
     for field in (
         "hook_event_name",
@@ -1022,7 +791,7 @@ def slim_body(native):
         summarized = {
             key: value[:4096]
             for key, value in tool_input.items()
-            if key in APPROVAL_SUMMARY_FIELDS.values() and isinstance(value, str)
+            if key in APPROVAL_SUMMARY_FIELDS and isinstance(value, str)
         }
         if summarized:
             minimal["tool_input"] = summarized
@@ -1035,8 +804,12 @@ def slim_body(native):
     for field in ("background_tasks", "session_crons"):
         if native.get(field) == []:
             minimal[field] = []
+    return minimal
+
+
+def slim_body(native):
     try:
-        return json.dumps(minimal).encode("utf-8")
+        return json.dumps(slim_event(native)).encode("utf-8")
     except Exception:
         return None
 
@@ -1169,7 +942,7 @@ def main():
         sys.stdout.write(guidance + "\n")
         sys.stdout.flush()
     if codex:
-        return report_to_hmux("codex", native, fence, deadline) != "hmux_identity_mismatch"
+        return report_codex(native, fence, deadline) != "hmux_identity_mismatch"
     root, writable = app_root()
     # Subagent tool calls coalesce apart: they must never suppress the
     # parent's own tool call, which starts foreground work.
@@ -1183,7 +956,7 @@ def main():
     ):
         return
     if os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
-        report_to_hmux("claude", native, fence, deadline, root if writable else None)
+        report_claude(native, fence, deadline, root if writable else None)
         return
     if len(body) > MAX_BODY_BYTES:
         body = slim_body(native)
