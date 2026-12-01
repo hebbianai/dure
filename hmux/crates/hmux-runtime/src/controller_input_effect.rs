@@ -54,6 +54,13 @@ pub(crate) enum DraftFold {
     /// the next counted edit, as for Escape.
     NonInsertingKey,
     /// Consume fresh-prompt authority only: terminal control traffic.
+    #[cfg_attr(
+        not(feature = "terminal-state-stream"),
+        expect(
+            dead_code,
+            reason = "only ControlOnly, a terminal-state-stream effect, folds this way"
+        )
+    )]
     WriteOnly,
 }
 
