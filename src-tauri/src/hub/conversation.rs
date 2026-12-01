@@ -119,7 +119,7 @@ pub fn offers_approval_answer(
     provider_id: &str,
     lifecycle: &SessionLifecycle,
 ) -> bool {
-    dure_provider_adapter::native_approval::native_approval_answer_keys(provider_id, "approve")
+    dure_provider_hooks::native_approval::native_approval_answer_keys(provider_id, "approve")
         .is_some()
         && offers_conversation(session_class, provider_id, lifecycle)
 }
@@ -1094,7 +1094,7 @@ impl ConversationSink for LocalConversations {
                 "The answer does not name a valid choice",
             );
         };
-        let Some(keys) = dure_provider_adapter::native_approval::native_approval_answer_keys(
+        let Some(keys) = dure_provider_hooks::native_approval::native_approval_answer_keys(
             &descriptor.provider_id,
             choice.as_str(),
         ) else {

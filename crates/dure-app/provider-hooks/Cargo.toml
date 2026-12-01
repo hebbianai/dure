@@ -1,0 +1,19 @@
+[package]
+name = "dure-provider-hooks"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "What native provider hook events say about an agent, shared by Dure and Hmux"
+
+# Deliberately lean: serde_json, std and the Hmux wire vocabulary. The desktop
+# links this for the hooks of local sessions, and `hmux-runtime`'s state-report
+# broker links it on every host a remote provider runs on, so anything added
+# here ships there too.
+[dependencies]
+hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

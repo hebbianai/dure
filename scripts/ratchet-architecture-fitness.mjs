@@ -40,6 +40,6 @@ console.log("Architecture baseline ratcheted:");
 for (const change of plan.changes) {
   const next = change.nextAllowed ?? "removed";
   console.log(
-    `- ${change.filename}: ${change.previousAllowed} -> ${next} (current ${change.count})`,
+    `- ${change.rule} ${change.filename}: ${change.previousAllowed} -> ${next} (current ${change.count})`,
   );
 }

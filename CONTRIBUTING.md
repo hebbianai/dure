@@ -359,7 +359,10 @@ pnpm app:verify
 `verify:frontend` checks the dependency installation, architecture fitness,
 design token coverage, types, lint, dependency graph and unused code, runs
 frontend tests and builds the web UI; CI splits the frontend tests across three
-shards. `test:scripts` parses every script module and runs the script and CLI
+shards. The architecture baseline only shrinks: when a change removes debt it
+lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
+rejects growth of a file over 900 lines relative to the change's base.
+`test:scripts` parses every script module and runs the script and CLI
 fixture suites with the repository's existing project boundaries; CI runs the
 same projects as separate jobs, one job per file where a project requires its
 own invocation. `verify:push:hmux-core` formats, tests and lints the Hmux workspace,

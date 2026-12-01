@@ -6,7 +6,8 @@
 //! that exact approval is pending and no one has typed into the terminal
 //! since it was raised. Every Claude spelling lives here, so the hook path,
 //! the desktop answer and the paired-phone answer cannot drift apart. The
-//! Windows direct hook (`managed-claude-hook.py`) mirrors the prompt reading.
+//! script hook (`managed-claude-hook.py`) keeps a copy of the summary fields
+//! only to slim an oversized event without losing what its prompt asks.
 
 use serde_json::{Map, Value};
 
@@ -57,7 +58,9 @@ pub fn claude_approval_summary_fields() -> impl Iterator<Item = &'static str> {
 /// Reads one Claude `PermissionRequest` hook event. The summary is printable
 /// (control characters other than line breaks and tabs become spaces) and at
 /// most `max_summary_bytes`, cut on a character boundary. Claude offers
-/// "don't ask again" exactly when it has permission suggestions.
+/// "don't ask again" exactly when it has permission suggestions. Cutting each
+/// text in the input to at least `max_summary_bytes` characters leaves the
+/// summary unchanged, which is how the script hook slims an oversized event.
 #[must_use]
 pub fn claude_permission_prompt(
     event: &Map<String, Value>,
@@ -195,6 +198,65 @@ mod tests {
         assert!(bash.summary.len() <= 2048);
         assert!(bash.summary.ends_with('…'));
         assert!(!bash.summary.contains('\u{1b}'));
+    }
+
+    /// The script hook slims an oversized event by cutting each text of its
+    /// tool input to 4096 characters; the summary must not notice.
+    #[test]
+    fn bounding_each_input_text_past_the_summary_keeps_the_summary() {
+        fn bounded(value: &Value, chars: usize) -> Value {
+            match value {
+                Value::String(text) => Value::String(text.chars().take(chars).collect()),
+                Value::Array(items) => {
+                    Value::Array(items.iter().map(|item| bounded(item, chars)).collect())
+                }
+                Value::Object(fields) => Value::Object(
+                    fields
+                        .iter()
+                        .map(|(key, item)| (key.clone(), bounded(item, chars)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
+        for event in [
+            serde_json::json!({
+                "tool_name": "mcp__notion__create_page",
+                "tool_input": {
+                    "title": "가나", "content": "가".repeat(30_000),
+                    "blocks": [{ "text": "😀".repeat(9_000) }, 7, null],
+                },
+            }),
+            serde_json::json!({
+                "tool_name": "mcp__fixture__escape",
+                "tool_input": { "a": "\n\"\u{1}".repeat(5_000), "b": "x".repeat(5_000) },
+            }),
+            serde_json::json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": format!("echo {}", "가".repeat(9_000)) },
+            }),
+            serde_json::json!({
+                "tool_name": "mcp__fixture__short",
+                "tool_input": { "query": "short", "limit": 3 },
+            }),
+        ] {
+            let mut slimmed = event.clone();
+            slimmed["tool_input"] = bounded(&event["tool_input"], 4096);
+            assert_eq!(
+                prompt(slimmed),
+                prompt(event.clone()),
+                "{}",
+                event["tool_name"]
+            );
+        }
+        // A bound short of the summary would show.
+        let event = serde_json::json!({
+            "tool_name": "mcp__fixture__long",
+            "tool_input": { "text": "x".repeat(5_000) },
+        });
+        let mut short = event.clone();
+        short["tool_input"] = bounded(&event["tool_input"], 2_000);
+        assert_ne!(prompt(short), prompt(event));
     }
 
     #[test]

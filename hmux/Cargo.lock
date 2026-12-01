@@ -749,6 +749,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-provider-hooks"
+version = "0.1.0"
+dependencies = [
+ "hmux-session-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "dure-provider-transcript"
 version = "0.1.0"
 dependencies = [
@@ -1279,6 +1287,7 @@ dependencies = [
 name = "hmux-runtime"
 version = "0.2.87"
 dependencies = [
+ "dure-provider-hooks",
  "fs2",
  "hebbian-process-sampler",
  "hmux-client",

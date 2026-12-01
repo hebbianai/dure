@@ -128,7 +128,7 @@ async fn answer_approval(
     attention_id: String,
     choice: hmux_client::AgentApprovalChoice,
 ) -> Result<Value, BackendDispatchError> {
-    let keys = dure_provider_adapter::native_approval::native_approval_answer_keys(
+    let keys = dure_provider_hooks::native_approval::native_approval_answer_keys(
         selection.provider_id.as_str(),
         choice.as_str(),
     )

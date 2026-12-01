@@ -50,14 +50,15 @@ pub struct InboxBacklog {
     /// The distinct Messages waiting for the endpoint to take a prompt, by
     /// sender, most first: those whose wakes are held, and the one being
     /// claimed. A Message a newer repeat or replacement superseded is left
-    /// out, since its wake moved to the newer one. With `held_answers`, this
-    /// is what the worker's prompt holds back, as the Host shows it to a
-    /// person.
+    /// out, since its wake moved to the newer one. Answers to the worker's
+    /// own Decisions that record who gave them count here by that sender.
+    /// With `held_answers`, this is what the worker's prompt holds back, as
+    /// the Host shows it to a person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<SenderBacklog>,
-    /// The answers to the worker's own Decisions waiting the same way. An
-    /// answer records only which participant gave it, never an Agent or a
-    /// label, so it counts as an answer rather than by sender.
+    /// The answers to the worker's own Decisions waiting the same way that
+    /// record no sender, such as a person's answer in the app or any answer
+    /// recorded before answers had senders. They count as answers.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub held_answers: usize,
 }
