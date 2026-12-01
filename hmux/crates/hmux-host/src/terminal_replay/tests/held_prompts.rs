@@ -19,7 +19,10 @@ const NO_WAIT: (AgentRuntimeAttention, Option<AgentInputReason>) =
 fn draft_at_idle_prompt() -> TerminalReplay {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(5), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxxxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
 }

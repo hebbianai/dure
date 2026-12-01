@@ -2754,6 +2754,10 @@ mod tests {
             held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_700_000_000_000,
+                draft: Some(hmux_session_protocol::HeldDraftProjection {
+                    revision: 4,
+                    preview: "unsent text".into(),
+                }),
             }),
             turn_failure: None,
             startup_gate: None,
@@ -2761,7 +2765,8 @@ mod tests {
         });
         assert_eq!(
             serde_json::to_value(projected).unwrap()["heldPrompts"],
-            serde_json::json!({ "count": 3, "sinceUnixMs": 1_700_000_000_000_u64 })
+            serde_json::json!({ "count": 3, "sinceUnixMs": 1_700_000_000_000_u64 }),
+            "session listings carry the count, never the person's unsent text"
         );
     }
 

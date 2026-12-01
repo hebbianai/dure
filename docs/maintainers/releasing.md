@@ -436,6 +436,26 @@ directly; it uploads unsigned packages as run artifacts for 14 days:
 gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 ```
 
+## Rehearse the release build
+
+On a hosted runner, the signed macOS build is most of a release: about 55 of
+its 70 minutes are nine sequential release Cargo builds (#836). To measure a
+build change before it enters the release path, dispatch the
+[release build rehearsal](../../.github/workflows/release-build-rehearsal.yml).
+It runs the release's toolchain setup and build command without signing or
+any secret, and builds three times from clean outputs:
+- `source_ref` without a compile cache;
+- `cache_ref` (for example the previous release's source) with an empty
+  sccache compile cache;
+- `source_ref` again with that cache.
+
+Its summary compares the times and cache hits. It fails if the two builds of
+`source_ref` staged different bytes, because a cache may only save time:
+
+```sh
+gh workflow run release-build-rehearsal.yml --repo hebbianai/dure --ref main -f cache_ref=<previous release source>
+```
+
 ## Homebrew cask
 
 [homebrew-cask.yml](../../.github/workflows/homebrew-cask.yml) runs when a release

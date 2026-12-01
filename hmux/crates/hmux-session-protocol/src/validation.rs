@@ -686,8 +686,10 @@ fn validate_agent_runtime_state_projection(
     {
         return Err(inconsistent("agent_runtime_state.startup_gate"));
     }
-    if projection.held_prompts.is_some_and(|held| {
-        projection.lifecycle != AgentRuntimeLifecycle::Running || held.count == 0
+    if projection.held_prompts.as_ref().is_some_and(|held| {
+        projection.lifecycle != AgentRuntimeLifecycle::Running
+            || held.count == 0
+            || held.draft.as_ref().is_some_and(|draft| !draft.is_valid())
     }) {
         return Err(inconsistent("agent_runtime_state.held_prompts"));
     }
@@ -1963,6 +1965,77 @@ mod tests {
     }
 
     #[test]
+    fn a_held_draft_is_bounded_plain_text_that_debug_never_prints() {
+        use crate::{HeldDraftProjection, MAX_HELD_DRAFT_PREVIEW_CHARS};
+
+        let held = |draft: HeldDraftProjection| AgentRuntimeStateProjection {
+            approval_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 2,
+            observed_through_output_seq: 4,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            program_status: None,
+            background_work: false,
+            held_prompts: Some(crate::HeldAgentPromptsProjection {
+                count: 6,
+                since_unix_ms: 1_000,
+                draft: Some(draft),
+            }),
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        };
+        let draft = |revision: u64, preview: String| HeldDraftProjection { revision, preview };
+        let longest = format!("{}…", "x".repeat(MAX_HELD_DRAFT_PREVIEW_CHARS));
+        for preview in ["fix the flaky test\n\tthen ship".to_string(), longest] {
+            assert!(
+                frame(FrameBody::AgentRuntimeState(held(draft(7, preview))))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
+        }
+        for invalid in [
+            draft(0, "text".into()),
+            draft(7, String::new()),
+            draft(7, "x".repeat(MAX_HELD_DRAFT_PREVIEW_CHARS + 2)),
+            draft(7, "a\u{1b}[31mb".into()),
+            draft(7, "a\rb".into()),
+        ] {
+            assert_eq!(
+                frame(FrameBody::AgentRuntimeState(held(invalid)))
+                    .validate(&FrameLimits::default()),
+                Err(FrameValidationError::Inconsistent {
+                    field: "agent_runtime_state.held_prompts",
+                })
+            );
+        }
+
+        let state = held(draft(7, "my secret plan".into()));
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            json["held_prompts"]["draft"],
+            serde_json::json!({ "revision": "7", "preview": "my secret plan" })
+        );
+        let rendered = format!("{state:?}");
+        assert!(!rendered.contains("secret"), "{rendered}");
+        assert!(rendered.contains("preview_chars: 14"), "{rendered}");
+        // Older Hosts never send it, and decoders without the field ignore it.
+        let mut older = json.clone();
+        older["held_prompts"]
+            .as_object_mut()
+            .unwrap()
+            .remove("draft");
+        let decoded: AgentRuntimeStateProjection = serde_json::from_value(older).unwrap();
+        assert_eq!(decoded.held_prompts.unwrap().draft, None);
+    }
+
+    #[test]
     fn agent_runtime_state_is_fenced_revisioned_and_semantically_consistent() {
         let valid = AgentRuntimeStateProjection {
             approval_request: None,
@@ -1989,6 +2062,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_700_000_000_000,
+                draft: None,
             }),
             ..valid.clone()
         };
@@ -2036,6 +2110,7 @@ mod tests {
                     held_prompts: Some(crate::HeldAgentPromptsProjection {
                         count: 0,
                         since_unix_ms: 1_700_000_000_000,
+                        draft: None,
                     }),
                     ..valid.clone()
                 },
@@ -2863,6 +2938,7 @@ mod tests {
             held_prompts: Some(HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_000,
+                draft: None,
             }),
             turn_failure: None,
             startup_gate: None,
