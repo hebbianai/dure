@@ -45,8 +45,7 @@
 				"ssh-keygen",
 				"flock",
 				"dpkg-deb",
-				"readelf",
-				"sccache"
+				"readelf"
 			]
 		},
 		"cli": {
