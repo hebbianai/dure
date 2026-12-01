@@ -1,9 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
+import {
+  dureCacheFile,
+  readOwnerCacheJson,
+  writeOwnerCacheJson,
+} from "./owner-cache-file.mjs";
 
 export const DEFAULT_ORCHESTRATION_STATUS_TIMEOUT_MS = 10_000;
 export const MAX_ORCHESTRATION_STATUS_TIMEOUT_MS = 10_000;
@@ -15,104 +19,35 @@ const CACHE_SCHEMA = "dure-orchestration-status-cache/v1";
 const MAX_CACHE_BYTES = 1024 * 1024;
 const MAX_STATUS_BYTES = 8 * 1024 * 1024;
 
-function ownerOnly(stat) {
-  return (
-    stat.uid === process.getuid?.() &&
-    (stat.mode & 0o077) === 0
-  );
-}
-
-function resolveDureHome(environment) {
-  if (environment.DURE_HOME) return path.resolve(environment.DURE_HOME);
-  return path.join(homedir(), ".dure");
-}
-
 function cachePath(repository, environment) {
   const digest = createHash("sha256").update(repository).digest("hex");
-  return path.join(
-    resolveDureHome(environment),
-    "cache",
-    "orchestration-status",
-    `${digest}.json`,
-  );
-}
-
-function ensureCacheDirectory(pathname) {
-  const cacheRoot = path.dirname(pathname);
-  const dureHome = path.dirname(cacheRoot);
-  for (const directory of [dureHome, cacheRoot, pathname]) {
-    try {
-      fs.mkdirSync(directory, { mode: 0o700 });
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-    }
-    const stat = fs.lstatSync(directory);
-    if (stat.isSymbolicLink() || !stat.isDirectory() || !ownerOnly(stat)) {
-      throw new Error("Dure orchestration cache directory is unsafe");
-    }
-  }
+  return dureCacheFile(environment, "orchestration-status", digest);
 }
 
 function readCache(pathname, { maximumAgeMs, nowMs }) {
   if (maximumAgeMs === 0) return null;
-  try {
-    const stat = fs.lstatSync(pathname);
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isFile() ||
-      stat.size > MAX_CACHE_BYTES ||
-      !ownerOnly(stat)
-    ) {
-      return null;
-    }
-    const document = JSON.parse(fs.readFileSync(pathname, "utf8"));
-    if (
-      document?.schema !== CACHE_SCHEMA ||
-      !Number.isSafeInteger(document.recordedAtMs) ||
-      nowMs < document.recordedAtMs ||
-      nowMs - document.recordedAtMs > maximumAgeMs ||
-      document.report?.apiVersion !== "dure.orchestration/v1"
-    ) {
-      return null;
-    }
-    return {
-      ageMs: nowMs - document.recordedAtMs,
-      report: document.report,
-    };
-  } catch {
+  const document = readOwnerCacheJson(pathname, MAX_CACHE_BYTES);
+  if (
+    document?.schema !== CACHE_SCHEMA ||
+    !Number.isSafeInteger(document.recordedAtMs) ||
+    nowMs < document.recordedAtMs ||
+    nowMs - document.recordedAtMs > maximumAgeMs ||
+    document.report?.apiVersion !== "dure.orchestration/v1"
+  ) {
     return null;
   }
+  return {
+    ageMs: nowMs - document.recordedAtMs,
+    report: document.report,
+  };
 }
 
 function writeCache(pathname, report, nowMs) {
-  const directory = path.dirname(pathname);
-  ensureCacheDirectory(directory);
-  const source = `${JSON.stringify({
-    schema: CACHE_SCHEMA,
-    recordedAtMs: nowMs,
-    report,
-  })}\n`;
-  if (Buffer.byteLength(source) > MAX_CACHE_BYTES) return;
-  const temporary = path.join(
-    directory,
-    `.${path.basename(pathname)}.${process.pid}.${randomBytes(8).toString("hex")}`,
+  writeOwnerCacheJson(
+    pathname,
+    { schema: CACHE_SCHEMA, recordedAtMs: nowMs, report },
+    MAX_CACHE_BYTES,
   );
-  let descriptor;
-  try {
-    descriptor = fs.openSync(temporary, "wx", 0o600);
-    fs.writeFileSync(descriptor, source, "utf8");
-    fs.fsyncSync(descriptor);
-    fs.closeSync(descriptor);
-    descriptor = undefined;
-    fs.renameSync(temporary, pathname);
-  } finally {
-    if (descriptor !== undefined) fs.closeSync(descriptor);
-    try {
-      fs.unlinkSync(temporary);
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-  }
 }
 
 function refreshSourceAges(value, nowMs) {

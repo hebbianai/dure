@@ -37,7 +37,7 @@ pub(crate) enum ControllerInputEffect {
 }
 
 /// How the Host folds the bytes of one accepted write into its draft facts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DraftFold {
     /// Scan the bytes: they may carry countable text, a submit or input the
     /// Host cannot follow.
@@ -45,9 +45,22 @@ pub(crate) enum DraftFold {
     /// Apply this one edit, whatever bytes the terminal encoded the key as.
     Edit(ControllerDraftEdit),
     /// Record an interrupt request if the provider reports a working turn,
-    /// and consume fresh-prompt authority; no draft changes.
+    /// and consume fresh-prompt authority; the draft keeps its count but a
+    /// line editor may have acted on the key, so Dure stops offering to
+    /// resolve it until the next counted edit.
     InterruptRequest,
-    /// Consume fresh-prompt authority only.
+    /// A key that inserts nothing, such as Ctrl+C or Delete: consume
+    /// fresh-prompt authority, and stop offering to resolve the draft until
+    /// the next counted edit, as for Escape.
+    NonInsertingKey,
+    /// Consume fresh-prompt authority only: terminal control traffic.
+    #[cfg_attr(
+        not(feature = "terminal-state-stream"),
+        expect(
+            dead_code,
+            reason = "only ControlOnly, a terminal-state-stream effect, folds this way"
+        )
+    )]
     WriteOnly,
 }
 
@@ -63,7 +76,9 @@ impl ControllerInputEffect {
             #[cfg(feature = "terminal-state-stream")]
             Self::RequestsInterrupt => DraftFold::InterruptRequest,
             #[cfg(feature = "terminal-state-stream")]
-            Self::NonInsertingKey | Self::ControlOnly => DraftFold::WriteOnly,
+            Self::NonInsertingKey => DraftFold::NonInsertingKey,
+            #[cfg(feature = "terminal-state-stream")]
+            Self::ControlOnly => DraftFold::WriteOnly,
         }
     }
 
@@ -111,9 +126,13 @@ impl ControllerInputEffect {
             input_intent::Intent::Key(key) => {
                 Some(non_inserting_key_effect(key).unwrap_or(Self::DraftCapable))
             }
+            // A draft resolution's Enter submits the line and each of its
+            // Backspaces erases one counted character, as the person's own
+            // keys would.
             input_intent::Intent::Text(_)
             | input_intent::Intent::AgentPrompt(_)
-            | input_intent::Intent::DraftGuarded(_) => Some(Self::DraftCapable),
+            | input_intent::Intent::DraftGuarded(_)
+            | input_intent::Intent::DraftResolution(_) => Some(Self::DraftCapable),
             // An answer chooses an option in the provider's prompt; it puts
             // no text into the line editor, so it neither creates a draft nor
             // submits one.
@@ -347,7 +366,7 @@ mod tests {
         );
         assert_eq!(
             ControllerInputEffect::NonInsertingKey.draft_fold(),
-            DraftFold::WriteOnly
+            DraftFold::NonInsertingKey
         );
         assert_eq!(
             ControllerInputEffect::RequestsInterrupt.draft_fold(),

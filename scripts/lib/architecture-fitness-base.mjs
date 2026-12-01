@@ -1,8 +1,14 @@
 import { spawnSync } from "node:child_process";
+import { GOD_FILE_ROOTS, isGodFileSource } from "./architecture-fitness.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const ZERO_SHA = /^0{40}$/;
+const GOD_FILE_PATHSPECS = GOD_FILE_ROOTS.map((sourceRoot) => `${sourceRoot}/`);
+
+function isInsideGodFileRoot(filename) {
+  return GOD_FILE_PATHSPECS.some((prefix) => filename.startsWith(prefix));
+}
 
 export function architectureFitnessBaseSha(environment = process.env) {
   const canonical = environment.DURE_ARCHITECTURE_BASE_SHA;
@@ -51,7 +57,7 @@ function renamedBasePath(root, sha, filename, run) {
       sha,
       "HEAD",
       "--",
-      "src/",
+      ...GOD_FILE_PATHSPECS,
     ],
     `resolve rename for ${filename}`,
     run,
@@ -67,8 +73,8 @@ function renamedBasePath(root, sha, filename, run) {
     const [status, oldPath, newPath] = fields.slice(index, index + 3);
     if (
       !/^R[0-9]{3}$/.test(status) ||
-      !oldPath.startsWith("src/") ||
-      !newPath.startsWith("src/")
+      !isInsideGodFileRoot(oldPath) ||
+      !isInsideGodFileRoot(newPath)
     ) {
       throw new Error(`architecture fitness rename output is unsafe: ${filename}`);
     }
@@ -145,7 +151,7 @@ export function readGodFileLinesAtRevision(
   for (const filename of [...new Set(filenames)].sort()) {
     if (
       typeof filename !== "string" ||
-      !filename.startsWith("src/") ||
+      !isGodFileSource(filename) ||
       filename.includes("\0")
     ) {
       throw new Error("architecture fitness filename is unsafe");

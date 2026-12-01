@@ -1,4 +1,4 @@
-use hmux_host::terminal_replay::ControllerDraftEdit;
+use hmux_host::terminal_replay::{ControllerDraftEdit, DraftText};
 
 use crate::controller_input_effect::DraftFold;
 use crate::input_transaction::InputAdmission;
@@ -17,7 +17,7 @@ const BACKSPACE: DraftFold = DraftFold::Edit(ControllerDraftEdit::Erased(1));
 const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
     // Escape, which also asks a working agent turn to stop, and Shift+Tab.
     (b"\x1b", DraftFold::InterruptRequest),
-    (b"\x1b[Z", DraftFold::WriteOnly),
+    (b"\x1b[Z", DraftFold::NonInsertingKey),
     // Left and Home move the cursor into the line, in normal and application
     // cursor-key mode; Right and End leave a cursor at its end where it is.
     (b"\x1b[D", LEFT_OR_HOME),
@@ -25,34 +25,34 @@ const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
     (b"\x1b[H", LEFT_OR_HOME),
     (b"\x1bOH", LEFT_OR_HOME),
     (b"\x1b[1~", LEFT_OR_HOME),
-    (b"\x1b[C", DraftFold::WriteOnly),
-    (b"\x1bOC", DraftFold::WriteOnly),
-    (b"\x1b[F", DraftFold::WriteOnly),
-    (b"\x1bOF", DraftFold::WriteOnly),
-    (b"\x1b[4~", DraftFold::WriteOnly),
+    (b"\x1b[C", DraftFold::NonInsertingKey),
+    (b"\x1bOC", DraftFold::NonInsertingKey),
+    (b"\x1b[F", DraftFold::NonInsertingKey),
+    (b"\x1bOF", DraftFold::NonInsertingKey),
+    (b"\x1b[4~", DraftFold::NonInsertingKey),
     // Backspace in both encodings; Insert, Delete and Ctrl+C.
     (b"\x7f", BACKSPACE),
     (b"\x08", BACKSPACE),
-    (b"\x1b[2~", DraftFold::WriteOnly),
-    (b"\x1b[3~", DraftFold::WriteOnly),
-    (b"\x03", DraftFold::WriteOnly),
+    (b"\x1b[2~", DraftFold::NonInsertingKey),
+    (b"\x1b[3~", DraftFold::NonInsertingKey),
+    (b"\x03", DraftFold::NonInsertingKey),
     // F1-F12.
-    (b"\x1bOP", DraftFold::WriteOnly),
-    (b"\x1bOQ", DraftFold::WriteOnly),
-    (b"\x1bOR", DraftFold::WriteOnly),
-    (b"\x1bOS", DraftFold::WriteOnly),
-    (b"\x1b[11~", DraftFold::WriteOnly),
-    (b"\x1b[12~", DraftFold::WriteOnly),
-    (b"\x1b[13~", DraftFold::WriteOnly),
-    (b"\x1b[14~", DraftFold::WriteOnly),
-    (b"\x1b[15~", DraftFold::WriteOnly),
-    (b"\x1b[17~", DraftFold::WriteOnly),
-    (b"\x1b[18~", DraftFold::WriteOnly),
-    (b"\x1b[19~", DraftFold::WriteOnly),
-    (b"\x1b[20~", DraftFold::WriteOnly),
-    (b"\x1b[21~", DraftFold::WriteOnly),
-    (b"\x1b[23~", DraftFold::WriteOnly),
-    (b"\x1b[24~", DraftFold::WriteOnly),
+    (b"\x1bOP", DraftFold::NonInsertingKey),
+    (b"\x1bOQ", DraftFold::NonInsertingKey),
+    (b"\x1bOR", DraftFold::NonInsertingKey),
+    (b"\x1bOS", DraftFold::NonInsertingKey),
+    (b"\x1b[11~", DraftFold::NonInsertingKey),
+    (b"\x1b[12~", DraftFold::NonInsertingKey),
+    (b"\x1b[13~", DraftFold::NonInsertingKey),
+    (b"\x1b[14~", DraftFold::NonInsertingKey),
+    (b"\x1b[15~", DraftFold::NonInsertingKey),
+    (b"\x1b[17~", DraftFold::NonInsertingKey),
+    (b"\x1b[18~", DraftFold::NonInsertingKey),
+    (b"\x1b[19~", DraftFold::NonInsertingKey),
+    (b"\x1b[20~", DraftFold::NonInsertingKey),
+    (b"\x1b[21~", DraftFold::NonInsertingKey),
+    (b"\x1b[23~", DraftFold::NonInsertingKey),
+    (b"\x1b[24~", DraftFold::NonInsertingKey),
 ];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -69,43 +69,55 @@ struct SubmitScan {
 impl SubmitScan {
     fn submit(&mut self) {
         self.submitted = true;
-        self.text_before_submit |= self.edits.iter().any(|edit| {
-            matches!(
-                edit,
-                ControllerDraftEdit::Inserted(_) | ControllerDraftEdit::InsertedUncounted
-            )
+        self.text_before_submit |= self.edits.iter().any(|edit| match edit {
+            ControllerDraftEdit::Inserted(text) => text.chars() > 0,
+            ControllerDraftEdit::InsertedUncounted => true,
+            ControllerDraftEdit::Erased(_) | ControllerDraftEdit::EditedUncounted => false,
         });
         self.edits.clear();
     }
 
+    /// One byte of text written into the line, joining the text written just
+    /// before it. `DraftText` counts its characters.
+    fn insert(&mut self, byte: u8) {
+        if let Some(ControllerDraftEdit::Inserted(text)) = self.edits.last_mut() {
+            text.push(byte);
+        } else {
+            let mut text = DraftText::default();
+            text.push(byte);
+            self.edits.push(ControllerDraftEdit::Inserted(text));
+        }
+    }
+
     fn edit(&mut self, edit: ControllerDraftEdit) {
         match (self.edits.last_mut(), edit) {
-            (Some(ControllerDraftEdit::Inserted(run)), ControllerDraftEdit::Inserted(count))
-            | (Some(ControllerDraftEdit::Erased(run)), ControllerDraftEdit::Erased(count)) => {
+            (Some(ControllerDraftEdit::Erased(run)), ControllerDraftEdit::Erased(count)) => {
                 *run = run.saturating_add(count);
             }
             (Some(last), edit) if *last == edit => {}
-            _ => self.edits.push(edit),
+            (_, edit) => self.edits.push(edit),
         }
     }
 }
 
-/// One byte typed outside a paste. A UTF-8 continuation byte completes a
-/// character its leading byte already counted, so a character split across
-/// PTY writes counts once. Control bytes other than Backspace may complete,
-/// recall or yank text the Host cannot count.
-fn typed_byte_edit(byte: u8) -> Option<ControllerDraftEdit> {
-    match byte {
-        0x80..=0xbf => None,
-        0x7f | 0x08 => Some(ControllerDraftEdit::Erased(1)),
-        0x20..=0x7e | 0xc0..=0xff => Some(ControllerDraftEdit::Inserted(1)),
-        0x00..=0x07 | 0x09..=0x1f => Some(ControllerDraftEdit::InsertedUncounted),
-    }
+/// What one byte typed outside a paste does to the line.
+enum TypedByte {
+    /// A character, or a UTF-8 continuation byte completing one, so a
+    /// character split across PTY writes counts once.
+    Text,
+    /// Backspace.
+    Erase,
+    /// Control bytes other than Backspace may complete, recall or yank text
+    /// the Host cannot count.
+    Uncounted,
 }
 
-/// One pasted byte: inserted literally, counted by its leading byte.
-fn pasted_byte_edit(byte: u8) -> Option<ControllerDraftEdit> {
-    (!matches!(byte, 0x80..=0xbf)).then_some(ControllerDraftEdit::Inserted(1))
+fn typed_byte(byte: u8) -> TypedByte {
+    match byte {
+        0x7f | 0x08 => TypedByte::Erase,
+        0x20..=0x7e | 0x80..=0xff => TypedByte::Text,
+        0x00..=0x07 | 0x09..=0x1f => TypedByte::Uncounted,
+    }
 }
 
 /// The length of the complete terminal report `bytes` starts with: a focus
@@ -241,17 +253,18 @@ impl SubmitScanner {
                     continue;
                 }
             }
+            // A pasted byte is inserted literally.
             let byte = rest[0];
-            let edit = if self.in_bracketed_paste {
-                pasted_byte_edit(byte)
+            if self.in_bracketed_paste {
+                scan.insert(byte);
             } else if matches!(byte, b'\r' | b'\n') {
                 scan.submit();
-                None
             } else {
-                typed_byte_edit(byte)
-            };
-            if let Some(edit) = edit {
-                scan.edit(edit);
+                match typed_byte(byte) {
+                    TypedByte::Text => scan.insert(byte),
+                    TypedByte::Erase => scan.edit(ControllerDraftEdit::Erased(1)),
+                    TypedByte::Uncounted => scan.edit(ControllerDraftEdit::InsertedUncounted),
+                }
             }
             index += 1;
         }
@@ -268,7 +281,7 @@ impl SubmitScanner {
         NON_INSERTING_KEY_CHUNKS
             .iter()
             .find(|(chunk, _)| *chunk == bytes)
-            .map(|(_, fold)| *fold)
+            .map(|(_, fold)| fold.clone())
     }
 
     /// Forget paste and carry state. Called when stream continuity breaks —
@@ -320,6 +333,7 @@ pub(crate) fn fold_written_input_prefix(
             return match fold {
                 DraftFold::Edit(edit) => host.record_controller_draft_edit(fence, edit, read),
                 DraftFold::InterruptRequest => host.record_controller_interrupt_request(fence),
+                DraftFold::NonInsertingKey => host.record_controller_non_inserting_key(fence),
                 DraftFold::Bytes | DraftFold::WriteOnly => {
                     host.record_controller_write(fence)?;
                     Ok(None)
@@ -354,6 +368,10 @@ mod tests {
     use super::*;
     use ControllerDraftEdit::{EditedUncounted, Erased, Inserted, InsertedUncounted};
 
+    fn text(text: &str) -> ControllerDraftEdit {
+        ControllerDraftEdit::inserted(text)
+    }
+
     #[test]
     fn plain_typing_is_not_a_submit() {
         let mut scanner = SubmitScanner::default();
@@ -378,7 +396,7 @@ mod tests {
         for (keypress, fold) in NON_INSERTING_KEY_CHUNKS {
             assert_eq!(
                 scanner.non_inserting_key_fold(keypress),
-                Some(*fold),
+                Some(fold.clone()),
                 "{keypress:?}"
             );
             assert!(!SubmitScanner::default().observe(keypress).submitted);
@@ -422,12 +440,12 @@ mod tests {
     #[test]
     fn typed_characters_and_backspaces_are_counted_and_other_controls_are_not() {
         let mut scanner = SubmitScanner::default();
-        assert_eq!(scanner.observe(b"ab").edits, vec![Inserted(2)]);
-        assert_eq!(scanner.observe("한글".as_bytes()).edits, vec![Inserted(2)]);
+        assert_eq!(scanner.observe(b"ab").edits, vec![text("ab")]);
+        assert_eq!(scanner.observe("한글".as_bytes()).edits, vec![text("한글")]);
         assert_eq!(scanner.observe(b"\x7f\x7f\x08").edits, vec![Erased(3)]);
         assert_eq!(
             scanner.observe(b"ab\x7f").edits,
-            vec![Inserted(2), Erased(1)]
+            vec![text("ab"), Erased(1)]
         );
         assert_eq!(scanner.observe(b"\t").edits, vec![InsertedUncounted]);
         assert_eq!(scanner.observe(b"\x12\x19").edits, vec![InsertedUncounted]);
@@ -451,18 +469,18 @@ mod tests {
         }
         assert_eq!(
             scanner.observe(b"ab\x1b[Dc").edits,
-            vec![Inserted(2), InsertedUncounted, Inserted(1)]
+            vec![text("ab"), InsertedUncounted, text("c")]
         );
         let down_then_enter = scanner.observe(b"\x1b[B\r");
         assert!(down_then_enter.submitted && down_then_enter.text_before_submit);
         assert_eq!(
             scanner.observe(b"\x1bb").edits,
-            vec![InsertedUncounted, Inserted(1)]
+            vec![InsertedUncounted, text("b")]
         );
         // A key split across writes is read byte-wise.
         assert_eq!(
             scanner.observe(b"\x1b[1;").edits,
-            vec![InsertedUncounted, Inserted(3)]
+            vec![InsertedUncounted, text("[1;")]
         );
     }
 
@@ -470,13 +488,21 @@ mod tests {
     fn a_character_split_across_pty_writes_counts_once() {
         let mut scanner = SubmitScanner::default();
         let syllable = "한".as_bytes();
+        let written = |bytes: &[u8]| {
+            let mut text = DraftText::default();
+            bytes.iter().for_each(|byte| text.push(*byte));
+            text
+        };
         assert_eq!(
             scanner.observe_chunk(&syllable[..1], false).edits,
-            vec![Inserted(1)]
+            vec![Inserted(written(&syllable[..1]))]
         );
+        // The rest completes that character: its bytes, no new one.
+        let rest = written(&syllable[1..]);
+        assert_eq!(rest.chars(), 0);
         assert_eq!(
             scanner.observe_chunk(&syllable[1..], true).edits,
-            Vec::new()
+            vec![Inserted(rest)]
         );
     }
 
@@ -485,7 +511,7 @@ mod tests {
         let mut scanner = SubmitScanner::default();
         let scan = scanner.observe(b"\x1b[200~a\nb\r\x1b[201~");
         assert!(!scan.submitted);
-        assert_eq!(scan.edits, vec![Inserted(4)]);
+        assert_eq!(scan.edits, vec![text("a\nb\r")]);
         assert_eq!(scanner.observe(b"\x1b[200~\x1b[201~").edits, Vec::new());
     }
 
@@ -500,7 +526,7 @@ mod tests {
     fn only_edits_after_the_last_submit_remain_pending() {
         let scan = SubmitScanner::default().observe(b"run\rnext draft");
         assert!(scan.submitted);
-        assert_eq!(scan.edits, vec![Inserted(10)]);
+        assert_eq!(scan.edits, vec![text("next draft")]);
 
         let final_submit = SubmitScanner::default().observe(b"one\rtwo\r");
         assert!(final_submit.submitted);
@@ -576,10 +602,10 @@ mod tests {
     #[test]
     fn text_around_a_terminal_report_is_still_counted() {
         let mut scanner = SubmitScanner::default();
-        assert_eq!(scanner.observe(b"\x1b[Iab").edits, vec![Inserted(2)]);
+        assert_eq!(scanner.observe(b"\x1b[Iab").edits, vec![text("ab")]);
         assert_eq!(
             scanner.observe(b"a\x1b[<0;1;1Mb\x7f").edits,
-            vec![Inserted(2), Erased(1)]
+            vec![text("ab"), Erased(1)]
         );
         let scan = scanner.observe(b"run\x1b[O\r");
         assert!(scan.submitted);
@@ -591,7 +617,7 @@ mod tests {
         let mut scanner = SubmitScanner::default();
         assert_eq!(
             scanner.observe(b"\x1b[200~\x1b[I\x1b[201~").edits,
-            vec![Inserted(3)]
+            vec![text("\x1b[I")]
         );
     }
 

@@ -526,35 +526,50 @@ fn unsubmitted_controller_draft_is_released_by_any_submit_but_not_by_provider_pr
 
 #[test]
 fn counted_draft_follows_inserts_and_erases_and_gives_up_on_input_it_cannot_follow() {
-    use ControllerDraft::{Counted, Empty};
-    use ControllerDraftEdit::{EditedUncounted, Erased, Inserted, InsertedUncounted};
+    use ControllerDraft::Empty;
+    use ControllerDraftEdit::{EditedUncounted, Erased, InsertedUncounted};
+    let counted = |text: &str| ControllerDraft::Counted(DraftText::from(text));
+    let typed = ControllerDraftEdit::inserted;
+    let bytes = |bytes: &[u8]| {
+        let mut text = DraftText::default();
+        bytes.iter().for_each(|byte| text.push(*byte));
+        text
+    };
+    let accent = "é".as_bytes();
+    // The bytes that complete a character written before them: no new one.
+    let completing = || ControllerDraftEdit::Inserted(bytes(&accent[1..]));
     // Whether the uncounted line also holds characters the Host counted.
     let uncounted = |with_counted_text| ControllerDraft::Uncounted { with_counted_text };
     for (before, edit, after) in [
-        (Empty, Inserted(2), Counted(2)),
-        (Counted(2), Inserted(1), Counted(3)),
-        (Counted(usize::MAX), Inserted(1), Counted(usize::MAX)),
-        (Counted(2), Erased(1), Counted(1)),
-        (Counted(2), Erased(2), Empty),
+        (Empty, typed("ab"), counted("ab")),
+        (counted("ab"), typed("c"), counted("abc")),
+        (
+            ControllerDraft::Counted(bytes(&[b'a', accent[0]])),
+            completing(),
+            counted("aé"),
+        ),
+        (counted("ab"), Erased(1), counted("a")),
+        (counted("ab"), Erased(2), Empty),
         // Backspace at the start of the line erases nothing.
-        (Counted(2), Erased(5), Empty),
+        (counted("ab"), Erased(5), Empty),
         (Empty, Erased(3), Empty),
         (Empty, EditedUncounted, Empty),
-        (Counted(2), EditedUncounted, uncounted(true)),
+        (counted("ab"), EditedUncounted, uncounted(true)),
         (Empty, InsertedUncounted, uncounted(false)),
-        (Counted(2), InsertedUncounted, uncounted(true)),
+        (counted("ab"), InsertedUncounted, uncounted(true)),
         (uncounted(false), Erased(usize::MAX), uncounted(false)),
         (uncounted(false), EditedUncounted, uncounted(false)),
         (uncounted(false), InsertedUncounted, uncounted(false)),
-        (uncounted(false), Inserted(1), uncounted(true)),
-        (uncounted(false), Inserted(0), uncounted(false)),
+        (uncounted(false), typed("a"), uncounted(true)),
+        (uncounted(false), completing(), uncounted(false)),
         (uncounted(true), Erased(usize::MAX), uncounted(true)),
-        (uncounted(true), Inserted(1), uncounted(true)),
+        (uncounted(true), typed("a"), uncounted(true)),
         (uncounted(true), EditedUncounted, uncounted(true)),
-        (Empty, Inserted(0), Empty),
-        (Counted(1), Erased(0), Counted(1)),
+        (Empty, completing(), Empty),
+        (counted("a"), Erased(0), counted("a")),
     ] {
-        assert_eq!(before.apply(edit), after, "{before:?} then {edit:?}");
+        let case = format!("{before:?} then {edit:?}");
+        assert_eq!(before.apply(edit), after, "{case}");
     }
 }
 
@@ -563,7 +578,10 @@ fn a_draft_typed_and_erased_again_releases_both_input_facts() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let target = existing_conversation_prompt_target();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(2), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
         .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
@@ -611,17 +629,17 @@ fn a_draft_typed_and_erased_again_releases_both_input_facts() {
 
 #[test]
 fn a_draft_the_host_cannot_count_waits_for_a_submit() {
-    use ControllerDraftEdit::{EditedUncounted, Erased, Inserted, InsertedUncounted};
+    use ControllerDraftEdit::{EditedUncounted, Erased, InsertedUncounted};
     for edits in [
         vec![InsertedUncounted],
-        vec![Inserted(2), EditedUncounted],
-        vec![Inserted(1), InsertedUncounted],
+        vec![ControllerDraftEdit::inserted("ab"), EditedUncounted],
+        vec![ControllerDraftEdit::inserted("a"), InsertedUncounted],
     ] {
         let (mut replay, _) = provider_ready_for_agent_prompt();
         let target = existing_conversation_prompt_target();
         for edit in &edits {
             replay
-                .record_controller_draft_edit(*edit, ProgramStatusRead::Settled)
+                .record_controller_draft_edit(edit.clone(), ProgramStatusRead::Settled)
                 .unwrap();
         }
         replay
@@ -654,7 +672,10 @@ fn erasing_a_draft_typed_after_a_submit_keeps_waiting_for_the_provider() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let target = existing_conversation_prompt_target();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     assert!(
         replay
@@ -663,7 +684,10 @@ fn erasing_a_draft_typed_after_a_submit_keeps_waiting_for_the_provider() {
             .is_none()
     );
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("x"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
         .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
@@ -693,13 +717,19 @@ fn erasing_a_draft_typed_after_a_submit_keeps_waiting_for_the_provider() {
 fn provider_acknowledgement_during_a_draft_settles_the_earlier_submit() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
         .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("x"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -719,14 +749,14 @@ fn provider_acknowledgement_during_a_draft_settles_the_earlier_submit() {
     );
 }
 
-fn held(
-    count: u64,
-    since_unix_ms: u64,
-) -> Option<crate::local_protocol::HeldAgentPromptsProjection> {
-    Some(crate::local_protocol::HeldAgentPromptsProjection {
-        count,
-        since_unix_ms,
-    })
+/// The count and the time of the first refusal, which these tests follow;
+/// `draft_resolution` follows the draft published beside them.
+fn held(count: u64, since_unix_ms: u64) -> Option<(u64, u64)> {
+    Some((count, since_unix_ms))
+}
+
+fn counts(held: &Option<crate::local_protocol::HeldAgentPromptsProjection>) -> Option<(u64, u64)> {
+    held.as_ref().map(|held| (held.count, held.since_unix_ms))
 }
 
 #[test]
@@ -741,13 +771,16 @@ fn unsent_input_counts_each_prompt_it_holds_once_until_a_submit_releases_them() 
     );
 
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(5), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxxxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     let one = replay
         .hold_agent_prompt(first, 1_000)
         .unwrap()
         .expect("the first held prompt is published");
-    assert_eq!(one.held_prompts, held(1, 1_000));
+    assert_eq!(counts(&one.held_prompts), held(1, 1_000));
     assert_eq!(one.revision, idle.revision + 1);
     assert_eq!(
         (one.lifecycle, one.activity, one.attention, one.source),
@@ -760,7 +793,7 @@ fn unsent_input_counts_each_prompt_it_holds_once_until_a_submit_releases_them() 
         "a retry of the same prompt is the same message"
     );
     let two = replay.hold_agent_prompt(second, 61_000).unwrap().unwrap();
-    assert_eq!(two.held_prompts, held(2, 1_000));
+    assert_eq!(counts(&two.held_prompts), held(2, 1_000));
     assert_eq!(replay.semantic_idle_ms_at(Instant::now()), None);
 
     let submitted = replay
@@ -771,11 +804,14 @@ fn unsent_input_counts_each_prompt_it_holds_once_until_a_submit_releases_them() 
     assert_eq!(submitted.revision, two.revision + 1);
 
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("x"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     let again = replay.hold_agent_prompt(first, 90_000).unwrap().unwrap();
     assert_eq!(
-        again.held_prompts,
+        counts(&again.held_prompts),
         held(1, 90_000),
         "new unsent input starts its own count"
     );
@@ -786,19 +822,19 @@ fn erasing_unsent_input_releases_the_prompts_it_held() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let prompt = AgentPromptKey::of(b"prompt");
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(2), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay.hold_agent_prompt(prompt, 5).unwrap().unwrap();
-    assert_eq!(
-        replay
-            .record_controller_draft_edit(
-                ControllerDraftEdit::Erased(1),
-                ProgramStatusRead::Settled
-            )
-            .unwrap(),
-        None,
-        "a character remains"
-    );
+    let shorter = replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
+        .unwrap()
+        .expect("the shorter draft is published");
+    let held = shorter.held_prompts.expect("a character remains");
+    assert_eq!(held.count, 1);
+    assert_eq!(held.draft.map(|draft| draft.preview).as_deref(), Some("x"));
     let released = replay
         .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Settled)
         .unwrap()
@@ -838,7 +874,10 @@ fn input_the_host_cannot_count_holds_prompts_until_a_submit() {
 fn held_prompts_survive_runtime_reports_but_not_the_agent() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("x"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     replay
         .hold_agent_prompt(AgentPromptKey::of(b"prompt"), 7)
@@ -850,7 +889,7 @@ fn held_prompts_survive_runtime_reports_but_not_the_agent() {
         ))
         .unwrap()
         .unwrap();
-    assert_eq!(working.held_prompts, held(1, 7));
+    assert_eq!(counts(&working.held_prompts), held(1, 7));
     let exited = replay
         .observe_agent_runtime_state(AgentRuntimeObservation::exited())
         .unwrap()
@@ -862,7 +901,10 @@ fn held_prompts_survive_runtime_reports_but_not_the_agent() {
 fn a_full_count_stops_growing_instead_of_counting_retries() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(1), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("x"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     for index in 0..1024_u32 {
         replay
@@ -870,7 +912,7 @@ fn a_full_count_stops_growing_instead_of_counting_retries() {
             .unwrap();
     }
     let full = replay.agent_runtime_state.clone().unwrap();
-    assert_eq!(full.held_prompts, held(1024, 1));
+    assert_eq!(counts(&full.held_prompts), held(1024, 1));
     assert_eq!(
         replay
             .hold_agent_prompt(AgentPromptKey::of(b"one more"), 2)

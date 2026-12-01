@@ -358,6 +358,73 @@ describe("architecture fitness baseline", () => {
     expect(scanArchitecture(root).directTauriInvoke).toEqual({});
   });
 
+  test("counts non-test sources in every hand-written root, including .mjs", () => {
+    const root = temporaryDirectory();
+    const lines = Array.from({ length: 950 }, (_, i) => `export const v${i} = ${i};`);
+    const god = `${lines.join("\n")}\n`;
+    for (const filename of [
+      "src/contracts/big.mjs",
+      "scripts/lib/big.mjs",
+      "scripts/qa/big.fixture.tsx",
+      "cli/dure.mjs",
+      "mobile/src/app.ts",
+      // Tests, locale catalogs, other extensions and other roots stay out.
+      "scripts/lib/big.test.mjs",
+      "cli/lib/big.test.mjs",
+      "mobile/src/app.test.ts",
+      "mobile/src/locales/en.ts",
+      "scripts/lib/big.d.mts",
+      "scripts/big.sh",
+      "mobile/qa/page.ts",
+      "tools/media-capture/big.mjs",
+    ]) {
+      write(root, filename, god);
+    }
+    expect(scanArchitecture(root).godFileLines).toEqual({
+      "src/contracts/big.mjs": 951,
+      "mobile/src/app.ts": 951,
+      "scripts/lib/big.mjs": 951,
+      "scripts/qa/big.fixture.tsx": 951,
+      "cli/dure.mjs": 951,
+    });
+
+    const committed = baseline(root);
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([]);
+    write(root, "cli/dure.mjs", `${god}export const grown = true;\n`);
+    write(root, "scripts/qa/newGod.mjs", god);
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+      "godFileLines: scripts/qa/newGod.mjs has 951 line(s), baseline allows 0",
+      "godFileLines: cli/dure.mjs has 952 line(s), baseline allows 951",
+    ]);
+  });
+
+  test("ratchets a god file outside src/ like any other", () => {
+    const root = temporaryDirectory();
+    const lines = Array.from({ length: 950 }, (_, i) => `export const v${i} = ${i};`);
+    write(root, "scripts/lib/big.mjs", `${lines.join("\n")}\n`);
+    write(root, "mobile/src/app.ts", `${lines.join("\n")}\n`);
+    const committed = baseline(root);
+
+    write(root, "scripts/lib/big.mjs", `${lines.slice(0, 925).join("\n")}\n`);
+    write(root, "mobile/src/app.ts", `${lines.slice(0, 899).join("\n")}\n`);
+    const plan = planArchitectureRatchet(root, committed);
+    expect(plan.changes).toEqual([
+      {
+        filename: "mobile/src/app.ts",
+        previousAllowed: 951,
+        nextAllowed: null,
+        count: 900,
+      },
+      {
+        filename: "scripts/lib/big.mjs",
+        previousAllowed: 951,
+        nextAllowed: 926,
+        count: 926,
+      },
+    ]);
+    expect(plan.baseline.godFileLines).toEqual({ "scripts/lib/big.mjs": 926 });
+  });
+
   test("exempts only generated protocol bindings from the line ratchet", () => {
     const root = temporaryDirectory();
     const lines = Array.from({ length: 950 }, (_, i) => `export const v${i} = ${i};`);

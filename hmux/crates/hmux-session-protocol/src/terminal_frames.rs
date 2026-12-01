@@ -363,13 +363,63 @@ pub struct AgentRuntimeStateProjection {
 
 /// How many agent prompts unsent input holds back, and since when. The Host
 /// counts each prompt once however often its sender retries it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HeldAgentPromptsProjection {
     #[serde(with = "super::json_u64")]
     pub count: u64,
     /// When the first of them was refused, in Unix milliseconds.
     #[serde(with = "super::json_u64")]
     pub since_unix_ms: u64,
+    /// The unsent text that holds them, for the person to send or clear:
+    /// present only while the Host counts every character of it and could
+    /// resolve it (`DraftResolutionInputIntent`), absent otherwise, when the
+    /// person sends or clears it in the terminal. Additive, so older decoders
+    /// ignore it and older Hosts never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<HeldDraftProjection>,
+}
+
+/// The most characters of the person's unsent text the Host shows: enough to
+/// recognize the draft left at the prompt. A longer draft's preview ends in
+/// an ellipsis after them.
+pub const MAX_HELD_DRAFT_PREVIEW_CHARS: usize = 200;
+
+/// The person's unsent text that holds agent prompts back, as the Host
+/// counted it. A decision about it, sending or clearing it, names `revision`
+/// (`DraftResolutionInputIntent`), which changes with every change to the
+/// draft. `preview` is the person's own text: `Debug` never prints it, and
+/// it must stay out of logs and diagnostics.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HeldDraftProjection {
+    #[serde(with = "super::json_u64")]
+    pub revision: u64,
+    /// The start of the text, at most `MAX_HELD_DRAFT_PREVIEW_CHARS`
+    /// characters and then an ellipsis when it is longer, with no control
+    /// characters but newline and tab.
+    pub preview: String,
+}
+
+impl HeldDraftProjection {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.revision != 0
+            && !self.preview.is_empty()
+            && self.preview.chars().count() <= MAX_HELD_DRAFT_PREVIEW_CHARS + 1
+            && self
+                .preview
+                .chars()
+                .all(|character| matches!(character, '\n' | '\t') || !character.is_control())
+    }
+}
+
+impl fmt::Debug for HeldDraftProjection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HeldDraftProjection")
+            .field("revision", &self.revision)
+            .field("preview_chars", &self.preview.chars().count())
+            .finish()
+    }
 }
 
 fn u64_is_zero(value: &u64) -> bool {
@@ -776,6 +826,10 @@ pub enum OperationReceiptReason {
     /// or rate limit; nothing was written. Classic JSON input never produces
     /// this reason.
     ProviderLimit,
+    /// A draft resolution named a draft that is no longer the current one,
+    /// no longer counted in full, or behind a dialog, question or approval;
+    /// nothing was written. Classic JSON input never produces this reason.
+    DraftChanged,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

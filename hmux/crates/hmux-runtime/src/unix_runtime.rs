@@ -365,6 +365,9 @@ fn advertised_base_capabilities() -> Vec<String> {
     #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
+    #[cfg(feature = "terminal-state-stream")]
+    capabilities
+        .push(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY.to_string());
     capabilities
 }
 
@@ -4844,6 +4847,9 @@ fn serve_client(
     let attention_response_input =
         hmux_runtime_contract::terminal_attention_response_input_permitted(&selected_capabilities);
     #[cfg(feature = "terminal-state-stream")]
+    let draft_resolution_input =
+        hmux_runtime_contract::terminal_draft_resolution_input_permitted(&selected_capabilities);
+    #[cfg(feature = "terminal-state-stream")]
     let terminal_base_protocol_minor =
         selected_terminal_base_protocol_minor(&selected_capabilities)
             .unwrap_or(TERMINAL_STATE_BASE_PROTOCOL_MINOR);
@@ -5239,6 +5245,8 @@ fn serve_client(
             #[cfg(feature = "terminal-state-stream")]
             attention_response_input,
             #[cfg(feature = "terminal-state-stream")]
+            draft_resolution_input,
+            #[cfg(feature = "terminal-state-stream")]
             terminal_viewport_wheel,
             #[cfg(feature = "terminal-state-stream")]
             terminal_default_colors,
@@ -5308,6 +5316,8 @@ struct ClientPermissions {
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
     #[cfg(feature = "terminal-state-stream")]
     attention_response_input: bool,
+    #[cfg(feature = "terminal-state-stream")]
+    draft_resolution_input: bool,
     #[cfg(feature = "terminal-state-stream")]
     terminal_viewport_wheel: bool,
     #[cfg(feature = "terminal-state-stream")]
@@ -5397,6 +5407,7 @@ fn client_read_loop(
                         agent_prompt_while_working: permissions.agent_prompt_while_working,
                         draft_guarded_input: permissions.draft_guarded_input,
                         attention_response_input: permissions.attention_response_input,
+                        draft_resolution_input: permissions.draft_resolution_input,
                         wheel: permissions.terminal_viewport_wheel,
                         default_colors: permissions.terminal_default_colors,
                         history_find: permissions.terminal_history_find,

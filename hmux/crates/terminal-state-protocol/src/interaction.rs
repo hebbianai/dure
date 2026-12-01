@@ -205,6 +205,19 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
             }
             value.keys.iter().try_for_each(validate_key)
         }
+        Some(input_intent::Intent::DraftResolution(value)) => {
+            if value.expected_draft_revision == 0 {
+                return Err(ProtocolError::InvalidRecord(
+                    "draft resolution revision must be nonzero",
+                ));
+            }
+            match super::DraftResolution::try_from(value.resolution) {
+                Ok(super::DraftResolution::Submit | super::DraftResolution::Clear) => Ok(()),
+                Ok(super::DraftResolution::Unspecified) | Err(_) => Err(
+                    ProtocolError::InvalidRecord("draft resolution is unspecified or unknown"),
+                ),
+            }
+        }
         Some(input_intent::Intent::Paste(value)) => {
             validate_bytes(&value.utf8, 0, MAX_INPUT_BYTES, "paste input is oversized")?;
             validate_utf8(&value.utf8, "paste input is not UTF-8")

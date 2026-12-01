@@ -1,4 +1,9 @@
 export { loadSessionClientProjection } from "./client-registry.mjs";
+import {
+  backendReleaseCurrency,
+  backendReleaseNotice,
+  observeBackendRelease,
+} from "./backend-release.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
@@ -1050,6 +1055,38 @@ export function withRecoveryWaits(collect, {
   };
 }
 
+/** A listing also says how current its backend's release is (#1133), read
+ * alongside the listing within its deadline. Like recovery waits, a Hmux
+ * listing of this machine asks the managed local backend. */
+export function withBackendRelease(collect, {
+  clientVersion,
+  localBackend = null,
+  observe = observeBackendRelease,
+} = {}) {
+  return async (query) => {
+    const backend = query.backend
+      ? (query.backend.profile ? query.backend : null)
+      : localBackend;
+    if (query.action !== "list" || !backend) return collect(query);
+    const [report, observation] = await Promise.all([
+      collect(query),
+      observe({
+        profile: backend.profile,
+        transportOptions: backend.transportOptions,
+        deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      }),
+    ]);
+    if (report.kind !== "dure.sessions.list") return report;
+    return {
+      ...report,
+      backendRelease: {
+        profileId: backend.profile.id,
+        ...backendReleaseCurrency(observation, clientVersion),
+      },
+    };
+  };
+}
+
 export function sessionQueryExitCode(report) {
   if (report.kind === "dure.sessions.error") return 2;
   // A listing across backends still succeeds when only some of them answered.
@@ -1149,5 +1186,7 @@ export function formatSessionQuery(report) {
   ];
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
+  const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);
+  if (release) lines.push(release);
   return lines.join("\n");
 }

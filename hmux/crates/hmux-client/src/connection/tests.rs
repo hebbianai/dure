@@ -6027,3 +6027,31 @@ fn a_plain_attach_does_not_ask_for_the_resume_capability() {
             .any(|capability| capability == RECONNECT_RESUME_CAPABILITY)
     );
 }
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_draft_resolution_needs_its_own_negotiated_capability() {
+    use terminal_state_protocol::{
+        DraftResolution, DraftResolutionInputIntent, InputIntent, TerminalStateRecord,
+        input_intent, terminal_state_record,
+    };
+
+    let record = TerminalStateRecord {
+        body: Some(terminal_state_record::Body::InputIntent(InputIntent {
+            intent: Some(input_intent::Intent::DraftResolution(
+                DraftResolutionInputIntent {
+                    expected_draft_revision: 3,
+                    resolution: DraftResolution::Clear as i32,
+                },
+            )),
+        })),
+        ..Default::default()
+    };
+    let required = required_input_capability(&record).unwrap();
+    assert_eq!(required, InputCapabilityRequirement::DraftResolution);
+    assert_eq!(
+        required.capability(),
+        hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
+        "never the ordinary input capability, so an older Host is not sent it"
+    );
+}
