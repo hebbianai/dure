@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
+use crate::login_identity::{credential_file_stamp, StoredLoginStamp};
 use crate::usage::{
     ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
 };
@@ -38,6 +39,9 @@ impl AccountUsageReader for ClaudeUsage {
     const CREDENTIAL_UNAVAILABLE: &'static str = "claude_usage_credential_unavailable";
     type Reading = ClaudeUsageReading;
     type Context = reqwest::Client;
+    /// The stores `stored_login` reads: the credential file and, on macOS,
+    /// the Keychain item.
+    type Login = Vec<StoredLoginStamp>;
 
     /// Without CLAUDE_CONFIG_DIR, Claude Code keeps its state in `~/.claude`.
     fn default_directory(home: &Path) -> PathBuf {
@@ -54,6 +58,14 @@ impl AccountUsageReader for ClaudeUsage {
             .user_agent(concat!("dure/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| "claude_usage_client_unavailable")
+    }
+
+    async fn login<'a>(account: &'a UsageAccount, directory: &'a Path) -> Self::Login {
+        let scoped = account.credential_id.is_some();
+        let directory = directory.to_path_buf();
+        tauri::async_runtime::spawn_blocking(move || stored_login_stamp(&directory, scoped))
+            .await
+            .unwrap_or_else(|_| vec![StoredLoginStamp::Unknown])
     }
 
     async fn read<'a>(
@@ -81,15 +93,7 @@ impl AccountUsageReader for ClaudeUsage {
 fn stored_login(directory: &Path, scoped: bool) -> Result<Vec<u8>, &'static str> {
     #[cfg(target_os = "macos")]
     {
-        let root = if scoped {
-            Some(
-                directory
-                    .to_str()
-                    .ok_or("claude_usage_credential_unavailable")?,
-            )
-        } else {
-            None
-        };
+        let root = keychain_root(directory, scoped)?;
         if let Some(item) = crate::login_identity::read_claude_keychain_login(root, None)
             .map_err(|_| "claude_usage_credential_unreadable")?
         {
@@ -99,6 +103,37 @@ fn stored_login(directory: &Path, scoped: bool) -> Result<Vec<u8>, &'static str>
     #[cfg(not(target_os = "macos"))]
     let _ = scoped;
     read_credential_file(&directory.join(CREDENTIAL_FILE))
+}
+
+/// The stamp of every store `stored_login` reads, without the secret.
+fn stored_login_stamp(directory: &Path, scoped: bool) -> Vec<StoredLoginStamp> {
+    let file = credential_file_stamp(&directory.join(CREDENTIAL_FILE));
+    #[cfg(target_os = "macos")]
+    {
+        let item = match keychain_root(directory, scoped) {
+            Ok(root) => crate::login_identity::claude_keychain_item_stamp(root, None),
+            Err(_) => StoredLoginStamp::Unknown,
+        };
+        vec![item, file]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = scoped;
+        vec![file]
+    }
+}
+
+/// The config directory Claude Code names the login's Keychain item after:
+/// the profile directory for an account profile, none for the default login.
+#[cfg(target_os = "macos")]
+fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, &'static str> {
+    if !scoped {
+        return Ok(None);
+    }
+    directory
+        .to_str()
+        .map(Some)
+        .ok_or("claude_usage_credential_unavailable")
 }
 
 fn read_credential_file(path: &Path) -> Result<Vec<u8>, &'static str> {
