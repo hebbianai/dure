@@ -43,7 +43,7 @@ export function paneTitleFromObservedTitle(
   return observedTitle(runtimeTitle, opaqueConversationId) ?? fallback;
 }
 
-type TitledAgent = Pick<
+export type TitledAgent = Pick<
   Agent,
   "name" | "displayName" | "runParent" | "nameSupplied"
 >;
@@ -83,6 +83,24 @@ export function resolveAgentPaneTitle({
       opaqueConversationId,
     )
   );
+}
+
+/** A saved pane's title where no view is mounted to observe its runtime,
+ * such as a pane in a Space that is not open. The titles a mounted view
+ * shows whatever the runtime reports stand first: a person's title for the
+ * pane, then an Agent pane's chosen title. Then comes the title the pane's
+ * view last saved, which can predate the Agent's facts (a Run's name read
+ * after its pane was last open). */
+export function savedPaneTitle({
+  paneTitle,
+  agent,
+  savedTitle,
+}: {
+  paneTitle?: string;
+  agent?: TitledAgent;
+  savedTitle?: string;
+}): string | undefined {
+  return paneTitle ?? (agent && chosenAgentTitle(agent)) ?? savedTitle;
 }
 
 /** Keep the effective title in diagnostics without repeating it when the

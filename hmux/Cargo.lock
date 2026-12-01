@@ -1250,6 +1250,7 @@ dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
  "fs2",
+ "hmux-host",
  "hmux-local-platform",
  "hmux-session-protocol",
  "libc",
@@ -1259,7 +1260,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "terminal-core-ghostty-proof",
+ "terminal-core-ghostty",
  "terminal-state-protocol",
  "vt100",
 ]
@@ -2735,7 +2736,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "terminal-core-ghostty-proof"
+name = "terminal-core-ghostty"
 version = "0.2.86"
 dependencies = [
  "cc",

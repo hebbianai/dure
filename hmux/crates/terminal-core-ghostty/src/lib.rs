@@ -886,22 +886,22 @@ mod external {
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub struct ProofError(pub i32);
+    pub struct CoreError(pub i32);
 
-    impl ProofError {
+    impl CoreError {
         #[must_use]
         pub fn is_projection_capacity_exceeded(self) -> bool {
             self.0 == PROJECTION_CAPACITY_EXCEEDED
         }
     }
 
-    impl fmt::Display for ProofError {
+    impl fmt::Display for CoreError {
         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(formatter, "libghostty-vt proof ABI returned {}", self.0)
         }
     }
 
-    impl Error for ProofError {}
+    impl Error for CoreError {}
 
     pub struct Core {
         raw: NonNull<c_void>,
@@ -976,9 +976,9 @@ mod external {
     }
 
     impl NativeHistoryArchive {
-        pub fn inspect_chunk(bytes: &[u8]) -> Result<NativeHistoryArchiveBounds, ProofError> {
+        pub fn inspect_chunk(bytes: &[u8]) -> Result<NativeHistoryArchiveBounds, CoreError> {
             if bytes.is_empty() {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let mut first_logical_line_id = 0;
             let mut next_logical_line_id = 0;
@@ -999,24 +999,24 @@ mod external {
             })
         }
 
-        pub fn new() -> Result<Self, ProofError> {
+        pub fn new() -> Result<Self, CoreError> {
             let mut raw = std::ptr::null_mut();
             result(unsafe { hmux_ghostty_history_archive_new(&mut raw) })?;
             Ok(Self {
-                raw: NonNull::new(raw).ok_or(ProofError(-100))?,
+                raw: NonNull::new(raw).ok_or(CoreError(-100))?,
             })
         }
 
-        pub fn append(&mut self, bytes: &[u8]) -> Result<(), ProofError> {
+        pub fn append(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
             if bytes.is_empty() {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             result(unsafe {
                 hmux_ghostty_history_archive_append(self.raw.as_ptr(), bytes.as_ptr(), bytes.len())
             })
         }
 
-        pub fn bounds(&self) -> Result<NativeHistoryArchiveBounds, ProofError> {
+        pub fn bounds(&self) -> Result<NativeHistoryArchiveBounds, CoreError> {
             let mut first_logical_line_id = 0;
             let mut next_logical_line_id = 0;
             let mut physical_rows = 0;
@@ -1041,16 +1041,16 @@ mod external {
             columns: u16,
             delta: i64,
             maximum_line_visits: usize,
-        ) -> Result<NativeHistoryMovement, ProofError> {
+        ) -> Result<NativeHistoryMovement, CoreError> {
             if columns == 0 || delta == i64::MIN || maximum_line_visits == 0 {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let (anchor_present, logical_line_id, logical_cell_offset) = anchor
                 .map_or((0, 0, 0), |anchor| {
                     (1, anchor.logical_line_id, anchor.logical_cell_offset)
                 });
             if anchor_present == 1 && logical_line_id == 0 {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let mut output_anchor_present = anchor_present;
             let mut output_logical_line_id = logical_line_id;
@@ -1083,7 +1083,7 @@ mod external {
                     logical_line_id: output_logical_line_id,
                     logical_cell_offset: output_logical_cell_offset,
                 }),
-                _ => return Err(ProofError(-100)),
+                _ => return Err(CoreError(-100)),
             };
             if (moved_rows != 0 && moved_rows.signum() != delta.signum())
                 || moved_rows.unsigned_abs() > delta.unsigned_abs()
@@ -1091,7 +1091,7 @@ mod external {
                 || budget_exhausted > 1
                 || (requires_projection == 1 && budget_exhausted == 1)
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             Ok(NativeHistoryMovement {
                 anchor,
@@ -1107,13 +1107,13 @@ mod external {
             anchor: NativeHistoryAnchor,
             columns: u16,
             maximum_rows: usize,
-        ) -> Result<NativeHistoryProjection, ProofError> {
+        ) -> Result<NativeHistoryProjection, CoreError> {
             if anchor.logical_line_id == 0
                 || columns == 0
                 || maximum_rows == 0
                 || maximum_rows > usize::from(u16::MAX)
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let mut builder = ProjectionBuilder::default();
             builder.rows.reserve(maximum_rows);
@@ -1146,7 +1146,7 @@ mod external {
                     .iter()
                     .any(|row| row.cells.len() != usize::from(columns))
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let rows = builder
                 .archive_anchors
@@ -1190,9 +1190,9 @@ mod external {
             &self,
             first_logical_line_id: u64,
             maximum_bytes: usize,
-        ) -> Result<NativeHistoryArchiveChunk, ProofError> {
+        ) -> Result<NativeHistoryArchiveChunk, CoreError> {
             if first_logical_line_id == 0 || maximum_bytes == 0 {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             // One bounded native encode replaces the former size-query plus
             // second full encode. The Ghostty side rejects metadata/PAGE
@@ -1215,7 +1215,7 @@ mod external {
                 || written > maximum_bytes
                 || next_logical_line_id <= first_logical_line_id
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             unsafe { bytes.set_len(written) };
             Ok(NativeHistoryArchiveChunk {
@@ -1227,7 +1227,7 @@ mod external {
         }
     }
 
-    // The proof core is moved into one Host terminal actor and is never shared.
+    // The core is moved into one Host terminal actor and is never shared.
     // libghostty-vt itself creates no background terminal mutation thread.
     unsafe impl Send for Core {}
     // The Host resolves and drops anchors only while holding the owning
@@ -1236,7 +1236,7 @@ mod external {
     unsafe impl Send for TrackedScreenAnchor {}
 
     impl TrackedScreenAnchor {
-        pub fn screen_row(&self) -> Result<Option<usize>, ProofError> {
+        pub fn screen_row(&self) -> Result<Option<usize>, CoreError> {
             let mut row = 0_u32;
             let status = unsafe { hmux_ghostty_screen_anchor_row(self.raw.as_ptr(), &mut row) };
             if status == NO_VALUE {
@@ -1250,7 +1250,7 @@ mod external {
             &self,
             columns: u16,
             maximum_rows: usize,
-        ) -> Result<AnchoredProjection, ProofError> {
+        ) -> Result<AnchoredProjection, CoreError> {
             self.project_rows_with_budget(columns, maximum_rows, usize::MAX)
         }
 
@@ -1259,15 +1259,15 @@ mod external {
             columns: u16,
             maximum_rows: usize,
             maximum_bytes: usize,
-        ) -> Result<AnchoredProjection, ProofError> {
+        ) -> Result<AnchoredProjection, CoreError> {
             if columns == 0 || maximum_rows > usize::from(u16::MAX) {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let mut builder = ProjectionBuilder::bounded(maximum_bytes, usize::from(columns));
             let row_bytes = maximum_rows.saturating_mul(std::mem::size_of::<ProjectedRow>());
             if !builder.account(row_bytes) || builder.rows.try_reserve_exact(maximum_rows).is_err()
             {
-                return Err(ProofError(PROJECTION_CAPACITY_EXCEEDED));
+                return Err(CoreError(PROJECTION_CAPACITY_EXCEEDED));
             }
             builder.preaccounted_rows = true;
             let mut visited_rows = 0;
@@ -1291,7 +1291,7 @@ mod external {
                 )
             };
             if builder.capacity_exceeded {
-                return Err(ProofError(PROJECTION_CAPACITY_EXCEEDED));
+                return Err(CoreError(PROJECTION_CAPACITY_EXCEEDED));
             }
             result(status)?;
             if builder.invalid
@@ -1300,10 +1300,10 @@ mod external {
                 || has_more_before > 1
                 || has_more_after > 1
                 || cursor_row < -1
-                || cursor_row >= i32::try_from(visited_rows).map_err(|_| ProofError(-100))?
+                || cursor_row >= i32::try_from(visited_rows).map_err(|_| CoreError(-100))?
                 || (cursor_row >= 0 && cursor_column >= columns)
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             Ok(AnchoredProjection {
                 columns,
@@ -1316,9 +1316,9 @@ mod external {
             })
         }
 
-        pub fn index_rows(&self, maximum_rows: usize) -> Result<AnchoredRowIndex, ProofError> {
+        pub fn index_rows(&self, maximum_rows: usize) -> Result<AnchoredRowIndex, CoreError> {
             if maximum_rows > usize::from(u16::MAX) {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let mut builder = RowIndexBuilder::default();
             builder.rows.reserve(maximum_rows);
@@ -1346,9 +1346,9 @@ mod external {
                 || has_more_before > 1
                 || has_more_after > 1
                 || cursor_row < -1
-                || cursor_row >= i32::try_from(visited_rows).map_err(|_| ProofError(-100))?
+                || cursor_row >= i32::try_from(visited_rows).map_err(|_| CoreError(-100))?
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             Ok(AnchoredRowIndex {
                 rows: builder.rows,
@@ -1358,7 +1358,7 @@ mod external {
             })
         }
 
-        pub fn move_rows(&mut self, delta: i64) -> Result<i64, ProofError> {
+        pub fn move_rows(&mut self, delta: i64) -> Result<i64, CoreError> {
             let mut moved_rows = 0;
             result(unsafe {
                 hmux_ghostty_screen_anchor_move_rows(self.raw.as_ptr(), delta, &mut moved_rows)
@@ -1367,12 +1367,12 @@ mod external {
                 || (delta > 0 && moved_rows < 0)
                 || (delta < 0 && moved_rows > 0)
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             Ok(moved_rows)
         }
 
-        pub fn color_overrides(&self) -> Result<ProjectedColorOverrides, ProofError> {
+        pub fn color_overrides(&self) -> Result<ProjectedColorOverrides, CoreError> {
             let mut indexed_rgb = [0_u32; 256];
             let mut indexed_present = [0_u8; 256];
             let mut foreground_rgb = 0;
@@ -1404,7 +1404,7 @@ mod external {
                 || background_rgb > 0x00ff_ffff
                 || cursor_rgb > 0x00ff_ffff
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let indexed = indexed_present
                 .into_iter()
@@ -1432,13 +1432,13 @@ mod external {
     }
 
     impl Core {
-        pub fn new(columns: u16, rows: u16, history_lines: usize) -> Result<Self, ProofError> {
+        pub fn new(columns: u16, rows: u16, history_lines: usize) -> Result<Self, CoreError> {
             let mut raw = std::ptr::null_mut();
             // SAFETY: the out pointer is writable and the leaf C shim owns all
             // vendor-specific construction and validation.
             result(unsafe { hmux_ghostty_core_new(columns, rows, history_lines, &mut raw) })?;
             Ok(Self {
-                raw: NonNull::new(raw).ok_or(ProofError(-100))?,
+                raw: NonNull::new(raw).ok_or(CoreError(-100))?,
             })
         }
 
@@ -1446,11 +1446,11 @@ mod external {
             columns: u16,
             rows: u16,
             maximum_history_lines: usize,
-        ) -> Result<Self, ProofError> {
+        ) -> Result<Self, CoreError> {
             Self::new(columns, rows, maximum_history_lines)
         }
 
-        pub fn write(&mut self, bytes: &[u8]) -> Result<Mutation, ProofError> {
+        pub fn write(&mut self, bytes: &[u8]) -> Result<Mutation, CoreError> {
             self.mutate(|core, replies, clipboards, native| {
                 // SAFETY: all pointers reference live caller-owned buffers for
                 // the duration of this synchronous call.
@@ -1469,7 +1469,7 @@ mod external {
             })
         }
 
-        pub fn resize(&mut self, columns: u16, rows: u16) -> Result<Mutation, ProofError> {
+        pub fn resize(&mut self, columns: u16, rows: u16) -> Result<Mutation, CoreError> {
             self.mutate(|core, replies, clipboards, native| {
                 // SAFETY: all pointers reference live caller-owned buffers for
                 // the duration of this synchronous call.
@@ -1494,7 +1494,7 @@ mod external {
             code: &str,
             modifiers: u32,
             repeat: bool,
-        ) -> Result<Vec<u8>, ProofError> {
+        ) -> Result<Vec<u8>, CoreError> {
             self.variable_output(|buffer, capacity, written| {
                 // SAFETY: all input slices and the optional output allocation
                 // remain live for this synchronous engine call.
@@ -1515,7 +1515,7 @@ mod external {
             })
         }
 
-        pub fn encode_paste(&mut self, utf8: &[u8]) -> Result<Vec<u8>, ProofError> {
+        pub fn encode_paste(&mut self, utf8: &[u8]) -> Result<Vec<u8>, CoreError> {
             self.variable_output(|buffer, capacity, written| {
                 // SAFETY: the input slice is immutable; the C adapter makes
                 // the private mutable copy required by libghostty-vt.
@@ -1532,7 +1532,7 @@ mod external {
             })
         }
 
-        pub fn encode_focus(&mut self, focused: bool) -> Result<Vec<u8>, ProofError> {
+        pub fn encode_focus(&mut self, focused: bool) -> Result<Vec<u8>, CoreError> {
             self.variable_output(|buffer, capacity, written| {
                 // SAFETY: the optional output allocation remains live for the
                 // synchronous mode-aware focus encoder call.
@@ -1548,7 +1548,7 @@ mod external {
             })
         }
 
-        pub fn encode_pointer(&mut self, pointer: PointerInput) -> Result<Vec<u8>, ProofError> {
+        pub fn encode_pointer(&mut self, pointer: PointerInput) -> Result<Vec<u8>, CoreError> {
             const POINTER_OUTPUT_CAPACITY: usize = 8 * 1024;
             let mut output = Vec::with_capacity(POINTER_OUTPUT_CAPACITY);
             let mut written = 0;
@@ -1579,7 +1579,7 @@ mod external {
                 )
             })?;
             if written > output.capacity() {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             // SAFETY: the C adapter initialized exactly `written` bytes and
             // the preceding bound check proves they fit this allocation.
@@ -1587,7 +1587,7 @@ mod external {
             Ok(output)
         }
 
-        pub fn observe(&self) -> Result<Observation, ProofError> {
+        pub fn observe(&self) -> Result<Observation, CoreError> {
             let mut native = NativeObservation::default();
             // SAFETY: the core and output pointer are live for the synchronous call.
             result(unsafe { hmux_ghostty_core_observe(self.raw.as_ptr(), &mut native) })?;
@@ -1608,14 +1608,14 @@ mod external {
 
         /// Active rows through the cursor or last nonempty cell. Alternate
         /// screens retain their complete geometry, including blank rows.
-        pub fn content_rows(&self) -> Result<u16, ProofError> {
+        pub fn content_rows(&self) -> Result<u16, CoreError> {
             let mut rows = 0;
             // SAFETY: the core and output pointer remain live during the call.
             result(unsafe { hmux_ghostty_core_content_rows(self.raw.as_ptr(), &mut rows) })?;
             Ok(rows)
         }
 
-        pub fn format(&self, format: Format) -> Result<Vec<u8>, ProofError> {
+        pub fn format(&self, format: Format) -> Result<Vec<u8>, CoreError> {
             let styled = u8::from(format != Format::Plain);
             let active_only = u8::from(format == Format::StyledActiveVt);
             self.variable_output(|buffer, capacity, written| {
@@ -1634,7 +1634,7 @@ mod external {
             })
         }
 
-        pub fn snapshot(&self) -> Result<Vec<u8>, ProofError> {
+        pub fn snapshot(&self) -> Result<Vec<u8>, CoreError> {
             self.variable_output(|buffer, capacity, written| {
                 // SAFETY: buffer is either null for the size query or writable
                 // for capacity bytes, and written is always valid.
@@ -1642,7 +1642,7 @@ mod external {
             })
         }
 
-        pub fn cell_hyperlink(&self, column: u16, row: u16) -> Result<Vec<u8>, ProofError> {
+        pub fn cell_hyperlink(&self, column: u16, row: u16) -> Result<Vec<u8>, CoreError> {
             self.variable_output(|buffer, capacity, written| {
                 // SAFETY: the opaque core is live and the output buffer follows
                 // the same synchronous caller-owned contract as format/snapshot.
@@ -1659,7 +1659,7 @@ mod external {
             })
         }
 
-        pub fn project_active(&self) -> Result<Projection, ProofError> {
+        pub fn project_active(&self) -> Result<Projection, CoreError> {
             let mut header = NativeProjectionHeader::default();
             let mut builder = ProjectionBuilder::default();
             result(unsafe {
@@ -1672,7 +1672,7 @@ mod external {
                 )
             })?;
             if builder.invalid || builder.rows.len() != usize::from(header.rows) {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let mut screen_start_row = 0_u32;
             let mut first_logical_start_row = 0_u32;
@@ -1686,7 +1686,7 @@ mod external {
             let first_logical_cell_offset = screen_start_row
                 .checked_sub(first_logical_start_row)
                 .and_then(|rows| rows.checked_mul(u32::from(header.columns)))
-                .ok_or(ProofError(-100))?;
+                .ok_or(CoreError(-100))?;
             Ok(Projection {
                 columns: header.columns,
                 rows: header.rows,
@@ -1720,7 +1720,7 @@ mod external {
             })
         }
 
-        pub fn presentation(&self) -> Result<Presentation, ProofError> {
+        pub fn presentation(&self) -> Result<Presentation, CoreError> {
             let mut header = NativeProjectionHeader::default();
             result(unsafe { hmux_ghostty_core_projection_header(self.raw.as_ptr(), &mut header) })?;
             Ok(Presentation {
@@ -1757,25 +1757,25 @@ mod external {
             })
         }
 
-        pub fn track_screen_row(&self, row: usize) -> Result<TrackedScreenAnchor, ProofError> {
-            let row = u32::try_from(row).map_err(|_| ProofError(-100))?;
+        pub fn track_screen_row(&self, row: usize) -> Result<TrackedScreenAnchor, CoreError> {
+            let row = u32::try_from(row).map_err(|_| CoreError(-100))?;
             let mut raw = std::ptr::null_mut();
             result(unsafe {
                 hmux_ghostty_core_track_screen_row(self.raw.as_ptr(), row, &mut raw)
             })?;
             Ok(TrackedScreenAnchor {
-                raw: NonNull::new(raw).ok_or(ProofError(-100))?,
+                raw: NonNull::new(raw).ok_or(CoreError(-100))?,
             })
         }
 
-        pub fn track_history_row(&self, row: usize) -> Result<TrackedScreenAnchor, ProofError> {
-            let row = u32::try_from(row).map_err(|_| ProofError(-100))?;
+        pub fn track_history_row(&self, row: usize) -> Result<TrackedScreenAnchor, CoreError> {
+            let row = u32::try_from(row).map_err(|_| CoreError(-100))?;
             let mut raw = std::ptr::null_mut();
             result(unsafe {
                 hmux_ghostty_core_track_history_row(self.raw.as_ptr(), row, &mut raw)
             })?;
             Ok(TrackedScreenAnchor {
-                raw: NonNull::new(raw).ok_or(ProofError(-100))?,
+                raw: NonNull::new(raw).ok_or(CoreError(-100))?,
             })
         }
 
@@ -1783,7 +1783,7 @@ mod external {
             &self,
             hot_reserve_rows: usize,
             maximum_rows: usize,
-        ) -> Result<Option<HistoryPrefixOffer>, ProofError> {
+        ) -> Result<Option<HistoryPrefixOffer>, CoreError> {
             let observation = self.observe()?;
             if observation.alternate_screen || observation.scrollback_rows == 0 {
                 return Ok(None);
@@ -1796,7 +1796,7 @@ mod external {
             }
             result(status)?;
             let anchor = TrackedScreenAnchor {
-                raw: NonNull::new(raw).ok_or(ProofError(-100))?,
+                raw: NonNull::new(raw).ok_or(CoreError(-100))?,
             };
             let mut native = NativeHistoryPrefix::default();
             let status = unsafe {
@@ -1815,7 +1815,7 @@ mod external {
                 || native.physical_rows > maximum_rows
                 || native.history_rows < native.physical_rows
             {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             let successor_anchor = self.track_history_row(native.physical_rows)?;
             Ok(Some(HistoryPrefixOffer {
@@ -1835,7 +1835,7 @@ mod external {
         /// clone. The operation is intentionally absent from the live write
         /// API so a terminal actor cannot mutate presentation to manufacture
         /// history while the source generation is still authoritative.
-        pub fn seal_primary_screen_as_history(&mut self) -> Result<(), ProofError> {
+        pub fn seal_primary_screen_as_history(&mut self) -> Result<(), CoreError> {
             let anchor = self.track_screen_row(0)?;
             result(unsafe { hmux_ghostty_seal_primary_screen_as_history(anchor.raw.as_ptr()) })
         }
@@ -1843,7 +1843,7 @@ mod external {
         pub fn acknowledge_history_prefix(
             &mut self,
             offer: &HistoryPrefixOffer,
-        ) -> Result<(), ProofError> {
+        ) -> Result<(), CoreError> {
             result(unsafe {
                 hmux_ghostty_history_prefix_ack(
                     offer.anchor.raw.as_ptr(),
@@ -1853,7 +1853,7 @@ mod external {
             })
         }
 
-        pub fn restore(snapshot: &[u8]) -> Result<Self, ProofError> {
+        pub fn restore(snapshot: &[u8]) -> Result<Self, CoreError> {
             let mut raw = std::ptr::null_mut();
             // SAFETY: snapshot remains immutable for the synchronous decode and
             // the output pointer is writable.
@@ -1861,14 +1861,14 @@ mod external {
                 hmux_ghostty_core_restore(snapshot.as_ptr(), snapshot.len(), &mut raw)
             })?;
             Ok(Self {
-                raw: NonNull::new(raw).ok_or(ProofError(-100))?,
+                raw: NonNull::new(raw).ok_or(CoreError(-100))?,
             })
         }
 
         fn mutate(
             &mut self,
             call: impl FnOnce(*mut c_void, &mut Vec<u8>, &mut Vec<u8>, *mut NativeMutation) -> i32,
-        ) -> Result<Mutation, ProofError> {
+        ) -> Result<Mutation, CoreError> {
             let mut replies = Vec::with_capacity(REPLY_CAPACITY);
             let mut clipboards = Vec::with_capacity(CLIPBOARD_CAPACITY);
             let mut native = NativeMutation::default();
@@ -1895,10 +1895,10 @@ mod external {
                 0 => ProjectionKind::Clean,
                 1 => ProjectionKind::Partial,
                 2 => ProjectionKind::Full,
-                _ => return Err(ProofError(-100)),
+                _ => return Err(CoreError(-100)),
             };
             if native.projection_degraded > 1 {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             Ok(Mutation {
                 replies,
@@ -1917,11 +1917,11 @@ mod external {
         fn variable_output(
             &self,
             call: impl Fn(*mut u8, usize, *mut usize) -> i32,
-        ) -> Result<Vec<u8>, ProofError> {
+        ) -> Result<Vec<u8>, CoreError> {
             let mut required = 0;
             let query = call(std::ptr::null_mut(), 0, &mut required);
             if query != OUT_OF_SPACE && !(query == 0 && required == 0) {
-                return Err(ProofError(query));
+                return Err(CoreError(query));
             }
             let mut output = Vec::with_capacity(required);
             if required == 0 {
@@ -1930,7 +1930,7 @@ mod external {
             let mut written = 0;
             result(call(output.as_mut_ptr(), output.capacity(), &mut written))?;
             if written > output.capacity() {
-                return Err(ProofError(-100));
+                return Err(CoreError(-100));
             }
             // SAFETY: the shim reported success after initializing written bytes.
             unsafe { output.set_len(written) };
@@ -1945,29 +1945,28 @@ mod external {
         }
     }
 
-    fn decode_clipboard_writes(mut encoded: &[u8]) -> Result<Vec<Vec<u8>>, ProofError> {
+    fn decode_clipboard_writes(mut encoded: &[u8]) -> Result<Vec<Vec<u8>>, CoreError> {
         let mut writes = Vec::new();
         while !encoded.is_empty() {
             let (length, remainder) = encoded
                 .split_at_checked(size_of::<u32>())
-                .ok_or(ProofError(-100))?;
+                .ok_or(CoreError(-100))?;
             let length = usize::try_from(u32::from_le_bytes(
-                length.try_into().map_err(|_| ProofError(-100))?,
+                length.try_into().map_err(|_| CoreError(-100))?,
             ))
-            .map_err(|_| ProofError(-100))?;
-            let (content, remainder) =
-                remainder.split_at_checked(length).ok_or(ProofError(-100))?;
+            .map_err(|_| CoreError(-100))?;
+            let (content, remainder) = remainder.split_at_checked(length).ok_or(CoreError(-100))?;
             writes.push(content.to_vec());
             encoded = remainder;
         }
         Ok(writes)
     }
 
-    fn result(code: i32) -> Result<(), ProofError> {
+    fn result(code: i32) -> Result<(), CoreError> {
         if code == 0 {
             Ok(())
         } else {
-            Err(ProofError(code))
+            Err(CoreError(code))
         }
     }
 }
