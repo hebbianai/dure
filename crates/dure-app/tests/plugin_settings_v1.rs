@@ -101,7 +101,7 @@ fn bundled_settings_carry_their_own_translations() {
     github.validate().unwrap();
     let github_titles = titles(&github);
     assert_eq!(github_titles[0].default, "Refresh interval");
-    assert_eq!(github_titles[0].translations["ko"], "새로 고침 주기");
+    assert_eq!(github_titles[0].translations["ko"], "새로고침 주기");
 
     let beads = schema();
     let beads_titles = titles(&beads);
@@ -153,6 +153,6 @@ fn every_translation_follows_the_setting_copy_rule() {
     };
     description
         .translations
-        .insert("ko_KR".to_owned(), "새로 고침".to_owned());
+        .insert("ko_KR".to_owned(), "새로고침".to_owned());
     assert!(schema.validate().is_err());
 }

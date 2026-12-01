@@ -7,7 +7,7 @@
       "title": {
         "default": "Refresh interval",
         "translations": {
-          "ko": "새로 고침 주기",
+          "ko": "새로고침 주기",
           "es": "Intervalo de actualización",
           "fr": "Intervalle d’actualisation",
           "ja": "更新間隔",
@@ -18,7 +18,7 @@
       "description": {
         "default": "How often the active workspace's GitHub issues are read again, in seconds.",
         "translations": {
-          "ko": "활성 작업공간의 GitHub 이슈를 다시 읽는 간격(초)입니다.",
+          "ko": "활성 워크스페이스의 GitHub 이슈를 다시 읽는 간격(초)입니다.",
           "es": "Cada cuántos segundos se vuelven a leer las issues de GitHub del espacio de trabajo activo.",
           "fr": "Fréquence, en secondes, à laquelle les issues GitHub de l’espace de travail actif sont relues.",
           "ja": "アクティブなワークスペースの GitHub Issue を再読み込みする間隔(秒)です。",

@@ -151,11 +151,11 @@ mod tests {
     #[test]
     fn the_object_form_keeps_its_translations() {
         let fields: Fields = serde_json::from_str(
-            r#"{"text":{"default":"Refresh interval","translations":{"ko":"새로 고침 주기"}},
+            r#"{"text":{"default":"Refresh interval","translations":{"ko":"새로고침 주기"}},
                 "optional":"Package"}"#,
         )
         .unwrap();
-        assert_eq!(fields.text.translations["ko"], "새로 고침 주기");
+        assert_eq!(fields.text.translations["ko"], "새로고침 주기");
         assert_eq!(fields.optional.unwrap().default, "Package");
         assert!(serde_json::from_str::<Fields>(r#"{"text":7}"#).is_err());
     }

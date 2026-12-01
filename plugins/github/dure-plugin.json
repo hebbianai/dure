@@ -7,7 +7,7 @@
   "description": {
     "default": "Issues, pull requests, and projects for the workspace's GitHub repositories, read through the user's gh CLI.",
     "translations": {
-      "ko": "작업공간 GitHub 저장소의 이슈, pull request, 프로젝트를 사용자의 gh CLI로 읽어 옵니다.",
+      "ko": "워크스페이스 GitHub 저장소의 이슈, pull request, 프로젝트를 사용자의 gh CLI로 읽어 옵니다.",
       "es": "Issues, pull requests y proyectos de los repositorios de GitHub del espacio de trabajo, leídos con la CLI gh del usuario.",
       "fr": "Issues, pull requests et projets des dépôts GitHub de l’espace de travail, lus avec la CLI gh de l’utilisateur.",
       "ja": "ワークスペースの GitHub リポジトリの Issue、pull request、プロジェクトを、ユーザーの gh CLI で読み取ります。",
