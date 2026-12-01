@@ -1738,6 +1738,29 @@ impl ManagedRehostSourceRecipe {
         &self.rehost
     }
 
+    /// This source's recorded launch selection as an explicit exact-resume
+    /// replacement whose recipe runs `command_template`. A product that owns
+    /// arguments of its recorded recipes can refresh them this way; everything
+    /// else about the launch stays as recorded, and Hmux still replays the
+    /// recipe it is given verbatim.
+    pub fn exact_resume_replacement(
+        &self,
+        command_template: Vec<String>,
+    ) -> Result<ManagedRehostReplacement, RuntimeContractError> {
+        let launch_reference = self.rehost.launch_reference.clone();
+        ManagedRehostReplacement::new(
+            self.provider_id.clone(),
+            self.permission_mode,
+            self.provider_cwd.clone(),
+            self.initial_rows,
+            self.initial_columns,
+            self.terminal_environment.clone(),
+            launch_reference.clone(),
+            self.provider_state_environment.clone(),
+            ManagedRehostRecipe::new(command_template, launch_reference)?,
+        )
+    }
+
     pub fn validate(&self) -> Result<(), RuntimeContractError> {
         let has_removals = !self.provider_state_environment.removals().is_empty();
         let schema_valid = if has_removals {
@@ -8475,6 +8498,110 @@ mod tests {
             serde_json::from_value(colored_source_json).unwrap();
         decoded.validate().unwrap();
         assert_eq!(decoded, colored_source);
+    }
+
+    #[test]
+    fn a_source_recipe_resumes_as_an_explicit_replacement_with_another_template() {
+        let recorded = vec![
+            "/bin/sh".to_string(),
+            "wrapper-argument-v1".into(),
+            "codex".into(),
+            "resume".into(),
+            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+        ];
+        let create = ManagedCreateRequest::new(
+            "create-1",
+            "session-1",
+            "workspace-1",
+            "codex",
+            PermissionMode::BypassApprovals,
+            "/tmp",
+            vec!["codex".into()],
+            31,
+            109,
+        )
+        .unwrap()
+        .with_terminal_environment(
+            TerminalEnvironment::new(BTreeMap::from([(
+                "TERM".to_string(),
+                Some("xterm-256color".to_string()),
+            )]))
+            .unwrap(),
+        )
+        .unwrap()
+        .with_provider_state_environment(
+            ProviderStateEnvironment::new(BTreeMap::from([(
+                "CODEX_HOME".to_string(),
+                "/tmp/codex-home".to_string(),
+            )]))
+            .unwrap(),
+        )
+        .unwrap()
+        .with_required_managed_stop_request_version(MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION)
+        .unwrap()
+        .with_managed_rehost_recipe(
+            ManagedRehostRecipe::new(recorded, Some("credential-reference-1".into())).unwrap(),
+        )
+        .unwrap();
+        let source = ManagedRehostSourceRecipe::from_create_request(&create)
+            .unwrap()
+            .unwrap();
+
+        let mut refreshed = source.rehost().command_template().to_vec();
+        refreshed[1] = "wrapper-argument-v2".into();
+        let replacement = source.exact_resume_replacement(refreshed.clone()).unwrap();
+        assert_eq!(replacement.rehost().command_template(), refreshed);
+        assert_eq!(
+            replacement.rehost().launch_reference(),
+            Some("credential-reference-1")
+        );
+        assert_eq!(
+            replacement.launch_reference(),
+            Some("credential-reference-1")
+        );
+        assert_eq!(replacement.provider_id(), source.provider_id());
+        assert_eq!(replacement.permission_mode(), source.permission_mode());
+        assert_eq!(replacement.provider_cwd(), source.provider_cwd());
+        assert_eq!(
+            (replacement.initial_rows(), replacement.initial_columns()),
+            (source.initial_rows(), source.initial_columns())
+        );
+        assert_eq!(
+            replacement.terminal_environment(),
+            source.terminal_environment()
+        );
+        assert_eq!(
+            replacement.provider_state_environment(),
+            source.provider_state_environment()
+        );
+        assert!(replacement.launch().is_exact_resume());
+        let request = ManagedRehostRequest::new(
+            "operation-1",
+            "session-1",
+            "workspace-1",
+            "principal-1",
+            "runner-1",
+            1,
+            "host-1",
+            "terminal-1",
+            true,
+        )
+        .unwrap()
+        .with_expected_conversation_id("conversation-1")
+        .unwrap()
+        .with_replacement(replacement)
+        .unwrap();
+        assert_eq!(
+            request.schema_version,
+            MANAGED_REHOST_REPLACEMENT_SCHEMA_VERSION
+        );
+
+        // The template still resumes exactly one conversation.
+        assert!(
+            source
+                .exact_resume_replacement(vec!["codex".into(), "resume".into()])
+                .is_err()
+        );
     }
 
     #[test]

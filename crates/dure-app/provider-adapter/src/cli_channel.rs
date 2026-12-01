@@ -9,6 +9,54 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::managed_environment::unix_managed_launch_with_command_directory;
+
+/// A version's directory of user-facing commands, beside the `bin` directory
+/// that holds its executables. That `bin` also holds the version's private
+/// Node runtime and internal executables; on PATH they would shadow the user's
+/// toolchain, and package managers that derive a global prefix from `node`
+/// would then write into the immutable version.
+const AGENT_COMMAND_DIRECTORY: &str = "commands";
+
+/// The directory a managed launch from `executable` puts first on PATH for
+/// `dure`. From an installed channel it is the channel's command directory,
+/// whose launcher runs the channel's current version: the agent, and the
+/// rehost recipe recorded for it, then use the installed CLI after an update
+/// without a restart, the way the desktop's own launches already do. A build
+/// outside a channel install with a launcher keeps its version's command
+/// directory.
+pub fn agent_command_directory(executable: &Path) -> Option<PathBuf> {
+    let channel = versioned_install_root(executable)
+        .and_then(|root| channel_dure_command(&root).ok().flatten());
+    if let Some(command) = channel {
+        return Some(command.directory);
+    }
+    let directory = executable.parent()?.parent()?.join(AGENT_COMMAND_DIRECTORY);
+    directory.join("dure").is_file().then_some(directory)
+}
+
+/// A recorded managed launch with its `dure` PATH layer recomputed by
+/// [`agent_command_directory`]'s rule. A launch recorded before that rule
+/// names its version's own `<install root>/versions/<version>/commands` and
+/// keeps that version's CLI; it gets the install's channel command directory
+/// when that resolves to the channel's launcher. `None` when the launch
+/// already follows the rule, or its install has no channel command, so a
+/// replay of it as recorded stays correct.
+pub fn current_managed_launch(recorded: &[String]) -> Option<Vec<String>> {
+    unix_managed_launch_with_command_directory(recorded, |directory| {
+        if directory.file_name()? != AGENT_COMMAND_DIRECTORY {
+            return None;
+        }
+        // The version itself may already be removed, so its install is
+        // read from the recorded path rather than resolved through it.
+        let root = install_root_of_version(directory.parent()?)?;
+        channel_dure_command(&root)
+            .ok()
+            .flatten()
+            .map(|command| command.directory)
+    })
+}
+
 /// The channel's `dure` command and the directory that holds it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DureChannelCommand {
@@ -57,9 +105,14 @@ pub fn channel_dure_command(install_root: &Path) -> Result<Option<DureChannelCom
 
 /// The channel install an installed executable belongs to, read from its real
 /// path `<install root>/versions/<version>/bin/<executable>`.
-pub fn versioned_install_root(executable: &Path) -> Option<PathBuf> {
+fn versioned_install_root(executable: &Path) -> Option<PathBuf> {
     let executable = executable.canonicalize().ok()?;
-    let versions = executable.parent()?.parent()?.parent()?;
+    install_root_of_version(executable.parent()?.parent()?)
+}
+
+/// `<install root>` of a version directory `<install root>/versions/<version>`.
+fn install_root_of_version(version: &Path) -> Option<PathBuf> {
+    let versions = version.parent()?;
     if versions.file_name()? != "versions" {
         return None;
     }
@@ -142,6 +195,84 @@ mod tests {
             channel_dure_command(&temporary.path().join("cli")).unwrap(),
             None
         );
+    }
+
+    /// The PATH a recorded launch gives its provider: `dure` as it resolves
+    /// there, from running the launch's own wrapper layers.
+    fn dure_on_path(launch: &[String]) -> String {
+        let mut command = launch.to_vec();
+        command.extend(["/bin/sh".into(), "-c".into(), "command -v dure".into()]);
+        let output = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    /// A launch recorded before the channel rule: its version's own commands.
+    fn recorded_under_the_version_rule(root: &Path) -> Vec<String> {
+        let commands = root.join("versions/0.1.4+a/commands");
+        fs::create_dir_all(&commands).unwrap();
+        symlink("../bin/dure", commands.join("dure")).unwrap();
+        executable(&root.join("versions/0.1.4+a/bin/dure"));
+        crate::managed_environment::unix_managed_launch_prefix("stable", Some(&commands))
+    }
+
+    #[test]
+    fn a_launch_recorded_with_a_version_command_directory_gets_the_channel_command() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap().join("cli");
+        channel(&root);
+        let recorded = recorded_under_the_version_rule(&root);
+        assert_eq!(
+            dure_on_path(&recorded),
+            root.join("versions/0.1.4+a/commands/dure")
+                .display()
+                .to_string()
+        );
+
+        let current = current_managed_launch(&recorded).unwrap();
+        assert_eq!(
+            current,
+            crate::managed_environment::unix_managed_launch_prefix(
+                "stable",
+                agent_command_directory(&root.join("versions/0.1.4+a/bin/dure-control-plane"))
+                    .as_deref()
+            ),
+            "a recorded launch follows the rule a launch uses today"
+        );
+        assert_eq!(
+            dure_on_path(&current),
+            root.join("bin/dure").display().to_string()
+        );
+        // Today's launch is already current.
+        assert_eq!(current_managed_launch(&current), None);
+
+        // A version removed after the launch leaves the channel command.
+        fs::remove_dir_all(root.join("versions/0.1.4+a")).unwrap();
+        assert_eq!(current_managed_launch(&recorded), Some(current));
+    }
+
+    #[test]
+    fn a_recorded_launch_without_a_channel_command_is_kept() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap().join("cli");
+        channel(&root);
+        let recorded = recorded_under_the_version_rule(&root);
+        // A development layout has versions but no launcher-served `bin/dure`.
+        fs::remove_file(root.join("bin/dure")).unwrap();
+        assert_eq!(current_managed_launch(&recorded), None);
+        // A `bin/dure` that bypasses the launcher is never put on PATH.
+        symlink("../versions/0.1.4+a/bin/dure", root.join("bin/dure")).unwrap();
+        assert_eq!(current_managed_launch(&recorded), None);
+        // A command directory outside a channel's versions.
+        let build = crate::managed_environment::unix_managed_launch_prefix(
+            "stable",
+            Some(Path::new("/build/release/commands")),
+        );
+        assert_eq!(current_managed_launch(&build), None);
     }
 
     #[test]

@@ -11,9 +11,11 @@ use hmux_client::recovery_journal::{
     RecoveryReservationState, garbage_collect_completed, reserve_prepared,
 };
 use hmux_runtime_contract::{
-    MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PREFIX,
-    ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt, ManagedStopOutcome,
-    ManagedStopReceipt, ManagedStopRequest, PermissionMode,
+    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_REHOST_RECOVERY_ACTION,
+    MANAGED_REHOST_RECOVERY_ID_PREFIX, ManagedCreateGenerationFence, ManagedCreateOutcome,
+    ManagedCreateReceipt, ManagedRehostRecipe, ManagedRehostReplacement, ManagedStopOutcome,
+    ManagedStopReceipt, ManagedStopRequest, PermissionMode, ProviderStateEnvironment,
+    TerminalEnvironment,
 };
 use serde_json::Value;
 
@@ -283,10 +285,43 @@ fn operation_lookup_reads_only_its_record_and_rejects_foreign_or_corrupt_identit
     assert_eq!(snapshot(root.path()), before);
 }
 
+/// An exact-resume replacement; `fresh` turns it into a fresh launch.
+fn replacement_json(fresh: bool) -> String {
+    let replacement = ManagedRehostReplacement::new(
+        "provider",
+        PermissionMode::Default,
+        "/tmp",
+        24,
+        80,
+        TerminalEnvironment::default(),
+        None,
+        ProviderStateEnvironment::default(),
+        ManagedRehostRecipe::new(
+            vec![
+                "provider".into(),
+                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+            ],
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let replacement = if fresh {
+        replacement
+            .with_fresh_command(vec!["provider".into()])
+            .unwrap()
+    } else {
+        replacement
+    };
+    serde_json::to_string(&replacement).unwrap()
+}
+
 #[test]
 fn native_boundary_keeps_confirmation_and_complete_source_requirements() {
     let root = private_root();
     let before = snapshot(root.path());
+    let exact = replacement_json(false);
+    let fresh = replacement_json(true);
     for (command, extra, code) in [
         (
             "managed-rehost-reconcile",
@@ -296,6 +331,26 @@ fn native_boundary_keeps_confirmation_and_complete_source_requirements() {
         (
             "managed-rehost-start",
             vec!["--confirm-restart"],
+            "hmux_managed_rehost_source_required",
+        ),
+        (
+            "managed-rehost-start",
+            vec!["--replacement-json", exact.as_str()],
+            "hmux_managed_rehost_confirmation_required",
+        ),
+        (
+            "managed-rehost-start",
+            vec!["--confirm-restart", "--replacement-json", "{}"],
+            "hmux_managed_rehost_request_invalid",
+        ),
+        (
+            "managed-rehost-start",
+            vec!["--confirm-restart", "--replacement-json", fresh.as_str()],
+            "hmux_managed_rehost_request_invalid",
+        ),
+        (
+            "managed-rehost-start",
+            vec!["--confirm-restart", "--replacement-json", exact.as_str()],
             "hmux_managed_rehost_source_required",
         ),
         (

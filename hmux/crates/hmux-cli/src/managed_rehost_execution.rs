@@ -5,11 +5,14 @@ use clap::Args;
 use hmux_client::{
     ClientError, LocalSessionCatalog, ManagedRehostReceipt, ManagedSessionRehoster, SessionSelector,
 };
-use hmux_runtime_contract::{ManagedRehostReconcileRequest, ManagedRehostRequest};
+use hmux_runtime_contract::{
+    ManagedRehostReconcileRequest, ManagedRehostReplacement, ManagedRehostRequest,
+};
 
 pub(crate) const RECONCILE_CAPABILITY: &str = "managed_rehost_operation_reconcile_v1";
 pub(crate) const START_CAPABILITY: &str = "managed_rehost_operation_start_v1";
 pub(crate) const HOST_ABSENT_START_CAPABILITY: &str = "managed_rehost_host_absent_start_v1";
+pub(crate) const REPLACEMENT_START_CAPABILITY: &str = "managed_rehost_replacement_start_v1";
 
 #[derive(Args, Debug)]
 pub(crate) struct ManagedRehostArgs {
@@ -69,6 +72,11 @@ pub(crate) struct ManagedRehostStartArgs {
     /// longer report its own.
     #[arg(long, value_name = "ID")]
     expected_conversation: Option<String>,
+    /// Complete exact-resume replacement launch, journaled with the operation
+    /// in place of the source's recorded one. The runtime still requires its
+    /// provider to match the source.
+    #[arg(long, value_name = "JSON")]
+    replacement_json: Option<String>,
 }
 
 pub(crate) fn rehost(
@@ -119,8 +127,13 @@ pub(crate) fn start(
         operation: args,
         require_host_absent,
         expected_conversation,
+        replacement_json,
     } = args;
     args.confirmation()?;
+    let replacement = replacement_json
+        .as_deref()
+        .map(exact_resume_replacement)
+        .transpose()?;
     let (session, workspace) = args.source.required()?;
     let identity = ManagedRehostReconcileRequest::by_operation_identity(
         &args.operation_id,
@@ -151,12 +164,34 @@ pub(crate) fn start(
     if let Some(conversation) = expected_conversation {
         request = request.with_expected_conversation_id(conversation)?;
     }
+    if let Some(replacement) = replacement {
+        request = request.with_replacement(replacement)?;
+    }
     if require_host_absent {
         // The broker repeats this OS-backed check at its destructive boundary.
         request = request.requiring_socket_owner_absence()?;
     }
     // The broker rechecks/reserves atomically; this handle cannot authorize a later generation.
     render(broker.with_source(source).rehost(request), json)
+}
+
+/// A start continues the source's conversation, so its replacement can only
+/// change how that exact conversation is resumed.
+fn exact_resume_replacement(
+    json: &str,
+) -> Result<ManagedRehostReplacement, Box<dyn std::error::Error>> {
+    let replacement: ManagedRehostReplacement = serde_json::from_str(json).map_err(|error| {
+        crate::CliError(format!(
+            "hmux_managed_rehost_request_invalid: replacement is not a managed rehost replacement: {error}"
+        ))
+    })?;
+    if !replacement.launch().is_exact_resume() {
+        return Err(crate::CliError(
+            "hmux_managed_rehost_request_invalid: a rehost start resumes the exact conversation; its replacement cannot be a fresh launch".into(),
+        )
+        .into());
+    }
+    Ok(replacement)
 }
 
 impl ManagedRehostOperationArgs {

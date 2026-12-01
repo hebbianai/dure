@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { resolveLocalBackendExecutable } from "./local-backend.mjs";
 import { MANAGED_REHOST_SOURCE_GUIDANCE, managedRehostIdentity, matchesManagedRehostSource } from "./managed-rehost-identity.mjs";
+import { supportsReplacementStart } from "./managed-rehost-source-host.mjs";
 import { collectManagedRehostStatus } from "./managed-rehost-status.mjs";
 
 const NATIVE_TIMEOUT_MS = 45_000;
@@ -52,24 +53,31 @@ function installedControlPlane() {
 
 /**
  * Hmux replays the session's recorded recipe after it retires the source, and
- * cannot see which argument is the provider behind Dure's launch wrapper. Ask
- * the control plane first whether that recorded provider program still exists.
+ * cannot see which arguments are Dure's: the provider behind its launch
+ * wrapper, or the directory that puts `dure` on the provider's PATH. Ask the
+ * control plane first whether that recorded provider program still exists,
+ * and which replacement launch to journal when the recorded one is outdated.
  * Only a definite refusal stops the start: a control plane that is absent,
- * older than the check, or unable to read the recipe leaves it to Hmux.
+ * older than the check, or unable to read the recipe leaves it to Hmux, and
+ * a Hmux that cannot start with a replacement replays the recipe as recorded.
  */
-async function providerProgramRefusal(source, { controlPlane, run }) {
-  if (!controlPlane || !existsSync(controlPlane)) return undefined;
+async function managedRehostPreflight(source, { controlPlane, command, run }) {
+  if (!controlPlane || !existsSync(controlPlane)) return {};
   const response = await run(
     [controlPlane, "managed-rehost-preflight", "--session", source.sessionId, "--workspace", source.workspaceId],
     { timeoutMs: PREFLIGHT_TIMEOUT_MS, maxCaptureBytes: 64 * 1024 },
   );
-  if (response.kind !== "success") return undefined;
+  let report;
   try {
-    const report = JSON.parse(response.stdout);
-    return report?.state === "refused" && typeof report.error?.code === "string" ? report.error : undefined;
+    report = response.kind === "success" ? JSON.parse(response.stdout) : undefined;
   } catch {
-    return undefined;
+    return {};
   }
+  if (report?.state === "refused" && typeof report.error?.code === "string") return { refusal: report.error };
+  const replacement = report?.state === "ready" ? report.replacement : undefined;
+  return replacement && typeof replacement === "object" && await supportsReplacementStart({ command, run })
+    ? { replacement }
+    : {};
 }
 
 /**
@@ -120,10 +128,10 @@ export async function collectManagedRehostCommand({
   ) {
     return failure(`rehost_${action}_request_invalid`, help(action));
   }
-  if (action === "start") {
-    const refusal = await providerProgramRefusal(identity.source, { controlPlane, run });
-    if (refusal) return failure(refusal.code, refusal.message);
-  }
+  const { refusal, replacement } = action === "start"
+    ? await managedRehostPreflight(identity.source, { controlPlane, command, run })
+    : {};
+  if (refusal) return failure(refusal.code, refusal.message);
   const execute = (subcommand) => run(
     [
       command,
@@ -132,6 +140,7 @@ export async function collectManagedRehostCommand({
       ...(confirmRestart ? ["--confirm-restart"] : []),
       ...(subcommand === commands.start && expectedConversationId ? ["--expected-conversation", expectedConversationId] : []),
       ...(subcommand === commands.start && requireHostAbsent ? ["--require-host-absent"] : []),
+      ...(subcommand === commands.start && replacement ? ["--replacement-json", JSON.stringify(replacement)] : []),
       ...(runtime ? ["--runtime", runtime] : []),
       "--json",
     ],
