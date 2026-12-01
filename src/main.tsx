@@ -251,6 +251,11 @@ if (import.meta.env.DEV) {
 			probe.runChatProviderExitProbe(),
 		);
 	}
+	if (qaParams.has("qaChatHeldPrompt")) {
+		void import("./qa/chatHeldPrompt").then((probe) =>
+			probe.runChatHeldPromptProbe(),
+		);
+	}
 	if (
 		qaParams.has("qaChatLargeWindow") &&
 		windowRole.kind !== "sessionWindow"

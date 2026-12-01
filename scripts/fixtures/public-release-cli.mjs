@@ -6,6 +6,7 @@ import path from "node:path";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { assembleReleaseFiles } from "../lib/public-release-contract.mjs";
 import {
+  RELEASE_CARGO_INVENTORY_PATH,
   RELEASE_CARGO_WORKSPACES,
   prepareReleaseCandidate,
   replaceReleaseCargoLock,
@@ -228,6 +229,7 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     '[package]\nname = "dure"\nversion = "0.2.28"\n',
   );
   write("hmux/Cargo.toml", '[workspace.package]\nversion = "0.2.28"\n');
+  write(RELEASE_CARGO_INVENTORY_PATH, JSON.stringify(RELEASE_CARGO_WORKSPACES));
   for (const workspace of RELEASE_CARGO_WORKSPACES)
     write(
       workspace.lockPath,

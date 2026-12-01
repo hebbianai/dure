@@ -322,6 +322,29 @@ pub enum AgentTimelineLifecycleStateV1 {
     TurnCanceled,
 }
 
+/// The provider evidence kind a runtime records about a prompt sent into the
+/// running turn, a turn's own or a steer, that its provider held without
+/// taking it up, with `{"state": <AgentPromptStateV1>}`. Its row names the
+/// prompt by client message id only, so provider history never meets it as a
+/// message the provider recorded. A prompt the provider takes up at once has
+/// none, so a reader shows the newest state of each prompt and otherwise
+/// nothing.
+pub const AGENT_PROMPT_STATE_EVIDENCE_KIND_V1: &str = "prompt_state";
+
+/// What became of a prompt its provider held ([`AGENT_PROMPT_STATE_EVIDENCE_KIND_V1`]).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPromptStateV1 {
+    /// The provider has the prompt and has not taken it up yet: other work
+    /// of its own, such as a background task's report or a long tool call,
+    /// runs ahead of it.
+    Waiting,
+    /// The provider took the prompt up.
+    Started,
+    /// The provider dropped the prompt without taking it up.
+    Canceled,
+}
+
 /// Why a turn ended in `TurnFailed`. Both provider bridges write it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary
 /// instead of provider prose; the chat surface keys its recovery actions on

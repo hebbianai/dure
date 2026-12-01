@@ -2,7 +2,10 @@ import type {
 	AgentChatProviderResume,
 	AgentChatSessionView,
 } from "@/lib/agents/chat/agentChatSessionView";
-import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
+import type {
+	AgentTimelineActiveTurnV1,
+	AgentTimelineRowV1,
+} from "@/lib/agents/chat/agentConversationContract";
 
 /** Who a probe's fixture Chat session is. */
 interface QaChatIdentity {
@@ -13,21 +16,24 @@ interface QaChatIdentity {
 
 const noop = async () => {};
 
-/** A ready Claude Chat session showing `rows`, for a probe that draws the
- * real chat surface on the real tokens in WKWebView. Nothing runs behind it:
- * no backend, provider or submission. */
+/** A ready Claude Chat session showing `rows`, with `activeTurn` running
+ * when given, for a probe that draws the real chat surface on the real tokens
+ * in WKWebView. Nothing runs behind it: no backend, provider or submission. */
 export function qaChatSessionView({
 	identity,
 	rows,
 	providerResume,
+	activeTurn,
 }: {
 	identity: QaChatIdentity;
 	rows: AgentTimelineRowV1[];
 	providerResume?: AgentChatProviderResume;
+	activeTurn?: AgentTimelineActiveTurnV1;
 }): AgentChatSessionView {
 	return {
 		draftIdentity: identity,
 		phase: "ready",
+		activeTurn,
 		reconnecting: false,
 		sending: false,
 		savingGoal: false,
@@ -54,7 +60,7 @@ export function qaChatSessionView({
 			rows,
 			liveText: [],
 			pendingRequests: [],
-			activeTurn: null,
+			activeTurn: activeTurn ?? null,
 			recovery: null,
 			latestFailure: null,
 			goal: null,

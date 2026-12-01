@@ -6,17 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentHeldHistoryEndV1,
-    AgentHistoryHydrationDispositionV1, AgentHistorySnapshotV1, AgentInteractionBindingV1,
-    AgentInteractionRequestIdV1, AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1,
-    AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1, AgentPendingRequestKindV1,
-    AgentPendingRequestV1, AgentPendingSnapshotV1, AgentProviderEventCommitV1,
-    AgentProviderEventIdentityV1, AgentProviderGapV1, AgentProviderMessageIdV1,
-    AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
-    AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
+    AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1,
+    AgentHeldHistoryEndV1, AgentHistoryHydrationDispositionV1, AgentHistorySnapshotV1,
+    AgentInteractionBindingV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
+    AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentPendingSnapshotV1, AgentPromptStateV1,
+    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderGapV1,
+    AgentProviderMessageIdV1, AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore,
+    AgentTimelineStreamIdV1, AgentTimelineTextFragmentV1, AgentTimelineTextKindV1,
+    AgentTimelineToolStateV1, AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1036,6 +1036,31 @@ fn map_event(
                 Some(recorded),
                 observed_at_ms,
             )?);
+        }
+        "provider_prompt_state" => {
+            // Claude held a prompt of the running turn without taking it up,
+            // or ended that hold. The row names the prompt by its client
+            // message id, where a reader meets it on the prompt's own message.
+            let reason = "provider_prompt_state_invalid";
+            let prompt = client_message_id(string(payload, "clientMessageId", reason)?)?;
+            let state: AgentPromptStateV1 =
+                serde_json::from_value(payload.get("state").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| ClaudeTimelineBridgeError::new(reason))?;
+            mutations.push(AgentTimelineMutationV1::Append {
+                item: item(
+                    identity,
+                    event.sequence,
+                    "prompt-state",
+                    AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.claude".into(),
+                        kind: AGENT_PROMPT_STATE_EVIDENCE_KIND_V1.into(),
+                        value: json!({ "state": state }),
+                    },
+                    Some(prompt),
+                    None,
+                    observed_at_ms,
+                )?,
+            });
         }
         "assistant_delta" | "reasoning_delta" | "tool_input_delta" => {
             let provider_message_id = provider_message_id(string(
