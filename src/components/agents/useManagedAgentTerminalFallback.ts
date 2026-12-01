@@ -8,7 +8,10 @@ import {
 } from "react";
 import { replaceManagedAgentPaneWithShell } from "@/lib/sessions/managed/managedAgentPaneToShell";
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
-import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
+import {
+	isLocalHmuxManagedBinding,
+	type TerminalPaneBindingV1,
+} from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 import type { AgentActivity, TerminalEnvironment } from "@/types";
 
@@ -51,8 +54,7 @@ export function useManagedAgentTerminalFallback({
 	const [openingShell, setOpeningShell] = useState(false);
 	const [authoritativeExit, setAuthoritativeExit] = useState(false);
 	const replacementInFlightRef = useRef(false);
-	const canOpenShell =
-		binding?.runtime === "hmux_managed_v1" && binding.source === "local";
+	const canOpenShell = isLocalHmuxManagedBinding(binding);
 	useEffect(() => {
 		if (activity !== "exited") setAuthoritativeExit(false);
 	}, [activity]);

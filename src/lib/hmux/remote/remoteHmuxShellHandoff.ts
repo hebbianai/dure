@@ -27,13 +27,13 @@ import {
 	sshConfigHosts,
 } from "@/lib/ipc";
 import { registerSshLoginHostDurably } from "@/lib/ssh/sshCredentialLifecycle";
+import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	bindingFromPane,
 	type HmuxManagedPaneBindingV1,
 	type HmuxStandalonePaneBindingV1,
 	remoteHmuxStandaloneBinding,
-	sameHmuxManagedLaunchBinding,
 } from "@/lib/terminal/terminalBinding";
 import { resolvePaneReference } from "@/lib/workspace/dock";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";

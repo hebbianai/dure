@@ -96,6 +96,18 @@ describe("managed shell migration layout", () => {
 		expect(second.layout).toEqual(first.layout);
 	});
 
+	it("fails closed when the journaled target pane moved to another route", () => {
+		const first = projectManagedShellMigrationLayout(sourceLayout(), payload());
+		const layout = first.layout as {
+			panels: Record<string, { params: Record<string, unknown> }>;
+		};
+		const params = layout.panels["term:source-session"].params;
+		params.binding = { ...target, backendProfileId: "remote-route" };
+		expect(projectManagedShellMigrationLayout(layout, payload()).state).toBe(
+			"conflict",
+		);
+	});
+
 	it("fails closed when the source binding changed", () => {
 		const layout = sourceLayout();
 		layout.panels["term:source-session"].params.binding = hmuxStandaloneBinding(

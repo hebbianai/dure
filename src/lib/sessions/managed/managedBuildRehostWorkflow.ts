@@ -17,12 +17,15 @@ import {
 	managedBuildRehostPreview,
 } from "@/lib/sessions/managed/managedBuildRehostPreview";
 import { projectRemoteAutomaticManagedRehostSession } from "@/lib/sessions/managed/remoteAutomaticManagedRehost";
-import { sameRemoteManagedBinding } from "@/lib/sessions/managed/remoteManagedBindingEquality";
 import {
 	executeRemoteManagedRehostBroker,
 	type RemoteManagedRehostBrokerReceipt,
 	reconcileRemoteManagedRehostBroker,
 } from "@/lib/sessions/managed/remoteManagedRehostBroker";
+import {
+	sameRemoteManagedBinding,
+	sameRemoteManagedLaunchAcrossBridges,
+} from "@/lib/terminal/managedBindingEquality";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	bindingFromPane,
@@ -96,23 +99,6 @@ function sameRemotePaneBinding(
 			left.conversationIdentity,
 			right.conversationIdentity,
 		)
-	);
-}
-
-function sameRemotePaneRuntime(
-	left: Agent["runtimeBinding"] | TerminalPaneBindingV1,
-	right: RemoteHmuxManagedPaneBindingV1,
-): boolean {
-	return (
-		left?.runtime === "hmux_managed_v1" &&
-		left.source === "ssh" &&
-		left.hostId === right.hostId &&
-		left.sessionId === right.sessionId &&
-		left.workspaceId === right.workspaceId &&
-		left.createIdempotencyKey === right.createIdempotencyKey &&
-		left.credentialId === right.credentialId &&
-		left.credentialProfileDirectory === right.credentialProfileDirectory &&
-		sameHmuxManagedGeneration(left.stopFence, right.stopFence)
 	);
 }
 
@@ -470,8 +456,11 @@ async function repairRemotePaneBuildRehost(
 		) {
 			return;
 		}
-		const sourceMatches = sameRemotePaneRuntime(latestBinding, binding);
-		const targetMatches = sameRemotePaneRuntime(
+		const sourceMatches = sameRemoteManagedLaunchAcrossBridges(
+			latestBinding,
+			binding,
+		);
+		const targetMatches = sameRemoteManagedLaunchAcrossBridges(
 			latestBinding,
 			execution.replacementBinding,
 		);

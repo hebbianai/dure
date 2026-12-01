@@ -7,11 +7,11 @@ import {
 	hmuxPaneConversationId,
 	hmuxStandaloneBinding,
 	hmuxStandalonePaneParams,
+	isLocalHmuxManagedBinding,
 	isTerminalPaneBindingV1,
 	normalizeTerminalPaneBindingV1,
 	remoteHmuxManagedBinding,
 	remoteHmuxStandaloneBinding,
-	sameHmuxManagedLaunchBinding,
 } from "@/lib/terminal/terminalBinding";
 import type { Agent, Project } from "@/types";
 
@@ -83,25 +83,21 @@ describe("terminal bindings", () => {
 		).toBeUndefined();
 	});
 
-	it("compares complete local managed launch bindings", () => {
-		const left = hmuxManagedBinding(
-			"managed-1",
-			"workspace-1",
-			"account-1",
-			2,
-			{
-				runnerPrincipal: "principal-1",
-				runnerInstance: "runner-1",
-				channelEpoch: "7",
-				hostInstanceId: "host-1",
-				terminalEpoch: "terminal-1",
-			},
-		);
-
-		expect(sameHmuxManagedLaunchBinding(left, { ...left })).toBe(true);
+	it("narrows only a local managed binding", () => {
 		expect(
-			sameHmuxManagedLaunchBinding({ ...left, credentialGeneration: 3 }, left),
+			isLocalHmuxManagedBinding(hmuxManagedBinding("managed-1", "workspace-1")),
+		).toBe(true);
+		expect(
+			isLocalHmuxManagedBinding(
+				remoteHmuxManagedBinding("managed-1", "workspace-1", "host", "bridge"),
+			),
 		).toBe(false);
+		expect(
+			isLocalHmuxManagedBinding(
+				hmuxStandaloneBinding("shell-1", "workspace-1"),
+			),
+		).toBe(false);
+		expect(isLocalHmuxManagedBinding(undefined)).toBe(false);
 	});
 
 	it("accepts each durable V1 binding and refuses retired legacy shapes", () => {

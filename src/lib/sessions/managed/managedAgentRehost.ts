@@ -25,10 +25,11 @@ import {
 	resolveLegacyAgentPaneTarget,
 	resolveManagedAgentTarget,
 } from "@/lib/sessions/managed/managedAgentTarget";
+import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import {
 	type HmuxManagedPaneBindingV1,
 	hmuxManagedBinding,
-	sameHmuxManagedLaunchBinding,
+	isLocalHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
 import { sameTerminalEnvironment } from "@/lib/terminal/terminalEnvironmentEquality";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
@@ -405,8 +406,7 @@ export async function reconcileManagedAgentRehost(
 	if (!agent) return null;
 	const sourceBinding = agent.runtimeBinding;
 	if (
-		sourceBinding?.runtime !== "hmux_managed_v1" ||
-		sourceBinding.source !== "local" ||
+		!isLocalHmuxManagedBinding(sourceBinding) ||
 		sourceBinding.sessionId !== agent.sessionId
 	) {
 		return null;

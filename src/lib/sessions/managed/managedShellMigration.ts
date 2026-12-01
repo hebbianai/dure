@@ -1,4 +1,4 @@
-import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
+import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	type HmuxManagedPaneBindingV1,
@@ -61,19 +61,6 @@ function sameRuntimeIdentity(
 	);
 }
 
-function sameManagedTarget(
-	left: HmuxManagedPaneBindingV1,
-	right: HmuxManagedPaneBindingV1,
-): boolean {
-	return (
-		sameRuntimeIdentity(left, right) &&
-		left.createIdempotencyKey === right.createIdempotencyKey &&
-		left.credentialId === right.credentialId &&
-		left.credentialGeneration === right.credentialGeneration &&
-		sameHmuxManagedGeneration(left.stopFence, right.stopFence)
-	);
-}
-
 function managedShellMigrationMarker(
 	value: unknown,
 ): ManagedShellMigrationMarkerV1 | undefined {
@@ -129,7 +116,7 @@ function markerMatches(
 			marker.sourceTerminalEpoch === payload.sourceTerminalEpoch &&
 			marker.targetTerminalEpoch === payload.targetTerminalEpoch &&
 			sameRuntimeIdentity(marker.source, payload.source) &&
-			sameManagedTarget(marker.target, payload.target),
+			sameHmuxManagedLaunchBinding(marker.target, payload.target),
 	);
 }
 
@@ -172,9 +159,7 @@ export function projectManagedShellMigrationLayout(
 		return { state: "source", layout: next };
 	}
 	if (
-		current?.runtime === "hmux_managed_v1" &&
-		current.source === "local" &&
-		sameManagedTarget(current, payload.target) &&
+		sameHmuxManagedLaunchBinding(current, payload.target) &&
 		params.sessionId === payload.target.sessionId &&
 		markerMatches(
 			managedShellMigrationMarker(params.managedShellMigration),
