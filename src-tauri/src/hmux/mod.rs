@@ -777,13 +777,34 @@ pub struct ObserverAgentRuntimeState {
     pub input_reason: Option<&'static str>,
 }
 
-/// Agent prompts the Host refused because unsent input stands at the
-/// prompt, counted once each, and when the first was refused (Unix ms).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+/// The distinct messages the Host could not hand over because unsent input
+/// stands at the prompt, when the first was refused (Unix ms), and who sent
+/// the most of them. Never the unsent text itself: that rides only on the
+/// pane's own stream (`structured_terminal::ObserverHeldDraft`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObserverHeldPrompts {
     pub count: u64,
     pub since_unix_ms: u64,
+    /// At most five, most first, as the sender's Backend recorded them.
+    /// Omitted while none is named and by older Hosts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub senders: Vec<ObserverHeldSender>,
+}
+
+/// Who sent some held messages: the Agent id, else the label the sender
+/// chose, or answers to the agent's own questions (`decisionAnswer`), else
+/// none of these (an unknown sender), and how many.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserverHeldSender {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub decision_answer: bool,
+    pub messages: u64,
 }
 
 /// The pending approval's tool, input summary and offered answers, for the
@@ -2319,6 +2340,16 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
             since_unix_ms: held.since_unix_ms,
+            senders: held
+                .senders
+                .into_iter()
+                .map(|sender| ObserverHeldSender {
+                    agent_id: sender.agent_id,
+                    label: sender.label,
+                    decision_answer: sender.decision_answer,
+                    messages: sender.messages,
+                })
+                .collect(),
         }),
         startup_gate: state.startup_gate.map(hmux_client::AgentStartupGate::as_str),
         // A reason this app does not know is a plain input wait: omitted.
@@ -2734,7 +2765,20 @@ mod tests {
                     revision: 4,
                     preview: "unsent text".into(),
                 }),
-                senders: Vec::new(),
+                senders: vec![
+                    hmux_session_protocol::HeldMessageSender {
+                        agent_id: Some("agent-lead".into()),
+                        label: None,
+                        decision_answer: false,
+                        messages: 2,
+                    },
+                    hmux_session_protocol::HeldMessageSender {
+                        agent_id: None,
+                        label: None,
+                        decision_answer: true,
+                        messages: 1,
+                    },
+                ],
             }),
             turn_failure: None,
             startup_gate: None,
@@ -2742,8 +2786,16 @@ mod tests {
         });
         assert_eq!(
             serde_json::to_value(projected).unwrap()["heldPrompts"],
-            serde_json::json!({ "count": 3, "sinceUnixMs": 1_700_000_000_000_u64 }),
-            "session listings carry the count, never the person's unsent text"
+            serde_json::json!({
+                "count": 3,
+                "sinceUnixMs": 1_700_000_000_000_u64,
+                "senders": [
+                    { "agentId": "agent-lead", "messages": 2 },
+                    { "decisionAnswer": true, "messages": 1 },
+                ],
+            }),
+            "session listings carry the count and who sent the messages, never the person's \
+             unsent text"
         );
     }
 
