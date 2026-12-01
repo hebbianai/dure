@@ -52,7 +52,10 @@ impl PushEvent {
             self.approval = None;
         }
         let serves = provider.is_some_and(|provider| {
-            super::conversation::serves_conversation(&hmux_client::SessionClass::Managed, provider)
+            dure_hub_conversation::serves_conversation(
+                &hmux_client::SessionClass::Managed,
+                provider,
+            )
         });
         if self.session_id.is_none() || self.kind != PushKind::Done || !serves {
             self.reply = None;

@@ -630,6 +630,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-hub-conversation"
+version = "0.1.0"
+dependencies = [
+ "dure-hub-protocol",
+ "dure-provider-transcript",
+ "hmux-client",
+]
+
+[[package]]
 name = "dure-hub-protocol"
 version = "0.1.0"
 dependencies = [
