@@ -44,7 +44,7 @@ libc.workspace = true
 # Terminal QR rendering only. `default-features = false` drops `image`/`svg`,
 # which is what keeps this a zero-transitive-dependency encoder — the pairing
 # QR is drawn with ANSI half blocks and never becomes a raster.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 semver.workspace = true
