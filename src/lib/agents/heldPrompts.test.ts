@@ -1,5 +1,111 @@
 import { describe, expect, it } from "vitest";
-import { parseHeldDraft } from "./heldPrompts";
+import { t } from "@/lib/i18n";
+import {
+	heldSendersBadge,
+	heldSendersLine,
+	parseHeldDraft,
+	parseHeldPrompts,
+} from "./heldPrompts";
+
+describe("parseHeldPrompts", () => {
+	const since = 1_700_000_000_000;
+
+	it("reads the distinct count, since when, and who sent the messages", () => {
+		expect(
+			parseHeldPrompts({
+				count: 6,
+				sinceUnixMs: since,
+				senders: [
+					{ agentId: "agent-lead", messages: 3 },
+					{ label: "nightly", messages: 2 },
+					{ messages: 1 },
+				],
+			}),
+		).toEqual({
+			count: 6,
+			sinceUnixMs: since,
+			senders: [
+				{ agentId: "agent-lead", messages: 3 },
+				{ label: "nightly", messages: 2 },
+				{ messages: 1 },
+			],
+		});
+		expect(parseHeldPrompts({ count: 2, sinceUnixMs: since })).toEqual({
+			count: 2,
+			sinceUnixMs: since,
+		});
+	});
+
+	it("keeps the count and drops senders a newer or broken Host sent malformed", () => {
+		const one = (sender: Record<string, unknown>) => [sender];
+		for (const senders of [
+			"agent-lead",
+			[],
+			Array.from({ length: 6 }, () => ({ messages: 1 })),
+			one({ messages: 0 }),
+			one({ messages: 1.5 }),
+			one({ agentId: "agent-lead", label: "lead", messages: 1 }),
+			one({ label: "", messages: 1 }),
+			one({ label: "night\u001b[31m", messages: 1 }),
+			one({ label: "사".repeat(86), messages: 1 }),
+			one({ agentId: 7, messages: 1 }),
+			one({ messages: 7 }),
+		]) {
+			expect(
+				parseHeldPrompts({ count: 6, sinceUnixMs: since, senders }),
+				JSON.stringify(senders),
+			).toEqual({ count: 6, sinceUnixMs: since });
+		}
+	});
+});
+
+describe("held senders", () => {
+	const name = (agentId: string) =>
+		agentId === "agent-lead" ? "dure lead" : undefined;
+
+	it("names this app's Agents, quotes labels, and counts the rest", () => {
+		const held = {
+			count: 16,
+			sinceUnixMs: 0,
+			senders: [
+				{ agentId: "agent-lead", messages: 8 },
+				{ label: "nightly", messages: 3 },
+				{ messages: 2 },
+				{ agentId: "agent-elsewhere", messages: 1 },
+			],
+		};
+		expect(heldSendersBadge(held, name)).toBe(
+			t("agents.heldPrompts.badgeSenders", { sender: "dure lead", n: 4 }),
+		);
+		const count = (sender: string, n: number) =>
+			t("agents.heldPrompts.senderCount", { sender, n });
+		expect(heldSendersLine(held, name)).toBe(
+			t("agents.heldPrompts.from", {
+				senders: [
+					count("dure lead", 8),
+					count(t("agents.heldPrompts.labelSender", { label: "nightly" }), 3),
+					count(t("agents.heldPrompts.unknownSender"), 2),
+					count(t("agents.heldPrompts.unnamedAgent"), 1),
+					t("agents.heldPrompts.otherSenders", { n: 2 }),
+				].join(t("agents.heldPrompts.senderSeparator")),
+			}),
+		);
+	});
+
+	it("names a lone sender alone, and says nothing without senders", () => {
+		const alone = {
+			count: 2,
+			sinceUnixMs: 0,
+			senders: [{ agentId: "agent-lead", messages: 2 }],
+		};
+		expect(heldSendersBadge(alone, name)).toBe(
+			t("agents.heldPrompts.badgeSender", { sender: "dure lead" }),
+		);
+		const unnamed = { count: 5, sinceUnixMs: 0 };
+		expect(heldSendersBadge(unnamed, name)).toBeUndefined();
+		expect(heldSendersLine(unnamed, name)).toBeUndefined();
+	});
+});
 
 describe("parseHeldDraft", () => {
 	it("reads the Host's bounded preview and its revision", () => {
