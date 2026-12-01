@@ -10,6 +10,7 @@
 //! The server is bound to loopback on an ephemeral port and lives for one
 //! connection. No fixtures, no daemon, no network.
 
+use hmux_client::gateway_invocation::runtime_invocation;
 use hmux_runtime_contract::{
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
     ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
@@ -1194,12 +1195,7 @@ fn remote_managed_stop_applies_the_complete_fence_without_a_pty() {
             .lock()
             .expect("command lock")
             .as_deref(),
-        Some(
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_STOP_BROKER_SUBCOMMAND}"
-            )
-            .as_str()
-        )
+        Some(runtime_invocation(MANAGED_STOP_BROKER_SUBCOMMAND).as_str())
     );
     assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
 }
@@ -1252,12 +1248,7 @@ fn remote_managed_stop_reconcile_requires_no_pty() {
             .lock()
             .expect("command lock")
             .as_deref(),
-        Some(
-            format!(
-                "\"$HOME/.local/bin/hmux-runtime\" --no-autostart {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}"
-            )
-            .as_str()
-        )
+        Some(runtime_invocation(MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND).as_str())
     );
     assert!(!fixture.observed.requested_pty.load(Ordering::Acquire));
 }

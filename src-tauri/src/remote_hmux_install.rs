@@ -1,5 +1,6 @@
 use crate::remote_path::RemotePosixPath;
-use crate::ssh::host_location::{remote_home_of, remote_runtime_of, HOST_LOCATION_PROBE};
+use crate::ssh::host_location::{host_location_probe, remote_home_of, remote_runtime_of};
+use hmux_client::gateway_invocation::runtime_invocation;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -426,7 +427,10 @@ fn ensure_inner(
     // 된다.
     exec_checked(
         opts,
-        "\"$HOME/.local/bin/hmux\" --version >/dev/null && \"$HOME/.local/bin/hmux-runtime\" --no-autostart hmux-build-info >/dev/null",
+        &format!(
+            "\"$HOME/.local/bin/hmux\" --version >/dev/null && {} >/dev/null",
+            runtime_invocation("hmux-build-info")
+        ),
         "remote_hmux_provision_command_unavailable",
     )?;
     Ok(outcome)
@@ -437,10 +441,11 @@ fn ensure_inner(
 /// still defer to the existing full installer without becoming authority.
 fn currency_probe(opts: &crate::ssh::SshOptions) -> CurrencyProbe {
     let command = format!(
-        r#"{HOST_LOCATION_PROBE}
+        r#"{probe}
 if [ -L "$hmux_location_home/.local/bin/hmux" ]; then printf 'versioned=1\n'
 elif [ -e "$hmux_location_home/.local/bin/hmux" ]; then printf 'versioned=0\n'; fi
-if [ -n "$hmux_location_runtime" ]; then "$hmux_location_runtime" --no-autostart hmux-build-info 2>/dev/null || true; fi"#
+if [ -n "$hmux_location_runtime" ]; then "$hmux_location_runtime" --no-autostart hmux-build-info 2>/dev/null || true; fi"#,
+        probe = host_location_probe(),
     );
     let Ok(result) = crate::ssh::exec_once(opts, &command) else {
         return CurrencyProbe::default();

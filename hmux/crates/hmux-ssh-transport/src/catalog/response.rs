@@ -1,5 +1,7 @@
 use super::{CatalogError, LENGTH_PREFIX_BYTES};
 use crate::SshFrameReader;
+use hmux_session_protocol::{FrameBody, WireFrame};
+use serde::de::DeserializeOwned;
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
 
@@ -125,6 +127,62 @@ pub(crate) fn finish_answer(
     match completion.failure_detail() {
         Some(detail) => Err(CatalogError::Response(detail)),
         None => Ok(()),
+    }
+}
+
+/// Which reading of one answer is tried first: the gateway's typed refusal or
+/// the caller's document. It decides only a payload that reads as both, so a
+/// caller whose document type would accept an error frame must read the
+/// refusal first; otherwise it states which answer the caller expects.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FirstReading {
+    Refusal,
+    Document,
+}
+
+/// The gateway's typed refusal, or the document `decode` reads.
+pub(super) fn decode_answer_or_refusal<T>(
+    payload: &[u8],
+    first: FirstReading,
+    decode: impl FnOnce(&[u8]) -> Result<T, CatalogError>,
+) -> Result<T, CatalogError> {
+    match first {
+        FirstReading::Refusal => match refusal(payload) {
+            Some(refused) => Err(refused),
+            None => decode(payload),
+        },
+        FirstReading::Document => {
+            decode(payload).map_err(|unreadable| refusal(payload).unwrap_or(unreadable))
+        }
+    }
+}
+
+/// One answer that is the JSON document `what`: the gateway's typed refusal,
+/// the document, or a failure saying the answer was missing or unreadable.
+pub(super) fn decode_answer<T: DeserializeOwned>(
+    payload: Option<&[u8]>,
+    first: FirstReading,
+    what: &str,
+) -> Result<T, CatalogError> {
+    let payload =
+        payload.ok_or_else(|| CatalogError::Response(format!("the gateway returned no {what}")))?;
+    decode_answer_or_refusal(payload, first, |payload| {
+        serde_json::from_slice(payload).map_err(|error| {
+            CatalogError::Response(format!("could not decode the {what}: {error}"))
+        })
+    })
+}
+
+fn refusal(payload: &[u8]) -> Option<CatalogError> {
+    match serde_json::from_slice(payload) {
+        Ok(WireFrame {
+            body: FrameBody::Error(error),
+            ..
+        }) => Some(CatalogError::Refused {
+            code: error.code,
+            message: error.message,
+        }),
+        _ => None,
     }
 }
 
@@ -275,6 +333,80 @@ mod tests {
             })
             .expect_err("no answer");
         assert!(matches!(error, CatalogError::CommandFailed(_)), "{error}");
+    }
+
+    fn version_refusal() -> Vec<u8> {
+        serde_json::to_vec(&WireFrame {
+            protocol_version: hmux_session_protocol::PROTOCOL_V1,
+            frame_id: 1,
+            body: FrameBody::Error(hmux_session_protocol::ErrorFrame {
+                origin_code: None,
+                code: hmux_session_protocol::ErrorCode::UnsupportedProtocolVersion,
+                message: "fixture gateway predates the request".into(),
+                retry: hmux_session_protocol::RetryPosture::Never,
+                required_capability: None,
+                supported_versions: None,
+                in_reply_to_request_id: None,
+            }),
+        })
+        .unwrap()
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StrictReceipt {
+        _version: u16,
+    }
+
+    /// A document type that would accept an error frame is why a caller can
+    /// ask for the refusal first.
+    #[test]
+    fn the_first_reading_decides_a_payload_that_reads_as_both() {
+        let payload = version_refusal();
+        let refused = decode_answer::<serde_json::Value>(
+            Some(&payload),
+            FirstReading::Refusal,
+            "permissive answer",
+        )
+        .expect_err("the refusal is read first");
+        assert_eq!(refused.code(), "hmux_protocol_version_unsupported");
+        decode_answer::<serde_json::Value>(
+            Some(&payload),
+            FirstReading::Document,
+            "permissive answer",
+        )
+        .expect("the document is read first");
+    }
+
+    #[test]
+    fn either_order_names_a_refusal_a_missing_and_an_unreadable_answer_alike() {
+        for first in [FirstReading::Refusal, FirstReading::Document] {
+            let decode = |payload: Option<&[u8]>| {
+                decode_answer::<StrictReceipt>(payload, first, "strict receipt")
+                    .expect_err("only a strict receipt decodes")
+            };
+            let refused = decode(Some(&version_refusal()));
+            assert_eq!(refused.code(), "hmux_protocol_version_unsupported");
+            assert!(refused.to_string().contains("predates the request"));
+
+            let missing = decode(None);
+            assert!(matches!(missing, CatalogError::Response(_)));
+            assert!(
+                missing
+                    .to_string()
+                    .contains("the gateway returned no strict receipt"),
+                "{missing}"
+            );
+
+            let unreadable = decode(Some(b"{}"));
+            assert!(matches!(unreadable, CatalogError::Response(_)));
+            assert!(
+                unreadable
+                    .to_string()
+                    .contains("could not decode the strict receipt"),
+                "{unreadable}"
+            );
+        }
     }
 
     #[test]
