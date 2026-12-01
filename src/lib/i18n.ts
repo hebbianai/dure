@@ -29,9 +29,12 @@ import { en } from "@/locales/en";
  *  구독할 필요 없이 렌더 시점에 t()만 호출하면 된다.
  */
 
-/** 점 표기 semantic ID 판별 — 기존 라벨형 영문 키("AI", "Codex · rate
- *  limit")는 공백·중점 때문에 매치되지 않아 legacy 체인에 남는다. */
-const SEMANTIC_ID = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/;
+/** A dotted lowerCamel semantic ID. A segment may keep the underscores of the
+ *  wire value it was composed from (`environments.status.${status}` →
+ *  "environments.status.cleanup_failed"). Label-style English keys ("AI",
+ *  "Codex · rate limit") have a space or a middle dot, so they stay on the
+ *  legacy chain. i18nCoverage classifies catalog keys with this same test. */
+export const SEMANTIC_ID = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9_]*)+$/;
 
 export type Lang = "ko" | "en" | "zh" | "ja" | "es" | "fr" | "pt";
 export type LangSetting = "system" | Lang;
