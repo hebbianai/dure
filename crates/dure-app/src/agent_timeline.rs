@@ -345,6 +345,9 @@ pub enum AgentPromptStateV1 {
     Canceled,
 }
 
+mod prompt_take_up;
+pub use prompt_take_up::waiting_prompts;
+
 /// Why a turn ended in `TurnFailed`. Both provider bridges write it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary
 /// instead of provider prose; the chat surface keys its recovery actions on
