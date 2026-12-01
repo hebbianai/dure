@@ -34,11 +34,11 @@ import {
 	ManagedAgentInputError,
 } from "@/lib/sessions/managed/managedAgentInputError";
 import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgentTarget";
-import { sameRemoteManagedBinding } from "@/lib/sessions/managed/remoteManagedBindingEquality";
 import {
-	isRemoteHmuxPaneBinding,
 	sameHmuxManagedLaunchBinding,
-} from "@/lib/terminal/terminalBinding";
+	sameRemoteManagedBinding,
+} from "@/lib/terminal/managedBindingEquality";
+import { isRemoteHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import {
 	type AgentPaneSelection,
 	resolveNamedAgentPaneSelection,

@@ -22,7 +22,7 @@ import {
 	commitRemoteManagedAgentNativeRehost,
 	resolveRemoteManagedAgentRehostRoute,
 } from "@/lib/sessions/managed/remoteManagedAgentRehostCommit";
-import { sameRemoteManagedBinding } from "@/lib/sessions/managed/remoteManagedBindingEquality";
+import { sameRemoteManagedBinding } from "@/lib/terminal/managedBindingEquality";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import {

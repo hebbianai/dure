@@ -1,5 +1,5 @@
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
-import { sameRemoteManagedBinding } from "@/lib/sessions/managed/remoteManagedBindingEquality";
+import { sameRemoteManagedBinding } from "@/lib/terminal/managedBindingEquality";
 import type {
 	CanonicalAddAgentRunPolicy,
 	CanonicalRunPaneTarget,

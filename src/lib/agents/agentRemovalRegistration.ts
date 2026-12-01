@@ -3,7 +3,14 @@ import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGenera
 import { hasOnlyKeys, isRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { sameWorktreeLocation } from "@/lib/scm/worktrees/worktreeLocation";
 import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
-import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
+import {
+	sameLocalManagedLaunchAcrossGenerations,
+	sameRemoteManagedBinding,
+} from "@/lib/terminal/managedBindingEquality";
+import {
+	isLocalHmuxManagedBinding,
+	isTerminalPaneBindingV1,
+} from "@/lib/terminal/terminalBinding";
 import { type Agent, PROVIDERS } from "@/types";
 
 const PROVIDER_IDS = new Set(Object.keys(PROVIDERS));
@@ -135,30 +142,14 @@ function sameRuntimeBinding(
 	) {
 		return false;
 	}
-	if (
-		current.runtime === "hmux_managed_v1" &&
-		expected.runtime === "hmux_managed_v1"
-	) {
-		const sameLaunch =
-			current.workspaceId === expected.workspaceId &&
-			current.createIdempotencyKey === expected.createIdempotencyKey &&
-			current.backendProfileId === expected.backendProfileId;
-		if (!sameLaunch) return false;
-		if (current.source === "local" && expected.source === "local") {
-			return (
-				current.credentialId === expected.credentialId &&
-				current.credentialGeneration === expected.credentialGeneration
-			);
-		}
-		return (
-			current.source === "ssh" &&
-			expected.source === "ssh" &&
-			current.commandBridgeNonce === expected.commandBridgeNonce &&
-			current.credentialId === expected.credentialId &&
-			current.credentialProfileDirectory ===
-				expected.credentialProfileDirectory &&
-			sameHmuxManagedGeneration(current.stopFence, expected.stopFence)
-		);
+	// A local target ignores the stop fence on purpose: its Host may refresh the
+	// process generation before the stop, and sameAgentRemovalProjection checks
+	// the exact fence once the stop has settled.
+	if (isLocalHmuxManagedBinding(expected)) {
+		return sameLocalManagedLaunchAcrossGenerations(current, expected);
+	}
+	if (expected.runtime === "hmux_managed_v1") {
+		return sameRemoteManagedBinding(current, expected);
 	}
 	if (
 		current.runtime === "hmux_standalone_v1" &&
@@ -215,15 +206,10 @@ export function sameAgentRemovalProjection(
 	const currentBinding = current.runtimeBinding;
 	const expectedBinding = expected.runtimeBinding;
 	if (
-		currentBinding?.runtime !== "hmux_managed_v1" ||
-		expectedBinding?.runtime !== "hmux_managed_v1" ||
-		currentBinding.source !== "local" ||
-		expectedBinding.source !== "local"
+		!isLocalHmuxManagedBinding(currentBinding) ||
+		!isLocalHmuxManagedBinding(expectedBinding)
 	) {
 		return true;
-	}
-	if (!currentBinding.stopFence || !expectedBinding.stopFence) {
-		return currentBinding.stopFence === expectedBinding.stopFence;
 	}
 	return sameHmuxManagedGeneration(
 		currentBinding.stopFence,

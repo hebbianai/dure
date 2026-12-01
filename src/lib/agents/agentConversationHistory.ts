@@ -6,7 +6,10 @@ import {
 	remoteAccountDir,
 } from "@/lib/agents/providers";
 import type { ConversationCredentialProfile } from "@/lib/ipc";
-import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
+import {
+	isLocalHmuxManagedBinding,
+	type TerminalPaneBindingV1,
+} from "@/lib/terminal/terminalBinding";
 import type {
 	AccountProfile,
 	Agent,
@@ -97,20 +100,19 @@ export function conversationHistorySourceAuthority(
 	project: Project,
 ): ConversationHistorySourceAuthorityV1 {
 	const binding = agent.runtimeBinding;
-	const native =
-		binding?.runtime === "hmux_managed_v1" && binding.source === "local"
-			? {
-					sessionId: binding.sessionId,
-					workspaceId: binding.workspaceId,
-					createIdempotencyKey: binding.createIdempotencyKey ?? null,
-					backendProfileId: binding.backendProfileId ?? null,
-					credentialId: binding.credentialId ?? null,
-					credentialGeneration: binding.credentialGeneration ?? null,
-					providerConversationRef:
-						binding.conversationIdentity?.conversationId ?? null,
-					stopFence: binding.stopFence ? { ...binding.stopFence } : null,
-				}
-			: null;
+	const native = isLocalHmuxManagedBinding(binding)
+		? {
+				sessionId: binding.sessionId,
+				workspaceId: binding.workspaceId,
+				createIdempotencyKey: binding.createIdempotencyKey ?? null,
+				backendProfileId: binding.backendProfileId ?? null,
+				credentialId: binding.credentialId ?? null,
+				credentialGeneration: binding.credentialGeneration ?? null,
+				providerConversationRef:
+					binding.conversationIdentity?.conversationId ?? null,
+				stopFence: binding.stopFence ? { ...binding.stopFence } : null,
+			}
+		: null;
 	const profile = agent.interactionProfile;
 	return {
 		agentId: agent.id,
@@ -177,8 +179,7 @@ export function managedLiveConversationHistoryAvailable(input: {
 	provider: Provider;
 }): boolean {
 	return (
-		((input.binding?.runtime === "hmux_managed_v1" &&
-			input.binding.source === "local") ||
+		(isLocalHmuxManagedBinding(input.binding) ||
 			input.interactionProfile?.kind === "structured_protocol") &&
 		input.projectKind === "local" &&
 		providerSupportsConversationListing(input.provider) &&
