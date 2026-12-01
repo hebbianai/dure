@@ -11,3 +11,6 @@ description = "Reviewed native coding-agent CLI launch adapters for Dure"
 dure-app = { path = ".." }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
 serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
