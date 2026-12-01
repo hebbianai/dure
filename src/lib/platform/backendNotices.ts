@@ -8,11 +8,12 @@ import { publicDocsSectionUrl } from "@/lib/platform/publicDocs";
 export interface BackendNotice {
 	readonly id: string;
 	readonly label: string;
-	/** The tooltip and accessible description, one sentence per entry. */
+	/** The tooltip and accessible description, one line per entry. */
 	readonly detail: readonly string[];
 	readonly tone: "warning" | "critical";
-	/** Where the notice leads, when its next step is written down. */
-	readonly href?: string;
+	/** The written-down next step the notice opens, and the line that says
+	 * so. */
+	readonly action?: { readonly href: string; readonly hint: string };
 }
 
 /** This app's frontend against its own native backend: a restart realigns
@@ -50,27 +51,24 @@ function appBackendNotice(
 function backendReleaseNotice(
 	olderBackends: readonly OlderBackendRelease[],
 ): BackendNotice | null {
-	if (olderBackends.length === 0) return null;
+	const [first] = olderBackends;
+	if (!first) return null;
 	return {
 		id: "backend-release",
 		label: t("workspace.backendSkew.outdated"),
 		detail: [
-			...olderBackends.map((backend) =>
-				backend.version === null
-					? t("workspace.backendRelease.unreported", {
-							backend: backend.profileId,
-							app: backend.appVersion,
-						})
-					: t("workspace.backendRelease.older", {
-							backend: backend.profileId,
-							version: backend.version,
-							app: backend.appVersion,
-						}),
+			t("workspace.backendRelease.app", { app: first.appVersion }),
+			...olderBackends.map(({ profileId: backend, version }) =>
+				version === null
+					? t("workspace.backendRelease.unreported", { backend })
+					: t("workspace.backendRelease.version", { backend, version }),
 			),
-			t("workspace.backendRelease.action"),
 		],
 		tone: "warning",
-		href: publicDocsSectionUrl(currentLang(), "update-a-backend"),
+		action: {
+			href: publicDocsSectionUrl(currentLang(), "update-a-backend"),
+			hint: t("workspace.backendRelease.action"),
+		},
 	};
 }
 

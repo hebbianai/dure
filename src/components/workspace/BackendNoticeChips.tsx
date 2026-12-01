@@ -35,7 +35,10 @@ const TONE_CLASS: Record<
 };
 
 function BackendNoticeChip({ notice }: { notice: BackendNotice }) {
-	const detail = notice.detail.join(" ");
+	const { action } = notice;
+	const description = [...notice.detail, action?.hint]
+		.filter(Boolean)
+		.join(" ");
 	const tone = TONE_CLASS[notice.tone];
 	const className = cn(
 		"rounded border px-1.5 py-0.5 text-[10px] leading-none font-medium",
@@ -43,15 +46,17 @@ function BackendNoticeChip({ notice }: { notice: BackendNotice }) {
 	);
 	const title = (
 		<span className="grid gap-0.5">
-			{notice.detail.map((sentence) => (
-				<span key={sentence}>{sentence}</span>
+			{notice.detail.map((line) => (
+				<span key={line}>{line}</span>
 			))}
+			{action && (
+				<span className="mt-1 text-primary-foreground/70">{action.hint}</span>
+			)}
 		</span>
 	);
-	const { href } = notice;
 	return (
 		<Titled title={title}>
-			{href ? (
+			{action ? (
 				<button
 					type="button"
 					data-nodrag
@@ -61,8 +66,8 @@ function BackendNoticeChip({ notice }: { notice: BackendNotice }) {
 						tone.hover,
 						"outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
 					)}
-					aria-label={detail}
-					onClick={() => void openExternalUrl(href)}
+					aria-label={description}
+					onClick={() => void openExternalUrl(action.href)}
 				>
 					{notice.label}
 				</button>
@@ -71,7 +76,7 @@ function BackendNoticeChip({ notice }: { notice: BackendNotice }) {
 					data-nodrag
 					data-backend-notice={notice.id}
 					className={className}
-					aria-label={detail}
+					aria-label={description}
 				>
 					{notice.label}
 				</span>

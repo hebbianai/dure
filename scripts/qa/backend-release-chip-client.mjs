@@ -81,13 +81,10 @@ function verify(phase, facts, started) {
     assert.equal(facts.chip, null, `${phase}: the notice shows while every backend matches`);
     return;
   }
-  const lines = stage === "versions"
-    ? [
-        `Backend build-vm runs Dure 0.2.63; this app runs ${app}.`,
-        `Backend gpu-box runs Dure 0.2.80; this app runs ${app}.`,
-        `Backend staging runs a Dure release older than this app's (${app}).`,
-      ]
-    : OLDER[stage].map((id) => `Backend ${id} runs a Dure release older than this app's (${app}).`);
+  const backends = stage === "versions"
+    ? ["build-vm: Dure 0.2.63", "gpu-box: Dure 0.2.80", "staging: version not reported"]
+    : OLDER[stage].map((id) => `${id}: version not reported`);
+  const lines = [`This app runs Dure ${app}. Backends on an older release:`, ...backends];
   assert.equal(facts.chip?.tag, "BUTTON", `${phase}: the notice does not open the update steps`);
   assert.equal(facts.chip.label, "Backend outdated", `${phase}: wrong label`);
   assert.deepEqual(facts.tooltip, [...lines, "Click for the update steps."], `${phase}: wrong tooltip`);

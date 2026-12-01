@@ -45,12 +45,15 @@ describe("backendNotices", () => {
 			id: "backend-release",
 			label: "Backend outdated",
 			detail: [
-				"Backend build-vm runs Dure 0.2.63; this app runs 0.2.86.",
-				"Backend old-vm runs a Dure release older than this app's (0.2.86).",
-				"Click for the update steps.",
+				"This app runs Dure 0.2.86. Backends on an older release:",
+				"build-vm: Dure 0.2.63",
+				"old-vm: version not reported",
 			],
 			tone: "warning",
-			href: "https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
+			action: {
+				href: "https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
+				hint: "Click for the update steps.",
+			},
 		});
 	});
 
@@ -63,7 +66,7 @@ describe("backendNotices", () => {
 			["app-backend", "warning"],
 			["backend-release", "warning"],
 		]);
-		expect(notices[0]?.href).toBeUndefined();
+		expect(notices[0]?.action).toBeUndefined();
 	});
 
 	it("marks an incompatible native backend as critical", () => {

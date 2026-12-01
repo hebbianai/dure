@@ -65,7 +65,7 @@ describe("BackendNoticeChips", () => {
 		});
 
 		const chip = render(<BackendNoticeChips />).getByRole("button", {
-			name: "workspace.backendRelease.older workspace.backendRelease.action",
+			name: "workspace.backendRelease.app workspace.backendRelease.version workspace.backendRelease.action",
 		});
 		expect(chip.textContent).toBe("workspace.backendSkew.outdated");
 		fireEvent.click(chip);
