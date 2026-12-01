@@ -38,6 +38,23 @@ describe("agentRowModel", () => {
 		).toEqual(["Review"]);
 	});
 
+	it("does not repeat the project its heading or manager already names", () => {
+		const row = (projectNamedAbove?: string) =>
+			agentRowModel({
+				agentId: "a",
+				title: "t",
+				projectName: "dure",
+				branch: "fix/build",
+				...(projectNamedAbove ? { projectNamedAbove } : {}),
+			}).context;
+		// Under a heading or a manager in the same project: only the rest.
+		expect(row("dure")).toEqual(["fix/build"]);
+		// A worker in another project says its own.
+		expect(row("site")).toEqual(["dure", "fix/build"]);
+		// A flat list names it on every row.
+		expect(row()).toEqual(["dure", "fix/build"]);
+	});
+
 	it("shows a path and a managed summary only when a relation says so", () => {
 		const row = agentRowModel({
 			agentId: "a",

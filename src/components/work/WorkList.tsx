@@ -13,7 +13,10 @@ import {
 	AgentRow,
 } from "@/components/agents/AgentRow";
 import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
-import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
+import {
+	useAgentProjectName,
+	useAgentRowFacts,
+} from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
 import {
@@ -107,8 +110,13 @@ export function WorkList({ className }: { className?: string }) {
 		onClick,
 		onMoved: clearPicks,
 	};
-	const rows = (listed: readonly WorkListRow[]) => (
-		<WorkRows rows={listed} view={view} selection={selection} />
+	const rows = (listed: readonly WorkListRow[], headingProject?: string) => (
+		<WorkRows
+			rows={listed}
+			view={view}
+			selection={selection}
+			headingProject={headingProject}
+		/>
 	);
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -184,23 +192,29 @@ export function WorkList({ className }: { className?: string }) {
 								{rows(list.needsYou)}
 							</WorkSection>
 						)}
-						{list.groups.map((group) => (
-							<WorkSection
-								key={group.key}
-								heading={
-									grouping === "none"
-										? undefined
-										: (group.projectName ?? t("work.list.noProject"))
-								}
-							>
-								{rows(group.rows)}
-								{group.folds.map((fold) => (
-									<WorkFold key={fold.key} fold={fold} listFolds={listFolds}>
-										{rows(fold.rows)}
-									</WorkFold>
-								))}
-							</WorkSection>
-						))}
+						{list.groups.map((group) => {
+							// Grouped by project, the heading names the project its
+							// rows would otherwise each repeat.
+							const project =
+								grouping === "project" ? group.projectName : undefined;
+							return (
+								<WorkSection
+									key={group.key}
+									heading={
+										grouping === "none"
+											? undefined
+											: (group.projectName ?? t("work.list.noProject"))
+									}
+								>
+									{rows(group.rows, project)}
+									{group.folds.map((fold) => (
+										<WorkFold key={fold.key} fold={fold} listFolds={listFolds}>
+											{rows(fold.rows, project)}
+										</WorkFold>
+									))}
+								</WorkSection>
+							);
+						})}
 						<WorkFold fold={list.resultsToday} listFolds={listFolds}>
 							{rows(list.resultsToday.rows)}
 						</WorkFold>
@@ -326,10 +340,13 @@ function WorkRows({
 	rows,
 	view,
 	selection,
+	headingProject,
 }: {
 	rows: readonly WorkListRow[];
 	view: WorkView;
 	selection: WorkRowSelection;
+	/** The project the rows' section heading names, if it names one. */
+	headingProject?: string;
 }) {
 	if (rows.length === 0) return null;
 	// The rows of one list follow each other: adjacent picks are one surface.
@@ -343,6 +360,7 @@ function WorkRows({
 					view={view}
 					selection={selection}
 					pickedRun={runs.get(row.key)}
+					headingProject={headingProject}
 				/>
 			))}
 		</ul>
@@ -354,11 +372,13 @@ function WorkRow({
 	view,
 	selection,
 	pickedRun,
+	headingProject,
 }: {
 	row: WorkListRow;
 	view: WorkView;
 	selection: WorkRowSelection;
 	pickedRun: PickedRun | undefined;
+	headingProject: string | undefined;
 }) {
 	const shell = view.shells.get(row.key);
 	const selected = selection.selected === row.key;
@@ -378,6 +398,7 @@ function WorkRow({
 				<WorkAgentRow
 					agentId={row.key}
 					under={row.under}
+					headingProject={headingProject}
 					spaceName={view.spaceNames.get(row.key)}
 					dayStart={view.dayStart}
 					selected={selected}
@@ -396,12 +417,14 @@ const NO_PICKS: ReadonlySet<string> = new Set();
 /** One Agent's row, reporting it the way every row does, with the Work
  * view's result window: a result since the start of the day. Under its
  * manager (Expand all, or a detail's managed list) the indentation or the
- * list shows the path, so the row names only the managers below that one.
+ * list shows the path, so the row names only the managers below that one,
+ * and the manager's project, or its section heading's, is not repeated.
  * Its context menu moves it under another agent or to the top level, and
  * when it is picked, every picked agent with it. */
 export function WorkAgentRow({
 	agentId,
 	under,
+	headingProject,
 	spaceName,
 	dayStart,
 	selected = false,
@@ -413,6 +436,9 @@ export function WorkAgentRow({
 }: {
 	agentId: string;
 	under?: string;
+	/** The project its section heading names, when the list is grouped by
+	 * project. */
+	headingProject?: string;
 	spaceName: string | undefined;
 	dayStart: number;
 	selected?: boolean;
@@ -427,10 +453,13 @@ export function WorkAgentRow({
 	onMoved?: () => void;
 }) {
 	const placement = useAgentAttentionPlacement(agentId, dayStart);
+	const managerProject = useAgentProjectName(under);
+	const projectNamedAbove = headingProject ?? managerProject;
 	const facts = useAgentRowFacts(agentId, {
 		...placement,
 		...(spaceName ? { spaceName } : {}),
 		...(under ? { below: under } : {}),
+		...(projectNamedAbove ? { projectNamedAbove } : {}),
 	});
 	const moving = useMemo(
 		() => [...rowPicksTargets(picks, agentId)],

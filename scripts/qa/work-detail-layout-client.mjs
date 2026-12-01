@@ -14,6 +14,7 @@ assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state 
 
 const LAYOUT_PHASES = [
   "five-light", "five-dark", "few-light", "few-dark", "many-light", "many-dark",
+  "few-talk-light", "few-talk-dark", "many-talk-light", "many-talk-dark", "many-talk-scrolled-dark",
   "empty-light", "empty-dark", "many-folded-dark", "ended-few-light",
   "ended-few-dark", "ended-many-light", "ended-many-dark", "pinned-light",
   "narrow-light", "narrow-dark",
@@ -31,11 +32,16 @@ function receipt(phase, timeoutMs = 240_000) {
 
 const near = (value, target, slack = 1) => Math.abs(value - target) <= slack;
 
+/** The room a note that there is no conversation keeps below the rows. */
+const NOTE_ROOM = 128;
+
 /** The card with the detail's controls at its trailing edge, the managed
  * agents under a hairline, then the conversation with no label: the fold's
  * label on the rows' dots, the card not saying what the fold says, each
- * request on one line, the fold line and its rows within a third of the
- * detail, the rows ending on a whole row. */
+ * request on one line, the fold line and its rows at their own height up to
+ * two fifths of the room below the header while a conversation shows below
+ * (all of it but the note's lines while none does), and an end of the rows
+ * that hides more fading. */
 function verifyLayout(phase, facts) {
   const shown = facts.shown;
   const { bands } = shown;
@@ -46,9 +52,15 @@ function verifyLayout(phase, facts) {
   const above = shown.managed ? shown.managed.rect.bottom : bands.header.bottom;
   assert.ok(shown.conversation && near(shown.conversation.top, above, 0.5),
     `${phase}: the conversation starts ${shown.conversation?.top - above}px below what is above it`);
-  assert.ok(shown.conversation.bottom <= facts.viewport.height + 0.5 && shown.conversation.height > 200,
+  assert.ok(shown.conversation.bottom <= facts.viewport.height + 0.5,
     `${phase}: the conversation is pushed off screen`);
+  assert.ok(near(shown.bodyHeight, shown.conversation.bottom - bands.header.bottom, 1),
+    `${phase}: the managed rows and the conversation do not share the room below the header`);
+  const note = shown.transcript.none;
+  assert.ok(shown.conversation.height >= (note ? NOTE_ROOM : shown.bodyHeight * 0.6) - 1,
+    `${phase}: the conversation keeps ${shown.conversation.height}px of ${shown.bodyHeight}px`);
   assert.equal(shown.cardSaysManaged, false, `${phase}: the card repeats what it manages`);
+  if (phase.includes("-talk-")) verifyEnded(phase, shown.transcript);
   if (phase.startsWith("empty") || phase.startsWith("ended")) {
     assert.equal(shown.managed, null, `${phase}: an agent that manages nobody shows a managed part`);
     assert.equal(facts.displayState, "exited", `${phase}: the agent reads ${facts.displayState}, not Exited`);
@@ -72,12 +84,26 @@ function verifyLayout(phase, facts) {
     assert.equal(activity.clamp, "1", `${phase}: a request is not clamped to one line`);
     assert.ok(near(activity.height, activity.lineHeight), `${phase}: a request takes more than one line`);
   }
-  assert.ok(managed.rect.height <= shown.detailHeight * 0.35 + 1,
-    `${phase}: the managed part takes more than a third of the detail`);
-  if (managed.scroller.scrollHeight > managed.scroller.clientHeight + 1) {
-    assert.ok(managed.rowBottoms.some((bottom) => near(bottom, managed.scroller.clientHeight)),
-      `${phase}: the capped rows end inside a row (${managed.scroller.clientHeight} of ${managed.rowBottoms})`);
+  const room = note ? shown.bodyHeight - NOTE_ROOM : shown.bodyHeight * 0.4;
+  assert.ok(managed.rect.height <= room + 1,
+    `${phase}: the managed part takes ${managed.rect.height}px, more than its ${room}px`);
+  const { scroller } = managed;
+  const hidden = scroller.scrollHeight - scroller.clientHeight;
+  const atTop = scroller.scrollTop <= 1;
+  if (hidden <= 1) {
+    // Every row shows, at its own height, and nothing fades.
+    assert.ok(near(managed.rect.height, scroller.scrollHeight + 35, 2),
+      `${phase}: rows that fit take ${managed.rect.height}px for ${scroller.scrollHeight}px of rows`);
+    assert.equal(scroller.moreBelow || scroller.moreAbove, false, `${phase}: rows that all show fade`);
+    return;
   }
+  // The rows fill their room and fade where more follow, so none is
+  // silently left out.
+  assert.ok(managed.rect.height >= room - 2, `${phase}: capped rows leave room unused`);
+  assert.equal(scroller.moreBelow, scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1,
+    `${phase}: the bottom does not say whether more rows follow`);
+  assert.equal(scroller.moreAbove, !atTop, `${phase}: the top does not say whether rows are scrolled past`);
+  assert.ok(scroller.mask.includes("gradient"), `${phase}: the capped rows paint no fade (${scroller.mask})`);
 }
 
 /** An ended agent, which reads Exited through the real observer, shows its
@@ -187,15 +213,26 @@ for (const phase of PHASES) {
     failures.push(error.message);
   }
 }
-const five = reports["five-light"].shown.managed;
-const many = reports["many-light"].shown.managed;
+const managedIn = (phase) => reports[phase].shown.managed;
+const fits = ({ scroller }) => scroller.scrollHeight <= scroller.clientHeight + 1;
+const five = managedIn("five-light");
+const many = managedIn("many-light");
 const folded = reports["many-folded-dark"];
 const pinned = reports["pinned-light"];
 try {
+  // With no conversation below, a few and five agents all show at once.
   assert.equal(five.variants.length, 5, "The five-agent lead does not list five");
-  assert.equal(reports["few-light"].shown.managed.variants.length, 2);
+  assert.ok(fits(five), "The five-agent lead hides a row with room to spare");
+  assert.equal(managedIn("few-light").variants.length, 3);
+  assert.ok(fits(managedIn("few-light")), "The few-agent lead hides a row");
   assert.equal(many.variants.length, 12);
-  assert.ok(many.scroller.scrollHeight > many.scroller.clientHeight, "Many agents do not scroll within their cap");
+  assert.ok(!fits(many) && many.scroller.moreBelow, "Many agents do not scroll and fade within their room");
+  // With a conversation below, a few still all show; many scroll and fade.
+  assert.ok(fits(managedIn("few-talk-light")), "The few-agent lead hides a row above its conversation");
+  const manyTalk = managedIn("many-talk-light");
+  assert.ok(!fits(manyTalk) && manyTalk.scroller.moreBelow, "Many agents above a conversation do not scroll and fade");
+  const scrolled = managedIn("many-talk-scrolled-dark").scroller;
+  assert.ok(scrolled.moreAbove && !scrolled.moreBelow, "Scrolled to the last agent, the rows above do not fade");
   assert.ok(near(folded.headerBeforeFold, folded.headerAfterFold, 0.5), "Folding moved what is above it");
   assert.deepEqual(pinned.columns, ["qa-lead-five", "qa-solo"], "The pinned column is not beside the selection");
   assert.equal(pinned.beside?.managed ?? null, null, "The selection beside the pin shows a managed part");
@@ -207,4 +244,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: Work detail shows its controls beside the card's first line, the managed agents under a hairline and the conversation, in light and dark, folded, pinned and at 22rem, an ended agent's last conversation read only, and closes columns down to the empty detail, through a control's tooltip on Esc", { imageDir });
+console.log("PASS: Work detail shows its controls beside the card's first line, the managed agents under a hairline at their own height up to the room the conversation or its note leaves, fading where more follow, and the conversation, in light and dark, folded, pinned and at 22rem, an ended agent's last conversation read only, and closes columns down to the empty detail, through a control's tooltip on Esc", { imageDir });
