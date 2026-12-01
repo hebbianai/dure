@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
 use crate::agent_spawn_worktree::{AgentSpawnPreviewWorktree, normalize_agent_spawn_worktree};
 use dure_app::AgentSpawnJournalStore;
 
@@ -35,6 +36,11 @@ struct AgentSpawnPreviewBody {
     parent: Option<AgentSpawnParentV1>,
     #[serde(default)]
     parent_agent: Option<AgentSpawnParentAgentV1>,
+    /// What the caller knows about its parent, recorded from the backend's
+    /// binding authority (agent_spawn.parent_claim.v1). It replaces
+    /// `parent` and `parentAgent`, which record what the caller reports.
+    #[serde(default)]
+    parent_claim: Option<AgentSpawnParentClaimV1>,
     #[serde(default)]
     send_delivery: Option<AgentSpawnSendDeliveryV1>,
     #[serde(default)]
@@ -81,8 +87,13 @@ pub(super) async fn preview_agent_spawn(
             .project_path
             .as_deref()
             .is_some_and(|path| !valid_project_path(path))
+        || (incoming.parent_claim.is_some()
+            && (incoming.parent.is_some() || incoming.parent_agent.is_some()))
     {
         return Err("agent_spawn_request_invalid".into());
+    }
+    if let Some(claim) = &incoming.parent_claim {
+        claim.validate()?;
     }
     let catalog = projects_catalog(state).await?;
     let project = incoming
@@ -141,6 +152,23 @@ pub(super) async fn preview_agent_spawn(
         incoming.worktree,
     )
     .await?;
+    let existing = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(&incoming.idempotency_key)
+        .await
+        .map_err(agent_spawn_support::store_error)?;
+    let ParentFields {
+        parent,
+        parent_agent,
+    } = match &incoming.parent_claim {
+        Some(claim) => {
+            agent_spawn_parent_claim::for_preview(state, claim, existing.as_ref()).await?
+        }
+        None => ParentFields {
+            parent: incoming.parent,
+            parent_agent: incoming.parent_agent,
+        },
+    };
     let request = AgentSpawnPreviewIntentV1 {
         schema_version: incoming.schema_version,
         idempotency_key: incoming.idempotency_key,
@@ -157,8 +185,8 @@ pub(super) async fn preview_agent_spawn(
         model: incoming.model,
         effort: incoming.effort,
         interaction_preference: incoming.interaction_preference,
-        parent: incoming.parent,
-        parent_agent: incoming.parent_agent,
+        parent,
+        parent_agent,
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
@@ -173,13 +201,8 @@ pub(super) async fn preview_agent_spawn(
     {
         return Err("agent_spawn_runtime_unavailable".into());
     }
-    let new_plan = state
-        .store
-        .agent_spawn_receipt_by_idempotency_key(&request.idempotency_key)
-        .await
-        .map_err(agent_spawn_support::store_error)?
-        .is_none();
-    workspace_git::validate_preview_policy(project.root(), &request.worktree, new_plan).await?;
+    workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
+        .await?;
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if service_resolved_base {
         agent_spawn_api::preview_with_service_resolved_base(

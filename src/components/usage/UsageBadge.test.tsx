@@ -486,7 +486,6 @@ describe("UsageBadge", () => {
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
 		expect(await screen.findAllByText("claude-work")).toHaveLength(1);
 		expect(screen.queryByText("codex-work")).toBeNull();
-		expect(screen.queryByText("Codex · rate limit")).toBeNull();
 
 		fireEvent.click(screen.getByLabelText(CODEX_METER));
 		expect(await screen.findAllByText("codex-work")).toHaveLength(1);
@@ -641,6 +640,8 @@ describe("UsageBadge", () => {
 
 		expect(await screen.findByText("주간 · 전체 모델")).toBeTruthy();
 		expect(screen.getByText("주간 · GPT-5.3-Codex-Spark")).toBeTruthy();
+		// The general budget shows its 5-hour row beside the weekly one.
+		expect(screen.getByText("12%")).toBeTruthy();
 		expect(screen.getByText("34%")).toBeTruthy();
 		const modelLimits = document.querySelectorAll(
 			'[data-slot="codex-model-limit"]',

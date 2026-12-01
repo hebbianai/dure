@@ -61,7 +61,8 @@ pub(crate) async fn read(
             }
         };
         // An Agent parent is the Run's direct parent, as child result
-        // delivery reads it; a request carries one or the other.
+        // delivery reads it; a Session recorded beside it is only where
+        // that Agent ran when the Run started.
         let request = receipt.plan.request;
         let parent = match (request.parent_agent, request.parent) {
             (Some(parent), _) => RecordedParent::Agent(parent.agent_id),

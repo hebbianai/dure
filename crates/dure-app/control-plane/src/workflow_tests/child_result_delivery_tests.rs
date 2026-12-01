@@ -892,7 +892,10 @@ async fn a_chat_parent_gets_each_child_outcome_once_as_queued_input_after_its_ru
         .unwrap()
         .unwrap();
     let epoch = authority.terminal_epoch.clone();
-    let parent = ChildParent::Agent(coordinator_id.clone());
+    let parent = ChildParent::Agent {
+        agent_id: coordinator_id.clone(),
+        session: None,
+    };
     let input_id =
         |marker: String| child_result_delivery::input_id(&child.operation_id, &parent, &marker);
     let conversation = coordinator.binding.interaction_session_id.clone();
@@ -1082,7 +1085,10 @@ async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_in
         .unwrap();
     let id = child_result_delivery::interaction_id(
         &child.operation_id,
-        &ChildParent::Agent(coordinator),
+        &ChildParent::Agent {
+            agent_id: coordinator,
+            session: None,
+        },
         &format!("turn_completed:{}:1", authority.terminal_epoch),
     );
     assert_eq!(

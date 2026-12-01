@@ -352,8 +352,8 @@ export function formatRunsCommand(report) {
     ...(source ? [`Session: ${source.binding.sessionId}\nWorkspace: ${source.runtimeWorkspaceId}`] : []),
     ...(report.run ? [
       `Operation: ${report.run.operationId}`,
-      ...(report.run.parent ? [`Parent: ${report.run.parent.sessionId} --workspace ${report.run.parent.workspaceId}`] : []),
-      ...(report.run.parentAgent ? [`Parent: ${report.run.parentAgent.agentId}`] : []),
+      ...(report.run.parentAgent ? [`Parent agent: ${report.run.parentAgent.agentId}`] : []),
+      ...(report.run.parent ? [`Parent session: ${report.run.parent.sessionId} --workspace ${report.run.parent.workspaceId}`] : []),
       ...(report.run.sendDelivery ? [`Send delivery: ${report.run.sendDelivery} (dure send uses only its durable inbox)`] : []),
       `Open: dure runs open ${report.run.agentId} --space <space-id>`,
     ] : ["No Run record: launched, resumed or imported by the app.",
