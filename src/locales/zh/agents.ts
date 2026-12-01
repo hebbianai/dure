@@ -14,7 +14,7 @@ export const agents: Record<string, string> = {
 	"agents.heldPrompts.status.other": "{n} 条消息被搁置",
 	"agents.heldPrompts.description": "首条消息搁置于{age}。发送或清除这段文本后，代理才会读取这些消息。",
 	"agents.heldPrompts.draftLabel": "代理提示符处未发送的文本",
-	"agents.heldPrompts.unreadable": "这段文本经过 Dure 无法跟踪的按键编辑，因此 Dure 无法显示。请在终端中发送或清除它。",
+	"agents.heldPrompts.unreadable": "请在终端中发送或清除这段文本。Dure 只对完全按输入跟踪到的文本提供这些操作。",
 	"agents.heldPrompts.readOnly": "请在终端中发送或清除这段文本。",
 	"agents.heldPrompts.send": "发送这段文本",
 	"agents.heldPrompts.clear": "清除这段文本",

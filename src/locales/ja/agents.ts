@@ -14,7 +14,7 @@ export const agents: Record<string, string> = {
 	"agents.heldPrompts.status.other": "保留中のメッセージ {n} 件",
 	"agents.heldPrompts.description": "{age}から保留されています。このテキストを送信するか消去すると、エージェントがこれらのメッセージを読みます。",
 	"agents.heldPrompts.draftLabel": "エージェントのプロンプトにある未送信のテキスト",
-	"agents.heldPrompts.unreadable": "Dure が追跡できないキーで編集されたため、このテキストを表示できません。ターミナルで送信するか消去してください。",
+	"agents.heldPrompts.unreadable": "このテキストはターミナルで送信するか消去してください。Dure がこれらの操作を提供するのは、入力どおりに正確に追跡できたテキストだけです。",
 	"agents.heldPrompts.readOnly": "このテキストはターミナルで送信するか消去してください。",
 	"agents.heldPrompts.send": "このテキストを送信",
 	"agents.heldPrompts.clear": "このテキストを消去",

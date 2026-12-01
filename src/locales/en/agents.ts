@@ -14,7 +14,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.heldPrompts.status.other": "{n} messages held",
 	"agents.heldPrompts.description": "First held {age}. The agent reads these messages once this text is sent or cleared.",
 	"agents.heldPrompts.draftLabel": "Unsent text at the agent's prompt",
-	"agents.heldPrompts.unreadable": "Dure can't show this text because it was edited with keys Dure doesn't follow. Send or clear it in the terminal.",
+	"agents.heldPrompts.unreadable": "Send or clear this text in the terminal. Dure offers these actions only for text it followed exactly as it was typed.",
 	"agents.heldPrompts.readOnly": "Send or clear this text in the terminal.",
 	"agents.heldPrompts.send": "Send this text",
 	"agents.heldPrompts.clear": "Clear this text",

@@ -14,7 +14,7 @@ export const agents: Record<string, string> = {
 	"agents.heldPrompts.status.other": "메시지 {n}개 보류됨",
 	"agents.heldPrompts.description": "{age}부터 보류되었습니다. 이 텍스트를 보내거나 지우면 에이전트가 이 메시지를 읽습니다.",
 	"agents.heldPrompts.draftLabel": "에이전트 프롬프트에 있는 보내지 않은 텍스트",
-	"agents.heldPrompts.unreadable": "Dure가 따라가지 못하는 키로 편집되어 이 텍스트를 보여 줄 수 없습니다. 터미널에서 보내거나 지우세요.",
+	"agents.heldPrompts.unreadable": "이 텍스트는 터미널에서 보내거나 지우세요. Dure는 입력된 그대로 정확히 따라간 텍스트에만 이 동작을 제공합니다.",
 	"agents.heldPrompts.readOnly": "이 텍스트는 터미널에서 보내거나 지우세요.",
 	"agents.heldPrompts.send": "이 텍스트 보내기",
 	"agents.heldPrompts.clear": "이 텍스트 지우기",

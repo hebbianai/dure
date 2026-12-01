@@ -14,7 +14,7 @@ export const agents: Record<string, string> = {
 	"agents.heldPrompts.status.other": "{n} messages en attente",
 	"agents.heldPrompts.description": "Retenus pour la première fois {age}. L'agent lira ces messages une fois ce texte envoyé ou effacé.",
 	"agents.heldPrompts.draftLabel": "Texte non envoyé dans l'invite de l'agent",
-	"agents.heldPrompts.unreadable": "Dure ne peut pas afficher ce texte, car il a été modifié avec des touches que Dure ne suit pas. Envoyez-le ou effacez-le dans le terminal.",
+	"agents.heldPrompts.unreadable": "Envoyez ou effacez ce texte dans le terminal. Dure ne propose ces actions que pour un texte qu'il a suivi exactement tel qu'il a été saisi.",
 	"agents.heldPrompts.readOnly": "Envoyez ou effacez ce texte dans le terminal.",
 	"agents.heldPrompts.send": "Envoyer ce texte",
 	"agents.heldPrompts.clear": "Effacer ce texte",
