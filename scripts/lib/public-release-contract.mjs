@@ -8,8 +8,8 @@ import {
   withLinuxPlatforms,
 } from "./beta-release-metadata.mjs";
 import {
-  RELEASE_CANDIDATE_FILES,
   RELEASE_CARGO_WORKSPACES,
+  releaseCandidateFiles,
   replaceReleaseCargoLock,
 } from "./release-candidate.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
@@ -100,8 +100,11 @@ export function releaseAdmission({
   };
 }
 
-/** The privileged version writer reconstructs every allowed byte from its own source. */
-export function expectedVersionFiles(read, current, next) {
+/** The privileged version writer reconstructs every allowed byte from its own
+ * source. A tag is checked with the Cargo inventory its own source declares. */
+export function expectedVersionFiles(
+  read, current, next, cargoWorkspaces = RELEASE_CARGO_WORKSPACES,
+) {
   const files = new Map();
   for (const file of VERSION_FILES) {
     const original = read(file.path);
@@ -109,7 +112,7 @@ export function expectedVersionFiles(read, current, next) {
       throw new Error("release_source_inventory_mismatch");
     files.set(file.path, replaceVersion(file, original, next));
   }
-  for (const workspace of RELEASE_CARGO_WORKSPACES) {
+  for (const workspace of cargoWorkspaces) {
     files.set(
       workspace.lockPath,
       replaceReleaseCargoLock(
@@ -120,7 +123,7 @@ export function expectedVersionFiles(read, current, next) {
       ),
     );
   }
-  assert.deepEqual([...files.keys()], RELEASE_CANDIDATE_FILES);
+  assert.deepEqual([...files.keys()], releaseCandidateFiles(cargoWorkspaces));
   return files;
 }
 

@@ -3,11 +3,11 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
+import { expectedVersionFiles } from "./public-release-contract.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
 import {
-	RELEASE_CANDIDATE_FILES,
-	RELEASE_CARGO_WORKSPACES,
-	replaceReleaseCargoLock,
+	releaseCandidateFiles,
+	releaseCargoWorkspacesAt,
 } from "./release-candidate.mjs";
 import {
 	VERSION_FILES,
@@ -15,7 +15,6 @@ import {
 	parseVersion,
 	readUnifiedVersion,
 	readVersionText,
-	replaceVersion,
 } from "./release-version.mjs";
 
 function git(root, ...args) {
@@ -28,26 +27,9 @@ function git(root, ...args) {
 	});
 }
 
-function inventory(read, current, next) {
-	return [
-		...VERSION_FILES.map((file) => ({
-			path: file.path,
-			after: replaceVersion(file, read(file.path), next),
-		})),
-		...RELEASE_CARGO_WORKSPACES.map((entry) => ({
-			path: entry.lockPath,
-			after: replaceReleaseCargoLock(
-				read(entry.lockPath),
-				entry,
-				current,
-				next,
-			),
-		})),
-	];
-}
-
-/** Validate a reserved immutable version-only tag, then project only its version
- * onto current source. Never copy a historical file snapshot onto newer main. */
+/** Validate a reserved immutable version-only tag with the Cargo inventory its
+ * own source declares, then project only its version onto current source with
+ * main's inventory. Never copy a historical file snapshot onto newer main. */
 export function planReleaseBookkeeping({ root, tag, tagSha }) {
 	root = realpathSync(root);
 	if (!/^v\d+\.\d+\.\d+$/.test(tag))
@@ -73,24 +55,29 @@ export function planReleaseBookkeeping({ root, tag, tagSha }) {
 		)
 			throw new Error("release_bookkeeping_tag_version_mismatch");
 	}
+	const tagWorkspaces = releaseCargoWorkspacesAt(root, parent);
 	const changed = git(root, "diff", "--name-only", parent, actual)
 		.trim()
 		.split("\n")
 		.sort();
 	if (
 		JSON.stringify(changed) !==
-		JSON.stringify([...RELEASE_CANDIDATE_FILES].sort())
+		JSON.stringify(releaseCandidateFiles(tagWorkspaces).sort())
 	)
 		throw new Error("release_bookkeeping_version_only_tag_required");
-	for (const file of inventory((name) => readTag(parent, name), prior, next)) {
+	const tagFiles = expectedVersionFiles(
+		(name) => readTag(parent, name),
+		prior,
+		next,
+		tagWorkspaces,
+	);
+	for (const [path, after] of tagFiles) {
 		for (const sha of [parent, actual]) {
-			if (
-				!git(root, "ls-tree", sha, "--", file.path).startsWith("100644 blob ")
-			)
+			if (!git(root, "ls-tree", sha, "--", path).startsWith("100644 blob "))
 				throw new Error("release_bookkeeping_tag_mode_changed");
 		}
-		if (readTag(actual, file.path) !== file.after)
-			throw new Error(`release_bookkeeping_tag_body_changed: ${file.path}`);
+		if (readTag(actual, path) !== after)
+			throw new Error(`release_bookkeeping_tag_body_changed: ${path}`);
 	}
 	const current = readUnifiedVersion(root);
 	const left = parseVersion(current);
@@ -99,7 +86,7 @@ export function planReleaseBookkeeping({ root, tag, tagSha }) {
 	if (difference >= 0 && left[difference] > right[difference])
 		throw new Error("release_bookkeeping_downgrade_refused");
 	const head = git(root, "rev-parse", "HEAD").trim();
-	const files = inventory(
+	const projected = expectedVersionFiles(
 		(file) => {
 			if (
 				!lstatSync(join(root, file)).isFile() ||
@@ -113,10 +100,12 @@ export function planReleaseBookkeeping({ root, tag, tagSha }) {
 		},
 		current,
 		next,
-	)
-		.map((file) => ({
-			...file,
-			before: readFileSync(join(root, file.path), "utf8"),
+	);
+	const files = [...projected]
+		.map(([path, after]) => ({
+			path,
+			after,
+			before: readFileSync(join(root, path), "utf8"),
 		}))
 		.filter((file) => file.before !== file.after);
 	return {
