@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { spawnSync } from "node:child_process";
 import {
   cargoBuildTimes,
   digestTree,
+  guardedBuildCommand,
   RELEASE_BUILD_COMMAND,
   rehearsalReport,
   sccacheCounts,
@@ -45,6 +47,46 @@ describe("release build rehearsal measurements", () => {
         "binaries/nested/runtime": sha256("runtime"),
         dure: sha256("dure"),
       });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("runs its own sccache server in the guarded tree, builds once it listens, then records and stops it", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-rehearsal-sccache-"));
+    try {
+      const executable = (name, body) => fs.writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      // A foreground server that listens after a moment and runs until asked to stop.
+      executable(
+        "sccache",
+        [
+          'dir=$(dirname "$0")',
+          'if [ "${SCCACHE_START_SERVER:-}" = 1 ]; then',
+          '  [ "$SCCACHE_IDLE_TIMEOUT" = 0 ] || exit 9',
+          '  sleep 0.3; touch "$dir/up"',
+          '  while [ ! -e "$dir/stop" ]; do sleep 0.05; done',
+          '  echo server-stopped >> "$dir/events"; exit 0',
+          "fi",
+          'case "$*" in',
+          '  "--show-stats --stats-format json") echo \'{"stats":{"cache_hits":{"counts":{"Rust":5}}}}\' ;;',
+          '  "--stop-server") touch "$dir/stop" ;;',
+          "  *) exit 7 ;;",
+          "esac",
+        ].join("\n"),
+      );
+      executable("nc", '[ -e "$(dirname "$0")/up" ]');
+      const stats = path.join(root, "stats.json");
+      const [shell, ...wrapper] = guardedBuildCommand("sccache", stats).slice(0, 5);
+      expect(guardedBuildCommand("sccache", stats).slice(5)).toEqual([...RELEASE_BUILD_COMMAND, "--no-bundle"]);
+      const build = ["sh", "-c", `test -e "${root}/up" && echo build >> "${root}/events"; exit 3`];
+      const result = spawnSync(shell, [...wrapper, ...build], {
+        encoding: "utf8",
+        env: { PATH: `${root}:/usr/bin:/bin` },
+      });
+      expect(result.status, result.stderr).toBe(3);
+      expect(fs.readFileSync(path.join(root, "events"), "utf8").trim().split("\n")).toEqual(["build", "server-stopped"]);
+      expect(sccacheCounts(JSON.parse(fs.readFileSync(stats, "utf8")))).toMatchObject({ hits: 5 });
+      expect(guardedBuildCommand("none", stats)).toEqual([...RELEASE_BUILD_COMMAND, "--no-bundle"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
