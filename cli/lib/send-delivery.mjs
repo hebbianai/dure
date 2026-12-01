@@ -10,6 +10,7 @@
 import { AGENT_SPAWN_SEND_DELIVERIES, AGENT_SPAWN_SEND_DELIVERY_CAPABILITY } from "./agent-spawn-query.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
+import { requireSendBackend } from "./send-backend-refusal.mjs";
 
 /** A selector names few Runs; more pages than this are not one Agent's. */
 const MAX_RUN_PAGES = 4;
@@ -48,12 +49,11 @@ export async function recordedSendDelivery({ agentIds, backend, requestBackend }
 
 /** The send delivery of a `dure send` target: a registered Agent, or an exact
  * Session mapped to the Agents bound to it. A backend that cannot record the
- * choice (it does not advertise the capability) has none. */
+ * choice (it does not advertise the capability) has none; one that cannot be
+ * used refuses the send (send-backend-refusal.mjs). */
 export async function sendTargetDelivery({ target, backend, requestBackend }) {
   if (UNCONFIGURED_BACKEND.has(backend?.error?.code)) return null;
-  if (backend?.error || !backend?.profile) {
-    throw unreadable(`its backend is unavailable (${backend?.error?.code ?? "backend_unavailable"})`, backend?.error);
-  }
+  requireSendBackend(backend);
   if (!backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
   try {
     const agentIds = typeof target === "string"

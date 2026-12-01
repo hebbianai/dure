@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentSpawnQueryExitCode, collectAgentSpawnQuery, formatAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { collectProjectCommand, formatProjectCommand } from "../cli/lib/project-client.mjs";
 import { collectProviderLaunchDefaults } from "../cli/lib/provider-launch-defaults.mjs";
 import { collectScheduleCommand } from "../cli/lib/schedule-client.mjs";

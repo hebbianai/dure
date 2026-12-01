@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { backendRequestFailure } from "../cli/lib/backend-request-failure.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 
 describe("backend request failure projection", () => {
   it.each([
@@ -22,6 +22,19 @@ describe("backend request failure projection", () => {
     expect(backendRequestFailure(new LocalBackendError(code))).toMatchObject({
       code,
       ...lifecycle,
+    });
+  });
+
+  it.each([
+    [undefined, { label: "Update Dure App", command: "dure install --global" }],
+    ["/install/launcher/dure.mjs", { label: "Use the current Dure CLI", command: "/install/launcher/dure.mjs" }],
+  ])("projects a CLI older than the running backend with its replacement (%s)", (currentCli, action) => {
+    expect(backendRequestFailure(new LocalBackendError("cli_older_than_backend", { currentCli }))).toEqual({
+      code: "cli_older_than_backend",
+      message: expect.stringMatching(/^this dure CLI is older than the running Dure backend, which no longer serves it; /),
+      status: "cli_update_required",
+      retryable: false,
+      action,
     });
   });
 
