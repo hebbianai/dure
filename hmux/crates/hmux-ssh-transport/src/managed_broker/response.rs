@@ -1,5 +1,6 @@
 use super::{RemoteManagedRehostError, RemoteManagedStopError};
-use crate::{CatalogError, ChannelCompletion};
+use crate::catalog::exchange::ExchangeError;
+use crate::{CatalogError, ChannelCompletion, SshTransportError};
 
 fn before_answer<E>(
     error: CatalogError,
@@ -22,17 +23,34 @@ fn before_answer<E>(
     project(error.to_string())
 }
 
-impl From<CatalogError> for RemoteManagedRehostError {
-    fn from(error: CatalogError) -> Self {
-        before_answer(error, Self::RuntimeUpdateRequired, Self::OutcomeUnknown)
-    }
+/// Both brokers name an exchange's failures the same way: once the whole
+/// request is written, anything short of a receipt leaves the outcome unknown
+/// unless the runtime could not run at all.
+macro_rules! broker_exchange_error {
+    ($($error:ident),+) => {$(
+        impl From<CatalogError> for $error {
+            fn from(error: CatalogError) -> Self {
+                before_answer(error, Self::RuntimeUpdateRequired, Self::OutcomeUnknown)
+            }
+        }
+
+        impl ExchangeError for $error {
+            fn ssh(error: SshTransportError) -> Self {
+                Self::Ssh(error)
+            }
+
+            fn request(detail: String) -> Self {
+                Self::Request(detail)
+            }
+
+            fn unknown_outcome(detail: String) -> Self {
+                Self::OutcomeUnknown(detail)
+            }
+        }
+    )+};
 }
 
-impl From<CatalogError> for RemoteManagedStopError {
-    fn from(error: CatalogError) -> Self {
-        before_answer(error, Self::RuntimeUpdateRequired, Self::OutcomeUnknown)
-    }
-}
+broker_exchange_error!(RemoteManagedRehostError, RemoteManagedStopError);
 
 #[cfg(test)]
 mod tests {

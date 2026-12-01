@@ -28,14 +28,14 @@
 //! `UnsupportedProtocolVersion` ([`CatalogError::is_unsupported_protocol_version`]),
 //! which is how a client tells "update that server's Hmux" from a failure.
 
-use super::response::{read_answers_moving, read_documents};
-use super::{CatalogError, framed_document, read_answer};
-use crate::{SshExecConfig, SshExecDialer, SshTransportHalves};
-use hmux_session_protocol::transport::FrameWriter;
-use hmux_session_protocol::{FrameBody, FrameLimits, SessionFence, WireFrame};
+use super::exchange::{self, Limit};
+use super::response::{FirstReading, decode_answer, read_answers_moving, read_documents};
+use super::{CatalogError, framed_document};
+use crate::SshExecConfig;
+use hmux_session_protocol::{FrameLimits, SessionFence};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The request-document version that carries the transcript question. One
 /// version admits exactly one request on the far side.
@@ -155,21 +155,11 @@ fn decode_all<T: DeserializeOwned>(payloads: Vec<Vec<u8>>) -> Result<Vec<T>, Cat
 }
 
 fn decode<T: DeserializeOwned>(payload: Option<Vec<u8>>) -> Result<T, CatalogError> {
-    let payload = payload.ok_or_else(|| {
-        CatalogError::Response("the gateway returned no conversation answer".into())
-    })?;
-    if let Ok(WireFrame {
-        body: FrameBody::Error(error),
-        ..
-    }) = serde_json::from_slice(&payload)
-    {
-        return Err(CatalogError::Refused {
-            code: error.code,
-            message: error.message,
-        });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|error| CatalogError::Response(format!("unreadable conversation answer: {error}")))
+    decode_answer(
+        payload.as_deref(),
+        FirstReading::Refusal,
+        "conversation answer",
+    )
 }
 
 /// Ask one box for a session's transcript over SSH, within `timeout` from
@@ -179,12 +169,14 @@ pub fn transcript_over_ssh<C: Serialize, T: DeserializeOwned>(
     question: &ConversationTranscriptRequest<C>,
     timeout: Duration,
 ) -> Result<T, CatalogError> {
-    ask(
+    let limit = Limit::total(timeout)?;
+    let (payload, _) = exchange::ask::<CatalogError>(
         config,
-        transcript_request(question)?,
+        &transcript_request(question)?,
+        limit,
         FrameLimits::default().max_frame_bytes,
-        timeout,
-    )
+    )?;
+    decode(payload)
 }
 
 /// Ask one box for a message's images over SSH, within `limits`: one
@@ -194,47 +186,14 @@ pub fn images_over_ssh<T: DeserializeOwned>(
     question: &ConversationImagesRequest,
     limits: &ImagesAnswerLimits,
 ) -> Result<Vec<T>, CatalogError> {
-    let mut transport = send(config, images_request(question)?, limits.first_bytes_within)?;
+    let limit = Limit::total(limits.first_bytes_within)?;
+    let mut transport = exchange::send::<CatalogError>(config, &images_request(question)?, limit)?;
     decode_all(read_answers_moving(
         &mut transport.reader,
         limits.document_bytes,
         limits.documents,
         limits.idle,
     )?)
-}
-
-fn ask<T: DeserializeOwned>(
-    config: SshExecConfig,
-    encoded: Vec<u8>,
-    maximum: usize,
-    timeout: Duration,
-) -> Result<T, CatalogError> {
-    let mut transport = send(config, encoded, timeout)?;
-    decode(read_answer(&mut transport.reader, maximum)?)
-}
-
-/// Dial and send one request document; the reader's deadline is `timeout`
-/// from now.
-fn send(
-    mut config: SshExecConfig,
-    encoded: Vec<u8>,
-    timeout: Duration,
-) -> Result<SshTransportHalves, CatalogError> {
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| CatalogError::Request("conversation request timeout overflowed".into()))?;
-    config.connect_timeout = config.connect_timeout.min(timeout);
-    let mut transport = SshExecDialer::open_halves(config).map_err(CatalogError::Ssh)?;
-    transport
-        .writer
-        .write_frame_before(&encoded, Some(deadline))
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport
-        .writer
-        .close_write()
-        .map_err(|error| CatalogError::Request(error.to_string()))?;
-    transport.reader.set_absolute_deadline(Some(deadline));
-    Ok(transport)
 }
 
 #[cfg(test)]

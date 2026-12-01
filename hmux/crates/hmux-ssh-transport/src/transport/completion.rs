@@ -19,7 +19,7 @@ impl SshFrameReader {
 
 #[cfg(test)]
 mod tests {
-    use crate::catalog::read_answer;
+    use crate::catalog::response::read_answer;
     use crate::channel::ChannelEvent;
     use crate::harness::{Harness, codec};
     use hmux_session_protocol::transport::{FrameReader, TransportInterrupt};

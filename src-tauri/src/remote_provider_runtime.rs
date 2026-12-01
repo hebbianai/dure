@@ -852,7 +852,11 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         let home = temporary.path().join("Dure's home");
         let runtime = crate::remote_hmux_install::RemoteHmuxRuntimeLocation::fixture(
             home.to_str().unwrap(),
-            &format!("{}/.local/bin/hmux-runtime", home.display()),
+            &format!(
+                "{}/{}",
+                home.display(),
+                hmux_client::gateway_invocation::RUNTIME_HOME_PATH
+            ),
         );
         let plan = claude_publication_plan(&runtime, serde_json::Map::new()).unwrap();
         // Materialize the remote plan in a disposable direct-exec fixture.

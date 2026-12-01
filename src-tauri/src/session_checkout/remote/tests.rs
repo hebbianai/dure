@@ -84,8 +84,9 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
         fixture.checkout.rsplit_once('/').unwrap().0
     );
     let executable = format!(
-        "{}/.local/bin/hmux-runtime",
-        closed.context.user_home.display()
+        "{}/{}",
+        closed.context.user_home.display(),
+        hmux_client::gateway_invocation::RUNTIME_HOME_PATH
     );
     let install = format!(
         "set -eu; mkdir -p -- {directory}; printf '%s\\n' '#!/bin/sh' {body} > {executable}; chmod 700 -- {executable}",
