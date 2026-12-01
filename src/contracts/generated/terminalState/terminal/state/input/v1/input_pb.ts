@@ -819,13 +819,16 @@ export const AttentionResponseInputIntentSchema: GenMessage<AttentionResponseInp
  * prompt (`held_prompts.draft` beside a running agent): submit it with one
  * Enter, or erase it with one Backspace per character the Host counted.
  * Each key is encoded from the terminal's current keyboard mode and written
- * as one serialized PTY transaction. The Host admits it only while the
- * draft is still the one `expected_draft_revision` names, so a decision
- * made on a stale view can neither submit nor erase other text, and a
- * submit only while no dialog, question or approval holds the keys.
- * Otherwise it refuses with INPUT_REFUSAL_REASON_DRAFT_CHANGED and nothing
- * written. Only a Host that selected terminal_draft_resolution_input_v1
- * accepts it; it is person input, never an automated sender's.
+ * as one serialized PTY transaction. The Host offers, and admits, only a
+ * draft it counted in full, with no key it does not follow since the last
+ * counted edit (Escape, Ctrl+C), something to show, no trailing backslash
+ * (where Enter would insert a newline) and a bounded length. It admits a
+ * decision only while the draft is still the one `expected_draft_revision`
+ * names, unique within the Host (the record's terminal epoch fences other
+ * Hosts), and no dialog, question or approval holds the keys. Otherwise it
+ * refuses with INPUT_REFUSAL_REASON_DRAFT_CHANGED and nothing written. Only
+ * a Host that selected terminal_draft_resolution_input_v1 accepts it; it is
+ * person input, never an automated sender's.
  *
  * @generated from message terminal.state.input.v1.DraftResolutionInputIntent
  */
@@ -955,9 +958,10 @@ export enum InputRefusalReason {
 
 	/**
 	 * A draft resolution named a draft revision that is no longer the
-	 * current one, the Host no longer counts every character of the draft, or
-	 * a dialog, question or approval now holds the keys. Nothing was written;
-	 * the person decides again on the current draft.
+	 * current one, the draft is no longer one the Host offers (see
+	 * DraftResolutionInputIntent), or a dialog, question or approval now holds
+	 * the keys. Nothing was written; the person decides again on the current
+	 * draft, or in the terminal.
 	 *
 	 * @generated from enum value: INPUT_REFUSAL_REASON_DRAFT_CHANGED = 10;
 	 */

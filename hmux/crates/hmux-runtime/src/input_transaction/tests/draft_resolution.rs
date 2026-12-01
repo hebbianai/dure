@@ -229,3 +229,89 @@ fn a_decision_requires_its_negotiated_capability() {
         Err(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY)
     );
 }
+
+/// What the Host publishes beside the held message for the text typed as
+/// legacy bytes: the draft, when it offers one.
+fn published_draft(bytes: &[u8]) -> (SessionHost, SubmitScanner, Option<u64>) {
+    let mut host = ready_host(false);
+    let mut scanner = SubmitScanner::default();
+    type_bytes(&mut host, &mut scanner, bytes, &mut Vec::new());
+    let held = host
+        .hold_agent_prompt(&fence(), AgentPromptKey::of(b"Dure inbox message: 0123"))
+        .unwrap()
+        .expect("the held message is published")
+        .held_prompts
+        .expect("the held count is published");
+    (host, scanner, held.draft.map(|draft| draft.revision))
+}
+
+#[test]
+fn a_key_that_inserts_nothing_retires_the_draft_until_the_person_edits() {
+    // Ctrl+C, Escape (a vim-mode line editor's normal mode, where Backspace
+    // only moves the cursor) and Delete, each its own legacy frame.
+    for key in [b"\x03".as_slice(), b"\x1b", b"\x1b[3~"] {
+        let (mut host, mut scanner, revision) = held_behind(b"ship it");
+        let mut writes = Vec::new();
+        type_bytes(&mut host, &mut scanner, key, &mut writes);
+        for resolution in [DraftResolution::Clear, DraftResolution::Submit] {
+            let refused = decide(
+                &mut host,
+                &mut scanner,
+                &decision(revision, resolution),
+                &mut writes,
+            );
+            assert_eq!(
+                refused.outcome,
+                InputTransactionOutcome::NotWritten(OperationReceiptReason::DraftChanged),
+                "{key:?} {}",
+                resolution.as_str_name()
+            );
+        }
+        assert_eq!(writes, vec![key.to_vec()], "nothing after the key");
+        assert!(host.has_unsubmitted_controller_draft(&fence()).unwrap());
+
+        // Typing again offers the edited draft under a new revision.
+        let edited = write(
+            &mut host,
+            &mut scanner,
+            PtyInput::Bytes(b"!"),
+            ControllerInputEffect::DraftCapable,
+            InputAdmission::Ordinary,
+            &mut writes,
+        );
+        let draft = edited
+            .runtime_state
+            .and_then(|state| state.held_prompts)
+            .and_then(|held| held.draft)
+            .expect("an edit offers the draft again");
+        assert_eq!(draft.preview, "ship it!");
+        assert_ne!(draft.revision, revision);
+    }
+}
+
+#[test]
+fn a_draft_send_would_not_submit_or_clear_would_not_bound_is_not_offered() {
+    let (mut host, mut scanner, revision) = published_draft(b"on the next line \\");
+    assert_eq!(revision, None, "backslash and Enter insert a newline");
+    let mut writes = Vec::new();
+    let refused = decide(
+        &mut host,
+        &mut scanner,
+        &decision(1, DraftResolution::Submit),
+        &mut writes,
+    );
+    assert_eq!(
+        refused.outcome,
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::DraftChanged)
+    );
+    assert!(writes.is_empty());
+
+    let limit = hmux_host::terminal_replay::MAX_RESOLVABLE_DRAFT_CHARS;
+    let (_, _, revision) = published_draft("x".repeat(limit + 1).as_bytes());
+    assert_eq!(
+        revision, None,
+        "past the bound, Clear would be a huge write"
+    );
+    let (_, _, revision) = published_draft("x".repeat(limit).as_bytes());
+    assert!(revision.is_some());
+}

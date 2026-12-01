@@ -538,8 +538,9 @@ impl TerminalReplay {
     /// (`draft_resolution_admitted`).
     fn replace_controller_draft(&mut self, draft: ControllerDraft) {
         if draft != self.unsubmitted_controller_draft {
-            self.draft_revision = self.draft_revision.wrapping_add(1).max(1);
+            self.draft_revision = super::draft_resolution::next_draft_revision();
             self.unsubmitted_controller_draft = draft;
+            self.draft_unfollowed_key = false;
         }
     }
 
@@ -659,6 +660,7 @@ impl TerminalReplay {
         &mut self,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.record_controller_write();
+        self.record_unfollowed_draft_key();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
                 && state.lifecycle == AgentRuntimeLifecycle::Running

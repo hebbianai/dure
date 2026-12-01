@@ -45,9 +45,15 @@ pub(crate) enum DraftFold {
     /// Apply this one edit, whatever bytes the terminal encoded the key as.
     Edit(ControllerDraftEdit),
     /// Record an interrupt request if the provider reports a working turn,
-    /// and consume fresh-prompt authority; no draft changes.
+    /// and consume fresh-prompt authority; the draft keeps its count but a
+    /// line editor may have acted on the key, so Dure stops offering to
+    /// resolve it until the next counted edit.
     InterruptRequest,
-    /// Consume fresh-prompt authority only.
+    /// A key that inserts nothing, such as Ctrl+C or Delete: consume
+    /// fresh-prompt authority, and stop offering to resolve the draft until
+    /// the next counted edit, as for Escape.
+    NonInsertingKey,
+    /// Consume fresh-prompt authority only: terminal control traffic.
     WriteOnly,
 }
 
@@ -63,7 +69,9 @@ impl ControllerInputEffect {
             #[cfg(feature = "terminal-state-stream")]
             Self::RequestsInterrupt => DraftFold::InterruptRequest,
             #[cfg(feature = "terminal-state-stream")]
-            Self::NonInsertingKey | Self::ControlOnly => DraftFold::WriteOnly,
+            Self::NonInsertingKey => DraftFold::NonInsertingKey,
+            #[cfg(feature = "terminal-state-stream")]
+            Self::ControlOnly => DraftFold::WriteOnly,
         }
     }
 
@@ -351,7 +359,7 @@ mod tests {
         );
         assert_eq!(
             ControllerInputEffect::NonInsertingKey.draft_fold(),
-            DraftFold::WriteOnly
+            DraftFold::NonInsertingKey
         );
         assert_eq!(
             ControllerInputEffect::RequestsInterrupt.draft_fold(),
