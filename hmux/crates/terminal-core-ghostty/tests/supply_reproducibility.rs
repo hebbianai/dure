@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use terminal_core_ghostty_proof::supply::{StagedSupply, run_cli};
+use terminal_core_ghostty::supply::{StagedSupply, run_cli};
 
 const TARGETS: &[&str] = &["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 

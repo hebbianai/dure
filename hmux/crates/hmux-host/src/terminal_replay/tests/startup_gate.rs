@@ -533,7 +533,7 @@ fn a_sign_in_a_person_ran_holds_senders_until_its_confirmation_closes() {
         // `/login` and Enter.
         replay
             .record_controller_draft_edit(
-                ControllerDraftEdit::Inserted(6),
+                ControllerDraftEdit::inserted("xxxxxx"),
                 ProgramStatusRead::Settled,
             )
             .unwrap();
@@ -654,7 +654,7 @@ fn a_sign_in_confirmation_holds_senders_through_background_work() {
         // `/login` and Enter, then its success.
         replay
             .record_controller_draft_edit(
-                ControllerDraftEdit::Inserted(6),
+                ControllerDraftEdit::inserted("xxxxxx"),
                 ProgramStatusRead::Settled,
             )
             .unwrap();

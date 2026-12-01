@@ -1,3 +1,6 @@
+//! Repaint normalization shared by the terminal core that writes repaints and
+//! the clients that read repaints from Hosts started before it was applied.
+
 const CLEAR_ALL_TAB_STOPS: &[u8] = b"\x1b[3g";
 
 /// Returns the cursor to column one after a repaint's tab-stop restoration.

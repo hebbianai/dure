@@ -127,7 +127,10 @@ fn input_while_working_waits_for_the_persons_draft_and_unread_submit() {
     program_reports(&mut replay, "working");
 
     replay
-        .record_controller_draft_edit(ControllerDraftEdit::Inserted(3), ProgramStatusRead::Settled)
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxx"),
+            ProgramStatusRead::Settled,
+        )
         .unwrap();
     assert_eq!(
         replay.agent_prompt_admission(&target),
@@ -336,7 +339,7 @@ fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_r
         let (mut typed, target) = start();
         typed
             .record_controller_draft_edit(
-                ControllerDraftEdit::Inserted(1),
+                ControllerDraftEdit::inserted("x"),
                 ProgramStatusRead::Settled,
             )
             .unwrap();

@@ -5,13 +5,13 @@ use super::{
     DiscoveryError, DiscoveryKey, DiscoveryManifest, ExitedManifest, ManifestGeneration,
     ManifestLimits, ReadyManifest, SessionLookupKey, StartingManifest,
 };
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 use super::{
     PRESENTATION_CHECKPOINT_MAX_BYTES, PresentationCheckpoint, PresentationCheckpointHandoff,
     PresentationCheckpointSource,
 };
 use fs2::FileExt;
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 use super::ColdHistoryStorage;
-#[cfg(feature = "ghostty-core-proof")]
+#[cfg(feature = "ghostty-core")]
 use crate::terminal_replay::{TerminalReplay, TerminalReplayLimits};
 
 mod creation_admission;
@@ -29,11 +29,11 @@ mod retired_manifest_store;
 use super::registration_capacity::{self, DiscoveryRegistrationCapacity};
 
 const MANIFEST_FILE_NAME: &str = "manifest.json";
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 const PRESENTATION_CHECKPOINT_FILE_NAME: &str = "presentation.json";
 #[cfg(feature = "local-runtime")]
 pub(super) const PRESENTATION_HANDOFF_FILE_PREFIX: &str = "presentation-handoff-";
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 const PRESENTATION_HANDOFF_MAX_BYTES: usize = PRESENTATION_CHECKPOINT_MAX_BYTES;
 const LIFETIME_LOCK_FILE_NAME: &str = "lifetime.lock";
 const RETIRED_DIRECTORY_NAME: &str = "retired";
@@ -41,7 +41,7 @@ const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
 const MAX_CURRENT_MANIFEST_OPEN_ATTEMPTS: usize = 3;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 trait PresentationCheckpointIo {
     fn write_all(
         &mut self,
@@ -58,10 +58,10 @@ trait PresentationCheckpointIo {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 struct SystemPresentationCheckpointIo;
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresentationCheckpointWritePhase {
     Validation,
@@ -72,14 +72,14 @@ pub enum PresentationCheckpointWritePhase {
     DirectorySync,
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 #[derive(Debug)]
 pub struct PresentationCheckpointWriteError {
     phase: PresentationCheckpointWritePhase,
     source: DiscoveryError,
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl PresentationCheckpointWriteError {
     fn new(phase: PresentationCheckpointWritePhase, source: DiscoveryError) -> Self {
         Self { phase, source }
@@ -101,7 +101,7 @@ impl PresentationCheckpointWriteError {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl std::fmt::Display for PresentationCheckpointWriteError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -112,14 +112,14 @@ impl std::fmt::Display for PresentationCheckpointWriteError {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl std::error::Error for PresentationCheckpointWriteError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.source)
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 impl PresentationCheckpointIo for SystemPresentationCheckpointIo {
     fn write_all(
         &mut self,
@@ -393,7 +393,7 @@ impl SessionDiscovery {
         self.path.join(MANIFEST_FILE_NAME)
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     pub(crate) fn cold_history_storage(
         &self,
         lock: Arc<LifetimeLock>,
@@ -402,7 +402,7 @@ impl SessionDiscovery {
         ColdHistoryStorage::open(self.root_path.clone(), lock)
     }
 
-    #[cfg(feature = "local-runtime")]
+    #[cfg(feature = "session-host")]
     pub fn write_presentation_checkpoint(
         &self,
         lock: &LifetimeLock,
@@ -412,7 +412,7 @@ impl SessionDiscovery {
             .map_err(PresentationCheckpointWriteError::into_discovery_error)
     }
 
-    #[cfg(feature = "local-runtime")]
+    #[cfg(feature = "session-host")]
     pub fn write_presentation_checkpoint_detailed(
         &self,
         lock: &LifetimeLock,
@@ -425,7 +425,7 @@ impl SessionDiscovery {
         )
     }
 
-    #[cfg(feature = "local-runtime")]
+    #[cfg(feature = "session-host")]
     fn write_presentation_checkpoint_with_io(
         &self,
         lock: &LifetimeLock,
@@ -545,7 +545,7 @@ impl SessionDiscovery {
         write_result
     }
 
-    #[cfg(feature = "local-runtime")]
+    #[cfg(feature = "session-host")]
     pub fn read_presentation_checkpoint(
         &self,
         source: &PresentationCheckpointSource,
@@ -596,7 +596,7 @@ impl SessionDiscovery {
     /// Persist an immutable, exact presentation input while the source
     /// generation is still Ready. The managed-rehost source lock serializes
     /// callers; the Host lifetime lock remains owned by the live source.
-    #[cfg(feature = "local-runtime")]
+    #[cfg(feature = "session-host")]
     pub fn write_presentation_handoff(
         &self,
         source: &PresentationCheckpointSource,
@@ -663,7 +663,7 @@ impl SessionDiscovery {
         result.map(|()| handoff)
     }
 
-    #[cfg(feature = "ghostty-core-proof")]
+    #[cfg(feature = "ghostty-core")]
     pub fn write_rehost_presentation_handoff(
         &self,
         source: &PresentationCheckpointSource,
@@ -695,7 +695,7 @@ impl SessionDiscovery {
         Ok(handoff)
     }
 
-    #[cfg(feature = "local-runtime")]
+    #[cfg(feature = "session-host")]
     pub fn read_presentation_handoff(
         &self,
         source: &PresentationCheckpointSource,
@@ -760,7 +760,7 @@ impl SessionDiscovery {
     /// itself exactly stopped. Removing the durable reference lets ordinary
     /// reference-aware cold GC reclaim an abandoned target archive; it never
     /// mutates the still-live source checkpoint or archive.
-    #[cfg(feature = "local-runtime")]
+    #[cfg(feature = "session-host")]
     pub fn remove_presentation_handoff(
         &self,
         source: &PresentationCheckpointSource,
@@ -1093,7 +1093,7 @@ impl SessionDiscovery {
     }
 }
 
-#[cfg(feature = "local-runtime")]
+#[cfg(feature = "session-host")]
 fn presentation_handoff_source_identity(
     source: &PresentationCheckpointSource,
 ) -> Result<String, DiscoveryError> {

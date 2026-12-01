@@ -5568,6 +5568,7 @@ fn existing_conversation_agent_prompt_names_an_unsubmitted_person_draft() {
         .as_ref()
         .unwrap()
         .held_prompts
+        .clone()
         .expect("the Host publishes the message the draft holds");
     assert_eq!(held.count, 1, "a retried message counts once");
     observer.detach().unwrap();

@@ -78,6 +78,8 @@ export function installRemoteBackendFixture(
     ],
     deadlineMs = FUNCTIONAL_DEADLINE_MS,
     results = {},
+    // operation -> { code, message }: the backend refuses that operation.
+    errors = {},
     unreachableHosts = [],
   } = {},
 ) {
@@ -98,6 +100,7 @@ if (process.env.DURE_SESSION_REQUEST_LOG) {
   appendFileSync(process.env.DURE_SESSION_REQUEST_LOG, JSON.stringify(request) + "\\n");
 }
 const results = ${JSON.stringify(results)};
+const errors = ${JSON.stringify(errors)};
 const result = Object.hasOwn(results, request.operation) ? results[request.operation] : request.operation === "sessions.list"
   ? { schemaVersion: 1, complete: true, sessions: ${JSON.stringify(payload)} }
   : request.operation === "sessions.show"
@@ -109,10 +112,11 @@ const result = Object.hasOwn(results, request.operation) ? results[request.opera
         sequenceThrough: "12",
         lines: ["remote managed screen"]
       };
+const refused = Object.hasOwn(errors, request.operation);
 process.stdout.write(JSON.stringify({
   schemaVersion: 1,
   apiVersion: "dure.backend-transport/v1",
-  kind: "dure.backend.response",
+  kind: refused ? "dure.backend.error" : "dure.backend.response",
   requestId: request.requestId,
   backend: {
     id: "remote-backend",
@@ -121,7 +125,7 @@ process.stdout.write(JSON.stringify({
     capabilities: ${JSON.stringify(capabilities)},
     observedAtMs: Date.now(),
   },
-  result,
+  ...(refused ? { error: errors[request.operation] } : { result }),
 }));
 `,
   );

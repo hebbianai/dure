@@ -15,6 +15,7 @@ import {
 } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupCompensationRuntime";
 import { bindingForAgent } from "@/lib/terminal/terminalBinding";
 import { subscribeDockviewRegistration } from "@/lib/workspace/dock/dockviewRegistration";
+import { usePaneTitleOverrides } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -75,6 +76,7 @@ let presentationCache:
       layouts: ReturnType<typeof useStore.getState>["layouts"];
       agents: ReturnType<typeof useStore.getState>["agents"];
       projects: ReturnType<typeof useStore.getState>["projects"];
+      paneTitles: ReturnType<typeof usePaneTitleOverrides.getState>["overrides"];
       value: ReturnType<typeof buildDureClientPresentation>;
     }
   | undefined;
@@ -83,24 +85,34 @@ function clientPresentation(
   state: ReturnType<typeof useStore.getState>,
   agents: readonly RegistryAgent[],
 ) {
+  const paneTitles = usePaneTitleOverrides.getState().overrides;
   if (
     presentationCache?.spaces === state.spaces &&
     presentationCache.layouts === state.layouts &&
     presentationCache.agents === state.agents &&
-    presentationCache.projects === state.projects
+    presentationCache.projects === state.projects &&
+    presentationCache.paneTitles === paneTitles
   ) {
     return presentationCache.value;
   }
+  const bindings = new Map(agents.map((agent) => [agent.id, agent.runtimeBinding]));
   const value = buildDureClientPresentation({
     spaces: state.spaces,
     layouts: state.layouts,
-    agents,
+    // The Agent's own facts title its panes; the binding is the one this
+    // registry publishes for it.
+    agents: state.agents.map((agent) => ({
+      ...agent,
+      runtimeBinding: bindings.get(agent.id),
+    })),
+    paneTitles,
   });
   presentationCache = {
     spaces: state.spaces,
     layouts: state.layouts,
     agents: state.agents,
     projects: state.projects,
+    paneTitles,
     value,
   };
   return value;
@@ -269,10 +281,14 @@ export function startRegistrySync() {
 			flush();
 		}
 	});
+	const stopPaneTitles = usePaneTitleOverrides.subscribe((state, previous) => {
+		if (state.overrides !== previous.overrides) flush();
+	});
   return () => {
     stopped = true;
     stopCensus();
 		stopDockviewRegistration();
     unsubscribe();
+		stopPaneTitles();
   };
 }

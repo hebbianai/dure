@@ -37,7 +37,7 @@ impl Dimensions for TerminalSize {
     }
 }
 
-/// Same bound the proof core uses for its reply buffer, so both terminal cores
+/// Same bound the Ghostty core uses for its reply buffer, so both terminal cores
 /// report overflow at the same point.
 const PTY_REPLY_CAPACITY: usize = 64 * 1024;
 

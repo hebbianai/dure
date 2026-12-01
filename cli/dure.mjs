@@ -33,6 +33,7 @@ import {
 } from "./lib/orchestration-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
+  cliPackageVersion,
   createDiagnosticReport,
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
@@ -1706,22 +1707,12 @@ async function sessionQueryContext(opts, loadSessionClientProjection) {
 }
 
 async function emitSessionQuery(action, sessionId, opts) {
-  const {
-    collectAliveSessionQuery,
-    collectSessionQuery,
-    formatSessionQuery,
-    loadSessionClientProjection,
-    sessionQueryExitCode,
-    withRecoveryWaits,
-  } = await import("./lib/session-query.mjs");
+  const { formatSessionQuery, loadSessionClientProjection, sessionQueryExitCode } =
+    await import("./lib/session-query.mjs");
   const { registry, backend } = await sessionQueryContext(
     opts,
     loadSessionClientProjection,
   );
-  // A Hmux listing of this machine reads the managed local backend's waits
-  // as its catalog records it, so listing still never starts a service.
-  const { recordedManagedLocalProfile } = await import("./lib/local-backend.mjs");
-  const localProfile = backend ? null : recordedManagedLocalProfile();
   const query = {
     action,
     hmuxCommand: hmuxCommand(),
@@ -1735,12 +1726,12 @@ async function emitSessionQuery(action, sessionId, opts) {
       opts.probeBudgetMs === undefined ? undefined : Number(opts.probeBudgetMs),
     backend,
   };
-  // --alive (only alive sessions) filters every page of the census; each
-  // backend's recovery waits are read once for its whole listing.
-  const collect = withRecoveryWaits(
-    action === "list" && opts.alive ? collectAliveSessionQuery : collectSessionQuery,
-    { localBackend: localProfile && { profile: localProfile, transportOptions: {} } },
-  );
+  const { sessionQueryCollector } = await import("./lib/session-query-collector.mjs");
+  const collect = sessionQueryCollector({
+    alive: action === "list" && opts.alive,
+    backend,
+    clientVersion: cliPackageVersion(CLI_SCRIPT_PATH),
+  });
   const allBackends = opts.allBackends
     ? await import("./lib/session-query-all-backends.mjs")
     : null;
@@ -3519,6 +3510,7 @@ async function cmdEnvironmentDoctor(opts) {
       global: true,
     }),
   );
+  const { backendReleaseDependency } = await import("./lib/backend-release.mjs");
   const report = {
     schemaVersion: 1,
     cli: { path: process.argv[1] ?? null },
@@ -3567,6 +3559,7 @@ async function cmdEnvironmentDoctor(opts) {
         updateCommand: "dure skills update --all --global",
         details: skillDetails,
       },
+      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }),
     ],
   };
   if (opts.json) {
@@ -3592,6 +3585,11 @@ async function cmdEnvironmentDoctor(opts) {
               `${dep.document === null ? "" : ` (${dep.document})`}\n`,
           );
         }
+      }
+    }
+    if (!dep.ok && dep.id === "backend-releases") {
+      for (const detail of dep.details) {
+        if (detail.summary) process.stdout.write(`    ${detail.summary}\n`);
       }
     }
     if (!dep.ok && dep.id === "dure-skills") {

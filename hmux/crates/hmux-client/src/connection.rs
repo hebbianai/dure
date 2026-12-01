@@ -303,6 +303,18 @@ impl ConnectionOptions {
         )
     }
 
+    /// Requests draft resolutions on this writable surface: the person's
+    /// Enter or Backspaces for the unsent draft the Host counted. Older Hosts
+    /// omit the optional selection; a resolution then refuses before writing
+    /// instead of degrading to an unfenced Enter or Backspace.
+    #[cfg(feature = "terminal-state-stream")]
+    #[must_use]
+    pub fn with_terminal_draft_resolution_input(self) -> Self {
+        self.with_writable_surface_capability(
+            hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
+        )
+    }
+
     /// A writable surface plus one optional capability that needs it.
     #[cfg(feature = "terminal-state-stream")]
     fn with_writable_surface_capability(mut self, capability: &'static str) -> Self {
@@ -1369,6 +1381,7 @@ pub struct TerminalInputWriterCapability {
     agent_prompt_while_working: bool,
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
     attention_response_input: bool,
+    draft_resolution_input: bool,
 }
 
 /// Attach-time structured ingress authority. Projection and semantic PTY input
@@ -1666,6 +1679,7 @@ impl TerminalInputWriterCapability {
                 self.draft_guarded_input.missing_capability(keys).is_none()
             }
             InputCapabilityRequirement::AttentionResponse => self.attention_response_input,
+            InputCapabilityRequirement::DraftResolution => self.draft_resolution_input,
         };
         if !available {
             return Err(ClientError::MissingCapability {
@@ -1717,6 +1731,7 @@ enum InputCapabilityRequirement {
     LegacyFreshAgentPrompt,
     DraftGuarded { keys: bool },
     AttentionResponse,
+    DraftResolution,
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -1735,6 +1750,9 @@ impl InputCapabilityRequirement {
             }
             Self::AttentionResponse => {
                 hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY
+            }
+            Self::DraftResolution => {
+                hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY
             }
         }
     }
@@ -1772,6 +1790,9 @@ fn required_input_capability(
         }
         Some(terminal_state_protocol::input_intent::Intent::AttentionResponse(_)) => {
             InputCapabilityRequirement::AttentionResponse
+        }
+        Some(terminal_state_protocol::input_intent::Intent::DraftResolution(_)) => {
+            InputCapabilityRequirement::DraftResolution
         }
         _ => InputCapabilityRequirement::Ordinary,
     };
@@ -2682,6 +2703,11 @@ fn complete_attach(
             &hello_ack.selected_capabilities,
         );
     #[cfg(feature = "terminal-state-stream")]
+    let draft_resolution_input = options.terminal_input == TerminalInputRequest::Full
+        && hmux_runtime_contract::terminal_draft_resolution_input_permitted(
+            &hello_ack.selected_capabilities,
+        );
+    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_projection = options.terminal_viewport_projection;
     #[cfg(feature = "terminal-state-stream")]
     let initial_structured_provider_identity = initial_terminal_state
@@ -2773,6 +2799,7 @@ fn complete_attach(
             agent_prompt_while_working,
             draft_guarded_input,
             attention_response_input,
+            draft_resolution_input,
         });
     Ok(LocalConnection {
         reader,

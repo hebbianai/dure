@@ -125,4 +125,11 @@ dure schedule runs daily-review
 
 SSH 执行使用 `--backend` 指定已配置的后端 ID。选定后端解析项目路径，并需要自己的提供商配置。显式权限覆盖选项见 `dure run --help`，请按任务选择。
 
+## 更新后端
+
+当后端运行的 Dure 版本比你所用的 CLI 旧时，`dure ls` 和 `dure doctor` 会提示并列出两个版本。后端在它自己的主机上更新；在此之前，无论使用它的计算机是什么版本，它都按旧版本运行。
+
+1. 在后端所在主机上更新 Dure。在 Mac 上，[更新应用](/cn/install#更新已有安装)并打开它；应用启动时会把该主机的后端切换到应用自身的版本。在没有应用的主机上，先在那里安装新版 Dure CLI，再在该主机上运行 `dure backend activate`。只安装 CLI 不会替换正在运行的后端。
+2. 在其他通过 SSH 配置文件使用该后端的每台计算机上，用相同的配置 ID 和 SSH 主机再次运行 `dure profiles add <ID> --host <HOST>`。更新后的后端是新的实例，更新前添加的配置在重新添加之前会被拒绝。
+
 结构化消息与决策见[智能体协调](/cn/orchestration)。
