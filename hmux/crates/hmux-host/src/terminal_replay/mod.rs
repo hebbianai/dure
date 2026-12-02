@@ -581,8 +581,9 @@ pub struct TerminalReplay {
     // shows nor resolves the draft until the person edits it again.
     draft_unfollowed_key: bool,
     // Where the draft's line started on the screen, and what the screen
-    // shows of it since the last key: the draft a person may decide about
-    // when the Host could not count it (see `line_reading`).
+    // shows of it once the program drew the last key: the draft a person
+    // may decide about when the Host could not count it (see
+    // `line_reading`).
     line_view: line_reading::LineView,
     // Agent prompts that unsent input refused. Presentation-only: it never
     // admits or refuses anything itself, and the draft above releases it.
@@ -1141,7 +1142,7 @@ impl TerminalReplay {
         self.pending_output_geometry = None;
         self.output_seq = output_seq;
         self.retained.push(delta.clone());
-        let line_changed = self.read_person_line();
+        let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(received_at)?
         } else if line_changed {
@@ -1872,8 +1873,11 @@ impl TerminalReplay {
         if let Some(projection) = self.expire_progress(now)? {
             return Ok(Some(projection));
         }
-        // A dialog the program reports open, or prompts unsent text holds,
-        // is raised once its grace is up.
+        // The person's line read once the program drew the last key, which
+        // may end a draft whose keys put nothing there. A dialog the program
+        // reports open, or prompts unsent text holds, is raised once its
+        // grace is up.
+        self.read_person_line(now);
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }

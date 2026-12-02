@@ -4,7 +4,7 @@ use super::cold_history::{
 };
 use super::composite_viewport_source::HotHistoryViewportSource;
 use super::history_find::{FindScan, FindScanControl};
-use super::line_reading::{CursorRow, RowCell};
+use super::line_reading::RowCell;
 use super::terminal_core::{
     SnapshotRepaint, TerminalCore, TerminalCoreCheckpoint, TerminalCoreCheckpointFormat,
     TerminalCoreEvent, TerminalCoreWrite,
@@ -1363,31 +1363,27 @@ impl TerminalCore for GhosttyCoreAdapter {
         (observation.cursor_row, observation.cursor_column)
     }
 
-    fn cursor_row(&self) -> Result<CursorRow, TerminalReplayError> {
+    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError> {
         let observation = self
             .core
             .observe()
-            .map_err(|error| engine_error("observe cursor", error.0))?;
+            .map_err(|error| engine_error("observe screen rows", error.0))?;
         // Screen rows count from the oldest retained row, as the hot
         // capture's cursor does.
-        let row = observation
+        let screen_row = observation
             .scrollback_rows
-            .checked_add(usize::from(observation.cursor_row))
+            .checked_add(usize::from(row))
             .ok_or(TerminalReplayError::ColdHistoryInvariant)?;
         let projection = self
             .core
-            .track_screen_row(row)
-            .map_err(|error| engine_error("track cursor row", error.0))?
+            .track_screen_row(screen_row)
+            .map_err(|error| engine_error("track screen row", error.0))?
             .project_rows(observation.columns, 1)
-            .map_err(|error| engine_error("project cursor row", error.0))?;
-        Ok(CursorRow {
-            row: observation.cursor_row,
-            column: observation.cursor_column,
-            cells: projection
-                .rows
-                .first()
-                .map_or_else(Vec::new, |row| row.cells.iter().map(row_cell).collect()),
-        })
+            .map_err(|error| engine_error("project screen row", error.0))?;
+        Ok(projection
+            .rows
+            .first()
+            .map_or_else(Vec::new, |row| row.cells.iter().map(row_cell).collect()))
     }
 
     fn repaint(

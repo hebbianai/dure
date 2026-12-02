@@ -4,27 +4,29 @@
 //! on the line it cannot count: Tab or Right accepting the suggestion a line
 //! editor draws after the cursor, a completion, a recalled history entry.
 //! The screen still shows that text. When the line left an empty prompt, the
-//! Host keeps where it started (`LineAnchor`, the cursor at that moment), and
-//! reads the line back from there: the text between the anchor and the
-//! cursor, on the cursor's row, with nothing of the line after the cursor.
-//! Only that reading lets a person send or clear such a draft, and only what
-//! it read is sent or cleared; a line it cannot read that way offers Open.
+//! Host keeps where it started and what surrounded it (`LineAnchor`). Once
+//! the program had time to draw the last key, it reads the line back from
+//! there: the text between the anchor and the cursor, on the anchor's row,
+//! with the prompt marker before it and the row below it as they were, and
+//! nothing of the line after the cursor. Only that reading lets a person
+//! send or clear such a draft, and only what it read is sent or cleared; a
+//! line it cannot read that way offers Open. A line that reads empty holds
+//! nothing: the keys put no text there.
 //!
-//! A suggestion is drawn faint after the cursor. It is not the person's text
-//! until a key accepts it, so a line that shows only a suggestion reads as
-//! empty, and the faint text never counts as text after the cursor.
+//! Suggestions and placeholders are drawn faint after the cursor. They are
+//! not the person's text until a key accepts them, so a line that shows only
+//! faint text reads as empty, and faint text never counts as text after the
+//! cursor.
+use std::time::{Duration, Instant};
 
 use super::DraftText;
 
-/// Where the person's line starts on the screen: the cursor while the Host
-/// knew the line was empty.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct LineAnchor {
-    pub row: u16,
-    pub column: u16,
-}
+/// How long after the last key the Host waits before it reads the line: a
+/// frame the program drew before the key can still arrive after it, and the
+/// program draws the key itself within a few frames.
+pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
 
-/// One cell of the row the cursor stands on, as the person sees it.
+/// One cell of a screen row, as the person sees it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum RowCell {
     /// Nothing drawn, or a space.
@@ -45,12 +47,43 @@ impl RowCell {
     }
 }
 
-/// The cursor and the cells of the row it stands on, one per column.
+/// The cursor, the cells of its row one per column, and the cells of the
+/// row below it, if there is one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CursorRow {
     pub row: u16,
     pub column: u16,
     pub cells: Vec<RowCell>,
+    pub below: Option<Vec<RowCell>>,
+}
+
+/// Where the person's line starts on the screen: the cursor while the Host
+/// knew the line was empty, with what stood left of it (the prompt marker)
+/// and the row below. A later screen shows the same line on that row only
+/// while both are unchanged. A second line pushed into the row, as an input
+/// box pinned to the bottom of the screen does, starts with other cells, and
+/// a line that grew downward changed the row below.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct LineAnchor {
+    row: u16,
+    column: u16,
+    prefix: Vec<RowCell>,
+    below: Option<Vec<RowCell>>,
+}
+
+impl LineAnchor {
+    /// The line that starts at the cursor of `screen`, when something is
+    /// drawn left of the cursor to tell its first row from any other.
+    #[must_use]
+    pub(super) fn at(screen: &CursorRow) -> Option<Self> {
+        let prefix = screen.cells.get(..usize::from(screen.column))?.to_vec();
+        prefix.iter().any(|cell| !cell.is_blank()).then(|| Self {
+            row: screen.row,
+            column: screen.column,
+            prefix,
+            below: screen.below.clone(),
+        })
+    }
 }
 
 impl CursorRow {
@@ -61,10 +94,10 @@ impl CursorRow {
             .unwrap_or_default()
     }
 
-    /// Whether the line editor draws a suggestion after the cursor: faint
-    /// text, and nothing else but blanks after the cursor's own cell, where
-    /// a program may draw its cursor over the suggestion's first character
-    /// in a style of its own. Right or End accepts it.
+    /// Whether the line editor draws faint text after the cursor, as it
+    /// draws a suggestion or a placeholder: nothing else but blanks after the
+    /// cursor's own cell, where a program may draw its cursor over the first
+    /// character in a style of its own. Right may accept a suggestion.
     #[must_use]
     pub(super) fn suggestion_follows_cursor(&self) -> bool {
         let after = self.after_cursor();
@@ -77,17 +110,23 @@ impl CursorRow {
                 .all(|cell| cell.is_blank() || cell.is_faint_text())
     }
 
-    /// The person's line, read from `anchor` to the cursor, when this row
-    /// shows all of it: the cursor stands on the anchor's row at or after
-    /// it and short of its last column, nothing faint stands before the
-    /// cursor, and after the cursor there are only blanks or a suggestion.
-    /// `None` when the row cannot show that, such as a line wrapped onto
-    /// another row or a cursor moved back into the text.
+    /// The person's line, read from `anchor` to the cursor, when this
+    /// screen shows all of it: the cursor stands on the anchor's row, at or
+    /// after it and short of its last column; the prompt marker before the
+    /// anchor and the row below are as they were when the line started;
+    /// nothing faint stands before the cursor; and after the cursor there
+    /// are only blanks or faint text. `None` when the screen cannot show
+    /// that, such as a line of more than one row or a cursor moved back
+    /// into the text.
     #[must_use]
-    pub(super) fn line_from(&self, anchor: LineAnchor) -> Option<DraftText> {
+    pub(super) fn line_from(&self, anchor: &LineAnchor) -> Option<DraftText> {
         // A cursor in the last column may stand after a character that
         // filled the row, which the row cannot say.
-        if self.row != anchor.row || usize::from(self.column) + 1 >= self.cells.len() {
+        if self.row != anchor.row
+            || usize::from(self.column) + 1 >= self.cells.len()
+            || self.cells.get(..usize::from(anchor.column)) != Some(anchor.prefix.as_slice())
+            || self.below != anchor.below
+        {
             return None;
         }
         let before = self
@@ -116,21 +155,23 @@ impl CursorRow {
     }
 }
 
-/// What the Host sees of the person's unsent line: where it starts, and the
-/// text read there since the last key reached it.
+/// What the Host sees of the person's unsent line: where it starts, when
+/// the last key reached it, and the text read there once the program had
+/// `LINE_SETTLE` to draw that key.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct LineView {
     anchor: Option<LineAnchor>,
+    last_key: Option<Instant>,
     reading: Option<DraftText>,
 }
 
 impl LineView {
-    /// The line left an empty prompt with the cursor at `anchor`, or where
-    /// the Host cannot tell (a dialog takes the keys).
+    /// The line left an empty prompt at `anchor`, or where the Host cannot
+    /// tell (a dialog takes the keys, or nothing marks the line's start).
     pub(super) fn start(&mut self, anchor: Option<LineAnchor>) {
         *self = Self {
             anchor,
-            reading: None,
+            ..Self::default()
         };
     }
 
@@ -139,21 +180,40 @@ impl LineView {
         *self = Self::default();
     }
 
-    /// Forgets what was read, as when a key reached the line that the
-    /// screen may not show yet. Returns whether there was a reading.
+    /// A key reached the line at `now`. The screen may not show it yet, so
+    /// what was read before no longer stands. Returns whether there was a
+    /// reading.
+    pub(super) fn key_reached_line(&mut self, now: Instant) -> bool {
+        self.last_key = Some(now);
+        self.forget_reading()
+    }
+
+    /// Forgets what was read. Returns whether there was a reading.
     pub(super) fn forget_reading(&mut self) -> bool {
         self.reading.take().is_some()
     }
 
-    #[must_use]
-    pub(super) fn anchor(&self) -> Option<LineAnchor> {
-        self.anchor
+    #[cfg(test)]
+    pub(super) fn anchor(&self) -> Option<&LineAnchor> {
+        self.anchor.as_ref()
     }
 
-    /// Reads the line from `row`, output that arrived after the last key.
-    /// Returns whether the reading changed.
+    /// Whether the line may be read at `now`: its start is known and the
+    /// program had `LINE_SETTLE` to draw the last key.
+    #[must_use]
+    pub(super) fn settled(&self, now: Instant) -> bool {
+        self.anchor.is_some()
+            && self
+                .last_key
+                .is_some_and(|key| now.saturating_duration_since(key) >= LINE_SETTLE)
+    }
+
+    /// Reads the line from `row`. Returns whether the reading changed.
     pub(super) fn read(&mut self, row: &CursorRow) -> bool {
-        let reading = self.anchor.and_then(|anchor| row.line_from(anchor));
+        let reading = self
+            .anchor
+            .as_ref()
+            .and_then(|anchor| row.line_from(anchor));
         if reading == self.reading {
             return false;
         }
@@ -161,8 +221,8 @@ impl LineView {
         true
     }
 
-    /// The text the line showed after the last key reached it, if the Host
-    /// could read it.
+    /// The text the line showed once the program had drawn the last key, if
+    /// the Host could read it.
     #[must_use]
     pub(super) fn reading(&self) -> Option<&DraftText> {
         self.reading.as_ref()
@@ -173,10 +233,10 @@ impl LineView {
 mod tests {
     use super::*;
 
-    /// A row of `width` columns from `drawn`, where `~` marks faint text and
-    /// `|` the cursor: `"> |~run tests"` is a prompt, the cursor, and a
+    /// One row of `width` columns from `drawn`, where `~` marks faint text
+    /// and `|` the cursor: `"> |~run tests"` is a prompt, the cursor, and a
     /// faint suggestion after it.
-    fn row(drawn: &str, width: usize) -> CursorRow {
+    fn cells(drawn: &str, width: usize) -> (Vec<RowCell>, Option<usize>) {
         let mut cells = Vec::new();
         let mut cursor = None;
         let mut faint = false;
@@ -199,33 +259,46 @@ mod tests {
             }
         }
         cells.resize(width, RowCell::Blank);
+        (cells, cursor)
+    }
+
+    /// The cursor's row `drawn` on row 4, above a blank row.
+    fn row(drawn: &str, width: usize) -> CursorRow {
+        let (cells, cursor) = cells(drawn, width);
         CursorRow {
             row: 4,
             column: u16::try_from(cursor.expect("a cursor")).unwrap(),
             cells,
+            below: Some(vec![RowCell::Blank; width]),
         }
     }
 
-    const ANCHOR: LineAnchor = LineAnchor { row: 4, column: 2 };
+    /// The line that started after `> ` on an empty row 4.
+    fn anchor() -> LineAnchor {
+        LineAnchor::at(&row("> |", 40)).expect("a prompt marks the start")
+    }
 
     fn read(drawn: &str) -> Option<String> {
-        row(drawn, 40).line_from(ANCHOR).map(|text| text.preview())
+        row(drawn, 40)
+            .line_from(&anchor())
+            .map(|text| text.preview())
     }
 
     #[test]
-    fn a_suggestion_alone_reads_as_an_empty_line() {
+    fn faint_text_alone_reads_as_an_empty_line() {
         let shown = row("> |~run the release checks", 40);
         assert!(shown.suggestion_follows_cursor());
         assert_eq!(read("> |~run the release checks"), Some(String::new()));
-        // A program may draw its own cursor over the suggestion's first
-        // character, not faint.
+        assert_eq!(read("> |~Try \"fix the flaky test\""), Some(String::new()));
+        // A program may draw its own cursor over the first faint character,
+        // not faint.
         let mut drawn = shown.clone();
         drawn.cells[2] = RowCell::Text {
             text: "r".into(),
             faint: false,
         };
         assert!(drawn.suggestion_follows_cursor());
-        assert_eq!(drawn.line_from(ANCHOR).map(|text| text.chars()), Some(0));
+        assert_eq!(drawn.line_from(&anchor()).map(|text| text.chars()), Some(0));
     }
 
     #[test]
@@ -246,51 +319,81 @@ mod tests {
         // The cursor moved back into the text.
         assert_eq!(read("> shi|p"), None);
         assert_eq!(read("> sh|ip"), None);
-        // Faint text before the cursor, or real text after a suggestion.
+        // Faint text before the cursor, or real text after faint text.
         assert_eq!(read("> ~run| tests"), None);
         let mut mixed = row("> |~run tests", 40);
         mixed.cells[12] = RowCell::Text {
             text: "x".into(),
             faint: false,
         };
-        assert_eq!(mixed.line_from(ANCHOR), None);
+        assert_eq!(mixed.line_from(&anchor()), None);
         // Another row, or a cursor before the anchor.
-        let mut wrapped = row("> run|", 40);
-        wrapped.row = 5;
-        assert_eq!(wrapped.line_from(ANCHOR), None);
+        let mut moved = row("> run|", 40);
+        moved.row = 5;
+        assert_eq!(moved.line_from(&anchor()), None);
         assert_eq!(read(">| run"), None);
         // A cursor in the last column, after a full row or on its last
         // character.
         let full = row(&format!("> {}|", "x".repeat(38)), 40);
         assert_eq!(full.column, 40);
-        assert_eq!(full.line_from(ANCHOR), None);
+        assert_eq!(full.line_from(&anchor()), None);
         let last = row(&format!("> {}|", "x".repeat(37)), 40);
         assert_eq!(last.column, 39);
-        assert_eq!(last.line_from(ANCHOR), None);
-        // An anchor inside a wide character.
-        let wide = row("你|", 40);
-        assert_eq!(wide.line_from(LineAnchor { row: 4, column: 1 }), None);
+        assert_eq!(last.line_from(&anchor()), None);
     }
 
     #[test]
-    fn the_view_keeps_only_a_reading_taken_after_the_last_key() {
+    fn a_line_of_more_than_one_row_is_not_read() {
+        // An input box pinned to the bottom grows upward: the second line
+        // takes the first line's row, behind an indent instead of the
+        // prompt marker.
+        assert_eq!(read("  then tag v1|"), None);
+        // A line that grows downward changes the row below its start.
+        let mut first_of_two = row("> run the release checks|", 40);
+        first_of_two.below = Some(cells("  then tag v1", 40).0);
+        assert_eq!(first_of_two.line_from(&anchor()), None);
+    }
+
+    #[test]
+    fn a_start_nothing_marks_is_never_anchored() {
+        assert_eq!(LineAnchor::at(&row("|", 40)), None);
+        assert_eq!(LineAnchor::at(&row("   |", 40)), None);
+        // Nor one inside a wide character.
+        let wide = LineAnchor::at(&row("你|", 40)).unwrap();
+        let mut inside = row("你|", 40);
+        inside.column = 1;
+        let inside = LineAnchor::at(&inside).unwrap();
+        assert_eq!(row("你x|", 40).line_from(&inside), None);
+        assert_eq!(
+            row("你x|", 40).line_from(&wide).map(|text| text.preview()),
+            Some("x".into())
+        );
+    }
+
+    #[test]
+    fn the_view_reads_only_once_the_last_key_settled() {
+        let start = Instant::now();
         let mut view = LineView::default();
-        view.start(Some(ANCHOR));
-        assert_eq!(view.anchor(), Some(ANCHOR));
+        view.start(Some(anchor()));
+        assert!(!view.settled(start), "no key yet");
+        assert!(!view.key_reached_line(start));
+        assert!(!view.settled(start + LINE_SETTLE / 2));
+        assert!(view.settled(start + LINE_SETTLE));
         assert!(view.read(&row("> run the release checks|", 40)));
         assert_eq!(
             view.reading().map(DraftText::preview).as_deref(),
             Some("run the release checks")
         );
         assert!(!view.read(&row("> run the release checks|", 40)));
-        assert!(view.forget_reading());
+        assert!(view.key_reached_line(start + LINE_SETTLE));
         assert_eq!(view.reading(), None);
-        assert!(!view.forget_reading());
+        assert!(!view.settled(start + LINE_SETTLE));
 
         // A line started where the Host could not tell is never read.
         view.start(None);
+        view.key_reached_line(start);
+        assert!(!view.settled(start + LINE_SETTLE));
         assert!(!view.read(&row("> run|", 40)));
-        assert_eq!(view.reading(), None);
         view.clear();
         assert_eq!(view, LineView::default());
     }

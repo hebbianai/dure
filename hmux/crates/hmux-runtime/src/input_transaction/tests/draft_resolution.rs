@@ -1,5 +1,6 @@
 use super::*;
 use hmux_host::terminal_replay::AgentPromptKey;
+use std::time::Instant;
 use terminal_state_protocol::{DraftResolution, DraftResolutionInputIntent};
 
 fn write(
@@ -320,6 +321,17 @@ fn a_draft_send_would_not_submit_or_clear_would_not_bound_is_not_offered() {
 /// cursor, and the same line once a key accepted it.
 const SUGGESTION_SHOWN: &[u8] = b"\x1b[H\x1b[2J> \x1b[2mrun the release checks\x1b[0m\x1b[1;3H";
 const SUGGESTION_ACCEPTED: &[u8] = b"\x1b[H\x1b[2J> run the release checks";
+/// An empty prompt with a placeholder drawn just like a suggestion, which no
+/// key accepts.
+const PLACEHOLDER_SHOWN: &[u8] =
+    b"\x1b[H\x1b[2J> \x1b[2mTry \"fix the flaky test\"\x1b[0m\x1b[1;3H";
+
+/// The Host's periodic tick, once the program had time to draw the last
+/// key and the Host reads the line.
+fn settle(host: &mut SessionHost) -> Option<AgentRuntimeStateProjection> {
+    host.expire_agent_runtime_state(&fence(), Instant::now() + Duration::from_secs(2))
+        .unwrap()
+}
 
 fn structured_key(name: &str) -> InputIntent {
     InputIntent {
@@ -334,50 +346,51 @@ fn structured_key(name: &str) -> InputIntent {
     }
 }
 
+/// `key` pressed at a prompt showing `screen`, as a person's ordinary input.
+fn press_over(screen: &[u8], key: PtyInput<'_>) -> (SessionHost, SubmitScanner) {
+    let effect = match &key {
+        PtyInput::Structured(intent) => {
+            ControllerInputEffect::from_non_resize_structured(intent.intent.as_ref().unwrap())
+                .unwrap()
+        }
+        PtyInput::Bytes(_) => ControllerInputEffect::DraftCapable,
+    };
+    let mut host = ready_host(false);
+    let mut scanner = SubmitScanner::default();
+    host.ingest_output(&fence(), screen).unwrap();
+    let pressed = write(
+        &mut host,
+        &mut scanner,
+        key,
+        effect,
+        InputAdmission::Ordinary,
+        &mut Vec::new(),
+    );
+    assert_eq!(pressed.outcome, InputTransactionOutcome::Written);
+    (host, scanner)
+}
+
 #[test]
 fn a_suggestion_accepted_in_the_terminal_is_cleared_as_the_screen_shows_it() {
     let tab = structured_key("Tab");
     let right = structured_key("ArrowRight");
-    let end = structured_key("End");
     let keys = [
         ("typed Tab", PtyInput::Bytes(b"\t")),
         ("typed Right", PtyInput::Bytes(b"\x1b[C")),
         ("typed application-mode Right", PtyInput::Bytes(b"\x1bOC")),
-        ("typed End", PtyInput::Bytes(b"\x1b[F")),
         ("Tab", PtyInput::Structured(&tab)),
         ("ArrowRight", PtyInput::Structured(&right)),
-        ("End", PtyInput::Structured(&end)),
     ];
     for (label, key) in keys {
-        let effect = match &key {
-            PtyInput::Structured(intent) => {
-                ControllerInputEffect::from_non_resize_structured(intent.intent.as_ref().unwrap())
-                    .unwrap()
-            }
-            PtyInput::Bytes(_) => ControllerInputEffect::DraftCapable,
-        };
-        let mut host = ready_host(false);
-        let mut scanner = SubmitScanner::default();
-        host.ingest_output(&fence(), SUGGESTION_SHOWN).unwrap();
-        let pressed = write(
-            &mut host,
-            &mut scanner,
-            key,
-            effect,
-            InputAdmission::Ordinary,
-            &mut Vec::new(),
-        );
-        assert_eq!(pressed.outcome, InputTransactionOutcome::Written, "{label}");
+        let (mut host, mut scanner) = press_over(SUGGESTION_SHOWN, key);
         assert!(
             host.has_unsubmitted_controller_draft(&fence()).unwrap(),
             "{label}: the accepted text holds automation back"
         );
         host.hold_agent_prompt(&fence(), AgentPromptKey::of(b"Dure inbox message: 0123"))
             .unwrap();
-        let revision = host
-            .ingest_output(&fence(), SUGGESTION_ACCEPTED)
-            .unwrap()
-            .agent_runtime_state
+        host.ingest_output(&fence(), SUGGESTION_ACCEPTED).unwrap();
+        let revision = settle(&mut host)
             .and_then(|state| state.held_prompts?.draft)
             .expect("the accepted text is offered once drawn")
             .revision;
@@ -408,12 +421,54 @@ fn a_suggestion_accepted_in_the_terminal_is_cleared_as_the_screen_shows_it() {
 }
 
 #[test]
-fn right_or_end_with_no_suggestion_after_the_cursor_inserts_nothing() {
-    for key in [b"\x1b[C".as_slice(), b"\x1b[F"] {
-        let mut host = ready_host(false);
-        let mut scanner = SubmitScanner::default();
-        host.ingest_output(&fence(), b"\x1b[H\x1b[2J> ").unwrap();
-        type_bytes(&mut host, &mut scanner, key, &mut Vec::new());
-        assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+fn a_key_that_leaves_faint_text_unaccepted_holds_nothing_once_drawn() {
+    // Right over a placeholder, and Tab over one, put nothing on the line:
+    // once the program had time to draw the key, the line reads empty.
+    let tab = structured_key("Tab");
+    let right = structured_key("ArrowRight");
+    let keys = [
+        ("typed Right", PtyInput::Bytes(b"\x1b[C")),
+        ("ArrowRight", PtyInput::Structured(&right)),
+        ("typed Tab", PtyInput::Bytes(b"\t")),
+        ("Tab", PtyInput::Structured(&tab)),
+    ];
+    for (label, key) in keys {
+        let (mut host, _) = press_over(PLACEHOLDER_SHOWN, key);
+        host.hold_agent_prompt(&fence(), AgentPromptKey::of(b"Dure inbox message: 0123"))
+            .unwrap();
+        let settled = settle(&mut host).expect("the release is published");
+        assert_eq!(settled.held_prompts, None, "{label}");
+        assert!(
+            !host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn end_and_right_with_nothing_to_accept_insert_nothing() {
+    let end = structured_key("End");
+    let keys = [
+        // No line editor accepts a suggestion with End.
+        ("typed End", SUGGESTION_SHOWN, PtyInput::Bytes(b"\x1b[F")),
+        (
+            "typed application-mode End",
+            SUGGESTION_SHOWN,
+            PtyInput::Bytes(b"\x1bOF"),
+        ),
+        ("End", SUGGESTION_SHOWN, PtyInput::Structured(&end)),
+        // Nothing faint after the cursor.
+        (
+            "typed Right at a bare prompt",
+            b"\x1b[H\x1b[2J> ".as_slice(),
+            PtyInput::Bytes(b"\x1b[C"),
+        ),
+    ];
+    for (label, screen, key) in keys {
+        let (host, _) = press_over(screen, key);
+        assert!(
+            !host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            "{label}"
+        );
     }
 }

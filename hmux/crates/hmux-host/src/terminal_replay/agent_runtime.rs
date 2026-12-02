@@ -509,11 +509,18 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        let before_empty = self.unsubmitted_controller_draft.is_empty();
         let after = self.unsubmitted_controller_draft.clone().apply(edit);
+        self.change_controller_draft(after);
+        self.key_reached_line();
+    }
+
+    /// Changes the draft estimate and the pending-input fact with it: input
+    /// on an empty line is a pending draft, and a draft back to an empty line
+    /// returns to the wait of the submit it followed, if any.
+    pub(super) fn change_controller_draft(&mut self, after: ControllerDraft) {
+        let before_empty = self.unsubmitted_controller_draft.is_empty();
         let after_empty = after.is_empty();
         self.replace_controller_draft(after);
-        self.key_reached_line();
         self.pending_controller_input = match (self.pending_controller_input, after_empty) {
             (PendingControllerInput::None, false) => PendingControllerInput::Draft {
                 after_unacknowledged_submit: None,

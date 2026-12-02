@@ -21,39 +21,60 @@ const SUGGESTION_ACCEPTED_STATUS: &[u8] =
 const TYPED_ROW: &[u8] = b"\xe2\x9d\xaf\xc2\xa0ship\x1b[0m\x1b[7m \x1b[0m";
 const TYPED_STATUS: &[u8] = b"  \x1b[0m\x1b[38;2;102;102;102m\xe2\x8f\xb8 manual mode on\x1b[0m\
     \x1b[0m\x1b[=5;1u\x1b[28;7H\x1b[>4;2m";
+/// At startup Claude draws a placeholder exactly like a suggestion, which no
+/// key accepts.
+const PLACEHOLDER_ROW: &[u8] =
+    b"\xe2\x9d\xaf\xc2\xa0\x1b[0m\x1b[7mT\x1b[0m\x1b[2mry \"fix lint errors\"\x1b[0m";
+/// Tab accepted the suggestion, Shift+Enter began a second line and the
+/// person typed "then tag v1": the box grew upward, so the second line took
+/// the first line's row behind an indent.
+const TWO_LINES_FIRST_ROW: &[u8] = b"\xe2\x9d\xaf\xc2\xa0run the release checks";
+const TWO_LINES_SECOND_ROW: &[u8] = b"  then tag v1\x1b[0m\x1b[7m \x1b[0m";
+const TWO_LINES_STATUS: &[u8] =
+    b"  \x1b[0m\x1b[38;2;102;102;102m\xe2\x8f\xb8 manual mode on\x1b[0m\
+    \x1b[0m\x1b[=5;1u\x1b[28;14H\x1b[>4;2m";
 const SUGGESTION: &str = "run the release checks";
 const MESSAGE: &[u8] = b"Dure inbox message: 0123";
 const DIALOG_OPEN: &[u8] = b"\x1b]7501;state=blocked:app=claude-code\x07";
 const DIALOG_CLOSED: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 
-/// Claude redraws its whole screen with the input box at the bottom: the
-/// rule above the input, the input row, the rule below and the status row,
-/// which ends by placing the cursor.
-fn input_box(input_row: &[u8], status_row: &[u8]) -> Vec<u8> {
+/// Claude redraws its whole screen with the input box at the bottom of 30
+/// rows: the rule above the input, its rows, the rule below and the status
+/// row, which ends by placing the cursor.
+fn input_box(input_rows: &[&[u8]], status_row: &[u8]) -> Vec<u8> {
     let rule = format!("\x1b[0m\x1b[38;2;138;138;138m{}\x1b[0m", "─".repeat(100));
-    [
-        b"\x1b[?1049h\x1b[H\x1b[2J\x1b[27;1H".as_slice(),
-        rule.as_bytes(),
-        b"\r\n",
-        input_row,
-        b"\r\n",
-        rule.as_bytes(),
-        b"\r\n",
-        status_row,
-    ]
-    .concat()
+    let top = 28 - input_rows.len();
+    let mut screen = format!("\x1b[?1049h\x1b[H\x1b[2J\x1b[{top};1H{rule}").into_bytes();
+    for row in input_rows {
+        screen.extend_from_slice(b"\r\n");
+        screen.extend_from_slice(row);
+    }
+    screen.extend_from_slice(format!("\r\n{rule}\r\n").as_bytes());
+    screen.extend_from_slice(status_row);
+    screen
 }
 
 fn suggestion_shown() -> Vec<u8> {
-    input_box(SUGGESTION_SHOWN_ROW, SUGGESTION_SHOWN_STATUS)
+    input_box(&[SUGGESTION_SHOWN_ROW], SUGGESTION_SHOWN_STATUS)
 }
 
 fn suggestion_accepted() -> Vec<u8> {
-    input_box(SUGGESTION_ACCEPTED_ROW, SUGGESTION_ACCEPTED_STATUS)
+    input_box(&[SUGGESTION_ACCEPTED_ROW], SUGGESTION_ACCEPTED_STATUS)
 }
 
 fn typed() -> Vec<u8> {
-    input_box(TYPED_ROW, TYPED_STATUS)
+    input_box(&[TYPED_ROW], TYPED_STATUS)
+}
+
+fn placeholder_shown() -> Vec<u8> {
+    input_box(&[PLACEHOLDER_ROW], SUGGESTION_SHOWN_STATUS)
+}
+
+fn two_lines() -> Vec<u8> {
+    input_box(
+        &[TWO_LINES_FIRST_ROW, TWO_LINES_SECOND_ROW],
+        TWO_LINES_STATUS,
+    )
 }
 
 /// A provider at rest at its prompt, as wide as the recording, showing
@@ -65,9 +86,17 @@ fn provider_showing(screen: &[u8]) -> TerminalReplay {
     replay
 }
 
-/// Claude draws `screen`; the projection it publishes, if any.
+/// Claude draws `screen`, and the Host's periodic tick comes once Claude
+/// had time to draw the last key; what that publishes, if anything.
 fn draws(replay: &mut TerminalReplay, screen: &[u8]) -> Option<AgentRuntimeStateProjection> {
-    replay.ingest_output(screen).unwrap().agent_runtime_state
+    let drawn = replay.ingest_output(screen).unwrap().agent_runtime_state;
+    let settled = replay.expire_agent_runtime_state(settled_tick()).unwrap();
+    settled.or(drawn)
+}
+
+/// The Host's periodic tick once a program had time to draw the last key.
+fn settled_tick() -> Instant {
+    Instant::now() + super::super::line_reading::LINE_SETTLE
 }
 
 fn hold_message(replay: &mut TerminalReplay) -> Option<AgentRuntimeStateProjection> {
@@ -92,20 +121,14 @@ fn press_tab(replay: &mut TerminalReplay) {
 
 fn press_right(replay: &mut TerminalReplay) {
     replay
-        .record_controller_cursor_forward(ProgramStatusRead::Unsettled)
+        .record_controller_suggestion_key(ProgramStatusRead::Unsettled)
         .unwrap();
 }
 
 #[test]
 fn a_suggestion_shown_with_no_key_pressed_holds_nothing() {
     let mut replay = provider_showing(&suggestion_shown());
-    assert!(
-        replay
-            .terminal
-            .cursor_row()
-            .unwrap()
-            .suggestion_follows_cursor()
-    );
+    assert!(replay.cursor_row().unwrap().suggestion_follows_cursor());
     assert!(!replay.has_unsubmitted_controller_draft());
     assert!(!replay.input_reserved_for_person());
     assert_eq!(hold_message(&mut replay), None);
@@ -130,6 +153,9 @@ fn a_suggestion_accepted_with_tab_or_right_is_the_draft_its_screen_shows() {
             None,
             "{key}: nothing to offer before Claude draws the key"
         );
+        // A frame right after the key may predate it: not read yet.
+        let early = replay.ingest_output(&suggestion_accepted()).unwrap();
+        assert_eq!(early.agent_runtime_state, None, "{key}");
 
         let drawn = draws(&mut replay, &suggestion_accepted()).expect("the draft is offered");
         let draft = draft_of(&drawn).expect("the accepted suggestion is offered");
@@ -138,6 +164,61 @@ fn a_suggestion_accepted_with_tab_or_right_is_the_draft_its_screen_shows() {
         // Claude drawing the same line again changes nothing.
         assert_eq!(draws(&mut replay, &suggestion_accepted()), None, "{key}");
     }
+}
+
+#[test]
+fn a_key_over_a_placeholder_holds_nothing_once_claude_drew_it() {
+    for key in ["tab", "right"] {
+        let mut replay = provider_showing(&placeholder_shown());
+        match key {
+            "tab" => press_tab(&mut replay),
+            _ => press_right(&mut replay),
+        }
+        // While Claude may still draw an accepted suggestion, a message
+        // waits rather than landing on it.
+        assert!(replay.has_unsubmitted_controller_draft(), "{key}");
+        assert!(hold_message(&mut replay).is_some(), "{key}");
+        // Claude drew nothing new: the line still reads empty, so the key
+        // put nothing there and what it held is released.
+        let settled = replay
+            .expire_agent_runtime_state(settled_tick())
+            .unwrap()
+            .expect("the release is published");
+        assert_eq!(settled.held_prompts, None, "{key}");
+        assert!(!replay.has_unsubmitted_controller_draft(), "{key}");
+        assert!(!replay.input_reserved_for_person(), "{key}");
+    }
+}
+
+#[test]
+fn a_draft_of_two_lines_offers_only_open() {
+    let mut replay = provider_showing(&suggestion_shown());
+    press_tab(&mut replay);
+    // Shift+Enter begins a second line, a key the Host cannot count.
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("then tag v1"),
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    hold_message(&mut replay).unwrap();
+    // Only the second line stands on the row where the draft started:
+    // sending or clearing it would leave the first.
+    assert_eq!(draws(&mut replay, &two_lines()), None);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(!replay.draft_resolution_admitted(replay.draft_revision));
+    let held = replay
+        .hold_agent_prompt(AgentPromptKey::of(b"Dure inbox message: 0124"), 2_000)
+        .unwrap()
+        .expect("a second message is published");
+    assert_eq!(held.held_prompts.as_ref().map(|held| held.count), Some(2));
+    assert_eq!(draft_of(&held), None);
 }
 
 #[test]
@@ -190,7 +271,6 @@ fn typed_text_reads_from_the_screen_as_the_host_counted_it() {
         .expect("the line started at the prompt");
     assert_eq!(
         replay
-            .terminal
             .cursor_row()
             .unwrap()
             .line_from(anchor)

@@ -4,8 +4,8 @@
 //!
 //! Both are person input. The Host shows the draft beside the held prompts
 //! (`held_prompts.draft`): the text it counted, or, where keys it cannot
-//! count put text on the line, the text its own screen shows there since
-//! the last key (`line_reading`). It writes a decision only while that
+//! count put text on the line, the text its own screen shows there once the
+//! program drew the last key (`line_reading`). It writes a decision only while that
 //! exact draft stands and no dialog, question or approval holds the keys,
 //! so a decision made on a stale view can neither submit nor erase other
 //! text. The written keys then fold like a person's own: an Enter submits
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead};
-use super::line_reading::LineAnchor;
+use super::line_reading::{CursorRow, LineAnchor};
 use super::{DraftText, TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{AgentRuntimeStateProjection, HeldDraftProjection};
 
@@ -40,7 +40,8 @@ impl TerminalReplay {
     /// The draft a person may decide about, if any. Its text is what the
     /// Host counted, while no key it does not follow reached the line since
     /// its last counted edit; or, when keys it cannot count put text there,
-    /// what its screen shows of the line since the last key. It shows
+    /// what its screen shows of the line once the program drew the last
+    /// key. It shows
     /// something to recognize, Send would submit it (it does not end in a
     /// backslash, which some line editors take as a newline), and Clear
     /// stays a bounded write. Otherwise Dure offers only Open: the person
@@ -84,9 +85,9 @@ impl TerminalReplay {
 
     /// A key reached the person's line: what the screen showed of it before
     /// may not include the key yet, so it no longer stands for the draft
-    /// until output after the key is read (`read_person_line`).
+    /// until the line is read again (`read_person_line`).
     pub(super) fn key_reached_line(&mut self) {
-        if self.line_view.forget_reading() {
+        if self.line_view.key_reached_line(Instant::now()) {
             self.draft_revision = next_draft_revision();
         }
     }
@@ -97,51 +98,79 @@ impl TerminalReplay {
         !self.terminal_dialog_open() && !self.has_open_provider_prompt()
     }
 
-    /// Where the line starts if the person's next key leaves an empty
-    /// prompt: the cursor, while keys reach the line editor.
-    pub(super) fn line_anchor_now(&self) -> Option<LineAnchor> {
-        self.keys_reach_line_editor().then(|| {
-            let (row, column) = self.terminal.cursor_position();
-            LineAnchor { row, column }
+    /// The cursor, its row and the row below it, as the screen shows them.
+    pub(super) fn cursor_row(&self) -> Result<CursorRow, TerminalReplayError> {
+        let (row, column) = self.terminal.cursor_position();
+        let (rows, _) = self.terminal.size();
+        let below = row.checked_add(1).filter(|below| *below < rows);
+        Ok(CursorRow {
+            row,
+            column,
+            cells: self.terminal.row_cells(row)?,
+            below: below
+                .map(|below| self.terminal.row_cells(below))
+                .transpose()?,
         })
     }
 
-    /// Reads the person's line from the screen after output, while keys the
-    /// Host cannot count put text there. Returns whether the draft a person
-    /// may decide about changed, which is a new revision.
-    pub(super) fn read_person_line(&mut self) -> bool {
+    /// Where the line starts if the person's next key leaves an empty
+    /// prompt: the cursor, while keys reach the line editor and the screen
+    /// marks the start.
+    pub(super) fn line_anchor_now(&self) -> Option<LineAnchor> {
+        if !self.keys_reach_line_editor() {
+            return None;
+        }
+        LineAnchor::at(&self.cursor_row().ok()?)
+    }
+
+    /// Reads the person's line from the screen at `now`, while keys the Host
+    /// cannot count stand there and the program had `LINE_SETTLE` to draw
+    /// the last of them. A line that reads empty holds nothing: the keys put
+    /// no text there, such as Right over a placeholder, so the draft ends
+    /// and the prompts it held are released. Returns whether the draft a
+    /// person may decide about, or whether there is one, changed.
+    pub(super) fn read_person_line(&mut self, now: Instant) -> bool {
         if !matches!(
             self.unsubmitted_controller_draft,
             ControllerDraft::Uncounted { .. }
-        ) || self.line_view.anchor().is_none()
+        ) || !self.line_view.settled(now)
         {
             return false;
         }
         // A row the core cannot project reads as no line at all.
-        let changed = match self.terminal.cursor_row() {
+        let changed = match self.cursor_row() {
             Ok(row) => self.line_view.read(&row),
             Err(_) => self.line_view.forget_reading(),
         };
+        if self
+            .line_view
+            .reading()
+            .is_some_and(|text| text.chars() == 0)
+        {
+            self.change_controller_draft(ControllerDraft::Empty);
+            self.held_agent_prompts.release();
+            return true;
+        }
         if changed {
             self.draft_revision = next_draft_revision();
         }
         changed
     }
 
-    /// Right or End reached the line. Where the line editor draws a
-    /// suggestion after the cursor, the key accepts it: text the Host cannot
-    /// count, read back from the screen once drawn. Elsewhere it inserts
-    /// nothing (`record_controller_non_inserting_key`).
-    pub fn record_controller_cursor_forward(
+    /// Right reached the line. Where the line editor draws faint text after
+    /// the cursor, the key may accept it as a suggestion: text the Host
+    /// cannot count until the line is read (`read_person_line`), which also
+    /// finds a placeholder the key left alone. Elsewhere it inserts nothing
+    /// (`record_controller_non_inserting_key`).
+    pub fn record_controller_suggestion_key(
         &mut self,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        let accepts_suggestion = self.keys_reach_line_editor()
+        let may_accept = self.keys_reach_line_editor()
             && self
-                .terminal
                 .cursor_row()
                 .is_ok_and(|row| row.suggestion_follows_cursor());
-        if accepts_suggestion {
+        if may_accept {
             return self.record_controller_draft_edit(ControllerDraftEdit::InsertedUncounted, read);
         }
         self.record_controller_non_inserting_key()

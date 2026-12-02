@@ -1,5 +1,5 @@
 use super::TerminalReplayError;
-use super::line_reading::{CursorRow, RowCell};
+use super::line_reading::RowCell;
 use super::terminal_core::{
     SnapshotRepaint, TerminalCore, TerminalCoreCheckpoint, TerminalCoreCheckpointFormat,
     TerminalCoreWrite,
@@ -177,11 +177,10 @@ impl TerminalModel {
         self.grid().history_size() + self.grid().screen_lines()
     }
 
-    pub fn cursor_row(&self) -> CursorRow {
+    pub fn row_cells(&self, row: u16) -> Vec<RowCell> {
         let grid = self.grid();
-        let cursor = grid.cursor.point;
-        let row = &grid[cursor.line];
-        let cells = (0..grid.columns())
+        let row = &grid[Line(i32::from(row))];
+        (0..grid.columns())
             .map(|column| {
                 let cell = &row[Column(column)];
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -199,12 +198,7 @@ impl TerminalModel {
                     faint: cell.flags.contains(Flags::DIM),
                 }
             })
-            .collect();
-        CursorRow {
-            row: cursor.line.0.try_into().unwrap_or_default(),
-            column: cursor.column.0.try_into().unwrap_or_default(),
-            cells,
-        }
+            .collect()
     }
 
     pub fn screen_contents(&self) -> String {
@@ -413,8 +407,8 @@ impl TerminalCore for TerminalModel {
         self.cursor_position()
     }
 
-    fn cursor_row(&self) -> Result<CursorRow, TerminalReplayError> {
-        Ok(self.cursor_row())
+    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError> {
+        Ok(self.row_cells(row))
     }
 
     fn repaint(

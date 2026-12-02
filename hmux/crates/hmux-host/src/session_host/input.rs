@@ -84,11 +84,11 @@ impl SessionHost {
             .map_err(SessionHostError::from)
     }
 
-    /// Records Right or End reaching the PTY: it accepts a suggestion the
-    /// line editor draws after the cursor, which is text the Host cannot
-    /// count, and otherwise inserts nothing. See
-    /// `TerminalReplay::record_controller_cursor_forward`.
-    pub fn record_controller_cursor_forward(
+    /// Records Right reaching the PTY: it may accept a suggestion the line
+    /// editor draws after the cursor, which is text the Host cannot count,
+    /// and otherwise inserts nothing. See
+    /// `TerminalReplay::record_controller_suggestion_key`.
+    pub fn record_controller_suggestion_key(
         &mut self,
         expected_fence: &SessionFence,
         read: ProgramStatusRead,
@@ -100,7 +100,7 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay
-            .record_controller_cursor_forward(read)
+            .record_controller_suggestion_key(read)
             .map_err(SessionHostError::from)
     }
 
