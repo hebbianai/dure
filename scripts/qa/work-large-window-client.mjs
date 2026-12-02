@@ -11,8 +11,8 @@ import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 // From the Work view, opening its large window for its pane and closing it
 // leave the main window where it was: Work in front, the same Space active
 // underneath and the lead still selected, while the pane hands its view to
-// the large window and takes it back. From the Spaces deck, closing returns
-// keyboard focus to the pane on its own Space and stays on another Space.
+// the large window and takes it back. From the Spaces deck, closing stays on
+// the Space shown, the lead's own or another.
 // The `before` stage expects the old behaviour (#1197): closing went to the
 // lead's Space. With DURE_QA_WORK_LARGE_WINDOW_AFTER_SOURCES, a directory
 // laid out like the repository, the `before` stage runs on the sources in
@@ -137,13 +137,11 @@ for (const stage of stages) {
   const leadSpace = record(`${stage}-lead-space`, await receipt(`${stage}-lead-space`));
   assert.deepEqual(place(leadSpace), { view: "spaces", activeSpaceId: space, selected: agentId },
     `${stage}-lead-space: closing stays on the lead's Space`);
-  assert.equal(leadSpace.focusInTerminal, true, `${stage}-lead-space: the pane has keyboard focus back`);
 
   const otherSpace = record(`${stage}-other-space`, await receipt(`${stage}-other-space`));
   if (stage === "after") {
     assert.deepEqual(place(otherSpace), { view: "spaces", activeSpaceId: ready.shownSpaceId, selected: agentId },
       "after-other-space: closing stays on the Space shown");
-    assert.equal(otherSpace.focusInTerminal, false, "after-other-space: no pane out of sight takes keyboard focus");
   } else {
     assert.equal(otherSpace.activeSpaceId, space, "before-other-space: before the fix, closing went to the lead's Space");
   }

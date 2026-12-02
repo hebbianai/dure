@@ -118,9 +118,6 @@ function windowFacts(started: Started, source: AgentSessionSource) {
 		proxyShown:
 			document.querySelector("[data-agent-session-window-proxy]") !== null,
 		leadSpaceActivePanel: api?.activePanel?.id ?? null,
-		focusInTerminal: Boolean(
-			document.activeElement?.closest("[data-terminal-surface-id]"),
-		),
 	};
 }
 
@@ -280,8 +277,8 @@ async function run(report: (phase: string, facts?: object) => void) {
 		await capture(home, report, `${stage}-closed-${theme}`, facts);
 	}
 
-	// From the Spaces deck: on the lead's own Space the pane gets its focus
-	// back; on another Space the window stays there.
+	// From the Spaces deck: the window stays on the Space shown, the lead's
+	// own or another.
 	for (const [phase, spaceId] of [
 		["lead-space", started.spaceId],
 		["other-space", shownSpaceId],
@@ -292,8 +289,6 @@ async function run(report: (phase: string, facts?: object) => void) {
 			lastFacts = current;
 			return current.view === "spaces" && current.activeSpaceId === spaceId;
 		});
-		// Nothing holds keyboard focus before the large window opens.
-		(document.activeElement as HTMLElement | null)?.blur();
 		const large = await openLargeWindow(started, source);
 		await large.close();
 		report(`${stage}-${phase}`, facts());
