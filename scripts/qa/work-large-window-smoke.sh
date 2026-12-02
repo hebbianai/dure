@@ -7,7 +7,9 @@
 # Every window stays off-screen and unfocusable.
 #
 # DURE_QA_WORK_LARGE_WINDOW_STAGE=before expects the old behaviour instead
-# (closing switched to the lead's Space), for before/after evidence.
+# (closing switched to the lead's Space), for before/after evidence. Add
+# DURE_QA_WORK_LARGE_WINDOW_AFTER_SOURCES=<absolute directory laid out like
+# the repository> to run the after stage on those files in the same app run.
 set -eu
 repo_root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 provider="$repo_root/scripts/qa/fake-provider"

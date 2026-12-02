@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { copyFileSync, cpSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
@@ -13,15 +14,22 @@ import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 // the large window and takes it back. From the Spaces deck, closing returns
 // keyboard focus to the pane on its own Space and stays on another Space.
 // The `before` stage expects the old behaviour (#1197): closing went to the
-// lead's Space.
+// lead's Space. With DURE_QA_WORK_LARGE_WINDOW_AFTER_SOURCES, a directory
+// laid out like the repository, the `before` stage runs on the sources in
+// the worktree, then the client copies that directory over them and reloads
+// the window for the `after` stage, in the same app run.
 
 const proof = process.env.DURE_QA_WORK_LARGE_WINDOW_PROOF;
-const stage = process.env.DURE_QA_WORK_LARGE_WINDOW_STAGE;
+const firstStage = process.env.DURE_QA_WORK_LARGE_WINDOW_STAGE;
+const afterSources = process.env.DURE_QA_WORK_LARGE_WINDOW_AFTER_SOURCES;
 const evidence = process.env.DURE_QA_EVIDENCE_DIR;
 const stateRoot = process.env.DURE_QA_STATE_ROOT;
 const home = process.env.HOME;
 assert.ok(proof && evidence && stateRoot && home, "Run through work-large-window-smoke.sh");
-assert.ok(stage === "before" || stage === "after", `Unknown stage ${stage}`);
+assert.ok(firstStage === "before" || firstStage === "after", `Unknown stage ${firstStage}`);
+assert.ok(!afterSources || (firstStage === "before" && isAbsolute(afterSources) && statSync(afterSources).isDirectory()),
+  "DURE_QA_WORK_LARGE_WINDOW_AFTER_SOURCES is an absolute directory, for a before stage");
+const stages = afterSources ? ["before", "after"] : [firstStage];
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 
 const cliPath = resolve("cli/dure.mjs");
@@ -68,7 +76,8 @@ const run = cli(["run", "--name", "lead-auth", "--provider", "claude", "--runtim
 (output) => output?.summary?.startupGate === "workspace_trust" && output.presentation?.state === "opened");
 const agentId = run.summary.agentId;
 assert.ok(agentId, "dure run reported its Agent");
-writeFileSync(join(home, "run-started.json"), JSON.stringify({ spaceId: space, agentId }));
+writeFileSync(join(home, "work-large-window-stage"), stages[0]);
+writeFileSync(join(home, "run-started.json"), JSON.stringify({ spaceId: space, agentId, shownSpaceId: ready.shownSpaceId }));
 
 /** Where the main window is, as the probe read it. */
 const place = ({ view, activeSpaceId, selected }) => ({ view, activeSpaceId, selected });
@@ -77,7 +86,7 @@ const place = ({ view, activeSpaceId, selected }) => ({ view, activeSpaceId, sel
 const artifacts = join(process.env.DURE_QA_ARTIFACT_ROOT ?? "artifacts/qa", `work-large-window-${proof}`);
 mkdirSync(artifacts, { recursive: true });
 
-const results = { stage, agentId, space };
+const results = { stages, agentId, space };
 /** Keep each phase's facts as it arrives, so a failed assertion still
  * leaves what the window did. */
 function record(phase, facts) {
@@ -87,54 +96,61 @@ function record(phase, facts) {
 }
 const images = [];
 let mainWindow;
-for (const theme of ["light", "dark"]) {
-  const work = await receipt(`work-${theme}`);
-  const workPlace = { view: "work", activeSpaceId: work.shownSpaceId, selected: agentId };
-  assert.deepEqual(place(work), workPlace, `work-${theme}: the Work view shows the lead`);
-  assert.equal(work.largeWindowHoldsPane, false, `work-${theme}: no large window yet`);
-  record(`work-${theme}`, work);
-  for (const phase of ["work", "opened", "closed"]) {
-    const facts = phase === "work" ? work : record(`${phase}-${theme}`, await receipt(`${phase}-${theme}`));
-    // Capture before judging, so a failure still shows what the window did.
-    // The main window is the largest: the large window opens smaller.
-    mainWindow ??= appWindowId();
-    const image = `${stage}-${phase}-${theme}.png`;
-    captureAppWindow(mainWindow, join(evidence, image));
-    copyFileSync(join(evidence, image), join(artifacts, image));
-    images.push(image);
-    writeFileSync(join(home, `captured-${phase}-${theme}`), "");
-    if (phase === "opened") {
-      assert.equal(facts.largeWindowHoldsPane && facts.proxyShown, true, `opened-${theme}: the pane handed its view over`);
-      assert.deepEqual(place(facts), workPlace, `opened-${theme}: opening leaves the main window on Work`);
-    }
-    if (phase === "closed") {
-      assert.equal(facts.largeWindowHoldsPane || facts.proxyShown, false, `closed-${theme}: the pane took its view back`);
-      if (stage === "after") {
-        assert.deepEqual(place(facts), workPlace, `closed-${theme}: closing leaves the main window on Work`);
-      } else {
-        assert.deepEqual(place(facts), { ...workPlace, view: "spaces", activeSpaceId: space },
-          `closed-${theme}: before the fix, closing went to the lead's Space`);
+const workPlace = { view: "work", activeSpaceId: ready.shownSpaceId, selected: agentId };
+for (const stage of stages) {
+  if (stage === "after" && afterSources) {
+    // The window reloads on the stage file it reads; Vite may also reload
+    // it as the sources change, so the stage is written first.
+    writeFileSync(join(home, "work-large-window-stage"), stage);
+    cpSync(afterSources, process.cwd(), { recursive: true });
+    await delay(5_000);
+    writeFileSync(join(home, "work-large-window-reload"), "");
+  }
+  for (const theme of ["light", "dark"]) {
+    for (const phase of ["work", "opened", "closed"]) {
+      const name = `${stage}-${phase}-${theme}`;
+      // The after stage's first phase also waits for the window to reload.
+      const facts = record(name, await receipt(name, name === "after-work-light" ? 600_000 : 300_000));
+      // Capture before judging, so a failure still shows what the window did.
+      // The main window is the largest: the large window opens smaller.
+      mainWindow ??= appWindowId();
+      captureAppWindow(mainWindow, join(evidence, `${name}.png`));
+      copyFileSync(join(evidence, `${name}.png`), join(artifacts, `${name}.png`));
+      images.push(`${name}.png`);
+      writeFileSync(join(home, `captured-${name}`), "");
+      if (phase === "work") {
+        assert.deepEqual(place(facts), workPlace, `${name}: the Work view shows the lead`);
+        assert.equal(facts.largeWindowHoldsPane, false, `${name}: no large window yet`);
+      }
+      if (phase === "opened") {
+        assert.equal(facts.largeWindowHoldsPane && facts.proxyShown, true, `${name}: the pane handed its view over`);
+        assert.deepEqual(place(facts), workPlace, `${name}: opening leaves the main window on Work`);
+      }
+      if (phase === "closed") {
+        assert.equal(facts.largeWindowHoldsPane || facts.proxyShown, false, `${name}: the pane took its view back`);
+        assert.deepEqual(place(facts), stage === "after" ? workPlace : { ...workPlace, view: "spaces", activeSpaceId: space },
+          stage === "after" ? `${name}: closing leaves the main window on Work` : `${name}: before the fix, closing went to the lead's Space`);
       }
     }
   }
+
+  const leadSpace = record(`${stage}-lead-space`, await receipt(`${stage}-lead-space`));
+  assert.deepEqual(place(leadSpace), { view: "spaces", activeSpaceId: space, selected: agentId },
+    `${stage}-lead-space: closing stays on the lead's Space`);
+  assert.equal(leadSpace.focusInTerminal, true, `${stage}-lead-space: the pane has keyboard focus back`);
+
+  const otherSpace = record(`${stage}-other-space`, await receipt(`${stage}-other-space`));
+  if (stage === "after") {
+    assert.deepEqual(place(otherSpace), { view: "spaces", activeSpaceId: ready.shownSpaceId, selected: agentId },
+      "after-other-space: closing stays on the Space shown");
+    assert.equal(otherSpace.focusInTerminal, false, "after-other-space: no pane out of sight takes keyboard focus");
+  } else {
+    assert.equal(otherSpace.activeSpaceId, space, "before-other-space: before the fix, closing went to the lead's Space");
+  }
+  await receipt(`${stage}-done`);
 }
 
-const leadSpace = record("lead-space", await receipt("lead-space"));
-assert.deepEqual(place(leadSpace), { view: "spaces", activeSpaceId: space, selected: agentId },
-  "lead-space: closing stays on the lead's Space");
-assert.equal(leadSpace.focusInTerminal, true, "lead-space: the pane has keyboard focus back");
-
-const otherSpace = record("other-space", await receipt("other-space"));
-if (stage === "after") {
-  assert.deepEqual(place(otherSpace), { view: "spaces", activeSpaceId: ready.shownSpaceId, selected: agentId },
-    "other-space: closing stays on the Space shown");
-  assert.equal(otherSpace.focusInTerminal, false, "other-space: no pane out of sight takes keyboard focus");
-} else {
-  assert.equal(otherSpace.activeSpaceId, space, "other-space: before the fix, closing went to the lead's Space");
-}
-
-await receipt("done");
 const summary = JSON.stringify({ result: "passed", results, images }, null, 2);
 writeFileSync(join(evidence, "work-large-window.json"), summary);
 writeFileSync(join(artifacts, "work-large-window.json"), summary);
-console.log(`PASS (${stage}): opening and closing the lead's large window from the Work view and the Spaces deck`, images);
+console.log(`PASS (${stages.join(", ")}): opening and closing the lead's large window from the Work view and the Spaces deck`, images);

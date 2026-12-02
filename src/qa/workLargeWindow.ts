@@ -32,7 +32,8 @@ import { durableAppStorage, useStore } from "@/store";
  * main window is after each step: the main view, the active Space and the
  * Work view's selection. It does the same from the Spaces deck, on the
  * lead's own Space and on another one. Every window stays off-screen and
- * unfocusable. */
+ * unfocusable. A `before` stage runs first on the old sources when the
+ * client asks for one, then reloads this window on the new ones. */
 
 const THEMES = ["light", "dark"] as const;
 
@@ -101,6 +102,8 @@ async function waitForFile(path: string, message: string, timeoutMs = 600_000) {
 interface Started {
 	readonly spaceId: string;
 	readonly agentId: string;
+	/** The Space shown when the probe first started. */
+	readonly shownSpaceId: string;
 }
 
 /** Where the main window is: what its main area shows, the active Space and
@@ -206,7 +209,6 @@ async function run(report: (phase: string, facts?: object) => void) {
 	await settle("The workspace did not mount", () =>
 		Boolean(getDockview(useStore.getState().activeSpaceId)),
 	);
-	const shownSpaceId = useStore.getState().activeSpaceId;
 	// The lead's turns are the probe's, not the person's: no desktop
 	// notification or Dock badge leaves the disposable app.
 	useStore.setState((state) => ({
@@ -215,11 +217,18 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useStore.getState().setUiPrefs({ onboardingDismissed: true });
 	await durableAppStorage.flush();
 	useWindowSidebarStore.setState({ open: true });
-	report("ready", { shownSpaceId });
+	report("ready", { shownSpaceId: useStore.getState().activeSpaceId });
 
 	const started = JSON.parse(
 		await waitForFile(`${home}/run-started.json`, "The lead was not started"),
 	) as Started;
+	const { shownSpaceId } = started;
+	// The client may run the old sources first, then reload this window on
+	// the new ones; each stage's receipts and captures carry its name.
+	const stage =
+		(await readText(`${home}/work-large-window-stage`))?.trim() === "before"
+			? "before"
+			: "after";
 	check(
 		started.spaceId !== shownSpaceId,
 		"The lead must live in another Space",
@@ -263,12 +272,12 @@ async function run(report: (phase: string, facts?: object) => void) {
 				) !== null
 			);
 		});
-		await capture(home, report, `work-${theme}`, facts);
+		await capture(home, report, `${stage}-work-${theme}`, facts);
 
 		const large = await openLargeWindow(started, source);
-		await capture(home, report, `opened-${theme}`, facts);
+		await capture(home, report, `${stage}-opened-${theme}`, facts);
 		await large.close();
-		await capture(home, report, `closed-${theme}`, facts);
+		await capture(home, report, `${stage}-closed-${theme}`, facts);
 	}
 
 	// From the Spaces deck: on the lead's own Space the pane gets its focus
@@ -287,9 +296,16 @@ async function run(report: (phase: string, facts?: object) => void) {
 		(document.activeElement as HTMLElement | null)?.blur();
 		const large = await openLargeWindow(started, source);
 		await large.close();
-		report(phase, facts());
+		report(`${stage}-${phase}`, facts());
 	}
-	report("done");
+	report(`${stage}-done`);
+	if (stage === "before") {
+		await waitForFile(
+			`${home}/work-large-window-reload`,
+			"The new sources were not put in place",
+		);
+		location.reload();
+	}
 }
 
 /** Report a phase and wait for the client to capture the main window. */
