@@ -487,7 +487,14 @@ describe("Work detail", () => {
 		expect(field.value).toBe("Agent solo");
 		expect(document.activeElement).toBe(field);
 		expect([field.selectionStart, field.selectionEnd]).toEqual([0, 10]);
+		// The field is as wide as its text, not the card: an unseen copy of
+		// the text sizes it, and follows what is typed.
+		const sizer = () =>
+			(field.parentElement as HTMLElement).querySelector('[aria-hidden="true"]')
+				?.textContent;
+		expect(sizer()).toBe("Agent solo");
 		fireEvent.change(field, { target: { value: "Release lead" } });
+		expect(sizer()).toBe("Release lead");
 		fireEvent.keyDown(field, { key: "Enter" });
 		// The one owner of display names saved it, so every surface reads it.
 		expect(

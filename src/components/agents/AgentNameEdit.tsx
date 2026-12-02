@@ -21,6 +21,7 @@ export function AgentNameEdit({
 	return (
 		<InlineNameEdit
 			name={title}
+			tooltip={t("common.agentRename.tooltip")}
 			label={t("common.agentRename.title")}
 			editing={editing}
 			onEditingChange={onEditingChange}
