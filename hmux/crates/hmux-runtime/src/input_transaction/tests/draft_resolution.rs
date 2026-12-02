@@ -315,3 +315,105 @@ fn a_draft_send_would_not_submit_or_clear_would_not_bound_is_not_offered() {
     let (_, _, revision) = published_draft("x".repeat(limit).as_bytes());
     assert!(revision.is_some());
 }
+
+/// An empty prompt whose line editor draws a suggestion faint after the
+/// cursor, and the same line once a key accepted it.
+const SUGGESTION_SHOWN: &[u8] = b"\x1b[H\x1b[2J> \x1b[2mrun the release checks\x1b[0m\x1b[1;3H";
+const SUGGESTION_ACCEPTED: &[u8] = b"\x1b[H\x1b[2J> run the release checks";
+
+fn structured_key(name: &str) -> InputIntent {
+    InputIntent {
+        intent: Some(input_intent::Intent::Key(
+            terminal_state_protocol::KeyInputIntent {
+                key: name.into(),
+                code: name.into(),
+                modifiers: 0,
+                repeat: false,
+            },
+        )),
+    }
+}
+
+#[test]
+fn a_suggestion_accepted_in_the_terminal_is_cleared_as_the_screen_shows_it() {
+    let tab = structured_key("Tab");
+    let right = structured_key("ArrowRight");
+    let end = structured_key("End");
+    let keys = [
+        ("typed Tab", PtyInput::Bytes(b"\t")),
+        ("typed Right", PtyInput::Bytes(b"\x1b[C")),
+        ("typed application-mode Right", PtyInput::Bytes(b"\x1bOC")),
+        ("typed End", PtyInput::Bytes(b"\x1b[F")),
+        ("Tab", PtyInput::Structured(&tab)),
+        ("ArrowRight", PtyInput::Structured(&right)),
+        ("End", PtyInput::Structured(&end)),
+    ];
+    for (label, key) in keys {
+        let effect = match &key {
+            PtyInput::Structured(intent) => {
+                ControllerInputEffect::from_non_resize_structured(intent.intent.as_ref().unwrap())
+                    .unwrap()
+            }
+            PtyInput::Bytes(_) => ControllerInputEffect::DraftCapable,
+        };
+        let mut host = ready_host(false);
+        let mut scanner = SubmitScanner::default();
+        host.ingest_output(&fence(), SUGGESTION_SHOWN).unwrap();
+        let pressed = write(
+            &mut host,
+            &mut scanner,
+            key,
+            effect,
+            InputAdmission::Ordinary,
+            &mut Vec::new(),
+        );
+        assert_eq!(pressed.outcome, InputTransactionOutcome::Written, "{label}");
+        assert!(
+            host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            "{label}: the accepted text holds automation back"
+        );
+        host.hold_agent_prompt(&fence(), AgentPromptKey::of(b"Dure inbox message: 0123"))
+            .unwrap();
+        let revision = host
+            .ingest_output(&fence(), SUGGESTION_ACCEPTED)
+            .unwrap()
+            .agent_runtime_state
+            .and_then(|state| state.held_prompts?.draft)
+            .expect("the accepted text is offered once drawn")
+            .revision;
+
+        let mut writes = Vec::new();
+        let cleared = decide(
+            &mut host,
+            &mut scanner,
+            &decision(revision, DraftResolution::Clear),
+            &mut writes,
+        );
+        assert_eq!(cleared.outcome, InputTransactionOutcome::Written, "{label}");
+        assert_eq!(
+            writes,
+            vec![b"\x7f".repeat("run the release checks".len())],
+            "{label}: one Backspace a character it showed"
+        );
+        assert_eq!(
+            cleared
+                .runtime_state
+                .expect("the release is published")
+                .held_prompts,
+            None,
+            "{label}"
+        );
+        assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+    }
+}
+
+#[test]
+fn right_or_end_with_no_suggestion_after_the_cursor_inserts_nothing() {
+    for key in [b"\x1b[C".as_slice(), b"\x1b[F"] {
+        let mut host = ready_host(false);
+        let mut scanner = SubmitScanner::default();
+        host.ingest_output(&fence(), b"\x1b[H\x1b[2J> ").unwrap();
+        type_bytes(&mut host, &mut scanner, key, &mut Vec::new());
+        assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+    }
+}

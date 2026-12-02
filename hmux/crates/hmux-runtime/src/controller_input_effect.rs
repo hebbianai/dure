@@ -20,12 +20,16 @@ pub(crate) enum ControllerInputEffect {
     /// create one.
     #[cfg(feature = "terminal-state-stream")]
     EditsDraft,
-    /// A keypress that deletes forward, switches a mode, interrupts or moves
-    /// the cursor where it already stands, but cannot insert text. It neither
-    /// creates nor clears a draft, and a person still waits for its echo as
-    /// for typing.
+    /// A keypress that deletes forward, switches a mode or interrupts, but
+    /// cannot insert text. It neither creates nor clears a draft, and a
+    /// person still waits for its echo as for typing.
     #[cfg(feature = "terminal-state-stream")]
     NonInsertingKey,
+    /// Right or End: it moves a cursor at the end of the line nowhere, but
+    /// accepts a suggestion the line editor draws after it, which the Host
+    /// sees on its screen.
+    #[cfg(feature = "terminal-state-stream")]
+    MovesCursorForward,
     /// A bare Escape. It cannot insert text, and during a provider-reported
     /// working turn it is the only sign the Host can see of a person
     /// interrupting that turn, which Claude Code reports through no hook.
@@ -53,6 +57,10 @@ pub(crate) enum DraftFold {
     /// fresh-prompt authority, and stop offering to resolve the draft until
     /// the next counted edit, as for Escape.
     NonInsertingKey,
+    /// Right or End: text the Host cannot count when it accepts a
+    /// suggestion shown after the cursor, otherwise a key that inserts
+    /// nothing.
+    CursorForward,
     /// Consume fresh-prompt authority only: terminal control traffic.
     #[cfg_attr(
         not(feature = "terminal-state-stream"),
@@ -77,6 +85,8 @@ impl ControllerInputEffect {
             Self::RequestsInterrupt => DraftFold::InterruptRequest,
             #[cfg(feature = "terminal-state-stream")]
             Self::NonInsertingKey => DraftFold::NonInsertingKey,
+            #[cfg(feature = "terminal-state-stream")]
+            Self::MovesCursorForward => DraftFold::CursorForward,
             #[cfg(feature = "terminal-state-stream")]
             Self::ControlOnly => DraftFold::WriteOnly,
         }
@@ -105,6 +115,7 @@ impl ControllerInputEffect {
             | Self::ErasesCharacter
             | Self::EditsDraft
             | Self::NonInsertingKey
+            | Self::MovesCursorForward
             | Self::RequestsInterrupt => true,
             Self::ControlOnly => false,
         }
@@ -158,10 +169,12 @@ const CONTROL: u32 = 1 << 2;
 const CHORD: u32 = 0x0f;
 
 /// The effect of a structured key that can never put text into a line
-/// editor, or `None` for a key that may. Escape, Shift+Tab, Right/End,
+/// editor on its own, or `None` for a key that may. Escape, Shift+Tab,
 /// Delete, Insert, F1-F24 and Ctrl+C change no draft, and a bare Escape also
-/// asks a running agent turn to stop; Backspace erases one character; Left,
-/// Home and Ctrl+Backspace change a draft in a way the Host cannot count. The
+/// asks a running agent turn to stop; Right and End insert only the
+/// suggestion a line editor shows after the cursor; Backspace erases one
+/// character; Left, Home and Ctrl+Backspace change a draft in a way the Host
+/// cannot count. The
 /// Host encodes the physical code, so a named key must also be its own code,
 /// or carry none (software keyboards). Alt and Meta chords stay draft-capable
 /// because line editors bind them to word commands and yanks. Tab completes,
@@ -184,9 +197,10 @@ fn non_inserting_key_effect(
         "Backspace" | "ArrowLeft" | "Home" if named && shift_or_control_only => {
             ControllerInputEffect::EditsDraft
         }
-        "ArrowRight" | "End" | "Delete" if named && shift_or_control_only => {
-            ControllerInputEffect::NonInsertingKey
+        "ArrowRight" | "End" if named && shift_or_control_only => {
+            ControllerInputEffect::MovesCursorForward
         }
+        "Delete" if named && shift_or_control_only => ControllerInputEffect::NonInsertingKey,
         "c" | "C" if key.code == "KeyC" && chord == CONTROL => {
             ControllerInputEffect::NonInsertingKey
         }
@@ -270,7 +284,7 @@ mod tests {
     #[test]
     fn keys_that_cannot_insert_text_carry_their_draft_effect() {
         use ControllerInputEffect::{
-            EditsDraft, ErasesCharacter, NonInsertingKey, RequestsInterrupt,
+            EditsDraft, ErasesCharacter, MovesCursorForward, NonInsertingKey, RequestsInterrupt,
         };
         const CAPS_LOCK: u32 = 1 << 4;
         const NUM_LOCK: u32 = 1 << 5;
@@ -282,8 +296,14 @@ mod tests {
             ("ArrowLeft", "ArrowLeft", 0, EditsDraft),
             ("ArrowLeft", "ArrowLeft", SHIFT | CONTROL, EditsDraft),
             ("Home", "Home", SHIFT, EditsDraft),
-            ("ArrowRight", "ArrowRight", SHIFT | CONTROL, NonInsertingKey),
-            ("End", "", 0, NonInsertingKey),
+            ("ArrowRight", "ArrowRight", 0, MovesCursorForward),
+            (
+                "ArrowRight",
+                "ArrowRight",
+                SHIFT | CONTROL,
+                MovesCursorForward,
+            ),
+            ("End", "", 0, MovesCursorForward),
             ("Backspace", "Backspace", 0, ErasesCharacter),
             ("Backspace", "", 0, ErasesCharacter),
             ("Backspace", "Backspace", SHIFT | CAPS_LOCK, ErasesCharacter),
@@ -369,6 +389,10 @@ mod tests {
             DraftFold::NonInsertingKey
         );
         assert_eq!(
+            ControllerInputEffect::MovesCursorForward.draft_fold(),
+            DraftFold::CursorForward
+        );
+        assert_eq!(
             ControllerInputEffect::RequestsInterrupt.draft_fold(),
             DraftFold::InterruptRequest
         );
@@ -386,6 +410,7 @@ mod tests {
             ControllerInputEffect::ErasesCharacter,
             ControllerInputEffect::EditsDraft,
             ControllerInputEffect::NonInsertingKey,
+            ControllerInputEffect::MovesCursorForward,
             ControllerInputEffect::RequestsInterrupt,
         ] {
             assert!(effect.awaits_echo(), "{effect:?}");

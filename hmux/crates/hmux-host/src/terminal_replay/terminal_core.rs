@@ -1,5 +1,6 @@
 #[cfg(feature = "ghostty-core")]
 use super::composite_viewport_source::HotHistoryViewportSource;
+use super::line_reading::CursorRow;
 #[cfg(feature = "ghostty-core")]
 use super::terminal_history_transfer::TerminalHistoryTransferSource;
 use super::{TerminalPresentationDegradation, TerminalReplayError};
@@ -66,6 +67,11 @@ pub(super) trait TerminalCore: Send {
     fn alternate_screen(&self) -> bool;
     fn cursor_visible(&self) -> bool;
     fn screen_contents(&self) -> String;
+    /// The cursor's row and column on the screen.
+    fn cursor_position(&self) -> (u16, u16);
+    /// The cursor and the cells of the row it stands on, as the person sees
+    /// them, so the Host can read the person's line (`line_reading`).
+    fn cursor_row(&self) -> Result<CursorRow, TerminalReplayError>;
     fn repaint(
         &self,
         profile: ScreenSnapshotProfile,
@@ -103,9 +109,6 @@ pub(super) trait TerminalCore: Send {
 
     #[cfg(test)]
     fn bracketed_paste(&self) -> bool;
-
-    #[cfg(test)]
-    fn cursor_position(&self) -> (u16, u16);
 
     #[cfg(test)]
     fn retained_physical_rows(&self) -> usize;

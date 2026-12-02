@@ -159,9 +159,13 @@ impl<'a> PreparedInput<'a> {
                 DraftFold::NonInsertingKey if start == 0 => host
                     .record_controller_non_inserting_key(fence)
                     .map_err(InputTransactionFailure::after_write)?,
+                DraftFold::CursorForward if start == 0 => host
+                    .record_controller_cursor_forward(fence, read)
+                    .map_err(InputTransactionFailure::after_write)?,
                 DraftFold::Edit(_)
                 | DraftFold::InterruptRequest
                 | DraftFold::NonInsertingKey
+                | DraftFold::CursorForward
                 | DraftFold::WriteOnly => {
                     host.record_controller_write(fence)
                         .map_err(InputTransactionFailure::after_write)?;

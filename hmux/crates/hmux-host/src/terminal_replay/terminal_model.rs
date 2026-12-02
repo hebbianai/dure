@@ -1,4 +1,5 @@
 use super::TerminalReplayError;
+use super::line_reading::{CursorRow, RowCell};
 use super::terminal_core::{
     SnapshotRepaint, TerminalCore, TerminalCoreCheckpoint, TerminalCoreCheckpointFormat,
     TerminalCoreWrite,
@@ -163,7 +164,6 @@ impl TerminalModel {
         self.mode().contains(TermMode::BRACKETED_PASTE)
     }
 
-    #[cfg(test)]
     pub fn cursor_position(&self) -> (u16, u16) {
         let cursor = self.grid().cursor.point;
         (
@@ -175,6 +175,36 @@ impl TerminalModel {
     #[cfg(test)]
     pub fn retained_physical_rows(&self) -> usize {
         self.grid().history_size() + self.grid().screen_lines()
+    }
+
+    pub fn cursor_row(&self) -> CursorRow {
+        let grid = self.grid();
+        let cursor = grid.cursor.point;
+        let row = &grid[cursor.line];
+        let cells = (0..grid.columns())
+            .map(|column| {
+                let cell = &row[Column(column)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    return RowCell::WideTail;
+                }
+                if matches!(cell.c, ' ' | '\0') {
+                    return RowCell::Blank;
+                }
+                let mut text = cell.c.to_string();
+                if let Some(zerowidth) = cell.zerowidth() {
+                    text.extend(zerowidth);
+                }
+                RowCell::Text {
+                    text,
+                    faint: cell.flags.contains(Flags::DIM),
+                }
+            })
+            .collect();
+        CursorRow {
+            row: cursor.line.0.try_into().unwrap_or_default(),
+            column: cursor.column.0.try_into().unwrap_or_default(),
+            cells,
+        }
     }
 
     pub fn screen_contents(&self) -> String {
@@ -379,6 +409,14 @@ impl TerminalCore for TerminalModel {
         self.screen_contents()
     }
 
+    fn cursor_position(&self) -> (u16, u16) {
+        self.cursor_position()
+    }
+
+    fn cursor_row(&self) -> Result<CursorRow, TerminalReplayError> {
+        Ok(self.cursor_row())
+    }
+
     fn repaint(
         &self,
         profile: ScreenSnapshotProfile,
@@ -407,11 +445,6 @@ impl TerminalCore for TerminalModel {
     #[cfg(test)]
     fn bracketed_paste(&self) -> bool {
         self.bracketed_paste()
-    }
-
-    #[cfg(test)]
-    fn cursor_position(&self) -> (u16, u16) {
-        self.cursor_position()
     }
 
     #[cfg(test)]
