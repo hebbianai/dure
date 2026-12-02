@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
@@ -73,7 +73,18 @@ writeFileSync(join(home, "run-started.json"), JSON.stringify({ spaceId: space, a
 /** Where the main window is, as the probe read it. */
 const place = ({ view, activeSpaceId, selected }) => ({ view, activeSpaceId, selected });
 
+// The isolated root is retired after a pass; the captures outlive it here.
+const artifacts = join(process.env.DURE_QA_ARTIFACT_ROOT ?? "artifacts/qa", `work-large-window-${proof}`);
+mkdirSync(artifacts, { recursive: true });
+
 const results = { stage, agentId, space };
+/** Keep each phase's facts as it arrives, so a failed assertion still
+ * leaves what the window did. */
+function record(phase, facts) {
+  results[phase] = facts;
+  writeFileSync(join(artifacts, "work-large-window.partial.json"), JSON.stringify(results, null, 2));
+  return facts;
+}
 const images = [];
 let mainWindow;
 for (const theme of ["light", "dark"]) {
@@ -81,10 +92,17 @@ for (const theme of ["light", "dark"]) {
   const workPlace = { view: "work", activeSpaceId: work.shownSpaceId, selected: agentId };
   assert.deepEqual(place(work), workPlace, `work-${theme}: the Work view shows the lead`);
   assert.equal(work.largeWindowHoldsPane, false, `work-${theme}: no large window yet`);
-  results[`work-${theme}`] = work;
+  record(`work-${theme}`, work);
   for (const phase of ["work", "opened", "closed"]) {
-    const facts = phase === "work" ? work : await receipt(`${phase}-${theme}`);
-    results[`${phase}-${theme}`] = facts;
+    const facts = phase === "work" ? work : record(`${phase}-${theme}`, await receipt(`${phase}-${theme}`));
+    // Capture before judging, so a failure still shows what the window did.
+    // The main window is the largest: the large window opens smaller.
+    mainWindow ??= appWindowId();
+    const image = `${stage}-${phase}-${theme}.png`;
+    captureAppWindow(mainWindow, join(evidence, image));
+    copyFileSync(join(evidence, image), join(artifacts, image));
+    images.push(image);
+    writeFileSync(join(home, `captured-${phase}-${theme}`), "");
     if (phase === "opened") {
       assert.equal(facts.largeWindowHoldsPane && facts.proxyShown, true, `opened-${theme}: the pane handed its view over`);
       assert.deepEqual(place(facts), workPlace, `opened-${theme}: opening leaves the main window on Work`);
@@ -98,23 +116,15 @@ for (const theme of ["light", "dark"]) {
           `closed-${theme}: before the fix, closing went to the lead's Space`);
       }
     }
-    // The main window is the largest: the large window opens smaller.
-    mainWindow ??= appWindowId();
-    const image = `${stage}-${phase}-${theme}.png`;
-    captureAppWindow(mainWindow, join(evidence, image));
-    images.push(image);
-    writeFileSync(join(home, `captured-${phase}-${theme}`), "");
   }
 }
 
-const leadSpace = await receipt("lead-space");
-results["lead-space"] = leadSpace;
+const leadSpace = record("lead-space", await receipt("lead-space"));
 assert.deepEqual(place(leadSpace), { view: "spaces", activeSpaceId: space, selected: agentId },
   "lead-space: closing stays on the lead's Space");
 assert.equal(leadSpace.focusInTerminal, true, "lead-space: the pane has keyboard focus back");
 
-const otherSpace = await receipt("other-space");
-results["other-space"] = otherSpace;
+const otherSpace = record("other-space", await receipt("other-space"));
 if (stage === "after") {
   assert.deepEqual(place(otherSpace), { view: "spaces", activeSpaceId: ready.shownSpaceId, selected: agentId },
     "other-space: closing stays on the Space shown");
@@ -124,5 +134,7 @@ if (stage === "after") {
 }
 
 await receipt("done");
-writeFileSync(join(evidence, "work-large-window.json"), JSON.stringify({ result: "passed", results, images }, null, 2));
+const summary = JSON.stringify({ result: "passed", results, images }, null, 2);
+writeFileSync(join(evidence, "work-large-window.json"), summary);
+writeFileSync(join(artifacts, "work-large-window.json"), summary);
 console.log(`PASS (${stage}): opening and closing the lead's large window from the Work view and the Spaces deck`, images);
