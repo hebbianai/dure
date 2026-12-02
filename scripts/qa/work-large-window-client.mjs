@@ -7,10 +7,10 @@ import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 
 // One lead started with `dure run` into a Space other than the one shown.
-// From the Work view, opening its large window for its pane and closing it
-// leave the main window where it was: Work in front, the same Space active
-// underneath and the lead still selected, while the pane hands its view to
-// the large window and takes it back. From the Spaces deck, closing returns
+// From the Work view, opening its large window with the card's button and
+// closing it leave the main window where it was: Work in front, the same
+// Space active underneath and the lead still selected, while the pane hands
+// its view to the large window and takes it back. From the Spaces deck, closing returns
 // keyboard focus to the pane on its own Space and stays on another Space.
 // The `before` stage expects the old behaviour (#1197): closing went to the
 // lead's Space.
@@ -104,6 +104,7 @@ for (const theme of ["light", "dark"]) {
     images.push(image);
     writeFileSync(join(home, `captured-${phase}-${theme}`), "");
     if (phase === "opened") {
+      assert.equal(facts.openedFrom, "card", `opened-${theme}: the Work card's button opened the large window`);
       assert.equal(facts.largeWindowHoldsPane && facts.proxyShown, true, `opened-${theme}: the pane handed its view over`);
       assert.deepEqual(place(facts), workPlace, `opened-${theme}: opening leaves the main window on Work`);
     }

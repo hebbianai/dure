@@ -27,10 +27,10 @@ import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView (#1197): the client starts one lead with
  * `dure run` into a Space other than the one shown. The probe shows the
- * lead in the Work view, opens its large window for its pane as the Work
- * card's button does, closes it as a person does, and reports where the
- * main window is after each step: the main view, the active Space and the
- * Work view's selection. It does the same from the Spaces deck, on the
+ * lead in the Work view, opens its large window by pressing the Work card's
+ * button, closes it as a person does, and reports where the main window is
+ * after each step: the main view, the active Space and the Work view's
+ * selection. It does the same from the Spaces deck, on the
  * lead's own Space and on another one. Every window stays off-screen and
  * unfocusable. */
 
@@ -121,13 +121,72 @@ function windowFacts(started: Started, source: AgentSessionSource) {
 	};
 }
 
-/** The lead's large window for its pane, as the Work card's button opens it
- * (the same URL and remembered source), but off-screen and unfocusable, and
- * smaller than the main window so the client still finds the main window by
- * size. It is open once the pane hands its view over. */
-async function openLargeWindow(started: Started, source: AgentSessionSource) {
+/** Where every large window in this probe opens: off-screen, unfocusable,
+ * and smaller than the main window, so the client still finds the main
+ * window by size. */
+const OFF_SCREEN_FRAME = {
+	width: 900,
+	height: 600,
+	x: -4000,
+	y: -2000,
+	visible: true,
+	focus: false,
+	focusable: false,
+} as const;
+
+interface TauriInvokeHost {
+	invoke: (command: string, args?: unknown, ...rest: unknown[]) => unknown;
+}
+
+/** Presses the Work card's own Open large window button, as a person does.
+ * The window it creates is the product's (openAgentSessionWindow: its URL,
+ * remembered source and reveal); only the frame the button sends is moved
+ * off-screen and made unfocusable at the Tauri bridge. */
+async function openFromCard(started: Started, label: string) {
+	const host = (window as { __TAURI_INTERNALS__?: TauriInvokeHost })
+		.__TAURI_INTERNALS__;
+	check(host, "The app has no Tauri bridge");
+	const invoke = host.invoke;
+	host.invoke = (command, args, ...rest) => {
+		const options = (args as { options?: { label?: unknown } } | undefined)
+			?.options;
+		return invoke.call(
+			host,
+			command,
+			command === "plugin:webview|create_webview_window" &&
+				options?.label === label
+				? { ...(args as object), options: { ...options, ...OFF_SCREEN_FRAME } }
+				: args,
+			...rest,
+		);
+	};
+	try {
+		const button = document.querySelector<HTMLButtonElement>(
+			`[data-work-column="${CSS.escape(started.agentId)}"] header button[aria-label="${t("work.detail.openLargeWindow")}"]`,
+		);
+		check(button, "The Work card has no Open large window button");
+		button.click();
+		const deadline = performance.now() + 60_000;
+		for (;;) {
+			const opened = await WebviewWindow.getByLabel(label);
+			if (opened) return opened;
+			check(performance.now() < deadline, "The card's button opened no window");
+			await new Promise((done) => setTimeout(done, 100));
+		}
+	} finally {
+		host.invoke = invoke;
+	}
+}
+
+/** The lead's large window for its pane, the way the pane toolbar and the
+ * Work card open it (the same URL and remembered source), in the off-screen
+ * frame. */
+async function openDirectly(
+	started: Started,
+	source: AgentSessionSource,
+	label: string,
+) {
 	rememberAgentSessionSource(started.agentId, source);
-	const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${started.agentId}`;
 	const opened = new WebviewWindow(label, {
 		...(await webviewStorageOptions()),
 		url: windowRoleUrl({
@@ -136,21 +195,29 @@ async function openLargeWindow(started: Started, source: AgentSessionSource) {
 			source,
 		}),
 		title: "Dure",
-		width: 900,
-		height: 600,
-		x: -4000,
-		y: -2000,
 		titleBarStyle: "overlay",
 		hiddenTitle: true,
 		dragDropEnabled: false,
 		...GLASS_WINDOW_NATIVE_OPTIONS,
-		visible: true,
-		focus: false,
-		focusable: false,
+		...OFF_SCREEN_FRAME,
 	});
-	const large = await waitForSecondaryWindowCreation(opened, () =>
+	return waitForSecondaryWindowCreation(opened, () =>
 		WebviewWindow.getByLabel(label),
 	);
+}
+
+/** Opens the lead's large window from the Work card or directly; it is open
+ * once the pane hands its view over. */
+async function openLargeWindow(
+	started: Started,
+	source: AgentSessionSource,
+	from: "card" | "direct",
+) {
+	const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${started.agentId}`;
+	const large =
+		from === "card"
+			? await openFromCard(started, label)
+			: await openDirectly(started, source, label);
 	await settle("The large window never took the pane's view", () => {
 		const facts = windowFacts(started, source);
 		lastFacts = facts;
@@ -264,8 +331,11 @@ async function run(report: (phase: string, facts?: object) => void) {
 		});
 		await capture(home, report, `work-${theme}`, facts);
 
-		const large = await openLargeWindow(started, source);
-		await capture(home, report, `opened-${theme}`, facts);
+		const large = await openLargeWindow(started, source, "card");
+		await capture(home, report, `opened-${theme}`, () => ({
+			...facts(),
+			openedFrom: "card",
+		}));
 		await large.close();
 		await capture(home, report, `closed-${theme}`, facts);
 	}
@@ -284,7 +354,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		});
 		// Nothing holds keyboard focus before the large window opens.
 		(document.activeElement as HTMLElement | null)?.blur();
-		const large = await openLargeWindow(started, source);
+		const large = await openLargeWindow(started, source, "direct");
 		await large.close();
 		report(phase, facts());
 	}
