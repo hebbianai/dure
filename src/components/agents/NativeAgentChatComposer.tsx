@@ -40,7 +40,7 @@ import {
 	describeExternalFileDropError,
 	preparedFilePaths,
 } from "@/lib/files/externalFileDrop";
-import { saveTerminalSessionFiles } from "@/lib/files/sessionFileTransfer";
+import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
@@ -166,13 +166,14 @@ export function NativeAgentChatComposer({
 			: undefined;
 	const error = sendError ? presentNativeAgentInputError(sendError) : undefined;
 
-	// The prompt a send writes for the draft it takes: its files saved where
-	// the session's program reads them first, as a paste into its terminal is.
+	// The prompt a send writes for the draft it takes: its files saved first
+	// where the session's program reads them and the conversation can show
+	// them, routed as a paste into its terminal is.
 	const promptFor = async (sent: AgentChatDraft) => {
 		if (sent.attachments.length === 0) return sent.text;
 		if (!sessionBinding) throw new Error("session_file_session_unavailable");
 		const paths = preparedFilePaths(
-			await saveTerminalSessionFiles(sessionBinding, terminalEpoch, [
+			await saveTerminalSessionAttachments(sessionBinding, terminalEpoch, [
 				...sent.attachments,
 			]),
 			sent.attachments.length,

@@ -44,7 +44,8 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/files/sessionFileTransfer", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/files/sessionFileTransfer")>()),
-	saveTerminalSessionFiles: (...args: unknown[]) => mocks.saveFiles(...args),
+	saveTerminalSessionAttachments: (...args: unknown[]) =>
+		mocks.saveFiles(...args),
 }));
 vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 	requestAgentCredentialTransition: (...args: unknown[]) =>

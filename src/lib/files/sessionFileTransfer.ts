@@ -4,6 +4,7 @@ import { t } from "@/lib/i18n";
 import {
 	prepareTrustedSshTarget,
 	routeSessionFiles,
+	saveChatAttachments,
 	saveTempFiles,
 	uploadSshFilesToTempDirectory,
 } from "@/lib/ipc";
@@ -99,4 +100,34 @@ export function saveTerminalSessionFiles(
 			terminalEpoch,
 		},
 	);
+}
+
+/** Saves the files a person attached to a message for one terminal session
+ * where its program reads them and the app can show them again. A local
+ * session's are kept with the app's chat attachments (`<app_root>/
+ * chat-attachments/`, which the conversation reads its thumbnails from), in
+ * a directory of their own for this message, then routed to the session for
+ * its terminal generation as a paste into its terminal is. A remote one's
+ * are saved on its Host (`saveTerminalSessionFiles`), where the app cannot
+ * read them back. */
+export async function saveTerminalSessionAttachments(
+	binding: Pick<
+		HmuxPaneBindingV1,
+		"source" | "hostId" | "sessionId" | "workspaceId"
+	>,
+	terminalEpoch: string,
+	files: DroppedFilePayload[],
+): Promise<string[]> {
+	if (binding.source !== "local")
+		return saveTerminalSessionFiles(binding, terminalEpoch, files);
+	const paths = await saveChatAttachments(
+		`native-${crypto.randomUUID()}`,
+		files,
+	);
+	return routePreparedFiles({
+		sessionId: binding.sessionId,
+		workspaceId: binding.workspaceId,
+		terminalEpoch,
+		paths,
+	});
 }
