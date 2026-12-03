@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import { saveSessionFiles } from "./sessionFileTransfer";
+import { saveSessionFiles, saveTerminalSessionFiles } from "./sessionFileTransfer";
 
 const mocks = vi.hoisted(() => ({
 	trust: vi.fn(),
@@ -160,4 +160,38 @@ it("withholds paths after the SSH host changes during routing", async () => {
 			terminalEpoch: "epoch",
 		}),
 	).rejects.toThrow("session_file_host_changed");
+});
+
+it("saves files for a terminal session where its program reads them: on the binding's Host, routed to that terminal generation", async () => {
+	const local = {
+		source: "local" as const,
+		hostId: "local" as const,
+		sessionId: "agent-session",
+		workspaceId: "workspace",
+	};
+	await expect(
+		saveTerminalSessionFiles(local, "epoch-7", files),
+	).resolves.toEqual(["/tmp/destination/element.png"]);
+	expect(mocks.save).toHaveBeenCalledWith(files);
+	expect(mocks.upload).not.toHaveBeenCalled();
+	expect(mocks.route).toHaveBeenCalledWith({
+		sessionId: "agent-session",
+		workspaceId: "workspace",
+		terminalEpoch: "epoch-7",
+		paths: ["/tmp/local/element.png"],
+	});
+	mocks.route.mockClear();
+	await saveTerminalSessionFiles(
+		{ ...local, source: "ssh", hostId: host.id },
+		"epoch-8",
+		files,
+	);
+	expect(mocks.upload).toHaveBeenCalledOnce();
+	expect(mocks.route).toHaveBeenCalledWith(
+		expect.objectContaining({
+			sessionId: "agent-session",
+			terminalEpoch: "epoch-8",
+			paths: ["/tmp/remote/element.png"],
+		}),
+	);
 });

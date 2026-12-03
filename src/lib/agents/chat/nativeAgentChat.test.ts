@@ -88,6 +88,7 @@ const pending = (
 	overrides: Partial<NativeAgentChatPendingPrompt> = {},
 ): NativeAgentChatPendingPrompt => ({
 	text: "Third question",
+	draft: { text: "Third question", attachments: [] },
 	sentAtMs: 1_000,
 	userEntriesAtSend: 2,
 	turnCompletedCountAtSend: "2",
@@ -787,11 +788,10 @@ describe("an unconfirmed send", () => {
 	it("clears its kept draft once seen, and only then", () => {
 		const held = pending({ unconfirmed: true });
 		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(2))).toBeUndefined();
-		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(3))).toBe(
-			"Third question",
-		);
+		// What the send took from the draft, files too.
+		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(3))).toBe(held.draft);
 		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(2, "3"))).toBe(
-			"Third question",
+			held.draft,
 		);
 		// Released unseen, or confirmed all along: the draft is not touched.
 		expect(

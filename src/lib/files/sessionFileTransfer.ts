@@ -7,6 +7,7 @@ import {
 	saveTempFiles,
 	uploadSshFilesToTempDirectory,
 } from "@/lib/ipc";
+import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 
 async function routePreparedFiles(
@@ -76,4 +77,26 @@ export async function saveSessionFiles(
 	)
 		throw new Error("session_file_host_changed");
 	return routed;
+}
+
+/** Saves files where one terminal session's program reads them, the way a
+ * paste or drop into its terminal does: staged on the binding's Host, then
+ * routed to the session's process for this terminal generation. */
+export function saveTerminalSessionFiles(
+	binding: Pick<
+		HmuxPaneBindingV1,
+		"source" | "hostId" | "sessionId" | "workspaceId"
+	>,
+	terminalEpoch: string,
+	files: DroppedFilePayload[],
+): Promise<string[]> {
+	return saveSessionFiles(
+		binding.source === "local" ? undefined : binding.hostId,
+		files,
+		{
+			sessionId: binding.sessionId,
+			workspaceId: binding.workspaceId,
+			terminalEpoch,
+		},
+	);
 }

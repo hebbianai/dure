@@ -75,6 +75,53 @@ export async function prepareDroppedFilePayloads(
   return payloads;
 }
 
+/** The files a draft that already holds `current` takes from `added`. One
+ * send saves the whole draft at once, so the draft as a whole stays within
+ * what one save takes (MAX_EXTERNAL_DROP_FILES, MAX_EXTERNAL_DROP_BYTES),
+ * however many pastes and drops built it. Each added file gets a name no
+ * other file in the draft has (`notes-2.txt`), since a remote save refuses
+ * two with one name. */
+export function draftFilesToAdd(
+  current: readonly DroppedFilePayload[],
+  added: readonly DroppedFilePayload[],
+): DroppedFilePayload[] {
+  if (current.length + added.length > MAX_EXTERNAL_DROP_FILES) {
+    throw new ExternalFileDropError("too_many_files");
+  }
+  const bytes = [...current, ...added].reduce(
+    (total, file) => total + payloadByteLength(file),
+    0,
+  );
+  if (bytes > MAX_EXTERNAL_DROP_BYTES) {
+    throw new ExternalFileDropError("total_too_large");
+  }
+  const names = new Set(current.map((file) => file.fileName));
+  return added.map((file) => {
+    const fileName = unusedFileName(file.fileName, names);
+    names.add(fileName);
+    return fileName === file.fileName ? file : { ...file, fileName };
+  });
+}
+
+/** The decoded size of a payload's base64 data. */
+function payloadByteLength({ dataB64 }: DroppedFilePayload): number {
+  const padding = dataB64.endsWith("==") ? 2 : dataB64.endsWith("=") ? 1 : 0;
+  return (dataB64.length / 4) * 3 - padding;
+}
+
+/** `name`, or the first `name-N` (the number before its last extension)
+ * that `taken` does not hold. */
+function unusedFileName(name: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const [stem, extension] =
+    dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  for (let number = 2; ; number++) {
+    const candidate = `${stem}-${number}${extension}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
 export function isExternalFileDrag(dataTransfer: DataTransfer | null): boolean {
   return Boolean(dataTransfer && Array.from(dataTransfer.types).includes("Files"));
 }
