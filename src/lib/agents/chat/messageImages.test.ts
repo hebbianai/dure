@@ -188,6 +188,18 @@ describe("promptSummary", () => {
 		).toBe(t("agents.chat.image.label"));
 	});
 
+	it("reads a prompt Claude Code recorded as a paste as it was sent", () => {
+		const sent = buildPromptWithAttachments("This is what CI shows", [
+			"/a/0-shot.png",
+			"/a/1-build.log",
+		]);
+		expect(
+			promptSummary(
+				`\n\n<pasted_content id="ab79">\n${sent}\n</pasted_content id="ab79">\n`,
+			),
+		).toBe("This is what CI shows");
+	});
+
 	it("leaves a prompt without images as written", () => {
 		expect(promptSummary("  run the tests\n")).toBe("run the tests");
 		expect(promptSummary("")).toBe("");

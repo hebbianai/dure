@@ -86,14 +86,29 @@ function localCommand(text) {
 	return envelope(text, COMMAND_OUTPUT_TAGS) === null ? null : { output: true };
 }
 
-/** What a user message shows for `text`: the person's words, or the command
- * line they ran in Claude Code itself. Null for a record Claude Code wrote,
- * its marker where the person interrupted a turn (`[Request interrupted by
- * user]`, or its `… for tool use]` form), and what a command printed. */
+const PASTED_BLOCK = /<pasted_content id="([A-Za-z0-9]+)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/gu;
+
+/** `text` with the envelope Claude Code records around a paste taken off:
+ * `<pasted_content id="49de">`, the pasted text, then the closing tag of the
+ * same id, each tag on its own line, and the blank lines Claude Code writes
+ * around it. A prompt Dure writes to a native agent arrives as such a paste.
+ * A tag without its closing tag stays as written. The shared transcript
+ * reader (`dure-provider-transcript`, `claude_pasted_content`) follows the
+ * same rule. */
+function pastedText(text) {
+	const unwrapped = text.replace(PASTED_BLOCK, (_block, _id, body) => body);
+	return unwrapped === text ? text : unwrapped.trim();
+}
+
+/** What a user message shows for `text`: the person's words, as they sent
+ * them, a paste included, or the command line they ran in Claude Code
+ * itself. Null for a record Claude Code wrote, its marker where the person
+ * interrupted a turn (`[Request interrupted by user]`, or its `… for tool
+ * use]` form), and what a command printed. */
 function personText(text, written) {
 	if (written || text.length === 0 || INTERRUPT_MARKER.test(text.trim())) return null;
 	const command = localCommand(text);
-	if (command === null) return text;
+	if (command === null) return pastedText(text);
 	return command.output ? null : command.input;
 }
 
