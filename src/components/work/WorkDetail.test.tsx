@@ -748,11 +748,14 @@ describe("Work detail", () => {
 		expect(
 			within(conversation).queryByText(/Read the attached image/),
 		).toBeNull();
+		// The image as a thumbnail; the log by name, marked as a file.
 		expect(
 			within(conversation)
 				.getAllByRole("img")
 				.map((image) => image.getAttribute("aria-label")),
-		).toEqual(expect.arrayContaining(["0-pasted-image.png", "1-build.log"]));
+		).toContain("0-pasted-image.png");
+		const files = conversation.querySelector('[data-slot="message-files"]');
+		expect(files?.textContent).toBe("1-build.log");
 		vi.unstubAllGlobals();
 	});
 
@@ -783,16 +786,24 @@ describe("Work detail", () => {
 		});
 		fireEvent.change(composer, { target: { value: "Look at this" } });
 		fireEvent.click(sendOf(conversation));
-		expect(
-			await within(conversation).findByText(t("files.transfer.sessionChanged")),
-		).toBeTruthy();
+		// One quiet line inside the composer, above the files it kept.
+		const reason = await within(conversation).findByText(
+			t("files.transfer.sessionChanged"),
+		);
+		const attachments = conversation.querySelector(
+			'[data-slot="chat-composer-attachments"]',
+		) as HTMLElement;
+		expect(attachments.contains(reason)).toBe(true);
+		expect(reason.getAttribute("role")).toBe("alert");
 		expect(mocks.send).not.toHaveBeenCalled();
 		expect(composer.value).toBe("Look at this");
-		expect(
-			conversation.querySelector('[data-slot="chat-composer-attachments"]')
-				?.textContent,
-		).toContain("build.log");
+		expect(attachments.textContent).toContain("build.log");
 		expect(sendOf(conversation).disabled).toBe(false);
+		// The next change to the draft takes the line away.
+		fireEvent.change(composer, { target: { value: "Look at this again" } });
+		expect(
+			within(conversation).queryByText(t("files.transfer.sessionChanged")),
+		).toBeNull();
 	});
 
 	it("keeps a terminal agent's draft while it works and sends nothing until its prompt is idle", async () => {

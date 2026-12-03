@@ -1,0 +1,100 @@
+import { File, ImageIcon, X } from "lucide-react";
+import { IconButton } from "@/components/ui/icon-button";
+import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import type { PresentedMessageFile } from "@/lib/agents/chat/messageImages";
+import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import { t } from "@/lib/i18n";
+
+/** One attached file by name, marked as an image or another file, with a way
+ * to take it out where it can be taken out. */
+function AttachmentChip({
+	fileName,
+	onRemove,
+}: {
+	fileName: string;
+	onRemove?: () => void;
+}) {
+	const Icon = isShownImageFile(fileName) ? ImageIcon : File;
+	return (
+		<span
+			data-slot="attachment-chip"
+			className="flex min-w-0 items-center gap-1 rounded-md bg-glass-tint-selected px-1.5 py-0.5 text-[0.85em] text-muted-foreground"
+		>
+			<Icon aria-hidden="true" className="size-3 shrink-0" />
+			<span className="max-w-32 truncate">{fileName}</span>
+			{onRemove && (
+				<IconButton
+					title={t("agents.chat.attachmentRemove")}
+					className="size-4"
+					onClick={onRemove}
+				>
+					<X aria-hidden="true" />
+				</IconButton>
+			)}
+		</span>
+	);
+}
+
+/** The files a chat draft carries, as one row inside the composer box, each
+ * by name with a way to take it out. Why the last file could not be added
+ * stands above them as one quiet line, until the draft changes. Nothing
+ * while there is neither. */
+export function ChatComposerAttachments({
+	attachments,
+	error,
+	onRemove,
+}: {
+	attachments: readonly DroppedFilePayload[];
+	error?: string;
+	onRemove(index: number): void;
+}) {
+	if (attachments.length === 0 && !error) return null;
+	return (
+		<div
+			data-slot="chat-composer-attachments"
+			className="flex flex-col gap-1 px-1 pt-0.5"
+		>
+			{error && (
+				<p
+					role="alert"
+					data-selectable
+					className="m-0 text-[0.85em] text-destructive"
+				>
+					{error}
+				</p>
+			)}
+			{attachments.length > 0 && (
+				<div className="flex flex-wrap items-center gap-1">
+					{attachments.map((file, index) => (
+						<AttachmentChip
+							key={`${index}:${file.fileName}`}
+							fileName={file.fileName}
+							onRemove={() => onRemove(index)}
+						/>
+					))}
+				</div>
+			)}
+		</div>
+	);
+}
+
+/** The files a sent message references that show by name, not as an image:
+ * the same chips, quiet, under its thumbnails. */
+export function ChatMessageFiles({
+	files,
+	align,
+}: {
+	files: readonly PresentedMessageFile[];
+	align: "start" | "end";
+}) {
+	return (
+		<span
+			data-slot="message-files"
+			className={`flex max-w-full flex-wrap items-center gap-1 ${align === "end" ? "justify-end" : ""}`}
+		>
+			{files.map((file) => (
+				<AttachmentChip key={file.path} fileName={file.fileName} />
+			))}
+		</span>
+	);
+}

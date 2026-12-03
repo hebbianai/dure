@@ -69,11 +69,10 @@ import {
   type TranscriptStep,
   transcriptFailure,
 } from "./chat";
-import { codeBlock, type CopyText } from "./chatCodeBlock";
+import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import type { AskImage } from "./chatImages";
 import { createChatImages } from "./chatImagesView";
-import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import {
   afterDelivery,
   type DeliveryResult,
@@ -90,6 +89,7 @@ import {
   saveReturnedDraft,
   settleDelivery,
 } from "./chatQueue";
+import { messageRow } from "./chatMessageRow";
 import { element, loader } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
@@ -233,61 +233,6 @@ function problemText(problem: PromptProblem): string {
   }
 }
 
-function inline(spans: readonly ChatInline[]): Node[] {
-  return spans.map((span) => {
-    if (span.kind === "code") return element("code", "chat__inline-code", span.text);
-    if (span.kind === "strong") return element("strong", undefined, span.text);
-    return document.createTextNode(span.text);
-  });
-}
-
-function block(item: ChatBlock, copyText: CopyText): HTMLElement {
-  switch (item.kind) {
-    case "paragraph": {
-      const paragraph = element("p", "chat__p");
-      paragraph.append(...inline(item.inline));
-      return paragraph;
-    }
-    case "code":
-      return codeBlock(item.text, copyText);
-    case "list": {
-      const list = element(item.ordered ? "ol" : "ul", "chat__list-block");
-      if (item.ordered && item.start !== 1) list.setAttribute("start", String(item.start));
-      for (const entry of item.items) {
-        const li = element("li");
-        li.append(...inline(entry));
-        list.append(li);
-      }
-      return list;
-    }
-  }
-}
-
-/**
- * One message as a bubble. The chat of a chat-owned agent draws the same rows.
- * The agent's answer is read as markdown, and each of its code blocks copies
- * through `copyText`; the person's own words are drawn as written. `images`
- * (`chatImagesView`) sit above the person's words; a message of only images
- * shows them without the bubble's fill.
- */
-export function messageRow(
-  role: "user" | "agent",
-  text: string,
-  truncated: boolean,
-  copyText: CopyText,
-  images?: HTMLElement,
-): HTMLElement {
-  const row = element("div", `chat__row chat__row--${role}`);
-  const bubble = element("div", "chat__bubble");
-  if (images) bubble.append(images);
-  if (role === "agent") bubble.append(...chatBlocks(text).map((item) => block(item, copyText)));
-  else if (text.trim() !== "") bubble.append(element("p", "chat__p", text));
-  else if (images) bubble.classList.add("chat__bubble--pictures");
-  if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
-  row.append(bubble);
-  return row;
-}
-
 /** One delivery on its way to the computer. */
 interface Flight {
   readonly prompt: QueuedPrompt;
@@ -419,6 +364,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
             row.truncated,
             row.images,
             row.images.length > 0 ? conversationId : undefined,
+            row.files,
           ]),
           draw: () =>
             messageRow(
@@ -427,6 +373,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
               row.truncated,
               options.copyText,
               row.images.length > 0 ? images.render(conversationId, row.images) : undefined,
+              row.files,
             ),
         })),
       );

@@ -2,7 +2,7 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { CornerUpLeft, Square, X, Zap } from "lucide-react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
-import { ChatComposerAttachments } from "@/components/agents/chat/ChatComposerAttachments";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
 import {
 	ChatComposerSendButton,

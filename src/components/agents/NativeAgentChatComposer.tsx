@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
-import { ChatComposerAttachments } from "@/components/agents/chat/ChatComposerAttachments";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import {
 	ChatComposerSendButton,
 	ChatComposerShell,
@@ -321,13 +321,6 @@ export function NativeAgentChatComposer({
 						</div>
 					)}
 					{notices}
-					{attachmentError && (
-						<ChatAlert className="mb-2 items-center" role="alert">
-							<span data-selectable className="min-w-0 flex-1">
-								{attachmentError}
-							</span>
-						</ChatAlert>
-					)}
 					{error && (
 						<ChatAlert className="mb-2 items-center" role="alert">
 							<span data-selectable className="min-w-0 flex-1">
@@ -353,14 +346,21 @@ export function NativeAgentChatComposer({
 					)}
 					<ChatComposerAttachments
 						attachments={attachments.attachments}
-						onRemove={attachments.remove}
+						error={attachmentError}
+						onRemove={(index) => {
+							setAttachmentError(undefined);
+							attachments.remove(index);
+						}}
 					/>
 				</>
 			}
 			input={{
 				...attachments.inputProps,
 				value: draft,
-				onValueChange: (value) => chatDraft.setText(value),
+				onValueChange: (value) => {
+					setAttachmentError(undefined);
+					chatDraft.setText(value);
+				},
 				readOnly: sending || chatDraft.moving,
 				"aria-describedby": reason ? reasonId : undefined,
 			}}
