@@ -70,6 +70,8 @@ export const panels: Record<string, string> = {
 	"panels.git.availability.remote": "{host}でソース管理と専用worktreeを使うには、そのホストにGitをインストールしてください。他のフォルダーとターミナルは引き続き利用できます。",
 	"panels.git.availability.install": "Gitをインストール",
 	"panels.git.availability.recheck": "再確認",
+	"panels.browser.mediaUnsupported": "このブラウザーでは、このページの動画形式を再生できません。普段お使いのブラウザーでページを開いてみてください。",
+	"panels.browser.mediaDecodeFailed": "このページの動画をデコードできませんでした。普段お使いのブラウザーでページを開いてみてください。",
 	"panels.browser.newProfile": "新しいプロファイル",
 	"panels.browser.profileName": "プロファイル名",
 	"panels.browser.nativeUserAgent": "元の User-Agent を使用",
