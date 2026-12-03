@@ -23,10 +23,8 @@ import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
-import {
-	nativeAgentChatIdle,
-	nativeAgentChatOwnerKey,
-} from "@/lib/agents/chat/nativeAgentChat";
+import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
+import { nativeAgentChatIdle } from "@/lib/agents/chat/nativeAgentComposer";
 import {
 	type NativeConversationRecordV1,
 	nativeConversationRecord,
