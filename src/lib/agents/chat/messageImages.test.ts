@@ -198,6 +198,16 @@ describe("promptSummary", () => {
 				`\n\n<pasted_content id="ab79">\n${sent}\n</pasted_content id="ab79">\n`,
 			),
 		).toBe("This is what CI shows");
+		// A long one, as a conversation file's recent prompts keep it: cut to
+		// 4096 characters, its closing tag and references gone.
+		const long = `${"word ".repeat(900)}end`;
+		const cut = Array.from(
+			`\n\n<pasted_content id="ab79">\n${buildPromptWithAttachments(long, ["/a/0-shot.png"])}\n</pasted_content id="ab79">\n`,
+		)
+			.slice(0, 4096)
+			.join("");
+		expect(promptSummary(cut)).toMatch(/^word word /);
+		expect(promptSummary(cut)).not.toContain("pasted_content");
 	});
 
 	it("leaves a prompt without images as written", () => {

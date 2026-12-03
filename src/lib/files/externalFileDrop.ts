@@ -79,8 +79,9 @@ export async function prepareDroppedFilePayloads(
  * send saves the whole draft at once, so the draft as a whole stays within
  * what one save takes (MAX_EXTERNAL_DROP_FILES, MAX_EXTERNAL_DROP_BYTES),
  * however many pastes and drops built it. Each added file gets a name no
- * other file in the draft has (`notes-2.txt`), since a remote save refuses
- * two with one name. */
+ * other file in the draft has, ignoring case (`notes-2.txt`): one message's
+ * files are saved in one directory, which refuses two with one name, and on
+ * a case-insensitive volume `Notes.txt` and `notes.txt` are one name. */
 export function draftFilesToAdd(
   current: readonly DroppedFilePayload[],
   added: readonly DroppedFilePayload[],
@@ -95,10 +96,10 @@ export function draftFilesToAdd(
   if (bytes > MAX_EXTERNAL_DROP_BYTES) {
     throw new ExternalFileDropError("total_too_large");
   }
-  const names = new Set(current.map((file) => file.fileName));
+  const names = new Set(current.map((file) => file.fileName.toLowerCase()));
   return added.map((file) => {
     const fileName = unusedFileName(file.fileName, names);
-    names.add(fileName);
+    names.add(fileName.toLowerCase());
     return fileName === file.fileName ? file : { ...file, fileName };
   });
 }
@@ -110,15 +111,15 @@ function payloadByteLength({ dataB64 }: DroppedFilePayload): number {
 }
 
 /** `name`, or the first `name-N` (the number before its last extension)
- * that `taken` does not hold. */
+ * that `taken`, a set of lowercased names, does not hold. */
 function unusedFileName(name: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(name)) return name;
+  if (!taken.has(name.toLowerCase())) return name;
   const dot = name.lastIndexOf(".");
   const [stem, extension] =
     dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   for (let number = 2; ; number++) {
     const candidate = `${stem}-${number}${extension}`;
-    if (!taken.has(candidate)) return candidate;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
   }
 }
 

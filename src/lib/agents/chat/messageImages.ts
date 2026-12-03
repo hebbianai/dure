@@ -1,5 +1,5 @@
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
-import { claudePastedText } from "@/lib/agents/claudePastedText";
+import { claudeCutPastedText } from "@/lib/agents/claudePastedText";
 import { t } from "@/lib/i18n";
 import type { ProviderTranscriptAttachmentV1 } from "../../../../cli/lib/agent-transcript.mjs";
 import type { MessageImageV1 } from "./agentConversationTypes";
@@ -85,11 +85,12 @@ export function presentUserMessage(
  * record to check a token against, and Claude Code writes one only for an
  * image it attached, so every token leaves. A prompt that was only images
  * says how many; one of only other files names them. A prompt Claude Code
- * recorded as a paste reads as it was sent (`claudePastedText`). Read where
- * a prompt arrives, before its lines are joined. */
+ * recorded as a paste reads as it was sent, even one cut short before its
+ * closing tag (`claudeCutPastedText`). Read where a prompt arrives, before
+ * its lines are joined. */
 export function promptSummary(prompt: string): string {
 	const { body, attachments } = splitPromptAttachments(
-		claudePastedText(prompt),
+		claudeCutPastedText(prompt),
 	);
 	const pasted = imageTokenNumbers(body);
 	const text = withoutImageTokens(body, pasted).trim();

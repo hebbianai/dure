@@ -86,18 +86,21 @@ function localCommand(text) {
 	return envelope(text, COMMAND_OUTPUT_TAGS) === null ? null : { output: true };
 }
 
-const PASTED_BLOCK = /<pasted_content id="([A-Za-z0-9]+)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/gu;
+const PASTED_BLOCK =
+	/(^\n\n)?<pasted_content id="([0-9a-f]{4})">\n([\s\S]*?)\n<\/pasted_content id="\2">(\n$)?/gu;
 
-/** `text` with the envelope Claude Code records around a paste taken off:
- * `<pasted_content id="49de">`, the pasted text, then the closing tag of the
- * same id, each tag on its own line, and the blank lines Claude Code writes
- * around it. A prompt Dure writes to a native agent arrives as such a paste.
- * A tag without its closing tag stays as written. The shared transcript
- * reader (`dure-provider-transcript`, `claude_pasted_content`) follows the
- * same rule. */
-function pastedText(text) {
-	const unwrapped = text.replace(PASTED_BLOCK, (_block, _id, body) => body);
-	return unwrapped === text ? text : unwrapped.trim();
+/** `text` with the envelope Claude Code records around a paste taken off.
+ * Claude Code 2.1.332 writes `<pasted_content id="49de">`, a newline, the
+ * text, a newline and the closing tag of the same id, with an id of exactly
+ * four lowercase hexadecimal characters; before an envelope that starts the
+ * message it writes a blank line pair, and after one that ends it a newline.
+ * A prompt Dure writes to a native agent arrives as such a paste. Anything
+ * else stays as written. The shared transcript reader
+ * (`dure-provider-transcript`, `claude_pasted_content`) and the desktop's
+ * `claudePastedText` follow the same rule, from one table
+ * (`crates/dure-app/provider-transcript/testdata/claude-pasted-content-v1.json`). */
+export function claudePastedText(text) {
+	return text.replace(PASTED_BLOCK, (_block, _before, _id, body) => body);
 }
 
 /** What a user message shows for `text`: the person's words, as they sent
@@ -108,7 +111,7 @@ function pastedText(text) {
 function personText(text, written) {
 	if (written || text.length === 0 || INTERRUPT_MARKER.test(text.trim())) return null;
 	const command = localCommand(text);
-	if (command === null) return pastedText(text);
+	if (command === null) return claudePastedText(text);
 	return command.output ? null : command.input;
 }
 

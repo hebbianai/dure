@@ -73,6 +73,11 @@ describe("files added to a draft", () => {
       "pasted-image-4.png",
       "notes",
     ]);
+    // A case-insensitive volume holds one of Notes.txt and notes.txt.
+    expect(
+      draftFilesToAdd([payload("Notes.txt")], [payload("notes.txt"), payload("NOTES-2.TXT")])
+        .map((file) => file.fileName),
+    ).toEqual(["notes-2.txt", "NOTES-2-2.TXT"]);
     // Only the last extension moves behind the number.
     expect(
       draftFilesToAdd([payload("logs.tar.gz")], [payload("logs.tar.gz")])[0]
