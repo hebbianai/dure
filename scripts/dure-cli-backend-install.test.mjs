@@ -1,10 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
-  chmodSync,
   createReadStream,
-  existsSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -15,13 +12,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  HOST_INSTALL_SCRIPT,
-  hostInstallOutcome,
-  installSshBackend,
-} from "../cli/lib/backend-install.mjs";
+  HOST_FACTS_SCRIPT,
+  HOST_INSTALL_COMMAND,
+  HOST_READINESS_SCRIPT,
+  HOST_ROLLBACK_SCRIPT,
+} from "../cli/lib/backend-install-host.mjs";
+import { formatBackendInstallReport, installSshBackend } from "../cli/lib/backend-install.mjs";
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
-import { debDataArchive } from "../cli/lib/deb-archive.mjs";
+import { debDataArchive, debInstalledSizeKiB } from "../cli/lib/deb-archive.mjs";
 import {
   LINUX_DEB_DURE_CLI_PAYLOAD,
   RELEASE_REPOSITORY,
@@ -47,6 +46,9 @@ const CAPABILITIES = ["backend.transport.ssh_gateway", "projects.list", "session
 const KNOWN_HOST = "vm.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfixture";
 const HOST = { id: "host-vm1", name: "VM", host: "vm.example.test", port: 22, user: "dure", auth: "auto" };
 const BUILD_ID = "0.2.88+8c934ba45c70709e";
+const INSTALL_ROOT = "/home/dure/.local/share/hebbian-ide-cli";
+const INSTALLED_KIB = 1000;
+const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
 
 const roots = [];
 afterEach(() => {
@@ -66,11 +68,23 @@ function arMember(name, data) {
   return Buffer.concat([Buffer.from(header, "latin1"), data, data.length % 2 ? Buffer.from("\n") : Buffer.alloc(0)]);
 }
 
-function debPackage(data, dataName = "data.tar.gz") {
+/** A gzip tar holding `./control`, as dpkg-deb writes it. */
+function controlArchive(installedSizeKiB) {
+  const root = scratch("dure-deb-control-");
+  writeFileSync(
+    join(root, "control"),
+    `Package: dure\nVersion: ${VERSION}\nArchitecture: amd64\nInstalled-Size: ${installedSizeKiB}\n`,
+  );
+  const archive = join(root, "control.tar.gz");
+  expect(spawnSync("tar", ["-czf", archive, "-C", root, "./control"]).status).toBe(0);
+  return readFileSync(archive);
+}
+
+function debPackage(data, { dataName = "data.tar.gz", installedSizeKiB = INSTALLED_KIB } = {}) {
   return Buffer.concat([
     Buffer.from("!<arch>\n"),
     arMember("debian-binary", Buffer.from("2.0\n")),
-    arMember("control.tar.gz", Buffer.from("odd")),
+    arMember("control.tar.gz", controlArchive(installedSizeKiB)),
     arMember(dataName, data),
   ]);
 }
@@ -96,9 +110,7 @@ function releaseKey() {
 
 /** A GitHub that publishes one release with the package and its signature. */
 function releaseServer({ bytes, signature, digest, status = 200, draft = false }) {
-  const requests = [];
   const fetchImpl = async (url) => {
-    requests.push(url);
     if (url === `https://api.github.com/repos/hebbianai/dure/releases/tags/v${VERSION}`) {
       if (status !== 200) return new Response("{}", { status });
       return Response.json({
@@ -114,7 +126,7 @@ function releaseServer({ bytes, signature, digest, status = 200, draft = false }
     if (url === `${base}${DEB}.sig`) return new Response(signature);
     return new Response("missing", { status: 404 });
   };
-  return { fetchImpl, requests };
+  return { fetchImpl };
 }
 
 async function refusal(promise) {
@@ -127,10 +139,6 @@ async function refusal(promise) {
 }
 
 describe("the installer's fixed parts", () => {
-  it("passes through any login shell as one single-quoted argument", () => {
-    expect(HOST_INSTALL_SCRIPT).not.toMatch(/['\\\n]/);
-  });
-
   it("names the same updater key as the app", () => {
     const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
     expect(DURE_UPDATER_PUBLIC_KEY).toBe(config.plugins.updater.pubkey);
@@ -168,21 +176,22 @@ describe("the installer's fixed parts", () => {
 });
 
 describe("Debian package data", () => {
-  it("finds the data archive's exact byte range", () => {
+  it("finds the data archive's exact byte range and the installed size", () => {
     const root = scratch("dure-deb-");
     const data = Buffer.from("gzip bytes of the installed files");
     const file = join(root, DEB);
-    const bytes = debPackage(data);
+    const bytes = debPackage(data, { installedSizeKiB: 491256 });
     writeFileSync(file, bytes);
 
     const { offset, size } = debDataArchive(file);
 
     expect(bytes.subarray(offset, offset + size)).toEqual(data);
+    expect(debInstalledSizeKiB(file)).toBe(491256);
   });
 
   it("refuses another compression and anything that is not a package", () => {
     const root = scratch("dure-deb-");
-    writeFileSync(join(root, "xz.deb"), debPackage(Buffer.from("x"), "data.tar.xz"));
+    writeFileSync(join(root, "xz.deb"), debPackage(Buffer.from("x"), { dataName: "data.tar.xz" }));
     writeFileSync(join(root, "text.deb"), "not an archive");
 
     expect(() => debDataArchive(join(root, "xz.deb"))).toThrow("deb_archive_compression_unsupported");
@@ -273,105 +282,152 @@ describe("verified release download", () => {
   });
 });
 
-/** A disposable Linux host behind the SSH exchange: it answers `uname`, takes
- * the streamed archive, reports each install step, then serves its backend. */
-function linuxHost({ uname = "Linux\nx86_64\n", install }) {
+const STEP = "dure-backend-install step";
+const json = (value) => JSON.stringify(value);
+
+function factsOutput({
+  system = "Linux",
+  machine = "x86_64",
+  longBit = "64",
+  libc = "glibc 2.39",
+  freeKiB = "50000000",
+  installed,
+} = {}) {
+  return [
+    `system=${system}`,
+    `machine=${machine}`,
+    `longBit=${longBit}`,
+    `libc=${libc}`,
+    `freeKiB=${freeKiB}`,
+    ...(installed === undefined ? [] : [`installed=${installed}`]),
+    "",
+  ].join("\n");
+}
+
+/** What the host prints for a good install; `running` is the backend after activation. */
+function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane` } = {}) {
+  return [
+    `${STEP} extract`,
+    `${STEP} backup`,
+    `${STEP} install`,
+    json({ schemaVersion: 1, buildId: BUILD_ID, installRoot: INSTALL_ROOT }),
+    `${STEP} activate`,
+    "(node:42) ExperimentalWarning: a warning on stderr",
+    json({ status: "ready", authority: { backendId: "dure-local", generation: GENERATION } }),
+    `${STEP} running`,
+    json({ backendId: "dure-local", generation: GENERATION, controlPlaneIdentity: { executablePath: running } }),
+    "",
+  ].join("\n");
+}
+
+function readinessOutput() {
+  return [
+    `${STEP} prepare`,
+    json({
+      kind: "dure.backend.prepare",
+      dependencies: [
+        {
+          id: "claude-chat-runtime",
+          label: "Claude chat runtime",
+          ok: false,
+          state: "not_provisioned",
+          fixCommand: "dure backend prepare",
+          guidance: "… downloading it here failed (download_failed) …",
+        },
+      ],
+    }),
+    `${STEP} check`,
+    // `dure doctor --json` prints indented JSON over many lines.
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        dependencies: [
+          {
+            id: "terminal-launch-integration",
+            label: "terminal-session launch\u001b[2J integration",
+            ok: false,
+            state: "unavailable",
+            guidance: "Open the Dure app on this host once to publish it.\u0007",
+          },
+          { id: "claude-chat-runtime", label: "Claude chat runtime", ok: false, guidance: "stale" },
+          { id: "dure-skills", label: "Dure skills", ok: true, fixCommand: "dure skills install --global" },
+        ],
+      },
+      null,
+      2,
+    ),
+    "",
+  ].join("\n");
+}
+
+const success = (stdout) => ({ kind: "success", stdout: Buffer.from(stdout) });
+
+/**
+ * A Linux host behind the SSH exchange. It answers the read-only facts, takes
+ * the streamed archive and reports each install step, rolls back on request,
+ * serves the backend a pin reads, and reports what is not ready yet.
+ */
+function linuxHost({
+  facts = factsOutput(),
+  install = () => success(installOutput()),
+  readiness = () => success(readinessOutput()),
+} = {}) {
   const calls = [];
   const streamed = [];
   const sshExchange = async (argv, input) => {
     const command = argv.at(-1);
-    calls.push(command);
-    if (command === "/bin/sh -s") {
-      const script = input.toString("utf8");
-      if (script.startsWith("uname")) return { kind: "success", stdout: Buffer.from(uname) };
-      return {
-        kind: "success",
-        stdout: Buffer.from(JSON.stringify({ backendId: "dure-local", generation: GENERATION, socketPath: SOCKET_PATH })),
-      };
-    }
-    if (command.startsWith("/bin/sh -c ")) {
+    if (command === HOST_INSTALL_COMMAND) {
+      calls.push("install");
       const chunks = [];
       for await (const chunk of input) chunks.push(chunk);
       streamed.push(Buffer.concat(chunks));
       return install();
     }
+    if (command === "/bin/sh -s") {
+      const script = input.toString("utf8");
+      const named = [
+        [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
+        [HOST_ROLLBACK_SCRIPT, "rollback", () => success("restored\n")],
+        [HOST_READINESS_SCRIPT, "readiness", readiness],
+      ].find(([known]) => known === script);
+      if (named) {
+        calls.push(named[1]);
+        return named[2]();
+      }
+      calls.push("descriptor");
+      return success(json({ backendId: "dure-local", generation: GENERATION, socketPath: SOCKET_PATH }));
+    }
+    calls.push("ping");
     const request = JSON.parse(input.toString("utf8"));
-    return {
-      kind: "success",
-      stdout: Buffer.from(
-        JSON.stringify({
-          schemaVersion: 1,
-          apiVersion: "dure.backend-transport/v1",
-          kind: "dure.backend.response",
-          requestId: request.requestId,
-          backend: {
-            id: "dure-local",
-            generation: GENERATION,
-            protocol: { major: 1, minor: 0 },
-            capabilities: CAPABILITIES,
-            observedAtMs: Date.now(),
-          },
-          result: { schemaVersion: 1, status: "ready" },
-        }),
-      ),
-    };
+    return success(
+      json({
+        schemaVersion: 1,
+        apiVersion: "dure.backend-transport/v1",
+        kind: "dure.backend.response",
+        requestId: request.requestId,
+        backend: {
+          id: "dure-local",
+          generation: GENERATION,
+          protocol: { major: 1, minor: 0 },
+          capabilities: CAPABILITIES,
+          observedAtMs: Date.now(),
+        },
+        result: { schemaVersion: 1, status: "ready" },
+      }),
+    );
   };
   return { calls, streamed, sshExchange };
 }
-
-const STEP = "dure-backend-install step";
-const installed = () => ({
-  kind: "success",
-  stdout: Buffer.from(
-    [
-      `${STEP} extract`,
-      `${STEP} install`,
-      JSON.stringify({ schemaVersion: 1, buildId: BUILD_ID }),
-      `${STEP} activate`,
-      "(node:42) ExperimentalWarning: a warning on stderr",
-      JSON.stringify({ status: "ready", authority: { backendId: "dure-local", generation: GENERATION } }),
-      `${STEP} prepare`,
-      JSON.stringify({
-        kind: "dure.backend.prepare",
-        dependencies: [
-          {
-            id: "claude-chat-runtime",
-            label: "Claude chat runtime",
-            ok: false,
-            state: "not_provisioned",
-            fixCommand: "dure backend prepare",
-            guidance: "… downloading it here failed (download_failed) …",
-          },
-        ],
-      }),
-      `${STEP} check`,
-      // `dure doctor --json` prints indented JSON over many lines.
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          dependencies: [
-            { id: "terminal-launch-integration", label: "terminal-session launch integration", ok: false, state: "unavailable", guidance: "Open the Dure app on this host once to publish it." },
-            { id: "claude-chat-runtime", label: "Claude chat runtime", ok: false, state: "not_provisioned", fixCommand: "dure backend prepare", guidance: "stale" },
-            { id: "dure-skills", label: "Dure skills", ok: true, fixCommand: "dure skills install --global" },
-          ],
-        },
-        null,
-        2,
-      ),
-      "",
-    ].join("\n"),
-  ),
-});
 
 describe("dure backend install", () => {
   const data = Buffer.from("the package's data.tar.gz");
   const bytes = debPackage(data);
 
-  function machine(host, { fetchImpl } = {}) {
+  function machine(host, { fetchImpl, signer, allowDowngrade } = {}) {
     const root = scratch("dure-backend-install-");
     writeFileSync(
       join(root, "backend-profiles.json"),
-      `${JSON.stringify({
+      `${json({
         schemaVersion: 1,
         kind: BACKEND_PROFILES_KIND,
         profiles: [sshBackendProfile({ id: "other", defaultProfile: true })],
@@ -379,13 +435,14 @@ describe("dure backend install", () => {
       { mode: 0o600 },
     );
     const { key, signFor } = releaseKey();
-    const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
+    const server = releaseServer({ bytes, signature: (signer ?? signFor)(bytes, DEB) });
     const environment = { DURE_HOME: root };
     const temporaryRoot = scratch("dure-backend-install-download-");
+    const requests = [];
     return {
-      root,
-      server,
+      requests,
       temporaryRoot,
+      profiles: () => loadBackendProfiles({ environment }).profiles.map((profile) => profile.id),
       run: () =>
         installSshBackend(
           { profileId: "vm-1", hostId: HOST.id },
@@ -396,7 +453,11 @@ describe("dure backend install", () => {
             readKnownHostKeys: () => [KNOWN_HOST],
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
-            fetchImpl: fetchImpl ?? server.fetchImpl,
+            allowDowngrade,
+            fetchImpl: async (url) => {
+              requests.push(url);
+              return (fetchImpl ?? server.fetchImpl)(url);
+            },
             publicKey: key,
             temporaryRoot,
           },
@@ -404,16 +465,19 @@ describe("dure backend install", () => {
     };
   }
 
-  it("installs this release on the host, then pins the backend it started", async () => {
-    const host = linuxHost({ install: installed });
-    const { root, run, temporaryRoot } = machine(host);
+  it("reads the host, installs this release, pins it, then reports what is not ready yet", async () => {
+    const host = linuxHost();
+    const { run, profiles, temporaryRoot } = machine(host);
 
     const report = await run();
 
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+    expect(host.streamed).toEqual([data]);
     expect(report).toMatchObject({
       kind: "dure.backend.install",
       hostId: HOST.id,
       release: { version: VERSION, package: DEB },
+      previousRelease: null,
       cli: { buildId: BUILD_ID },
       profile: { id: "vm-1", expected: { generation: GENERATION } },
     });
@@ -422,7 +486,7 @@ describe("dure backend install", () => {
       missing: [
         {
           id: "terminal-launch-integration",
-          label: "terminal-session launch integration",
+          label: "terminal-session launch [2J integration",
           state: "unavailable",
           fixCommand: null,
           guidance: "Open the Dure app on this host once to publish it.",
@@ -436,134 +500,152 @@ describe("dure backend install", () => {
         },
       ],
     });
-    expect(host.streamed).toEqual([data]);
-    expect(host.calls[1]).toBe(`/bin/sh -c '${HOST_INSTALL_SCRIPT}'`);
-    expect(loadBackendProfiles({ environment: { DURE_HOME: root } }).profiles.map((p) => p.id)).toEqual([
-      "other",
-      "vm-1",
-    ]);
+    expect(formatBackendInstallReport(report)).toContain(`Not ready yet on ${HOST.id}`);
+    expect(profiles()).toEqual(["other", "vm-1"]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
   });
 
-  it("names the step that failed with what the host printed, and pins nothing", async () => {
-    const host = linuxHost({
-      install: () => ({
-        kind: "nonzero",
-        code: 1,
-        stdout: Buffer.from(`${STEP} extract\n${STEP} install\n/lib/x86_64-linux-gnu/libc.so.6: version GLIBC_2.28 not found\n`),
-      }),
-    });
-    const { root, run } = machine(host);
+  it("streams nothing to the host when the package is not signed with the release key", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, { signer: releaseKey().signFor });
 
     const error = await refusal(run());
 
-    expect(error.code).toBe("backend_install_host_failed");
-    expect(error.message).toContain("install step: /lib/x86_64-linux-gnu/libc.so.6: version GLIBC_2.28 not found");
-    expect(readdirSync(root)).not.toContain("backend-ssh-references.json");
+    expect(error.code).toBe("release_signature_invalid");
+    expect(host.calls).toEqual(["facts"]);
+    expect(host.streamed).toEqual([]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it.each([
+    ["musl libc", { libc: "musl libc (x86_64)" }, "musl libc"],
+    ["glibc older than the control plane needs", { libc: "glibc 2.31" }, "glibc 2.31; Dure needs 2.34"],
+    ["a 32-bit userland on a 64-bit kernel", { machine: "aarch64", longBit: "32" }, "32-bit userland"],
+  ])("refuses %s before downloading, and names the source build", async (_name, facts, detail) => {
+    const host = linuxHost({ facts: factsOutput(facts) });
+    const { run, requests } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.message).toContain(detail);
+    expect(error.message).toContain(SOURCE_BUILD_GUIDE);
+    expect(requests).toEqual([]);
+    expect(host.calls).toEqual(["facts"]);
   });
 
   it("sends a Mac to the app and downloads nothing", async () => {
-    const host = linuxHost({ uname: "Darwin\narm64\n", install: installed });
-    const requests = [];
-    const { run } = machine(host, { fetchImpl: async (url) => requests.push(url) });
+    const host = linuxHost({ facts: factsOutput({ system: "Darwin", machine: "arm64" }) });
+    const { run, requests } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_is_mac");
+    expect(error.message).toContain("install the Dure app on that Mac");
+    expect(requests).toEqual([]);
+  });
+
+  it("strips control characters from what the host reports about itself", async () => {
+    const host = linuxHost({ facts: factsOutput({ system: "Plan9\u001b]0;title\u0007", machine: "mips‮" }) });
+    const { run } = machine(host);
 
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_host_unsupported");
-    expect(error.message).toContain("install the Dure app there");
-    expect(requests).toEqual([]);
+    expect(error.message).toContain("that host is Plan9 ]0;title mips");
+    expect(error.message).not.toMatch(/[\u0000-\u001f\u007f-\u009f‮]/);
   });
 
-  it("reports a connection that ended during the install", () => {
-    expect(() => hostInstallOutcome({ kind: "timeout", stdout: Buffer.from(`${STEP} extract\n`) })).toThrow(
-      "the connection to that SSH host failed while installing",
-    );
-  });
-});
+  it("refuses a host without room for the release before streaming it", async () => {
+    const host = linuxHost({ facts: factsOutput({ freeKiB: String(INSTALLED_KIB) }) });
+    const { run } = machine(host);
 
-describe("the host script under a real shell", () => {
-  /** A gzip tarball laid out like the package, with stand-ins for the payload's
-   * Node and for the `dure` command its install puts on the home's PATH. */
-  function packageData(root) {
-    const tree = join(root, "tree");
-    const payload = join(tree, LINUX_DEB_DURE_CLI_PAYLOAD, "versions", BUILD_ID, "bin");
-    mkdirSync(payload, { recursive: true });
-    writeFileSync(
-      join(payload, "node"),
-      `#!/bin/sh
-# Stands in for "node dure.mjs install --global": put dure on the home's PATH.
-mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/dure" <<'EOF'
-#!/bin/sh
-case "$1 $2" in
-  "backend activate") echo '{"status":"ready","authority":{"generation":"${GENERATION}"}}' ;;
-  "backend prepare") echo '{"dependencies":[{"id":"claude-chat-runtime","label":"Claude chat runtime","ok":true}]}' ;;
-  "doctor --json") echo '{"dependencies":[{"id":"dure-skills","label":"Dure skills","ok":false,"fixCommand":"dure skills install --global"}]}'; exit 3 ;;
-esac
-EOF
-chmod +x "$HOME/.local/bin/dure"
-echo '{"schemaVersion":1,"buildId":"${BUILD_ID}"}'
-`,
-    );
-    chmodSync(join(payload, "node"), 0o755);
-    spawnSync("ln", ["-s", `versions/${BUILD_ID}`, join(tree, LINUX_DEB_DURE_CLI_PAYLOAD, "current")]);
-    writeFileSync(join(tree, "usr", "unrelated"), "the desktop app");
-    const archive = join(root, "data.tar.gz");
-    expect(spawnSync("tar", ["-czf", archive, "-C", tree, "."]).status).toBe(0);
-    return readFileSync(archive);
-  }
+    const error = await refusal(run());
 
-  it("extracts the payload, installs, activates and checks it, then removes its staging", () => {
-    const root = scratch("dure-backend-install-sh-");
-    const home = join(root, "home");
-    mkdirSync(home);
-
-    const result = spawnSync("/bin/sh", ["-c", HOST_INSTALL_SCRIPT], {
-      input: packageData(root),
-      env: { PATH: process.env.PATH, HOME: home },
-    });
-
-    expect(result.status, result.stderr.toString()).toBe(0);
-    expect(hostInstallOutcome({ kind: "success", stdout: result.stdout })).toEqual({
-      buildId: BUILD_ID,
-      generation: GENERATION,
-      readiness: {
-        checked: true,
-        missing: [
-          {
-            id: "dure-skills",
-            label: "Dure skills",
-            state: null,
-            fixCommand: "dure skills install --global",
-            guidance: null,
-          },
-        ],
-      },
-    });
-    expect(readdirSync(join(home, ".cache"))).toEqual([]);
-    expect(existsSync(join(home, ".local", "bin", "dure"))).toBe(true);
+    expect(error.code).toBe("backend_install_disk_insufficient");
+    expect(error.message).toContain("installing needs 2 MB");
+    expect(error.message).toContain(SOURCE_BUILD_GUIDE);
+    expect(host.calls).toEqual(["facts"]);
   });
 
-  it("stops at the first failing step and still removes its staging", () => {
-    const root = scratch("dure-backend-install-sh-");
-    const home = join(root, "home");
-    mkdirSync(home);
+  it("refuses to replace a newer release unless a downgrade is allowed", async () => {
+    const newer = factsOutput({ installed: json({ schemaVersion: 1, packageVersion: "0.2.90" }) });
+    const refused = machine(linuxHost({ facts: newer }));
+    const allowed = machine(linuxHost({ facts: newer }), { allowDowngrade: true });
 
-    const result = spawnSync("/bin/sh", ["-c", HOST_INSTALL_SCRIPT], {
-      input: Buffer.from("not a gzip archive"),
-      env: { PATH: process.env.PATH, HOME: home },
+    const error = await refusal(refused.run());
+    const report = await allowed.run();
+
+    expect(error.code).toBe("backend_install_downgrade_refused");
+    expect(error.message).toContain("Dure 0.2.90, newer than this computer's 0.2.88; pass --allow-downgrade");
+    expect(refused.requests).toEqual([]);
+    expect(report.previousRelease).toBe("0.2.90");
+    expect(formatBackendInstallReport(report)).toContain("(it had 0.2.90)");
+  });
+
+  it("puts the previous commands back when activation fails, and pins nothing", async () => {
+    const host = linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(
+          `${STEP} extract\n${STEP} backup\n${STEP} install\n${json({ buildId: BUILD_ID, installRoot: INSTALL_ROOT })}\n${STEP} activate\nlocal_backend_root_unsafe\u001b[0m\n`,
+        ),
+      }),
     });
+    const { run, profiles } = machine(host);
 
-    expect(result.status).not.toBe(0);
-    const error = (() => {
-      try {
-        hostInstallOutcome({ kind: "nonzero", code: result.status, stdout: result.stdout });
-      } catch (caught) {
-        return caught;
-      }
-    })();
+    const error = await refusal(run());
+
     expect(error.code).toBe("backend_install_host_failed");
-    expect(error.message).toContain("extract step");
-    expect(readdirSync(join(home, ".cache"))).toEqual([]);
+    expect(error.message).toContain("activate step: local_backend_root_unsafe[0m");
+    expect(error.message).toContain("The host's previous Dure commands were restored.");
+    expect(host.calls).toEqual(["facts", "install", "rollback"]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("does not roll back a failure before anything was replaced", async () => {
+    const host = linuxHost({
+      install: () => ({ kind: "nonzero", code: 2, stdout: Buffer.from(`${STEP} extract\ngzip: stdin: not in gzip format\n`) }),
+    });
+    const { run } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.message).toContain("extract step: gzip: stdin: not in gzip format");
+    expect(host.calls).toEqual(["facts", "install"]);
+  });
+
+  it("fails and rolls back when activation joined a backend of another build", async () => {
+    const other = `${INSTALL_ROOT}/versions/0.2.90+0123456789abcdef/bin/dure-control-plane`;
+    const host = linuxHost({ install: () => success(installOutput({ running: other })) });
+    const { run, profiles } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_backend_mismatch");
+    expect(error.message).toContain(`${other} runs instead of ${BUILD_ID}`);
+    expect(host.calls).toEqual(["facts", "install", "rollback"]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("keeps the pinned install when the connection ends while preparing the host", async () => {
+    const host = linuxHost({ readiness: () => ({ kind: "timeout", stdout: Buffer.from(`${STEP} prepare\n`) }) });
+    const { run, profiles } = machine(host);
+
+    const report = await run();
+
+    expect(report.readiness).toEqual({ checked: false, missing: [], incomplete: "timeout" });
+    expect(formatBackendInstallReport(report)).toContain("Run dure backend prepare and dure doctor there.");
+    expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("reports a connection that ended during the install without rolling back", async () => {
+    const host = linuxHost({ install: () => ({ kind: "timeout", stdout: Buffer.from(`${STEP} extract\n`) }) });
+    const { run } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_ssh_failed");
+    expect(host.calls).toEqual(["facts", "install"]);
   });
 });

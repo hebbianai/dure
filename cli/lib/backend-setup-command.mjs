@@ -14,21 +14,25 @@ import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 
 export const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
 export const BACKEND_INSTALL_USAGE =
-  "dure backend install <ID> --host <APP_SSH_HOST_ID> [--json]";
+  "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]";
 const BACKEND_PREPARE_USAGE = "dure backend prepare [--json]";
 
 const PROGRESS = Object.freeze({
   download: ({ name }) => `Downloading and verifying ${name}…`,
   install: () => "Installing it on the host and starting its backend…",
   connect: () => "Connecting to the new backend…",
+  check: () => "Downloading the Claude chat runtime there and checking what else it needs…",
 });
 
-/** `context`: the CLI's `fail`, script path, app descriptor and release version. */
-async function runHostCommand(opts, context, usage, { perform, format, errorReport }) {
-  const request = parseBackendProfileAddArguments(opts.rest.slice(1));
+/** `context`: the CLI's `fail`, script path, app descriptor and release version.
+ * `flags` are the boolean options this command takes besides `--json`. */
+async function runHostCommand(opts, context, usage, { perform, format, errorReport, flags = [] }) {
+  const args = opts.rest.slice(1);
+  const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
   if (!request || opts.backendSpecified) context.fail(`Usage: ${usage}`);
   try {
     const report = await perform(request, {
+      ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
       loadCatalog: () =>
         loadBackendProfilesWithDefault({
           bootstrapMissing: true,
@@ -53,6 +57,11 @@ async function runHostCommand(opts, context, usage, { perform, format, errorRepo
   }
 }
 
+/** `--allow-downgrade` as `allowDowngrade`. */
+function optionName(flag) {
+  return flag.slice(2).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+}
+
 /** `dure profiles add <ID> --host <HOST>`: pin a backend already running there. */
 export function runProfilesAddCommand(opts, context) {
   return runHostCommand(opts, context, PROFILES_ADD_USAGE, {
@@ -70,6 +79,7 @@ export async function runBackendInstallCommand(opts, context) {
     perform: installSshBackend,
     format: formatBackendInstallReport,
     errorReport: backendInstallErrorReport,
+    flags: ["--allow-downgrade"],
   });
 }
 

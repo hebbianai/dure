@@ -4389,7 +4389,7 @@ Usage:
                                       Connect to a compatible owner; recover an unavailable local service
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
-  dure backend install <ID> --host <APP_SSH_HOST_ID> [--json]
+  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
                                       Install this release's backend on a registered Linux SSH host and add its profile
   dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend
