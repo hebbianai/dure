@@ -492,6 +492,8 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
+  if (subcommand === "install") return await cmdBackendSetup("runBackendInstallCommand", opts);
+  if (subcommand === "prepare") return await cmdBackendSetup("runBackendPrepareCommand", opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
       opts.rest.length !== 1 ||
@@ -3511,6 +3513,7 @@ async function cmdEnvironmentDoctor(opts) {
     }),
   );
   const { backendReleaseDependency } = await import("./lib/backend-release.mjs");
+  const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
     schemaVersion: 1,
     cli: { path: process.argv[1] ?? null },
@@ -3551,6 +3554,9 @@ async function cmdEnvironmentDoctor(opts) {
         })),
       },
       await terminalLaunchIntegrationDependency(),
+      claudeChatRuntime.claudeChatRuntimeDependency(
+        await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
+      ),
       {
         id: "dure-skills",
         label: "Dure skills",
@@ -4383,6 +4389,9 @@ Usage:
                                       Connect to a compatible owner; recover an unavailable local service
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
+  dure backend install <ID> --host <APP_SSH_HOST_ID> [--json]
+                                      Install this release's backend on a registered Linux SSH host and add its profile
+  dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
                                       Read combined CI and host status independently of the app
@@ -4394,7 +4403,7 @@ Usage:
   dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]
                                       Inspect, select and test backend profiles independently of the app
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
-                                      Pin a Dure backend already running on a registered app SSH host; installs nothing
+                                      Pin a Dure backend already running on a registered app SSH host
 
 <name> is an agent name, project/name to disambiguate, or a session ID.
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
@@ -4500,44 +4509,13 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
-const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       ${PROFILES_ADD_USAGE}`;
+const PROFILES_USAGE = "dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
 
-/** Unlike the read actions below, this reads the host from the connected app. */
-async function cmdProfilesAdd(opts) {
-  const {
-    addSshBackendProfile,
-    backendProfileAddErrorReport,
-    formatBackendProfileAddReport,
-    lookupAppSshHost,
-    parseBackendProfileAddArguments,
-  } = await import("./lib/backend-profile-add.mjs");
-  const { loadBackendProfilesWithDefault } = await import("./lib/local-backend.mjs");
-  const request = parseBackendProfileAddArguments(opts.rest.slice(1));
-  if (!request || opts.backendSpecified) fail(`Usage: ${PROFILES_ADD_USAGE}`);
-  try {
-    const report = await addSshBackendProfile(request, {
-      loadCatalog: () =>
-        loadBackendProfilesWithDefault({
-          bootstrapMissing: true,
-          cliScriptPath: CLI_SCRIPT_PATH,
-        }),
-      lookupHost: (hostId) => lookupAppSshHost(hostId, { descriptor: loadServer() }),
-    });
-    process.stdout.write(
-      `${opts.json ? JSON.stringify(report) : formatBackendProfileAddReport(report)}\n`,
-    );
-  } catch (error) {
-    const report = backendProfileAddErrorReport(error);
-    if (opts.json) {
-      process.stdout.write(`${JSON.stringify(report)}\n`);
-    } else {
-      process.stderr.write(
-        `\x1b[31m${report.error.code}: ${report.error.message}\x1b[0m\n`,
-      );
-    }
-    process.exitCode = 2;
-  }
+/** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
+async function cmdBackendSetup(command, opts) {
+  const commands = await import("./lib/backend-setup-command.mjs");
+  const context = { fail, cliScriptPath: CLI_SCRIPT_PATH, loadServer, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
+  return await commands[command](opts, context);
 }
 
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
@@ -4561,7 +4539,7 @@ async function cmdProfiles(opts) {
     process.stdout.write(`${PROFILES_USAGE}\n`);
     return;
   }
-  if (action === "add") return await cmdProfilesAdd(opts);
+  if (action === "add") return await cmdBackendSetup("runProfilesAddCommand", opts);
   if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
     fail(`Usage: ${PROFILES_USAGE}`);
   }
