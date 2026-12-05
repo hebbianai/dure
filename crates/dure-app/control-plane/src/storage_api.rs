@@ -1,0 +1,183 @@
+//! Host storage for `dure storage`: what each registered project's checkouts
+//! occupy, and the safe removal of the finished worktrees the product created.
+//!
+//! Both operations reuse `dure-git-checkout`'s inspection and reclaim, the
+//! same owner the desktop's Settings → Storage calls. Nothing is measured until
+//! asked, and a removal re-checks every worktree before plain
+//! `git worktree remove`, so branches and commits are kept.
+
+use std::path::{Path, PathBuf};
+
+use dure_git_checkout::{
+    GitCheckoutInstanceV1, git_repository_identity, inspect_checkout_storage, reclaim_checkout,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
+use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, projects_catalog};
+
+pub(crate) const INSPECT_OPERATION: &str = "storage.inspect";
+pub(crate) const RECLAIM_OPERATION: &str = "storage.reclaim";
+const SCHEMA_VERSION: u16 = 1;
+/// Worktrees removed in one request, as in the desktop's reclaim.
+const MAX_RECLAIM_BATCH: usize = 256;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Inspect {
+    schema_version: u16,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Reclaim {
+    schema_version: u16,
+    project_id: String,
+    instances: Vec<GitCheckoutInstanceV1>,
+}
+
+fn request_invalid(detail: &str) -> BackendDispatchError {
+    BackendDispatchError::from(format!("storage_request_invalid: {detail}"))
+        .with_disposition(BackendFailureDispositionV1::Terminal)
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(body: &Value) -> Result<T, BackendDispatchError> {
+    serde_json::from_value(body.clone()).map_err(|error| request_invalid(&error.to_string()))
+}
+
+fn supported(schema_version: u16) -> Result<(), BackendDispatchError> {
+    if schema_version == SCHEMA_VERSION {
+        Ok(())
+    } else {
+        Err(request_invalid("unsupported schemaVersion"))
+    }
+}
+
+/// Projects grouped by the repository holding their root, in catalog order,
+/// so a repository registered more than once (its root, a folder inside it, a
+/// linked worktree) is measured once. A root whose repository cannot be told
+/// is kept on its own.
+fn by_repository<T>(
+    projects: Vec<(T, PathBuf)>,
+    identity: impl Fn(&Path) -> Option<PathBuf>,
+) -> Vec<(Vec<T>, PathBuf)> {
+    let mut grouped: Vec<(Option<PathBuf>, Vec<T>, PathBuf)> = Vec::new();
+    for (project, root) in projects {
+        let repository = identity(&root);
+        match grouped
+            .iter_mut()
+            .find(|(known, ..)| known.is_some() && *known == repository)
+        {
+            Some((_, members, _)) => members.push(project),
+            None => grouped.push((repository, vec![project], root)),
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(_, members, root)| (members, root))
+        .collect()
+}
+
+fn inspect_repositories(projects: Vec<(ProjectProjection, PathBuf)>) -> Vec<Value> {
+    by_repository(projects, |root| git_repository_identity(root).ok())
+        .into_iter()
+        .map(|(members, root)| match inspect_checkout_storage(&root) {
+            Ok(storage) => json!({ "projects": members, "storage": storage }),
+            Err(error) => json!({
+                "projects": members,
+                "error": { "code": error.code, "message": error.message },
+            }),
+        })
+        .collect()
+}
+
+fn registered(
+    catalog: &ProjectCatalog,
+    project_id: &str,
+) -> Result<ProjectAuthority, BackendDispatchError> {
+    catalog
+        .project(project_id)
+        .ok_or_else(|| BackendDispatchError::terminal("backend_project_not_found"))
+}
+
+async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
+    let request: Inspect = parse(body)?;
+    supported(request.schema_version)?;
+    let catalog = projects_catalog(state).await?;
+    let projects = match request.project_id.as_deref() {
+        None => catalog.projects().collect(),
+        Some(project_id) => vec![registered(&catalog, project_id)?],
+    };
+    let located = projects
+        .into_iter()
+        .map(|project| (project.projection().clone(), project.root().to_path_buf()))
+        .collect();
+    let repositories = tokio::task::spawn_blocking(move || inspect_repositories(located))
+        .await
+        .map_err(|_| "storage_inspection_failed")?;
+    Ok(json!({ "schemaVersion": SCHEMA_VERSION, "repositories": repositories }))
+}
+
+async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
+    let request: Reclaim = parse(body)?;
+    supported(request.schema_version)?;
+    if request.instances.is_empty() || request.instances.len() > MAX_RECLAIM_BATCH {
+        return Err(request_invalid(&format!(
+            "instances must name 1 to {MAX_RECLAIM_BATCH} worktrees"
+        )));
+    }
+    let root = registered(&projects_catalog(state).await?, &request.project_id)?
+        .root()
+        .to_path_buf();
+    let outcomes = tokio::task::spawn_blocking(move || {
+        request
+            .instances
+            .iter()
+            .map(|instance| reclaim_checkout(&root, instance))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| "storage_reclaim_failed")?;
+    Ok(json!({ "schemaVersion": SCHEMA_VERSION, "outcomes": outcomes }))
+}
+
+pub(crate) async fn invoke(
+    state: &ServiceState,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    match operation {
+        INSPECT_OPERATION => inspect(state, body).await,
+        RECLAIM_OPERATION => reclaim(state, body).await,
+        _ => Err("backend_operation_unsupported".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_registered_twice_is_measured_once_in_catalog_order() {
+        let projects = ["app", "tools", "app-docs", "plain", "loose"]
+            .map(|id| (id, PathBuf::from(format!("/projects/{id}"))));
+        let grouped = by_repository(projects.into(), |root| match root.to_str() {
+            Some("/projects/app" | "/projects/app-docs") => Some("/repos/a.git".into()),
+            Some("/projects/tools") => Some("/repos/b.git".into()),
+            _ => None,
+        });
+        assert_eq!(
+            grouped,
+            vec![
+                (vec!["app", "app-docs"], PathBuf::from("/projects/app")),
+                (vec!["tools"], PathBuf::from("/projects/tools")),
+                (vec!["plain"], PathBuf::from("/projects/plain")),
+                (vec!["loose"], PathBuf::from("/projects/loose")),
+            ],
+            "a folder outside any repository is never merged with another"
+        );
+    }
+}
