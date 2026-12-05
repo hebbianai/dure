@@ -15,6 +15,7 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
+import type { BackgroundWorkList } from "@/lib/ipc/conversations";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
@@ -39,6 +40,7 @@ const mocks = vi.hoisted(() => ({
 	send: vi.fn(),
 	answer: vi.fn(),
 	switchCredential: vi.fn(),
+	backgroundWork: vi.fn(),
 }));
 vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 	requestAgentCredentialTransition: (...args: unknown[]) =>
@@ -53,11 +55,8 @@ vi.mock("@/lib/ipc/conversations", () => ({
 		mocks.read(...args),
 	followProviderConversationTranscript: (...args: unknown[]) =>
 		mocks.follow(...args),
-	readAgentBackgroundWork: async () => ({
-		items: [],
-		counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
-		truncated: false,
-	}),
+	readAgentBackgroundWork: (...args: unknown[]) =>
+		mocks.backgroundWork(...args),
 }));
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 	useAgentChatSession: (...args: unknown[]) => mocks.chatSession(...args),
@@ -159,6 +158,12 @@ const transcript = {
 		{ role: "user", text: "Fix the flaky test" },
 		{ role: "agent", text: "Fixed the flaky test" },
 	],
+};
+
+const noBackgroundWork: BackgroundWorkList = {
+	items: [],
+	counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
+	truncated: false,
 };
 
 const idleRuntime: HmuxAgentRuntimeState = {
@@ -323,6 +328,8 @@ beforeEach(() => {
 		terminalEpoch: "epoch-d",
 		attentionId: "attention-7",
 	});
+	mocks.backgroundWork.mockReset();
+	mocks.backgroundWork.mockResolvedValue(noBackgroundWork);
 });
 
 afterEach(() => {
@@ -1237,6 +1244,121 @@ describe("Work detail", () => {
 			column("chatty").querySelector('[data-slot="agent-team-line"]'),
 		).toBeNull();
 		expect(composerOf(conversation)).toBeTruthy();
+	});
+});
+
+describe("the work an agent runs in its own session", () => {
+	const MINUTE = 60_000;
+	/** Two subagents and a shell were started; one subagent hit a limit. */
+	function backgroundWork(now: number): BackgroundWorkList {
+		return {
+			items: [
+				{
+					id: "a1",
+					kind: "subagent",
+					label: "Port the parser",
+					startedUnixMs: now - 10 * MINUTE,
+					lastActivityUnixMs: now - 2 * MINUTE,
+				},
+				{
+					id: "b1",
+					kind: "shell",
+					label: "Watch CI",
+					startedUnixMs: now - 4 * MINUTE,
+				},
+			],
+			counts: { subagents: 1, workflows: 0, shells: 1, monitors: 0 },
+			truncated: false,
+			ended: [
+				{
+					id: "a2",
+					kind: "subagent",
+					label: "Port the lexer",
+					startedUnixMs: now - 10 * MINUTE,
+					end: { outcome: "failed", endedUnixMs: now - 3 * MINUTE },
+				},
+			],
+		};
+	}
+
+	it("folds under the agent above its conversation, naming each piece, where it stands and when it last did something", async () => {
+		mocks.backgroundWork.mockResolvedValue(backgroundWork(Date.now()));
+		runtimeOfD({ activity: "working" }, "working");
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const work = await within(column("d")).findByRole("region", {
+			name: t("agents.backgroundWork.label"),
+		});
+		expect(mocks.backgroundWork).toHaveBeenCalledWith("workspace-1", "s-d");
+		const conversation = within(column("d")).getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(
+			work.compareDocumentPosition(conversation) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+
+		// Folded to one line that sums it up.
+		const fold = work.querySelector("details") as HTMLDetailsElement;
+		expect(fold.open).toBe(false);
+		expect(fold.querySelector("summary")?.textContent).toBe(
+			[
+				t("agents.backgroundWork.running", { n: 2 }),
+				t("work.backgroundWork.failed", { n: 1 }),
+			].join(" · "),
+		);
+		fireEvent.click(fold.querySelector("summary") as HTMLElement);
+		expect(fold.open).toBe(true);
+		const minutesAgo = (n: number) => t("common.time.minutesAgo", { n });
+		expect(
+			within(work)
+				.getAllByRole("listitem")
+				.map((row) => [row.dataset.status, row.textContent]),
+		).toEqual([
+			[
+				"running",
+				`Port the parser${t("agents.backgroundWork.kind.subagent")}${t("work.backgroundWork.activeAgo", { age: minutesAgo(2) })}`,
+			],
+			[
+				"running",
+				`Watch CI${t("agents.backgroundWork.kind.shell")}${t("work.backgroundWork.runningFor", { elapsed: "4m" })}`,
+			],
+			[
+				"failed",
+				`Port the lexer${t("agents.backgroundWork.kind.subagent")}${t("work.backgroundWork.failedAgo", { age: minutesAgo(3) })}`,
+			],
+		]);
+		expect(
+			within(work).getByText(t("work.backgroundWork.readOnly")),
+		).toBeTruthy();
+	});
+
+	it("shows nothing and reads nothing while the agent is idle", async () => {
+		mocks.backgroundWork.mockResolvedValue(backgroundWork(Date.now()));
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		await within(column("d")).findByText("Fix the flaky test");
+		expect(mocks.backgroundWork).not.toHaveBeenCalled();
+		expect(
+			within(column("d")).queryByRole("region", {
+				name: t("agents.backgroundWork.label"),
+			}),
+		).toBeNull();
+	});
+
+	it("shows nothing once none of it runs, even with work that ended", async () => {
+		const { ended } = backgroundWork(Date.now());
+		mocks.backgroundWork.mockResolvedValue({ ...noBackgroundWork, ended });
+		runtimeOfD({ activity: "working" }, "working");
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		await waitFor(() => expect(mocks.backgroundWork).toHaveBeenCalled());
+		await within(column("d")).findByText("Fix the flaky test");
+		expect(
+			within(column("d")).queryByRole("region", {
+				name: t("agents.backgroundWork.label"),
+			}),
+		).toBeNull();
 	});
 });
 

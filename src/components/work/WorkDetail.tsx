@@ -30,6 +30,7 @@ import {
 	useAgentRevealTargets,
 } from "@/components/agents/useNextUp";
 import { IconButton } from "@/components/ui/icon-button";
+import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcrumb";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkManagedList } from "@/components/work/WorkManagedList";
@@ -58,11 +59,12 @@ import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** One detail column: an agent with the agents above it, the other agents
- * that manage it, the agents it manages and its conversation with a
- * composer. Every column is this same view, the selection's and each pinned
- * one's. Selecting any agent in it drills in by selecting that agent. The
- * controls at its card's trailing edge end with the one that closes it, and
- * an Esc that nothing inside it claimed closes it the same way. */
+ * that manage it, the agents it manages, the work it runs in its own session
+ * and its conversation with a composer. Every column is this same view, the
+ * selection's and each pinned one's. Selecting any agent in it drills in by
+ * selecting that agent. The controls at its card's trailing edge end with
+ * the one that closes it, and an Esc that nothing inside it claimed closes
+ * it the same way. */
 export function WorkDetailColumn({
 	column,
 	alone,
@@ -266,6 +268,7 @@ function WorkAgentDetail({
 					selected={selected}
 					onSelect={select}
 				/>
+				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
 					paneId={pane?.panelId}

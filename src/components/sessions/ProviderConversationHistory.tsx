@@ -12,7 +12,7 @@ import {
 	type ProviderConversationDetails,
 	type ProviderConversationTurn,
 } from "@/lib/agents/providerConversationDiscovery";
-import { SUBAGENT_STATUS } from "@/lib/agents/subagentStatus";
+import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import { t } from "@/lib/i18n";
 import { readAgentBackgroundWork } from "@/lib/ipc/conversations";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -210,7 +210,7 @@ export function ProviderConversationHistory({
 					{!loading && visibleSubagents.length > 0 && (
 						<div className="mt-1 divide-y divide-glass-hairline overflow-hidden rounded-md bg-glass-tint-hover">
 							{visibleSubagents.map((subagent) => {
-								const status = SUBAGENT_STATUS[subagent.status];
+								const status = PROVIDER_TASK_STATUS[subagent.status];
 								return (
 									<div
 										key={subagent.id}
