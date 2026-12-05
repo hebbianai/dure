@@ -1331,12 +1331,15 @@ mod tests {
                 started_unix_ms: 1_793_600_000_000,
                 steps: None,
                 tokens: None,
+                last_activity_unix_ms: None,
+                end: None,
             }],
             counts: BackgroundWorkCounts {
                 shells: 1,
                 ..BackgroundWorkCounts::default()
             },
             truncated: false,
+            ended: Vec::new(),
         }
     }
 
