@@ -143,7 +143,8 @@ export interface SshConfigHost {
   port?: number;
   identityFile?: string;
   /** The directive that sends this alias through another host or program.
-   *  Dure's SSH connections dial `hostName` directly and cannot follow it. */
+   *  Connections follow it where the backend supports
+   *  `ssh.config-alias-route-v1`, and would otherwise dial `hostName`. */
   proxy?: "ProxyJump" | "ProxyCommand";
 }
 

@@ -35,8 +35,9 @@ pub struct SshConfigHost {
     /// `IdentityFile` — `~`, `%d` 전개 완료된 절대경로.
     pub identity_file: Option<String>,
     /// The directive (`ProxyJump` or `ProxyCommand`) that sends this alias
-    /// through another host or program. Dure's own SSH connections dial
-    /// `host_name` directly, so they cannot follow it.
+    /// through another host or program. Connections follow it through
+    /// OpenSSH (`hmux_ssh_transport::SshRoute`) where the platform can; this
+    /// field is only what registration tells the user beforehand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<&'static str>,
 }

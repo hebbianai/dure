@@ -14,6 +14,7 @@
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 use crate::error::SshTransportError;
+use crate::route::{ProxyStream, SshRoute};
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
@@ -213,6 +214,8 @@ fn same_known_hosts_file(left: &std::fs::Metadata, right: &std::fs::Metadata) ->
 #[derive(Clone, Debug)]
 pub struct SshExecConfig {
     pub endpoint: SshEndpoint,
+    /// How the endpoint is reached: dialled directly unless set.
+    pub route: SshRoute,
     pub user: String,
     pub authentication: SshAuthentication,
     pub host_key: HostKeyPolicy,
@@ -250,6 +253,7 @@ impl SshExecConfig {
     ) -> Self {
         Self {
             endpoint,
+            route: SshRoute::Direct,
             user: user.into(),
             authentication,
             host_key,
@@ -357,13 +361,25 @@ pub(crate) async fn connect_authenticated(
         offered_fingerprint: Arc::clone(&offered_fingerprint),
     };
 
-    let mut session = russh::client::connect(
-        client_config(),
-        (config.endpoint.host.as_str(), config.endpoint.port),
-        handler,
-    )
-    .await
-    .map_err(|error| {
+    // Resolving a config alias's route runs `ssh -G`, which is bounded; this
+    // connection's own thread waits for it.
+    let proxy = config.route.open(&config.endpoint, &config.user)?;
+    let process = proxy.as_ref().map(ProxyStream::process);
+    let connected = match proxy {
+        None => {
+            russh::client::connect(
+                client_config(),
+                (config.endpoint.host.as_str(), config.endpoint.port),
+                handler,
+            )
+            .await
+        }
+        Some(proxy) => match proxy.into_async() {
+            Ok(stream) => russh::client::connect_stream(client_config(), stream, handler).await,
+            Err(error) => Err(russh::Error::IO(error)),
+        },
+    };
+    let mut session = connected.map_err(|error| {
         let offered = offered_fingerprint
             .lock()
             .expect("offered fingerprint lock")
@@ -371,8 +387,11 @@ pub(crate) async fn connect_authenticated(
         match offered {
             Some(fingerprint) => SshTransportError::HostKeyRejected { fingerprint },
             None => SshTransportError::Connect {
-                target: target.clone(),
-                detail: error.to_string(),
+                target,
+                detail: match &process {
+                    Some(process) => process.explain(&error),
+                    None => error.to_string(),
+                },
             },
         }
     })?;

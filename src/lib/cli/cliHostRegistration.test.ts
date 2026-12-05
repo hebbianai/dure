@@ -38,6 +38,7 @@ async function boot() {
 		isMainWindow: () => true,
 		claim: vi.fn(async () => true),
 		scan: vi.fn(async () => scan),
+		followsSshConfigRoutes: vi.fn(async () => true),
 		registerConfig: vi.fn(routes.registerSshConfigHostDurably),
 		create: vi.fn(lifecycle.createSshHostDurably),
 	};
@@ -162,7 +163,19 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 		expect(run.store.useStore.getState().sshHosts).toHaveLength(0);
 	});
 
-	it("refuses an alias that routes through a proxy instead of dialing its host directly", async () => {
+	it("registers an alias that routes through a proxy where connections follow the route", async () => {
+		const result = await run.add({ sshConfigAlias: "behind-bastion" });
+		expect(result).toMatchObject({
+			ok: true,
+			registration: {
+				created: true,
+				host: { host: "10.0.0.5", sshConfigAlias: "behind-bastion" },
+			},
+		});
+	});
+
+	it("refuses an alias that routes through a proxy where connections would dial its host directly", async () => {
+		run.deps.followsSshConfigRoutes.mockResolvedValue(false);
 		const result = await run.add({ sshConfigAlias: "behind-bastion" });
 		expect(result).toMatchObject({
 			ok: false,

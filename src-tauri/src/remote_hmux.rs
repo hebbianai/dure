@@ -28,7 +28,7 @@ use hmux_ssh_transport::{
     RemoteStandaloneCreateRequest, RemoteUnpresentedCreationAbandonRequest, RemoteVersionRange,
     FileDiffDocument, SessionFence, SessionRetirementPolicy, SourceControlDocument,
     SourceControlFileDiffRequest, SourceControlStatusRequest, SourceControlWant,
-    SshAuthentication, SshEndpoint, SshExecConfig, file_diff_over_ssh,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshRoute, file_diff_over_ssh,
     source_control_status_over_ssh,
 };
 use serde::{Deserialize, Serialize};
@@ -232,19 +232,6 @@ fn set_private_executable_permissions(_path: &Path) -> Result<(), String> {
 }
 
 pub(crate) use crate::ssh::target::SshTargetRequest as RemoteHmuxTargetRequest;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RemoteHmuxCatalogRequest {
-    host_id: String,
-    host: String,
-    port: u16,
-    user: String,
-    auth: String,
-    secret_id: Option<String>,
-    key_path: Option<String>,
-    host_key_fingerprints: Vec<String>,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -811,30 +798,14 @@ fn remote_session_fence(session: &RemoteHmuxCatalogSession) -> Result<SessionFen
     })
 }
 
-impl From<&RemoteHmuxCatalogRequest> for RemoteHmuxTargetRequest {
-    fn from(value: &RemoteHmuxCatalogRequest) -> Self {
-        Self {
-            host_id: value.host_id.clone(),
-            host: value.host.clone(),
-            port: value.port,
-            user: value.user.clone(),
-            auth: value.auth.clone(),
-            secret_id: value.secret_id.clone(),
-            key_path: value.key_path.clone(),
-            host_key_fingerprints: value.host_key_fingerprints.clone(),
-        }
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn remote_hmux_catalog(
-    request: RemoteHmuxCatalogRequest,
+    request: RemoteHmuxTargetRequest,
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
-    let target = RemoteHmuxTargetRequest::from(&request);
-    let host_id = target.host_id.clone();
-    let sessions = tauri::async_runtime::spawn_blocking(move || list_remote_sessions(&target))
-    .await
-    .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
+    let host_id = request.host_id.clone();
+    let sessions = tauri::async_runtime::spawn_blocking(move || list_remote_sessions(&request))
+        .await
+        .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
     Ok(RemoteHmuxCatalogReceipt {
         schema_version: 1,
         host_id,
@@ -984,6 +955,7 @@ fn hub_remote_target(
         secret_id: host.secret_id.clone(),
         key_path: host.key_path.clone(),
         host_key_fingerprints: known_host_fingerprints(&host.host, host.port)?,
+        ssh_config_alias: host.ssh_config_alias.clone(),
     })
 }
 
@@ -1948,8 +1920,10 @@ fn remote_departure_preserve_reason(error: &str) -> &'static str {
 
 fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, String> {
     request.validate()?;
+    let route = SshRoute::for_config_alias(request.ssh_config_alias.as_deref())
+        .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
     let authentication = resolve_authentication(request)?;
-    Ok(SshExecConfig::new(
+    let mut config = SshExecConfig::new(
         SshEndpoint {
             host: request.host.clone(),
             port: request.port,
@@ -1957,7 +1931,9 @@ fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, Stri
         request.user.clone(),
         authentication,
         HostKeyPolicy::pinned(request.host_key_fingerprints.clone()),
-    ))
+    );
+    config.route = route;
+    Ok(config)
 }
 
 fn known_host_fingerprints(host: &str, port: u16) -> Result<Vec<String>, String> {
@@ -2016,9 +1992,12 @@ fn unenrolled_host_error(host: &str, port: u16, lookup: &str) -> String {
     } else {
         format!("ssh -p {port} {host}")
     };
+    // A Host imported from an alias may be reachable only through the alias's
+    // route, and `ssh <alias>` also asks about every jump host on the way.
     format!(
         "remote_hmux_host_untrusted: {lookup} has no enrolled known_hosts key. \
-         Connect once with `{connect}`, check and accept its host key, then try again"
+         Connect once with `{connect}` (or `ssh <alias>` for a Host imported from \
+         an SSH config alias), check and accept its host key, then try again"
     )
 }
 
@@ -2326,8 +2305,8 @@ mod tests {
         })
     }
 
-    fn request() -> RemoteHmuxCatalogRequest {
-        RemoteHmuxCatalogRequest {
+    fn request() -> RemoteHmuxTargetRequest {
+        RemoteHmuxTargetRequest {
             host_id: "host-1".into(),
             host: "server.example".into(),
             port: 22,
@@ -2336,6 +2315,7 @@ mod tests {
             secret_id: None,
             key_path: Some("/does/not/exist".into()),
             host_key_fingerprints: vec!["SHA256:abcdefghijklmnop".into()],
+            ssh_config_alias: None,
         }
     }
 
@@ -2611,7 +2591,8 @@ mod tests {
         assert_eq!(
             unenrolled_host_error("example.test", 22, "example.test"),
             "remote_hmux_host_untrusted: example.test has no enrolled known_hosts key. \
-             Connect once with `ssh example.test`, check and accept its host key, then try again"
+             Connect once with `ssh example.test` (or `ssh <alias>` for a Host imported from \
+             an SSH config alias), check and accept its host key, then try again"
         );
         assert!(
             unenrolled_host_error("example.test", 2222, "[example.test]:2222")
@@ -2623,15 +2604,36 @@ mod tests {
     fn an_unpinned_catalog_target_fails_before_authentication() {
         let mut request = request();
         request.host_key_fingerprints.clear();
-        let error = build_config(&RemoteHmuxTargetRequest::from(&request)).unwrap_err();
+        let error = build_config(&request).unwrap_err();
         assert!(error.starts_with("remote_hmux_host_untrusted:"));
+    }
+
+    #[test]
+    fn a_host_from_an_ssh_config_alias_is_reached_through_the_alias_route() {
+        let key = tempfile::NamedTempFile::new().unwrap();
+        let mut request = request();
+        request.key_path = Some(key.path().display().to_string());
+        assert_eq!(build_config(&request).unwrap().route, SshRoute::Direct);
+        request.ssh_config_alias = Some("db-via-bastion".into());
+        assert!(matches!(
+            build_config(&request).unwrap().route,
+            SshRoute::ConfigAlias { alias, .. } if alias == "db-via-bastion"
+        ));
+    }
+
+    #[test]
+    fn an_alias_that_reads_as_an_option_fails_before_authentication() {
+        let mut request = request();
+        request.ssh_config_alias = Some("-oProxyCommand=sh".into());
+        let error = build_config(&request).unwrap_err();
+        assert!(error.starts_with("remote_hmux_target_invalid:"), "{error}");
     }
 
     #[test]
     fn malformed_host_ids_fail_before_authentication() {
         let mut request = request();
         request.host_id = "../other-host".into();
-        let error = build_config(&RemoteHmuxTargetRequest::from(&request)).unwrap_err();
+        let error = build_config(&request).unwrap_err();
         assert!(error.starts_with("remote_hmux_host_id_invalid:"));
     }
 

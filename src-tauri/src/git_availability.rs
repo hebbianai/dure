@@ -129,6 +129,7 @@ mod tests {
             host: "127.0.0.1".into(), port: Some(port), user: "fixture".into(),
             auth: Some("key".into()), key_path: Some("/no-fixture-key".into()),
             secret_id: None, password: None, passphrase: None, host_key_fingerprints: vec![],
+            ssh_config_alias: None,
         }));
         server.join().unwrap();
         assert!(matches!(result, GitAvailability::Unknown { .. }));

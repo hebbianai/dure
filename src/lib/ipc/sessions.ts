@@ -38,6 +38,7 @@ import {
 	type SshCommandSource,
 	sshCommandExecution,
 } from "@/lib/ssh/sshCommandExecution";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 import type {
@@ -94,6 +95,8 @@ export interface SshConnectOpts {
 	password?: string;
 	keyPath?: string;
 	hostKeyFingerprints?: readonly string[];
+	/** The SSH config alias whose route the connection follows. */
+	sshConfigAlias?: string;
 	passphrase?: string;
 	/** 원격 hebbian-session 데몬 경로(있으면 지속). 없으면 생 셸. */
 	sessionBin?: string;
@@ -113,6 +116,7 @@ export function hostToOpts(h: SshHostConfig): SshConnectOpts {
 		secretId: sshHostSecretId(h),
 		password: h.password,
 		keyPath: h.keyPath,
+		...sshConfigRoute(h),
 	};
 }
 

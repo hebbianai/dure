@@ -32,6 +32,16 @@ export function normalizeSshConfigAlias(alias: string | undefined): string | und
   return normalized ? normalized : undefined;
 }
 
+/** What every SSH connection request carries about a Host's route: the alias
+ *  whose ProxyJump or ProxyCommand the connection follows, as `ssh <alias>`
+ *  does, when the Host was registered from one. */
+export function sshConfigRoute(
+  host: Pick<SshHostConfig, "sshConfigAlias">,
+): { sshConfigAlias?: string } {
+  const alias = normalizeSshConfigAlias(host.sshConfigAlias);
+  return alias ? { sshConfigAlias: alias } : {};
+}
+
 /** `~/.ssh/config` 호스트 → 등록 호스트 초안. `User`가 없으면 로컬 사용자명을 쓴다. */
 export function sshConfigHostDraft(
   host: SshConfigHost,

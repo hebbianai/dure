@@ -171,6 +171,11 @@ const APP_FEATURES: &[&str] = &[
     "hmux.remote-managed-stop-v1",
     "provider-history.remote-v1",
     "ssh.credential-overlay-v1",
+    // SSH targets name the config alias they were registered from, and the
+    // connection follows its ProxyJump or ProxyCommand route. Windows still
+    // dials the address (#1216).
+    #[cfg(unix)]
+    "ssh.config-alias-route-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1812,6 +1817,10 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-create-advance-v1"));
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
+        assert_eq!(
+            caps.features.contains(&"ssh.config-alias-route-v1"),
+            cfg!(unix)
+        );
     }
 
     #[test]
