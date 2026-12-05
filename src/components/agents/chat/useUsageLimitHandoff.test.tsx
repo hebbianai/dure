@@ -3,7 +3,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
-import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { usageRecent } from "@/lib/ipc";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
@@ -57,9 +57,8 @@ function input(
 			itemId: "failed-row",
 			createdAtMs: Date.now() + 60_000,
 			reason: "usage_limit",
-			recoveries: ["switch_account"],
 			userInput: "Continue the report",
-		} as LatestTurnFailure,
+		} satisfies LatestTurnFailure,
 		performAccountSwitch,
 	};
 }

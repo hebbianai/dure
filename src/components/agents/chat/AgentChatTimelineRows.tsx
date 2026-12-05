@@ -19,6 +19,7 @@ import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
+import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -58,7 +59,7 @@ import {
 } from "@/lib/agents/chat/planPresentation";
 import {
 	parseTurnFailureReason,
-	TURN_FAILURE_REASON_COPY,
+	presentTurnFailure,
 } from "@/lib/agents/chat/turnFailureReason";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
@@ -442,9 +443,7 @@ function TimelineRow({
 			return (
 				<CenteredNotice>
 					<span className={lifecycle.failed ? "text-destructive" : undefined}>
-						{reason
-							? t(TURN_FAILURE_REASON_COPY[reason])
-							: lifecycleLabel(body)}
+						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
 						<span data-selectable>{lifecycle.detail}</span>
@@ -466,12 +465,22 @@ const TRANSCRIPT_GAP = {
 
 // A completed turn is the norm and stays quiet: the footer shows a real
 // worked-for duration when the turn ran a minute or longer, and a failed or
-// canceled outcome; success is never announced. The copy action appears on
+// canceled outcome; success is never announced. A failure leads with Dure's
+// sentence and keeps the provider's own words muted on a line of their own
+// beneath it. The copy action appears on
 // hover or keyboard focus, after any words, so the words stay aligned with
 // the turn's text. With nothing else to show, the footer takes no row: it
 // overlays the turn separation below the turn's last row, so revealing the
 // action never moves the transcript.
-function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
+function TurnFooter({
+	turn,
+	actionable,
+}: {
+	turn: AgentChatTurnBlock;
+	/** Whether this turn's failure is the store's latest, which alone offers
+	 * what to do next. */
+	actionable: boolean;
+}) {
 	if (turn.state === "active") return null;
 	const exceptional = turn.state !== "completed";
 	const worked =
@@ -480,10 +489,11 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 			: null;
 	const facts = exceptional || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
+	const failure = turn.state === "failed" ? turn.failure : undefined;
 	return (
 		<div
 			data-agent-turn-footer
-			className={`flex items-center gap-1.5 text-[0.85em] text-muted-foreground ${
+			className={`flex flex-wrap items-center gap-x-1.5 text-[0.85em] text-muted-foreground ${
 				facts
 					? "not-first:mt-2 @2xl/chat:not-first:mt-2.5"
 					: "absolute bottom-0 left-0 h-chat-turn"
@@ -496,8 +506,8 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 				<span
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
-					{turn.failureReason
-						? t(TURN_FAILURE_REASON_COPY[turn.failureReason])
+					{failure
+						? t(failure.copy)
 						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
 				</span>
 			)}
@@ -510,6 +520,15 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 					<Copy aria-hidden="true" />
 				</IconButton>
 			)}
+			{failure?.detail && (
+				<span
+					data-selectable
+					className="mt-0.5 basis-full break-words text-muted-foreground/80"
+				>
+					{failure.detail}
+				</span>
+			)}
+			{actionable && failure && <ChatTurnFailureActions failure={failure} />}
 		</div>
 	);
 }
@@ -528,6 +547,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	lastUserKey,
 	shimmerTarget,
 	heldPrompts,
+	actionableFailureItemId,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
@@ -535,6 +555,9 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
 	heldPrompts: ReadonlySet<string>;
+	/** The store's latest failure while no turn runs: the one failed turn
+	 * that offers what to do next. */
+	actionableFailureItemId: string | null;
 }) {
 	const { segment, turn, closesTurn, gap } = item;
 	return (
@@ -571,7 +594,15 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 					}
 				/>
 			)}
-			{closesTurn && turn && <TurnFooter turn={turn} />}
+			{closesTurn && turn && (
+				<TurnFooter
+					turn={turn}
+					actionable={
+						turn.failure !== undefined &&
+						turn.failure.itemId === actionableFailureItemId
+					}
+				/>
+			)}
 		</div>
 	);
 });
@@ -602,6 +633,9 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
 		[page.rows, page.activeTurn],
 	);
+	const actionableFailureItemId = page.activeTurn
+		? null
+		: (page.latestFailure?.itemId ?? null);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
 	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
@@ -628,10 +662,17 @@ export const TranscriptContents = memo(function TranscriptContents({
 						lastUserKey={lastUserKey}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
+						actionableFailureItemId={actionableFailureItemId}
 					/>
 				),
 			})),
-		[transcript, lastUserKey, activeTurnRunningTool, heldPrompts],
+		[
+			transcript,
+			lastUserKey,
+			activeTurnRunningTool,
+			heldPrompts,
+			actionableFailureItemId,
+		],
 	);
 	const items: ChatTimelineContent[] = [];
 	let header: ReactNode;
