@@ -1998,9 +1998,7 @@ fn known_host_fingerprints(host: &str, port: u16) -> Result<Vec<String>, String>
         fingerprints.extend(fingerprints_from_known_hosts_search(&output.stdout)?);
     }
     if !enrolled {
-        return Err(format!(
-            "remote_hmux_host_untrusted: {lookup} has no enrolled known_hosts key"
-        ));
+        return Err(unenrolled_host_error(host, port, &lookup));
     }
     if fingerprints.is_empty() {
         return Err(format!(
@@ -2008,6 +2006,20 @@ fn known_host_fingerprints(host: &str, port: u16) -> Result<Vec<String>, String>
         ));
     }
     Ok(fingerprints.into_iter().collect())
+}
+
+/// Dure never trusts a host key on first use, so the way in is OpenSSH's own
+/// prompt, where a person compares the key before accepting it.
+fn unenrolled_host_error(host: &str, port: u16, lookup: &str) -> String {
+    let connect = if port == 22 {
+        format!("ssh {host}")
+    } else {
+        format!("ssh -p {port} {host}")
+    };
+    format!(
+        "remote_hmux_host_untrusted: {lookup} has no enrolled known_hosts key. \
+         Connect once with `{connect}`, check and accept its host key, then try again"
+    )
 }
 
 /// The known_hosts files OpenSSH trusts on this machine: its defaults plus
@@ -2591,6 +2603,19 @@ mod tests {
         assert_eq!(
             user_known_hosts_files(home, None),
             vec![home.join(".ssh/known_hosts"), home.join(".ssh/known_hosts2")]
+        );
+    }
+
+    #[test]
+    fn an_unenrolled_host_names_the_ssh_command_that_enrols_its_key() {
+        assert_eq!(
+            unenrolled_host_error("example.test", 22, "example.test"),
+            "remote_hmux_host_untrusted: example.test has no enrolled known_hosts key. \
+             Connect once with `ssh example.test`, check and accept its host key, then try again"
+        );
+        assert!(
+            unenrolled_host_error("example.test", 2222, "[example.test]:2222")
+                .contains("`ssh -p 2222 example.test`")
         );
     }
 
