@@ -164,3 +164,35 @@ fn folders_and_worktrees_of_one_repository_share_its_identity() {
     git(&nested, &["init", "-b", "main"]);
     assert_ne!(git_repository_identity(&nested).unwrap(), identity);
 }
+
+#[test]
+fn low_space_matches_the_shared_vectors() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-vectors/low-disk-v1.json")).unwrap();
+    assert_eq!(vectors["schemaVersion"], 1);
+    let gib = vectors["gib"].as_u64().unwrap();
+    for case in vectors["cases"].as_array().unwrap() {
+        let volume = GitCheckoutVolume {
+            id: "volume".into(),
+            free_bytes: case["freeGib"].as_u64().unwrap() * gib,
+            total_bytes: case["totalGib"].as_u64().unwrap() * gib,
+        };
+        assert_eq!(
+            volume.is_low(),
+            case["low"].as_bool().unwrap(),
+            "{}",
+            case["name"]
+        );
+    }
+    let large = GitCheckoutVolume {
+        id: "volume".into(),
+        free_bytes: 0,
+        total_bytes: 1000 * gib,
+    };
+    assert_eq!(large.low_line(), 20 * gib);
+    let small = GitCheckoutVolume {
+        total_bytes: 128 * gib,
+        ..large
+    };
+    assert_eq!(small.low_line(), 128 * gib / 10);
+}

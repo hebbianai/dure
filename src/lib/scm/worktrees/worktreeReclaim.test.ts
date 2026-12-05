@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
 	isLowDiskSpace,
@@ -10,8 +12,6 @@ import {
 	summarizeWorktreeReclaim,
 	worktreeDisplayPath,
 } from "@/lib/scm/worktrees/worktreeReclaim";
-
-const GIB = 1024 ** 3;
 
 function instance(name: string) {
 	return {
@@ -97,13 +97,31 @@ describe("worktree reclaim outcomes", () => {
 	});
 });
 
+// The backend's lead warning draws the same line (dure-git-checkout
+// `GitCheckoutVolume::is_low`); both answer this table.
+const lowDiskVectors = JSON.parse(
+	readFileSync(
+		fileURLToPath(
+			new URL(
+				"../../../../crates/dure-app/git-checkout/test-vectors/low-disk-v1.json",
+				import.meta.url,
+			),
+		),
+		"utf8",
+	),
+) as {
+	gib: number;
+	cases: { name: string; freeGib: number; totalGib: number; low: boolean }[];
+};
+
 describe("low disk space", () => {
-	it("is under 20 GiB free, or under a tenth of a small disk", () => {
-		expect(isLowDiskSpace({ freeBytes: 19 * GIB, totalBytes: 1000 * GIB })).toBe(true);
-		expect(isLowDiskSpace({ freeBytes: 21 * GIB, totalBytes: 1000 * GIB })).toBe(false);
-		// 128 GiB disk: the line is 12.8 GiB.
-		expect(isLowDiskSpace({ freeBytes: 12 * GIB, totalBytes: 128 * GIB })).toBe(true);
-		expect(isLowDiskSpace({ freeBytes: 13 * GIB, totalBytes: 128 * GIB })).toBe(false);
+	it.each(lowDiskVectors.cases)("$name", ({ freeGib, totalGib, low }) => {
+		expect(
+			isLowDiskSpace({
+				freeBytes: freeGib * lowDiskVectors.gib,
+				totalBytes: totalGib * lowDiskVectors.gib,
+			}),
+		).toBe(low);
 	});
 
 	it("never calls an unmeasured disk low", () => {

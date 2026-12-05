@@ -36,6 +36,30 @@ pub struct GitCheckoutVolume {
     pub total_bytes: u64,
 }
 
+const GIB: u64 = 1024 * 1024 * 1024;
+/// A release build of the desktop app alone needs well over 10 GiB.
+const LOW_FREE_BYTES: u64 = 20 * GIB;
+/// On a small disk, a tenth of it is the line instead.
+const LOW_FREE_DIVISOR: u64 = 10;
+
+impl GitCheckoutVolume {
+    /// Free space below this is low: 20 GiB, or a tenth of a disk smaller
+    /// than 200 GiB. The desktop's low-disk notice draws the same line
+    /// (`src/lib/scm/worktrees/worktreeReclaim.ts`); both answer the cases in
+    /// `test-vectors/low-disk-v1.json`.
+    pub fn low_line(&self) -> u64 {
+        LOW_FREE_BYTES.min(self.total_bytes / LOW_FREE_DIVISOR)
+    }
+
+    /// A volume that reported no size is never called low.
+    pub fn is_low(&self) -> bool {
+        self.total_bytes > 0
+            && self.free_bytes < LOW_FREE_BYTES
+            && u128::from(self.free_bytes) * u128::from(LOW_FREE_DIVISOR)
+                < u128::from(self.total_bytes)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCheckoutStorageEntry {
@@ -85,7 +109,7 @@ pub fn inspect_checkout_storage(
     }));
     Ok(GitCheckoutStorage {
         repository_path: path_string(&root, "repository checkout root")?,
-        volume: volume(&root),
+        volume: checkout_volume(&root),
         checkouts,
     })
 }
@@ -116,11 +140,12 @@ fn entry(
     }
 }
 
-fn volume(root: &Path) -> Option<GitCheckoutVolume> {
+/// The free and total space of the volume holding `path`. Reads no folder.
+pub fn checkout_volume(path: &Path) -> Option<GitCheckoutVolume> {
     Some(GitCheckoutVolume {
-        id: volume_id(root)?,
-        free_bytes: fs2::available_space(root).ok()?,
-        total_bytes: fs2::total_space(root).ok()?,
+        id: volume_id(path)?,
+        free_bytes: fs2::available_space(path).ok()?,
+        total_bytes: fs2::total_space(path).ok()?,
     })
 }
 

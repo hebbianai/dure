@@ -106,6 +106,7 @@ mod spawn_parent_agent_tests;
 mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;
 mod storage_tests;
+mod storage_warning_tests;
 mod work_claim_tests;
 
 #[derive(Clone)]

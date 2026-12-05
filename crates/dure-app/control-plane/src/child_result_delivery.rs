@@ -29,12 +29,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentSpawnParentV1,
-    AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1, AgentTimelinePageV1, AgentTurnIdV1,
-    ChildResultNotifyV1, DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
-    WorkflowSessionGenerationV1,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentSpawnParentV1,
+    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, ChildResultNotifyV1, OperationIdV1,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -43,23 +41,20 @@ use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::{Duration, MissedTickBehavior};
 
 use crate::agent_conversation::{
-    AgentConversationErrorV1, AgentConversationNotificationKindV1, AgentConversationNotificationV1,
+    AgentConversationNotificationKindV1, AgentConversationNotificationV1,
 };
-use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::{
     ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
+use crate::agent_inbox::{AgentInbox, InboxMessageIds};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::hmux_session_inspection::{
     AgentRuntimeAttention, AgentRuntimeLifecycle, HmuxSessionInspection,
 };
-use crate::{
-    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, exact_orchestration_context,
-    now_ms, open_exact_session_message, query_hmux_sessions,
-};
+use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const TICK: Duration = Duration::from_secs(5);
 const LISTING_PAGE: u32 = 256;
@@ -74,9 +69,6 @@ const GITHUB: &str = "https://github.com/";
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
-/// The parent Agent can't receive now: it is stopped, changing runtime, or
-/// its Session exited. It may receive again, so the child backs off.
-const PARENT_UNAVAILABLE: &str = "child_result_parent_unavailable";
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(TICK);
@@ -197,14 +189,6 @@ impl ChildParent {
             (None, None) => None,
         }
     }
-}
-
-/// Where a parent receives its children's outcomes now.
-enum ParentInbox {
-    /// A terminal Session's durable inbox; the Session is woken to read it.
-    Session(WorkflowSessionGenerationV1),
-    /// A Chat conversation's queued input, which starts its next turn.
-    Conversation(AgentInteractionBindingV1),
 }
 
 pub(crate) async fn tick(
@@ -386,7 +370,7 @@ async fn deliver_outcome(
     if !observed.outcome.reported_under(notify) {
         return Ok(());
     }
-    let Some(inbox) = parent_inbox(state, &child.parent).await? else {
+    let Some(inbox) = AgentInbox::of(state, &child.parent).await? else {
         // The parent is gone; no later outcome can reach it.
         child.finished = true;
         return Ok(());
@@ -403,158 +387,19 @@ async fn deliver_outcome(
         observed.interface,
         final_response.as_deref(),
     );
-    match inbox {
-        ParentInbox::Session(session) => {
-            let id = interaction_id(operation_id, &child.parent, &observed.marker);
-            open_message(state, session, id, title, description_markdown).await?;
-        }
-        ParentInbox::Conversation(binding) => {
-            let id = input_id(operation_id, &child.parent, &observed.marker);
-            queue_input(state, &binding, id, description_markdown).await?;
-        }
-    }
+    let ids = InboxMessageIds {
+        interaction_id: interaction_id(operation_id, &child.parent, &observed.marker),
+        input_id: input_id(operation_id, &child.parent, &observed.marker),
+    };
+    inbox
+        .deliver(state, ids, title, description_markdown)
+        .await?;
     if observed.outcome == ChildOutcome::TurnCompleted {
         child.heard_turn = Some(observed.marker.clone());
     }
     child.delivered = Some(observed.marker);
     child.finished = observed.outcome.ends_run();
     Ok(())
-}
-
-/// Where the parent receives outcomes now, or `None` once it never can
-/// again. A Session that exited is gone. An Agent is reached on the runtime
-/// it runs on now; while it is stopped or changing runtime it can't receive
-/// yet, and the child backs off and tries again. An Agent this backend
-/// doesn't manage is reached in the Session the Run recorded beside it, as a
-/// Session parent is.
-async fn parent_inbox(
-    state: &ServiceState,
-    parent: &ChildParent,
-) -> Result<Option<ParentInbox>, BackendDispatchError> {
-    let (agent_id, recorded_session) = match parent {
-        ChildParent::Session(parent) => return session_inbox(state, parent).await,
-        ChildParent::Agent { agent_id, session } => (agent_id, session),
-    };
-    let observed = {
-        let _guard = state.agent_operations.acquire(agent_id).await;
-        read_locked(state, agent_id).await?
-    };
-    match observed {
-        AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
-            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-                Ok(Some(ParentInbox::Conversation(binding)))
-            }
-            // Moved into its Terminal, the Agent reads its Session's inbox.
-            // The Agent outlives that Session, so an exit is not the end.
-            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                let session = AgentSpawnParentV1 {
-                    session_id: authority.binding.session_id,
-                    workspace_id: authority.runtime_workspace_id,
-                };
-                match parent_session(state, &session).await? {
-                    Some(session) => Ok(Some(ParentInbox::Session(session))),
-                    None => Err(PARENT_UNAVAILABLE.into()),
-                }
-            }
-        },
-        AgentRuntimeObservedV1::Unmanaged => match recorded_session {
-            Some(session) => session_inbox(state, session).await,
-            // A removed Agent, or one this backend never ran, has no inbox.
-            None => Ok(None),
-        },
-        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => Ok(None),
-        AgentRuntimeObservedV1::Closed { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
-            Err(PARENT_UNAVAILABLE.into())
-        }
-    }
-}
-
-/// A terminal Session's inbox, or `None` once the Session exited.
-async fn session_inbox(
-    state: &ServiceState,
-    session: &AgentSpawnParentV1,
-) -> Result<Option<ParentInbox>, BackendDispatchError> {
-    Ok(parent_session(state, session)
-        .await?
-        .map(ParentInbox::Session))
-}
-
-/// Opens the outcome as one Message in the parent Session's inbox, which
-/// wakes the Session to read it.
-async fn open_message(
-    state: &ServiceState,
-    session: WorkflowSessionGenerationV1,
-    interaction_id: String,
-    title: String,
-    description_markdown: String,
-) -> Result<(), BackendDispatchError> {
-    let context = exact_orchestration_context(state, &session).await?;
-    let opened = open_exact_session_message(
-        state,
-        ExactSessionMessageOpenBody {
-            schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
-            session,
-            expected_endpoint_ref: context.endpoint_fence.endpoint_ref.as_str().to_owned(),
-            idempotency_key: interaction_id.clone(),
-            interaction_id,
-            title,
-            description_markdown,
-            opened_at_ms: now_ms()
-                .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-            sender: None,
-        },
-    )
-    .await;
-    match opened {
-        Ok(_) => Ok(()),
-        // The stable ID already opened this outcome, before a restart.
-        Err(error) if already_opened(&error) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// Queues the outcome as the next input of the parent's conversation. The
-/// conversation's queue starts it as a turn once no turn is running and no
-/// request waits for an answer, so a running turn is never interrupted.
-async fn queue_input(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
-    id: String,
-    input: String,
-) -> Result<(), BackendDispatchError> {
-    let invalid = |_| BackendDispatchError::from("child_result_input_invalid");
-    let intent = AgentStartTurnIntentV1 {
-        schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
-        interaction_session_id: binding.interaction_session_id.clone(),
-        runtime: binding.runtime.clone(),
-        turn_id: AgentTurnIdV1::new(id.clone()).map_err(invalid)?,
-        client_message_id: AgentClientMessageIdV1::new(id).map_err(invalid)?,
-        input,
-        requested_at_ms: now_ms()
-            .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-    };
-    match state.agent_conversations.enqueue_turn_intent(&intent).await {
-        Ok(_) => Ok(()),
-        // A replay carries a new request time, so the same input ID is a
-        // conflict: the stable ID already queued this outcome.
-        Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
-            ..
-        })) => Ok(()),
-        Err(error) => Err(AgentConversationApiErrorV1::from(error).code().into()),
-    }
-}
-
-/// A replay carries a new open time, so the same key is a conflict rather
-/// than an idempotent receipt. After the parent's Dispatch rolled over, the
-/// same interaction ID already exists under its authority.
-fn already_opened(error: &BackendDispatchError) -> bool {
-    error.code == "orchestration_idempotency_conflict"
-        || (error.code == "orchestration_state_conflict"
-            && error
-                .details
-                .as_ref()
-                .and_then(|details| details.get("reasonCode"))
-                .is_some_and(|code| code == "interaction_id_exists"))
 }
 
 /// The runtime a child runs on now, as its parent observes it.
@@ -853,45 +698,6 @@ pub(crate) fn outcome_marker(
     }
 }
 
-/// The parent's current generation, or `None` once its Session has exited.
-async fn parent_session(
-    state: &ServiceState,
-    parent: &AgentSpawnParentV1,
-) -> Result<Option<WorkflowSessionGenerationV1>, BackendDispatchError> {
-    let value = query_hmux_sessions(
-        &state.hmux_identity,
-        &[
-            "session".into(),
-            "show".into(),
-            parent.session_id.clone(),
-            "--workspace".into(),
-            parent.workspace_id.clone(),
-        ],
-    )
-    .await?;
-    let inspection: HmuxSessionInspection = serde_json::from_value(value)
-        .map_err(|_| BackendDispatchError::from("hmux_session_payload_invalid"))?;
-    if inspection.session_id != parent.session_id || inspection.workspace_id != parent.workspace_id
-    {
-        return Err("hmux_descriptor_mismatch".into());
-    }
-    if inspection.lifecycle == "exited" {
-        return Ok(None);
-    }
-    // The message path verifies this exact generation again before writing.
-    Ok(Some(WorkflowSessionGenerationV1 {
-        session_id: inspection.session_id,
-        workspace_id: inspection.workspace_id,
-        provider_id: ProviderIdV1::new(inspection.provider_id)
-            .map_err(|_| BackendDispatchError::from("hmux_session_payload_invalid"))?,
-        runner_principal: inspection.runner_principal,
-        runner_instance: inspection.runner_instance,
-        channel_epoch: inspection.channel_epoch,
-        host_instance_id: inspection.host_instance_id,
-        terminal_epoch: inspection.terminal_epoch,
-    }))
-}
-
 /// One inbox Message per outcome and parent. The same outcome always maps to
 /// the same ID, which is also its idempotency key.
 pub(crate) fn interaction_id(
@@ -1095,6 +901,7 @@ fn github_name(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_app::{AgentClientMessageIdV1, AgentTurnIdV1};
     use serde_json::json;
 
     fn inspection(lifecycle: &str, runtime: serde_json::Value) -> HmuxSessionInspection {
