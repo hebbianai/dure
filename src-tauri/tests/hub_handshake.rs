@@ -518,7 +518,7 @@ fn a_stopped_hub_refuses_the_connection_entirely() {
 #[test]
 #[ignore = "이 기계에 실제로 도는 세션에 달려 있다"]
 fn the_real_local_catalog_reaches_a_phone() {
-    use agent_ide_lib::hub::server::LocalSessions;
+    use agent_ide_lib::hub::desktop_host::local_sessions;
 
     let directory = tempfile::tempdir().expect("임시 디렉터리");
     let certificate =
@@ -532,13 +532,13 @@ fn the_real_local_catalog_reaches_a_phone() {
             0,
             &certificate,
             registry,
-            std::sync::Arc::new(LocalSessions {
+            std::sync::Arc::new(local_sessions(
                 // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
                 // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                layout: std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
-                box_id: "this-laptop".into(),
-                box_label: "이 노트북".into(),
-            }),
+                std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
+                "this-laptop".into(),
+                "이 노트북".into(),
+            )),
         )
         .expect("허브가 선다");
 
@@ -577,7 +577,7 @@ fn the_real_local_catalog_reaches_a_phone() {
 #[test]
 fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
     use agent_ide_lib::hub::pairing;
-    use agent_ide_lib::hub::server::LocalSessions;
+    use agent_ide_lib::hub::desktop_host::local_sessions;
 
     // --- 노트북 쪽 ---
     let directory = tempfile::tempdir().expect("임시 디렉터리");
@@ -591,13 +591,13 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
             0,
             &certificate,
             registry.clone(),
-            std::sync::Arc::new(LocalSessions {
+            std::sync::Arc::new(local_sessions(
                 // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
                 // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                layout: std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
-                box_id: "this-laptop".into(),
-                box_label: "내 노트북".into(),
-            }),
+                std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
+                "this-laptop".into(),
+                "내 노트북".into(),
+            )),
         )
         .expect("허브가 선다");
     let device = registry.register("내 폰".into()).expect("등록");

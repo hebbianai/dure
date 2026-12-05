@@ -30,7 +30,7 @@ use super::layout::{LayoutState, SidebarLayout};
 use super::listener;
 use super::pairing;
 use super::relay_dial;
-use super::server::{GatewayProcess, HubServer, HubServices, HubStatus, LocalSessions};
+use super::server::{GatewayProcess, HubServer, HubServices, HubStatus};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -80,7 +80,7 @@ fn agent_chats(
 ) -> Arc<dyn super::agent_chat::AgentChatSink> {
     Arc::new(super::agent_chat::BackendAgentChats {
         layout: Arc::clone(&state.layout),
-        backend: Arc::new(super::agent_chat::TransportBackend { app: app.clone() }),
+        backend: Arc::new(super::desktop_host::TransportBackend { app: app.clone() }),
         // A clock before 1970 is not a time to stamp a press with; the
         // backend refuses the zero rather than ordering it.
         now_ms: || crate::dure_backend_transport::now_ms().unwrap_or(0),
@@ -92,11 +92,11 @@ fn agent_chats(
 /// the screen answers through its own round trip table.
 fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServices, String> {
     Ok(HubServices::with_gateway(
-        Arc::new(LocalSessions {
-            layout: Arc::clone(&state.layout),
-            box_id: THIS_BOX_ID.to_string(),
-            box_label: this_box_label(),
-        }),
+        Arc::new(super::desktop_host::local_sessions(
+            Arc::clone(&state.layout),
+            THIS_BOX_ID.to_string(),
+            this_box_label(),
+        )),
         gateway_process(app)?,
     )
     .observing_terminal_widths(state.terminal_widths(app))
@@ -109,7 +109,7 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .receiving_files(screen::round_trip(app, &state.pending_file))
     .switching_accounts(screen::round_trip(app, &state.pending_account))
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
-    .serving_conversations(Arc::new(super::conversation::LocalConversations::default()))
+    .serving_conversations(Arc::new(super::desktop_host::local_conversations()))
     .serving_agent_chats(agent_chats(app, state)))
 }
 
@@ -1251,6 +1251,29 @@ impl HubSessionAccountReply {
         result.code = self.code;
         result
     }
+}
+
+/// The screen's answer to a phone's staged file. An unknown `request_id`
+/// returns false, as for [`hub_session_account_result`].
+#[tauri::command]
+pub fn hub_session_file_result(
+    state: tauri::State<'_, HubState>,
+    request_id: String,
+    reply: dure_hub_protocol::session_file::SessionFileResult,
+) -> bool {
+    state.pending_file.settle(&request_id, reply)
+}
+
+/// Send one agent's alert to the paired phones (`push.rs`).
+#[tauri::command]
+pub async fn hub_push_agent_notification(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, HubState>,
+    event: super::push::PushEvent,
+    provider: Option<String>,
+) -> Result<(), String> {
+    let registry = state.registry(&app)?;
+    super::push::send_agent_notification(&registry, event, provider.as_deref()).await
 }
 
 #[tauri::command]
