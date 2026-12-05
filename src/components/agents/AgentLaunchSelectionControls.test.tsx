@@ -10,6 +10,12 @@ import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeL
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
+import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+
+vi.mock("@/lib/platform/updater", async (orig) => ({
+	...(await orig<object>()),
+	checkForAppUpdatesInSettings: vi.fn(),
+}));
 
 function launchView(
 	patch: Partial<AgentRuntimeLaunchSelectionView> = {},
@@ -122,7 +128,7 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(screen.queryByText("Provider Next")).toBeNull();
 	});
 
-	it("marks a model the Chat runtime can't run, says why and never offers it", async () => {
+	it("marks a model the Chat runtime can't run, says what it needs and never offers it", async () => {
 		const catalog = {
 			chatRuntimeVersion: "2.1.234",
 			models: [
@@ -141,11 +147,18 @@ describe("AgentLaunchSelectionControls", () => {
 			openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
 			const fable = await screen.findByRole("option", { name: /Fable/ });
 			expect(fable.getAttribute("aria-disabled")).toBe("true");
-			expect(fable.textContent).toContain(t("agents.catalog.modelNeedsNewerRuntime", {
-				program: "Claude Code", needed: "2.1.290", running: "2.1.234",
-			}));
+			expect(fable.textContent).toBe(`Fable${t("agents.catalog.modelNeedsNewerRuntime", {
+				program: "Claude Code", needed: "2.1.290",
+			})}`);
 			expect(screen.getByRole("option", { name: "Haiku" }).getAttribute("aria-disabled")).toBeNull();
 			fireEvent.click(fable);
+			expect(switchSelection).not.toHaveBeenCalled();
+			// One footer names what this Chat runs and offers the Dure update that brings a newer one.
+			expect(screen.getByText(t("agents.catalog.chatRuntimeVersion", {
+				program: "Claude Code", running: "2.1.234",
+			}))).toBeTruthy();
+			fireEvent.click(screen.getByRole("option", { name: t("settings.general.appUpdates.check") }));
+			await waitFor(() => expect(checkForAppUpdatesInSettings).toHaveBeenCalledOnce());
 			expect(switchSelection).not.toHaveBeenCalled();
 			const values = paneActionSnapshot("agent:chat-runtime")?.actionDefinitions?.["settings.model"]
 				.parameters?.value;
@@ -163,6 +176,7 @@ describe("AgentLaunchSelectionControls", () => {
 		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
 		const fable = await screen.findByRole("option", { name: "Fable" });
 		expect(fable.getAttribute("aria-disabled")).toBeNull();
+		expect(screen.queryByRole("option", { name: t("settings.general.appUpdates.check") })).toBeNull();
 	});
 
 	it("derives an unloaded model change from the exact action-time source", () => {

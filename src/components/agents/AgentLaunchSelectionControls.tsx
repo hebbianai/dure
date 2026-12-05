@@ -1,5 +1,15 @@
 import { Clock3, Cpu, Gauge, Shield, X } from "lucide-react";
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import {
+	type ReactElement,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import {
+	CHECK_FOR_UPDATES_VALUE,
+	ModelRuntimeFooter,
+} from "@/components/agents/ModelRuntimeFooter";
 import type { AgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { Button } from "@/components/ui/button";
@@ -49,6 +59,7 @@ function SelectionPill({
 	open,
 	onOpenChange,
 	status,
+	footer,
 }: {
 	label: string;
 	display: string;
@@ -67,6 +78,8 @@ function SelectionPill({
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
 	status?: string;
+	/** Rendered after the options, inside the menu. */
+	footer?: ReactNode;
 }) {
 	return (
 		<SelectField
@@ -101,6 +114,7 @@ function SelectionPill({
 					{option.label}
 				</SelectOption>
 			))}
+			{footer}
 		</SelectField>
 	);
 }
@@ -247,8 +261,13 @@ export function AgentLaunchSelectionSurfaceControls({
 			: presentation.hidden.has(id)
 				? null
 				: presentation.slot(id, node);
-	const { modelOptions, effortOptions, permissionOptions, observedModel } =
-		launch;
+	const {
+		modelOptions,
+		modelRuntimeNote,
+		effortOptions,
+		permissionOptions,
+		observedModel,
+	} = launch;
 	const selectableModelOptions = [
 		{ value: null, label: t("agents.quickDispatch.autoModel") },
 		...modelOptions,
@@ -379,9 +398,18 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
+						footer={
+							modelRuntimeNote !== undefined && (
+								<ModelRuntimeFooter note={modelRuntimeNote} />
+							)
+						}
 						disabled={busy}
 						onSelect={(value) => {
-							void run({ kind: "select", field: "model", value });
+							void run(
+								value === CHECK_FOR_UPDATES_VALUE
+									? { kind: "check_for_updates" }
+									: { kind: "select", field: "model", value },
+							);
 						}}
 					/>,
 				)}

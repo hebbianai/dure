@@ -1,4 +1,5 @@
 import {
+	chatRuntimeNoteText,
 	exactRuntimeVersion,
 	modelRuntimeShortfall,
 	modelRuntimeShortfallText,
@@ -66,7 +67,7 @@ export function parseProviderModels(
  * string the provider CLI accepts (opaque to the core contract); `label` is
  * the display name (product names, not translatable copy). An option with an
  * `unavailableReason` is shown with that reason and can't be chosen. */
-export interface ProviderModelOption {
+interface ProviderModelOption {
 	readonly value: string;
 	readonly label: string;
 	readonly unavailableReason?: string;
@@ -130,23 +131,35 @@ function effortLabel(value: string): string {
 	return EFFORT_LABELS[value] ?? value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-/** Menu options for the catalog's models. With the version of the program
- * that will run the launch, each model that program is too old for says why. */
-export function catalogModelOptions(
+/** A model menu: its options and, when one can't be chosen, the footer that
+ * names the runtime it is waiting on. */
+interface ProviderModelMenu {
+	readonly options: readonly ProviderModelOption[];
+	readonly runtimeNote?: string;
+}
+
+/** The model menu for the catalog. With the version of the program that will
+ * run the launch, each model that program is too old for says what it needs,
+ * and the menu says what that program is. */
+export function catalogModelMenu(
 	provider: Provider,
 	models: readonly ObservedProviderModelV1[],
 	runtimeVersion?: string,
-): readonly ProviderModelOption[] {
-	return models.map((model) => {
-		const shortfall = modelRuntimeShortfall(model, runtimeVersion);
+): ProviderModelMenu {
+	const options = models.map((model): ProviderModelOption => {
+		const needed = modelRuntimeShortfall(model, runtimeVersion);
 		return {
 			value: model.value,
 			label: model.displayName,
-			...(shortfall
-				? { unavailableReason: modelRuntimeShortfallText(provider, shortfall) }
+			...(needed !== undefined
+				? { unavailableReason: modelRuntimeShortfallText(provider, needed) }
 				: {}),
 		};
 	});
+	return runtimeVersion !== undefined &&
+		options.some((option) => option.unavailableReason !== undefined)
+		? { options, runtimeNote: chatRuntimeNoteText(provider, runtimeVersion) }
+		: { options };
 }
 
 /** Session-mode entries that ride a provider's settings channel rather than

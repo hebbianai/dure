@@ -49,8 +49,13 @@ import { resolveDefaultProvider } from "@/lib/agents/defaultProvider";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import {
 	catalogEffortOptions,
-	catalogModelOptions,
+	catalogModelMenu,
 } from "@/lib/agents/providerModels";
+import {
+	CHECK_FOR_UPDATES_VALUE,
+	ModelRuntimeFooter,
+} from "@/components/agents/ModelRuntimeFooter";
+import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { resolveQuickDispatchProject, quickDispatchRemoteTarget } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import {
 	beginQuickDispatchIntent,
@@ -179,7 +184,7 @@ export function QuickDispatchOverlay({
 		credentialAccounts.find((account) => account.id === accountId),
 	));
 	const models = catalog.catalog?.models ?? [];
-	const modelOptions = catalogModelOptions(
+	const { options: modelOptions, runtimeNote: modelRuntimeNote } = catalogModelMenu(
 		providerId,
 		models,
 		launchRuntimeVersion(
@@ -601,7 +606,10 @@ export function QuickDispatchOverlay({
 												aria-label={t("agents.quickDispatch.modelLabel")}
 												value={model ?? ""}
 												display={modelLabel}
-												onValueChange={(next) => chooseModel(next || null)}
+												onValueChange={(next) => {
+													if (next === CHECK_FOR_UPDATES_VALUE) { checkForAppUpdatesInSettings(); return; }
+													chooseModel(next || null);
+												}}
 												onOpenChange={catalog.onOpenChange}
 											>
 												{catalogStatus && (
@@ -620,6 +628,7 @@ export function QuickDispatchOverlay({
 														{option.label}
 													</SelectOption>
 												))}
+												{modelRuntimeNote !== undefined && <ModelRuntimeFooter note={modelRuntimeNote} />}
 											</SelectField>
 										</QuickDispatchField>
 										<QuickDispatchField label={t("agents.quickDispatch.effortLabel")}>

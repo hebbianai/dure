@@ -10,7 +10,7 @@ import type {
 import { agentRuntimeLaunchRejected } from "./agentRuntimeLaunchSelection";
 import {
 	catalogEffortOptions,
-	catalogModelOptions,
+	catalogModelMenu,
 	type ObservedProviderCatalogV1,
 	type ObservedProviderModelV1,
 } from "./providerModels";
@@ -38,7 +38,8 @@ export function agentRuntimeSettingActions({
 	busy: boolean;
 	refreshCatalog?: () => Promise<ObservedProviderCatalogV1 | undefined>;
 }) {
-	const modelOptions = catalogModelOptions(provider, models, runtimeVersion);
+	const { options: modelOptions, runtimeNote: modelRuntimeNote } =
+		catalogModelMenu(provider, models, runtimeVersion);
 	const permissionOptions = providerPermissionOptions(provider);
 	const effortOptions = catalogEffortOptions(
 		provider,
@@ -246,5 +247,11 @@ export function agentRuntimeSettingActions({
 				),
 		),
 	};
-	return { actions, modelOptions, effortOptions, permissionOptions };
+	return {
+		actions,
+		modelOptions,
+		modelRuntimeNote,
+		effortOptions,
+		permissionOptions,
+	};
 }

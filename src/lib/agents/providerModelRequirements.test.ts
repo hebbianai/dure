@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
 import {
+	chatRuntimeNoteText,
 	exactRuntimeVersion,
 	launchRuntimeVersion,
 	modelRuntimeShortfall,
@@ -36,26 +37,23 @@ describe("provider model requirements", () => {
 
 	it("names a shortfall only when both versions are known and the runtime is older", () => {
 		const fable = { minimumRuntimeVersion: "2.1.290" };
-		expect(modelRuntimeShortfall(fable, "2.1.234")).toEqual({
-			needed: "2.1.290",
-			running: "2.1.234",
-		});
+		expect(modelRuntimeShortfall(fable, "2.1.234")).toBe("2.1.290");
 		expect(modelRuntimeShortfall(fable, "2.1.290")).toBeUndefined();
 		expect(modelRuntimeShortfall(fable, "2.1.337")).toBeUndefined();
 		expect(modelRuntimeShortfall(fable, undefined)).toBeUndefined();
 		expect(modelRuntimeShortfall({}, "2.1.234")).toBeUndefined();
 	});
 
-	it("says what the model needs and what this Chat runs", () => {
-		expect(
-			modelRuntimeShortfallText("claude", {
-				needed: "2.1.290",
-				running: "2.1.234",
-			}),
-		).toBe(
+	it("names the program by the provider's label", () => {
+		expect(modelRuntimeShortfallText("claude", "2.1.290")).toBe(
 			t("agents.catalog.modelNeedsNewerRuntime", {
 				program: "Claude Code",
 				needed: "2.1.290",
+			}),
+		);
+		expect(chatRuntimeNoteText("claude", "2.1.234")).toBe(
+			t("agents.catalog.chatRuntimeVersion", {
+				program: "Claude Code",
 				running: "2.1.234",
 			}),
 		);

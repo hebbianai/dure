@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
 import {
 	catalogEffortOptions,
-	catalogModelOptions,
+	catalogModelMenu,
 	humanizeModelId,
 	parseProviderCatalog,
 	parseProviderModels,
@@ -37,37 +37,44 @@ describe("observed catalog options", () => {
 	] as const;
 
 	it("derives model options from what the runtime reported", () => {
-		expect(catalogModelOptions("claude", models)).toEqual([
-			{ value: "fable", label: "Fable" },
-			{ value: "haiku", label: "Haiku" },
-		]);
+		expect(catalogModelMenu("claude", models)).toEqual({
+			options: [
+				{ value: "fable", label: "Fable" },
+				{ value: "haiku", label: "Haiku" },
+			],
+		});
 	});
 
-	it("says why the launch's runtime can't run a model with a newer minimum", () => {
+	it("says what a model needs and what the launch's runtime is when it is too old", () => {
 		const recorded = [
 			{ ...models[0], minimumRuntimeVersion: "2.1.290" },
 			models[1],
 		];
-		expect(catalogModelOptions("claude", recorded, "2.1.234")).toEqual([
-			{
-				value: "fable",
-				label: "Fable",
-				unavailableReason: t("agents.catalog.modelNeedsNewerRuntime", {
-					program: "Claude Code",
-					needed: "2.1.290",
-					running: "2.1.234",
-				}),
-			},
-			{ value: "haiku", label: "Haiku" },
-		]);
-		expect(catalogModelOptions("claude", recorded, "2.1.290")).toEqual([
-			{ value: "fable", label: "Fable" },
-			{ value: "haiku", label: "Haiku" },
-		]);
-		expect(catalogModelOptions("claude", recorded)).toEqual([
-			{ value: "fable", label: "Fable" },
-			{ value: "haiku", label: "Haiku" },
-		]);
+		expect(catalogModelMenu("claude", recorded, "2.1.234")).toEqual({
+			options: [
+				{
+					value: "fable",
+					label: "Fable",
+					unavailableReason: t("agents.catalog.modelNeedsNewerRuntime", {
+						program: "Claude Code",
+						needed: "2.1.290",
+					}),
+				},
+				{ value: "haiku", label: "Haiku" },
+			],
+			runtimeNote: t("agents.catalog.chatRuntimeVersion", {
+				program: "Claude Code",
+				running: "2.1.234",
+			}),
+		});
+		const runnable = {
+			options: [
+				{ value: "fable", label: "Fable" },
+				{ value: "haiku", label: "Haiku" },
+			],
+		};
+		expect(catalogModelMenu("claude", recorded, "2.1.290")).toEqual(runnable);
+		expect(catalogModelMenu("claude", recorded)).toEqual(runnable);
 	});
 
 	it("matches efforts by alias or resolved id and appends ultracode", () => {
@@ -124,7 +131,7 @@ describe("parseProviderModels", () => {
 				supportedEffortLevels: ["deeper"],
 			},
 		]);
-		expect(catalogModelOptions("codex", models ?? [])).toEqual([
+		expect(catalogModelMenu("codex", models ?? []).options).toEqual([
 			{ value: "provider-next[1m]", label: "Next" },
 		]);
 		expect(

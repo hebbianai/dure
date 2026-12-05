@@ -7,13 +7,6 @@ import type { Provider } from "@/types";
  * apart from the installed CLI that reports the model catalog. */
 export type LaunchRuntime = "chat" | "terminal";
 
-/** A runtime that is too old for a model: the version it needs and the one
- * that would run it. */
-interface ModelRuntimeShortfall {
-	readonly needed: string;
-	readonly running: string;
-}
-
 const EXACT_VERSION = /^\d+\.\d+\.\d+$/u;
 
 /** An exact `x.y.z` version, the only form a runtime version or a recorded
@@ -46,28 +39,38 @@ export function launchRuntimeVersion(
 	return runtime === "chat" ? catalog?.chatRuntimeVersion : undefined;
 }
 
-/** Why a runtime at `runtimeVersion` can't run a model with this recorded
- * minimum. Undefined when it can, or when either version is unknown. */
+/** The version a model needs when a runtime at `runtimeVersion` is too old
+ * for it. Undefined when it can run it, or when either version is unknown. */
 export function modelRuntimeShortfall(
 	model: { readonly minimumRuntimeVersion?: string },
 	runtimeVersion: string | undefined,
-): ModelRuntimeShortfall | undefined {
+): string | undefined {
 	const needed = model.minimumRuntimeVersion;
 	return needed !== undefined &&
 		runtimeVersion !== undefined &&
 		compareRuntimeVersions(runtimeVersion, needed) < 0
-		? { needed, running: runtimeVersion }
+		? needed
 		: undefined;
 }
 
-/** The menu note for a model the Chat runtime can't run. */
+/** A model row's note: the program version it needs. */
 export function modelRuntimeShortfallText(
 	provider: Provider,
-	{ needed, running }: ModelRuntimeShortfall,
+	needed: string,
 ): string {
 	return t("agents.catalog.modelNeedsNewerRuntime", {
 		program: PROVIDERS[provider].label,
 		needed,
+	});
+}
+
+/** The menu's footer when some model needs more: what this Chat runs. */
+export function chatRuntimeNoteText(
+	provider: Provider,
+	running: string,
+): string {
+	return t("agents.catalog.chatRuntimeVersion", {
+		program: PROVIDERS[provider].label,
 		running,
 	});
 }

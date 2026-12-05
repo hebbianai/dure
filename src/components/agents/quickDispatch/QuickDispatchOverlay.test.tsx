@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => {
 		ensureProject: vi.fn(),
 		openFolder: vi.fn(),
 		catalog: vi.fn().mockResolvedValue({ models: [] }),
+		checkForUpdates: vi.fn(),
 		paste: vi.fn(),
 		repositoryStatus: vi.fn(),
 	};
@@ -51,6 +52,10 @@ vi.mock("@/lib/files/sessionFileTransfer", () => ({ saveSessionFiles: mocks.save
 vi.mock("@/lib/platform/clipboardImagePaste", () => ({ resolvePaste: mocks.paste }));
 vi.mock("@/lib/ipc/providerCatalog", () => ({
 	readProviderCatalog: mocks.catalog,
+}));
+vi.mock("@/lib/platform/updater", async (orig) => ({
+	...(await orig<object>()),
+	checkForAppUpdatesInSettings: mocks.checkForUpdates,
 }));
 vi.mock("@/lib/agents/quickDispatch/quickDispatchIntent", async (orig) => ({
 	...(await orig<object>()),
@@ -713,10 +718,18 @@ describe("QuickDispatchOverlay", () => {
 		openSelect(screen.getByRole("combobox", { name: new RegExp(t("agents.quickDispatch.modelLabel")) }));
 		const fable = await screen.findByRole("option", { name: /Fable/ });
 		expect(fable.getAttribute("aria-disabled")).toBe(disabled);
-		const reason = t("agents.catalog.modelNeedsNewerRuntime", {
-			program: "Claude Code", needed: "2.1.290", running: "2.1.234",
-		});
+		const reason = t("agents.catalog.modelNeedsNewerRuntime", { program: "Claude Code", needed: "2.1.290" });
 		expect(fable.textContent?.includes(reason)).toBe(disabled !== null);
+		const check = screen.queryByRole("option", { name: t("settings.general.appUpdates.check") });
+		expect(check !== null).toBe(disabled !== null);
+		if (!check) return;
+		expect(screen.getByText(t("agents.catalog.chatRuntimeVersion", {
+			program: "Claude Code", running: "2.1.234",
+		}))).toBeTruthy();
+		fireEvent.click(check);
+		await waitFor(() => expect(mocks.checkForUpdates).toHaveBeenCalledOnce());
+		expect(screen.getByRole("combobox", { name: new RegExp(t("agents.quickDispatch.modelLabel")) }).textContent)
+			.toContain(t("agents.quickDispatch.autoModel"));
 	});
 
 	it("Enter records the intent, closes, and starts the run", async () => {
