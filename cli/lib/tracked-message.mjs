@@ -29,8 +29,8 @@ function refusalReason(error) {
 export const MESSAGE_NOT_STORED = "message_not_stored";
 
 /** The exact read of a tracked message. The backend commits an interaction with
- * its Event and answers a missing one as a terminal not-found, so that answer
- * proves the message was never stored and never will be by reading again. */
+ * its Event and answers a missing one as a terminal not-found, so once the open's
+ * request has ended, that answer proves the message was never stored. */
 async function readMessageProgress(backend, query, options, request) {
   try {
     return await request(backend, "interaction.progress", query, options);
@@ -116,22 +116,33 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     failure = error;
   }
   // The request may have committed, so its exact query was kept before the write.
-  // A backend answer means the request is no longer in flight: the exact read of
-  // that query then settles whether the message was stored. It never resubmits.
-  if (failure instanceof BackendTransportError && failure.code === "backend_transport_remote_error") {
-    try {
-      const progress = await readMessageProgress(backend, query, {}, request);
-      if (progress.interactionId === interactionId && Array.isArray(progress.deliveries)) {
-        return accepted(progress.deliveries.map((entry) => entry.delivery));
-      }
-    } catch (readError) {
-      if (readError.code === MESSAGE_NOT_STORED) {
-        fs.rmSync(receiptPath, { force: true });
-        throw Object.assign(new Error(`The backend refused the message (${refusalReason(failure)}). Nothing was stored, so it is safe to send again once the cause is resolved.`), { cause: failure, code: "message_submission_refused" });
-      }
-    }
+  // One exact read of that query settles what it can; it never resubmits.
+  const stored = await storedDeliveries(backend, query, request);
+  if (stored) return accepted(stored);
+  // A backend answer means the request is no longer in flight, so only then does
+  // a missing message prove it was never stored. A backend that did not answer
+  // in time keeps working on the request and may still store it.
+  if (stored === false && failure instanceof BackendTransportError && failure.code === "backend_transport_remote_error") {
+    fs.rmSync(receiptPath, { force: true });
+    throw Object.assign(new Error(`The backend refused the message (${refusalReason(failure)}). Nothing was stored, so it is safe to send again once the cause is resolved.`), { cause: failure, code: "message_submission_refused" });
   }
-  throw Object.assign(new Error(`Message submission outcome is unknown (${refusalReason(failure)}). Inspect with dure wait --message ${JSON.stringify(receiptPath)} --json; do not resend.`), { cause: failure, code: "message_submission_unknown", receiptPath });
+  throw Object.assign(new Error(`Message submission outcome is unknown (${refusalReason(failure)}): the message may be delivered, so do not resend. Inspect with dure wait --message ${JSON.stringify(receiptPath)} --json.`), { cause: failure, code: "message_submission_unknown", receiptPath });
+}
+
+/** One exact read of a message whose open failed: its deliveries when the
+ * backend stored it, whatever the open's failure was (a backend that answers
+ * late or drops the connection may have stored it first), `false` when the
+ * backend has no such message, and `undefined` when the read itself fails. */
+async function storedDeliveries(backend, query, request) {
+  try {
+    const progress = await readMessageProgress(backend, query, {}, request);
+    if (progress.interactionId === query.interactionId && Array.isArray(progress.deliveries)) {
+      return progress.deliveries.map((entry) => entry.delivery);
+    }
+  } catch (error) {
+    if (error.code === MESSAGE_NOT_STORED) return false;
+  }
+  return undefined;
 }
 
 // A wake prompt names the first 12 characters of its receipt digest
