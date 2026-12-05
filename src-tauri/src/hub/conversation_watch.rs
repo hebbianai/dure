@@ -6,17 +6,16 @@
 //! (`conv::transcript_follow`), the way its own conversation view does, and
 //! tells the phone only *that* the provider wrote to it, at most once a
 //! second ([`WATCH_PACE`]). The phone then asks with its cursor and is
-//! answered with what was appended (`conversation::transcript_answer`), so no
-//! text rides the watch. The follow lasts as long as the stream: the phone
-//! holds one only while the chat is shown and the agent works.
+//! answered with what was appended (`dure_hub_conversation::transcript_answer`),
+//! so no text rides the watch. The follow lasts as long as the stream: the
+//! phone holds one only while the chat is shown and the agent works.
 
-use super::conversation::{
-    open_watch, BoxRoute, ConversationSink, ObservedAgent, Refusal, SessionRequest,
-};
+use super::conversation::{open_watch, BoxRoute, ConversationSink, Refusal, SessionRequest};
 use super::watch::{self, Change, Changes, WatchPace};
 use crate::conv::transcript_follow::{
     self, FollowError, FollowMessage, FollowedConversation, HubFollow,
 };
+use dure_hub_conversation::ObservedAgent;
 use dure_hub_protocol::conversation::{
     encode_watch_event, ConversationRefusal, HubConversationWatchEvent,
 };
@@ -265,9 +264,11 @@ mod tests {
 
     impl ConversationSink for FileConversation {
         fn transcript(&self, request: TranscriptRequest) -> HubConversationTranscriptResult {
-            crate::hub::conversation::transcript_answer(
+            dure_hub_conversation::transcript_answer(
                 &self.observed,
-                &request,
+                request.limit,
+                request.after.as_ref(),
+                dure_hub_protocol::conversation::MAX_TRANSCRIPT_BYTES,
                 |provider, id, page| {
                     dure_provider_profile::transcript::activity_page_from_file(
                         &self.path, provider, id, page,
@@ -295,7 +296,7 @@ mod tests {
     }
 
     fn working_on_conversation() -> ObservedAgent {
-        use crate::hub::conversation::{ObservedConversation, ObservedRuntime};
+        use dure_hub_conversation::{ObservedConversation, ObservedRuntime};
         ObservedAgent {
             terminal_epoch: "terminal-1".into(),
             conversation: Some(ObservedConversation {

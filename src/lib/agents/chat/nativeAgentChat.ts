@@ -1,13 +1,10 @@
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { transcriptMessageImages } from "@/lib/agents/chat/messageImages";
-import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
-import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import {
 	compareDecimalStrings,
 	isCanonicalDecimalString,
@@ -18,7 +15,6 @@ import type {
 	ProviderToolCall,
 	ProviderToolCallState,
 } from "@/lib/ipc/conversations";
-import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 import {
@@ -72,7 +68,7 @@ export interface NativeAgentChatPendingPrompt {
 }
 
 /** A prompt sent while the agent works that it has not taken up yet. */
-function nativeAgentChatPendingQueued(
+export function nativeAgentChatPendingQueued(
 	pending: Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">,
 ): boolean {
 	return pending.whileWorking === true && !pending.released;
@@ -262,170 +258,6 @@ export function nativeAgentChatLivePending(
 	return pending && !nativeAgentChatPendingSettled(pending, snapshot)
 		? pending
 		: undefined;
-}
-
-type NativeAgentChatComposerReason =
-	| "sending"
-	| "pending"
-	| "queued"
-	| "working"
-	| "hostOutdated"
-	| "unreported"
-	| "attention"
-	| "approval"
-	| "unavailable";
-
-export type NativeAgentChatComposerState =
-	| { readonly kind: "ready" }
-	| {
-			readonly kind: "disabled";
-			readonly reason: NativeAgentChatComposerReason;
-	  };
-
-/** Why a working turn keeps Send closed, by what the agent takes while it
- * works; `null` when its program's own word decides (`unreported`). */
-const WORKING_TURN_REASON: Record<
-	AgentInputWhileWorking,
-	NativeAgentChatComposerReason | null
-> = {
-	idle_only: "working",
-	host_predates: "hostOutdated",
-	accepted: null,
-};
-
-/** What the composer makes of each display state: the provider's prompt,
- * which takes a message once nothing else holds it (an idle prompt, a
- * working turn, a turn that ended on a provider error), a wait for the
- * person that the Host shows, or no prompt to send to. */
-const COMPOSER_BY_DISPLAY_STATE: Readonly<
-	Record<AgentDisplayState, "prompt" | "attention" | "unavailable">
-> = {
-	waiting: "prompt",
-	working: "prompt",
-	error: "prompt",
-	blocked: "attention",
-	input: "attention",
-	signedOut: "unavailable",
-	connecting: "unavailable",
-	unknown: "unavailable",
-	exited: "unavailable",
-};
-
-/** Input is offered while the Host reports a prompt that takes it
- * (`hostPromptTakesMessage`): an idle prompt or one a failed turn left, or a
- * working turn the program itself reports as working when the provider's
- * prompt takes typed input during a turn and its Host negotiates that
- * (`agentInputWhileWorking`). The Host still decides admission; this only
- * explains why the composer is closed: an approval the chat shows is
- * answered there and any other wait for the person in the terminal; during
- * a turn it names what keeps the message out (the provider, a Host older
- * than the capability, or the program not saying it works); and one sent
- * prompt waits to be seen before the next. */
-export function nativeAgentChatComposerState({
-	runtime,
-	state,
-	sending,
-	pending,
-	inputWhileWorking = "idle_only",
-	approvalShown = false,
-}: {
-	runtime:
-		| Pick<HmuxAgentRuntimeState, "lifecycle" | "attention" | "programStatus">
-		| undefined;
-	state: AgentDisplayState;
-	sending: boolean;
-	/** The sent prompt the newest read has not shown yet. */
-	pending:
-		| Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">
-		| undefined;
-	inputWhileWorking?: AgentInputWhileWorking;
-	approvalShown?: boolean;
-}): NativeAgentChatComposerState {
-	if (runtime?.lifecycle !== "running") {
-		return { kind: "disabled", reason: "unavailable" };
-	}
-	if (sending) return { kind: "disabled", reason: "sending" };
-	const shown = COMPOSER_BY_DISPLAY_STATE[state];
-	if (
-		shown === "attention" ||
-		!hostPromptTakesMessage(runtime.attention, runtime.programStatus?.state)
-	) {
-		return {
-			kind: "disabled",
-			reason: approvalShown ? "approval" : "attention",
-		};
-	}
-	// During a turn only the program's own word that it is working says its
-	// prompt, and no dialog, takes the text; the Host refuses otherwise too.
-	if (state === "working") {
-		const reason =
-			WORKING_TURN_REASON[inputWhileWorking] ??
-			(runtime.programStatus?.state === "working" ? null : "unreported");
-		if (reason) return { kind: "disabled", reason };
-	}
-	if (pending && !pending.released) {
-		return {
-			kind: "disabled",
-			reason: nativeAgentChatPendingQueued(pending) ? "queued" : "pending",
-		};
-	}
-	return shown === "prompt"
-		? { kind: "ready" }
-		: { kind: "disabled", reason: "unavailable" };
-}
-
-/** The Host reports an idle prompt that takes a message: the composer would
- * be ready with nothing sent or in flight, whatever the provider does with
- * input during a turn. */
-export function nativeAgentChatIdle({
-	runtime,
-	state,
-}: {
-	runtime: Pick<HmuxAgentRuntimeState, "lifecycle" | "attention"> | undefined;
-	state: AgentDisplayState;
-}): boolean {
-	return (
-		nativeAgentChatComposerState({
-			runtime,
-			state,
-			sending: false,
-			pending: undefined,
-		}).kind === "ready"
-	);
-}
-
-/** What a closed composer says, and what it offers when one action opens
- * it: a Host older than the capability is rehosted on the current build.
- * A queued message says so itself, in the conversation. */
-interface ComposerReasonPresentation {
-	readonly remedy?: "rehost";
-}
-
-const COMPOSER_REASON: Record<
-	NativeAgentChatComposerReason,
-	(ComposerReasonPresentation & { readonly copy: string }) | null
-> = {
-	sending: { copy: "agents.nativeChat.reason.sending" },
-	pending: { copy: "agents.nativeChat.reason.pending" },
-	queued: null,
-	working: { copy: "agents.nativeChat.reason.working" },
-	hostOutdated: {
-		copy: "agents.nativeChat.reason.hostOutdated",
-		remedy: "rehost",
-	},
-	unreported: { copy: "agents.nativeChat.reason.unreported" },
-	attention: { copy: "agents.nativeChat.reason.attention" },
-	approval: { copy: "agents.nativeChat.reason.approval" },
-	unavailable: { copy: "agents.nativeChat.reason.unavailable" },
-};
-
-export function nativeAgentChatComposerReason(
-	state: NativeAgentChatComposerState,
-): (ComposerReasonPresentation & { readonly text: string }) | null {
-	const reason = state.kind === "ready" ? null : COMPOSER_REASON[state.reason];
-	if (!reason) return null;
-	const { copy, ...presentation } = reason;
-	return { text: t(copy), ...presentation };
 }
 
 /** A refused or failed send: the typed token plus the message the error

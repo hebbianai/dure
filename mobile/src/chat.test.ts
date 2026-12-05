@@ -206,6 +206,19 @@ describe("promptAdmission", () => {
   it("holds a second prompt until the first one sent during the turn shows", () => {
     expect(promptAdmission(working, { ...offered, unseen: true })).toBe("later");
   });
+
+  /** The Host admits a prompt there as at an idle prompt (#1203). */
+  it("takes a prompt now when only background work runs after the turn ended", () => {
+    const background = runtime({ activity: "working", backgroundWork: true });
+    for (const programStatus of ["done", "working", undefined] as const) {
+      for (const offer of [offered, { whileWorking: false, unseen: true }]) {
+        expect(promptAdmission(runtime({ ...background, programStatus }), offer)).toBe("idle");
+      }
+    }
+    // The chat still says the agent works, and a dialog still holds the text.
+    expect(agentReadiness(background)).toBe("working");
+    expect(promptAdmission(runtime({ ...background, programStatus: "blocked" }), offered)).toBe("later");
+  });
 });
 
 describe("refreshMark", () => {

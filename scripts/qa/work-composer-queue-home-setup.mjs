@@ -42,9 +42,21 @@ writeFileSync(path.join(home, ".claude", ".claude.json"), claudeState, { mode: 0
 // except in the terminal-dialog scenario, which wants exactly the classifier's
 // dialog (#882); with no default mode set there is no startup offer either.
 const scenario = process.env.DURE_QA_WORK_COMPOSER_QUEUE_SCENARIO;
+// The background-work scenario's one command runs without asking.
+const background = {
+  prompt: "Hold the release lock in the background while I read the notes.",
+  tool: { name: "Bash", input: { command: "sleep 600", description: "Hold the release lock", run_in_background: true } },
+  text: "Holding the release lock in the background.",
+  started: "The release lock is held in the background for ten minutes.",
+  followUp: "Which scripts does a release run?",
+  followUpAnswer: "A release runs scripts/build.sh, tags the version and then runs scripts/upload.sh.",
+  second: "What does the upload step need?",
+  secondAnswer: "The upload step needs UPLOAD_URL and sends dist.tar.gz there with curl.",
+};
 if (scenario !== "terminal-dialog") {
+  const allow = scenario === "background-work" ? [`Bash(${background.tool.input.command})`] : [];
   writeFileSync(path.join(home, ".claude", "settings.json"),
-    JSON.stringify({ permissions: { defaultMode: "default", disableAutoMode: "disable" } }), { mode: 0o600 });
+    JSON.stringify({ permissions: { defaultMode: "default", disableAutoMode: "disable", allow } }), { mode: 0o600 });
 }
 
 // What the stand-in API answers, step by step, and what the probe sends and
@@ -90,5 +102,9 @@ writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringif
     log: "FAIL login.spec.ts > signs in\n  the Sign in button is outside the 1024x600 viewport\n",
     answer: "The screenshot and the log agree: the Sign in button is off screen at 1024x600.",
   },
+  // The background-work scenario: the first turn ends with a command it
+  // started still running, and the person asks twice more from the composer
+  // while it runs.
+  background,
   ...(scenario ? { scenario } : {}),
 }), { mode: 0o600 });

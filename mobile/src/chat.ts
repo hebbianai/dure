@@ -13,7 +13,7 @@
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
-import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
+import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
@@ -140,10 +140,12 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
 
 /**
  * When a prompt from the phone goes to the agent (#863), mirroring the Host's
- * admission: at an idle prompt, or during a turn when the computer asks the
- * Host to take it then (`whileWorking`, the catalog's `prompt_while_working`)
- * and the program itself reports it works — the Host admits nothing else
- * during a turn, so a dialog the program has open never takes the text.
+ * admission: at an idle prompt or once the agent's turn ended with only
+ * background work left running, as a new prompt; or during a turn when the
+ * computer asks the Host to take it then (`whileWorking`, the catalog's
+ * `prompt_while_working`) and the program itself reports it works — the Host
+ * admits nothing else during a turn, so a dialog the program has open never
+ * takes the text.
  *
  * One such prompt at a time: while one the phone sent is not in the
  * transcript yet (`unseen`), the next waits for idle, held on the phone.
@@ -154,9 +156,10 @@ export function promptAdmission(
 ): PromptAdmission {
   const readiness = agentReadiness(runtime);
   if (readiness === "idle") return "idle";
-  return readiness === "working" && whileWorking && !unseen && runtime?.programStatus === "working"
-    ? "while_working"
-    : "later";
+  if (readiness !== "working" || !runtime) return "later";
+  // Work the ended turn left running is no turn: the prompt starts the next.
+  if (!hostTurnRuns(runtime)) return "idle";
+  return whileWorking && !unseen && runtime.programStatus === "working" ? "while_working" : "later";
 }
 
 /**

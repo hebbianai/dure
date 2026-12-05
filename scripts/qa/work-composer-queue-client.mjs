@@ -112,6 +112,29 @@ function attachmentsReply(messages) {
   return undefined;
 }
 
+/** In the background-work scenario the first turn starts a command in the
+ * background and ends while it runs; each message the person sends from the
+ * composer after that gets its answer as a turn of its own. */
+function backgroundReply(body) {
+  const { background } = fixture;
+  const messages = body.messages ?? [];
+  const asked = (text) => messages.some((message) => userTexts(message).some((said) => said.includes(text)));
+  const backgroundSchema = body.tools.find((tool) => tool.name === "Bash")?.input_schema?.properties?.run_in_background;
+  const turn = asked(background.second)
+    ? { turn: "second", content: [{ type: "text", text: background.secondAnswer }], stop: "end_turn" }
+    : asked(background.followUp)
+      ? { turn: "follow-up", content: [{ type: "text", text: background.followUpAnswer }], stop: "end_turn" }
+      : messages.some((message) => Array.isArray(message.content) &&
+          message.content.some((block) => block.type === "tool_result" && block.tool_use_id === "toolu_background"))
+        ? { turn: "started", content: [{ type: "text", text: background.started }], stop: "end_turn" }
+        : {
+          turn: "start",
+          content: [{ type: "text", text: background.text }, { type: "tool_use", id: "toolu_background", ...background.tool }],
+          stop: "tool_use",
+        };
+  return { ...turn, runsInBackground: backgroundSchema !== undefined };
+}
+
 const server = createServer((request, response) => {
   let raw = "";
   request.on("data", (bytes) => { raw += bytes; if (raw.length > 8 * 1024 * 1024) request.destroy(); });
@@ -136,6 +159,13 @@ const server = createServer((request, response) => {
       if (main && fixture.scenario === "attachments") {
         const next = attachmentsReply(body.messages ?? []);
         if (!next) { answer(response, body, [{ type: "text", text: "Ready when you are." }], "end_turn"); return; }
+        await delay(STEP_MS);
+        if (!response.destroyed) answer(response, body, next.content, next.stop);
+        return;
+      }
+      if (main && fixture.scenario === "background-work") {
+        const next = backgroundReply(body);
+        requests.push({ at: Date.now(), turn: next.turn, runsInBackground: next.runsInBackground });
         await delay(STEP_MS);
         if (!response.destroyed) answer(response, body, next.content, next.stop);
         return;
@@ -300,6 +330,35 @@ function attachmentsFailures(captures) {
   return failures;
 }
 
+/** Only background work ran after each of the two turns, the second time with
+ * Claude Code reporting itself done as when a lead waits on work started
+ * earlier; the Work detail's composer stayed open both times, and each
+ * message sent from it went in as a new prompt and was answered (#1203). */
+function backgroundWorkFailures(captures) {
+  const failures = [];
+  const turns = requests.map((entry) => entry.turn);
+  for (const turn of ["start", "started", "follow-up", "second"]) {
+    if (!turns.includes(turn)) failures.push(`the stand-in API never answered the ${turn} turn: ${JSON.stringify(turns)}`);
+  }
+  if (!requests.some((entry) => entry.runsInBackground)) failures.push("Claude Code offered no background command");
+  for (const theme of ["light", "dark"]) {
+    for (const phase of ["started", "later"]) {
+      const shown = captures[`${phase}-${theme}`];
+      if (!shown) { failures.push(`no ${phase} capture in ${theme}`); continue; }
+      if (shown.activity !== "working" || !shown.backgroundWork) failures.push(`${phase} was not background work only in ${theme}: ${shown.activity}`);
+      if (shown.status !== null || shown.sendDisabled !== false) failures.push(`the composer was closed during background work (${phase}, ${theme}): ${shown.status}`);
+      if (shown.queuedAfterSend) failures.push(`the message sent during background work showed as queued (${phase}, ${theme})`);
+    }
+    // The state the founder met: Claude Code reports nothing that says its
+    // prompt takes text during a turn.
+    const later = captures[`later-${theme}`];
+    if (later && later.program === "working") failures.push(`Claude Code still reported working after the later turn in ${theme}`);
+    const answered = captures[`answered-${theme}`];
+    if (!answered?.answered) failures.push(`the messages sent during background work were not answered in ${theme}`);
+  }
+  return failures;
+}
+
 /** The checks and the pass line of a scenario that runs on its own. */
 const SCENARIOS = {
   "terminal-dialog": {
@@ -313,6 +372,10 @@ const SCENARIOS = {
   "turn-failure": {
     failures: turnFailureFailures,
     passed: "PASS: a Claude Code turn that ended on a dropped API connection reads as the agent's error, the Work detail's composer stays open, and the message sent from it is answered",
+  },
+  "background-work": {
+    failures: backgroundWorkFailures,
+    passed: "PASS: a Claude Code agent whose turns end with a background command still running keeps the Work detail's composer open, and each message sent from it goes in as a new prompt and is answered",
   },
 };
 

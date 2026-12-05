@@ -162,7 +162,7 @@ fn valid_branch(branch: &str) -> bool {
 
 /// Replaces each character outside Unicode Alphabetic and Number, `-` and `_`
 /// with one `-`.
-pub fn sanitize_worktree_segment(segment: &str) -> String {
+fn sanitize_worktree_segment(segment: &str) -> String {
     segment
         .chars()
         .map(|character| {

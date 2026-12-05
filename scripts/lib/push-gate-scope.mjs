@@ -211,6 +211,7 @@ const ROOT_SHARED_INPUTS = new Set([
 // the runtime's state-report broker), so a change there can break the Hmux
 // workspace without touching a file inside it.
 const HMUX_LINKED_DURE_APP_PREFIXES = [
+  "crates/dure-app/hub-conversation/",
   "crates/dure-app/provider-hooks/",
   "crates/dure-app/provider-transcript/",
   "crates/dure-app/source-control/",

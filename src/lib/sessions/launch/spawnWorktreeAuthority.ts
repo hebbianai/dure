@@ -1,13 +1,15 @@
-import type { ProvisionedAgentWorktree } from "@/lib/agents/agentWorktreeProvision";
 import {
-	createWorktree,
+	type ProvisionedAgentWorktree,
+	provisionAgentWorktree,
+} from "@/lib/agents/agentWorktreeProvision";
+import {
 	listDir,
 	provisionWorktree,
 	resolveExistingWorktree,
 	type ResolvedExistingWorktreeHandle,
 	type SpawnReceipt,
-	worktreeCommand,
 } from "@/lib/ipc";
+import { agentNamedWorktree } from "@/lib/scm/worktrees/worktreePlan";
 import {
 	SagaStepError,
 	type SagaRequest,
@@ -190,11 +192,11 @@ export function worktreeIntentFromReceipt(
 		: undefined;
 }
 
-export async function resolveWorktreeIntent(
+export function resolveWorktreeIntent(
 	projectPath: string,
 	agentName: string,
 	worktreePlan: SagaRequest["worktreePlan"],
-): Promise<SpawnWorktreeIntent> {
+): SpawnWorktreeIntent {
 	if (worktreePlan) {
 		return {
 			path: worktreePlan.worktreePath,
@@ -203,12 +205,12 @@ export async function resolveWorktreeIntent(
 			mode: "planned",
 		};
 	}
-	const [, path, branch] = await worktreeCommand(projectPath, agentName);
-	return { path, branch, agentName, mode: "named" };
+	const { worktreePath, branch } = agentNamedWorktree(projectPath, agentName);
+	return { path: worktreePath, branch, agentName, mode: "named" };
 }
 
 export async function materializeWorktree(
-	projectPath: string,
+	project: Project,
 	intent: SpawnWorktreeIntent,
 	worktreePlan: SagaRequest["worktreePlan"],
 	allowInterruptedAdoption: boolean,
@@ -225,7 +227,7 @@ export async function materializeWorktree(
 			);
 		}
 		const adopted = await provisionWorktree({
-			repo: projectPath,
+			repo: project.path,
 			branch: intent.branch,
 			worktreePath: intent.path,
 			action: "adopt-worktree",
@@ -246,10 +248,14 @@ export async function materializeWorktree(
 			"durable worktree intent has no provision plan",
 		);
 	}
-	const worktree =
-		intent.mode === "planned" && worktreePlan
-			? await provisionWorktree({ repo: projectPath, ...worktreePlan })
-			: await createWorktree(projectPath, intent.agentName);
+	// A worktree saga is local: preflight refuses SSH projects with a worktree.
+	const worktree = await provisionAgentWorktree({
+		project,
+		name: intent.agentName,
+		useWorktree: true,
+		...(intent.mode === "planned" && worktreePlan ? { worktreePlan } : {}),
+		sshHosts: [],
+	});
 	return {
 		worktree: requireWorktreeIdentity(intent, worktree),
 		created:

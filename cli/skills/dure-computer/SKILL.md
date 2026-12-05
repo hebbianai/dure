@@ -92,11 +92,20 @@ If dispatch raises an error or the target changes afterward, the command
 returns `computer_input_unconfirmed`: some or all input may already have been
 sent. Inspect the app before retrying; input commands are never retried for you.
 
-Both `type` and `key` post native events to the pinned PID. `type` preserves
-Unicode. `key` resolves printable keys using the current
-ASCII-capable keyboard layout without switching the input source. Characters
-unavailable in that layout fail; use `type` for Unicode text. Apps may interpret
-keyboard events differently; verify the result. Focus and process checks are
+Both `type` and `key` post native events to the pinned PID and press keys as a
+keyboard does: each modifier is its own key press around the key. Keys come
+from the current ASCII-capable keyboard layout, without switching the input
+source. `type` preserves Unicode: it attaches each exact character and presses
+that character's key, with Shift when needed. Characters without such a key —
+other scripts, emoji, Option characters — go as Unicode text on one fixed key.
+Apps that read physical keys instead of text, such as web VNC and
+remote-desktop canvases, receive only the pressed keys correctly; a remote
+session behind such a page can still lose fast input, so check the result
+before sending more. `key` also accepts Option characters of the layout;
+characters unavailable in it fail, so use `type` for Unicode text. Each call
+waits briefly after posting so the app receives every event before the command
+returns. Apps may interpret keyboard events differently; verify the result.
+Focus and process checks are
 not atomic with event dispatch. Success means the dispatch returned and the
 final process check (and focus check in foreground mode) passed, not that
 the intended text or application action was verified. Use disposable native

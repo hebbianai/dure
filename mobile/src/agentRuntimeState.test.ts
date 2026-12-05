@@ -143,6 +143,21 @@ describe("parseAgentRuntimeRecord", () => {
     }
   });
 
+  /** The chat sends a new prompt to an agent whose turn ended with work left running. */
+  it("reads background work only beside working", () => {
+    const working = { ...FULL_PAYLOAD, activity: "working", attention: "none" };
+    expect(parseAgentRuntimeRecord(runtimeRecord({ ...working, background_work: true }))?.backgroundWork).toBe(true);
+    for (const [payload, value] of [
+      [working, false],
+      [working, "true"],
+      [{ ...working, activity: "waiting" }, true],
+    ] as const) {
+      expect(
+        parseAgentRuntimeRecord(runtimeRecord({ ...payload, background_work: value }))?.backgroundWork,
+      ).toBeUndefined();
+    }
+  });
+
   it("returns null for viewport bytes", () => {
     const record = viewportFrameRecord({
       terminalEpoch: "epoch-1",

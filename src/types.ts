@@ -142,6 +142,9 @@ export interface SshConfigHost {
   user?: string;
   port?: number;
   identityFile?: string;
+  /** The directive that sends this alias through another host or program.
+   *  Dure's SSH connections dial `hostName` directly and cannot follow it. */
+  proxy?: "ProxyJump" | "ProxyCommand";
 }
 
 /** 설정 파일 하나 = 사이드바의 폴더 하나. */
