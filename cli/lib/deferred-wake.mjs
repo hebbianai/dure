@@ -14,16 +14,31 @@ const WAKE_WAITS = {
 const NOT_IDLE =
   "The target was not idle at its prompt, so no wake prompt was written yet. Dure retries the wake for up to 24 hours once it is idle or a person interrupts its turn with Esc; the message stays in the inbox.";
 
+function queuedWakes(deliveries) {
+  return Array.isArray(deliveries)
+    ? deliveries.filter((delivery) => delivery?.wake?.state === "queued_until_next_turn")
+    : [];
+}
+
 /** Explains a wake the Host did not write yet, from the receipt's typed wake
  * state. The backend retries the wake prompt; the message itself is never resent. */
 export function deferredWake(deliveries) {
-  const wake = Array.isArray(deliveries)
-    ? deliveries.find((delivery) => delivery?.wake?.state === "queued_until_next_turn")?.wake
-    : undefined;
+  const wake = queuedWakes(deliveries)[0]?.wake;
   if (!wake) return null;
   return {
     reason: "wake_deferred",
     wakeReasonCode: wake.reasonCode ?? null,
     message: Object.hasOwn(WAKE_WAITS, wake.reasonCode) ? WAKE_WAITS[wake.reasonCode] : NOT_IDLE,
   };
+}
+
+/** Explains, to the Session reading its own inbox, why some of the messages it
+ * reads have no wake line yet and what ends that wait. Inbox wakes are typed
+ * only at an idle prompt, so an agent busy with a long turn sees this on every
+ * read it makes during the turn. */
+export function inboxReadWakeNotice(deliveries) {
+  const queued = queuedWakes(deliveries).length;
+  if (queued === 0) return undefined;
+  const messages = queued === 1 ? "1 of these messages has" : `${queued} of these messages have`;
+  return `${messages} no wake line yet (wake.state queued_until_next_turn). Dure types an inbox wake only at this Session's idle prompt, never into a running turn: a message that arrives during a turn (hmux_agent_prompt_runtime_changed) or while unsent text stands at the prompt (hmux_input_draft_pending) waits for it. Nothing is lost. A message you acknowledge gets no wake line; any other gets one once this Session is idle at its prompt. During a long turn, read the inbox between steps; limit: 1 is enough to see whether anything waits.`;
 }

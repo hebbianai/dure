@@ -6,7 +6,7 @@ import { sendTrackedMessage, readMessageTracking, queryTrackedMessage } from "..
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
 import { sendFailureMessage, sessionExitedError } from "../cli/lib/send-target-exited.mjs";
-import { deferredWake } from "../cli/lib/deferred-wake.mjs";
+import { deferredWake, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -165,6 +165,21 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("constructor")).message).toContain("not idle at its prompt");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();
+});
+
+test("a Session reading its own inbox learns why its messages have no wake line yet and what ends the wait", () => {
+  const queued = (reasonCode) => ({ wake: { state: "queued_until_next_turn", reasonCode } });
+  const busy = queued("hmux_agent_prompt_runtime_changed");
+  const one = inboxReadWakeNotice([busy, { wake: { state: "triggered", effectRef: "effect" } }]);
+  expect(one).toMatch(/^1 of these messages has no wake line yet/);
+  expect(one).toContain("never into a running turn");
+  expect(one).toContain("hmux_agent_prompt_runtime_changed");
+  expect(one).toContain("A message you acknowledge gets no wake line");
+  expect(one).toContain("limit: 1");
+  expect(inboxReadWakeNotice([busy, queued("hmux_input_draft_pending")])).toMatch(/^2 of these messages have /);
+  expect(inboxReadWakeNotice([{ wake: { state: "triggered", effectRef: "effect" } }, { state: "observed" }])).toBeUndefined();
+  expect(inboxReadWakeNotice([])).toBeUndefined();
+  expect(inboxReadWakeNotice(undefined)).toBeUndefined();
 });
 
 test("a message wait names a draft-deferred wake when it times out", async () => {

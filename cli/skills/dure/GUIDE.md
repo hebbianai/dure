@@ -1068,6 +1068,11 @@ five or more unread messages waiting, it gets one digest of them (how many,
 since when, from whom) instead of one wake per message; the messages stay in
 its inbox, and their held wakes count as written by that digest. `dure wait
 --message --until turn_started` on any of them follows the digest's turn.
+A wake is typed only at the target's idle prompt, never into a running turn: a
+message sent while the target works waits for that turn to end, however long
+it runs, and `dure wait --message` reports its wake as held with
+`hmux_agent_prompt_runtime_changed` until then. An agent that runs long turns
+and must react sooner reads its inbox between steps.
 
 The header marks input from an agent or a script. It is not a security control:
 a missing header does not prove that a person typed the text. Approvals for
