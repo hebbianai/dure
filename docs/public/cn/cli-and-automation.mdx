@@ -123,13 +123,15 @@ dure schedule runs daily-review
 
 ## 选择远程后端
 
+要在已在应用中注册为 SSH 主机的 Linux 计算机（x86_64 或 ARM64，64 位用户空间，glibc 2.34 或更高版本，例如 Ubuntu 22.04 或 Debian 12）上设置后端，请在你的计算机上运行 `dure backend install <ID> --host <HOST>`。它先在不改动主机的情况下读取主机信息，并拒绝无法设置的主机：其他系统、musl 或更旧的 glibc、32 位用户空间、主目录可用空间不足，或比你的版本更新的 Dure 版本（加上 `--allow-downgrade` 仍会安装你的版本）。它安装你的计算机正在运行的 Dure 版本：下载该版本的 Linux 安装包，用版本记录的摘要和 Dure 的发布签名进行校验，无需 root 即可把 Dure CLI 安装到主机用户的主目录并启动其后端。如果新后端没有启动，它会恢复主机上原有的 Dure 命令。随后它像 `dure profiles add` 一样添加后端配置 `<ID>`，在主机上下载 Claude 聊天运行时，并列出那里尚未就绪的内容以及要运行的命令。终端会话 Run 仍需要该主机上有 Dure 应用；聊天 Run 不需要。在主机上，如果下载 Claude 聊天运行时那一步失败，`dure backend prepare` 会重新下载，`dure doctor` 会显示缺少的内容。
+
 SSH 执行使用 `--backend` 指定已配置的后端 ID。选定后端解析项目路径，并需要自己的提供商配置。显式权限覆盖选项见 `dure run --help`，请按任务选择。
 
 ## 更新后端
 
 当后端运行的 Dure 版本比你所用的 CLI 旧时，`dure ls` 和 `dure doctor` 会提示并列出两个版本。后端在它自己的主机上更新；在此之前，无论使用它的计算机是什么版本，它都按旧版本运行。
 
-1. 在后端所在主机上更新 Dure。在 Mac 上，[更新应用](/cn/install#更新已有安装)并打开它；应用启动时会把该主机的后端切换到应用自身的版本。在没有应用的主机上，先在那里安装新版 Dure CLI，再在该主机上运行 `dure backend activate`。只安装 CLI 不会替换正在运行的后端。
+1. 在后端所在主机上更新 Dure。在 Mac 上，[更新应用](/cn/install#更新已有安装)并打开它；应用启动时会把该主机的后端切换到应用自身的版本。对于没有应用的 Linux 主机，在装有新版 Dure 的计算机上再次运行 `dure backend install <ID> --host <HOST>`；它会安装并激活该计算机的版本，同时刷新该计算机上的配置，因此第 2 步只需在其他计算机上进行。在没有应用的其他主机上，先在那里安装新版 Dure CLI，再在该主机上运行 `dure backend activate`。只安装 CLI 不会替换正在运行的后端。
 2. 在其他通过 SSH 配置文件使用该后端的每台计算机上，用相同的配置 ID 和 SSH 主机再次运行 `dure profiles add <ID> --host <HOST>`。更新后的后端是新的实例，更新前添加的配置在重新添加之前会被拒绝。
 
 结构化消息与决策见[智能体协调](/cn/orchestration)。
