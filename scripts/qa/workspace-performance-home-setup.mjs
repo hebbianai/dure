@@ -53,11 +53,15 @@ for (const name of [".profile", ".bash_profile", ".zprofile"]) {
   });
 }
 
-if (process.env.DURE_QA_PERFORMANCE_PHASE === "retention") {
-  // Renderer-only workload: managed shells exec the same normal/alternate
-  // fake TUIs without pretending to implement a native provider protocol.
+// Renderer-only workloads: managed shells exec the same normal/alternate fake
+// TUIs without pretending to implement a native provider protocol. Observer
+// energy keeps every TUI redrawing its working line.
+const fakeTuiEnvironment = { retention: "", observers: "DURE_QA_PROVIDER_ACTIVITY=spin " };
+const phase = process.env.DURE_QA_PERFORMANCE_PHASE ?? "";
+const tuiEnvironment = Object.hasOwn(fakeTuiEnvironment, phase) ? fakeTuiEnvironment[phase] : undefined;
+if (tuiEnvironment !== undefined) {
   writeFileSync(path.join(home, ".zshrc"),
-    'case "${HMUX_SESSION_ID:-}" in dure-perf-claude-*) exec "$HOME/.local/bin/claude" ;; dure-perf-codex-*) exec "$HOME/.local/bin/codex" ;; esac\n',
+    `case "\${HMUX_SESSION_ID:-}" in dure-perf-claude-*) ${tuiEnvironment}exec "$HOME/.local/bin/claude" ;; dure-perf-codex-*) ${tuiEnvironment}exec "$HOME/.local/bin/codex" ;; esac\n`,
     { encoding: "utf8", flag: "wx", mode: 0o600 });
 }
 
