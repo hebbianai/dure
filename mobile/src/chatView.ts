@@ -39,13 +39,9 @@
 
 import "./chatView.css";
 import { type AgentApprovalChoice, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import {
-  type BackgroundWorkAnswer,
-  backgroundWorkHiddenCount,
-  backgroundWorkRows,
-  backgroundWorkSummary,
-} from "./backgroundWork";
+import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
 import {
   type ApprovalAnswer,
   type AttentionNotice,
@@ -90,7 +86,7 @@ import {
   saveReturnedDraft,
   settleDelivery,
 } from "./chatQueue";
-import { element, loader } from "./dom";
+import { agentDot, element, loader } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type {
@@ -362,7 +358,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approval.append(approvalTitle, approvalSummary, approvalProblem, approvalActions);
   approval.hidden = true;
 
-  // The agent's subagents, workflows, shells and monitors: one line, collapsed.
+  // The agent's subagents, workflows, shells and monitors: one line,
+  // collapsed, over what runs and what ended beside it.
   const background = element("details", "chat__background");
   background.hidden = true;
   background.setAttribute("aria-label", t("chat.backgroundWork.label"));
@@ -623,36 +620,29 @@ export function createChatView(options: ChatViewOptions): ChatController {
     watcher?.hold(visible && !disposed && !fallback && agentWorking() ? transcript?.conversationId : undefined);
 
   const paintBackground = () => {
-    const summary =
-      backgroundAnswer && agentWorking() ? backgroundWorkSummary(backgroundAnswer) : null;
-    const rows = summary && backgroundAnswer ? backgroundWorkRows(backgroundAnswer, now()) : [];
-    const hiddenCount =
-      summary && backgroundAnswer ? backgroundWorkHiddenCount(backgroundAnswer) : 0;
-    const drawn = JSON.stringify([summary, rows, hiddenCount]);
+    const view =
+      backgroundAnswer && agentWorking() ? backgroundWorkView(backgroundAnswer, now()) : null;
+    const drawn = JSON.stringify(view);
     if (drawn === backgroundDrawn) return;
     backgroundDrawn = drawn;
-    background.hidden = summary === null;
-    backgroundSummary.textContent = summary ?? "";
+    background.hidden = view === null;
+    backgroundSummary.textContent = view?.summary ?? "";
     backgroundRows.replaceChildren(
-      ...rows.map((row) => {
+      ...(view?.rows ?? []).map((row) => {
         const item = element("li", "chat__background-row");
-        const bar = element("span", "chat__background-bar");
-        if (row.progress !== null) {
-          const fill = element("span", "chat__background-fill");
-          fill.style.width = `${Math.round(row.progress * 100)}%`;
-          bar.append(fill);
-        }
+        item.dataset.status = row.status;
+        // The words beside it say where it stands, so the mark only draws it.
+        const mark = agentDot(PROVIDER_TASK_STATUS[row.status].state, { decorative: true });
         item.append(
+          mark,
           element("span", "chat__background-label", row.label),
-          bar,
-          element("span", "chat__background-meta", row.steps ?? ""),
-          element("span", "chat__background-meta", row.elapsed),
-          element("span", "chat__background-meta", row.tokens ?? ""),
+          element("span", "chat__background-kind", row.kind),
+          element("span", "chat__background-when", row.when),
         );
         return item;
       }),
-      ...(hiddenCount > 0
-        ? [element("li", "chat__background-more", t("chat.backgroundWork.more", { n: hiddenCount }))]
+      ...(view && view.hidden > 0
+        ? [element("li", "chat__background-more", t("chat.backgroundWork.more", { n: view.hidden }))]
         : []),
     );
   };

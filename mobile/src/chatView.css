@@ -281,11 +281,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A status mark, what it is, its kind, and where it stands: the rows the
+   desktop's Work detail lists. As there, the time keeps a width, so most
+   rows' times line up at the right edge. */
 .chat__background-row {
+  --agent-status-dot-size: 6px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 48px 32px 44px 40px;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(88px, auto);
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 2px 0;
 }
 
@@ -296,20 +300,12 @@
   white-space: nowrap;
 }
 
-.chat__background-bar {
-  height: 4px;
-  border-radius: 2px;
-  overflow: hidden;
-  background: var(--surface-sunken);
+.chat__background-kind,
+.chat__background-when {
+  white-space: nowrap;
 }
 
-.chat__background-fill {
-  display: block;
-  height: 100%;
-  background: var(--primary);
-}
-
-.chat__background-meta {
+.chat__background-when {
   text-align: right;
 }
 

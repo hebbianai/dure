@@ -928,6 +928,15 @@ describe("background work line", () => {
     hub_conversation_version: 1,
     outcome: "listed" as const,
     items: [{ id: "b1", kind: "shell", label: "Watch CI", started_unix_ms: Date.now() - 5_000 }],
+    ended: [
+      {
+        id: "a1",
+        kind: "subagent",
+        label: "Port the parser",
+        started_unix_ms: Date.now() - 4_000,
+        end: { outcome: "failed", ended_unix_ms: Date.now() - 1_000 },
+      },
+    ],
     counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 },
   });
 
@@ -941,7 +950,7 @@ describe("background work line", () => {
     document.body.replaceChildren();
   });
 
-  it("shows the count collapsed, above the composer, while the agent works", async () => {
+  it("shows the states collapsed, above the composer, while the agent works", async () => {
     const backgroundWork = vi.fn(async () => answer());
     const { container } = open({ backgroundWork });
     controller?.observe(working());
@@ -952,15 +961,23 @@ describe("background work line", () => {
     expect(backgroundWork).toHaveBeenCalled();
     expect(line?.hidden).toBe(false);
     expect(line?.open).toBe(false);
-    expect(line?.querySelector("summary")?.textContent).toContain(
-      t("chat.backgroundWork.shells.one"),
+    expect(line?.querySelector("summary")?.textContent).toBe(
+      [t("chat.backgroundWork.running", { n: 1 }), t("chat.backgroundWork.failed", { n: 1 })].join(
+        " · ",
+      ),
     );
     const composer = container.querySelector(".chat__composer");
     expect(
       line && composer && line.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Expanded, the rows sit inside the disclosure.
-    expect(line?.querySelector(".chat__background-rows")?.textContent).toContain("Watch CI");
+    // Expanded, the rows sit inside the disclosure: what runs, then what
+    // ended beside it, each with its status mark.
+    const rows = [...(line?.querySelectorAll<HTMLElement>(".chat__background-row") ?? [])];
+    expect(rows.map((row) => [row.dataset.status, row.querySelector(".chat__background-label")?.textContent])).toEqual([
+      ["running", "Watch CI"],
+      ["failed", "Port the parser"],
+    ]);
+    expect(rows[1].querySelector(".agent-status-dot")?.getAttribute("data-agent-tone")).toBe("danger");
   });
 
   it("asks nothing and shows nothing while the agent waits", async () => {

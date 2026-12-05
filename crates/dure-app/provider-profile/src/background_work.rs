@@ -124,6 +124,24 @@ pub struct BackgroundWorkList {
     pub ended: Vec<BackgroundWorkItem>,
 }
 
+impl BackgroundWorkList {
+    /// The list as every view shows it, the desktop's and the phone's: the
+    /// running items, and of the ended ones only those that ended since the
+    /// earliest running item started. A failure among work still in flight
+    /// stays beside it, and work that ended before any of it started does
+    /// not. Nothing ended is kept while nothing runs.
+    #[must_use]
+    pub fn beside_running(mut self) -> Self {
+        let since = self.items.iter().map(|item| item.started_unix_ms).min();
+        self.ended.retain(|item| {
+            since
+                .zip(item.end)
+                .is_some_and(|(since, end)| end.ended_unix_ms >= since)
+        });
+        self
+    }
+}
+
 pub(crate) struct Limits {
     pub main_bytes: u64,
     pub agent_bytes: u64,
