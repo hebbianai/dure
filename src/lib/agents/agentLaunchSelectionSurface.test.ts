@@ -94,6 +94,43 @@ describe("launch selection presentation", () => {
 		).toEqual(presentation);
 	});
 
+	it("sends a model the Chat runtime can't run with the reason the pane shows", () => {
+		const launch = launchView();
+		const settings = agentRuntimeSettingActions({
+			provider: "claude",
+			launch,
+			models: [
+				{ ...codexModelCatalog[0], minimumRuntimeVersion: "2.1.290" },
+				codexModelCatalog[1],
+			],
+			runtimeVersion: "2.1.234",
+			observedModel: null,
+			busy: false,
+		});
+		const presentation = agentLaunchSelectionPresentation({
+			launch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle" },
+		});
+		expect(presentation.modelOptions[0].unavailableReason).toBe(
+			settings.modelOptions[0].unavailableReason,
+		);
+		expect(presentation.modelOptions[0].unavailableReason).toBeTruthy();
+		expect(presentation.modelOptions[1]).not.toHaveProperty("unavailableReason");
+		expect(
+			parseAgentLaunchSelectionPresentation(
+				JSON.parse(JSON.stringify(presentation)),
+			),
+		).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...presentation,
+				modelOptions: [{ value: "fable", label: "Fable", unavailableReason: 1 }],
+			}),
+		).toBeUndefined();
+	});
+
 	it("refuses a malformed presentation from another window", () => {
 		const presentation = presentationOf(launchView());
 		for (const malformed of [

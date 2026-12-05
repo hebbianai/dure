@@ -1,4 +1,28 @@
+import {
+	exactRuntimeVersion,
+	modelRuntimeShortfall,
+	modelRuntimeShortfallText,
+} from "@/lib/agents/providerModelRequirements";
 import type { Provider } from "@/types";
+
+/** One backend's answer to `provider_catalog.read`. */
+export interface ObservedProviderCatalogV1 {
+	readonly models: readonly ObservedProviderModelV1[];
+	/** The provider-program version the backend's Chat runtime runs, when it
+	 * pins one apart from the installed CLI that reported `models`. */
+	readonly chatRuntimeVersion?: string;
+}
+
+export function parseProviderCatalog(
+	result: Record<string, unknown>,
+): ObservedProviderCatalogV1 | null {
+	const models = parseProviderModels(result.models);
+	if (!models) return null;
+	const chatRuntimeVersion = exactRuntimeVersion(result.chatRuntimeVersion);
+	return chatRuntimeVersion === undefined
+		? { models }
+		: { models, chatRuntimeVersion };
+}
 
 export function parseProviderModels(
 	models: unknown,
@@ -10,6 +34,9 @@ export function parseProviderModels(
 		if (typeof model.value !== "string" || model.value.length === 0) {
 			return [];
 		}
+		const minimumRuntimeVersion = exactRuntimeVersion(
+			model.minimumRuntimeVersion,
+		);
 		return [
 			{
 				value: model.value,
@@ -27,17 +54,22 @@ export function parseProviderModels(
 							(level): level is string => typeof level === "string",
 						)
 					: [],
+				...(minimumRuntimeVersion !== undefined
+					? { minimumRuntimeVersion }
+					: {}),
 			},
 		];
 	});
 }
 
-/** One selectable model for a provider's launch `--model` flag. `value` is
- * the exact string the provider CLI accepts (opaque to the core contract);
- * `label` is the display name (product names, not translatable copy). */
+/** One model for a provider's launch `--model` flag. `value` is the exact
+ * string the provider CLI accepts (opaque to the core contract); `label` is
+ * the display name (product names, not translatable copy). An option with an
+ * `unavailableReason` is shown with that reason and can't be chosen. */
 export interface ProviderModelOption {
 	readonly value: string;
 	readonly label: string;
+	readonly unavailableReason?: string;
 }
 
 /** One selectable reasoning effort for a provider's launch config. Same
@@ -80,6 +112,9 @@ export interface ObservedProviderModelV1 {
 	readonly isDefault?: boolean;
 	readonly supportsEffort: boolean;
 	readonly supportedEffortLevels: readonly string[];
+	/** The oldest provider-program version that runs this model, when the
+	 * provider has named one. */
+	readonly minimumRuntimeVersion?: string;
 }
 
 const EFFORT_LABELS: Readonly<Record<string, string>> = {
@@ -95,13 +130,23 @@ function effortLabel(value: string): string {
 	return EFFORT_LABELS[value] ?? value.charAt(0).toUpperCase() + value.slice(1);
 }
 
+/** Menu options for the catalog's models. With the version of the program
+ * that will run the launch, each model that program is too old for says why. */
 export function catalogModelOptions(
+	provider: Provider,
 	models: readonly ObservedProviderModelV1[],
+	runtimeVersion?: string,
 ): readonly ProviderModelOption[] {
-	return models.map((model) => ({
-		value: model.value,
-		label: model.displayName,
-	}));
+	return models.map((model) => {
+		const shortfall = modelRuntimeShortfall(model, runtimeVersion);
+		return {
+			value: model.value,
+			label: model.displayName,
+			...(shortfall
+				? { unavailableReason: modelRuntimeShortfallText(provider, shortfall) }
+				: {}),
+		};
+	});
 }
 
 /** Session-mode entries that ride a provider's settings channel rather than

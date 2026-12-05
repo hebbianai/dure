@@ -134,6 +134,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.setupSkipped": "不运行初始化",
 	"agents.quickDispatch.quickCommandsHint": "插入已保存的提示词，并在开始前检查。",
 	"agents.catalog.loadFailed": "无法加载模型。请重新打开此菜单重试。",
+	"agents.catalog.modelNeedsNewerRuntime": "需要 {program} {needed}；此 Chat 运行的是 {running}",
 	"agents.chat.allow": "允许",
 	"agents.chat.allowAlways": "始终允许",
 	"agents.chat.answerPlaceholder": "输入回答",

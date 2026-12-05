@@ -133,6 +133,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.quickDispatch.setupSkipped": "Setup off",
 	"agents.quickDispatch.quickCommandsHint": "Insert a saved prompt, then review it before starting.",
 	"agents.catalog.loadFailed": "Could not load models. Reopen this menu to retry.",
+	"agents.catalog.modelNeedsNewerRuntime": "Needs {program} {needed}; this Chat runs {running}",
 	"agents.chat.allow": "Allow",
 	"agents.chat.allowAlways": "Always allow",
 	"agents.chat.answerPlaceholder": "Type an answer",

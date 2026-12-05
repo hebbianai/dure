@@ -133,6 +133,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.setupSkipped": "Setup 끔",
 	"agents.quickDispatch.quickCommandsHint": "저장한 프롬프트를 넣고, 시작하기 전에 확인하세요.",
 	"agents.catalog.loadFailed": "모델 목록을 불러오지 못했습니다. 메뉴를 다시 열어 재시도하세요.",
+	"agents.catalog.modelNeedsNewerRuntime": "{program} {needed} 이상이 필요합니다. 이 Chat은 {running} 버전을 실행합니다",
 	"agents.chat.allow": "허용",
 	"agents.chat.allowAlways": "항상 허용",
 	"agents.chat.answerPlaceholder": "답변을 입력하세요",

@@ -20,7 +20,7 @@ import { quickDispatchRemoteTarget, sameQuickDispatchRemoteTarget } from "./quic
 import { gitExec } from "@/lib/scm/history/git";
 import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { resolveAgentLaunchCredential } from "@/lib/agents/agentLaunchCredential";
-import { supportsStructuredChat } from "@/lib/agents/providers";
+import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { resolveQuickDispatchBaseRef } from "@/lib/agents/quickDispatch/quickDispatchBaseRef";
 import {
 	completeQuickDispatchIntent,
@@ -333,7 +333,7 @@ export async function runQuickDispatch(
 			// so it probes setup exactly like the native-only providers do.
 			const probed =
 				intent.runSetup === false ||
-				(supportsStructuredChat(intent.providerId) && !interactionPreference)
+				agentSpawnRuntime(intent.providerId, state.uiPrefs) === "chat"
 					? null
 					: await deps.probeSetup(project);
 			setupCommand = probed ? setupShellCommand(probed) : null;

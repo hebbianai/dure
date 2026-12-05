@@ -66,6 +66,8 @@ import {
 	quickDispatchPromptByteLength,
 } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import { runQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
+import { launchRuntimeVersion } from "@/lib/agents/providerModelRequirements";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { t } from "@/lib/i18n";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
@@ -103,7 +105,7 @@ export function QuickDispatchOverlay({
 	 *  closes — the launcher shows its confirmation pill from this. */
 	onDispatched?: () => void;
 }) {
-	const { projects, agents, focusCtx, defaultProvider, accounts, activeAccounts, sshHosts, quickCommands, ensureProjectForPath } =
+	const { projects, agents, focusCtx, defaultProvider, accounts, activeAccounts, sshHosts, quickCommands, defaultAgentPane, ensureProjectForPath } =
 		useQuickDispatch();
 	const activeSpaceId = useActiveSpaceId();
 	const availableProviders = useAvailableProviders();
@@ -176,8 +178,15 @@ export function QuickDispatchOverlay({
 		"local",
 		credentialAccounts.find((account) => account.id === accountId),
 	));
-	const models = catalog.models ?? [];
-	const modelOptions = catalogModelOptions(models);
+	const models = catalog.catalog?.models ?? [];
+	const modelOptions = catalogModelOptions(
+		providerId,
+		models,
+		launchRuntimeVersion(
+			catalog.catalog,
+			agentSpawnRuntime(providerId, { defaultAgentPane }),
+		),
+	);
 	const effortOptions = catalogEffortOptions(providerId, models, model);
 	const modelLabel =
 		modelOptions.find((option) => option.value === model)?.label ??
@@ -602,7 +611,12 @@ export function QuickDispatchOverlay({
 												)}
 												<SelectOption value="">{t("agents.quickDispatch.autoModel")}</SelectOption>
 												{modelOptions.map((option) => (
-													<SelectOption key={option.value} value={option.value}>
+													<SelectOption
+														key={option.value}
+														value={option.value}
+														disabled={option.unavailableReason !== undefined}
+														description={option.unavailableReason}
+													>
 														{option.label}
 													</SelectOption>
 												))}

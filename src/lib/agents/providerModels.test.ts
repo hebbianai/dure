@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { t } from "@/lib/i18n";
 import {
 	catalogEffortOptions,
 	catalogModelOptions,
 	humanizeModelId,
+	parseProviderCatalog,
 	parseProviderModels,
 } from "@/lib/agents/providerModels";
 
@@ -35,7 +37,34 @@ describe("observed catalog options", () => {
 	] as const;
 
 	it("derives model options from what the runtime reported", () => {
-		expect(catalogModelOptions(models)).toEqual([
+		expect(catalogModelOptions("claude", models)).toEqual([
+			{ value: "fable", label: "Fable" },
+			{ value: "haiku", label: "Haiku" },
+		]);
+	});
+
+	it("says why the launch's runtime can't run a model with a newer minimum", () => {
+		const recorded = [
+			{ ...models[0], minimumRuntimeVersion: "2.1.290" },
+			models[1],
+		];
+		expect(catalogModelOptions("claude", recorded, "2.1.234")).toEqual([
+			{
+				value: "fable",
+				label: "Fable",
+				unavailableReason: t("agents.catalog.modelNeedsNewerRuntime", {
+					program: "Claude Code",
+					needed: "2.1.290",
+					running: "2.1.234",
+				}),
+			},
+			{ value: "haiku", label: "Haiku" },
+		]);
+		expect(catalogModelOptions("claude", recorded, "2.1.290")).toEqual([
+			{ value: "fable", label: "Fable" },
+			{ value: "haiku", label: "Haiku" },
+		]);
+		expect(catalogModelOptions("claude", recorded)).toEqual([
 			{ value: "fable", label: "Fable" },
 			{ value: "haiku", label: "Haiku" },
 		]);
@@ -95,7 +124,7 @@ describe("parseProviderModels", () => {
 				supportedEffortLevels: ["deeper"],
 			},
 		]);
-		expect(catalogModelOptions(models ?? [])).toEqual([
+		expect(catalogModelOptions("codex", models ?? [])).toEqual([
 			{ value: "provider-next[1m]", label: "Next" },
 		]);
 		expect(
@@ -112,5 +141,28 @@ describe("parseProviderModels", () => {
 				{ value: "other", isDefault: "true" },
 			])?.map((model) => model.isDefault),
 		).toEqual([true, undefined]);
+	});
+
+	it("keeps only an exact recorded minimum", () => {
+		expect(
+			parseProviderModels([
+				{ value: "fable", minimumRuntimeVersion: "2.1.290" },
+				{ value: "opus", minimumRuntimeVersion: "2.1" },
+				{ value: "haiku", minimumRuntimeVersion: 2 },
+			])?.map((model) => model.minimumRuntimeVersion),
+		).toEqual(["2.1.290", undefined, undefined]);
+	});
+});
+
+describe("parseProviderCatalog", () => {
+	it("names the Chat runtime's version only when it is exact", () => {
+		expect(
+			parseProviderCatalog({ models: [], chatRuntimeVersion: "2.1.337" }),
+		).toEqual({ models: [], chatRuntimeVersion: "2.1.337" });
+		expect(
+			parseProviderCatalog({ models: [], chatRuntimeVersion: "next" }),
+		).toEqual({ models: [] });
+		expect(parseProviderCatalog({ models: [] })).toEqual({ models: [] });
+		expect(parseProviderCatalog({ chatRuntimeVersion: "2.1.337" })).toBeNull();
 	});
 });

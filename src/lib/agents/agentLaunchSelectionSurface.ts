@@ -7,11 +7,13 @@ import { isRecord, nonEmptyString } from "@/lib/payloadGuards";
 import type { AgentRuntimeLaunchSelectionView } from "./agentRuntimeLaunchSelection";
 import type { agentRuntimeSettingActions } from "./agentRuntimeSettingActions";
 
-/** One menu entry of a launch pill. */
+/** One menu entry of a launch pill. With an `unavailableReason` it is shown
+ * with that reason and can't be chosen. */
 interface AgentLaunchSelectionOptionV1 {
 	readonly value: string;
 	readonly label: string;
 	readonly tone?: "danger";
+	readonly unavailableReason?: string;
 }
 
 /** Everything the launch pills (model, effort, permissions) present, computed
@@ -90,14 +92,12 @@ export function agentLaunchSelectionPresentation({
 		value,
 		label,
 		tone,
-	}: {
-		value: string;
-		label: string;
-		tone?: "danger";
-	}): AgentLaunchSelectionOptionV1 => ({
+		unavailableReason,
+	}: AgentLaunchSelectionOptionV1): AgentLaunchSelectionOptionV1 => ({
 		value,
 		label,
 		...(tone ? { tone } : {}),
+		...(unavailableReason !== undefined ? { unavailableReason } : {}),
 	});
 	return {
 		loaded: launch.loaded,
@@ -196,13 +196,18 @@ function parseOptions(
 			!nonEmptyString(candidate.value) ||
 			!text(candidate.value) ||
 			!text(candidate.label) ||
-			(candidate.tone !== undefined && candidate.tone !== "danger")
+			(candidate.tone !== undefined && candidate.tone !== "danger") ||
+			(candidate.unavailableReason !== undefined &&
+				!text(candidate.unavailableReason))
 		)
 			return undefined;
 		options.push({
 			value: candidate.value,
 			label: candidate.label,
 			...(candidate.tone ? { tone: candidate.tone } : {}),
+			...(candidate.unavailableReason !== undefined
+				? { unavailableReason: candidate.unavailableReason }
+				: {}),
 		});
 	}
 	return options;

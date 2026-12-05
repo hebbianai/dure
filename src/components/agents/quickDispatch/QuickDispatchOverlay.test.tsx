@@ -41,7 +41,7 @@ const mocks = vi.hoisted(() => {
 		homeDir: vi.fn(),
 		ensureProject: vi.fn(),
 		openFolder: vi.fn(),
-		catalog: vi.fn().mockResolvedValue([]),
+		catalog: vi.fn().mockResolvedValue({ models: [] }),
 		paste: vi.fn(),
 		repositoryStatus: vi.fn(),
 	};
@@ -662,10 +662,10 @@ describe("QuickDispatchOverlay", () => {
 			accounts: [claudeWork],
 			uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 		});
-		mocks.catalog.mockResolvedValue([{
+		mocks.catalog.mockResolvedValue({ models: [{
 			value: "provider-next[1m]", displayName: "Provider Next",
 			supportsEffort: true, supportedEffortLevels: ["deeper"],
-		}]);
+		}] });
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 		expect(mocks.catalog).not.toHaveBeenCalled();
 		const open = (label: string) => openSelect(screen.getByRole("combobox", { name: new RegExp(label) }));
@@ -692,6 +692,31 @@ describe("QuickDispatchOverlay", () => {
 		expect(mocks.begin.mock.calls[0][0]).toMatchObject({
 			accountId: claudeWork.id, model: "provider-next[1m]", effort: "deeper",
 		});
+	});
+
+	it.each([
+		["chat", "true"],
+		["terminal", null],
+	] as const)("marks a model the %s launch can't run", async (defaultAgentPane, disabled) => {
+		useStore.setState({
+			uiPrefs: { ...useStore.getState().uiPrefs, defaultProvider: "claude", defaultAgentPane },
+		});
+		mocks.catalog.mockResolvedValue({
+			chatRuntimeVersion: "2.1.234",
+			models: [{
+				value: "fable", resolvedModel: "claude-fable-5-2", displayName: "Fable",
+				supportsEffort: true, supportedEffortLevels: ["high"], minimumRuntimeVersion: "2.1.290",
+			}],
+		});
+		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
+		fireEvent.click(screen.getByRole("button", { name: t("common.advanced") }));
+		openSelect(screen.getByRole("combobox", { name: new RegExp(t("agents.quickDispatch.modelLabel")) }));
+		const fable = await screen.findByRole("option", { name: /Fable/ });
+		expect(fable.getAttribute("aria-disabled")).toBe(disabled);
+		const reason = t("agents.catalog.modelNeedsNewerRuntime", {
+			program: "Claude Code", needed: "2.1.290", running: "2.1.234",
+		});
+		expect(fable.textContent?.includes(reason)).toBe(disabled !== null);
 	});
 
 	it("Enter records the intent, closes, and starts the run", async () => {

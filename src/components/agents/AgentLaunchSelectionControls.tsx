@@ -23,6 +23,10 @@ import {
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import {
+	type LaunchRuntime,
+	launchRuntimeVersion,
+} from "@/lib/agents/providerModelRequirements";
 import { permissionModeLabel } from "@/lib/agents/providerPermissions";
 import {
 	humanizeModelId,
@@ -56,6 +60,7 @@ function SelectionPill({
 		value: string | null;
 		label: string;
 		tone?: "danger";
+		unavailableReason?: string;
 	}[];
 	disabled: boolean;
 	onSelect: (next: string | null) => void;
@@ -90,6 +95,8 @@ function SelectionPill({
 					}
 					value={option.value ?? ""}
 					className={option.tone === "danger" ? "text-destructive" : undefined}
+					disabled={option.unavailableReason !== undefined}
+					description={option.unavailableReason}
 				>
 					{option.label}
 				</SelectOption>
@@ -100,6 +107,9 @@ function SelectionPill({
 
 interface AgentLaunchSelectionOwnerOptions {
 	provider: Provider;
+	/** What runs this launch's model; a Chat compares the catalog with its
+	 * runtime's version. */
+	runtime: LaunchRuntime;
 	/** The launch selection this surface owns; none offers no pills. */
 	launch: AgentRuntimeLaunchSelectionView | undefined;
 	observedModel?: string | null;
@@ -114,6 +124,7 @@ interface AgentLaunchSelectionOwnerOptions {
  * action-time source snapshot, never from an unloaded pane projection. */
 export function useAgentLaunchSelectionOwner({
 	provider,
+	runtime,
 	launch,
 	observedModel = null,
 	catalog = null,
@@ -121,12 +132,14 @@ export function useAgentLaunchSelectionOwner({
 	busy,
 }: AgentLaunchSelectionOwnerOptions): AgentLaunchSelectionSurface | undefined {
 	const discovered = useProviderCatalog(catalogSource);
-	const models = discovered.models ?? (discovered.error ? [] : (catalog ?? []));
+	const models =
+		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
 	const settings = launch
 		? agentRuntimeSettingActions({
 				provider,
 				launch,
 				models,
+				runtimeVersion: launchRuntimeVersion(discovered.catalog, runtime),
 				observedModel,
 				busy,
 				refreshCatalog: catalogSource ? discovered.refresh : undefined,

@@ -11,16 +11,19 @@ import { agentRuntimeLaunchRejected } from "./agentRuntimeLaunchSelection";
 import {
 	catalogEffortOptions,
 	catalogModelOptions,
+	type ObservedProviderCatalogV1,
 	type ObservedProviderModelV1,
 } from "./providerModels";
 import { providerPermissionOptions } from "./providerPermissions";
 
 /** Menu options and external actions are composed from the same provider catalog.
- * A model edit derives its effort from the action-time source, not this view. */
+ * A model edit derives its effort from the action-time source, not this view.
+ * A model the launch's runtime can't run is shown with why, never offered. */
 export function agentRuntimeSettingActions({
 	provider,
 	launch,
 	models,
+	runtimeVersion,
 	observedModel,
 	busy,
 	refreshCatalog,
@@ -28,13 +31,14 @@ export function agentRuntimeSettingActions({
 	provider: Provider;
 	launch: AgentRuntimeLaunchSelectionView;
 	models: readonly ObservedProviderModelV1[];
+	/** The program version that will run the launch, when it is pinned apart
+	 * from the CLI that reported `models`. */
+	runtimeVersion?: string;
 	observedModel: string | null;
 	busy: boolean;
-	refreshCatalog?: () => Promise<
-		readonly ObservedProviderModelV1[] | undefined
-	>;
+	refreshCatalog?: () => Promise<ObservedProviderCatalogV1 | undefined>;
 }) {
-	const modelOptions = catalogModelOptions(models);
+	const modelOptions = catalogModelOptions(provider, models, runtimeVersion);
 	const permissionOptions = providerPermissionOptions(provider);
 	const effortOptions = catalogEffortOptions(
 		provider,
@@ -180,7 +184,9 @@ export function agentRuntimeSettingActions({
 				parameters: {},
 			},
 			async () => {
-				const observed = refreshCatalog ? await refreshCatalog() : models;
+				const observed = refreshCatalog
+					? (await refreshCatalog())?.models
+					: models;
 				return observed
 					? { outcome: "applied", value: { models: observed } }
 					: {
@@ -196,7 +202,12 @@ export function agentRuntimeSettingActions({
 		"settings.model": setting(
 			"model",
 			"Select the model while preserving this conversation.",
-			[null, ...modelOptions.map(({ value }) => value)],
+			[
+				null,
+				...modelOptions.flatMap(({ value, unavailableReason }) =>
+					unavailableReason === undefined ? [value] : [],
+				),
+			],
 			launch.model,
 			(model, expected) =>
 				launch.switchSelection(

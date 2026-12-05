@@ -104,6 +104,7 @@ function PaneControls() {
 	const { launchSelection } = useAgentPanelState("agent-1", "agent:agent-1");
 	return (
 		<AgentLaunchSelectionControls
+			runtime="chat"
 			provider="codex"
 			catalog={[
 				...codexModelCatalog,
