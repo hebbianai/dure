@@ -42,6 +42,7 @@ import {
   inspectCliIdentity,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
+  versionReport,
 } from "./lib/runtime-diagnostics.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
@@ -677,16 +678,7 @@ function currentCliIdentity() {
 function cmdVersion(opts) {
   const identity = currentCliIdentity();
   process.stdout.write(
-    (opts.json
-      ? JSON.stringify({
-          schemaVersion: 1,
-          command: identity.command,
-          packageVersion: identity.packageVersion,
-          buildId: identity.buildId,
-          installation: identity.installation,
-          binary: identity.resolvedPath,
-        })
-      : formatVersion(identity)) + "\n",
+    (opts.json ? JSON.stringify(versionReport(identity)) : formatVersion(identity)) + "\n",
   );
 }
 

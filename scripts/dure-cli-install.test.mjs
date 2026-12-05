@@ -549,6 +549,13 @@ describe("Dure CLI installation", () => {
     expect(artifactDigest(sourceDriver)).toBe(sourceDriverDigest);
 
     const versionRoot = fs.realpathSync(path.join(installRoot, "current"));
+    // `dure version --json` names the commit this build came from.
+    expect(
+      inspectCliIdentity({
+        scriptPath: path.join(versionRoot, "bin", "dure.mjs"),
+        environment: { PATH: "" },
+      }).sourceRevision,
+    ).toBe(sourceRevision);
     const installedRuntime = await import(
       pathToFileURL(
         path.join(versionRoot, "bin", "lib", "agent-runtime-command.mjs"),
