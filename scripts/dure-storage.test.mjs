@@ -183,6 +183,12 @@ describe("dure storage", () => {
     );
   });
 
+  it("names a worktree kept because something lies inside it", () => {
+    const nested = structuredClone(inspected);
+    nested.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "contains_checkout" });
+    expect(formatStorage(nested)).toContain("     12.0 GiB  .worktrees/running  holds another checkout");
+  });
+
   it("prints the backend's answer unchanged with --json", async () => {
     const { text } = await run(["--json"]);
     expect(JSON.parse(text)).toEqual(inspected);
@@ -263,6 +269,29 @@ describe("dure storage reclaim", () => {
     });
   });
 
+  it("treats the backend's own deadline and an unreadable answer as unknown, not refused", async () => {
+    for (const failure of [
+      () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "backend_request_deadline_exceeded", disposition: "retry_same" },
+        });
+      },
+      () => ({ result: { schemaVersion: 1, outcomes: [] } }),
+    ]) {
+      const fake = backend();
+      const answer = fake.requestBackend.getMockImplementation();
+      fake.requestBackend.mockImplementation(async (profile, request, options) =>
+        request.body.instances?.[0].instanceToken === "dwt1_idle"
+          ? failure()
+          : answer(profile, request, options),
+      );
+      const { status, text } = await run(["reclaim", "--yes"], fake);
+      expect(status).toBe(1);
+      expect(text).toContain("  unknown .worktrees/idle: it may have been removed; check with dure storage");
+      expect(text).toContain("Removed 1 worktree, freed 31.0 GiB");
+    }
+  });
+
   it("exits 2 when the backend refuses before anything was removed", async () => {
     const fake = backend();
     const answer = fake.requestBackend.getMockImplementation();
@@ -322,6 +351,18 @@ describe("dure storage reclaim", () => {
 });
 
 describe("dure storage refusals", () => {
+  it("says another scan is running when the backend is busy", async () => {
+    const fake = backend();
+    fake.requestBackend.mockRejectedValue(
+      new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "storage_busy", disposition: "retry_same" },
+      }),
+    );
+    const { status, errors } = await run([], fake);
+    expect(status).toBe(2);
+    expect(errors).toBe("Another storage scan is running on this backend; try again shortly.");
+  });
+
   it("suggests --project when the report is larger than the CLI reads", async () => {
     const fake = backend();
     fake.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_output_limit"));

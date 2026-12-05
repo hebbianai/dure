@@ -36,6 +36,8 @@ impl Repository {
         git(&root, &["add", "tracked.txt"]);
         git(&root, &["commit", "-m", "base"]);
         fs::create_dir(root.join(".worktrees")).unwrap();
+        // As Dure does: nested checkouts never show in Git status.
+        crate::exclude_worktree_directory(&root, &root.join(".worktrees")).unwrap();
         Self {
             _temporary: temporary,
             root,

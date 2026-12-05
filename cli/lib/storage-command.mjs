@@ -24,8 +24,8 @@ folders) of its main checkout and every linked worktree, largest first.
 while on a large host; nothing is measured in the background.
 
 A worktree Dure created for a Run is reclaimable when no session uses it, it
-has no uncommitted or untracked changes, Git has not locked it, and its commits
-are on a branch. "merged" means everything its branch changed is already on
+has no uncommitted or untracked changes, Git has not locked it, its commits are
+on a branch, and no other worktree, clone or registered project lies inside it. "merged" means everything its branch changed is already on
 the default branch. dure storage reclaim lists the reclaimable worktrees; with
 --yes it removes them with git worktree remove, checking each one again first.
 Branches and commits are kept, so a worktree can be created again. Worktrees
@@ -38,6 +38,7 @@ anything was removed.`;
 const HOLD_LABELS = {
   in_use: "in use",
   locked: "locked",
+  contains_checkout: "holds another checkout",
   dirty: "uncommitted changes",
   detached_unreachable: "commits on no branch",
   unavailable: "could not check",
@@ -249,18 +250,25 @@ async function removeWorktrees(rows, request, { json, output, errorOutput, profi
   const results = [];
   if (!json) output(`Removing ${rows.length} worktree${rows.length === 1 ? "" : "s"}, one at a time:`);
   for (const row of rows) {
-    let response;
+    let outcome;
     try {
-      response = await request("storage.reclaim", {
+      const response = await request("storage.reclaim", {
         schemaVersion: 1,
         projectId: row.projectId,
         instances: [row.checkout.reclaim.instance],
       });
+      outcome = response.outcomes[0];
+      if (!outcome || typeof outcome.outcome !== "string") {
+        throw new Error("the backend's answer named no outcome");
+      }
     } catch (error) {
       const report = backendTransportErrorReport(error, profile);
-      // A backend that answered with an error refused the request; anything
-      // else may have cut it off with the removal under way.
-      const refused = report.error.code === "backend_transport_remote_error";
+      // A backend that answered with an error refused the request, unless
+      // the error is its own deadline: the removal may still be under way,
+      // as it may be whenever the answer was lost or unreadable.
+      const refused =
+        report.error.code === "backend_transport_remote_error" &&
+        report.error.remoteCode !== "backend_request_deadline_exceeded";
       if (json) {
         output(
           JSON.stringify({
@@ -279,7 +287,7 @@ async function removeWorktrees(rows, request, { json, output, errorOutput, profi
       }
       return results.length === 0 && refused ? 2 : 1;
     }
-    const result = { ...row, outcome: response.outcomes[0] };
+    const result = { ...row, outcome };
     results.push(result);
     if (!json) output(outcomeLine(row, result.outcome));
   }
@@ -298,6 +306,9 @@ function errorText(report, action) {
     code === "backend_transport_profile_capability_missing"
   ) {
     return `This backend cannot report storage (${capability ?? STORAGE_CAPABILITY}). Update Dure on the backend host, then run dure backend activate there.`;
+  }
+  if ((remoteCode ?? code) === "storage_busy") {
+    return "Another storage scan is running on this backend; try again shortly.";
   }
   if (code === "backend_transport_output_limit") {
     return "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID.";

@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use dure_git_checkout::{
     GitCheckoutInstanceV1, git_repository_identity, inspect_checkout_storage, reclaim_checkout,
@@ -30,8 +31,11 @@ const SCHEMA_VERSION: u16 = 1;
 /// sends one at a time and reports each as it returns.
 const MAX_RECLAIM_BATCH: usize = 4;
 
-/// One inspection walk per backend at a time; a later request waits for it.
+/// One inspection walk per backend at a time. A later request waits this long
+/// for it, then is told the backend is busy rather than holding a request
+/// slot behind a walk that may be stuck on a slow mount.
 static INSPECTION_WALKS: Semaphore = Semaphore::const_new(1);
+const WALK_WAIT: Duration = Duration::from_secs(2);
 
 /// Stops the walk once its request is dropped, as on its response deadline.
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -107,6 +111,7 @@ fn inspect_repositories(
 ) -> Vec<Value> {
     by_repository(projects, |root| git_repository_identity(root).ok())
         .into_iter()
+        .take_while(|_| !cancel.load(Ordering::Relaxed))
         .map(
             |(members, root)| match inspect_checkout_storage(&root, protected_roots, cancel) {
                 Ok(storage) => json!({ "projects": members, "storage": storage }),
@@ -149,10 +154,10 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .map(|project| (project.projection().clone(), project.root().to_path_buf()))
         .collect();
     let protected = protected_roots(&catalog);
-    let walk = INSPECTION_WALKS
-        .acquire()
-        .await
-        .map_err(|_| "storage_inspection_failed")?;
+    let walk = match tokio::time::timeout(WALK_WAIT, INSPECTION_WALKS.acquire()).await {
+        Ok(Ok(walk)) => walk,
+        _ => return Err("storage_busy: another storage scan is running".into()),
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     // The permit goes with the walk, so a walk still stopping after its

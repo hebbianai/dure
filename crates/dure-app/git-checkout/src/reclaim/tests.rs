@@ -172,6 +172,12 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
     fs::create_dir(outer.join(".worktrees")).unwrap();
     let nested = repository.running_checkout_at(outer.join(".worktrees/nested"), "nested");
     fs::write(nested.join("unsaved.txt"), "work in progress\n").unwrap();
+    // Another repository cloned inside it, which nothing lists.
+    let hosting = repository.finished_checkout("hosting");
+    let clone = hosting.join(".worktrees/clone");
+    fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-b", "main"]);
+    fs::write(clone.join("only-copy.txt"), "work\n").unwrap();
     let registered = repository.finished_checkout("registered");
     let containing = repository.finished_checkout("containing");
     fs::create_dir(containing.join("tools")).unwrap();
@@ -186,7 +192,13 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
             .unwrap()
             .hold
     };
-    for name in ["outer", "registered", "containing"] {
+    for checkout in [&outer, &hosting] {
+        assert!(
+            checkout_is_clean_for_plain_remove(checkout).unwrap(),
+            "Git status sees nothing nested: only the hold keeps it"
+        );
+    }
+    for name in ["outer", "hosting", "registered", "containing"] {
         assert_eq!(
             held(name),
             Some(GitCheckoutReclaimHold::ContainsCheckout),
@@ -202,6 +214,17 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
         }
     );
     assert!(nested.join("unsaved.txt").exists());
+    assert_eq!(
+        reclaim_checkout(
+            &repository.root,
+            &offered(&repository, "hosting").instance,
+            &[]
+        ),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::ContainsCheckout
+        }
+    );
+    assert!(clone.join("only-copy.txt").exists());
     assert_eq!(
         reclaim_checkout(
             &repository.root,
