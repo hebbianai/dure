@@ -5,11 +5,11 @@
 //! - **The transcript** is read with the desktop's provider transcript reader,
 //!   for the conversation the Hmux Host observed on the session, from the
 //!   default state root or the account profile the agent runs under (the
-//!   host's `ProviderTranscripts`, `host.rs`): the newest messages, or, while
-//!   the agent works, only what was appended since the phone's cursor, by the
-//!   rules `hmux mobile-gateway` answers a server's sessions by too
-//!   (`dure_hub_conversation`). The phone names a session, never a provider
-//!   file or conversation to read.
+//!   host's `dure_agent_transcripts::TranscriptLocations`): the newest
+//!   messages, or, while the agent works, only what was appended since the
+//!   phone's cursor, by the rules `hmux mobile-gateway` answers a server's
+//!   sessions by too (`dure_hub_conversation`). The phone names a session,
+//!   never a provider file or conversation to read.
 //! - **A watch** of the transcript is the desktop's own follow of its file
 //!   (`conversation_watch.rs`).
 //! - **The prompt** is admitted by the Hmux Host, through the same
@@ -35,9 +35,10 @@
 //! Sessions on remote hosts are refused `remote_unsupported` for now: their
 //! transcript lives on the remote machine.
 
-use super::host::{LocalBox, ProviderTranscripts};
+use super::host::LocalBox;
 use super::record_images::{RecordImages, RecordKey};
 use super::watch::Changes;
+use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::{
     health_refusal, serves_conversation, transcript_answer, ObservedAgent,
 };
@@ -661,13 +662,13 @@ pub struct LocalConversations {
     /// Where this box's sessions are looked up.
     local: Arc<dyn LocalBox>,
     /// Where their agents' transcripts are read.
-    transcripts: Arc<dyn ProviderTranscripts>,
+    transcripts: TranscriptLocations,
     /// The record whose images the phone read last.
     record_images: Arc<RecordImages>,
 }
 
 impl LocalConversations {
-    pub fn new(local: Arc<dyn LocalBox>, transcripts: Arc<dyn ProviderTranscripts>) -> Self {
+    pub fn new(local: Arc<dyn LocalBox>, transcripts: TranscriptLocations) -> Self {
         Self {
             local,
             transcripts,
@@ -835,7 +836,7 @@ impl ConversationSink for LocalConversations {
 
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
         let (observed, _) = self.observe(&request.workspace_id, &request.session_id)?;
-        super::conversation_watch::follow(self.transcripts.as_ref(), &observed)
+        super::conversation_watch::follow(&self.transcripts, &observed)
     }
 
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult {

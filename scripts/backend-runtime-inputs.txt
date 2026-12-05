@@ -16,6 +16,8 @@ orchestration/src
 crates/dure-app/Cargo.lock
 crates/dure-app/Cargo.toml
 crates/dure-app/src
+crates/dure-app/agent-transcripts/Cargo.toml
+crates/dure-app/agent-transcripts/src
 crates/dure-app/protocol/Cargo.toml
 crates/dure-app/protocol/src
 crates/dure-app/provider-profile/Cargo.toml

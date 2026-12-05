@@ -6,16 +6,13 @@
 //! roots, binaries and credentials, is the host's to say: the desktop app
 //! answers from its own environment (`desktop_host.rs`), and a host that
 //! runs without the app answers from its own validated configuration. So the
-//! hub asks through these three seams and never looks anything up itself.
+//! hub asks through these seams, and is given the transcripts' locations
+//! (`dure_agent_transcripts::TranscriptLocations`); it never looks anything
+//! up itself.
 
 use super::layout::RemoteHost;
-use super::watch::Changes;
-use crate::conv::transcript_follow::{FollowError, FollowedConversation};
-use dure_provider_profile::background_work::BackgroundWorkList;
-use dure_provider_profile::transcript::{ActivityPage, ProviderConversationActivity};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// This box's Hmux sessions and processes.
@@ -29,33 +26,6 @@ pub trait LocalBox: Send + Sync {
     /// When process `process_id` started, on the wall clock provider records
     /// use. Unknown when this box cannot tell.
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64>;
-}
-
-/// The provider transcripts this box's agents write, wherever their account
-/// keeps them.
-pub trait ProviderTranscripts: Send + Sync {
-    /// One page of a conversation's messages.
-    fn activity(
-        &self,
-        provider: &str,
-        conversation_id: &str,
-        page: ActivityPage,
-    ) -> Result<ProviderConversationActivity, String>;
-
-    /// The file a conversation is read from now.
-    fn file(&self, provider: &str, conversation_id: &str) -> Result<PathBuf, String>;
-
-    /// The background work a conversation recorded since `since_unix_ms`.
-    fn background_work(
-        &self,
-        provider: &str,
-        conversation_id: &str,
-        since_unix_ms: Option<u64>,
-    ) -> BackgroundWorkList;
-
-    /// Each write to a conversation's transcript, for as long as the
-    /// returned follow is held.
-    fn follow(&self, conversation: FollowedConversation) -> Result<Box<dyn Changes>, FollowError>;
 }
 
 /// The remote boxes this hub reaches over SSH, with the credentials their

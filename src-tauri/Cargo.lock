@@ -1416,6 +1416,7 @@ dependencies = [
  "block2",
  "chrono",
  "dirs",
+ "dure-agent-transcripts",
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
@@ -1441,7 +1442,6 @@ dependencies = [
  "libc",
  "mac-notification-sys",
  "memchr",
- "notify",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -1473,6 +1473,15 @@ dependencies = [
  "tokio",
  "toml 1.2.2+spec-1.1.0",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "dure-agent-transcripts"
+version = "0.1.0"
+dependencies = [
+ "dure-provider-profile",
+ "notify",
+ "serde",
 ]
 
 [[package]]

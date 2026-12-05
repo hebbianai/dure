@@ -1,7 +1,7 @@
 use super::*;
 use notify::{
-    event::{Flag, ModifyKind, RemoveKind},
     EventKind,
+    event::{Flag, ModifyKind, RemoveKind},
 };
 use std::{
     io::Write,
@@ -160,9 +160,11 @@ fn a_page_that_reloads_or_closes_ends_its_follows_and_a_late_ask_is_refused() {
         window: "large".into(),
         generation: registry.page("large"),
     };
-    assert!(registry
-        .follow(path.clone(), conversation("c"), reloaded, Box::new(fresh))
-        .is_ok());
+    assert!(
+        registry
+            .follow(path.clone(), conversation("c"), reloaded, Box::new(fresh))
+            .is_ok()
+    );
 
     registry.end_page("main", false);
     assert_eq!(registry.page("main"), 0);
@@ -196,9 +198,11 @@ fn a_full_registry_refuses_a_new_follow_and_keeps_every_live_one() {
         .unwrap_err();
     assert_eq!(refused.code, "transcript_follow_capacity");
     registry.report(written(&path));
-    assert!(receivers
-        .iter()
-        .all(|messages| messages.try_recv() == Ok(FollowMessage::Changed)));
+    assert!(
+        receivers
+            .iter()
+            .all(|messages| messages.try_recv() == Ok(FollowMessage::Changed))
+    );
 }
 
 #[test]
