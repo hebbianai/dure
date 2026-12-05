@@ -84,6 +84,7 @@ mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
 mod owner_write_access;
+mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
 mod pi_timeline_bridge;
