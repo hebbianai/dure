@@ -19,8 +19,6 @@ import {
 	presentNativeAgentApprovalError,
 } from "@/lib/agents/chat/nativeAgentApproval";
 import {
-	nativeAgentChatComposerReason,
-	nativeAgentChatComposerState,
 	nativeAgentChatDraftIdentity,
 	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
@@ -29,6 +27,10 @@ import {
 	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
+import {
+	nativeAgentChatComposerReason,
+	nativeAgentChatComposerState,
+} from "@/lib/agents/chat/nativeAgentComposer";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
@@ -150,7 +152,7 @@ export function NativeAgentChatComposer({
 				? nativeTranscriptUserEntries(snapshot.transcript)
 				: null,
 			turnCompletedCountAtSend: count,
-			whileWorking: state === "working",
+			whileWorking: composer.whileWorking === true,
 		};
 		const renderedRevision = runtime.revision;
 		try {
