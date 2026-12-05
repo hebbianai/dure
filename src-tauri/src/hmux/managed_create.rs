@@ -1,13 +1,13 @@
-use super::{project_session, SessionSummary};
+use super::wire::session::{project_managed_create, ManagedCreateEcho, ManagedCreateSummary};
+use super::LocalRuntime;
 use crate::managed_create_resolution::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
 use crate::session_credentials::ManagedCreateAdvanceCredentialIntent;
 use hmux_client::{
     CreatedManagedSession, ManagedCreateOutcome, ManagedCreateRequest, PermissionMode,
-    ProviderStateEnvironment, SessionClass, TerminalDefaultColors, TerminalEnvironment,
+    ProviderStateEnvironment, TerminalDefaultColors, TerminalEnvironment,
 };
-use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Runtime};
 
@@ -29,21 +29,6 @@ pub(crate) struct ManagedCreateLaunch {
     pub(crate) columns: u16,
     pub(crate) terminal_environment: TerminalEnvironment,
     pub(crate) terminal_default_colors: TerminalDefaultColors,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ManagedCreateSummary {
-    pub session: SessionSummary,
-    pub idempotency_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential_generation: Option<u64>,
-    pub outcome: &'static str,
-    pub initial_prompt_accepted: bool,
 }
 
 pub(super) struct ManagedCreateProjectionContext {
@@ -178,27 +163,21 @@ pub(super) fn project_created(
     created: CreatedManagedSession,
     context: ManagedCreateProjectionContext,
 ) -> Result<ManagedCreateSummary, String> {
-    let idempotency_key = created.receipt().idempotency_key().to_string();
-    let descriptor = created.session().descriptor().clone();
-    if descriptor.session_class != SessionClass::Managed {
-        return Err("managed Hmux runtime returned a standalone session".to_string());
-    }
-    let cwd = hebbian_process_sampler::process_cwd(descriptor.provider_process.process_id)
+    let provider_process_id = created.session().descriptor().provider_process.process_id;
+    let cwd = hebbian_process_sampler::process_cwd(provider_process_id)
         .and_then(|path| std::fs::canonicalize(path).ok())
         .filter(|path| path == &context.expected_cwd)
         .map(|path| path.to_string_lossy().into_owned());
-    Ok(ManagedCreateSummary {
-        session: project_session(descriptor),
-        idempotency_key,
-        cwd,
-        credential_id: context.credential_id,
-        credential_generation: context.credential_generation,
-        outcome: match created.receipt().outcome() {
-            ManagedCreateOutcome::Created => "created",
-            ManagedCreateOutcome::Reused => "reused",
+    project_managed_create(
+        &LocalRuntime,
+        created,
+        ManagedCreateEcho {
+            cwd,
+            credential_id: context.credential_id,
+            credential_generation: context.credential_generation,
+            initial_prompt_accepted: context.initial_prompt_accepted,
         },
-        initial_prompt_accepted: context.initial_prompt_accepted,
-    })
+    )
 }
 
 #[cfg(test)]

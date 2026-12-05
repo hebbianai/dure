@@ -1,40 +1,14 @@
 use std::time::Duration;
 
-use hmux_client::{
-    LocalSession, SessionClass, SessionFence, SessionSelector, TerminalSurfaceAccess,
-    TerminalSurfaceAttachment,
-};
-use serde::Deserialize;
+use hmux_client::{LocalSession, SessionClass, TerminalSurfaceAccess, TerminalSurfaceAttachment};
 
 use crate::hmux_input_contract::{
-    send_command_input, send_fresh_agent_prompt, HmuxCommandInputReceipt,
-    HmuxInitialAgentPromptReceipt, HmuxInputFailure,
+    input_fence, input_selector, send_command_input, send_fresh_agent_prompt,
+    HmuxCommandInputReceipt, HmuxCommandInputRequest, HmuxInitialAgentPromptReceipt,
+    HmuxInitialAgentPromptRequest, HmuxInputFailure,
 };
 
-use super::{product_catalog, validate_identifier, ManagedStopFence};
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HmuxCommandInputRequest {
-    session_id: String,
-    workspace_id: String,
-    expected_fence: Option<ManagedStopFence>,
-    text: String,
-    submit: bool,
-    /// Present for automated input that must not merge into a person's
-    /// unsubmitted draft; absent for the user's own UI actions.
-    #[serde(default)]
-    draft_guard_wait_ms: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HmuxInitialAgentPromptRequest {
-    session_id: String,
-    workspace_id: String,
-    expected_fence: ManagedStopFence,
-    prompt: String,
-}
+use super::{product_catalog, ManagedStopFence};
 
 #[tauri::command]
 pub(crate) async fn hmux_command_input(
@@ -104,13 +78,13 @@ pub(crate) fn send_local_standalone_commands(
 fn send_local_initial_agent_prompt(
     request: HmuxInitialAgentPromptRequest,
 ) -> Result<HmuxInitialAgentPromptReceipt, HmuxInputFailure> {
-    let fence = local_input_fence(
+    let fence = input_fence(
         &request.session_id,
         &request.workspace_id,
         &request.expected_fence,
     )?;
     let catalog = product_catalog().map_err(HmuxInputFailure::from_client)?;
-    let selector = local_input_selector(&request.session_id, &request.workspace_id)?;
+    let selector = input_selector(&request.session_id, &request.workspace_id)?;
     let provider_id = catalog
         .find(&selector)
         .map_err(HmuxInputFailure::from_client)?
@@ -132,7 +106,7 @@ fn open_local_input_session(
     workspace_id: &str,
     expected_fence: Option<&ManagedStopFence>,
 ) -> Result<LocalSession, HmuxInputFailure> {
-    let selector = local_input_selector(session_id, workspace_id)?;
+    let selector = input_selector(session_id, workspace_id)?;
     let catalog = product_catalog().map_err(HmuxInputFailure::from_client)?;
     let descriptor = catalog
         .find(&selector)
@@ -145,7 +119,7 @@ fn open_local_input_session(
                     "managed input requires a complete generation fence",
                 )
             })?;
-            let fence = local_input_fence(session_id, workspace_id, expected)?;
+            let fence = input_fence(session_id, workspace_id, expected)?;
             catalog
                 .open_current_managed_for_mutation(&selector, &fence)
                 .map_err(HmuxInputFailure::from_client)?
@@ -163,45 +137,6 @@ fn open_local_input_session(
         }
     };
     Ok(session)
-}
-
-fn local_input_selector(
-    session_id: &str,
-    workspace_id: &str,
-) -> Result<SessionSelector, HmuxInputFailure> {
-    validate_identifier("session id", session_id)
-        .map_err(|message| HmuxInputFailure::not_written("hmux_command_input_invalid", message))?;
-    validate_identifier("workspace id", workspace_id)
-        .map_err(|message| HmuxInputFailure::not_written("hmux_command_input_invalid", message))?;
-    Ok(SessionSelector::new(
-        session_id,
-        Some(workspace_id.to_string()),
-    ))
-}
-
-fn local_input_fence(
-    session_id: &str,
-    workspace_id: &str,
-    expected: &ManagedStopFence,
-) -> Result<SessionFence, HmuxInputFailure> {
-    expected.validate().map_err(|message| {
-        HmuxInputFailure::not_written("hmux_expected_generation_invalid", message)
-    })?;
-    let channel_epoch = expected.channel_epoch.parse::<u64>().map_err(|_| {
-        HmuxInputFailure::not_written(
-            "hmux_expected_generation_invalid",
-            "managed input channel epoch is invalid",
-        )
-    })?;
-    Ok(SessionFence {
-        workspace_id: workspace_id.to_string(),
-        session_id: session_id.to_string(),
-        runner_principal: expected.runner_principal.clone(),
-        runner_instance: expected.runner_instance.clone(),
-        channel_epoch,
-        host_instance_id: expected.host_instance_id.clone(),
-        terminal_epoch: expected.terminal_epoch.clone(),
-    })
 }
 
 fn connect_writer_surface(

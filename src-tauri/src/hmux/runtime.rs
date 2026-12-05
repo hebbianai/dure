@@ -3,6 +3,7 @@ use super::runtime_install_health::{
     assess_independent_install, with_missing_capability, with_probe_failure,
     with_unsafe_install, IndependentInstallHealth, IndependentInstallReadiness, LOCAL_BUNDLED_SOURCE,
 };
+use super::wire::session::ClientSelectionKind;
 use hmux_client::{ProtocolVersion, SessionDescriptor, VersionRange};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -51,14 +52,6 @@ struct CachedInstallHealth {
 }
 
 static INSTALL_HEALTH_CACHE: OnceLock<Mutex<Option<CachedInstallHealth>>> = OnceLock::new();
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ClientSelectionKind {
-    DirectRust,
-    ExternalCliRequired,
-    Unavailable,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct InstalledBuild {
