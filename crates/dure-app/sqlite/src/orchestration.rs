@@ -599,7 +599,8 @@ impl Store for WorkflowInteractionStore {
         request: InspectEventsRequest,
     ) -> StoreFuture<'a, ReadEventsReceipt> {
         Box::pin(async move {
-            self.inspect(request.authority(), Scope::Authority, |state| {
+            let scope = Scope::Reads(std::slice::from_ref(request.as_read_request()));
+            self.inspect(request.authority(), scope, |state| {
                 state.inspect_events(&request)
             })
             .await
@@ -613,7 +614,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, ReadEventsReceipt> {
         let authority = request.authority.clone();
         Box::pin(async move {
-            self.read_transact(&authority, Scope::Authority, |state| {
+            let scope = Scope::Reads(std::slice::from_ref(&request));
+            self.read_transact(&authority, scope, |state| {
                 state.read_events(request.clone(), acknowledgement_fingerprint.clone())
             })
             .await
@@ -626,7 +628,9 @@ impl Store for WorkflowInteractionStore {
         requests: Vec<ReadEventsStoreRequest>,
     ) -> StoreFuture<'a, Vec<ReadEventsStoreResult>> {
         Box::pin(async move {
-            self.read_transact(&authority, Scope::Authority, |state| {
+            let reads: Vec<ReadEventsRequest> =
+                requests.iter().map(|item| item.request.clone()).collect();
+            self.read_transact(&authority, Scope::Reads(&reads), |state| {
                 state.read_events_batch(&authority, requests.clone())
             })
             .await
