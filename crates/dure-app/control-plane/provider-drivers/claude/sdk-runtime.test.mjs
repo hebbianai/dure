@@ -6,12 +6,13 @@ import test from "node:test";
 
 import { loadPinnedClaudeSdk, loadPinnedClaudeSdkRuntime } from "./sdk-runtime.mjs";
 
+const SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
 const require = createRequire(import.meta.url);
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const pinnedSdkVersion = readJson(new URL("./package.json", import.meta.url))
-	.dependencies["@anthropic-ai/claude-agent-sdk"];
+	.dependencies[SDK_PACKAGE];
 const { claudeCodeVersion: pinnedClaudeCodeVersion } = readJson(
-	path.join(path.dirname(require.resolve("@anthropic-ai/claude-agent-sdk")), "package.json"),
+	path.join(path.dirname(require.resolve(SDK_PACKAGE)), "package.json"),
 );
 
 test("the pinned Agent SDK module is loaded once and exposes immutable host metadata", async () => {
