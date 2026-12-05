@@ -53,11 +53,7 @@ import { probeSetupCommand, setupShellCommand } from "@/lib/agents/setupRun";
 import { listDir, listRemoteDir } from "@/lib/ipc";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
 import { gitExecLocalBounded } from "@/lib/ipc/git";
-import {
-	defaultBranchName,
-	defaultWorktreePath,
-	worktreeDirectoryName,
-} from "@/lib/scm/worktrees/worktreePlan";
+import { agentNamedWorktree } from "@/lib/scm/worktrees/worktreePlan";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
@@ -351,7 +347,6 @@ export async function runQuickDispatch(
 		baseSha = pinned.resolvedBaseSha;
 		setupCommand = pinned.resolvedSetupCommand;
 
-		const branch = defaultBranchName(agentName);
 		const paneTarget = deps.resolvePaneTarget();
 		report("spawning");
 		const runPolicy: CanonicalAddAgentRunPolicy = {
@@ -363,13 +358,9 @@ export async function runQuickDispatch(
 			useWorktree,
 			...(useWorktree && baseSha
 				? { worktreePlan: {
-					branch,
+					...agentNamedWorktree(project.path, agentName),
 					mode: "new-branch",
 					action: "create-new-branch",
-					worktreePath: defaultWorktreePath(
-						project.path,
-						worktreeDirectoryName(branch),
-					),
 					baseRef: baseSha,
 					branchExists: false,
 				} }

@@ -4,6 +4,7 @@ import {
 	agentCredentialReferenceId,
 	initialAgentRuntimeBinding,
 } from "@/lib/agents/agentLaunchCredential";
+import { provisionAgentWorktree } from "@/lib/agents/agentWorktreeProvision";
 import { registerAgentDurably } from "@/lib/agents/durableAgentRegistration";
 import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapability";
 import {
@@ -18,12 +19,10 @@ import {
 	type Conversation,
 	copyClaudeSession,
 	copyClaudeSessionCommand,
-	createWorktree,
 	hostToOpts,
 	listConversations,
 	sshExecOnce,
 	sshListConversations,
-	worktreeCommand,
 } from "@/lib/ipc";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
@@ -157,21 +156,13 @@ export async function forkAgent(
 		name = `${base}-${n}`;
 
 	// 1) 소스 브랜치에서 새 워크트리 생성 (미커밋 변경은 넘어가지 않는다)
-	const from =
-		src.branch && src.branch !== "(detached)" ? src.branch : undefined;
-	let wtPath: string;
-	let branch: string;
-	if (project.kind === "local") {
-		const wt = await createWorktree(project.path, name, from);
-		wtPath = wt.path;
-		branch = wt.branch;
-	} else {
-		const [cmd, p, b] = await worktreeCommand(project.path, name, from);
-		const r = await sshExecOnce(hostToOpts(host!), cmd);
-		if (r.code !== 0) throw new Error((r.stdout + r.stderr).trim());
-		wtPath = p;
-		branch = b;
-	}
+	const { path: wtPath, branch } = await provisionAgentWorktree({
+		project,
+		name,
+		useWorktree: true,
+		baseRef: src.branch && src.branch !== "(detached)" ? src.branch : undefined,
+		sshHosts: st.sshHosts,
+	});
 
 	// 2) 같은 프로바이더면 위에서 고정한 소스 대화를 분기해서 첫 스폰 명령으로 지정
 	let pendingCmd: string | undefined;
