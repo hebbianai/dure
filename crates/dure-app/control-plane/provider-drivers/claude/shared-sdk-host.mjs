@@ -39,6 +39,33 @@ function turnFailureReset(error, reason) {
 		? { resetsAtMs }
 		: {};
 }
+// Claude's own cause of a failed turn (the driver's `providerCause`): its
+// error class, the failed request's HTTP status and its words, each bounded.
+// Empty when there is none, so other failures keep their shape.
+const MAX_FAILURE_WORDS_BYTES = 4 * 1024;
+const PROVIDER_ERROR_CLASS = /^[a-z0-9_]{1,64}$/u;
+
+function turnFailureCause(error) {
+	const cause = error && typeof error === "object" ? error.providerCause : undefined;
+	if (!cause || typeof cause !== "object") return {};
+	const errorClass =
+		typeof cause.error === "string" && PROVIDER_ERROR_CLASS.test(cause.error)
+			? cause.error
+			: null;
+	const status =
+		Number.isSafeInteger(cause.status) && cause.status >= 100 && cause.status <= 599
+			? cause.status
+			: null;
+	const message =
+		typeof cause.message === "string" &&
+		cause.message.length > 0 &&
+		Buffer.byteLength(cause.message, "utf8") <= MAX_FAILURE_WORDS_BYTES
+			? cause.message
+			: null;
+	return errorClass === null && status === null && message === null
+		? {}
+		: { cause: { error: errorClass, message, status } };
+}
 const MAX_HISTORY_ITEM_BYTES = 128 * 1024;
 const MAX_HISTORY_PAGE_ITEMS = 64;
 const MAX_HISTORY_PAGE_BYTES = 192 * 1024;
@@ -1342,13 +1369,14 @@ class SharedClaudeSdkHost {
 				if (record.active) {
 					record.state = "waiting_for_input";
 					record.activeClientMessageId = undefined;
-					// Only the driver's bounded classification crosses the
-					// boundary — never the provider's error text.
+					// The driver's bounded classification, and Claude's own
+					// cause bounded, so the failure names what went wrong.
 					const reason = turnFailureReasonToken(error);
 					receipt.finalEventSequence = this.#append(record, "turn_failed", {
 						clientMessageId,
 						reason,
 						...turnFailureReset(error, reason),
+						...turnFailureCause(error),
 					}).sequence;
 				}
 			})

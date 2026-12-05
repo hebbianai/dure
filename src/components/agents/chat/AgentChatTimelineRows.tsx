@@ -58,7 +58,7 @@ import {
 } from "@/lib/agents/chat/planPresentation";
 import {
 	parseTurnFailureReason,
-	TURN_FAILURE_REASON_COPY,
+	presentTurnFailure,
 } from "@/lib/agents/chat/turnFailureReason";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
@@ -442,9 +442,7 @@ function TimelineRow({
 			return (
 				<CenteredNotice>
 					<span className={lifecycle.failed ? "text-destructive" : undefined}>
-						{reason
-							? t(TURN_FAILURE_REASON_COPY[reason])
-							: lifecycleLabel(body)}
+						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
 						<span data-selectable>{lifecycle.detail}</span>
@@ -466,7 +464,9 @@ const TRANSCRIPT_GAP = {
 
 // A completed turn is the norm and stays quiet: the footer shows a real
 // worked-for duration when the turn ran a minute or longer, and a failed or
-// canceled outcome; success is never announced. The copy action appears on
+// canceled outcome; success is never announced. A failure leads with Dure's
+// sentence and keeps the provider's own words muted on a line of their own
+// beneath it. The copy action appears on
 // hover or keyboard focus, after any words, so the words stay aligned with
 // the turn's text. With nothing else to show, the footer takes no row: it
 // overlays the turn separation below the turn's last row, so revealing the
@@ -480,10 +480,11 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 			: null;
 	const facts = exceptional || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
+	const failure = turn.state === "failed" ? turn.failure : undefined;
 	return (
 		<div
 			data-agent-turn-footer
-			className={`flex items-center gap-1.5 text-[0.85em] text-muted-foreground ${
+			className={`flex flex-wrap items-center gap-x-1.5 text-[0.85em] text-muted-foreground ${
 				facts
 					? "not-first:mt-2 @2xl/chat:not-first:mt-2.5"
 					: "absolute bottom-0 left-0 h-chat-turn"
@@ -496,8 +497,8 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 				<span
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
-					{turn.failureReason
-						? t(TURN_FAILURE_REASON_COPY[turn.failureReason])
+					{failure
+						? t(failure.copy)
 						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
 				</span>
 			)}
@@ -509,6 +510,14 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 				>
 					<Copy aria-hidden="true" />
 				</IconButton>
+			)}
+			{failure?.detail && (
+				<span
+					data-selectable
+					className="mt-0.5 basis-full break-words text-muted-foreground/80"
+				>
+					{failure.detail}
+				</span>
 			)}
 		</div>
 	);

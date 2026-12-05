@@ -1102,22 +1102,6 @@ fn map_event(
                 provider_message_id,
                 finished_at_ms: observed_at_ms,
             });
-            if let Some(error) = payload.get("error").and_then(Value::as_str) {
-                mutations.push(AgentTimelineMutationV1::Append {
-                    item: item(
-                        identity,
-                        event.sequence,
-                        "assistant-error",
-                        AgentTimelineItemBodyV1::Error {
-                            code: "provider_assistant_error".into(),
-                            message: error.into(),
-                        },
-                        None,
-                        None,
-                        observed_at_ms,
-                    )?,
-                });
-            }
         }
         "tool_started" | "tool_result" => {
             let reason = if event.kind == "tool_started" {
@@ -1196,6 +1180,47 @@ fn map_event(
                             namespace: "provider.claude".into(),
                             kind: dure_app::AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1.into(),
                             value: json!({ "resetsAtMs": resets_at_ms }),
+                        },
+                        Some(client_message_id.clone()),
+                        None,
+                        observed_at_ms,
+                    )?,
+                });
+            }
+            // What Claude itself said stays with the failed turn, before its
+            // failure: its class and status for readers that word the cause,
+            // and its own words as the error row every reader shows.
+            let (cause, words) = if event.kind == "turn_failed" {
+                turn_failure_cause(payload)
+            } else {
+                (None, None)
+            };
+            if let Some(cause) = cause {
+                mutations.push(AgentTimelineMutationV1::Append {
+                    item: item(
+                        identity,
+                        event.sequence,
+                        "turn-failure-cause",
+                        AgentTimelineItemBodyV1::ProviderEvidence {
+                            namespace: "provider.claude".into(),
+                            kind: dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.into(),
+                            value: cause,
+                        },
+                        Some(client_message_id.clone()),
+                        None,
+                        observed_at_ms,
+                    )?,
+                });
+            }
+            if let Some(words) = words {
+                mutations.push(AgentTimelineMutationV1::Append {
+                    item: item(
+                        identity,
+                        event.sequence,
+                        "turn-failure-words",
+                        AgentTimelineItemBodyV1::Error {
+                            code: dure_app::AGENT_PROVIDER_ERROR_CODE_V1.into(),
+                            message: words,
                         },
                         Some(client_message_id.clone()),
                         None,
@@ -1411,6 +1436,38 @@ fn object<'a>(
     value
         .as_object()
         .ok_or_else(|| ClaudeTimelineBridgeError::new(reason))
+}
+
+/// The host bounds Claude's words to this; anything longer is not its words.
+const MAX_FAILURE_WORDS_BYTES: usize = 4 * 1024;
+
+/// Claude's own cause of a failed turn as the host forwarded it: the evidence
+/// value (its error class and the failed request's HTTP status) and its
+/// words, or the bare class when it gave none. A malformed part is dropped
+/// and never fails the turn's terminal, which is the fact the timeline keeps.
+fn turn_failure_cause(payload: &Map<String, Value>) -> (Option<Value>, Option<String>) {
+    let Some(cause) = payload.get("cause").and_then(Value::as_object) else {
+        return (None, None);
+    };
+    let error = cause.get("error").and_then(Value::as_str).filter(|class| {
+        (1..=64).contains(&class.len())
+            && class
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    });
+    let status = cause
+        .get("status")
+        .and_then(Value::as_u64)
+        .filter(|status| (100..=599).contains(status));
+    let words = cause
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|words| !words.is_empty() && words.len() <= MAX_FAILURE_WORDS_BYTES);
+    (
+        (error.is_some() || status.is_some()).then(|| json!({ "error": error, "status": status })),
+        words.or(error).map(str::to_owned),
+    )
 }
 
 fn string<'a>(

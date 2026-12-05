@@ -1792,20 +1792,23 @@ test("large UTF-8 stream deltas are split into bounded lossless events", async (
 	await controller.close();
 });
 
-test("provider failures reject only the active turn and redact raw provider errors", async () => {
+test("provider failures reject only the active turn and keep Claude's words off the event stream", async () => {
 	const prepared = binding(3, null);
 	const observed = observations(prepared);
-	const secret = "credential-secret-must-not-cross-dch1";
+	const words = "internal-failure-words-for-the-turn";
 	const controller = await createController(
 		prepared,
 		observed,
-		scriptedQuery(observed, { resultError: secret }),
+		scriptedQuery(observed, { resultError: words }),
 	);
 	await assert.rejects(
 		controller.startTurn({ clientMessageId: "failed-turn-1", input: "fail" }),
-		/dure_claude_agent_sdk_turn_failed/u,
+		(error) =>
+			/dure_claude_agent_sdk_turn_failed/u.test(error.message) &&
+			error.providerCause.message === `provider failed with ${words}`,
 	);
-	assert.equal(JSON.stringify(observed.events).includes(secret), false);
+	// Only the failed turn carries them, through the host's turn_failed.
+	assert.equal(JSON.stringify(observed.events).includes(words), false);
 	assert.deepEqual(observed.events.map(({ kind }) => kind), [
 		"provider_session_initialized",
 		"provider_user_message",
@@ -2574,7 +2577,7 @@ test("a stream failure between turns names its adapter error to the timeline and
 
 const SDK_USAGE_LIMIT_PREFIXES = Object.freeze(["You've hit your", "Fable 5 requires usage credits"]);
 
-test("a usage-limit result crosses the boundary as a bounded reason, never as text", async () => {
+test("a usage-limit result classifies as a bounded reason, not from the event text", async () => {
 	const prepared = binding(3, null);
 	const observed = observations(prepared);
 	const limitText = "You've hit your limit · resets 3pm (America/Los_Angeles)";
@@ -2641,6 +2644,99 @@ test("a usage-limit failure carries the reset its provider reported, and only th
 		);
 		await controller.close();
 	}
+});
+
+// The synthetic message the pinned CLI emits for a failed API request (as
+// recorded from Claude Code 2.1.234 against a stand-in API, #1230).
+function apiErrorMessage(error, text) {
+	return {
+		error,
+		message: {
+			content: [{ text, type: "text" }],
+			id: "message-api-error",
+			model: "<synthetic>",
+			role: "assistant",
+			type: "message",
+		},
+		parent_tool_use_id: null,
+		session_id: SESSION_ID,
+		type: "assistant",
+		uuid: "dddddddd-0000-4111-8222-333333333333",
+	};
+}
+
+test("a failed turn carries Claude's own class, HTTP status and words as its cause", async () => {
+	const tooNew =
+		"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+	for (const [error, text, status, reason] of [
+		["unknown", tooNew, 400, "provider_error"],
+		["model_not_found", "There's an issue with the selected model (claude-qa).", 404, "provider_error"],
+		["server_error", "API Error: Connection dropped (ECONNRESET)", null, "provider_error"],
+		["authentication_failed", "Failed to authenticate. API Error: 401 OAuth token has expired.", 401, "authentication_failed"],
+	]) {
+		const prepared = binding(3, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, {
+				assistantMessages: false,
+				beforeResult: [apiErrorMessage(error, text)],
+				resultPatch: { api_error_status: status, is_error: true, result: text },
+			}),
+		);
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "caused-turn-1", input: "go" }),
+			(failure) => {
+				assert.equal(failure.reason, reason);
+				assert.deepEqual(failure.providerCause, { error, message: text, status });
+				return true;
+			},
+		);
+		// The message that reported it adds no row of its own.
+		assert.deepEqual(
+			observed.events.find(({ kind }) => kind === "assistant_message_completed").payload,
+			{
+				blockCount: 1,
+				parentToolUseId: null,
+				providerMessageId: "message-api-error",
+				providerSessionId: SESSION_ID,
+			},
+		);
+		await controller.close();
+	}
+});
+
+test("a failure's words keep no credential they quote", async () => {
+	const prepared = binding(3, null);
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		scriptedQuery(observed, {
+			assistantMessages: false,
+			resultPatch: {
+				is_error: true,
+				result:
+					"API Error: Connection error via https://ops:hunter2@proxy.example:8080 " +
+					"with sk-ant-api03-abcDEF_123 and Authorization: Bearer eyJhbGciOi.payload " +
+					"at /v1/messages?api_key=k-123&beta=true",
+			},
+		}),
+	);
+	await assert.rejects(
+		controller.startTurn({ clientMessageId: "redacted-turn-1", input: "go" }),
+		(failure) => {
+			assert.equal(
+				failure.providerCause.message,
+				"API Error: Connection error via https://***@proxy.example:8080 " +
+					"with sk-ant-*** and Authorization: Bearer *** " +
+					"at /v1/messages?api_key=***&beta=true",
+			);
+			return true;
+		},
+	);
+	await controller.close();
 });
 
 test("an API auth status classifies as authentication_failed and other errors stay provider_error", async () => {

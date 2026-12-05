@@ -3,10 +3,8 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { AgentTeamLine } from "@/components/agents/AgentTeamLine";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
-import {
-	ChatComposer,
-	type ChatTurnFailureRecovery,
-} from "@/components/agents/chat/ChatComposer";
+import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureNotice";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";

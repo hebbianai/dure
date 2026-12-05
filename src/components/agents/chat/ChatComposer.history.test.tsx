@@ -210,3 +210,64 @@ it("updates failure visibility for active-turn changes without revisiting unchan
 	expect(screen.getByText(failure)).toBeTruthy();
 	expect(history.reads() - initialReads).toBe(0);
 });
+
+it("offers another model for a request the provider refused, through the composer's own picker", () => {
+	// Basic mode folds the model pill; the failure brings it back while it
+	// asks for another model.
+	useStore.setState((state) => ({
+		uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
+	}));
+	const value = session("codex");
+	const words =
+		"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+	const failed = (rows: AgentTimelineRowV1[]) => ({
+		...value,
+		page: {
+			...value.page!,
+			rows,
+			latestFailure: {
+				itemId: "item-3",
+				createdAtMs: 3,
+				reason: "provider_error" as const,
+				userInput: null,
+			},
+		},
+	});
+	const view = render(
+		<ChatComposer
+			session={failed([
+				...facts(1, "reported", "Choice", "provider_error"),
+				row(4, {
+					type: "provider_evidence",
+					namespace: "provider.claude",
+					kind: "turn_failure_cause",
+					value: { error: "unknown", status: 400 },
+				}),
+				row(5, { type: "error", code: "provider_assistant_error", message: words }),
+			])}
+			disabled={false}
+		/>,
+	);
+	expect(screen.getByText(t("agents.chat.turnFailure.requestRejected"))).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: t("agents.chat.recovery.chooseModel") }));
+	expect(screen.getByRole("option", { name: "Choice" })).toBeTruthy();
+	fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+	// Dismissed, the failure no longer holds the pill open.
+	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+	expect(screen.queryByText(t("agents.chat.turnFailure.requestRejected"))).toBeNull();
+	expect(
+		screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
+	).toBeNull();
+
+	// A provider error whose cause names nothing to change offers nothing.
+	view.rerender(
+		<ChatComposer
+			session={failed(facts(1, "reported", "Choice", "provider_error"))}
+			disabled={false}
+		/>,
+	);
+	expect(screen.queryByText(t("agents.chat.turnFailure.requestRejected"))).toBeNull();
+	expect(
+		screen.queryByRole("button", { name: t("agents.chat.recovery.chooseModel") }),
+	).toBeNull();
+});

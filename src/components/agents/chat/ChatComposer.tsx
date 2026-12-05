@@ -4,6 +4,10 @@ import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
 import {
+	ChatTurnFailureNotice,
+	type ChatTurnFailureRecovery,
+} from "@/components/agents/chat/ChatTurnFailureNotice";
+import {
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
@@ -28,11 +32,8 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
-import {
-	continuationTimeLabel,
-	latestTurnFailure,
-	TURN_FAILURE_REASON_COPY,
-} from "@/lib/agents/chat/turnFailureReason";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import {
 	observedProviderCatalog,
 	observedProviderCommands,
@@ -48,7 +49,7 @@ import {
 	slashCommandQuery,
 } from "@/lib/agents/chat/slashCommands";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
-import { currentLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { saveChatAttachments } from "@/lib/ipc";
 import { track } from "@/lib/ipc/telemetry";
 import type { Provider } from "@/types";
@@ -88,28 +89,6 @@ const EMPTY_LAUNCH_SELECTION_VIEW: AgentRuntimeLaunchSelectionView = {
 	retryHydration: () => {},
 	dismissError: () => {},
 };
-
-/** Credential recoveries the owning pane can perform. Rendered only for a
- * turn whose provider-reported failure reason justifies them; never inferred
- * from a generic failure. `switchAccount` is the pane-scoped switch to a
- * named other account (the same authority as the toolbar switcher), present
- * only when the pane has one; otherwise the banner offers account management. */
-export interface ChatTurnFailureRecovery {
-	readonly switchAccount?: { readonly targetName: string; readonly run: () => void };
-	readonly manageAccounts: () => void;
-	readonly chooseAccount?: () => void;
-	readonly signIn?: () => void;
-	/** The failure on screen was already answered by an account handoff:
-	 * say what moved where, and offer to resend the message that failed. */
-	readonly handedOff?: {
-		readonly fromName?: string;
-		readonly toName: string;
-		readonly resend?: () => void | Promise<void>;
-	};
-	/** The backend continues the failed turn on the same account at this
-	 * Unix millisecond, after the limit resets. */
-	readonly continuesAtMs?: number;
-}
 
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
@@ -160,20 +139,18 @@ export function ChatComposer({
 			commands: observedProviderCommands(page),
 		};
 	}, [rows]);
-	const turnFailure = session.activeTurn
-		? undefined
-		: latestTurnFailure(session.page?.latestFailure);
-	const handedOff =
-		recovery?.handedOff && turnFailure && turnFailure.itemId !== dismissedFailureItemId
-			? { failure: turnFailure, ...recovery.handedOff }
-			: undefined;
-	const failureRecovery =
-		recovery &&
-		!recovery.handedOff &&
-		turnFailure &&
-		turnFailure.recoveries.length > 0 &&
-		turnFailure.itemId !== dismissedFailureItemId
-			? turnFailure
+	const latestFailure = session.page?.latestFailure;
+	const pageFailure = useMemo(
+		() => latestTurnFailure(latestFailure, rows),
+		[latestFailure, rows],
+	);
+	const turnFailure = session.activeTurn ? undefined : pageFailure;
+	const openFailure =
+		turnFailure?.itemId !== dismissedFailureItemId ? turnFailure : undefined;
+	// Recoveries are offered until a handoff answers the failure.
+	const failurePresentation =
+		openFailure && !recovery?.handedOff
+			? presentTurnFailure(openFailure.reason, openFailure.cause)
 			: undefined;
 	const [submittingAuthority, setSubmittingAuthority] = useState<string | null>(
 		null,
@@ -191,8 +168,13 @@ export function ChatComposer({
 	attachmentsEnabledRef.current = attachmentsEnabled;
 	const provider = binding ? knownProvider(binding.providerId) : null;
 	const runtimeLaunch = launch ?? EMPTY_LAUNCH_SELECTION_VIEW;
-	const launchControlsPresentation =
-		useAgentLaunchControlsPresentation(runtimeLaunch);
+	const launchControlsPresentation = useAgentLaunchControlsPresentation(
+		runtimeLaunch,
+		{
+			modelAttention:
+				failurePresentation?.recoveries.includes("choose_model") === true,
+		},
+	);
 	const [modelPickerRequest, setModelPickerRequest] = useState(0);
 	const [commandNotice, setCommandNotice] = useState<string | null>(null);
 	const [paletteDismissedFor, setPaletteDismissedFor] = useState<string | null>(
@@ -503,95 +485,17 @@ export function ChatComposer({
 							</IconButton>
 						</ChatAlert>
 					)}
-					{handedOff && (
-						<ChatAlert className="mb-2 flex-wrap items-center" icon={false}>
-							<span className="min-w-0 flex-1">
-								{handedOff.fromName
-									? t("agents.chat.recovery.handedOff", {
-											from: handedOff.fromName,
-											to: handedOff.toName,
-										})
-									: t("agents.chat.recovery.handedOffTo", { to: handedOff.toName })}
-							</span>
-							<div className="ml-auto flex flex-wrap justify-end gap-1">
-								{handedOff.resend && (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										onClick={() => {
-											// The session owns the visible error and any uncertain
-											// request; this button never creates a retry itself.
-											void Promise.resolve(handedOff.resend?.()).catch(() => {});
-										}}
-									>
-										{t("agents.chat.recovery.resend")}
-									</Button>
-								)}
-								<IconButton
-									title={t("common.close")}
-									showTooltip={false}
-									className="-m-1 shrink-0"
-									onClick={() => setDismissedFailureItemId(handedOff.failure.itemId)}
-								>
-									<X aria-hidden="true" />
-								</IconButton>
-							</div>
-						</ChatAlert>
-					)}
-					{failureRecovery && recovery && (
-						<ChatAlert className="mb-2 flex-wrap items-center">
-							<span className="min-w-0 flex-1">
-								{t(TURN_FAILURE_REASON_COPY[failureRecovery.reason])}
-								{recovery.continuesAtMs !== undefined &&
-									` ${t("agents.chat.recovery.continuesAt", {
-										time: continuationTimeLabel(recovery.continuesAtMs, currentLang()),
-									})}`}
-							</span>
-							<div className="ml-auto flex flex-wrap justify-end gap-1">
-								{failureRecovery.recoveries.includes("sign_in") &&
-									recovery.signIn && (
-										<Button
-											type="button"
-											size="xs"
-											variant="outline"
-											onClick={recovery.signIn}
-										>
-											{t("agents.chat.recovery.signIn")}
-										</Button>
-									)}
-								{recovery.switchAccount ? (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										onClick={recovery.switchAccount.run}
-									>
-										{t("agents.chat.recovery.switchTo", {
-											name: recovery.switchAccount.targetName,
-										})}
-									</Button>
-								) : (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										onClick={recovery.chooseAccount ?? recovery.manageAccounts}
-									>
-										{t(recovery.chooseAccount ? "agents.chat.recovery.chooseAccount" : "agents.chat.recovery.manageAccounts")}
-									</Button>
-								)}
-								<IconButton
-									title={t("common.close")}
-									showTooltip={false}
-									className="-m-1 shrink-0 text-destructive hover:text-destructive"
-									onClick={() => setDismissedFailureItemId(failureRecovery.itemId)}
-								>
-									<X aria-hidden="true" />
-								</IconButton>
-							</div>
-						</ChatAlert>
-					)}
+					<ChatTurnFailureNotice
+						failure={openFailure}
+						presentation={failurePresentation}
+						recovery={recovery}
+						chooseModel={
+							modelCommandAvailable
+								? () => setModelPickerRequest((request) => request + 1)
+								: undefined
+						}
+						onDismiss={setDismissedFailureItemId}
+					/>
 					{session.actionError && !exitedSendReturning && (
 						<ChatAlert className="mb-2 flex-wrap items-center">
 							<ActionErrorText presentation={presentActionError(session.actionError)} />

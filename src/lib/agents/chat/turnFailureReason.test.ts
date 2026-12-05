@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
 	continuationTimeLabel,
-	latestTurnFailure,
 	parseTurnFailureReason,
-	turnFailureRecoveries,
+	presentTurnFailure,
+	type TurnFailureCause,
 } from "@/lib/agents/chat/turnFailureReason";
 
 describe("parseTurnFailureReason", () => {
@@ -13,51 +13,97 @@ describe("parseTurnFailureReason", () => {
 		expect(parseTurnFailureReason("Usage limit reached")).toBeUndefined();
 		expect(parseTurnFailureReason(null)).toBeUndefined();
 	});
+});
 
-	it("offers recoveries only for credential-class reasons", () => {
-		expect(turnFailureRecoveries("usage_limit")).toEqual(["switch_account"]);
-		expect(turnFailureRecoveries("rate_limit")).toEqual(["switch_account"]);
-		expect(turnFailureRecoveries("authentication_failed")).toEqual([
+const cause = (
+	error: string | null,
+	status: number | null,
+	words: string | null,
+): TurnFailureCause => ({ error, status, words });
+
+describe("presentTurnFailure", () => {
+	it("offers recoveries by reason alone only for credential-class reasons", () => {
+		const recoveries = (reason: Parameters<typeof presentTurnFailure>[0]) =>
+			presentTurnFailure(reason).recoveries;
+		expect(recoveries("usage_limit")).toEqual(["switch_account"]);
+		expect(recoveries("rate_limit")).toEqual(["switch_account"]);
+		expect(recoveries("authentication_failed")).toEqual([
 			"sign_in",
 			"switch_account",
 		]);
-		expect(turnFailureRecoveries("provider_error")).toEqual([]);
-		expect(turnFailureRecoveries("context_window_exceeded")).toEqual([]);
+		expect(recoveries("provider_error")).toEqual([]);
+		expect(recoveries("context_window_exceeded")).toEqual([]);
 	});
-});
 
-describe("latestTurnFailure", () => {
-	it("projects recovery actions and retained input from the store fact", () => {
-		expect(
-			latestTurnFailure({
-				itemId: "failed-1",
-				createdAtMs: 10,
-				reason: "usage_limit",
-				userInput: "finish this",
-			}),
-		).toEqual({
-			itemId: "failed-1",
-			createdAtMs: 10,
-			reason: "usage_limit",
-			userInput: "finish this",
-			recoveries: ["switch_account"],
-		});
+	it("words a provider error by the provider's own cause, as Claude reports each shape", () => {
+		const tooNew =
+			"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+		const missingModel =
+			"There's an issue with the selected model (claude-qa).";
+		for (const [given, copy, detail, recoveries] of [
+			[
+				cause("unknown", 400, tooNew),
+				"agents.chat.turnFailure.requestRejected",
+				tooNew,
+				["choose_model"],
+			],
+			[
+				cause("model_not_found", 404, missingModel),
+				"agents.chat.turnFailure.modelUnavailable",
+				`HTTP 404 · ${missingModel}`,
+				["choose_model"],
+			],
+			[
+				cause(
+					"server_error",
+					null,
+					"API Error: Connection dropped (ECONNRESET)",
+				),
+				"agents.chat.turnFailure.connectionLost",
+				"API Error: Connection dropped (ECONNRESET)",
+				[],
+			],
+			[
+				cause("server_error", 529, "API Error: 529 Overloaded."),
+				"agents.chat.turnFailure.providerUnavailable",
+				"API Error: 529 Overloaded.",
+				[],
+			],
+			[
+				cause(null, 502, null),
+				"agents.chat.turnFailure.providerUnavailable",
+				"HTTP 502",
+				[],
+			],
+			// Claude's class alone says nothing more: Dure's generic sentence
+			// leads and the raw words stay.
+			[
+				cause("unknown", null, "API Error: socket hang up"),
+				"agents.chat.turnFailure.providerError",
+				"API Error: socket hang up",
+				[],
+			],
+		] as const) {
+			expect(presentTurnFailure("provider_error", given)).toEqual({
+				copy,
+				detail,
+				recoveries,
+			});
+		}
 	});
-	it("does not invent input or a failure when the store has none", () => {
-		expect(latestTurnFailure(null)).toBeUndefined();
-		expect(latestTurnFailure(undefined)).toBeUndefined();
+
+	it("keeps a credential reason's sentence and recoveries, with the provider's words", () => {
+		const words =
+			"Failed to authenticate. API Error: 401 OAuth token has expired.";
 		expect(
-			latestTurnFailure({
-				itemId: "failed-1",
-				createdAtMs: 10,
-				reason: "provider_error",
-				userInput: null,
-			}),
+			presentTurnFailure(
+				"authentication_failed",
+				cause("authentication_failed", 401, words),
+			),
 		).toEqual({
-			itemId: "failed-1",
-			createdAtMs: 10,
-			reason: "provider_error",
-			recoveries: [],
+			copy: "agents.chat.turnFailure.authenticationFailed",
+			detail: words,
+			recoveries: ["sign_in", "switch_account"],
 		});
 	});
 });

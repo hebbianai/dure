@@ -682,6 +682,60 @@ describe("TranscriptContents", () => {
 		}
 	});
 
+	it("leads a failed turn with Dure's sentence and the provider's own words muted beneath it", () => {
+		const words =
+			"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+		const value = pageWithDuplicateTurnStart();
+		const failedTurnRow = (
+			sequence: number,
+			itemId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId,
+				turnId: null,
+				clientMessageId: "shared-message",
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		value.rows.splice(
+			3,
+			2,
+			failedTurnRow(4, "failure-cause", {
+				type: "provider_evidence",
+				namespace: "provider.claude",
+				kind: "turn_failure_cause",
+				value: { error: "unknown", status: 400 },
+			}),
+			failedTurnRow(5, "failure-words", {
+				type: "error",
+				code: "provider_assistant_error",
+				message: words,
+			}),
+			failedTurnRow(6, "turn-failed", {
+				type: "lifecycle",
+				state: "turn_failed",
+				detail: "provider_error",
+			}),
+		);
+		value.finalCursor = { epoch: "timeline-1", sequence: 6 };
+		const view = render(
+			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+
+		const footer = view.container.querySelector<HTMLElement>("[data-agent-turn-footer]");
+		const [sentence, detail] = Array.from(footer?.children ?? []);
+		expect(sentence?.textContent).toBe(t("agents.chat.turnFailure.requestRejected"));
+		expect(sentence?.classList).toContain("text-destructive");
+		expect(detail?.textContent).toBe(words);
+		expect(detail?.hasAttribute("data-selectable")).toBe(true);
+		// The words are the failure's, not an alert of their own above it.
+		expect(view.getAllByText(words)).toHaveLength(1);
+	});
+
 	it("keeps a running turn's rows together when its start is above the page", () => {
 		const source = page();
 		const row = (
