@@ -126,7 +126,7 @@ export async function prepareTrustedSshTarget(
 ): Promise<TrustedSshTargetV1> {
 	const host = hosts.find((candidate) => candidate.id === hostId);
 	if (!host) throw new Error("trusted_ssh_host_not_registered");
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	return planRemoteHmuxCatalogTarget(hosts, host.id, trust);
 }
 
@@ -473,21 +473,22 @@ export async function remoteHmuxAbandonUnpresented(input: {
 	return requirePaneDepartureReceipt(receipt);
 }
 
+/** The keys a Host's endpoint must offer: those known_hosts holds under the
+ *  name OpenSSH looks the Host up by, through its SSH config alias when it
+ *  was registered from one. */
 export async function remoteHmuxKnownHostTrust(
-	hostId: string,
-	host: string,
-	port: number,
+	host: Pick<SshHostConfig, "id" | "host" | "port" | "sshConfigAlias">,
 ): Promise<RemoteHmuxHostTrustV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteKnownHostTrust))) {
 		throw new Error("remote_hmux_known_host_trust_backend_unavailable");
 	}
 	const fingerprints = await invoke<unknown>(
 		"remote_hmux_known_host_fingerprints",
-		{ host, port },
+		{ host: host.host, port: host.port, ...sshConfigRoute(host) },
 	);
 	const trust = {
 		schemaVersion: 1,
-		hostId,
+		hostId: host.id,
 		hostKeyFingerprints: fingerprints,
 	};
 	if (
@@ -671,6 +672,14 @@ export async function sshPrepareAccountOverlay(
 /** `~/.ssh/config`(+Include)에서 호스트를 읽는다 — 설정 파일별로 묶여서 온다.
  *  읽기 전용이라 실패해도 등록된 호스트 목록에는 영향이 없다. */
 export const sshConfigHosts = () => invoke<SshConfigScan>("ssh_config_hosts");
+
+/** Where a connection to an SSH config alias goes, as `ssh -G` resolves it:
+ *  the proxy it goes through, and why this platform refuses it, if it does. */
+export const sshConfigAliasRoute = (alias: string) =>
+	invoke<{ route: string | null; refusal: string | null }>(
+		"ssh_config_alias_route",
+		{ alias },
+	);
 
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (

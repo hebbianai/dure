@@ -2,7 +2,6 @@ mod standalone_create;
 
 use crate::session_checkout::remote::RemoteCheckoutHost;
 use crate::shell_words;
-use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use dure_app::{AgentProviderLaunchPlanV1, ProviderRuntimeIntegrationV1};
 use dure_session_runtime::host_command::{CheckoutHostCommandV1, HelperCallErrorV1};
 use dure_session_runtime::ManagedCreateRetrySameReason;
@@ -33,7 +32,6 @@ use hmux_ssh_transport::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -954,7 +952,11 @@ fn hub_remote_target(
         auth: host.auth.clone(),
         secret_id: host.secret_id.clone(),
         key_path: host.key_path.clone(),
-        host_key_fingerprints: known_host_fingerprints(&host.host, host.port)?,
+        host_key_fingerprints: crate::ssh::known_hosts::host_fingerprints(
+            &host.host,
+            host.port,
+            host.ssh_config_alias.as_deref(),
+        )?,
         ssh_config_alias: host.ssh_config_alias.clone(),
     })
 }
@@ -1829,8 +1831,11 @@ pub(crate) async fn remote_hmux_standalone_abandon_unpresented(
 pub(crate) async fn remote_hmux_known_host_fingerprints(
     host: String,
     port: u16,
+    ssh_config_alias: Option<String>,
 ) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || known_host_fingerprints(&host, port))
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::ssh::known_hosts::host_fingerprints(&host, port, ssh_config_alias.as_deref())
+    })
         .await
         .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
 }
@@ -1934,134 +1939,6 @@ fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, Stri
     );
     config.route = route;
     Ok(config)
-}
-
-fn known_host_fingerprints(host: &str, port: u16) -> Result<Vec<String>, String> {
-    let host = host.trim();
-    if host.is_empty()
-        || port == 0
-        || host
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-    {
-        return Err("remote_hmux_target_invalid: host and port are required".into());
-    }
-    let home = dirs::home_dir()
-        .ok_or_else(|| "remote_hmux_host_untrusted: home directory is unavailable".to_string())?;
-    let lookup = if port == 22 {
-        host.to_string()
-    } else {
-        format!("[{host}]:{port}")
-    };
-    let config = fs::read_to_string(home.join(".ssh").join("config")).ok();
-    let mut enrolled = false;
-    let mut fingerprints = BTreeSet::new();
-    for known_hosts in user_known_hosts_files(&home, config.as_deref()) {
-        if !known_hosts.is_file() {
-            continue;
-        }
-        let output = Command::new("ssh-keygen")
-            .args(["-F", &lookup, "-f"])
-            .arg(&known_hosts)
-            .output()
-            .map_err(|error| {
-                format!("remote_hmux_host_untrusted: could not inspect known_hosts: {error}")
-            })?;
-        if !output.status.success() {
-            continue;
-        }
-        enrolled = true;
-        fingerprints.extend(fingerprints_from_known_hosts_search(&output.stdout)?);
-    }
-    if !enrolled {
-        return Err(unenrolled_host_error(host, port, &lookup));
-    }
-    if fingerprints.is_empty() {
-        return Err(format!(
-            "remote_hmux_host_untrusted: {lookup} has no usable known_hosts key"
-        ));
-    }
-    Ok(fingerprints.into_iter().collect())
-}
-
-/// Dure never trusts a host key on first use, so the way in is OpenSSH's own
-/// prompt, where a person compares the key before accepting it.
-fn unenrolled_host_error(host: &str, port: u16, lookup: &str) -> String {
-    let connect = if port == 22 {
-        format!("ssh {host}")
-    } else {
-        format!("ssh -p {port} {host}")
-    };
-    // A Host imported from an alias may be reachable only through the alias's
-    // route, and `ssh <alias>` also asks about every jump host on the way.
-    format!(
-        "remote_hmux_host_untrusted: {lookup} has no enrolled known_hosts key. \
-         Connect once with `{connect}` (or `ssh <alias>` for a Host imported from \
-         an SSH config alias), check and accept its host key, then try again"
-    )
-}
-
-/// The known_hosts files OpenSSH trusts on this machine: its defaults plus
-/// every `UserKnownHostsFile` the user's ssh config names. A host pinned in a
-/// per-host file, such as a local forward with its own `UserKnownHostsFile`,
-/// connects strictly with `ssh` and must not read as unenrolled here. Entries
-/// are still matched by the exact host and port name, so a file only vouches
-/// for the names it pins.
-fn user_known_hosts_files(home: &Path, config: Option<&str>) -> Vec<PathBuf> {
-    let ssh = home.join(".ssh");
-    let mut files = vec![ssh.join("known_hosts"), ssh.join("known_hosts2")];
-    for line in config.unwrap_or_default().lines() {
-        let line = line.trim();
-        let keyword_end = line
-            .find(|c: char| c.is_whitespace() || c == '=')
-            .unwrap_or(line.len());
-        if !line[..keyword_end].eq_ignore_ascii_case("UserKnownHostsFile") {
-            continue;
-        }
-        let value = line[keyword_end..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-        for entry in value.split_whitespace() {
-            let entry = entry.trim_matches('"');
-            if entry.eq_ignore_ascii_case("none") || entry.contains('%') {
-                continue;
-            }
-            let path = match entry.strip_prefix("~/") {
-                Some(rest) => home.join(rest),
-                None => PathBuf::from(entry),
-            };
-            if path.is_absolute() && !files.contains(&path) {
-                files.push(path);
-            }
-        }
-    }
-    files
-}
-
-fn fingerprints_from_known_hosts_search(output: &[u8]) -> Result<Vec<String>, String> {
-    let text = std::str::from_utf8(output)
-        .map_err(|_| "remote_hmux_host_untrusted: known_hosts output is not UTF-8".to_string())?;
-    let mut fingerprints = BTreeSet::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.split_whitespace();
-        let _hosts = fields.next();
-        let _algorithm = fields.next();
-        let Some(encoded_key) = fields.next() else {
-            continue;
-        };
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(encoded_key)
-            .map_err(|_| {
-                "remote_hmux_host_untrusted: known_hosts contains an invalid public key".to_string()
-            })?;
-        fingerprints.insert(format!(
-            "SHA256:{}",
-            STANDARD_NO_PAD.encode(Sha256::digest(key))
-        ));
-    }
-    Ok(fingerprints.into_iter().collect())
 }
 
 fn resolve_authentication(request: &RemoteHmuxTargetRequest) -> Result<SshAuthentication, String> {
@@ -2567,40 +2444,6 @@ mod tests {
     }
 
     #[test]
-    fn known_hosts_lookup_includes_files_named_by_ssh_config() {
-        let home = Path::new("/home/fixture");
-        let config = "Host forward\n    HostName 127.0.0.1\n    UserKnownHostsFile ~/.ssh/known_hosts_forward /etc/ssh/pinned \"~/.ssh/known_hosts\"\nHost other\n  userknownhostsfile=/dev/null\nHost off\n    UserKnownHostsFile none ~/.ssh/%h_hosts\n";
-        assert_eq!(
-            user_known_hosts_files(home, Some(config)),
-            vec![
-                home.join(".ssh/known_hosts"),
-                home.join(".ssh/known_hosts2"),
-                home.join(".ssh/known_hosts_forward"),
-                PathBuf::from("/etc/ssh/pinned"),
-                PathBuf::from("/dev/null"),
-            ]
-        );
-        assert_eq!(
-            user_known_hosts_files(home, None),
-            vec![home.join(".ssh/known_hosts"), home.join(".ssh/known_hosts2")]
-        );
-    }
-
-    #[test]
-    fn an_unenrolled_host_names_the_ssh_command_that_enrols_its_key() {
-        assert_eq!(
-            unenrolled_host_error("example.test", 22, "example.test"),
-            "remote_hmux_host_untrusted: example.test has no enrolled known_hosts key. \
-             Connect once with `ssh example.test` (or `ssh <alias>` for a Host imported from \
-             an SSH config alias), check and accept its host key, then try again"
-        );
-        assert!(
-            unenrolled_host_error("example.test", 2222, "[example.test]:2222")
-                .contains("`ssh -p 2222 example.test`")
-        );
-    }
-
-    #[test]
     fn an_unpinned_catalog_target_fails_before_authentication() {
         let mut request = request();
         request.host_key_fingerprints.clear();
@@ -2730,22 +2573,6 @@ mod tests {
         assert!(!serialized.contains("password"));
         assert!(!serialized.contains("token"));
         assert!(!serialized.contains("keyPath"));
-    }
-
-    #[test]
-    fn known_hosts_search_is_projected_to_deduplicated_sha256_pins() {
-        let output = b"\
-# Host server.example found: line 1\n\
-server.example ssh-ed25519 aGVsbG8=\n\
-server.example ssh-ed25519 aGVsbG8=\n\
-server.example ssh-rsa d29ybGQ=\n";
-        assert_eq!(
-            fingerprints_from_known_hosts_search(output).unwrap(),
-            vec![
-                "SHA256:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ".to_string(),
-                "SHA256:SG6kYiTRu0+2gPNPfJrZao8k7Ii+c+qOWmxlJg6cuKc".to_string(),
-            ]
-        );
     }
 
     #[test]

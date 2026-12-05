@@ -172,9 +172,8 @@ const APP_FEATURES: &[&str] = &[
     "provider-history.remote-v1",
     "ssh.credential-overlay-v1",
     // SSH targets name the config alias they were registered from, and the
-    // connection follows its ProxyJump or ProxyCommand route. Windows still
-    // dials the address (#1216).
-    #[cfg(unix)]
+    // connection goes where OpenSSH resolves it, through its ProxyJump or
+    // ProxyCommand route.
     "ssh.config-alias-route-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -1817,10 +1816,7 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-create-advance-v1"));
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
-        assert_eq!(
-            caps.features.contains(&"ssh.config-alias-route-v1"),
-            cfg!(unix)
-        );
+        assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
     }
 
     #[test]
@@ -2318,6 +2314,7 @@ pub fn run() {
             ssh_directory_commands::ssh_project_directory,
             ssh_prepare_account_overlay,
             sshconfig::ssh_config_hosts,
+            ssh::route::ssh_config_alias_route,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,

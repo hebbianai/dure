@@ -15,10 +15,13 @@ use crate::secrets;
 use base64::Engine;
 
 mod exec;
-mod route;
+pub(crate) mod known_hosts;
+pub(crate) mod route;
 pub(crate) mod target;
 pub(crate) mod host_location;
 pub mod directory;
+#[cfg(all(test, unix))]
+mod route_tests;
 #[cfg(test)]
 mod sftp_pool_tests;
 
@@ -101,24 +104,22 @@ fn expand_path(p: &str) -> std::path::PathBuf {
 }
 
 pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
+    connect_from(opts, &route::Local::of_user()?)
+}
+
+/// A session whose endpoint offered a pinned key and accepted `opts`'
+/// credentials. Nothing is sent before the key is checked.
+fn connect_from(opts: &SshOptions, local: &route::Local) -> Result<Session, String> {
     let mut sess = Session::new().map_err(|e| e.to_string())?;
     sess.method_pref(ssh2::MethodType::HostKey, OPENSSH_HOST_KEY_PREFERENCE)
         .map_err(|e| format!("host key preference: {e}"))?;
-    let stream = route::attach(&mut sess, opts)?;
+    let attached = route::attach(&mut sess, opts, local)?;
     sess.set_timeout(20_000);
-    sess.handshake().map_err(|e| stream.explain(format!("handshake: {e}")))?;
+    sess.handshake()
+        .map_err(|e| attached.explain(format!("handshake: {e}")))?;
+    attached.verify(&sess)?;
 
-    if !opts.host_key_fingerprints.is_empty() {
-        let (key, _) = sess
-            .host_key()
-            .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
-        let fingerprint = host_key_fingerprint(key);
-        if !opts.host_key_fingerprints.contains(&fingerprint) {
-            return Err(format!("ssh host key rejected: {fingerprint} is not registered"));
-        }
-    }
-
-    let user = &opts.user;
+    let user = attached.user();
     match opts.auth.as_deref().unwrap_or("auto") {
         "password" => {
             let stored_password;

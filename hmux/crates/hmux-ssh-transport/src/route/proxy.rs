@@ -1,17 +1,27 @@
-//! A proxy process on one end of a socket pair.
+//! A route's proxy, started on one end of a socket pair.
 //!
 //! The proxy's standard input and output are the child end of a Unix socket
-//! pair, as OpenSSH gives its own `ProxyCommand` a pipe. A socket rather than
-//! two pipes because both SSH clients need one descriptor they can read and
-//! write: libssh2 calls `send` and `recv` on it, and russh takes any duplex
-//! stream. The proxy runs in its own process group, so whatever it starts
-//! (the hops of a jump chain, a helper of a command) ends with it.
+//! pair, as OpenSSH gives its own `ProxyCommand` a pipe. It is a socket rather
+//! than two pipes because both SSH clients need one descriptor they can read
+//! and write: libssh2 calls `send` and `recv` on it, and russh takes any duplex
+//! stream. The proxy runs in its own process group, so whatever it starts (the
+//! hops of a jump chain, a helper of a command) ends with it.
+//!
+//! The commands are the ones OpenSSH builds, so they are tested without a
+//! process: which `%` tokens a route may use, and the `ssh -W` command for
+//! `ProxyJump`.
 
+use super::process::{self, POLL_INTERVAL};
+use super::resolve::Proxy;
+use super::{OpenSsh, route_error};
+use crate::error::SshTransportError;
+use crate::session::SshEndpoint;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read};
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,9 +36,232 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 /// How long a failure waits for a proxy that is exiting to finish saying why.
 const EXIT_GRACE: Duration = Duration::from_secs(1);
-/// Upper bound on `ssh -G` output, which is a few kilobytes.
-const MAX_RESOLUTION_BYTES: usize = 256 * 1024;
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// The `-F` profile that `ssh -G` and every hop of a jump chain read.
+///
+/// OpenSSH keeps the first value it obtains for an option, so the two rules
+/// come ahead of the user's configuration and hold on every hop. Everything
+/// else is the user's own. `-F` skips the system file, so it is included
+/// last, where OpenSSH would otherwise read it.
+#[derive(Debug)]
+pub(super) struct Profile(NamedTempFile);
+
+impl Profile {
+    pub(super) fn write(openssh: &OpenSsh) -> Result<Self, String> {
+        let mut file = tempfile::Builder::new()
+            .prefix("hmux-ssh-route-")
+            .suffix(".conf")
+            .tempfile()
+            .map_err(|error| format!("could not write the route profile: {error}"))?;
+        file.write_all(profile_text(&openssh.user_config)?.as_bytes())
+            .and_then(|()| file.flush())
+            .map_err(|error| format!("could not write the route profile: {error}"))?;
+        Ok(Self(file))
+    }
+
+    pub(super) fn arguments(&self) -> Vec<&OsStr> {
+        vec![OsStr::new("-F"), self.0.path().as_os_str()]
+    }
+}
+
+fn profile_text(user_config: &Path) -> Result<String, String> {
+    let user_config = user_config
+        .to_str()
+        .filter(|path| !path.chars().any(|c| c == '"' || c.is_control()))
+        .ok_or("the user's SSH configuration path cannot be written to a profile")?;
+    Ok(format!(
+        "# Written by Dure to follow an SSH config alias's route.\n\
+         # Every jump host's key must already be known, and nothing may prompt.\n\
+         StrictHostKeyChecking yes\n\
+         BatchMode yes\n\
+         Include \"{user_config}\"\n\
+         Include /etc/ssh/ssh_config\n"
+    ))
+}
+
+/// A route's proxy, built from what `ssh -G` resolved but not yet started.
+#[derive(Debug)]
+pub(super) struct PendingProxy {
+    alias: String,
+    description: String,
+    command: Command,
+    profile: Profile,
+}
+
+impl PendingProxy {
+    pub(super) fn new(
+        proxy: Proxy,
+        alias: &str,
+        endpoint: &SshEndpoint,
+        user: &str,
+        openssh: &OpenSsh,
+        profile: Profile,
+    ) -> Result<Self, String> {
+        let tokens = Tokens {
+            endpoint,
+            user,
+            alias,
+        };
+        let description = proxy.description();
+        let command = match proxy {
+            Proxy::Jump(hops) => {
+                let mut command = Command::new(&openssh.program);
+                command.args(jump_arguments(
+                    profile.0.path(),
+                    &expand(&hops, &tokens)?,
+                    endpoint,
+                )?);
+                command
+            }
+            Proxy::Command(template) => {
+                let (shell, arguments) = shell_arguments(&expand(&template, &tokens)?);
+                let mut command = Command::new(shell);
+                command.args(arguments);
+                command
+            }
+        };
+        Ok(Self {
+            alias: alias.to_string(),
+            description,
+            command,
+            profile,
+        })
+    }
+
+    pub(super) fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Unix starts every route.
+    pub(super) fn refusal(&self) -> Option<SshTransportError> {
+        None
+    }
+
+    pub(super) fn start(self) -> Result<ProxyStream, SshTransportError> {
+        let alias = self.alias;
+        spawn(self.command, self.description, self.profile)
+            .map_err(|error| route_error(&alias, format!("could not start the proxy: {error}")))
+    }
+}
+
+/// Values for the tokens `ProxyJump` and `ProxyCommand` accept.
+struct Tokens<'a> {
+    endpoint: &'a SshEndpoint,
+    user: &'a str,
+    alias: &'a str,
+}
+
+/// Expands `%%`, `%h`, `%p`, `%r` and `%n`, the tokens ssh_config(5) allows
+/// in a route; any other token is refused, as OpenSSH refuses it.
+fn expand(template: &str, tokens: &Tokens<'_>) -> Result<String, String> {
+    let mut expanded = String::with_capacity(template.len());
+    let mut characters = template.chars();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            expanded.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('%') => expanded.push('%'),
+            Some('h') => expanded.push_str(&tokens.endpoint.host),
+            Some('p') => expanded.push_str(&tokens.endpoint.port.to_string()),
+            Some('r') => expanded.push_str(tokens.user),
+            Some('n') => expanded.push_str(tokens.alias),
+            Some(other) => return Err(format!("the route uses the unknown token %{other}")),
+            None => return Err("the route ends in a lone %".into()),
+        }
+    }
+    Ok(expanded)
+}
+
+/// The arguments OpenSSH gives itself for `ProxyJump a,b,c`: connect to the
+/// last hop through the others and forward to the endpoint, as
+/// `ssh -l USER -p PORT -J a,b -W '[%h]:%p' c` with the profile handed on.
+fn jump_arguments(
+    profile: &Path,
+    hops: &str,
+    endpoint: &SshEndpoint,
+) -> Result<Vec<OsString>, String> {
+    let (earlier, last) = match hops.rsplit_once(',') {
+        Some((earlier, last)) => (Some(earlier), last),
+        None => (None, hops),
+    };
+    let last = Hop::parse(last)?;
+    let mut arguments: Vec<OsString> = vec!["-F".into(), profile.into()];
+    if let Some(user) = last.user {
+        arguments.extend(["-l".into(), user.into()]);
+    }
+    if let Some(port) = last.port {
+        arguments.extend(["-p".into(), port.into()]);
+    }
+    if let Some(earlier) = earlier {
+        arguments.extend(["-J".into(), earlier.into()]);
+    }
+    arguments.extend([
+        "-W".into(),
+        format!("[{}]:{}", endpoint.host, endpoint.port).into(),
+        last.destination.into(),
+    ]);
+    Ok(arguments)
+}
+
+/// One `ProxyJump` hop, split as OpenSSH splits `[user@]host[:port]`. An
+/// `ssh://` hop is already a destination `ssh` accepts as written.
+struct Hop<'a> {
+    user: Option<&'a str>,
+    destination: &'a str,
+    port: Option<&'a str>,
+}
+
+impl<'a> Hop<'a> {
+    fn parse(hop: &'a str) -> Result<Self, String> {
+        let invalid = || format!("the ProxyJump hop {hop:?} is not [user@]host[:port]");
+        if hop.starts_with("ssh://") {
+            return Ok(Self {
+                user: None,
+                destination: hop,
+                port: None,
+            });
+        }
+        let (user, address) = match hop.rsplit_once('@') {
+            Some((user, address)) => (Some(user).filter(|user| !user.is_empty()), address),
+            None => (None, hop),
+        };
+        let (host, port) = match address.strip_prefix('[') {
+            Some(bracketed) => {
+                let (host, rest) = bracketed.split_once(']').ok_or_else(invalid)?;
+                match rest {
+                    "" => (host, None),
+                    rest => (host, Some(rest.strip_prefix(':').ok_or_else(invalid)?)),
+                }
+            }
+            None => match address.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (address, None),
+            },
+        };
+        if host.is_empty()
+            || host.starts_with('-')
+            || user.is_some_and(|user| user.starts_with('-'))
+            || port.is_some_and(|port| port.parse::<u16>().is_err())
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            user,
+            destination: host,
+            port,
+        })
+    }
+}
+
+/// How OpenSSH runs a `ProxyCommand`: `exec` under the user's shell.
+fn shell_arguments(command: &str) -> (OsString, [OsString; 2]) {
+    let shell = std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    (shell, ["-c".into(), format!("exec {command}").into()])
+}
 
 /// The SSH client's end of a route: a socket whose peer is the proxy.
 /// Dropping it, with every [`RouteProcess`] taken from it, ends the proxy.
@@ -69,8 +302,8 @@ struct Running {
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_reader: JoinHandle<()>,
     description: String,
-    /// The `-F` profile, which every hop the proxy starts reads.
-    _profile: NamedTempFile,
+    /// Every hop the proxy starts reads it.
+    _profile: Profile,
 }
 
 impl RouteProcess {
@@ -102,29 +335,16 @@ impl RouteProcess {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let child = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
-        // The leader is not reaped until the wait below, so its group id
-        // cannot have been reused yet.
-        if let Ok(group) = libc::pid_t::try_from(child.id()) {
-            // SAFETY: `killpg` has no memory-safety preconditions.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
-        }
-        let _ = child.wait();
+        process::end(self.child.get_mut().unwrap_or_else(PoisonError::into_inner));
     }
 }
 
-/// Starts `command` as the proxy of a new stream.
-pub(super) fn spawn(
-    mut command: Command,
-    description: String,
-    profile: NamedTempFile,
-) -> io::Result<ProxyStream> {
+fn spawn(mut command: Command, description: String, profile: Profile) -> io::Result<ProxyStream> {
     let (socket, theirs) = UnixStream::pair()?;
-    command
+    process::isolate(&mut command)
         .stdin(Stdio::from(OwnedFd::from(theirs.try_clone()?)))
         .stdout(Stdio::from(OwnedFd::from(theirs)))
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
     let mut child = command.spawn()?;
     // The command holds the proxy's end of the pair; it must close here, or
     // the stream would never see the proxy go away.
@@ -133,9 +353,9 @@ pub(super) fn spawn(
     let Some(stderr_reader) = child
         .stderr
         .take()
-        .and_then(|pipe| read_in_background(pipe, &stderr, STDERR_TAIL_BYTES))
+        .and_then(|pipe| process::read_in_background(pipe, &stderr, STDERR_TAIL_BYTES))
     else {
-        end(&mut child);
+        process::end(&mut child);
         return Err(io::Error::other(
             "the proxy's standard error could not be read",
         ));
@@ -150,104 +370,6 @@ pub(super) fn spawn(
             _profile: profile,
         })),
     })
-}
-
-/// Runs `command` to completion within `limit` and returns its standard
-/// output, or why it gave none.
-pub(super) fn output_within(mut command: Command, limit: Duration) -> Result<String, String> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let stdout = Arc::new(Mutex::new(Vec::new()));
-    let stderr = Arc::new(Mutex::new(Vec::new()));
-    let readers = [
-        child
-            .stdout
-            .take()
-            .and_then(|pipe| read_in_background(pipe, &stdout, MAX_RESOLUTION_BYTES)),
-        child
-            .stderr
-            .take()
-            .and_then(|pipe| read_in_background(pipe, &stderr, MAX_RESOLUTION_BYTES)),
-    ];
-    let Some(readers) = readers.into_iter().collect::<Option<Vec<_>>>() else {
-        end(&mut child);
-        return Err("its output could not be read".into());
-    };
-    let deadline = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
-            Ok(None) => {
-                end(&mut child);
-                return Err(format!("no answer within {limit:?}"));
-            }
-            Err(error) => {
-                end(&mut child);
-                return Err(error.to_string());
-            }
-        }
-    };
-    // The process has exited; its output is complete once the pipes close,
-    // unless something it started still holds them.
-    while readers.iter().any(|reader| !reader.is_finished()) && Instant::now() < deadline {
-        thread::sleep(POLL_INTERVAL);
-    }
-    let text = |buffer: &Mutex<Vec<u8>>| {
-        String::from_utf8_lossy(&buffer.lock().unwrap_or_else(PoisonError::into_inner))
-            .trim()
-            .to_string()
-    };
-    if status.success() {
-        Ok(text(&stdout))
-    } else {
-        Err(format!("{status}: {}", text(&stderr)))
-    }
-}
-
-/// Ends a child that has not been reaped, with everything in its group.
-fn end(child: &mut Child) {
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: `killpg` has no memory-safety preconditions; the leader is
-        // unreaped, so the group id is still this child's.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
-    }
-    let _ = child.wait();
-}
-
-/// Reads `pipe` to its end on a thread of its own, into `buffer`.
-fn read_in_background(
-    pipe: impl Read + Send + 'static,
-    buffer: &Arc<Mutex<Vec<u8>>>,
-    limit: usize,
-) -> Option<JoinHandle<()>> {
-    let buffer = Arc::clone(buffer);
-    thread::Builder::new()
-        .name("hmux-ssh-route-output".to_string())
-        .spawn(move || keep_tail(pipe, &buffer, limit))
-        .ok()
-}
-
-/// Reads `source` to its end, keeping at most the last `limit` bytes.
-fn keep_tail(mut source: impl Read, buffer: &Mutex<Vec<u8>>, limit: usize) {
-    let mut chunk = [0_u8; 4096];
-    loop {
-        match source.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(read) => {
-                let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
-                buffer.extend_from_slice(&chunk[..read]);
-                let excess = buffer.len().saturating_sub(limit);
-                buffer.drain(..excess);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return,
-        }
-    }
 }
 
 /// A [`ProxyStream`] registered with the Tokio reactor, for russh.
@@ -287,17 +409,28 @@ impl AsyncWrite for AsyncProxyStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::Read;
 
-    fn shell(script: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]);
-        command
+    fn endpoint() -> SshEndpoint {
+        SshEndpoint {
+            host: "10.0.0.5".into(),
+            port: 2222,
+        }
+    }
+
+    fn arguments(hops: &str) -> Vec<String> {
+        jump_arguments(Path::new("/profile.conf"), hops, &endpoint())
+            .unwrap()
+            .into_iter()
+            .map(|argument| argument.into_string().unwrap())
+            .collect()
     }
 
     fn proxy(script: &str) -> ProxyStream {
-        let profile = NamedTempFile::new().unwrap();
-        spawn(shell(script), "ProxyCommand".into(), profile).unwrap()
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        let profile = Profile::write(&OpenSsh::new("ssh", "/nonexistent/config")).unwrap();
+        spawn(command, "ProxyCommand".into(), profile).unwrap()
     }
 
     /// Whether every process holding the proxy's end of the pair is gone by
@@ -315,6 +448,107 @@ mod tests {
                     ) && Instant::now() < deadline => {}
                 _ => return false,
             }
+        }
+    }
+
+    #[test]
+    fn the_profile_puts_the_trust_rules_ahead_of_the_users_configuration() {
+        let text = profile_text(Path::new("/home/dev one/.ssh/config")).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(
+            lines,
+            [
+                "StrictHostKeyChecking yes",
+                "BatchMode yes",
+                "Include \"/home/dev one/.ssh/config\"",
+                "Include /etc/ssh/ssh_config",
+            ]
+        );
+        assert!(profile_text(Path::new("/home/\"quoted\"/.ssh/config")).is_err());
+    }
+
+    #[test]
+    fn expands_the_tokens_a_route_accepts() {
+        let endpoint = endpoint();
+        let tokens = Tokens {
+            endpoint: &endpoint,
+            user: "dev",
+            alias: "db",
+        };
+        assert_eq!(
+            expand("%r@jump-%n %h:%p 100%%", &tokens).unwrap(),
+            "dev@jump-db 10.0.0.5:2222 100%"
+        );
+        assert!(expand("%C", &tokens).unwrap_err().contains("%C"));
+        assert!(expand("trailing %", &tokens).is_err());
+    }
+
+    #[test]
+    fn builds_the_command_openssh_builds_for_one_hop() {
+        assert_eq!(
+            arguments("bastion"),
+            ["-F", "/profile.conf", "-W", "[10.0.0.5]:2222", "bastion"]
+        );
+        assert_eq!(
+            arguments("ops@bastion:2200"),
+            [
+                "-F",
+                "/profile.conf",
+                "-l",
+                "ops",
+                "-p",
+                "2200",
+                "-W",
+                "[10.0.0.5]:2222",
+                "bastion",
+            ]
+        );
+    }
+
+    #[test]
+    fn reaches_the_last_hop_through_the_earlier_ones() {
+        assert_eq!(
+            arguments("first,ops@second,[fd00::1]:2200"),
+            [
+                "-F",
+                "/profile.conf",
+                "-p",
+                "2200",
+                "-J",
+                "first,ops@second",
+                "-W",
+                "[10.0.0.5]:2222",
+                "fd00::1",
+            ]
+        );
+        assert_eq!(
+            arguments("first,ssh://ops@second:2200"),
+            [
+                "-F",
+                "/profile.conf",
+                "-J",
+                "first",
+                "-W",
+                "[10.0.0.5]:2222",
+                "ssh://ops@second:2200",
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_a_hop_that_is_not_an_address() {
+        for hops in [
+            "",
+            "a,",
+            "bastion:ssh",
+            "-oProxyCommand=x",
+            "-l@bastion",
+            "[fd00::1",
+        ] {
+            assert!(
+                jump_arguments(Path::new("/p"), hops, &endpoint()).is_err(),
+                "{hops:?}"
+            );
         }
     }
 
@@ -367,33 +601,5 @@ mod tests {
         );
         let quiet = proxy("exit 1");
         assert_eq!(quiet.process().explain("closed"), "closed");
-    }
-
-    #[test]
-    fn keeps_only_the_end_of_a_long_standard_error() {
-        let buffer = Mutex::new(Vec::new());
-        keep_tail(io::Cursor::new(vec![b'x'; 10_000]), &buffer, 16);
-        assert_eq!(buffer.lock().unwrap().len(), 16);
-    }
-
-    #[test]
-    fn bounded_output_reports_status_and_refuses_a_hang() {
-        assert_eq!(
-            output_within(shell("echo resolved"), Duration::from_secs(5)).unwrap(),
-            "resolved"
-        );
-        let failed = output_within(
-            shell("echo bad option >&2; exit 255"),
-            Duration::from_secs(5),
-        )
-        .unwrap_err();
-        assert!(
-            failed.contains("255") && failed.contains("bad option"),
-            "{failed}"
-        );
-        let started = Instant::now();
-        let hung = output_within(shell("sleep 30"), Duration::from_millis(200)).unwrap_err();
-        assert!(hung.contains("no answer"), "{hung}");
-        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

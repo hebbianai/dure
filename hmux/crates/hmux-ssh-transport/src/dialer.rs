@@ -408,19 +408,22 @@ fn run_connection(
     };
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
-        let session =
-            match tokio::time::timeout_at(deadline.at.into(), connect_authenticated(&config)).await
-            {
-                Err(_) => {
-                    let _ = report.send(Err(deadline.expired("the SSH handshake")));
-                    return;
-                }
-                Ok(Err(error)) => {
-                    let _ = report.send(Err(error));
-                    return;
-                }
-                Ok(Ok(session)) => session,
-            };
+        let session = match tokio::time::timeout_at(
+            deadline.at.into(),
+            connect_authenticated(&config, deadline.at),
+        )
+        .await
+        {
+            Err(_) => {
+                let _ = report.send(Err(deadline.expired("the SSH handshake")));
+                return;
+            }
+            Ok(Err(error)) => {
+                let _ = report.send(Err(error));
+                return;
+            }
+            Ok(Ok(session)) => session,
+        };
         if report.send(Ok(())).is_err() {
             return;
         }

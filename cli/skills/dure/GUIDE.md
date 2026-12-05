@@ -874,14 +874,18 @@ ID is not a backend profile ID. The app project ID is never a schedule project s
 through the same durable Host transaction as the GUI. It creates no session and
 returns the canonical `registration.host.id` for `client pane create --host ID`.
 Repeated identical key/automatic registrations reuse the saved Host. A Host
-imported from an alias is reached the way `ssh <alias>` reaches it: through its
-`ProxyJump` hops or its `ProxyCommand`, which OpenSSH resolves each time Dure
-connects. Every jump host's key must already be in `known_hosts`, and nothing
-prompts. Where the app cannot follow a route (Windows for now), such an alias is
-refused with `ssh_config_route_unsupported`; register an address Dure can reach
-directly with `--hostname`/`--port` instead. The Host's key must already be in
-`known_hosts`: if `remote_hmux_host_untrusted` says none is enrolled, connect
-once with the `ssh` command it names (or `ssh <alias>`) and accept the key. The first
+imported from an alias goes where `ssh <alias>` goes. OpenSSH resolves its
+address, account and route (`ProxyJump` hops or `ProxyCommand`) each time Dure
+connects, `Match` and wildcard blocks included. The jump hosts Dure starts must
+already be in `known_hosts`, and nothing prompts. A `ProxyCommand` runs as
+written, so for that route the endpoint's own pinned key is the guarantee.
+Every connection checks the endpoint's key against `known_hosts`, under the
+alias's `HostKeyAlias` when it sets one. An alias OpenSSH cannot resolve, or
+one that goes through a proxy where the app cannot follow it (Windows for now),
+is refused with `ssh_config_route_unavailable` or `ssh_config_route_unsupported`;
+register an address Dure can reach directly with `--hostname`/`--port` instead.
+If `remote_hmux_host_untrusted` says no key is enrolled, connect once with the
+`ssh` command it names and accept the key. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
 installation errors are returned without creating a pane.
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and

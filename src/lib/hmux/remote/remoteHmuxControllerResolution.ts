@@ -23,8 +23,13 @@ export async function resolveRemoteHmuxStandaloneController(
 	const host = hosts.find((candidate) => candidate.id === binding.hostId);
 	if (!host) throw new Error("remote_hmux_host_not_registered");
 	const trust = await trustRequests.run(
-		remoteHmuxHostRequestKey([binding.hostId, host.host, host.port]),
-		() => remoteHmuxKnownHostTrust(binding.hostId, host.host, host.port),
+		remoteHmuxHostRequestKey([
+			binding.hostId,
+			host.host,
+			host.port,
+			host.sshConfigAlias ?? "",
+		]),
+		() => remoteHmuxKnownHostTrust(host),
 	);
 	const target = planRemoteHmuxCatalogTarget(hosts, binding.hostId, trust);
 	// The catalog is asked fresh every time: a pane that just created or

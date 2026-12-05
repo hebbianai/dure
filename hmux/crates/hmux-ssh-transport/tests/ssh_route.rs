@@ -193,8 +193,9 @@ impl Lab {
         };
         let endpoint = |alias: &str, host_name: &str, route: &str| {
             format!(
-                "Host {alias}\n HostName {host_name}\n Port {port}\n {route}\n",
+                "Host {alias}\n HostName {host_name}\n Port {port}\n User {user}\n {route}\n",
                 port = self.port,
+                user = current_username(),
             )
         };
         let config = [
@@ -208,6 +209,9 @@ impl Lab {
             endpoint("one-jump", "127.0.0.1", "ProxyJump jump"),
             endpoint("two-jumps", "127.0.0.1", "ProxyJump jump,jump"),
             endpoint("unknown-jump", "127.0.0.1", "ProxyJump stranger"),
+            // A wildcard block's HostName, Port and User, which only OpenSSH's
+            // own resolution applies to `db.lab`.
+            endpoint("*.lab", "127.0.0.1", "ProxyJump jump"),
             // Unroutable: only the command can reach it, by ignoring %h.
             endpoint(
                 "commanded",
@@ -238,8 +242,18 @@ impl Lab {
         self.logins()
     }
 
-    /// Runs `printf routed` on the endpoint `host_name`, reached through `alias`.
-    fn run(&self, alias: &str, host_name: &str) -> Result<String, String> {
+    /// Runs `printf routed` where `alias` goes. The Host is registered at an
+    /// address, port and account that are all wrong: only `ssh -G` names the
+    /// real ones.
+    fn run(&self, alias: &str) -> Result<String, String> {
+        self.run_with(
+            alias,
+            OpenSsh::new("ssh", self.path("config")),
+            COMMAND_TIMEOUT,
+        )
+    }
+
+    fn run_with(&self, alias: &str, openssh: OpenSsh, timeout: Duration) -> Result<String, String> {
         let fingerprint = Command::new("ssh-keygen")
             .arg("-lf")
             .arg(self.path("host_key.pub"))
@@ -253,23 +267,20 @@ impl Lab {
             .to_string();
         let mut config = SshExecConfig::new(
             SshEndpoint {
-                host: host_name.to_string(),
-                port: self.port,
+                host: "registered.invalid".to_string(),
+                port: 1,
             },
-            current_username(),
+            "registered-user",
             SshAuthentication::PrivateKey {
                 openssh_pem: std::fs::read_to_string(self.path("client_key")).unwrap(),
                 passphrase: None,
             },
             HostKeyPolicy::pinned([fingerprint]),
         );
-        config.route =
-            SshRoute::config_alias(alias, OpenSsh::new("ssh", self.path("config"))).unwrap();
+        config.route = SshRoute::config_alias(alias, openssh).unwrap();
         config.command = "printf routed".to_string();
-        let output = execute_bounded_over_ssh(config, COMMAND_TIMEOUT).map_err(|error| {
-            assert_eq!(error.code(), "hmux_ssh_unreachable", "{error}");
-            error.to_string()
-        })?;
+        let output =
+            execute_bounded_over_ssh(config, timeout).map_err(|error| error.to_string())?;
         assert_eq!(output.exit_status, 0);
         Ok(String::from_utf8(output.stdout).unwrap())
     }
@@ -285,14 +296,14 @@ impl Drop for Lab {
 #[test]
 fn an_alias_without_a_proxy_is_dialled_directly() {
     let lab = Lab::start();
-    assert_eq!(lab.run("direct", "127.0.0.1").unwrap(), "routed");
+    assert_eq!(lab.run("direct").unwrap(), "routed");
     assert_eq!(lab.await_logins(1), 1);
 }
 
 #[test]
 fn a_proxyjump_alias_is_reached_through_its_jump_host() {
     let lab = Lab::start();
-    assert_eq!(lab.run("one-jump", "127.0.0.1").unwrap(), "routed");
+    assert_eq!(lab.run("one-jump").unwrap(), "routed");
     // The jump host, then the endpoint over the jump's forwarded stream.
     assert_eq!(lab.await_logins(2), 2);
 }
@@ -300,21 +311,21 @@ fn a_proxyjump_alias_is_reached_through_its_jump_host() {
 #[test]
 fn every_hop_of_a_chained_proxyjump_is_taken() {
     let lab = Lab::start();
-    assert_eq!(lab.run("two-jumps", "127.0.0.1").unwrap(), "routed");
+    assert_eq!(lab.run("two-jumps").unwrap(), "routed");
     assert_eq!(lab.await_logins(3), 3);
 }
 
 #[test]
 fn a_proxycommand_alias_runs_its_command() {
     let lab = Lab::start();
-    assert_eq!(lab.run("commanded", "192.0.2.1").unwrap(), "routed");
+    assert_eq!(lab.run("commanded").unwrap(), "routed");
     assert_eq!(lab.await_logins(2), 2);
 }
 
 #[test]
 fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept_it() {
     let lab = Lab::start();
-    let error = lab.run("unknown-jump", "127.0.0.1").unwrap_err();
+    let error = lab.run("unknown-jump").unwrap_err();
     assert!(error.contains("ProxyJump stranger"), "{error}");
     assert!(error.contains("Host key verification failed"), "{error}");
     assert_eq!(lab.logins(), 0);
@@ -322,5 +333,41 @@ fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept
     assert!(
         !known_hosts.contains("stranger-trust"),
         "the hop's key was accepted on first use: {known_hosts}"
+    );
+}
+
+#[test]
+fn the_address_account_and_port_come_from_openssh_not_the_registration() {
+    let lab = Lab::start();
+    assert_eq!(lab.run("db.lab").unwrap(), "routed");
+    assert_eq!(lab.await_logins(2), 2);
+}
+
+#[test]
+fn resolving_an_alias_stops_at_the_callers_deadline() {
+    let lab = Lab::start();
+    // An `ssh` that never answers `-G`, like a `Match exec` that hangs.
+    let stalled = lab.path("stalled-ssh");
+    std::fs::write(&stalled, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&stalled, PermissionsExt::from_mode(0o700)).unwrap();
+    let (started, error) = loop {
+        let started = Instant::now();
+        let error = lab
+            .run_with(
+                "one-jump",
+                OpenSsh::new(&stalled, lab.path("config")),
+                Duration::from_secs(1),
+            )
+            .unwrap_err();
+        // A file just written can be briefly busy on Linux while another
+        // test's child still holds it from fork to exec.
+        if !error.contains("Text file busy") {
+            break (started, error);
+        }
+    };
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}: {error}",
+        started.elapsed()
     );
 }

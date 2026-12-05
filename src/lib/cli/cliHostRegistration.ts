@@ -1,6 +1,6 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
-import { BACKEND_FEATURES, backendSupports, sshConfigHosts } from "@/lib/ipc";
+import { sshConfigHosts } from "@/lib/ipc";
 import { sshConfigHostDraft } from "@/lib/ssh/sshConfigRegistration";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import {
@@ -15,8 +15,6 @@ const dependencies = {
 	isMainWindow: () => getCurrentWebviewWindow().label === "main",
 	claim: claimCliRequest,
 	scan: sshConfigHosts,
-	followsSshConfigRoutes: () =>
-		backendSupports(BACKEND_FEATURES.sshConfigAliasRoute),
 	registerConfig: registerSshConfigHostDurably,
 	create: createSshHostDurably,
 };
@@ -136,16 +134,6 @@ export async function handleCliHostRegistration(
 					{
 						code: "ssh_config_host_not_found",
 					},
-				);
-			}
-			// Where connections cannot follow the alias's route, they would go
-			// straight to a host the alias deliberately does not dial.
-			if (configured.proxy && !(await deps.followsSshConfigRoutes())) {
-				throw Object.assign(
-					new Error(
-						`SSH config alias ${alias} connects through ${configured.proxy}, which Dure does not follow on this platform yet; it would dial ${configured.hostName} directly. Register an address Dure can reach directly with --hostname and --port instead.`,
-					),
-					{ code: "ssh_config_route_unsupported" },
 				);
 			}
 			const draft = sshConfigHostDraft(configured, scan.defaultUser);

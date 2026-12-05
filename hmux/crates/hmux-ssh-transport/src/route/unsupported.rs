@@ -1,11 +1,77 @@
-//! Where no proxy stream can be made yet, a route never opens one: these types
-//! have no values, so the SSH client compiles unchanged and dials directly.
+//! Where no proxy can be started, because there is no Unix socket pair to
+//! hand it. An alias is still resolved by OpenSSH's own configuration, and
+//! a route through a proxy is refused rather than dialled directly. The stream
+//! types have no values, so the SSH client compiles unchanged.
 
+use super::resolve::Proxy;
+use super::{OpenSsh, route_error};
+use crate::error::SshTransportError;
+use crate::session::SshEndpoint;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+/// No profile: Dure starts no hop here, so `ssh -G` reads OpenSSH's own
+/// configuration.
+#[derive(Debug)]
+pub(super) struct Profile;
+
+impl Profile {
+    pub(super) fn write(_openssh: &OpenSsh) -> Result<Self, String> {
+        Ok(Self)
+    }
+
+    pub(super) fn arguments(&self) -> Vec<&OsStr> {
+        Vec::new()
+    }
+}
+
+/// A route through a proxy, which this platform refuses.
+#[derive(Debug)]
+pub(super) struct PendingProxy {
+    alias: String,
+    description: String,
+}
+
+impl PendingProxy {
+    pub(super) fn new(
+        proxy: Proxy,
+        alias: &str,
+        _endpoint: &SshEndpoint,
+        _user: &str,
+        _openssh: &OpenSsh,
+        _profile: Profile,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            alias: alias.to_string(),
+            description: proxy.description(),
+        })
+    }
+
+    pub(super) fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub(super) fn refusal(&self) -> Option<SshTransportError> {
+        Some(route_error(
+            &self.alias,
+            format!(
+                "it connects through {}, which Dure cannot follow on this platform yet; \
+                 register an address Dure can reach directly instead",
+                self.description
+            ),
+        ))
+    }
+
+    pub(super) fn start(self) -> Result<ProxyStream, SshTransportError> {
+        Err(self
+            .refusal()
+            .expect("a proxy on this platform is always refused"))
+    }
+}
 
 pub enum ProxyStream {}
 

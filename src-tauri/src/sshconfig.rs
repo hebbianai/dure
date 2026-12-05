@@ -34,12 +34,6 @@ pub struct SshConfigHost {
     pub port: Option<u16>,
     /// `IdentityFile` — `~`, `%d` 전개 완료된 절대경로.
     pub identity_file: Option<String>,
-    /// The directive (`ProxyJump` or `ProxyCommand`) that sends this alias
-    /// through another host or program. Connections follow it through
-    /// OpenSSH (`hmux_ssh_transport::SshRoute`) where the platform can; this
-    /// field is only what registration tells the user beforehand.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub proxy: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -101,16 +95,11 @@ fn scan(root: &Path, home: &Path, default_user: String, system: Option<&Path>) -
     let alias_inspection = inspection::inspect(&collected, user_complete && system_complete);
     // System files contribute alias evidence, without changing sidebar contents.
     let user_files = &collected[..user_file_count];
-    let wildcards: Vec<Block> = user_files
-        .iter()
-        .flat_map(|(_, text)| blocks(text))
-        .filter(|block| block.patterns.iter().any(|p| is_wildcard(p)))
-        .collect();
-    let defaults = wildcard_defaults(&wildcards, home);
+    let defaults = wildcard_defaults(user_files, home);
     let files = user_files
         .iter()
         .filter_map(|(path, text)| {
-            let hosts = hosts_in(text, home, &defaults, &wildcards);
+            let hosts = hosts_in(text, home, &defaults);
             if hosts.is_empty() {
                 return None;
             }
@@ -130,43 +119,26 @@ fn scan(root: &Path, home: &Path, default_user: String, system: Option<&Path>) -
 }
 
 /// 와일드카드 블록(`Host *`)에서 공통 기본값을 모은다 — 먼저 나온 값이 이긴다.
-fn wildcard_defaults(wildcards: &[Block], home: &Path) -> HashMap<String, String> {
+fn wildcard_defaults(files: &[(PathBuf, String)], home: &Path) -> HashMap<String, String> {
     let mut defaults: HashMap<String, String> = HashMap::new();
-    for block in wildcards {
-        for key in ["user", "port", "identityfile"] {
-            if let Some(value) = block.options.get(key) {
-                defaults
-                    .entry(key.to_string())
-                    .or_insert_with(|| normalize(key, value, home, ""));
+    for (_, text) in files {
+        for block in blocks(text) {
+            if !block.patterns.iter().any(|p| is_wildcard(p)) {
+                continue;
+            }
+            for key in ["user", "port", "identityfile"] {
+                if let Some(value) = block.options.get(key) {
+                    defaults
+                        .entry(key.to_string())
+                        .or_insert_with(|| normalize(key, value, home, ""));
+                }
             }
         }
     }
     defaults
 }
 
-/// The alias's own block decides first and matching wildcard blocks are the
-/// fallback, as for the other options. Unlike those defaults, a wildcard
-/// route counts only where its patterns match: a `Host *.corp` jump must not
-/// mark the jump host itself, or any other alias, as proxied.
-fn proxy_of(own: &Block, alias: &str, wildcards: &[Block]) -> Option<&'static str> {
-    let route = own.route.or_else(|| {
-        wildcards
-            .iter()
-            .filter(|block| block.applies_to(alias))
-            .find_map(|block| block.route)
-    });
-    match route {
-        Some(Route::Through(directive)) => Some(directive),
-        Some(Route::Direct) | None => None,
-    }
-}
-
-fn hosts_in(
-    text: &str,
-    home: &Path,
-    defaults: &HashMap<String, String>,
-    wildcards: &[Block],
-) -> Vec<SshConfigHost> {
+fn hosts_in(text: &str, home: &Path, defaults: &HashMap<String, String>) -> Vec<SshConfigHost> {
     let mut hosts: Vec<SshConfigHost> = Vec::new();
     let mut claimed: HashSet<String> = HashSet::new();
 
@@ -193,7 +165,6 @@ fn hosts_in(
                 user: option("user"),
                 port: option("port").and_then(|p| p.parse::<u16>().ok()),
                 identity_file: option("identityfile"),
-                proxy: proxy_of(&block, pattern, wildcards),
             });
         }
     }
@@ -204,53 +175,6 @@ struct Block {
     patterns: Vec<String>,
     /// 블록 안에서도 먼저 나온 값이 이긴다(ssh 동작).
     options: HashMap<String, String>,
-    /// The first `ProxyJump` or `ProxyCommand` line. ssh(1) lets whichever
-    /// comes first win over the other, so the two are one setting here.
-    route: Option<Route>,
-}
-
-impl Block {
-    /// Whether ssh(1) applies this block to `alias`: one pattern matches and
-    /// no negated pattern does. Host matching ignores case, like the aliases.
-    fn applies_to(&self, alias: &str) -> bool {
-        let alias = alias.to_ascii_lowercase();
-        let mut matched = false;
-        for pattern in &self.patterns {
-            let (negated, pattern) = match pattern.strip_prefix('!') {
-                Some(rest) => (true, rest),
-                None => (false, pattern.as_str()),
-            };
-            if glob_match(&pattern.to_ascii_lowercase(), &alias) {
-                if negated {
-                    return false;
-                }
-                matched = true;
-            }
-        }
-        matched
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Route {
-    /// `ProxyJump none` or `ProxyCommand none`.
-    Direct,
-    /// Through the named directive's jump host or command.
-    Through(&'static str),
-}
-
-fn route_of(keyword: &str, value: &str) -> Option<Route> {
-    let directive = match keyword {
-        "proxyjump" => "ProxyJump",
-        "proxycommand" => "ProxyCommand",
-        _ => return None,
-    };
-    let first = split_args(value).into_iter().next().unwrap_or_default();
-    Some(if first.eq_ignore_ascii_case("none") {
-        Route::Direct
-    } else {
-        Route::Through(directive)
-    })
 }
 
 fn blocks(text: &str) -> Vec<Block> {
@@ -268,7 +192,6 @@ fn blocks(text: &str) -> Vec<Block> {
                 blocks.push(Block {
                     patterns: split_args(&rest),
                     options: HashMap::new(),
-                    route: None,
                 });
             }
             "match" => skipping = true,
@@ -277,7 +200,6 @@ fn blocks(text: &str) -> Vec<Block> {
                     continue;
                 }
                 if let Some(block) = blocks.last_mut() {
-                    block.route = block.route.or_else(|| route_of(&keyword, &rest));
                     block.options.entry(keyword).or_insert_with(|| rest.clone());
                 }
             }
@@ -551,75 +473,6 @@ mod tests {
         assert_eq!(
             host.identity_file,
             Some(home.join(".ssh/my key").to_string_lossy().into_owned())
-        );
-    }
-
-    fn proxies(scan: &SshConfigScan) -> Vec<(&str, Option<&str>)> {
-        scan.files[0]
-            .hosts
-            .iter()
-            .map(|host| (host.alias.as_str(), host.proxy))
-            .collect()
-    }
-
-    #[test]
-    fn reports_the_proxy_directive_an_alias_routes_through() {
-        let home = temp_home("proxy-own");
-        let root = write(
-            &home.join(".ssh"),
-            "config",
-            "Host jumped\n  HostName 10.0.0.1\n  ProxyJump bastion\n\
-             \nHost commanded\n  ProxyCommand ssh -W %h:%p bastion\n\
-             \nHost opted-out\n  ProxyCommand none\n  ProxyJump bastion\n\
-             \nHost plain\n  HostName 10.0.0.2\n\
-             \nMatch host plain\n  ProxyJump bastion\n",
-        );
-
-        let scan = scan(&root, &home, "local".into(), None);
-
-        // The first of ProxyJump/ProxyCommand wins over the other, as in ssh(1),
-        // and Match blocks stay unevaluated.
-        assert_eq!(
-            proxies(&scan),
-            vec![
-                ("jumped", Some("ProxyJump")),
-                ("commanded", Some("ProxyCommand")),
-                ("opted-out", None),
-                ("plain", None),
-            ]
-        );
-        let json = serde_json::to_value(&scan.files[0].hosts).unwrap();
-        assert_eq!(json[0]["proxy"], "ProxyJump");
-        assert!(
-            json[3].get("proxy").is_none(),
-            "a direct alias carries no proxy"
-        );
-    }
-
-    #[test]
-    fn wildcard_proxies_apply_only_to_the_aliases_they_match() {
-        let home = temp_home("proxy-wildcard");
-        let root = write(
-            &home.join(".ssh"),
-            "config",
-            "Host bastion\n  HostName 192.0.2.1\n\
-             \nHost db.corp\n  HostName 10.0.0.5\n\
-             \nHost DIRECT.corp\n  ProxyJump none\n\
-             \nHost web.example\n  HostName 10.0.0.6\n\
-             \nHost *.CORP\n  ProxyJump bastion\n\
-             \nHost * !bastion !*.corp\n  ProxyCommand ssh -W %h:%p bastion\n",
-        );
-
-        let scan = scan(&root, &home, "local".into(), None);
-
-        assert_eq!(
-            proxies(&scan),
-            vec![
-                ("bastion", None),
-                ("db.corp", Some("ProxyJump")),
-                ("DIRECT.corp", None),
-                ("web.example", Some("ProxyCommand")),
-            ]
         );
     }
 
