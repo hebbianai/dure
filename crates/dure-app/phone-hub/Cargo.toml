@@ -21,6 +21,8 @@ dure-hub-protocol = { path = "../../dure-hub-protocol" }
 dure-provider-adapter = { path = "../provider-adapter" }
 dure-provider-hooks = { path = "../provider-hooks" }
 dure-provider-profile = { path = "../provider-profile", features = ["hub"] }
+# The device registry's writer lock, held between processes (`devices.rs`).
+fs2 = "0.4"
 getrandom = "0.4"
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }

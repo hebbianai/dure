@@ -17,11 +17,15 @@
 //! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
 
 use super::identity::{self, DeviceToken, IdentityError};
+use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 const DEVICES_FILE: &str = "hub-devices.json";
+
+/// Held, exclusively, for each load-modify-save of the device list.
+const WRITER_LOCK_FILE: &str = "hub-devices.lock";
 
 /// 이 형식의 판. 모르는 판은 읽지 않는다 — 잘못 읽으면 등록된 기기를 조용히
 /// 잃거나, 더 나쁘게는 취소한 기기를 되살린다.
@@ -47,9 +51,6 @@ pub struct PairedDevice {
 /// 기기 목록 파일과 그 위의 쓰기 직렬화.
 pub struct DeviceRegistry {
     path: PathBuf,
-    /// 두 등록이 겹쳐 하나가 다른 하나를 덮어쓰는 것을 막는다. 읽기는 잠그지
-    /// 않는다 — 읽기는 파일 하나를 통째로 읽으므로 반쯤 읽힌 상태가 없다.
-    write_lock: Mutex<()>,
 }
 
 impl DeviceRegistry {
@@ -63,7 +64,6 @@ impl DeviceRegistry {
     pub fn new(root: &Path) -> Self {
         Self {
             path: root.join(DEVICES_FILE),
-            write_lock: Mutex::new(()),
         }
     }
 
@@ -100,10 +100,7 @@ impl DeviceRegistry {
     /// 돌려주는 값에 토큰이 들어 있는 유일한 자리다 — 호출부는 이것을 QR 에
     /// 실어 보내고 버려야 한다. 다시 물어볼 방법은 없다(파일에만 남는다).
     pub fn register(&self, label: String) -> Result<DeviceToken, IdentityError> {
-        let guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let guard = self.writer()?;
         let mut devices = self.load()?;
         let minted = identity::mint_token(new_device_id()?, label)?;
         devices.push(minted.clone());
@@ -117,10 +114,7 @@ impl DeviceRegistry {
     /// 기기 하나를 지운다. 없던 기기면 `false` — 오류가 아니다. 취소 버튼을 두
     /// 번 누른 것은 실패가 아니다.
     pub fn revoke(&self, device_id: &str) -> Result<bool, IdentityError> {
-        let guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let guard = self.writer()?;
         let devices = self.load()?;
         let before = devices.len();
         let remaining: Vec<DeviceToken> = devices
@@ -142,10 +136,7 @@ impl DeviceRegistry {
         pairing_token: &str,
         subscription: Option<dure_hub_protocol::push::PushSubscription>,
     ) -> Result<(), IdentityError> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _guard = self.writer()?;
         let mut devices = self.load()?;
         let id = identity::authenticate(pairing_token, &devices)
             .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?
@@ -166,10 +157,7 @@ impl DeviceRegistry {
         device_id: &str,
         rejected: &dure_hub_protocol::push::PushSubscription,
     ) -> Result<(), IdentityError> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _guard = self.writer()?;
         let mut devices = self.load()?;
         if let Some(device) = devices
             .iter_mut()
@@ -181,6 +169,28 @@ impl DeviceRegistry {
             }
         }
         Ok(())
+    }
+
+    /// The writer lock, held until the returned file is dropped.
+    ///
+    /// Two writes overlapping must not leave one undone, least of all a
+    /// revoke: a writer that loaded the list before the revoke and saved after
+    /// it would bring the revoked device back. The lock is on a file, not in
+    /// memory, so it holds between processes too: the desktop app and a hub
+    /// hosted by the backend, or a host and the one it hands over to. Readers
+    /// take no lock: each reads the one file whole, and a write replaces it
+    /// atomically (`save`).
+    fn writer(&self) -> Result<std::fs::File, IdentityError> {
+        std::fs::create_dir_all(self.root())?;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.root().join(WRITER_LOCK_FILE))?;
+        lock.lock_exclusive()?;
+        Ok(lock)
     }
 
     fn save(&self, devices: &[DeviceToken]) -> Result<(), IdentityError> {
@@ -218,6 +228,80 @@ fn new_device_id() -> Result<String, IdentityError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CHILD_ROOT: &str = "DURE_TEST_DEVICE_WRITER_ROOT";
+    const CHILD_TOKEN: &str = "DURE_TEST_DEVICE_WRITER_TOKEN";
+    const CHILD_DEVICE: &str = "DURE_TEST_DEVICE_WRITER_DEVICE";
+
+    fn subscription() -> dure_hub_protocol::push::PushSubscription {
+        dure_hub_protocol::push::PushSubscription {
+            token: "ab".repeat(32).try_into().unwrap(),
+            environment: dure_hub_protocol::push::ApnsEnvironment::Sandbox,
+            preference: dure_hub_protocol::push::PushPreference::All,
+            language: dure_hub_protocol::push::PushLanguage::Ko,
+        }
+    }
+
+    /// The other process of the test below: a phone renewing its alerts and
+    /// the push service retiring them, as fast as it can, until its pairing
+    /// is revoked.
+    #[test]
+    #[ignore = "run by a_revoke_cannot_be_undone_by_a_push_write_in_another_process"]
+    fn push_writer_in_another_process() {
+        let (Some(root), Ok(token), Ok(device_id)) = (
+            std::env::var_os(CHILD_ROOT),
+            std::env::var(CHILD_TOKEN),
+            std::env::var(CHILD_DEVICE),
+        ) else {
+            return;
+        };
+        let registry = DeviceRegistry::new(Path::new(&root));
+        for _ in 0..10_000 {
+            if registry.set_push(&token, Some(subscription())).is_err() {
+                return;
+            }
+            registry.retire_push(&device_id, &subscription()).unwrap();
+        }
+        panic!("the device was never revoked");
+    }
+
+    /// A revoke interleaved with another process's `set_push` and
+    /// `retire_push` never brings the device back: the writer lock holds
+    /// between processes, as it must when the desktop app and the backend
+    /// both reach one registry, or one host hands it to the next.
+    #[test]
+    fn a_revoke_cannot_be_undone_by_a_push_write_in_another_process() {
+        for round in 0..20_u64 {
+            let root = tempfile::tempdir().unwrap();
+            let registry = DeviceRegistry::new(root.path());
+            let device = registry.register("phone".into()).unwrap();
+            let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "devices::tests::push_writer_in_another_process",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
+                .env(CHILD_ROOT, root.path())
+                .env(CHILD_TOKEN, &device.token)
+                .env(CHILD_DEVICE, &device.device_id)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5 + round % 7));
+
+            assert!(registry.revoke(&device.device_id).unwrap());
+            assert!(writer.wait().unwrap().success(), "round {round}");
+            assert!(
+                registry
+                    .load()
+                    .unwrap()
+                    .iter()
+                    .all(|paired| paired.device_id != device.device_id),
+                "round {round}: the revoked device came back"
+            );
+        }
+    }
 
     #[test]
     fn nothing_registered_is_an_empty_list_rather_than_an_error() {
