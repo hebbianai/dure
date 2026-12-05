@@ -26,34 +26,58 @@ fn owned(_: &fs::Metadata) -> bool {
     true
 }
 
+fn no_environment(_: &str) -> Option<OsString> {
+    None
+}
+
 #[test]
 fn default_roots_follow_each_provider_override_and_ignore_an_empty_one() {
     let home = Path::new("/home/person");
-    let defaults = ProviderStateRoots::resolve(home, None, None);
+    let defaults = TranscriptRoots::resolve(home, no_environment);
     assert_eq!(
-        defaults.claude_projects,
-        Path::new("/home/person/.claude/projects")
-    );
-    assert_eq!(
-        defaults.codex_sessions,
-        Path::new("/home/person/.codex/sessions")
+        defaults,
+        TranscriptRoots {
+            claude_projects: home.join(".claude/projects"),
+            codex_sessions: home.join(".codex/sessions"),
+            pi_sessions: home.join(".pi/agent/sessions"),
+        }
     );
 
-    let overridden = ProviderStateRoots::resolve(
+    let environment = |values: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            values
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        }
+    };
+    let overridden = TranscriptRoots::resolve(
         home,
-        Some(OsString::from("/state/claude")),
-        Some(OsString::from("/state/codex")),
+        environment(&[
+            ("CLAUDE_CONFIG_DIR", "/state/claude"),
+            ("CODEX_HOME", "/state/codex"),
+            ("PI_CODING_AGENT_DIR", "/state/pi"),
+        ]),
     );
     assert_eq!(
-        overridden.claude_projects,
-        Path::new("/state/claude/projects")
+        overridden,
+        TranscriptRoots {
+            claude_projects: Path::new("/state/claude/projects").into(),
+            codex_sessions: Path::new("/state/codex/sessions").into(),
+            pi_sessions: Path::new("/state/pi/sessions").into(),
+        }
     );
-    assert_eq!(
-        overridden.codex_sessions,
-        Path::new("/state/codex/sessions")
+    // Pi's own sessions directory outranks its agent directory.
+    let sessions = TranscriptRoots::resolve(
+        home,
+        environment(&[
+            ("PI_CODING_AGENT_DIR", "/state/pi"),
+            ("PI_CODING_AGENT_SESSION_DIR", "/state/pi-sessions"),
+        ]),
     );
+    assert_eq!(sessions.pi_sessions, Path::new("/state/pi-sessions"));
 
-    let empty = ProviderStateRoots::resolve(home, Some(OsString::new()), Some(OsString::new()));
+    let empty = TranscriptRoots::resolve(home, |_| Some(OsString::new()));
     assert_eq!(empty, defaults);
 }
 
@@ -116,7 +140,7 @@ fn account_profiles_need_an_owned_real_account_root() {
 #[test]
 fn the_newest_copy_across_the_default_root_and_profiles_is_read() {
     let home = tempfile::tempdir().unwrap();
-    let roots = ProviderStateRoots::resolve(home.path(), None, None);
+    let roots = TranscriptRoots::resolve(home.path(), no_environment);
     let profile = home.path().join(".dure/accounts/claude-work");
     write_at(
         &roots.claude_projects.join("-project/conversation-1.jsonl"),
@@ -149,7 +173,7 @@ fn the_newest_copy_across_the_default_root_and_profiles_is_read() {
 #[test]
 fn a_codex_rollout_is_found_in_a_profile_and_its_archive() {
     let home = tempfile::tempdir().unwrap();
-    let roots = ProviderStateRoots::resolve(home.path(), None, None);
+    let roots = TranscriptRoots::resolve(home.path(), no_environment);
     let profile = home.path().join(".dure/accounts/codex-work");
     let id = "019a0000-0000-7000-8000-000000000001";
     let rollout = |text: &str| {
@@ -183,7 +207,7 @@ fn a_codex_rollout_is_found_in_a_profile_and_its_archive() {
 #[test]
 fn a_conversation_nobody_holds_is_not_found_and_an_unsafe_id_is_refused() {
     let home = tempfile::tempdir().unwrap();
-    let roots = ProviderStateRoots::resolve(home.path(), None, None);
+    let roots = TranscriptRoots::resolve(home.path(), no_environment);
     assert_eq!(
         read_newest(&roots, &[], "claude", "absent").unwrap_err(),
         "provider conversation was not found"
@@ -196,4 +220,43 @@ fn a_conversation_nobody_holds_is_not_found_and_an_unsafe_id_is_refused() {
         read_newest(&roots, &[], "gemini", "conversation").unwrap_err(),
         "provider transcript export is unsupported"
     );
+}
+
+#[test]
+fn a_pi_session_is_read_where_pi_keeps_it_and_never_in_a_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let roots = TranscriptRoots::resolve(home.path(), no_environment);
+    let id = "01a08472-815b-781e-b56a-89b2a12f7771";
+    let session = |text: &str| {
+        [
+            serde_json::json!({"type": "session", "version": 3, "id": id, "cwd": "/repo"}),
+            serde_json::json!({"type": "message", "id": "u1", "parentId": null,
+                "message": {"role": "user", "content": [{"type": "text", "text": text}]}}),
+        ]
+        .map(|record| format!("{record}\n"))
+        .concat()
+    };
+    let profile = home.path().join(".dure/accounts/pi-work");
+    write_at(
+        &profile.join(format!(
+            "sessions/--repo--/2026-11-27T00-00-00-000Z_{id}.jsonl"
+        )),
+        &session("in a profile"),
+        2_000,
+    );
+    assert_eq!(
+        newest_conversation_file(&roots, std::slice::from_ref(&profile), "pi", id).unwrap_err(),
+        "provider conversation was not found"
+    );
+
+    let path = roots
+        .pi_sessions
+        .join(format!("--repo--/2026-11-27T00-00-00-000Z_{id}.jsonl"));
+    write_at(&path, &session("where Pi keeps it"), 1_000);
+    assert_eq!(
+        newest_conversation_file(&roots, std::slice::from_ref(&profile), "pi", id).unwrap(),
+        fs::canonicalize(&path).unwrap()
+    );
+    let read = read_newest(&roots, &[profile], "pi", id).unwrap();
+    assert_eq!(read.entries[0].text, "where Pi keeps it");
 }

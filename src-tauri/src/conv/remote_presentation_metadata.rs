@@ -7,8 +7,9 @@
 //! crosses the SSH boundary — the same shape `remote_list_command` uses for
 //! the conversation picker.
 
-use super::safe_conversation_id;
+use super::remote_provider_rules::with_provider_rules;
 use crate::shell_words;
+use dure_provider_profile::transcript::safe_id;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_REMOTE_TARGETS: usize = 128;
@@ -50,6 +51,7 @@ const REMOTE_METADATA_SCRIPT: &str = r##"import json,os,re,sys,urllib.parse
 home=os.path.expanduser("~")
 WINDOW=1024*1024; PROMPT_WINDOW=8*1024*1024; INDEX_WINDOW=8*1024*1024
 safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
+CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__; CLAUDE_CONTEXT_PREFIXES=__CLAUDE_CONTEXT_PREFIXES__
 def user_text(value):
   message=value.get("message")
   content=message.get("content") if isinstance(message,dict) else None
@@ -61,11 +63,11 @@ def user_text(value):
 def codex_content_text(value):
   if isinstance(value,str): return value if value.strip() else None
   if isinstance(value,list):
-    joined="".join(part["text"] for part in value if isinstance(part,dict) and part.get("type") in ("input_text","text") and isinstance(part.get("text"),str))
+    joined="".join(part["text"] for part in value if isinstance(part,dict) and part.get("type") in CODEX_TEXT_PARTS and isinstance(part.get("text"),str))
     return joined if joined.strip() else None
   return None
-def codex_context_injection(text):
-  return text.lstrip().startswith(("# AGENTS.md instructions for ","<environment_context>","<INSTRUCTIONS>","<permissions instructions>","<collaboration_mode>","<apps_instructions>","<plugins_instructions>","<skills_instructions>"))
+def context_injection(text,prefixes):
+  return text.lstrip().startswith(prefixes)
 def codex_user_text(value):
   payload=value.get("payload",value)
   if not isinstance(payload,dict): return None
@@ -79,10 +81,10 @@ def activity_timestamp(provider,value):
   if not isinstance(kind,str): return None
   if provider=="codex":
     found=codex_user_text(value)
-    if found is not None and codex_context_injection(found): return None
+    if found is not None and context_injection(found,CODEX_CONTEXT_PREFIXES): return None
   elif provider=="claude" and kind=="user":
     found=user_text(value)
-    if found is not None and (codex_context_injection(found) or found.lstrip().startswith("Caveat:")): return None
+    if found is not None and context_injection(found,CLAUDE_CONTEXT_PREFIXES): return None
   if provider=="claude": meaningful=kind in ("user","assistant") and value.get("isMeta") is not True
   elif provider=="codex":
     payload=value.get("payload")
@@ -205,7 +207,7 @@ sys.stdout.buffer.write(json.dumps(out,ensure_ascii=False).encode("utf-8"))
 pub(crate) fn remote_read_command() -> String {
     format!(
         "python3 -c {} 2>/dev/null || echo '[]'",
-        shell_words::quote(REMOTE_METADATA_SCRIPT)
+        shell_words::quote(&with_provider_rules(REMOTE_METADATA_SCRIPT))
     )
 }
 
@@ -220,7 +222,7 @@ pub(crate) fn remote_read_request(targets: &[Option<RemoteTarget>]) -> Result<St
         .map(|target| {
             target.as_ref().filter(|target| {
                 matches!(target.provider.as_str(), "codex" | "claude")
-                    && safe_conversation_id(&target.conversation_id)
+                    && safe_id(&target.conversation_id)
             })
         })
         .collect::<Vec<_>>();
@@ -485,6 +487,97 @@ mod tests {
         // A rollout outside the provider's session roots is never read.
         assert_eq!(observed[1].as_ref().unwrap(), &absent());
         assert_eq!(observed[2].as_ref().unwrap(), &absent());
+    }
+
+    /// The same transcripts read the same here and on the host: the context
+    /// a provider wrote after the person's last message is neither activity
+    /// nor a prompt, on either side.
+    #[tokio::test]
+    async fn local_and_remote_readers_agree_on_every_provider_context_prefix() {
+        use dure_provider_profile::transcript::context_injection_prefixes;
+        use serde_json::json;
+        use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+        let home = tempfile::tempdir().unwrap();
+        let cwd = "/srv/repo";
+        let user = |at: &str, text: &str| json!({"type": "user", "timestamp": at, "message": {"content": text}});
+        let claude = home
+            .path()
+            .join(".claude/projects")
+            .join(super::super::encode_cwd(cwd))
+            .join("thread.jsonl");
+        fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        let records = [
+            user("2026-09-11T00:00:00Z", "Fix the menu"),
+            json!({"type": "assistant", "timestamp": "2026-09-11T00:01:00Z", "message": {"content": "Done"}}),
+        ]
+        .into_iter()
+        .chain(context_injection_prefixes("claude").map(|prefix| {
+            user("2026-09-11T00:02:00Z", &format!("{prefix} written by Claude Code"))
+        }));
+        fs::write(
+            &claude,
+            records
+                .map(|record| format!("{record}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+
+        let root = home.path().join(".codex");
+        let rollout = root.join("sessions/2026/09/11/rollout-target.jsonl");
+        fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+        let records = [
+            json!({"type": "session_meta", "payload": {"id": "target"}}),
+            json!({"type": "response_item", "timestamp": "2026-09-11T00:00:00Z", "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "Fix "}, {"type": "output_text", "text": "the "}, {"type": "text", "text": "menu"}]}}),
+            json!({"type": "event_msg", "timestamp": "2026-09-11T00:01:00Z", "payload": {"type": "agent_message", "message": "Done"}}),
+        ]
+        .into_iter()
+        .chain(context_injection_prefixes("codex").map(|prefix| {
+            json!({"type": "response_item", "timestamp": "2026-09-11T00:02:00Z", "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": format!("{prefix} written by Codex")}]}})
+        }));
+        fs::write(
+            &rollout,
+            records
+                .map(|record| format!("{record}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(root.join("state_5.sqlite"))
+            .create_if_missing(true);
+        let mut db = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO threads VALUES ('target', ?)")
+            .bind(rollout.to_string_lossy().as_ref())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        for (provider, id) in [("claude", "thread"), ("codex", "target")] {
+            let profile = home.path().join(format!(".{provider}"));
+            let local =
+                super::super::presentation_metadata::read(provider, id, cwd, Some(&profile), None)
+                    .await
+                    .unwrap();
+            let remote = run(home.path(), &[target(provider, id, cwd, None)])
+                .pop()
+                .flatten()
+                .unwrap();
+            assert_eq!(
+                remote.activity_at.as_deref(),
+                Some("2026-09-11T00:01:00Z"),
+                "{provider}"
+            );
+            assert_eq!(remote.recent_prompts, ["Fix the menu"], "{provider}");
+            let mut remote = serde_json::to_value(remote).unwrap();
+            remote.as_object_mut().unwrap().remove("observed");
+            assert_eq!(serde_json::to_value(local).unwrap(), remote, "{provider}");
+        }
     }
 
     #[test]
