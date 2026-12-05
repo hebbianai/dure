@@ -263,8 +263,26 @@
 }
 
 .chat__background-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
   list-style: none;
+}
+
+.chat__background-chevron {
+  transition: transform 150ms ease;
+}
+
+.chat__background[open] .chat__background-chevron {
+  transform: rotate(90deg);
+}
+
+.chat__background-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat__background-summary::-webkit-details-marker {
@@ -272,8 +290,11 @@
 }
 
 .chat__background-rows {
-  /* About eight rows; more scroll here, so the composer stays on screen. */
-  max-height: 160px;
+  /* The open line takes at most about 40% of what the screen shows (the
+     keyboard's share left out): its own summary line, padding and this
+     margin are the 34px. More rows scroll here, so the conversation's
+     latest line stays in view above it. */
+  max-height: calc(var(--app-viewport-height, 100dvh) * 0.4 - 34px);
   overflow-y: auto;
   margin: 6px 0 0;
   padding: 0;
@@ -287,10 +308,21 @@
 .chat__background-row {
   --agent-status-dot-size: 6px;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto minmax(88px, auto);
+  /* The mark column is the summary's chevron's width, so the rows' words
+     start under the summary's. */
+  grid-template-columns: 12px minmax(0, 1fr) auto minmax(88px, auto);
   align-items: center;
   gap: 8px;
   padding: 2px 0;
+}
+
+.chat__background-row > .agent-status-dot {
+  justify-self: center;
+}
+
+/* "N more" starts where the rows' words do. */
+.chat__background-more {
+  padding: 2px 0 2px 20px;
 }
 
 .chat__background-label {

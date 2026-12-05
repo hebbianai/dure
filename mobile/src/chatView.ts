@@ -41,6 +41,7 @@ import "./chatView.css";
 import { type AgentApprovalChoice, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
 import {
   type ApprovalAnswer,
@@ -86,7 +87,7 @@ import {
   saveReturnedDraft,
   settleDelivery,
 } from "./chatQueue";
-import { agentDot, element, loader } from "./dom";
+import { agentDot, element, glyph, loader } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type {
@@ -359,11 +360,14 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approval.hidden = true;
 
   // The agent's subagents, workflows, shells and monitors: one line,
-  // collapsed, over what runs and what ended beside it.
+  // collapsed, over what runs and what ended beside it. Its chevron says it
+  // folds, as the desktop's fold does, and stands on the rows' mark column.
   const background = element("details", "chat__background");
   background.hidden = true;
   background.setAttribute("aria-label", t("chat.backgroundWork.label"));
   const backgroundSummary = element("summary", "chat__background-summary");
+  const backgroundSummaryText = element("span", "chat__background-summary-text");
+  backgroundSummary.append(glyph(iconChevronRight, 12, "chat__background-chevron"), backgroundSummaryText);
   const backgroundRows = element("ul", "chat__background-rows");
   background.append(backgroundSummary, backgroundRows);
   const frame = createChatFrame({
@@ -372,6 +376,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
     refresh: () => void refresh(true),
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  // Opening the rows takes room from the conversation; one that follows its
+  // end keeps its latest line in view.
+  background.addEventListener("toggle", () => followEnd());
   input.placeholder = t("chat.composer.placeholder");
 
   const readiness = () => agentReadiness(runtime);
@@ -626,7 +633,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     if (drawn === backgroundDrawn) return;
     backgroundDrawn = drawn;
     background.hidden = view === null;
-    backgroundSummary.textContent = view?.summary ?? "";
+    backgroundSummaryText.textContent = view?.summary ?? "";
     backgroundRows.replaceChildren(
       ...(view?.rows ?? []).map((row) => {
         const item = element("li", "chat__background-row");

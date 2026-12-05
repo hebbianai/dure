@@ -961,6 +961,8 @@ describe("background work line", () => {
     expect(backgroundWork).toHaveBeenCalled();
     expect(line?.hidden).toBe(false);
     expect(line?.open).toBe(false);
+    // A chevron says the line folds, as on the desktop.
+    expect(line?.querySelector("summary .chat__background-chevron")).not.toBeNull();
     expect(line?.querySelector("summary")?.textContent).toBe(
       [t("chat.backgroundWork.running", { n: 1 }), t("chat.backgroundWork.failed", { n: 1 })].join(
         " · ",
