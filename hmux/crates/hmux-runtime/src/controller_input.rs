@@ -19,14 +19,15 @@ const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
     (b"\x1b", DraftFold::InterruptRequest),
     (b"\x1b[Z", DraftFold::NonInsertingKey),
     // Left and Home move the cursor into the line, in normal and application
-    // cursor-key mode; Right and End leave a cursor at its end where it is.
+    // cursor-key mode; Right and End leave a cursor at its end where it is,
+    // though Right may accept a suggestion a line editor shows after it.
     (b"\x1b[D", LEFT_OR_HOME),
     (b"\x1bOD", LEFT_OR_HOME),
     (b"\x1b[H", LEFT_OR_HOME),
     (b"\x1bOH", LEFT_OR_HOME),
     (b"\x1b[1~", LEFT_OR_HOME),
-    (b"\x1b[C", DraftFold::NonInsertingKey),
-    (b"\x1bOC", DraftFold::NonInsertingKey),
+    (b"\x1b[C", DraftFold::MayAcceptSuggestion),
+    (b"\x1bOC", DraftFold::MayAcceptSuggestion),
     (b"\x1b[F", DraftFold::NonInsertingKey),
     (b"\x1bOF", DraftFold::NonInsertingKey),
     (b"\x1b[4~", DraftFold::NonInsertingKey),
@@ -334,6 +335,9 @@ pub(crate) fn fold_written_input_prefix(
                 DraftFold::Edit(edit) => host.record_controller_draft_edit(fence, edit, read),
                 DraftFold::InterruptRequest => host.record_controller_interrupt_request(fence),
                 DraftFold::NonInsertingKey => host.record_controller_non_inserting_key(fence),
+                DraftFold::MayAcceptSuggestion => {
+                    host.record_controller_suggestion_key(fence, read)
+                }
                 DraftFold::Bytes | DraftFold::WriteOnly => {
                     host.record_controller_write(fence)?;
                     Ok(None)

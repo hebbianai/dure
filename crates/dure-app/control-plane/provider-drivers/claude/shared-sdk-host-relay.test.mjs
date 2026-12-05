@@ -12,6 +12,7 @@ import {
 	installClaudeRuntimeArtifact,
 } from "./claude-runtime-artifact.mjs";
 import { connectSharedClaudeSdkHost } from "./shared-sdk-host-client.mjs";
+import { loadPinnedClaudeSdk } from "./sdk-runtime.mjs";
 
 const relayBinary = process.env.DURE_CLAUDE_PROCESS_RELAY_BIN;
 const driverDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +26,9 @@ const fakeAgentSdkClaudeSource = path.join(
 	"fake-claude-agent-sdk-cli.mjs",
 );
 const timeoutMilliseconds = 10_000;
+// The fixture CLI stands in for the pinned runtime and reports its versions.
+const { claudeCodeVersion: CLAUDE_CODE_VERSION, sdkVersion: SDK_VERSION } =
+	await loadPinnedClaudeSdk();
 
 function delay(milliseconds) {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -104,9 +108,9 @@ async function startHost(generation, retiredIdentities = [], entrypoint = hostFi
 	if (entrypoint === productionHostEntrypoint) {
 		const runtimeRoot = path.join(root, "claude-runtime");
 		await installClaudeRuntimeArtifact({
-			claudeCodeVersion: "2.1.234",
+			claudeCodeVersion: CLAUDE_CODE_VERSION,
 			runtimeRoot,
-			sdkVersion: "0.3.234",
+			sdkVersion: SDK_VERSION,
 			sourceExecutable: fakeAgentSdkClaudeSource,
 			target: claudeRuntimeTarget(),
 		});
@@ -136,15 +140,11 @@ async function startHost(generation, retiredIdentities = [], entrypoint = hostFi
 		if (!marker || !fs.existsSync(endpoint)) return undefined;
 		return marker;
 	});
-	assert.equal(initialMarker.sdk.sdkVersion, "0.3.234");
-	assert.equal(initialMarker.sdk.claudeCodeVersion, "2.1.234");
+	assert.equal(initialMarker.sdk.sdkVersion, SDK_VERSION);
+	assert.equal(initialMarker.sdk.claudeCodeVersion, CLAUDE_CODE_VERSION);
 	assert.equal(initialMarker.sdk.nativePackagePresent, false);
-	if (entrypoint === productionHostEntrypoint) {
-		assert.equal(initialMarker.runtime.claudeCodeVersion, "2.1.234");
-		assert.equal(initialMarker.runtime.sdkVersion, "0.3.234");
-	} else {
-		assert.equal(initialMarker.runtime, null);
-	}
+	// The runtime is provisioned at the first bind, after the ready marker.
+	assert.equal(initialMarker.runtime, null);
 	return {
 		capability,
 		child,
@@ -190,7 +190,7 @@ async function sampleHost(host, previousSequence = 0) {
 async function startRelay(
 	index,
 	generation,
-	{ agentSdk = false, claudeCodeVersion = "2.1.234" } = {},
+	{ agentSdk = false, claudeCodeVersion = CLAUDE_CODE_VERSION } = {},
 ) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-shared-host-relay-"));
 	fs.chmodSync(root, 0o700);
@@ -293,7 +293,9 @@ test(
 				[
 					"initialized",
 					"user_message_accepted",
+					"provider_user_message",
 					"provider_session_initialized",
+					"provider_commands",
 					"assistant_delta",
 					"assistant_message_completed",
 					"provider_turn_result",

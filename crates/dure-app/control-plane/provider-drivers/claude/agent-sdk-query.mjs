@@ -25,7 +25,15 @@ const MAX_CANONICAL_STREAM_TEXT_BYTES = 256 * 1024;
 const MAX_STREAM_DELTA_BYTES = 2 * 1024 * 1024;
 const MAX_TRACE_CONTEXT_BYTES = 4 * 1024;
 const SDK_ENTRYPOINT = "sdk-ts";
-const SDK_ADDED_ENVIRONMENT_KEYS = new Set(["TRACEPARENT", "TRACESTATE"]);
+// What the pinned SDK adds to the Claude process environment on its own:
+// trace context (any bounded value) and its fixed runtime flags (exact value).
+const SDK_ADDED_ENVIRONMENT = new Map([
+	["TRACEPARENT", null],
+	["TRACESTATE", null],
+	["BUN_ENABLE_CRASH_REPORTING", "0"],
+	["CLAUDE_CODE_SDK_READS_SESSION_STATE", "1"],
+	["CLAUDE_CODE_SDK_READS_STARTUP_MARKS", "1"],
+]);
 const SAFE_OPERATION_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const MAX_PROVIDER_COMMANDS = 96;
 const MAX_COMMAND_ALIASES = 4;
@@ -452,7 +460,11 @@ function validateLaunchEnvironment(value, expected) {
 	}
 	for (const [key, entry] of Object.entries(value)) {
 		const addedBySdk = !Object.hasOwn(expected, key);
-		if (addedBySdk && !SDK_ADDED_ENVIRONMENT_KEYS.has(key)) {
+		const sdkValue = SDK_ADDED_ENVIRONMENT.get(key);
+		if (
+			addedBySdk &&
+			(sdkValue === undefined || (sdkValue !== null && entry !== sdkValue))
+		) {
 			throw adapterError("spawn_environment_mismatch");
 		}
 		if (
