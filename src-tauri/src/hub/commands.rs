@@ -91,7 +91,7 @@ fn agent_chats(
 /// network and the relay: the local sessions, the gateway, and each request
 /// the screen answers through its own round trip table.
 fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServices, String> {
-    Ok(HubServices::with_gateway(
+    let services = HubServices::with_gateway(
         Arc::new(super::desktop_host::local_sessions(
             Arc::clone(&state.layout),
             THIS_BOX_ID.to_string(),
@@ -110,7 +110,12 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .switching_accounts(screen::round_trip(app, &state.pending_account))
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_conversations(Arc::new(super::desktop_host::local_conversations()))
-    .serving_agent_chats(agent_chats(app, state)))
+    .serving_agent_chats(agent_chats(app, state))
+    .registering_push_with(Arc::new(super::desktop_host::push_service()));
+    Ok(match dirs::home_dir() {
+        Some(home) => services.browsing_folders_in(home),
+        None => services,
+    })
 }
 
 impl HubState {
@@ -1273,7 +1278,13 @@ pub async fn hub_push_agent_notification(
     provider: Option<String>,
 ) -> Result<(), String> {
     let registry = state.registry(&app)?;
-    super::push::send_agent_notification(&registry, event, provider.as_deref()).await
+    super::push::send_agent_notification(
+        &registry,
+        &super::desktop_host::push_service(),
+        event,
+        provider.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]

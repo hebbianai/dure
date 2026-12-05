@@ -111,6 +111,11 @@ pub(super) struct ServedHub<'a> {
     /// The side that reads and drives a chat-owned agent's conversation.
     pub agent_chats: Option<&'a dyn super::agent_chat::AgentChatSink>,
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
+    /// The home a phone browses and launches agents in. None opens no folder.
+    pub home: Option<&'a std::path::Path>,
+    /// Where a phone's push subscription is registered. None: this computer
+    /// has no push service.
+    pub push: Option<&'a super::push::PushService>,
 }
 
 impl ServedHub<'_> {
@@ -149,6 +154,10 @@ pub(super) struct HubServices {
     /// The side that reads and drives a chat-owned agent's conversation.
     pub agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     pub terminal_widths: Option<Arc<TerminalWidths>>,
+    /// The home a phone browses and launches agents in.
+    pub home: Option<PathBuf>,
+    /// Where a phone's push subscription is registered.
+    pub push: Option<Arc<super::push::PushService>>,
 }
 
 impl HubServices {
@@ -179,6 +188,8 @@ impl HubServices {
             conversations: None,
             agent_chats: None,
             terminal_widths: None,
+            home: None,
+            push: None,
         }
     }
 
@@ -204,7 +215,23 @@ impl HubServices {
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
+            home: self.home.as_deref(),
+            push: self.push.as_deref(),
         }
+    }
+
+    /// Register phones' push subscriptions with `push`.
+    #[must_use]
+    pub(super) fn registering_push_with(mut self, push: Arc<super::push::PushService>) -> Self {
+        self.push = Some(push);
+        self
+    }
+
+    /// Let phones browse, create and launch agents in folders inside `home`.
+    #[must_use]
+    pub(super) fn browsing_folders_in(mut self, home: PathBuf) -> Self {
+        self.home = Some(home);
+        self
     }
 
     /// 에이전트를 띄워 줄 쪽과, 화면이 내려보낸 자리 목록을 붙인다.

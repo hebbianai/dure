@@ -59,7 +59,7 @@ pub(super) fn serve(
         HubRequest::UpdatePushSubscriptionV1 { subscription } => write_frame(
             &mut tls,
             frame::encode(
-                &push::answer_subscription(registry, &device.token, subscription),
+                &push::answer_subscription(registry, hub.push, &device.token, subscription),
                 dure_hub_protocol::push::MAX_RESULT_BYTES,
             ),
             "the push subscription result",
@@ -78,12 +78,17 @@ pub(super) fn serve(
         // Folders and launches
         HubRequest::BrowseFolder { path } => write_frame(
             &mut tls,
-            dure_hub_protocol::folder_browser::encode(&folder_browser::browse(path.as_deref())),
+            dure_hub_protocol::folder_browser::encode(&folder_browser::browse(
+                hub.home,
+                path.as_deref(),
+            )),
             "the folder list",
         ),
         HubRequest::CreateFolder { parent, name } => write_frame(
             &mut tls,
-            dure_hub_protocol::folder_browser::encode(&folder_browser::create(&parent, &name)),
+            dure_hub_protocol::folder_browser::encode(&folder_browser::create(
+                hub.home, &parent, &name,
+            )),
             "the folder creation result",
         ),
         // 화면이 내려보낸 그대로. 여기서 폴더를 세지 않는 이유는 `launch_offer.rs`
@@ -124,7 +129,7 @@ pub(super) fn serve(
             action_id,
             use_worktree,
             branch,
-        } => match folder_browser::resolve(&folder_path) {
+        } => match folder_browser::resolve(hub.home, &folder_path) {
             Ok(folder_path) => launch(
                 &mut tls,
                 hub,

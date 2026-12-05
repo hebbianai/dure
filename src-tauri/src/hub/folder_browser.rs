@@ -1,35 +1,35 @@
 //! OS adapter exposing local hub directories to a paired phone.
+//!
+//! A phone browses, creates and launches in folders inside one home, which
+//! the hub's host names (`HubServices::browsing_folders_in`): a hub that was
+//! given none opens no folder.
 
 use dure_hub_protocol::folder_browser::{FolderEntry, HubFolderBrowserResult};
 use std::path::{Component, Path, PathBuf};
 
-pub fn browse(path: Option<&str>) -> HubFolderBrowserResult {
-    let Some(home) = dirs::home_dir() else {
-        return HubFolderBrowserResult::refused(
-            "Could not find the home directory",
-            "folder_unavailable",
-        );
+const NO_HOME: &str = "Could not find the home directory";
+
+pub fn browse(home: Option<&Path>, path: Option<&str>) -> HubFolderBrowserResult {
+    let Some(home) = home else {
+        return HubFolderBrowserResult::refused(NO_HOME, "folder_unavailable");
     };
-    match open_directory(&home, path.map_or_else(|| home.clone(), PathBuf::from)) {
+    match open_directory(home, path.map_or_else(|| home.to_path_buf(), PathBuf::from)) {
         Ok((path, entries)) => HubFolderBrowserResult::opened(path, entries),
         Err(detail) => HubFolderBrowserResult::refused(detail, "folder_unavailable"),
     }
 }
 
-pub fn create(parent: &str, name: &str) -> HubFolderBrowserResult {
-    let Some(home) = dirs::home_dir() else {
-        return HubFolderBrowserResult::refused(
-            "Could not find the home directory",
-            "folder_unavailable",
-        );
+pub fn create(home: Option<&Path>, parent: &str, name: &str) -> HubFolderBrowserResult {
+    let Some(home) = home else {
+        return HubFolderBrowserResult::refused(NO_HOME, "folder_unavailable");
     };
-    create_inside(&home, parent, name)
+    create_inside(home, parent, name)
 }
 
 /// Resolve one phone-supplied launch folder inside this account's home.
-pub fn resolve(path: &str) -> Result<String, String> {
-    let home = dirs::home_dir().ok_or_else(|| "Could not find the home directory".to_string())?;
-    resolve_inside(&home, path).map(|path| path.to_string_lossy().into_owned())
+pub fn resolve(home: Option<&Path>, path: &str) -> Result<String, String> {
+    let home = home.ok_or_else(|| NO_HOME.to_string())?;
+    resolve_inside(home, path).map(|path| path.to_string_lossy().into_owned())
 }
 
 fn create_inside(home: &Path, parent: &str, name: &str) -> HubFolderBrowserResult {

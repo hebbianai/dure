@@ -1,12 +1,20 @@
 //! Paired-device delivery. The notification service alone owns APNs credentials
 //! and deduplication; the existing registry owns consent and token replacement.
+//!
+//! Which service, and the HTTP client that reaches it, are the host's: a hub
+//! is given a [`PushService`], and decides here what to sign, whom to send to
+//! and what an answer means.
 use super::identity;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use dure_hub_protocol::push::{
     PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
 
 const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
@@ -82,13 +90,77 @@ struct PushMessage<'a> {
     subscription: &'a PushSubscription,
 }
 
+/// One request signed by this hub's certificate, as the service reads it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SignedRequest {
+pub struct SignedRequest {
     certificate: String,
     message: String,
     signature: String,
 }
+
+/// Why a request did not reach the push service.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PushHttpFailure {
+    /// The host could not make its HTTP client.
+    NoClient,
+    /// The service did not answer.
+    Unreachable,
+}
+
+/// The answer's status, or why there was none.
+pub type PushHttpAnswer = Result<u16, PushHttpFailure>;
+
+/// The HTTP client a hub's signed requests go out through. It posts the
+/// request as JSON, follows no redirect and gives up after the host's
+/// timeout.
+pub trait PushHttp: Send + Sync {
+    /// Post from a thread that may block.
+    fn post_blocking(&self, url: &Url, request: &SignedRequest) -> PushHttpAnswer;
+
+    /// Post from an async runtime.
+    fn post<'a>(
+        &'a self,
+        url: &'a Url,
+        request: &'a SignedRequest,
+    ) -> Pin<Box<dyn Future<Output = PushHttpAnswer> + Send + 'a>>;
+}
+
+/// The push service a hub's host configured, and the client that reaches it.
+pub struct PushService {
+    /// The service's base URL as configured. None when this computer has no
+    /// push service.
+    endpoint: Option<String>,
+    http: Arc<dyn PushHttp>,
+}
+
+impl PushService {
+    pub fn new(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
+        Self { endpoint, http }
+    }
+
+    fn endpoint(&self) -> Result<Url, String> {
+        let endpoint = self
+            .endpoint
+            .as_deref()
+            .ok_or("This computer has no configured push service")?;
+        let url = Url::parse(endpoint).map_err(|_| "Invalid push service endpoint")?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(
+                "The push service requires HTTPS without URL credentials or query parameters"
+                    .into(),
+            );
+        }
+        Ok(url)
+    }
+}
+
+const NO_CLIENT: &str = "Could not create push transport";
 
 fn sign_request(
     certificate: &identity::HubCertificate,
@@ -122,31 +194,16 @@ fn sign_request(
     })
 }
 
-fn endpoint() -> Result<reqwest::Url, String> {
-    let endpoint = std::env::var("DURE_PUSH_ENDPOINT")
-        .map_err(|_| "This computer has no configured push service")?;
-    let url = reqwest::Url::parse(&endpoint).map_err(|_| "Invalid push service endpoint")?;
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(
-            "The push service requires HTTPS without URL credentials or query parameters".into(),
-        );
-    }
-    Ok(url)
-}
-
-/// Answer a phone that replaced its own subscription: saved, or why not.
+/// Answer a phone that replaced its own subscription: saved, or why not. A
+/// hub given no push service saves it and says this computer has none.
 pub(super) fn answer_subscription(
     registry: &super::devices::DeviceRegistry,
+    push: Option<&PushService>,
     token: &str,
     subscription: Option<PushSubscription>,
 ) -> PushSubscriptionResult {
     match update_subscription(registry, token, subscription, |subscription| {
-        check_registration(registry, subscription)
+        check_registration(registry, push, subscription)
     }) {
         Ok(()) => PushSubscriptionResult::Saved,
         Err(detail) => PushSubscriptionResult::Refused { detail },
@@ -169,9 +226,12 @@ fn update_subscription(
 
 fn check_registration(
     registry: &super::devices::DeviceRegistry,
+    push: Option<&PushService>,
     subscription: &PushSubscription,
 ) -> Result<(), String> {
-    let url = endpoint()?
+    let push = push.ok_or("This computer has no configured push service")?;
+    let url = push
+        .endpoint()?
         .join("register")
         .map_err(|_| "Invalid push registration endpoint")?;
     let certificate =
@@ -181,22 +241,14 @@ fn check_registration(
         .map_err(|_| "Could not read the notification clock")?
         .as_secs();
     let request = sign_request(&certificate, subscription, None, issued_at)?;
-    let response = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "Could not create push transport")?
-        .post(url)
-        .json(&request)
-        .send()
-        .map_err(|_| "Could not reach the push service. Push is not ready.")?;
-    if response.status().as_u16() != 200 {
-        return Err(format!(
-            "Push service refused registration ({})",
-            response.status().as_u16()
-        ));
+    match push.http.post_blocking(&url, &request) {
+        Ok(200) => Ok(()),
+        Ok(status) => Err(format!("Push service refused registration ({status})")),
+        Err(PushHttpFailure::NoClient) => Err(NO_CLIENT.into()),
+        Err(PushHttpFailure::Unreachable) => {
+            Err("Could not reach the push service. Push is not ready.".into())
+        }
     }
-    Ok(())
 }
 
 /// Send one agent's alert to every paired phone whose alerts accept its
@@ -204,6 +256,7 @@ fn check_registration(
 /// push service says will never deliver again.
 pub async fn send_agent_notification(
     registry: &super::devices::DeviceRegistry,
+    push: &PushService,
     mut event: PushEvent,
     provider: Option<&str>,
 ) -> Result<(), String> {
@@ -224,14 +277,9 @@ pub async fn send_agent_notification(
         .acquire()
         .await
         .map_err(|_| "Phone notification delivery stopped")?;
-    let url = endpoint()?;
+    let url = push.endpoint()?;
     let certificate =
         identity::load_or_create_certificate(registry.root()).map_err(|error| error.to_string())?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "Could not create push transport")?;
     let mut failure = None;
     for device in recipients {
         let Some(subscription) = device.push.filter(|s| s.accepts(event.kind)) else {
@@ -250,14 +298,15 @@ pub async fn send_agent_notification(
             .map_err(|_| "Could not read the notification clock")?
             .as_secs();
         let request = sign_request(&certificate, &subscription, Some(&event), issued_at)?;
-        let response = match client.post(url.clone()).json(&request).send().await {
-            Ok(response) => response,
-            Err(_) => {
+        let status = match push.http.post(&url, &request).await {
+            Ok(status) => status,
+            Err(PushHttpFailure::NoClient) => return Err(NO_CLIENT.into()),
+            Err(PushHttpFailure::Unreachable) => {
                 failure = Some("Could not reach the phone notification service".to_string());
                 continue;
             }
         };
-        match response.status().as_u16() {
+        match status {
             200 | 202 => (),
             410 => registry
                 .retire_push(&device.device_id, &subscription)
@@ -279,6 +328,7 @@ mod tests {
     use std::{
         io::Write as _,
         process::{Command, Stdio},
+        time::Duration,
     };
 
     pub(super) fn subscription(token: &str) -> PushSubscription {
