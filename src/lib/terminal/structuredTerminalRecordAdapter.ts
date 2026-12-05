@@ -15,7 +15,7 @@ import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteH
 import {
 	type HmuxAgentIdentity,
 	type HmuxAgentRuntimeState,
-	type HmuxStructuredTerminalAccess,
+	type HmuxStructuredTerminalAttachAccess,
 	type HmuxStructuredTerminalAttachReceipt,
 	type HmuxWorkingDirectory,
 	hmux,
@@ -40,7 +40,7 @@ export type { StructuredTerminalCarrierRecord } from "./structuredTerminalRecord
 export interface StructuredTerminalRecordAttachRequest {
 	readonly observerId: string;
 	readonly surfaceId: string;
-	readonly access: HmuxStructuredTerminalAccess;
+	readonly access: HmuxStructuredTerminalAttachAccess;
 	readonly binding: HmuxPaneBindingV1;
 	readonly sshHosts: readonly SshHostConfig[];
 	/** Native attach API call, after the generation checks. */

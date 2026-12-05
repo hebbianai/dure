@@ -68,8 +68,9 @@ function exactRegistration(
 
 /**
  * Routes one window's large-view return requests to terminal registrations.
- * Exact requests activate their source pane first and may wait for a cold
- * desktop to mount. Legacy requests keep the old visible-pane-only fallback.
+ * Exact requests ready their source pane first, without moving the window,
+ * and may wait for a cold desktop to mount. Legacy requests keep the old
+ * visible-pane-only fallback.
  */
 export class LargeViewReturnSourceCoordinator {
 	private readonly registrations = new Map<symbol, RegistrationEntry>();
@@ -77,7 +78,7 @@ export class LargeViewReturnSourceCoordinator {
 	private disposed = false;
 
 	constructor(
-		private readonly activateExactPane: (paneOwnerId: string) => boolean,
+		private readonly prepareExactPane: (paneOwnerId: string) => boolean,
 		private readonly clock: LargeViewReturnSourceCoordinatorClock = systemClock,
 	) {}
 
@@ -106,7 +107,7 @@ export class LargeViewReturnSourceCoordinator {
 			return registration.prepare(request.generation);
 		}
 
-		if (!this.activateExactPane(request.sourcePaneOwnerId)) return false;
+		if (!this.prepareExactPane(request.sourcePaneOwnerId)) return false;
 		const registration =
 			exactRegistration(this.registrations.values(), request) ??
 			(await this.waitForRegistration(request));

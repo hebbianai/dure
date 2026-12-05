@@ -416,14 +416,26 @@ impl HubConversationTranscriptResult {
     /// tells the phone where its messages stop joining.
     #[must_use]
     pub fn appended(parts: TranscriptParts, limit: Option<u32>) -> Option<Self> {
+        Self::appended_within(parts, limit, MAX_TRANSCRIPT_BYTES)
+    }
+
+    /// [`Self::appended`] for a carrier whose frame holds at most
+    /// `max_bytes`: `None` when the appended entries do not all fit it.
+    #[must_use]
+    pub fn appended_within(
+        parts: TranscriptParts,
+        limit: Option<u32>,
+        max_bytes: usize,
+    ) -> Option<Self> {
         let appended = parts.entries.len();
-        let mut result = Self::transcript(
+        let mut result = Self::transcript_within(
             TranscriptParts {
                 final_response: None,
                 history_complete: false,
                 ..parts
             },
             limit,
+            max_bytes,
         );
         (result.entries.len() == appended).then(|| {
             result.outcome = TranscriptOutcome::Appended;
@@ -1382,6 +1394,29 @@ mod tests {
             .map(|_| entry(ConversationRole::Agent, "x".repeat(MAX_ENTRY_TEXT_BYTES)))
             .collect();
         assert!(HubConversationTranscriptResult::appended(parts(long), None).is_none());
+    }
+
+    /// A carrier with a smaller frame: what fits the hub's frame may not fit
+    /// it, and is then no answer either.
+    #[test]
+    fn appended_fits_the_carriers_frame() {
+        let steps = || {
+            parts(
+                (0..8)
+                    .map(|_| entry(ConversationRole::Agent, "x".repeat(MAX_ENTRY_TEXT_BYTES)))
+                    .collect(),
+            )
+        };
+        let small = 4 * MAX_ENTRY_TEXT_BYTES;
+        assert!(HubConversationTranscriptResult::appended(steps(), None).is_some());
+        assert!(HubConversationTranscriptResult::appended_within(steps(), None, small).is_none());
+        let two = parts(vec![
+            entry(ConversationRole::Agent, "Reading the build log"),
+            entry(ConversationRole::Agent, "Found it"),
+        ]);
+        let fitted =
+            HubConversationTranscriptResult::appended_within(two, None, small).expect("fits");
+        assert_eq!(fitted.entries.len(), 2);
     }
 
     #[test]

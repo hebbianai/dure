@@ -31,10 +31,10 @@ use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
 use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_transition};
 
 /// The one prompt a native Agent receives after its conversation moved to
-/// another account, by why it moved. Fixed text, so it never carries
-/// provider output.
-fn native_continuation(cause: Option<AccountRecoveryCauseV1>) -> &'static str {
-    match cause {
+/// another account: why it moved, then what the move ended. Fixed text, so
+/// it never carries provider output.
+fn native_continuation(cause: Option<AccountRecoveryCauseV1>) -> String {
+    let moved = match cause {
         Some(AccountRecoveryCauseV1::SignedOut) => {
             "Your previous turn stopped because this account's sign-in expired. Dure moved this \
             conversation to another account; continue where you left off."
@@ -43,8 +43,19 @@ fn native_continuation(cause: Option<AccountRecoveryCauseV1>) -> &'static str {
             "Your previous turn stopped at a usage limit. Dure moved this conversation to \
             another account; continue where you left off."
         }
-    }
+    };
+    format!("{moved} {NATIVE_MOVE_ENDED}")
 }
+
+/// What a move to another account ends, so the resumed conversation neither
+/// waits for work that stopped nor assumes a setting that did not carry. The
+/// account profiles share the provider's session records, so the paths the
+/// conversation was given stay valid.
+pub(crate) const NATIVE_MOVE_ENDED: &str = "The move started a new session: anything the \
+    previous one still had running in the background (subagents, workflows, background \
+    commands) or scheduled for later ended with it, and settings switched on for that session \
+    alone are off. Its files, including transcripts, stay readable at the paths you were given; \
+    check what that work finished before you start the rest again.";
 
 /// The one prompt a native Agent receives in the same terminal once the limit
 /// that stopped it has reset.
@@ -735,11 +746,10 @@ async fn continue_native(
             provider_conversation_id,
         },
         handoff: if after_reset {
-            NATIVE_RESET_CONTINUATION
+            NATIVE_RESET_CONTINUATION.to_owned()
         } else {
             native_continuation(attempt.cause())
-        }
-        .to_owned(),
+        },
     };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {

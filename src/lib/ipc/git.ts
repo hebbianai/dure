@@ -80,13 +80,6 @@ export const gitExecLocalBounded = (
 	timeoutMs: number,
 ) => invoke<ExecResult>("git_exec_bounded", { path, args, timeoutMs });
 
-export const createWorktree = (repo: string, name: string, from?: string) =>
-	invoke<{ path: string; branch: string }>("create_worktree", {
-		repo,
-		name,
-		from: from ?? null,
-	});
-
 function gitCheckoutBackendError(
 	error: unknown,
 	fallbackCode: GitCheckoutCommandErrorCode,
@@ -193,13 +186,6 @@ export async function prepareRemoteGitCheckoutHelper(
 		);
 	}
 }
-
-export const worktreeCommand = (repo: string, name: string, from?: string) =>
-	invoke<[string, string, string]>("worktree_command", {
-		repo,
-		name,
-		from: from ?? null,
-	});
 
 // --- 브랜치 명시 워크트리 프로비저닝 (hebbian-frontend-qvu) ---
 // 와이어 타입은 순수 planner(worktreePlan.ts)의 것을 재사용해 typecheck로 계약을

@@ -1,9 +1,11 @@
 //! The person's decision about the unsent text that holds their agent's
 //! prompts: send it with one Enter, or clear it with one Backspace per
-//! character the Host counted.
+//! character of it.
 //!
-//! Both are person input. The Host shows the draft it counted beside the
-//! held prompts (`held_prompts.draft`) and writes a decision only while that
+//! Both are person input. The Host shows the draft beside the held prompts
+//! (`held_prompts.draft`): the text it counted, or, where keys it cannot
+//! count put text on the line, the text its own screen shows there once the
+//! program drew the last key (`line_reading`). It writes a decision only while that
 //! exact draft stands and no dialog, question or approval holds the keys,
 //! so a decision made on a stale view can neither submit nor erase other
 //! text. The written keys then fold like a person's own: an Enter submits
@@ -13,6 +15,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead};
+use super::line_reading::{CursorRow, LineAnchor};
 use super::{DraftText, TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{AgentRuntimeStateProjection, HeldDraftProjection};
 
@@ -33,16 +37,23 @@ pub(super) fn next_draft_revision() -> u64 {
 }
 
 impl TerminalReplay {
-    /// The draft a person may decide about, if any: the Host counts every
-    /// character of it, no key it does not follow reached the line since its
-    /// last counted edit, it shows something to recognize, Send would submit
-    /// it (it does not end in a backslash, which some line editors take as a
-    /// newline), and Clear stays a bounded write. Otherwise Dure offers only
-    /// Open: the person sends or clears it in the terminal.
+    /// The draft a person may decide about, if any. Its text is what the
+    /// Host counted, while no key it does not follow reached the line since
+    /// its last counted edit; or, when keys it cannot count put text there,
+    /// what its screen shows of the line once the program drew the last
+    /// key. It shows
+    /// something to recognize, Send would submit it (it does not end in a
+    /// backslash, which some line editors take as a newline), and Clear
+    /// stays a bounded write. Otherwise Dure offers only Open: the person
+    /// sends or clears it in the terminal.
     fn resolvable_draft(&self) -> Option<&DraftText> {
-        self.unsubmitted_controller_draft.counted().filter(|text| {
-            !self.draft_unfollowed_key
-                && text.has_visible_text()
+        let text = match &self.unsubmitted_controller_draft {
+            ControllerDraft::Counted(text) if !self.draft_unfollowed_key => text,
+            ControllerDraft::Uncounted { .. } => self.line_view.reading()?,
+            ControllerDraft::Empty | ControllerDraft::Counted(_) => return None,
+        };
+        Some(text).filter(|text| {
+            text.has_visible_text()
                 && !text.may_end_in_backslash()
                 && text.chars() <= MAX_RESOLVABLE_DRAFT_CHARS
         })
@@ -69,6 +80,100 @@ impl TerminalReplay {
             self.draft_revision = next_draft_revision();
         }
         self.draft_unfollowed_key = true;
+        self.key_reached_line();
+    }
+
+    /// A key reached the person's line: what the screen showed of it before
+    /// may not include the key yet, so it no longer stands for the draft
+    /// until the line is read again (`read_person_line`).
+    pub(super) fn key_reached_line(&mut self) {
+        if self.line_view.key_reached_line(Instant::now()) {
+            self.draft_revision = next_draft_revision();
+        }
+    }
+
+    /// Whether keys written now reach the line editor: no dialog, question
+    /// or approval takes them instead.
+    fn keys_reach_line_editor(&self) -> bool {
+        !self.terminal_dialog_open() && !self.has_open_provider_prompt()
+    }
+
+    /// The cursor, its row and the row below it, as the screen shows them.
+    pub(super) fn cursor_row(&self) -> Result<CursorRow, TerminalReplayError> {
+        let (row, column) = self.terminal.cursor_position();
+        let (rows, _) = self.terminal.size();
+        let below = row.checked_add(1).filter(|below| *below < rows);
+        Ok(CursorRow {
+            row,
+            column,
+            cells: self.terminal.row_cells(row)?,
+            below: below
+                .map(|below| self.terminal.row_cells(below))
+                .transpose()?,
+        })
+    }
+
+    /// Where the line starts if the person's next key leaves an empty
+    /// prompt: the cursor, while keys reach the line editor and the screen
+    /// marks the start.
+    pub(super) fn line_anchor_now(&self) -> Option<LineAnchor> {
+        if !self.keys_reach_line_editor() {
+            return None;
+        }
+        LineAnchor::at(&self.cursor_row().ok()?)
+    }
+
+    /// Reads the person's line from the screen at `now`, while keys the Host
+    /// cannot count stand there and the program had `LINE_SETTLE` to draw
+    /// the last of them. A line that reads empty holds nothing: the keys put
+    /// no text there, such as Right over a placeholder, so the draft ends
+    /// and the prompts it held are released. Returns whether the draft a
+    /// person may decide about, or whether there is one, changed.
+    pub(super) fn read_person_line(&mut self, now: Instant) -> bool {
+        if !matches!(
+            self.unsubmitted_controller_draft,
+            ControllerDraft::Uncounted { .. }
+        ) || !self.line_view.settled(now)
+        {
+            return false;
+        }
+        // A row the core cannot project reads as no line at all.
+        let changed = match self.cursor_row() {
+            Ok(row) => self.line_view.read(&row),
+            Err(_) => self.line_view.forget_reading(),
+        };
+        if self
+            .line_view
+            .reading()
+            .is_some_and(|text| text.chars() == 0)
+        {
+            self.change_controller_draft(ControllerDraft::Empty);
+            self.held_agent_prompts.release();
+            return true;
+        }
+        if changed {
+            self.draft_revision = next_draft_revision();
+        }
+        changed
+    }
+
+    /// Right reached the line. Where the line editor draws faint text after
+    /// the cursor, the key may accept it as a suggestion: text the Host
+    /// cannot count until the line is read (`read_person_line`), which also
+    /// finds a placeholder the key left alone. Elsewhere it inserts nothing
+    /// (`record_controller_non_inserting_key`).
+    pub fn record_controller_suggestion_key(
+        &mut self,
+        read: ProgramStatusRead,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let may_accept = self.keys_reach_line_editor()
+            && self
+                .cursor_row()
+                .is_ok_and(|row| row.suggestion_follows_cursor());
+        if may_accept {
+            return self.record_controller_draft_edit(ControllerDraftEdit::InsertedUncounted, read);
+        }
+        self.record_controller_non_inserting_key()
     }
 
     /// A controller key that cannot insert text reached the PTY, such as
@@ -88,11 +193,29 @@ impl TerminalReplay {
     /// The caller checks under the serialized PTY writer, so nothing can
     /// interleave before the first byte.
     #[must_use]
-    pub fn draft_resolution_admitted(&self, expected_revision: u64) -> bool {
+    pub(super) fn draft_resolution_admitted(&self, expected_revision: u64) -> bool {
         self.resolvable_draft().is_some()
             && self.draft_revision == expected_revision
-            && !self.has_open_provider_prompt()
-            && !self.terminal_dialog_open()
+            && self.keys_reach_line_editor()
+    }
+
+    /// Admits a decision as `draft_resolution_admitted` does. Its keys then
+    /// act on the text the person saw, so a draft read from the screen is
+    /// counted as that text from here: Clear's Backspaces erase it to an
+    /// empty line, which releases what it held, as for a counted draft.
+    pub fn admit_draft_resolution(&mut self, expected_revision: u64) -> bool {
+        if !self.draft_resolution_admitted(expected_revision) {
+            return false;
+        }
+        if let (ControllerDraft::Uncounted { .. }, Some(text)) =
+            (&self.unsubmitted_controller_draft, self.line_view.reading())
+        {
+            // The same text under the same revision: only who counts it
+            // changes, and the reading came after any key it did not follow.
+            self.unsubmitted_controller_draft = ControllerDraft::Counted(text.clone());
+            self.draft_unfollowed_key = false;
+        }
+        true
     }
 
     /// The keys a decision writes, each encoded from the terminal's current

@@ -380,10 +380,14 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
             provider_conversation_id: CONVERSATION.into(),
         }
     );
+    // It also says what the move ended.
     assert_eq!(
         typed[0].handoff,
-        "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-         another account; continue where you left off."
+        format!(
+            "Your previous turn stopped at a usage limit. Dure moved this conversation to \
+             another account; continue where you left off. {}",
+            agent_recovery::NATIVE_MOVE_ENDED
+        )
     );
 
     // Later wakes never type it again.
@@ -516,8 +520,11 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
     assert_eq!(typed[0].session, target);
     assert_eq!(
         typed[0].handoff,
-        "Your previous turn stopped because this account's sign-in expired. Dure moved this \
-         conversation to another account; continue where you left off."
+        format!(
+            "Your previous turn stopped because this account's sign-in expired. Dure moved \
+             this conversation to another account; continue where you left off. {}",
+            agent_recovery::NATIVE_MOVE_ENDED
+        )
     );
     agent_runtime_close_apply::apply(
         &state,

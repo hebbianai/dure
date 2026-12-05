@@ -2,7 +2,7 @@ use super::structured_terminal::{
     StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt, StructuredTerminalReservation,
 };
 use super::{retirement::PaneAttachmentIdentity, validate_identifier, HmuxManager};
-use hmux_client::TerminalSurfaceAccess;
+use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 use hmux_ssh_transport::{
     abandon_unpresented_creation_over_ssh, depart_gracefully_over_ssh, RemoteCatalogSession,
     RemoteSessionClass, RemoteSessionLifecycle, RemoteUnpresentedCreationAbandonRequest,
@@ -175,7 +175,7 @@ impl HmuxManager {
         host_id: String,
         session: RemoteCatalogSession,
         ssh: SshExecConfig,
-        access: TerminalSurfaceAccess,
+        access: RequestedTerminalSurfaceAccess,
     ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
         let prepared = (|| {
             validate_identifier("pane owner id", reservation.surface_id())?;

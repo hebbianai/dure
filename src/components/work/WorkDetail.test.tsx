@@ -581,6 +581,47 @@ describe("Work detail", () => {
 		).toBe("From the menu");
 	});
 
+	it("opens the large window for the agent's pane and leaves the Work view where it was", () => {
+		useStore.setState({
+			spaces: [
+				{ id: "space-a", name: "Main" },
+				{ id: "space-b", name: "Leads" },
+			] as Space[],
+			layouts: {
+				"space-b": {
+					panels: {
+						"pane-solo": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "solo" } },
+						},
+					},
+				},
+			},
+			activeSpaceId: "space-a",
+		});
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const header = column("solo").querySelector("header") as HTMLElement;
+
+		act(() =>
+			within(header)
+				.getByRole("button", { name: t("work.detail.openLargeWindow") })
+				.click(),
+		);
+
+		expect(mocks.open).toHaveBeenCalledWith(
+			"solo",
+			expect.any(String),
+			"space-b:pane-solo",
+		);
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+		expect({
+			tab: useWindowSidebarStore.getState().tab,
+			activeSpaceId: useStore.getState().activeSpaceId,
+			selected: useWorkViewStore.getState().selected,
+		}).toEqual({ tab: "work", activeSpaceId: "space-a", selected: "solo" });
+	});
+
 	it("folds the agents it manages once for every column, open by default", async () => {
 		useWorkViewStore.setState({ pinned: ["a"], selected: "b" });
 		render(<WorkMain />);
