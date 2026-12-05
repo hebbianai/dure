@@ -339,7 +339,7 @@ It preserves the conversation and current Chat/Terminal mode. It works without
 an open app, with local or SSH backends; keep the same `--backend ID` throughout.
 
 ```sh
-dure recovery get claude          # each login once: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT_ID --json  # preview only
 dure runs switch-account worker --account ACCOUNT_ID --confirm-restart --json
@@ -358,8 +358,10 @@ An unregistered account needs preparation through Dure's account settings first.
 On a headless backend, sign in on that host with the provider's own CLI pointed
 at a directory like `~/.dure/accounts/codex-work`, then run
 `dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts help`
-has the exact sign-in commands. Dure never copies credentials between machines.
+is the account ID, and running the command again keeps it. `dure accounts list
+--backend ID` then shows whether each login is signed in on that host and how
+much of its limits it has used. `dure accounts help` has the exact sign-in
+commands. Dure never copies credentials between machines.
 `--account default` explicitly selects the provider's default credentials and
 needs no registration.
 
