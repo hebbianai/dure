@@ -2201,7 +2201,12 @@ fn claudes_own_cause_stays_with_the_failed_turn_before_its_failure() {
     };
     let words = "API Error: 400 Claude Code 2.1.234 does not support this model; \
                  version 2.1.290 or newer is required.";
-    let rows = failed(json!({ "error": "unknown", "status": 400, "message": words }));
+    let rows = failed(json!({
+        "error": "unknown",
+        "status": 400,
+        "message": words,
+        "requiredRuntimeVersion": "2.1.290",
+    }));
     let [evidence, error, terminal] = rows.as_slice() else {
         panic!("expected the cause, Claude's words, then the failure: {rows:?}");
     };
@@ -2210,7 +2215,11 @@ fn claudes_own_cause_stays_with_the_failed_turn_before_its_failure() {
         AgentTimelineItemBodyV1::ProviderEvidence {
             namespace: "provider.claude".into(),
             kind: dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.into(),
-            value: json!({ "error": "unknown", "status": 400 }),
+            value: json!({
+                "error": "unknown",
+                "status": 400,
+                "requiredRuntimeVersion": "2.1.290",
+            }),
         }
     );
     assert_eq!(
@@ -2232,7 +2241,13 @@ fn claudes_own_cause_stays_with_the_failed_turn_before_its_failure() {
     );
 
     // A dropped connection has no status; without words the class stands in.
-    let rows = failed(json!({ "error": "server_error", "status": null, "message": null }));
+    // A required version that is no version is dropped.
+    let rows = failed(json!({
+        "error": "server_error",
+        "status": null,
+        "message": null,
+        "requiredRuntimeVersion": "2.1",
+    }));
     assert_eq!(
         rows.iter().map(|row| row.body.clone()).collect::<Vec<_>>()[..2],
         [

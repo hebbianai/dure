@@ -37,8 +37,9 @@ export interface AgentChatTurnBlock {
 	state: AgentChatTurnState;
 	/** How a failed turn's failure reads, when its terminal row carried the
 	 * shared reason token: with the provider's own cause, whose rows it takes
-	 * out of `rows`. Absent for every other state. */
-	failure?: TurnFailurePresentation;
+	 * out of `rows`, and the terminal row's item id, which names the store's
+	 * latest failure when it is this one. Absent for every other state. */
+	failure?: TurnFailurePresentation & { readonly itemId: string };
 	assistantMarkdown: string;
 	/** Wall-clock span between the turn's durable start and terminal lifecycle
 	 * rows — real backend timestamps, never invented; null while active or when
@@ -362,12 +363,14 @@ function finishTurn(
 	const failedMessageId = failureReason
 		? (terminalRow?.item.clientMessageId ?? null)
 		: null;
-	const failure =
-		failureReason &&
-		presentTurnFailure(
-			failureReason,
-			turnFailureCause(timeline, failedMessageId),
-		);
+	const failure = failureReason &&
+		terminalRow && {
+			itemId: terminalRow.item.itemId,
+			...presentTurnFailure(
+				failureReason,
+				turnFailureCause(timeline, failedMessageId),
+			),
+		};
 	const rows = foldToolSnapshots(
 		turn.rows.filter((row) => !isTurnFailureCauseRow(row, failedMessageId)),
 	);

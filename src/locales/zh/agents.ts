@@ -206,6 +206,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.requestRejected": "轮次失败：提供方拒绝了请求。",
 	"agents.chat.turnFailure.providerUnavailable": "轮次失败：提供方目前不可用。",
 	"agents.chat.turnFailure.connectionLost": "轮次失败：与提供方的连接已断开。",
+	"agents.chat.turnFailure.runtimeOutdated": "轮次失败：此模型需要比此版本 Dure 所含更新的 Claude 运行时。",
 	"agents.chat.turnFailure.runtimeReplaced": "轮次失败：会话运行时已被替换。",
 	"agents.chat.recovery.switchTo": "切换到 {name}…",
 	"agents.chat.recovery.chooseAccount": "切换账号",

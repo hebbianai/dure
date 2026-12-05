@@ -205,6 +205,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.turnFailure.requestRejected": "Turn failed: the provider refused the request.",
 	"agents.chat.turnFailure.providerUnavailable": "Turn failed: the provider is unavailable right now.",
 	"agents.chat.turnFailure.connectionLost": "Turn failed: the connection to the provider was lost.",
+	"agents.chat.turnFailure.runtimeOutdated": "Turn failed: this model needs a newer Claude runtime than this version of Dure includes.",
 	"agents.chat.turnFailure.runtimeReplaced": "Turn failed: the session runtime was replaced.",
 	"agents.chat.recovery.switchTo": "Switch to {name}…",
 	"agents.chat.recovery.chooseAccount": "Switch account",

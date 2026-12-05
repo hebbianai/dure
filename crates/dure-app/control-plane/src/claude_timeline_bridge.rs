@@ -1442,9 +1442,11 @@ fn object<'a>(
 const MAX_FAILURE_WORDS_BYTES: usize = 4 * 1024;
 
 /// Claude's own cause of a failed turn as the host forwarded it: the evidence
-/// value (its error class and the failed request's HTTP status) and its
-/// words, or the bare class when it gave none. A malformed part is dropped
-/// and never fails the turn's terminal, which is the fact the timeline keeps.
+/// value (its error class, the failed request's HTTP status and, when the
+/// provider refused the model for the pinned Claude Code, the version it
+/// required) and its words, or the bare class when it gave none. A malformed
+/// part is dropped and never fails the turn's terminal, which is the fact the
+/// timeline keeps.
 fn turn_failure_cause(payload: &Map<String, Value>) -> (Option<Value>, Option<String>) {
     let Some(cause) = payload.get("cause").and_then(Value::as_object) else {
         return (None, None);
@@ -1459,15 +1461,32 @@ fn turn_failure_cause(payload: &Map<String, Value>) -> (Option<Value>, Option<St
         .get("status")
         .and_then(Value::as_u64)
         .filter(|status| (100..=599).contains(status));
+    let required_runtime_version = cause
+        .get("requiredRuntimeVersion")
+        .and_then(Value::as_str)
+        .filter(|version| runtime_version(version));
     let words = cause
         .get("message")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|words| !words.is_empty() && words.len() <= MAX_FAILURE_WORDS_BYTES);
-    (
-        (error.is_some() || status.is_some()).then(|| json!({ "error": error, "status": status })),
-        words.or(error).map(str::to_owned),
-    )
+    let evidence = (error.is_some() || status.is_some()).then(|| {
+        let mut value = json!({ "error": error, "status": status });
+        if let Some(version) = required_runtime_version {
+            value["requiredRuntimeVersion"] = json!(version);
+        }
+        value
+    });
+    (evidence, words.or(error).map(str::to_owned))
+}
+
+/// A `major.minor.patch` version of at most a few digits per part.
+fn runtime_version(version: &str) -> bool {
+    let parts = version.split('.').collect::<Vec<_>>();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| (1..=6).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn string<'a>(

@@ -32,7 +32,7 @@ const failedTurn = [
 		type: "provider_evidence",
 		namespace: "provider.claude",
 		kind: "turn_failure_cause",
-		value: { error: "unknown", status: 400 },
+		value: { error: "unknown", status: 400, requiredRuntimeVersion: "2.1.290" },
 	}),
 	row(2, "message-1", {
 		type: "error",
@@ -52,6 +52,7 @@ describe("turnFailureCause", () => {
 			error: "unknown",
 			status: 400,
 			words,
+			requiredRuntimeVersion: "2.1.290",
 		});
 		expect(turnFailureCause(failedTurn, "message-2")).toBeUndefined();
 		expect(turnFailureCause(failedTurn, null)).toBeUndefined();
@@ -62,6 +63,7 @@ describe("turnFailureCause", () => {
 			error: null,
 			status: null,
 			words,
+			requiredRuntimeVersion: null,
 		});
 	});
 });
@@ -82,7 +84,12 @@ describe("latestTurnFailure", () => {
 			itemId: "item-3",
 			createdAtMs: 3,
 			reason: "provider_error",
-			cause: { error: "unknown", status: 400, words },
+			cause: {
+				error: "unknown",
+				status: 400,
+				words,
+				requiredRuntimeVersion: "2.1.290",
+			},
 			userInput: "finish this",
 		});
 	});

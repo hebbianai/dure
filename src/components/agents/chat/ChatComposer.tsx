@@ -3,10 +3,7 @@ import { CornerUpLeft, ImageIcon, Square, X, Zap } from "lucide-react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
-import {
-	ChatTurnFailureNotice,
-	type ChatTurnFailureRecovery,
-} from "@/components/agents/chat/ChatTurnFailureNotice";
+import { useChatModelPicker } from "@/components/agents/chat/ChatTurnFailureActions";
 import {
 	ChatComposerSendButton,
 	ChatComposerShell,
@@ -101,7 +98,6 @@ export function ChatComposer({
 	catalogSource,
 	shimmer = false,
 	attachmentsEnabled = true,
-	recovery,
 	onNewConversation,
 }: {
 	session: AgentChatSessionView;
@@ -111,7 +107,6 @@ export function ChatComposer({
 	catalogSource?: ProviderCatalogSource;
 	shimmer?: boolean;
 	attachmentsEnabled?: boolean;
-	recovery?: ChatTurnFailureRecovery;
 	/** The pane's existing "new conversation" control; `/clear` runs it. */
 	onNewConversation?: () => void;
 }) {
@@ -127,9 +122,6 @@ export function ChatComposer({
 	} = chatDraft;
 	const draft = composed.text;
 	const [attachmentError, setAttachmentError] = useState<string | null>(null);
-	const [dismissedFailureItemId, setDismissedFailureItemId] = useState<
-		string | null
-	>(null);
 	const rows = session.page?.rows;
 	const historyFacts = useMemo(() => {
 		const page = rows ? { rows } : undefined;
@@ -144,14 +136,14 @@ export function ChatComposer({
 		() => latestTurnFailure(latestFailure, rows),
 		[latestFailure, rows],
 	);
-	const turnFailure = session.activeTurn ? undefined : pageFailure;
-	const openFailure =
-		turnFailure?.itemId !== dismissedFailureItemId ? turnFailure : undefined;
-	// Recoveries are offered until a handoff answers the failure.
-	const failurePresentation =
-		openFailure && !recovery?.handedOff
-			? presentTurnFailure(openFailure.reason, openFailure.cause)
-			: undefined;
+	// The failed turn offers its recoveries in the transcript; the composer
+	// keeps its model pill on screen while that failure asks for a model.
+	const failureAsksForModel =
+		!session.activeTurn &&
+		pageFailure !== undefined &&
+		presentTurnFailure(pageFailure.reason, pageFailure.cause).recoveries.includes(
+			"choose_model",
+		);
 	const [submittingAuthority, setSubmittingAuthority] = useState<string | null>(
 		null,
 	);
@@ -170,12 +162,9 @@ export function ChatComposer({
 	const runtimeLaunch = launch ?? EMPTY_LAUNCH_SELECTION_VIEW;
 	const launchControlsPresentation = useAgentLaunchControlsPresentation(
 		runtimeLaunch,
-		{
-			modelAttention:
-				failurePresentation?.recoveries.includes("choose_model") === true,
-		},
+		{ modelAttention: failureAsksForModel },
 	);
-	const [modelPickerRequest, setModelPickerRequest] = useState(0);
+	const modelPicker = useChatModelPicker();
 	const [commandNotice, setCommandNotice] = useState<string | null>(null);
 	const [paletteDismissedFor, setPaletteDismissedFor] = useState<string | null>(
 		null,
@@ -265,7 +254,7 @@ export function ChatComposer({
 		if (!mayEditDraft()) return;
 		setDraft("");
 		setCommandNotice(null);
-		if (id === "model") setModelPickerRequest((request) => request + 1);
+		if (id === "model") modelPicker.open();
 		else onNewConversation?.();
 	};
 
@@ -485,17 +474,6 @@ export function ChatComposer({
 							</IconButton>
 						</ChatAlert>
 					)}
-					<ChatTurnFailureNotice
-						failure={openFailure}
-						presentation={failurePresentation}
-						recovery={recovery}
-						chooseModel={
-							modelCommandAvailable
-								? () => setModelPickerRequest((request) => request + 1)
-								: undefined
-						}
-						onDismiss={setDismissedFailureItemId}
-					/>
 					{session.actionError && !exitedSendReturning && (
 						<ChatAlert className="mb-2 flex-wrap items-center">
 							<ActionErrorText presentation={presentActionError(session.actionError)} />
@@ -717,7 +695,7 @@ export function ChatComposer({
 							provider={provider}
 							launch={runtimeLaunch}
 							presentation={launchControlsPresentation}
-							modelPickerRequest={modelPickerRequest}
+							modelPickerRequest={modelPicker.request}
 							observedModel={historyFacts.model}
 							catalog={historyFacts.catalog}
 							catalogSource={catalogSource}

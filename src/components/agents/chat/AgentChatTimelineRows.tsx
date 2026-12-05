@@ -19,6 +19,7 @@ import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
+import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -471,7 +472,15 @@ const TRANSCRIPT_GAP = {
 // the turn's text. With nothing else to show, the footer takes no row: it
 // overlays the turn separation below the turn's last row, so revealing the
 // action never moves the transcript.
-function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
+function TurnFooter({
+	turn,
+	actionable,
+}: {
+	turn: AgentChatTurnBlock;
+	/** Whether this turn's failure is the store's latest, which alone offers
+	 * what to do next. */
+	actionable: boolean;
+}) {
 	if (turn.state === "active") return null;
 	const exceptional = turn.state !== "completed";
 	const worked =
@@ -519,6 +528,7 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 					{failure.detail}
 				</span>
 			)}
+			{actionable && failure && <ChatTurnFailureActions failure={failure} />}
 		</div>
 	);
 }
@@ -537,6 +547,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	lastUserKey,
 	shimmerTarget,
 	heldPrompts,
+	actionableFailureItemId,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
@@ -544,6 +555,9 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
 	heldPrompts: ReadonlySet<string>;
+	/** The store's latest failure while no turn runs: the one failed turn
+	 * that offers what to do next. */
+	actionableFailureItemId: string | null;
 }) {
 	const { segment, turn, closesTurn, gap } = item;
 	return (
@@ -580,7 +594,15 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 					}
 				/>
 			)}
-			{closesTurn && turn && <TurnFooter turn={turn} />}
+			{closesTurn && turn && (
+				<TurnFooter
+					turn={turn}
+					actionable={
+						turn.failure !== undefined &&
+						turn.failure.itemId === actionableFailureItemId
+					}
+				/>
+			)}
 		</div>
 	);
 });
@@ -611,6 +633,9 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
 		[page.rows, page.activeTurn],
 	);
+	const actionableFailureItemId = page.activeTurn
+		? null
+		: (page.latestFailure?.itemId ?? null);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
 	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
@@ -637,10 +662,17 @@ export const TranscriptContents = memo(function TranscriptContents({
 						lastUserKey={lastUserKey}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
+						actionableFailureItemId={actionableFailureItemId}
 					/>
 				),
 			})),
-		[transcript, lastUserKey, activeTurnRunningTool, heldPrompts],
+		[
+			transcript,
+			lastUserKey,
+			activeTurnRunningTool,
+			heldPrompts,
+			actionableFailureItemId,
+		],
 	);
 	const items: ChatTimelineContent[] = [];
 	let header: ReactNode;

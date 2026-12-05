@@ -19,7 +19,8 @@ const cause = (
 	error: string | null,
 	status: number | null,
 	words: string | null,
-): TurnFailureCause => ({ error, status, words });
+	requiredRuntimeVersion: string | null = null,
+): TurnFailureCause => ({ error, status, words, requiredRuntimeVersion });
 
 describe("presentTurnFailure", () => {
 	it("offers recoveries by reason alone only for credential-class reasons", () => {
@@ -40,11 +41,19 @@ describe("presentTurnFailure", () => {
 			"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
 		const missingModel =
 			"There's an issue with the selected model (claude-qa).";
+		const refused = "API Error: 400 messages: text content blocks must be non-empty";
 		for (const [given, copy, detail, recoveries] of [
+			// The runtime is Dure's: Dure's sentence names it, Claude's words stay.
 			[
-				cause("unknown", 400, tooNew),
-				"agents.chat.turnFailure.requestRejected",
+				cause("unknown", 400, tooNew, "2.1.290"),
+				"agents.chat.turnFailure.runtimeOutdated",
 				tooNew,
+				["choose_model", "check_updates"],
+			],
+			[
+				cause("unknown", 400, refused),
+				"agents.chat.turnFailure.requestRejected",
+				refused,
 				["choose_model"],
 			],
 			[

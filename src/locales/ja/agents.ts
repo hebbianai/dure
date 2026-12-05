@@ -206,6 +206,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.requestRejected": "ターン失敗: プロバイダーがリクエストを拒否しました。",
 	"agents.chat.turnFailure.providerUnavailable": "ターン失敗: プロバイダーは現在利用できません。",
 	"agents.chat.turnFailure.connectionLost": "ターン失敗: プロバイダーとの接続が切れました。",
+	"agents.chat.turnFailure.runtimeOutdated": "ターン失敗: このモデルには、このバージョンの Dure に含まれるものより新しい Claude ランタイムが必要です。",
 	"agents.chat.turnFailure.runtimeReplaced": "ターン失敗: セッションランタイムが置き換えられました。",
 	"agents.chat.recovery.switchTo": "{name} に切り替え…",
 	"agents.chat.recovery.chooseAccount": "アカウントを切り替え",

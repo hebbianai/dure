@@ -205,6 +205,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.requestRejected": "Échec du tour : le fournisseur a refusé la requête.",
 	"agents.chat.turnFailure.providerUnavailable": "Échec du tour : le fournisseur est indisponible pour le moment.",
 	"agents.chat.turnFailure.connectionLost": "Échec du tour : la connexion au fournisseur a été perdue.",
+	"agents.chat.turnFailure.runtimeOutdated": "Échec du tour : ce modèle nécessite un runtime Claude plus récent que celui inclus dans cette version de Dure.",
 	"agents.chat.turnFailure.runtimeReplaced": "Échec du tour : l'environnement de session a été remplacé.",
 	"agents.chat.recovery.switchTo": "Passer à {name}…",
 	"agents.chat.recovery.chooseAccount": "Changer de compte",

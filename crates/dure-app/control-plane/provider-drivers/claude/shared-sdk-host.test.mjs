@@ -2030,10 +2030,22 @@ test("a failed turn forwards the driver's classified reason and Claude's bounded
 		[
 			failure({
 				reason: "provider_error",
-				providerCause: { error: "unknown", message: words, status: 400 },
+				providerCause: {
+					error: "unknown",
+					message: words,
+					requiredRuntimeVersion: "2.1.290",
+					status: 400,
+				},
 			}),
 			"provider_error",
-			{ cause: { error: "unknown", message: words, status: 400 } },
+			{
+				cause: {
+					error: "unknown",
+					message: words,
+					requiredRuntimeVersion: "2.1.290",
+					status: 400,
+				},
+			},
 		],
 		// A connection that dropped has no HTTP status; a malformed class or
 		// oversized text is dropped, not forwarded.
@@ -2052,10 +2064,22 @@ test("a failed turn forwards the driver's classified reason and Claude's bounded
 		[
 			failure({
 				reason: "provider_error",
-				providerCause: { error: "server_error", message: "API Error: Connection dropped", status: 0 },
+				providerCause: {
+					error: "server_error",
+					message: "API Error: Connection dropped",
+					requiredRuntimeVersion: "newer",
+					status: 0,
+				},
 			}),
 			"provider_error",
-			{ cause: { error: "server_error", message: "API Error: Connection dropped", status: null } },
+			{
+				cause: {
+					error: "server_error",
+					message: "API Error: Connection dropped",
+					requiredRuntimeVersion: null,
+					status: null,
+				},
+			},
 		],
 		// A limit failure keeps the reset its provider reported; nothing else does.
 		[

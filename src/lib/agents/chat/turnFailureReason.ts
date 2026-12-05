@@ -38,9 +38,16 @@ export interface TurnFailureCause {
 	readonly error: string | null;
 	readonly status: number | null;
 	readonly words: string | null;
+	/** The Claude Code version the provider required when it refused the
+	 * model for the runtime this Dure includes. */
+	readonly requiredRuntimeVersion: string | null;
 }
 
-export type TurnFailureRecovery = "switch_account" | "sign_in" | "choose_model";
+export type TurnFailureRecovery =
+	| "switch_account"
+	| "sign_in"
+	| "choose_model"
+	| "check_updates";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the
  * provider's own words beneath it, and the recoveries it justifies. */
@@ -83,11 +90,18 @@ const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
 };
 
 /** What a provider's own cause says about a generic provider error, first
- * match wins. The provider's class leads; the HTTP status covers a class it
- * left as `unknown`. A server error with no status never got a response. */
+ * match wins. A model refused for the runtime this Dure includes is Dure's to
+ * fix, whatever else the provider said. Then the provider's class leads; the
+ * HTTP status covers a class it left as `unknown`. A server error with no
+ * status never got a response. */
 const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	readonly matches: (cause: TurnFailureCause) => boolean;
 })[] = [
+	{
+		matches: ({ requiredRuntimeVersion }) => requiredRuntimeVersion !== null,
+		copy: "agents.chat.turnFailure.runtimeOutdated",
+		recoveries: ["choose_model", "check_updates"],
+	},
 	{
 		matches: ({ error, status }) =>
 			error === "model_not_found" || status === 404,

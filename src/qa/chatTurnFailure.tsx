@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
-import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureNotice";
+import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
@@ -31,18 +31,28 @@ interface Scenario {
 	readonly name: string;
 	readonly reason: TurnFailureReason;
 	/** Claude's class and the failed request's HTTP status, when recorded. */
-	readonly cause?: { error: string | null; status: number | null };
+	readonly cause?: {
+		error: string | null;
+		status: number | null;
+		requiredRuntimeVersion?: string;
+	};
 	readonly words?: string;
 	readonly recovery?: ChatTurnFailureRecovery;
 }
 
 const SCENARIOS: readonly Scenario[] = [
 	{
+		name: "runtime-outdated",
+		reason: "provider_error",
+		cause: { error: "unknown", status: 400, requiredRuntimeVersion: "2.1.290" },
+		words:
+			"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required. Run 'claude update', or update the Claude desktop app, then try again.",
+	},
+	{
 		name: "refused",
 		reason: "provider_error",
 		cause: { error: "unknown", status: 400 },
-		words:
-			"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required. Run 'claude update', or update the Claude desktop app, then try again.",
+		words: "API Error: 400 messages: text content blocks must be non-empty",
 	},
 	{
 		name: "model-unavailable",
@@ -207,7 +217,9 @@ function failureFacts() {
 	);
 	check(surface && footer, "The failed turn's footer is missing");
 	const [sentence, detail] = Array.from(footer.children);
-	const banner = surface.querySelector<HTMLElement>("[data-slot=alert]");
+	const actions = footer.querySelector("[data-turn-failure-actions]");
+	const buttons = Array.from(actions?.querySelectorAll("button") ?? []);
+	const prompt = surface.querySelector("article");
 	return {
 		dark: document.documentElement.classList.contains("dark"),
 		tokens: {
@@ -223,17 +235,20 @@ function failureFacts() {
 		wordsShown: current.words
 			? (surface.textContent ?? "").split(current.words).length - 1
 			: 0,
-		banner: banner
-			? {
-					text:
-						banner.querySelector("[data-slot=alert-description] > span")
-							?.textContent ?? null,
-					actions: Array.from(banner.querySelectorAll("button"))
-						.map((button) => button.textContent ?? "")
-						.filter(Boolean),
-				}
+		// What to do next sits under the sentence; the composer repeats none
+		// of it.
+		actions: buttons.map((button) => button.textContent ?? ""),
+		actionColors: buttons.map(color),
+		actionFontSizes: buttons.map((button) =>
+			Number.parseFloat(getComputedStyle(button).fontSize),
+		),
+		bodyFontSize: prompt
+			? Number.parseFloat(getComputedStyle(prompt).fontSize)
 			: null,
+		composerAlerts: surface.querySelectorAll("[data-slot=alert]").length,
 		expected: {
+			runtimeOutdated: t("agents.chat.turnFailure.runtimeOutdated"),
+			checkForUpdates: t("settings.general.appUpdates.check"),
 			refused: t("agents.chat.turnFailure.requestRejected"),
 			modelUnavailable: t("agents.chat.turnFailure.modelUnavailable"),
 			connectionLost: t("agents.chat.turnFailure.connectionLost"),

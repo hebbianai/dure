@@ -4,7 +4,7 @@ import { AgentTeamLine } from "@/components/agents/AgentTeamLine";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
-import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureNotice";
+import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -55,6 +55,7 @@ export function AgentChatSurface({
 			renderPending={renderPending}
 			onReady={onReady}
 			shimmer={!switching}
+			recovery={recovery}
 		>
 			<AgentTeamLine agentId={session.draftIdentity.agentId} />
 			<AgentGoalBar
@@ -70,7 +71,6 @@ export function AgentChatSurface({
 				catalogSource={catalogSource}
 				attachmentsEnabled={attachmentsEnabled}
 				shimmer={switching}
-				recovery={recovery}
 				onNewConversation={onNewConversation}
 			/>
 		</AgentChatTranscript>

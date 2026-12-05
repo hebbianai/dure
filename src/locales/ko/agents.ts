@@ -205,6 +205,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.requestRejected": "응답 실패: 프로바이더가 요청을 거부했습니다.",
 	"agents.chat.turnFailure.providerUnavailable": "응답 실패: 지금은 프로바이더를 사용할 수 없습니다.",
 	"agents.chat.turnFailure.connectionLost": "응답 실패: 프로바이더와의 연결이 끊겼습니다.",
+	"agents.chat.turnFailure.runtimeOutdated": "응답 실패: 이 모델에는 이 버전의 Dure에 포함된 것보다 새로운 Claude 런타임이 필요합니다.",
 	"agents.chat.turnFailure.runtimeReplaced": "응답 실패: 세션 런타임이 교체되었습니다.",
 	"agents.chat.recovery.switchTo": "{name}(으)로 전환…",
 	"agents.chat.recovery.chooseAccount": "계정 변경",

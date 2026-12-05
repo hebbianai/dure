@@ -2668,8 +2668,10 @@ function apiErrorMessage(error, text) {
 test("a failed turn carries Claude's own class, HTTP status and words as its cause", async () => {
 	const tooNew =
 		"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
-	for (const [error, text, status, reason] of [
-		["unknown", tooNew, 400, "provider_error"],
+	for (const [error, text, status, reason, requiredRuntimeVersion = null] of [
+		// The provider names the Claude Code version the model needs.
+		["unknown", tooNew, 400, "provider_error", "2.1.290"],
+		["unknown", "API Error: 400 messages: text content blocks must be non-empty", 400, "provider_error"],
 		["model_not_found", "There's an issue with the selected model (claude-qa).", 404, "provider_error"],
 		["server_error", "API Error: Connection dropped (ECONNRESET)", null, "provider_error"],
 		["authentication_failed", "Failed to authenticate. API Error: 401 OAuth token has expired.", 401, "authentication_failed"],
@@ -2689,7 +2691,12 @@ test("a failed turn carries Claude's own class, HTTP status and words as its cau
 			controller.startTurn({ clientMessageId: "caused-turn-1", input: "go" }),
 			(failure) => {
 				assert.equal(failure.reason, reason);
-				assert.deepEqual(failure.providerCause, { error, message: text, status });
+				assert.deepEqual(failure.providerCause, {
+					error,
+					message: text,
+					requiredRuntimeVersion,
+					status,
+				});
 				return true;
 			},
 		);

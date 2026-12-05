@@ -188,10 +188,17 @@ function withoutCredentials(text) {
 	);
 }
 
+// The provider refuses a model the pinned Claude Code is too old for, in
+// these words (Claude Code 2.1.234, #1230). The runtime is Dure's, so the
+// fix is Dure's too; only the version it names crosses, as a fact.
+const RUNTIME_TOO_OLD =
+	/does not support this model; version (\d{1,4}\.\d{1,4}\.\d{1,6}) or newer is required/u;
+
 /** What Claude itself reported for a failed turn: its error class, the HTTP
- * status of the request that failed, and its own words. Each is null when
- * Claude gave none. The SDK's class can be just `unknown`, so the words and
- * status are what tell the person the real cause. */
+ * status of the request that failed, its own words, and the Claude Code
+ * version the provider required when it refused the model for the pinned
+ * one. Each is null when Claude gave none. The SDK's class can be just
+ * `unknown`, so the rest is what tells the person the real cause. */
 function turnFailureCause(message, assistantError) {
 	const status = message.api_error_status;
 	const words =
@@ -206,6 +213,7 @@ function turnFailureCause(message, assistantError) {
 				? assistantError
 				: null,
 		message: clippedText(withoutCredentials(words), MAX_FAILURE_WORDS_CHARS),
+		requiredRuntimeVersion: RUNTIME_TOO_OLD.exec(words)?.[1] ?? null,
 		status: Number.isSafeInteger(status) && status >= 100 && status <= 599 ? status : null,
 	});
 }

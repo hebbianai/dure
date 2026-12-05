@@ -40,10 +40,12 @@ function turnFailureReset(error, reason) {
 		: {};
 }
 // Claude's own cause of a failed turn (the driver's `providerCause`): its
-// error class, the failed request's HTTP status and its words, each bounded.
-// Empty when there is none, so other failures keep their shape.
+// error class, the failed request's HTTP status, its words and the Claude
+// Code version the provider required, each bounded. Empty when there is
+// none, so other failures keep their shape.
 const MAX_FAILURE_WORDS_BYTES = 4 * 1024;
 const PROVIDER_ERROR_CLASS = /^[a-z0-9_]{1,64}$/u;
+const RUNTIME_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}$/u;
 
 function turnFailureCause(error) {
 	const cause = error && typeof error === "object" ? error.providerCause : undefined;
@@ -62,9 +64,14 @@ function turnFailureCause(error) {
 		Buffer.byteLength(cause.message, "utf8") <= MAX_FAILURE_WORDS_BYTES
 			? cause.message
 			: null;
+	const requiredRuntimeVersion =
+		typeof cause.requiredRuntimeVersion === "string" &&
+		RUNTIME_VERSION.test(cause.requiredRuntimeVersion)
+			? cause.requiredRuntimeVersion
+			: null;
 	return errorClass === null && status === null && message === null
 		? {}
-		: { cause: { error: errorClass, message, status } };
+		: { cause: { error: errorClass, message, requiredRuntimeVersion, status } };
 }
 const MAX_HISTORY_ITEM_BYTES = 128 * 1024;
 const MAX_HISTORY_PAGE_ITEMS = 64;

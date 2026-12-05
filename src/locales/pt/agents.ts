@@ -205,6 +205,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.requestRejected": "Falha no turno: o provedor recusou a solicitação.",
 	"agents.chat.turnFailure.providerUnavailable": "Falha no turno: o provedor está indisponível no momento.",
 	"agents.chat.turnFailure.connectionLost": "Falha no turno: a conexão com o provedor foi perdida.",
+	"agents.chat.turnFailure.runtimeOutdated": "Falha no turno: este modelo precisa de um runtime do Claude mais recente do que o incluído nesta versão do Dure.",
 	"agents.chat.turnFailure.runtimeReplaced": "Falha no turno: o runtime da sessão foi substituído.",
 	"agents.chat.recovery.switchTo": "Trocar para {name}…",
 	"agents.chat.recovery.chooseAccount": "Trocar de conta",

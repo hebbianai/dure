@@ -351,7 +351,9 @@ pub use prompt_take_up::waiting_prompts;
 /// The provider evidence kind a runtime records in a failed turn, before its
 /// failure, with `{"error": <provider error class> | null, "status": <HTTP
 /// status> | null}`: the provider's own class for the failure and the HTTP
-/// status of the request that failed. The provider's words follow as the
+/// status of the request that failed, plus `"requiredRuntimeVersion"` when
+/// the provider refused the model for the runtime Dure pinned, naming the
+/// version it needs. The provider's words follow as the
 /// turn's [`AGENT_PROVIDER_ERROR_CODE_V1`] error row, which every reader
 /// shows as is; a reader that knows this kind leads with its own sentence for
 /// the cause and shows those words beneath it.

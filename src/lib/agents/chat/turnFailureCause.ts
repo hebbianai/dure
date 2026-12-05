@@ -38,17 +38,30 @@ export function turnFailureCause(
 	for (const row of rows) {
 		if (!isTurnFailureCauseRow(row, clientMessageId)) continue;
 		const body = row.item.body;
-		cause ??= { error: null, status: null, words: null };
+		cause ??= {
+			error: null,
+			status: null,
+			words: null,
+			requiredRuntimeVersion: null,
+		};
 		if (body.type === "error") {
 			cause = { ...cause, words: body.message };
 		} else if (body.type === "provider_evidence") {
-			const value = body.value as { error?: unknown; status?: unknown } | null;
+			const value = body.value as {
+				error?: unknown;
+				status?: unknown;
+				requiredRuntimeVersion?: unknown;
+			} | null;
 			cause = {
 				...cause,
 				error: typeof value?.error === "string" ? value.error : null,
 				status: Number.isSafeInteger(value?.status)
 					? (value?.status as number)
 					: null,
+				requiredRuntimeVersion:
+					typeof value?.requiredRuntimeVersion === "string"
+						? value.requiredRuntimeVersion
+						: null,
 			};
 		}
 	}
