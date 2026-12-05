@@ -1030,6 +1030,19 @@ impl TerminalSurfaceAttachment {
         self.read_next_event()
     }
 
+    /// Returns the next control record (agent state, identity, exit), for a
+    /// consumer that follows the session but presents no viewport. Every
+    /// terminal record before it is still validated and applied to this
+    /// surface, so semantic state is released in the same order a presenting
+    /// consumer sees; none of those records is returned.
+    pub fn read_control_record(&mut self) -> Result<Box<FrameBody>, ClientError> {
+        loop {
+            if let TerminalSurfaceEvent::Control(body) = self.read_event()? {
+                return Ok(body);
+            }
+        }
+    }
+
     /// Reads the next event under one absolute deadline for both the first
     /// byte and completion of every frame needed to produce that event. An
     /// error can discard an incomplete multipart viewport, so callers reattach

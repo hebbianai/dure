@@ -181,7 +181,7 @@ it("observes semantic completion for a managed agent without a mounted pane", as
 
 	await vi.waitFor(() => expect(resolveLiveRecord).toBeTypeOf("function"));
 	expect(mocks.attachStructured).toHaveBeenCalledWith(
-		expect.objectContaining({ access: "read_only" }),
+		expect.objectContaining({ access: "semantic" }),
 	);
 	expect(mocks.setSessionAgentRuntimeState).toHaveBeenCalledWith(
 		"session-background",

@@ -1890,7 +1890,7 @@ pub(crate) async fn remote_hmux_structured_terminal_attach(
                 host_id,
                 session,
                 ssh,
-                request.access.into(),
+                request.access,
             )
         },
     )

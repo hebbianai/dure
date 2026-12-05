@@ -1669,6 +1669,99 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn control_reader_applies_terminal_records_but_returns_only_control_records() {
+    use hmux_runtime_contract::{
+        TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    };
+    use hmux_session_protocol::{
+        AGENT_RUNTIME_STATE_CAPABILITY, AgentRuntimeActivity, AgentRuntimeAttention,
+        AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentRuntimeStateSource,
+    };
+    use terminal_state_protocol::encode_record;
+
+    let (client, mut host) = MemoryEndpoint::pair();
+    let mut ack = hello_ack(&[
+        TERMINAL_STATE_BINARY_CAPABILITY,
+        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+        AGENT_RUNTIME_STATE_CAPABILITY,
+    ]);
+    ack.current_output_seq = 1;
+    let write_control = |host: &mut MemoryEndpoint, frame_id, body| {
+        host.write_frame(
+            &codec()
+                .encode(&WireFrame {
+                    protocol_version: PROTOCOL_V1,
+                    frame_id,
+                    body,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+    };
+    write_control(&mut host, 1, FrameBody::HelloAck(ack));
+    write_opaque_payload(
+        &mut host,
+        &encode_record(2, &viewport_seed_record()).unwrap(),
+    );
+    // Observed through output 3: released only after the viewport through 3.
+    write_control(
+        &mut host,
+        3,
+        FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
+            approval_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 7,
+            observed_through_output_seq: 3,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Working,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 0,
+            program_status: None,
+            background_work: false,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        }),
+    );
+    for (record_id, revision) in [(4, 2), (5, 3)] {
+        let record = viewport_record_at(revision, &format!("frame-{revision}"));
+        write_opaque_payload(&mut host, &encode_record(record_id, &record).unwrap());
+    }
+    write_control(
+        &mut host,
+        6,
+        FrameBody::Exit(Exit {
+            final_output_seq: 3,
+            exit_code: Some(0),
+            platform_status: None,
+            reason: "test exit".into(),
+        }),
+    );
+
+    let connection = terminal_surface_connection(client, crate::TerminalSurfaceAccess::ReadOnly);
+    let mut surface = crate::TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let runtime = surface.read_control_record().unwrap();
+    let FrameBody::AgentRuntimeState(runtime) = *runtime else {
+        panic!("the staged runtime state was not the first control record");
+    };
+    assert_eq!(runtime.revision, 7);
+    assert_eq!(surface.current_frame().viewport().title, "frame-3");
+    assert!(matches!(
+        *surface.read_control_record().unwrap(),
+        FrameBody::Exit(_)
+    ));
+    assert_eq!(
+        surface.read_delivery_record().unwrap_err().code(),
+        "hmux_terminal_surface_delivery_mode_changed"
+    );
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
     use hmux_runtime_contract::{
         TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
