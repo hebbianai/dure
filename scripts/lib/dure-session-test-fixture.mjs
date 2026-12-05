@@ -262,6 +262,22 @@ if (args.includes("probe-batch")) {
   return stub;
 }
 
+/** A saved pane as the app's client projection lists it, mounted or not. */
+export function savedPane(id, { agentId = null, component = agentId === null ? "terminal" : "agent" } = {}) {
+  return { id, type: component, component, title: null, agentId, binding: null };
+}
+
+/** The app's complete client projection with one Space holding `panes`. */
+export function savedClientPresentation(panes) {
+  return {
+    schemaVersion: 3,
+    complete: true,
+    spaces: [{ id: "desk-1", name: "Main", kind: "desktop", windowLabel: "main", panes }],
+    limits: { maxSpaces: 64, maxPanesPerSpace: 128, maxTotalPanes: 512 },
+    truncation: { spaces: false, panes: false, omittedSpaceCount: 0, omittedPaneCount: 0 },
+  };
+}
+
 export function writeRegistry(root, agents, clientPresentation) {
   mkdirSync(root, { recursive: true });
   writeFileSync(

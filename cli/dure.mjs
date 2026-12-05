@@ -173,8 +173,8 @@ function fail(msg) {
   throw new CommandExit(1);
 }
 
-/** The Agents a name, project/name or Session ID that this process gives
- * selects. A name several projects share means the calling Agent's own. */
+/** The Agents a name, project/name, Session ID or pane ID that this process
+ * gives selects. A name several projects share means the calling Agent's own. */
 function callerScopedAgents(reg, query) {
   const matches = matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID });
   if (matches.length > 1) fail(ambiguousAgentsMessage(query, matches));
@@ -4396,7 +4396,7 @@ Usage:
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
                                       Pin a Dure backend already running on a registered app SSH host; installs nothing
 
-<name> is an agent name, project/name to disambiguate, or a session ID.
+<name> is an agent name, project/name to disambiguate, a session ID, or an agent pane's ID.
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
 Legacy control/client display projection: ~/.dure/agents.json (written by the app)`;
 
@@ -4415,7 +4415,7 @@ A blank screen prints nothing on stdout and a note on stderr. Full-screen agents
 as Codex can draw nothing while their pane is very short.
 Backend reads return the dure.sessions.read envelope, including exact sessionId and workspaceId.
 --follow redraws text and cannot be combined with --json.
-Reads do not send input, start a session or change focus. Use --workspace to disambiguate exact session IDs.`;
+Reads do not send input, start a session or change focus. Use --workspace to disambiguate exact session IDs. An Agent pane's ID selects that Agent, mounted or not.`;
 
 const WORKFLOW_HELP = `dure workflow — delegated workflow control
 

@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, openSync } from "node:fs";
 import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
 
 const MAX_CLIENT_REGISTRY_BYTES = 512 * 1024;
 const MAX_CLIENT_AGENTS = 512;
@@ -42,6 +43,8 @@ export function selectAgents(registry, selector, scope) {
 }
 
 /** Names select a presentation record, not runtime identity or liveness.
+ * A query is tried as a name, project/name, Session ID and then the ID of a
+ * saved pane that shows the Agent, mounted in a window or not.
  * With `callerSessionId`, a name that several Agents share selects the one
  * in the caller's own project when exactly one there has it, as if the
  * caller had written project/name. The caller is the one registered Agent
@@ -63,6 +66,10 @@ export function matchingAgents(registry, query, { callerSessionId } = {}) {
   }
   if (matches.length === 0) {
     matches = registry.agents.filter((agent) => agent.sessionId === query);
+  }
+  if (matches.length === 0) {
+    const shown = paneAgentIds(parseClientPresentation(registry.clientPresentation), query);
+    matches = registry.agents.filter((agent) => shown.has(agent.id));
   }
   return inCallerProject(registry, matches, callerSessionId);
 }

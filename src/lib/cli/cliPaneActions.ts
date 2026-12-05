@@ -35,7 +35,7 @@ function notMountedPayload(paneId: string, mutation = false) {
 					message: `pane ${paneId} is not mounted in any window`,
 					retryable: false,
 					nextAction:
-						"open the pane in a window, or read its session liveness with `dure spaces show <space-id>`",
+						"open the pane in a window, or read its session liveness with `dure spaces show <space-id>`; an Agent pane's ID also selects its Agent for `dure read`, `dure send` and `dure wait`",
 				},
 	};
 }
