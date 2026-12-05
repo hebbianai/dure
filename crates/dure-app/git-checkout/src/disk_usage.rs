@@ -1,8 +1,12 @@
-//! What a checkout occupies on disk.
+//! What a checkout occupies on disk, measured in one walk.
+//!
+//! A walk can be cancelled between folders, and callers run it at background
+//! priority (`background.rs`), so measuring never competes with builds.
 
 #[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Generated build output is a directory with this name: Cargo's and Maven's
 /// `target`. The rule matches the repository's disk reclaimer
@@ -23,59 +27,68 @@ const SKIPPED_DIRECTORIES: [&str; 6] = [
     ".dure-reclaim",
 ];
 
-/// The build output directories of one checkout. A nested `target` inside one
-/// is part of it and is not listed again; symbolic links are not followed.
-pub(super) fn build_output_directories(checkout: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    collect_build_outputs(checkout, MAX_BUILD_OUTPUT_DEPTH, &mut found);
-    found.sort();
-    found
+/// A walk that is never cancelled.
+static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// What a walk reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Measure {
+    /// Only the folders that may hold build output, and that output.
+    BuildOutput,
+    /// The whole checkout, with its build output counted in the same walk.
+    Everything,
 }
 
-fn collect_build_outputs(directory: &Path, remaining: i32, found: &mut Vec<PathBuf>) {
-    if remaining < 0 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct Usage {
+    /// Bytes removing the whole checkout frees; 0 unless everything was read.
+    pub(super) total_bytes: u64,
+    pub(super) build_output_bytes: u64,
+    /// The build output folders, sorted.
+    pub(super) build_outputs: Vec<PathBuf>,
+}
+
+/// Where a folder stands under the build output rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Place {
+    /// Searched for build output: folders this many levels further down are
+    /// still searched.
+    Searching(i32),
+    /// Inside build output. A `target` within it is part of it.
+    BuildOutput,
+    /// Neither: skipped by name, or below the searched depth.
+    Elsewhere,
+}
+
+impl Place {
+    fn of_child(self, name: Option<&str>) -> Self {
+        let Self::Searching(remaining) = self else {
+            return self;
         };
-        if SKIPPED_DIRECTORIES.contains(&name) {
-            continue;
-        }
-        if name == BUILD_OUTPUT_DIRECTORY {
-            found.push(entry.path());
-        } else {
-            collect_build_outputs(&entry.path(), remaining - 1, found);
+        match name {
+            Some(name) if SKIPPED_DIRECTORIES.contains(&name) => Self::Elsewhere,
+            Some(BUILD_OUTPUT_DIRECTORY) => Self::BuildOutput,
+            Some(_) if remaining > 0 => Self::Searching(remaining - 1),
+            _ => Self::Elsewhere,
         }
     }
 }
 
-/// Bytes the checkout's build output occupies.
-pub(super) fn build_output_bytes(checkout: &Path) -> u64 {
-    build_output_directories(checkout)
-        .iter()
-        .map(|directory| disk_usage(directory))
-        .sum()
-}
-
-/// Bytes removing `root` frees, ignored build output included. Symbolic links
-/// are counted, never followed. A file with several hard links counts once,
-/// and only when every link lies under `root` (Cargo links each built binary
-/// into `deps/`); one also linked from outside, such as a package store's
-/// shared copy, stays on disk and is left out. An entry that cannot be read
-/// counts as nothing: the total never overstates what removal frees.
-pub(super) fn disk_usage(root: &Path) -> u64 {
-    let mut tally = AllocatedBytes::default();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
+/// Measures `root`, or `None` once `cancel` is set. Symbolic links are
+/// counted, never followed. A file with several hard links counts once, and
+/// only when every link lies in the measured part (Cargo links each built
+/// binary into `deps/`); one also linked from outside, such as a package
+/// store's shared copy, stays on disk and is left out. An entry that cannot
+/// be read counts as nothing, so a total never overstates what removal frees.
+pub(super) fn measure(root: &Path, what: Measure, cancel: &AtomicBool) -> Option<Usage> {
+    let mut total = AllocatedBytes::default();
+    let mut build_output = AllocatedBytes::default();
+    let mut build_outputs = Vec::new();
+    let mut pending = vec![(root.to_path_buf(), Place::Searching(MAX_BUILD_OUTPUT_DEPTH))];
+    while let Some((directory, place)) = pending.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
         };
@@ -83,13 +96,39 @@ pub(super) fn disk_usage(root: &Path) -> u64 {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
-            tally.add(&metadata);
-            if metadata.is_dir() {
-                pending.push(entry.path());
+            let entry_place = if metadata.is_dir() {
+                place.of_child(entry.file_name().to_str())
+            } else {
+                place
+            };
+            if what == Measure::Everything {
+                total.add(&metadata);
+            }
+            if entry_place == Place::BuildOutput {
+                build_output.add(&metadata);
+            }
+            if !metadata.is_dir() {
+                continue;
+            }
+            if entry_place == Place::BuildOutput && place != Place::BuildOutput {
+                build_outputs.push(entry.path());
+            }
+            if what == Measure::Everything || entry_place != Place::Elsewhere {
+                pending.push((entry.path(), entry_place));
             }
         }
     }
-    tally.total()
+    build_outputs.sort();
+    Some(Usage {
+        total_bytes: total.total(),
+        build_output_bytes: build_output.total(),
+        build_outputs,
+    })
+}
+
+/// Bytes removing `root` frees, ignored build output included.
+pub(super) fn disk_usage(root: &Path) -> u64 {
+    measure(root, Measure::Everything, &NOT_CANCELLED).map_or(0, |usage| usage.total_bytes)
 }
 
 #[derive(Default)]
@@ -154,6 +193,7 @@ mod tests {
     use super::*;
     use serde::Deserialize;
     use std::fs;
+    use std::os::unix::fs::MetadataExt;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -172,6 +212,20 @@ mod tests {
         build_outputs: Vec<String>,
     }
 
+    fn found(root: &Path, what: Measure) -> Vec<String> {
+        measure(root, what, &NOT_CANCELLED)
+            .unwrap()
+            .build_outputs
+            .into_iter()
+            .map(|path| {
+                path.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
     #[test]
     fn build_output_discovery_matches_the_shared_vectors() {
         let vectors: Vectors =
@@ -186,18 +240,15 @@ mod tests {
             for [link, target] in &case.symlinks {
                 std::os::unix::fs::symlink(root.join(target), root.join(link)).unwrap();
             }
-            let found: Vec<String> = build_output_directories(&root)
-                .into_iter()
-                .map(|path| {
-                    path.strip_prefix(&root)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect();
             let mut expected = case.build_outputs.clone();
             expected.sort();
-            assert_eq!(found, expected, "{}", case.name);
+            assert_eq!(
+                found(&root, Measure::BuildOutput),
+                expected,
+                "{}",
+                case.name
+            );
+            assert_eq!(found(&root, Measure::Everything), expected, "{}", case.name);
         }
     }
 
@@ -208,20 +259,21 @@ mod tests {
         fs::create_dir_all(root.join("deps")).unwrap();
         fs::write(root.join("deps/tool"), vec![7_u8; 64 * 1024]).unwrap();
         fs::hard_link(root.join("deps/tool"), root.join("tool")).unwrap();
-        let one_copy = disk_usage(&root.join("deps"));
         assert_eq!(
-            one_copy, 0,
+            disk_usage(&root.join("deps")),
+            0,
             "a link outside the measured tree keeps the file"
         );
-        let both = disk_usage(&root);
         let deps_directory = fs::metadata(root.join("deps")).unwrap();
-        use std::os::unix::fs::MetadataExt;
         let file = fs::metadata(root.join("tool")).unwrap();
-        assert_eq!(both, deps_directory.blocks() * 512 + file.blocks() * 512);
+        assert_eq!(
+            disk_usage(&root),
+            deps_directory.blocks() * 512 + file.blocks() * 512
+        );
     }
 
     #[test]
-    fn build_output_bytes_sum_every_output_directory() {
+    fn one_walk_counts_the_checkout_and_its_build_output() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
         fs::create_dir_all(root.join("target/debug")).unwrap();
@@ -230,13 +282,34 @@ mod tests {
         fs::write(root.join("target/debug/out"), vec![1_u8; 32 * 1024]).unwrap();
         fs::write(root.join("crates/a/target/out"), vec![1_u8; 32 * 1024]).unwrap();
         fs::write(root.join("src/lib.rs"), vec![1_u8; 512 * 1024]).unwrap();
+        let everything = measure(root, Measure::Everything, &NOT_CANCELLED).unwrap();
+        let build_only = measure(root, Measure::BuildOutput, &NOT_CANCELLED).unwrap();
+        assert_eq!(everything.total_bytes, disk_usage(root));
+        assert_eq!(build_only.total_bytes, 0, "nothing else was read");
+        assert_eq!(everything.build_output_bytes, build_only.build_output_bytes);
         assert_eq!(
-            build_output_bytes(root),
-            disk_usage(&root.join("target")) + disk_usage(&root.join("crates/a/target"))
+            build_only.build_output_bytes,
+            disk_usage(&root.join("target"))
+                + fs::metadata(root.join("target")).unwrap().blocks() * 512
+                + disk_usage(&root.join("crates/a/target"))
+                + fs::metadata(root.join("crates/a/target")).unwrap().blocks() * 512,
+            "each build output folder with its own entry"
         );
         assert!(
-            build_output_bytes(root) < 512 * 1024,
+            build_only.build_output_bytes < 512 * 1024,
             "sources are not build output"
+        );
+        assert!(everything.total_bytes > 512 * 1024);
+    }
+
+    #[test]
+    fn a_cancelled_walk_stops() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temporary.path().join("target")).unwrap();
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            measure(temporary.path(), Measure::Everything, &cancel),
+            None
         );
     }
 }

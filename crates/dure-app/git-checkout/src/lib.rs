@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 
+mod background;
 #[cfg(all(test, unix))]
 mod checkout_fixture;
 mod disk_usage;

@@ -534,6 +534,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.detached": "分离的 HEAD",
 	"settings.storage.worktrees.hold.inUse": "正被会话或代理使用",
 	"settings.storage.worktrees.hold.locked": "已锁定",
+	"settings.storage.worktrees.hold.containsCheckout": "内含其他工作树或项目",
 	"settings.storage.worktrees.hold.dirty": "有未提交或未跟踪的更改",
 	"settings.storage.worktrees.hold.detachedUnreachable": "处于分离状态，且有不在任何分支上的提交",
 	"settings.storage.worktrees.hold.unavailable": "无法检查",

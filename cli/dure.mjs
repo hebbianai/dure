@@ -4747,34 +4747,10 @@ async function main() {
     }
     return;
   }
-  if (cmd === "goal" || (cmd === "help" && rest[0] === "goal")) {
-    const { runGoalCommand } = await import("./lib/goal-command.mjs");
-    try {
-      process.exitCode = await runGoalCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext }) ? 0 : 2;
-    } catch (error) {
-      process.stderr.write(`${error.message}\n`);
-      process.exitCode = 2;
-    }
-    return;
-  }
-  if (cmd === "storage" || (cmd === "help" && rest[0] === "storage")) {
-    const { runStorageCommand } = await import("./lib/storage-command.mjs");
-    try {
-      process.exitCode = await runStorageCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext });
-    } catch (error) {
-      process.stderr.write(`${error.message}\n`);
-      process.exitCode = 2;
-    }
-    return;
-  }
-  if (cmd === "claim" || cmd === "claims" || (cmd === "help" && (rest[0] === "claim" || rest[0] === "claims"))) {
-    const { runClaimCommand } = await import("./lib/claim-command.mjs");
-    try {
-      process.exitCode = await runClaimCommand(cmd === "help" ? rest[0] : cmd, cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext });
-    } catch (error) {
-      process.stderr.write(`${error.message}\n`);
-      process.exitCode = 2;
-    }
+  const backendCommands = await import("./lib/backend-module-commands.mjs");
+  const backendModule = backendCommands.backendModuleCommand(cmd, rest);
+  if (backendModule) {
+    process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext });
     return;
   }
   if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {

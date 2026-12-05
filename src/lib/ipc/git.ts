@@ -148,9 +148,14 @@ export const removeGitCheckoutInstance = (
 		});
 
 /** The linked worktrees Dure created for one local project, each with whether
- *  it may be removed. Read-only; the backend's checkout authority decides. */
-export const scanReclaimableWorktrees = (repo: string) =>
-	invoke<unknown>("scan_reclaimable_worktrees", { repo }).then(
+ *  it may be removed. A worktree holding one of `protectedRoots`, the
+ *  registered project folders, is kept. Read-only; the backend's checkout
+ *  authority decides. */
+export const scanReclaimableWorktrees = (
+	repo: string,
+	protectedRoots: readonly string[],
+) =>
+	invoke<unknown>("scan_reclaimable_worktrees", { repo, protectedRoots }).then(
 		parseWorktreeReclaimScan,
 	);
 
@@ -159,9 +164,10 @@ export const scanReclaimableWorktrees = (repo: string) =>
 export const reclaimWorktrees = (
 	repo: string,
 	instances: readonly GitCheckoutInstanceV1[],
+	protectedRoots: readonly string[],
 ) =>
-	invoke<unknown>("reclaim_worktrees", { repo, instances }).then((outcomes) =>
-		parseWorktreeReclaimOutcomes(outcomes, instances.length),
+	invoke<unknown>("reclaim_worktrees", { repo, instances, protectedRoots }).then(
+		(outcomes) => parseWorktreeReclaimOutcomes(outcomes, instances.length),
 	);
 
 /** Free space of the volume holding each local path, in order. */

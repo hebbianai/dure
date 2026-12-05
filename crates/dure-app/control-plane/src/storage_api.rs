@@ -3,16 +3,21 @@
 //!
 //! Both operations reuse `dure-git-checkout`'s inspection and reclaim, the
 //! same owner the desktop's Settings → Storage calls. Nothing is measured until
-//! asked, and a removal re-checks every worktree before plain
+//! asked; one inspection walks at a time, at background priority, and stops
+//! when its request is dropped. A removal re-checks every worktree, keeps one
+//! that holds another checkout or a registered project, and runs plain
 //! `git worktree remove`, so branches and commits are kept.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dure_git_checkout::{
     GitCheckoutInstanceV1, git_repository_identity, inspect_checkout_storage, reclaim_checkout,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
 use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, projects_catalog};
@@ -20,8 +25,22 @@ use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, pro
 pub(crate) const INSPECT_OPERATION: &str = "storage.inspect";
 pub(crate) const RECLAIM_OPERATION: &str = "storage.reclaim";
 const SCHEMA_VERSION: u16 = 1;
-/// Worktrees removed in one request, as in the desktop's reclaim.
-const MAX_RECLAIM_BATCH: usize = 256;
+/// Worktrees removed in one request. Removing one deletes its whole folder,
+/// so a request stays small enough to answer within its deadline; the CLI
+/// sends one at a time and reports each as it returns.
+const MAX_RECLAIM_BATCH: usize = 4;
+
+/// One inspection walk per backend at a time; a later request waits for it.
+static INSPECTION_WALKS: Semaphore = Semaphore::const_new(1);
+
+/// Stops the walk once its request is dropped, as on its response deadline.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -81,16 +100,30 @@ fn by_repository<T>(
         .collect()
 }
 
-fn inspect_repositories(projects: Vec<(ProjectProjection, PathBuf)>) -> Vec<Value> {
+fn inspect_repositories(
+    projects: Vec<(ProjectProjection, PathBuf)>,
+    protected_roots: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Vec<Value> {
     by_repository(projects, |root| git_repository_identity(root).ok())
         .into_iter()
-        .map(|(members, root)| match inspect_checkout_storage(&root) {
-            Ok(storage) => json!({ "projects": members, "storage": storage }),
-            Err(error) => json!({
-                "projects": members,
-                "error": { "code": error.code, "message": error.message },
-            }),
-        })
+        .map(
+            |(members, root)| match inspect_checkout_storage(&root, protected_roots, cancel) {
+                Ok(storage) => json!({ "projects": members, "storage": storage }),
+                Err(error) => json!({
+                    "projects": members,
+                    "error": { "code": error.code, "message": error.message },
+                }),
+            },
+        )
+        .collect()
+}
+
+/// Every registered project folder: no removal may take one with it.
+fn protected_roots(catalog: &ProjectCatalog) -> Vec<PathBuf> {
+    catalog
+        .projects()
+        .map(|project| project.root().to_path_buf())
         .collect()
 }
 
@@ -115,9 +148,21 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .into_iter()
         .map(|project| (project.projection().clone(), project.root().to_path_buf()))
         .collect();
-    let repositories = tokio::task::spawn_blocking(move || inspect_repositories(located))
+    let protected = protected_roots(&catalog);
+    let walk = INSPECTION_WALKS
+        .acquire()
         .await
         .map_err(|_| "storage_inspection_failed")?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
+    // The permit goes with the walk, so a walk still stopping after its
+    // request was dropped keeps the next one waiting.
+    let repositories = tokio::task::spawn_blocking(move || {
+        let _walk = walk;
+        inspect_repositories(located, &protected, &cancel)
+    })
+    .await
+    .map_err(|_| "storage_inspection_failed")?;
     Ok(json!({ "schemaVersion": SCHEMA_VERSION, "repositories": repositories }))
 }
 
@@ -129,14 +174,16 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
             "instances must name 1 to {MAX_RECLAIM_BATCH} worktrees"
         )));
     }
-    let root = registered(&projects_catalog(state).await?, &request.project_id)?
+    let catalog = projects_catalog(state).await?;
+    let root = registered(&catalog, &request.project_id)?
         .root()
         .to_path_buf();
+    let protected = protected_roots(&catalog);
     let outcomes = tokio::task::spawn_blocking(move || {
         request
             .instances
             .iter()
-            .map(|instance| reclaim_checkout(&root, instance))
+            .map(|instance| reclaim_checkout(&root, instance, &protected))
             .collect::<Vec<_>>()
     })
     .await
@@ -159,6 +206,13 @@ pub(crate) async fn invoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_request_cancels_its_walk() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        drop(CancelOnDrop(Arc::clone(&cancel)));
+        assert!(cancel.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn a_repository_registered_twice_is_measured_once_in_catalog_order() {

@@ -7,8 +7,9 @@ const STORAGE_CAPABILITY = "storage.v1";
 /** Measuring every checkout reads every file of its build output; the backend
  * allows these requests its long response deadline. */
 const STORAGE_DEADLINE_MS = 180_000;
-/** Worktrees removed per request, the backend's own bound. */
-const RECLAIM_BATCH = 256;
+/** A host with hundreds of worktrees answers with more than the default
+ * 256 KiB; the backend caps its own responses here too. */
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const LARGEST_ROWS = 10;
 
 const STORAGE_HELP = `dure storage — free space and build output on the backend's host (Beta)
@@ -30,7 +31,9 @@ the default branch. dure storage reclaim lists the reclaimable worktrees; with
 Branches and commits are kept, so a worktree can be created again. Worktrees
 Dure did not create are never removed.
 
-Exit status: 0 done, 1 a removal failed, 2 the request was refused.`;
+Worktrees are removed one at a time and each result is shown as it comes.
+Exit status: 0 done, 1 a removal failed or was cut off, 2 refused before
+anything was removed.`;
 
 const HOLD_LABELS = {
   in_use: "in use",
@@ -217,20 +220,75 @@ function formatReclaimPlan(rows) {
   ].join("\n");
 }
 
-function formatReclaimResults(results) {
-  const removed = results.filter((result) => result.outcome.outcome === "removed");
-  const lines = [
-    `Removed ${removed.length} worktree${removed.length === 1 ? "" : "s"}, freed ` +
-      formatBytes(sum(removed.map((result) => result.outcome.freedBytes))),
-  ];
-  for (const result of results) {
-    if (result.outcome.outcome === "kept") {
-      lines.push(`  kept ${result.label}: ${HOLD_LABELS[result.outcome.hold] ?? result.outcome.hold}`);
-    } else if (result.outcome.outcome === "failed") {
-      lines.push(`  failed ${result.label}: ${result.outcome.message} (${result.outcome.code})`);
-    }
+function outcomeLine(row, outcome) {
+  switch (outcome.outcome) {
+    case "removed":
+      return `  removed ${row.label} (${formatBytes(outcome.freedBytes)})`;
+    case "kept":
+      return `  kept ${row.label}: ${HOLD_LABELS[outcome.hold] ?? outcome.hold}`;
+    default:
+      return `  failed ${row.label}: ${outcome.message} (${outcome.code})`;
   }
-  return lines.join("\n");
+}
+
+function removalSummary(results) {
+  const removed = results.filter((result) => result.outcome.outcome === "removed");
+  return (
+    `Removed ${removed.length} worktree${removed.length === 1 ? "" : "s"}, freed ` +
+    formatBytes(sum(removed.map((result) => result.outcome.freedBytes)))
+  );
+}
+
+function resultRecord({ projectId, checkout, outcome }) {
+  return { projectId, path: checkout.path, ...outcome };
+}
+
+/** Removes the offered worktrees one request at a time, reporting each as it
+ * returns, so a request cut off by its deadline loses no earlier result. */
+async function removeWorktrees(rows, request, { json, output, errorOutput, profile }) {
+  const results = [];
+  if (!json) output(`Removing ${rows.length} worktree${rows.length === 1 ? "" : "s"}, one at a time:`);
+  for (const row of rows) {
+    let response;
+    try {
+      response = await request("storage.reclaim", {
+        schemaVersion: 1,
+        projectId: row.projectId,
+        instances: [row.checkout.reclaim.instance],
+      });
+    } catch (error) {
+      const report = backendTransportErrorReport(error, profile);
+      // A backend that answered with an error refused the request; anything
+      // else may have cut it off with the removal under way.
+      const refused = report.error.code === "backend_transport_remote_error";
+      if (json) {
+        output(
+          JSON.stringify({
+            schemaVersion: 1,
+            results: results.map(resultRecord),
+            ...(refused ? {} : { unknown: { projectId: row.projectId, path: row.checkout.path } }),
+            error: report.error,
+          }),
+        );
+      } else {
+        if (!refused) {
+          output(`  unknown ${row.label}: it may have been removed; check with dure storage`);
+        }
+        output(removalSummary(results));
+        errorOutput(errorText(report, "remove worktrees"));
+      }
+      return results.length === 0 && refused ? 2 : 1;
+    }
+    const result = { ...row, outcome: response.outcomes[0] };
+    results.push(result);
+    if (!json) output(outcomeLine(row, result.outcome));
+  }
+  output(
+    json
+      ? JSON.stringify({ schemaVersion: 1, results: results.map(resultRecord) })
+      : removalSummary(results),
+  );
+  return results.some((result) => result.outcome.outcome === "failed") ? 1 : 0;
 }
 
 function errorText(report, action) {
@@ -240,6 +298,9 @@ function errorText(report, action) {
     code === "backend_transport_profile_capability_missing"
   ) {
     return `This backend cannot report storage (${capability ?? STORAGE_CAPABILITY}). Update Dure on the backend host, then run dure backend activate there.`;
+  }
+  if (code === "backend_transport_output_limit") {
+    return "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID.";
   }
   if ((remoteCode ?? code) === "backend_project_not_found") {
     return "No project with that ID is registered on this backend. dure storage lists the registered projects.";
@@ -263,7 +324,6 @@ export async function runStorageCommand(
     return 0;
   }
   let backend;
-  let step = "measure storage";
   try {
     backend = await resolveBackend({
       backend: parsed.backend,
@@ -275,7 +335,11 @@ export async function runStorageCommand(
         await requestBackend(
           backend.profile,
           { operation, body, requiredCapabilities: [STORAGE_CAPABILITY] },
-          { ...backend.transportOptions, deadlineMs: STORAGE_DEADLINE_MS },
+          {
+            ...backend.transportOptions,
+            deadlineMs: STORAGE_DEADLINE_MS,
+            maxResponseBytes: MAX_RESPONSE_BYTES,
+          },
         )
       ).result;
     const inspected = await request("storage.inspect", {
@@ -304,40 +368,16 @@ export async function runStorageCommand(
       );
       return 0;
     }
-    step = "remove worktrees";
-    const results = [];
-    const byProject = new Map();
-    for (const row of rows) {
-      byProject.set(row.projectId, [...(byProject.get(row.projectId) ?? []), row]);
-    }
-    for (const [projectId, projectRows] of byProject) {
-      for (let start = 0; start < projectRows.length; start += RECLAIM_BATCH) {
-        const batch = projectRows.slice(start, start + RECLAIM_BATCH);
-        const { outcomes } = await request("storage.reclaim", {
-          schemaVersion: 1,
-          projectId,
-          instances: batch.map((row) => row.checkout.reclaim.instance),
-        });
-        batch.forEach((row, index) => results.push({ ...row, outcome: outcomes[index] }));
-      }
-    }
-    output(
-      parsed.json
-        ? JSON.stringify({
-            schemaVersion: 1,
-            results: results.map(({ projectId, checkout, outcome }) => ({
-              projectId,
-              path: checkout.path,
-              ...outcome,
-            })),
-          })
-        : formatReclaimResults(results),
-    );
-    return results.some((result) => result.outcome.outcome === "failed") ? 1 : 0;
+    return await removeWorktrees(rows, request, {
+      json: parsed.json,
+      output,
+      errorOutput,
+      profile: backend.profile,
+    });
   } catch (error) {
     const report = backendTransportErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
-    else errorOutput(errorText(report, step));
+    else errorOutput(errorText(report, "measure storage"));
     return 2;
   }
 }

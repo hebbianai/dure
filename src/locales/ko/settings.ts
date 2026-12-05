@@ -534,6 +534,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.detached": "분리된 HEAD",
 	"settings.storage.worktrees.hold.inUse": "세션이나 에이전트가 사용 중",
 	"settings.storage.worktrees.hold.locked": "잠김",
+	"settings.storage.worktrees.hold.containsCheckout": "다른 워크트리나 프로젝트가 안에 있음",
 	"settings.storage.worktrees.hold.dirty": "커밋하지 않았거나 추적하지 않는 변경 사항",
 	"settings.storage.worktrees.hold.detachedUnreachable": "분리된 HEAD, 어느 브랜치에도 없는 커밋",
 	"settings.storage.worktrees.hold.unavailable": "확인할 수 없음",

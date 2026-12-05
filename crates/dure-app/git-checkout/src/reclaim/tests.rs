@@ -5,7 +5,7 @@ use crate::{claim_git_checkout_registration, release_git_checkout_registration};
 use std::fs;
 
 fn scan(repository: &Repository) -> Vec<(String, Option<GitCheckoutReclaimHold>)> {
-    scan_reclaimable_checkouts(&repository.root)
+    scan_reclaimable_checkouts(&repository.root, &[])
         .unwrap()
         .checkouts
         .into_iter()
@@ -21,7 +21,7 @@ fn scan(repository: &Repository) -> Vec<(String, Option<GitCheckoutReclaimHold>)
 }
 
 fn offered(repository: &Repository, name: &str) -> GitCheckoutReclaimCandidate {
-    scan_reclaimable_checkouts(&repository.root)
+    scan_reclaimable_checkouts(&repository.root, &[])
         .unwrap()
         .checkouts
         .into_iter()
@@ -124,7 +124,7 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
     let offered_resumed = offered(&repository, "resumed");
     assert!(offered_edited.hold.is_none() && offered_resumed.hold.is_none());
 
-    let outcome = reclaim_checkout(&repository.root, &offered_clean.instance);
+    let outcome = reclaim_checkout(&repository.root, &offered_clean.instance, &[]);
     assert_eq!(
         outcome,
         GitCheckoutReclaimOutcome::Removed {
@@ -137,7 +137,7 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
     // Changed after it was offered: every check runs again.
     fs::write(edited.join("tracked.txt"), "edited\n").unwrap();
     assert_eq!(
-        reclaim_checkout(&repository.root, &offered_edited.instance),
+        reclaim_checkout(&repository.root, &offered_edited.instance, &[]),
         GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::Dirty
         }
@@ -149,7 +149,7 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        reclaim_checkout(&repository.root, &offered_resumed.instance),
+        reclaim_checkout(&repository.root, &offered_resumed.instance, &[]),
         GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::InUse
         }
@@ -158,9 +158,61 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
 
     // Gone already: nothing is removed twice.
     assert!(matches!(
-        reclaim_checkout(&repository.root, &offered_clean.instance),
+        reclaim_checkout(&repository.root, &offered_clean.instance, &[]),
         GitCheckoutReclaimOutcome::Failed { code, .. } if code == "worktree_identity_changed"
     ));
+}
+
+#[test]
+fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
+    let repository = Repository::new();
+    let outer = repository.finished_checkout("outer");
+    // A live agent's worktree inside it, with work not yet committed. Git
+    // status in `outer` doesn't see it, so only the listing can.
+    fs::create_dir(outer.join(".worktrees")).unwrap();
+    let nested = repository.running_checkout_at(outer.join(".worktrees/nested"), "nested");
+    fs::write(nested.join("unsaved.txt"), "work in progress\n").unwrap();
+    let registered = repository.finished_checkout("registered");
+    let containing = repository.finished_checkout("containing");
+    fs::create_dir(containing.join("tools")).unwrap();
+    let protected = [registered.clone(), containing.join("tools")];
+
+    let held = |name: &str| {
+        scan_reclaimable_checkouts(&repository.root, &protected)
+            .unwrap()
+            .checkouts
+            .into_iter()
+            .find(|checkout| checkout.instance.canonical_path.ends_with(name))
+            .unwrap()
+            .hold
+    };
+    for name in ["outer", "registered", "containing"] {
+        assert_eq!(
+            held(name),
+            Some(GitCheckoutReclaimHold::ContainsCheckout),
+            "{name}"
+        );
+    }
+    // Removal checks again, whatever the caller was offered.
+    let offered_outer = offered(&repository, "outer");
+    assert_eq!(
+        reclaim_checkout(&repository.root, &offered_outer.instance, &[]),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::ContainsCheckout
+        }
+    );
+    assert!(nested.join("unsaved.txt").exists());
+    assert_eq!(
+        reclaim_checkout(
+            &repository.root,
+            &offered(&repository, "registered").instance,
+            &protected
+        ),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::ContainsCheckout
+        }
+    );
+    assert!(registered.exists());
 }
 
 /// The desktop parses exactly these shapes (src/lib/scm/worktrees/worktreeReclaim.ts).
@@ -190,7 +242,8 @@ fn outcomes_and_holds_keep_their_wire_names() {
     );
     let repository = Repository::new();
     repository.finished_checkout("wire");
-    let scan = serde_json::to_value(scan_reclaimable_checkouts(&repository.root).unwrap()).unwrap();
+    let scan =
+        serde_json::to_value(scan_reclaimable_checkouts(&repository.root, &[]).unwrap()).unwrap();
     let checkout = &scan["checkouts"][0];
     assert!(scan["repositoryPath"].is_string());
     assert_eq!(checkout["branch"], "wire");

@@ -4,13 +4,18 @@
 //! the worktree that builds. A linked worktree the product created also
 //! carries the reclaim classification; a removable one says why it can go:
 //! its branch is merged into the default branch, or no session uses it.
-//! Measuring is read-only and runs only when asked.
+//!
+//! It runs only when asked, one walk per checkout at background priority, and
+//! stops when cancelled. It changes nothing a person or session sees; the
+//! merged check's trial merge leaves only unreferenced tree objects, which
+//! Git collects itself.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
-use super::disk_usage::build_output_bytes;
+use super::disk_usage::{Measure, measure};
 use super::disposable::head_is_merged_into_default_branch;
 use super::reclaim::{
     GitCheckoutReclaimCandidate, ListedWorktree, classify, in_parallel, repository_worktrees,
@@ -70,19 +75,36 @@ pub fn git_repository_identity(path: &Path) -> Result<PathBuf, GitCheckoutInstan
 
 /// Every checkout of `repository` with its build output, and for each linked
 /// worktree the product created, whether it may be removed and why.
+/// `protected_roots` are the registered project folders a removal must never
+/// take. Fails with `storage_inspection_cancelled` once `cancel` is set.
 pub fn inspect_checkout_storage(
     repository: &Path,
+    protected_roots: &[PathBuf],
+    cancel: &AtomicBool,
 ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
     let root = observe_repository(repository)?.checkout_root;
     let worktrees = repository_worktrees(&root)?;
-    let mut checkouts: Vec<_> = worktrees
+    let occupants = worktrees.occupants(protected_roots);
+    let listed: Vec<(&ListedWorktree, bool)> = worktrees
         .main
         .iter()
-        .map(|main| entry(main, true, None))
+        .map(|main| (main, true))
+        .chain(worktrees.linked.iter().map(|linked| (linked, false)))
         .collect();
-    checkouts.extend(in_parallel(&worktrees.linked, |worktree| {
-        Some(entry(worktree, false, classify(&root, worktree)))
-    }));
+    let checkouts = in_parallel(&listed, |&(worktree, main)| {
+        let reclaim = if main {
+            None
+        } else {
+            classify(&root, worktree, &occupants)
+        };
+        entry(worktree, main, reclaim, cancel)
+    });
+    if cancel.load(Ordering::Relaxed) || checkouts.len() != listed.len() {
+        return Err(GitCheckoutInstanceError::new(
+            "storage_inspection_cancelled",
+            "the storage inspection was cancelled",
+        ));
+    }
     Ok(GitCheckoutStorage {
         repository_path: path_string(&root, "repository checkout root")?,
         volume: volume(&root),
@@ -90,30 +112,40 @@ pub fn inspect_checkout_storage(
     })
 }
 
+/// One walk per checkout: a removable one is measured whole, with its build
+/// output counted on the way; any other only where build output can be.
 fn entry(
     worktree: &ListedWorktree,
     main: bool,
-    reclaim: Option<GitCheckoutReclaimCandidate>,
-) -> GitCheckoutStorageEntry {
+    mut reclaim: Option<GitCheckoutReclaimCandidate>,
+    cancel: &AtomicBool,
+) -> Option<GitCheckoutStorageEntry> {
     let path = dunce::canonicalize(&worktree.path).unwrap_or_else(|_| worktree.path.clone());
-    let reclaim_reason = reclaim
-        .as_ref()
-        .filter(|candidate| candidate.hold.is_none())
-        .map(|_| {
-            if head_is_merged_into_default_branch(&path).unwrap_or(false) {
-                GitCheckoutReclaimReason::Merged
-            } else {
-                GitCheckoutReclaimReason::NoSession
-            }
-        });
-    GitCheckoutStorageEntry {
-        build_output_bytes: build_output_bytes(&path),
+    let removable = reclaim
+        .as_mut()
+        .filter(|candidate| candidate.hold.is_none());
+    let what = if removable.is_some() {
+        Measure::Everything
+    } else {
+        Measure::BuildOutput
+    };
+    let usage = measure(&path, what, cancel)?;
+    let reclaim_reason = removable.map(|candidate| {
+        candidate.size_bytes = Some(usage.total_bytes);
+        if head_is_merged_into_default_branch(&path).unwrap_or(false) {
+            GitCheckoutReclaimReason::Merged
+        } else {
+            GitCheckoutReclaimReason::NoSession
+        }
+    });
+    Some(GitCheckoutStorageEntry {
+        build_output_bytes: usage.build_output_bytes,
         path: path.to_string_lossy().into_owned(),
         branch: worktree.branch_name(),
         main,
         reclaim,
         reclaim_reason,
-    }
+    })
 }
 
 fn volume(root: &Path) -> Option<GitCheckoutVolume> {

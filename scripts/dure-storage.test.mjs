@@ -129,7 +129,7 @@ describe("dure storage", () => {
         body: { schemaVersion: 1, projectId: "app" },
         requiredCapabilities: ["storage.v1"],
       },
-      { ...fake.transportOptions, deadlineMs: 180_000 },
+      { ...fake.transportOptions, deadlineMs: 180_000, maxResponseBytes: 2 * 1024 * 1024 },
     );
   });
 
@@ -213,27 +213,70 @@ describe("dure storage reclaim", () => {
     );
   });
 
-  it("removes them through the project's repository and reports what was kept", async () => {
+  it("removes them one request at a time and reports each as it returns", async () => {
     const fake = backend();
     const { status, text } = await run(["reclaim", "--yes"], fake);
     expect(status).toBe(0);
-    expect(fake.requests[1]).toEqual({
-      operation: "storage.reclaim",
-      body: { schemaVersion: 1, projectId: "app", instances: [instance("shipped"), instance("idle")] },
-      requiredCapabilities: ["storage.v1"],
-    });
-    expect(text).toBe("Removed 1 worktree, freed 31.0 GiB\n  kept .worktrees/idle: in use");
+    expect(fake.requests.slice(1)).toEqual(
+      ["shipped", "idle"].map((name) => ({
+        operation: "storage.reclaim",
+        body: { schemaVersion: 1, projectId: "app", instances: [instance(name)] },
+        requiredCapabilities: ["storage.v1"],
+      })),
+    );
+    expect(text).toBe(
+      [
+        "Removing 2 worktrees, one at a time:",
+        "  removed .worktrees/shipped (31.0 GiB)",
+        "  kept .worktrees/idle: in use",
+        "Removed 1 worktree, freed 31.0 GiB",
+      ].join("\n"),
+    );
   });
 
-  it("sends at most 256 worktrees per request", async () => {
-    const crowded = structuredClone(inspected);
-    crowded.repositories[0].storage.checkouts = Array.from({ length: 300 }, (_, index) =>
-      linked(`run-${index}`, 0, { reason: "no_session", sizeBytes: 1 }),
+  it("keeps what returned and names the worktree in flight when a request is cut off", async () => {
+    const fake = backend();
+    const answer = fake.requestBackend.getMockImplementation();
+    fake.requestBackend.mockImplementation(async (profile, request, options) => {
+      if (request.body.instances?.[0].instanceToken === "dwt1_idle") {
+        throw new BackendTransportError("backend_transport_timeout");
+      }
+      return answer(profile, request, options);
+    });
+    const { status, text, errors } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(1);
+    expect(text).toBe(
+      [
+        "Removing 2 worktrees, one at a time:",
+        "  removed .worktrees/shipped (31.0 GiB)",
+        "  unknown .worktrees/idle: it may have been removed; check with dure storage",
+        "Removed 1 worktree, freed 31.0 GiB",
+      ].join("\n"),
     );
-    const fake = backend(crowded);
-    const { text } = await run(["reclaim", "--yes"], fake);
-    expect(fake.requests.slice(1).map((request) => request.body.instances.length)).toEqual([256, 44]);
-    expect(text).toMatch(/^Removed 300 worktrees/u);
+    expect(errors).toMatch(/^Could not remove worktrees: /u);
+    const json = await run(["reclaim", "--yes", "--json"], fake);
+    expect(json.status).toBe(1);
+    expect(JSON.parse(json.text)).toMatchObject({
+      results: [{ path: "/work/app/.worktrees/shipped", outcome: "removed" }],
+      unknown: { projectId: "app", path: "/work/app/.worktrees/idle" },
+      error: { code: "backend_transport_timeout" },
+    });
+  });
+
+  it("exits 2 when the backend refuses before anything was removed", async () => {
+    const fake = backend();
+    const answer = fake.requestBackend.getMockImplementation();
+    fake.requestBackend.mockImplementation(async (profile, request, options) => {
+      if (request.operation === "storage.reclaim") {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "storage_request_invalid", disposition: "terminal" },
+        });
+      }
+      return answer(profile, request, options);
+    });
+    const { status, text } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(2);
+    expect(text).toBe("Removing 2 worktrees, one at a time:\nRemoved 0 worktrees, freed 0 KiB");
   });
 
   it("exits 1 when a removal fails and reports it in JSON", async () => {
@@ -245,8 +288,9 @@ describe("dure storage reclaim", () => {
             result: {
               schemaVersion: 1,
               outcomes: [
-                { outcome: "removed", freedBytes: 31 * GIB },
-                { outcome: "failed", code: "worktree_git_failed", message: "git worktree remove failed" },
+                request.body.instances[0].instanceToken === "dwt1_shipped"
+                  ? { outcome: "removed", freedBytes: 31 * GIB }
+                  : { outcome: "failed", code: "worktree_git_failed", message: "git worktree remove failed" },
               ],
             },
           },
@@ -278,6 +322,16 @@ describe("dure storage reclaim", () => {
 });
 
 describe("dure storage refusals", () => {
+  it("suggests --project when the report is larger than the CLI reads", async () => {
+    const fake = backend();
+    fake.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_output_limit"));
+    const { status, errors } = await run([], fake);
+    expect(status).toBe(2);
+    expect(errors).toBe(
+      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID.",
+    );
+  });
+
   it("tells an older backend to update and activate", async () => {
     const fake = backend();
     fake.requestBackend.mockRejectedValue(
