@@ -535,6 +535,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.detached": "HEAD separado",
 	"settings.storage.worktrees.hold.inUse": "En uso por una sesión o un agente",
 	"settings.storage.worktrees.hold.locked": "Bloqueado",
+	"settings.storage.worktrees.hold.containsCheckout": "Contiene otro worktree o un proyecto",
 	"settings.storage.worktrees.hold.dirty": "Cambios sin confirmar o sin seguimiento",
 	"settings.storage.worktrees.hold.detachedUnreachable": "Separado, con commits que no están en ninguna rama",
 	"settings.storage.worktrees.hold.unavailable": "No se pudo comprobar",

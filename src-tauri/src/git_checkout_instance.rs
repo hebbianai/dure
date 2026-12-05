@@ -63,12 +63,15 @@ pub async fn remove_git_checkout_instance<R: tauri::Runtime>(
 }
 
 /// The linked worktrees the product created for one local project, each with
-/// whether it may be removed and why not. Read-only.
+/// whether it may be removed and why not. `protected_roots` are every local
+/// project folder the person registered; a worktree holding one is kept.
+/// Read-only.
 #[tauri::command(async)]
 pub fn scan_reclaimable_worktrees(
     repo: String,
+    protected_roots: Vec<std::path::PathBuf>,
 ) -> Result<GitCheckoutReclaimScan, GitCheckoutInstanceError> {
-    dure_git_checkout::scan_reclaimable_checkouts(std::path::Path::new(&repo))
+    dure_git_checkout::scan_reclaimable_checkouts(std::path::Path::new(&repo), &protected_roots)
 }
 
 /// Remove the offered checkouts one by one, each re-checked first. Outcomes
@@ -77,6 +80,7 @@ pub fn scan_reclaimable_worktrees(
 pub fn reclaim_worktrees(
     repo: String,
     instances: Vec<GitCheckoutInstanceV1>,
+    protected_roots: Vec<std::path::PathBuf>,
 ) -> Result<Vec<GitCheckoutReclaimOutcome>, GitCheckoutInstanceError> {
     if instances.len() > MAX_RECLAIM_BATCH {
         return Err(GitCheckoutInstanceError {
@@ -87,7 +91,7 @@ pub fn reclaim_worktrees(
     let repository = std::path::Path::new(&repo);
     Ok(instances
         .iter()
-        .map(|instance| dure_git_checkout::reclaim_checkout(repository, instance))
+        .map(|instance| dure_git_checkout::reclaim_checkout(repository, instance, &protected_roots))
         .collect())
 }
 

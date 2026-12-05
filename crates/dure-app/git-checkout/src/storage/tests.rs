@@ -9,6 +9,10 @@ fn build_output(checkout: &Path, bytes: usize) {
     fs::write(checkout.join("target/debug/artifact"), vec![1_u8; bytes]).unwrap();
 }
 
+fn inspect(repository: &Repository) -> GitCheckoutStorage {
+    inspect_checkout_storage(&repository.root, &[], &AtomicBool::new(false)).unwrap()
+}
+
 fn named<'a>(storage: &'a GitCheckoutStorage, name: &str) -> &'a GitCheckoutStorageEntry {
     storage
         .checkouts
@@ -42,7 +46,7 @@ fn every_checkout_is_listed_with_its_build_output() {
     );
     build_output(&foreign, 128 * 1024);
 
-    let storage = inspect_checkout_storage(&repository.root).unwrap();
+    let storage = inspect(&repository);
     assert_eq!(storage.repository_path, repository.root.to_string_lossy());
     let volume = storage.volume.as_ref().expect("the volume is readable");
     assert!(volume.total_bytes >= volume.free_bytes && volume.total_bytes > 0);
@@ -100,7 +104,7 @@ fn a_removable_worktree_says_whether_its_branch_is_merged() {
     git(&repository.root, &["merge", "--squash", "shipped"]);
     git(&repository.root, &["commit", "-m", "Ship (#1)"]);
 
-    let storage = inspect_checkout_storage(&repository.root).unwrap();
+    let storage = inspect(&repository);
     assert_eq!(
         named(&storage, "shipped").reclaim_reason,
         Some(GitCheckoutReclaimReason::Merged)
@@ -115,7 +119,7 @@ fn a_removable_worktree_says_whether_its_branch_is_merged() {
 fn a_held_worktree_gets_no_reason_even_when_merged() {
     let repository = Repository::new();
     repository.running_checkout("merged-but-running");
-    let storage = inspect_checkout_storage(&repository.root).unwrap();
+    let storage = inspect(&repository);
     let entry = named(&storage, "merged-but-running");
     assert_eq!(
         entry.reclaim.as_ref().unwrap().hold,
@@ -129,8 +133,7 @@ fn a_held_worktree_gets_no_reason_even_when_merged() {
 fn storage_keeps_its_wire_names() {
     let repository = Repository::new();
     repository.finished_checkout("wire");
-    let storage =
-        serde_json::to_value(inspect_checkout_storage(&repository.root).unwrap()).unwrap();
+    let storage = serde_json::to_value(inspect(&repository)).unwrap();
     assert!(storage["repositoryPath"].is_string());
     assert!(storage["volume"]["id"].is_string());
     assert!(storage["volume"]["freeBytes"].is_u64());
@@ -195,4 +198,32 @@ fn low_space_matches_the_shared_vectors() {
         ..large
     };
     assert_eq!(small.low_line(), 128 * gib / 10);
+}
+
+#[test]
+fn a_cancelled_inspection_stops_with_an_error() {
+    let repository = Repository::new();
+    repository.finished_checkout("finished");
+    let error =
+        inspect_checkout_storage(&repository.root, &[], &AtomicBool::new(true)).unwrap_err();
+    assert_eq!(error.code, "storage_inspection_cancelled");
+}
+
+#[test]
+fn a_protected_project_inside_a_finished_worktree_holds_it() {
+    let repository = Repository::new();
+    let finished = repository.finished_checkout("finished");
+    let storage = inspect_checkout_storage(
+        &repository.root,
+        std::slice::from_ref(&finished),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let entry = named(&storage, "finished");
+    assert_eq!(
+        entry.reclaim.as_ref().unwrap().hold,
+        Some(GitCheckoutReclaimHold::ContainsCheckout)
+    );
+    assert_eq!(entry.reclaim.as_ref().unwrap().size_bytes, None);
+    assert_eq!(entry.reclaim_reason, None);
 }

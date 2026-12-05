@@ -48,7 +48,11 @@ impl Repository {
 
     /// A checkout the authority created whose Run still holds its claim.
     pub(crate) fn running_checkout(&self, name: &str) -> PathBuf {
-        let target = self.path(name);
+        self.running_checkout_at(self.path(name), name)
+    }
+
+    /// The same at `target`, on branch `name`.
+    pub(crate) fn running_checkout_at(&self, target: PathBuf, name: &str) -> PathBuf {
         let creation = prepare_git_checkout_creation(
             &self.root,
             &target,

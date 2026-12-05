@@ -537,6 +537,7 @@ export const settingsEnglishTranslations = {
 	"settings.storage.worktrees.detached": "Detached HEAD",
 	"settings.storage.worktrees.hold.inUse": "In use by a session or agent",
 	"settings.storage.worktrees.hold.locked": "Locked",
+	"settings.storage.worktrees.hold.containsCheckout": "Holds another worktree or a project",
 	"settings.storage.worktrees.hold.dirty": "Uncommitted or untracked changes",
 	"settings.storage.worktrees.hold.detachedUnreachable": "Detached, with commits on no branch",
 	"settings.storage.worktrees.hold.unavailable": "Couldn't be checked",

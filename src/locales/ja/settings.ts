@@ -534,6 +534,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.detached": "デタッチされた HEAD",
 	"settings.storage.worktrees.hold.inUse": "セッションまたはエージェントが使用中",
 	"settings.storage.worktrees.hold.locked": "ロック中",
+	"settings.storage.worktrees.hold.containsCheckout": "中に別のワークツリーかプロジェクトがあります",
 	"settings.storage.worktrees.hold.dirty": "コミットされていない、または追跡されていない変更",
 	"settings.storage.worktrees.hold.detachedUnreachable": "デタッチ状態で、どのブランチにもないコミットがあります",
 	"settings.storage.worktrees.hold.unavailable": "確認できませんでした",

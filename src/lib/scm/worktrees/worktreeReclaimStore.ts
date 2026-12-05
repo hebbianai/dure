@@ -7,6 +7,7 @@
 
 import { reclaimWorktrees, scanReclaimableWorktrees } from "@/lib/ipc";
 import { createValueStore } from "@/lib/state/broadcast";
+import { useStore } from "@/store";
 import {
 	removableBytes,
 	removableWorktrees,
@@ -64,6 +65,15 @@ function message(cause: unknown): string {
 	return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** Every local project folder the person registered: the checkout authority
+ *  keeps a worktree that holds one. */
+function registeredProjectRoots(): string[] {
+	return useStore
+		.getState()
+		.projects.filter((project) => project.kind === "local")
+		.map((project) => project.path);
+}
+
 /** One scan per project at a time; a second request waits on the first. */
 const scansInFlight = new Map<string, Promise<void>>();
 
@@ -74,7 +84,7 @@ export function scanProjectWorktrees(path: string): Promise<void> {
 	if (current?.status === "removing") return Promise.resolve();
 	const summary = current?.status === "ready" ? current.summary : undefined;
 	setProject(path, { status: "scanning", scan: lastScan(path) });
-	const scan = scanReclaimableWorktrees(path)
+	const scan = scanReclaimableWorktrees(path, registeredProjectRoots())
 		.then((result) =>
 			setProject(path, {
 				status: "ready",
@@ -108,7 +118,7 @@ export async function reclaimProjectWorktrees(path: string): Promise<void> {
 	try {
 		summary = summarizeWorktreeReclaim(
 			instances,
-			await reclaimWorktrees(path, instances),
+			await reclaimWorktrees(path, instances, registeredProjectRoots()),
 		);
 	} catch (cause) {
 		setProject(path, {
