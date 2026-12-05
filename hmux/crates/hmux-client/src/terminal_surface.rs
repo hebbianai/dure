@@ -1526,30 +1526,30 @@ impl TerminalSurfaceAttachment {
     }
 
     /// A message from another agent or an automation, such as an inbox wake,
-    /// to the conversation the provider reported, admitted only at its ready
-    /// prompt. When the sender knows that the provider's limit lasts until
-    /// `limit_resets_at_unix_ms`, the Host holds the message until then
-    /// (`hmux_input_held_at_limit`) while the provider's last turn stopped at
-    /// that limit, so it is not spent on a turn that would stop the same
-    /// way. Without a known reset, or on a Host that predates the hold, it is
-    /// an idle prompt.
+    /// to the conversation the provider reported. It is admitted at its
+    /// ready prompt, and during a turn like the person's own prompt when the
+    /// provider takes input while it works (`accepts_input_while_working`,
+    /// see [`Self::send_existing_agent_prompt_confirmed`]). When the sender
+    /// knows that the provider's limit lasts until `limit_resets_at_unix_ms`,
+    /// the Host holds the message until then (`hmux_input_held_at_limit`)
+    /// while the provider's last turn stopped at that limit, so it is not
+    /// spent on a turn that would stop the same way. Without a known reset,
+    /// or on a Host that predates the hold, it is not held.
     pub fn send_existing_agent_message_confirmed(
         &mut self,
         prompt: String,
         expected: &crate::ProviderConversationIdentitySeed,
+        accepts_input_while_working: bool,
         limit_resets_at_unix_ms: Option<u64>,
         held_messages: Option<&crate::HeldMessages>,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        self.send_existing_conversation_prompt_confirmed(
-            prompt,
-            ExistingConversationPromptTarget {
-                limit_hold_until_unix_ms: limit_resets_at_unix_ms.unwrap_or(0),
-                held_messages: held_messages.map(held_messages_wire),
-                ..existing_conversation_target(expected)
-            },
-            timeout,
-        )
+        let target = ExistingConversationPromptTarget {
+            limit_hold_until_unix_ms: limit_resets_at_unix_ms.unwrap_or(0),
+            held_messages: held_messages.map(held_messages_wire),
+            ..self.existing_conversation_target(expected, accepts_input_while_working)
+        };
+        self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
     /// A prompt to the conversation the provider reported. When the
@@ -1565,19 +1565,28 @@ impl TerminalSurfaceAttachment {
         accepts_input_while_working: bool,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let accepts_input_while_working = accepts_input_while_working
-            && self
-                .input_writer
-                .as_ref()
-                .is_some_and(TerminalInputWriterCapability::supports_agent_prompt_while_working);
-        self.send_existing_conversation_prompt_confirmed(
-            prompt,
-            ExistingConversationPromptTarget {
-                accepts_input_while_working,
-                ..existing_conversation_target(expected)
-            },
-            timeout,
-        )
+        let target = self.existing_conversation_target(expected, accepts_input_while_working);
+        self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
+    }
+
+    /// The exact conversation a prompt continues. The adapter's declaration
+    /// that the provider takes input while a turn runs reaches only a Host
+    /// that negotiated `agent_prompt_while_working_v1`; an older Host admits
+    /// the prompt at a ready prompt only.
+    fn existing_conversation_target(
+        &self,
+        expected: &crate::ProviderConversationIdentitySeed,
+        accepts_input_while_working: bool,
+    ) -> ExistingConversationPromptTarget {
+        ExistingConversationPromptTarget {
+            expected_provider_id: expected.provider_id().to_string(),
+            expected_conversation_id: expected.conversation_id().to_string(),
+            accepts_input_while_working: accepts_input_while_working
+                && self.input_writer.as_ref().is_some_and(
+                    TerminalInputWriterCapability::supports_agent_prompt_while_working,
+                ),
+            ..ExistingConversationPromptTarget::default()
+        }
     }
 
     fn send_existing_conversation_prompt_confirmed(
@@ -2299,16 +2308,6 @@ fn held_messages_wire(held: &crate::HeldMessages) -> terminal_state_protocol::He
                 messages: wire(sender.messages),
             })
             .collect(),
-    }
-}
-
-fn existing_conversation_target(
-    expected: &crate::ProviderConversationIdentitySeed,
-) -> ExistingConversationPromptTarget {
-    ExistingConversationPromptTarget {
-        expected_provider_id: expected.provider_id().to_string(),
-        expected_conversation_id: expected.conversation_id().to_string(),
-        ..ExistingConversationPromptTarget::default()
     }
 }
 
