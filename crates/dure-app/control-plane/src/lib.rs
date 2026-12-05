@@ -106,6 +106,7 @@ mod provider_permission;
 mod provider_timeline_journal;
 mod provider_turn_settings;
 mod request_execution;
+mod run_links;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
@@ -708,6 +709,8 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
+    /// Each parent-linked Run, shared by child results and the disk warning.
+    run_links: run_links::RunLinks,
     agent_runtime_changes: agent_runtime_changes::AgentRuntimeChanges,
     agent_runtime_recovery_wake: Notify,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,

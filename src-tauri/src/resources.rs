@@ -22,11 +22,16 @@ pub struct SystemResources {
     pub memory_total_bytes: u64,
     /// 요청한 경로가 놓인 볼륨. 경로를 못 찾으면 가장 긴 마운트가 아니라
     /// 아무 값도 주지 않는다 — 엉뚱한 볼륨의 숫자는 없느니만 못하다.
+    /// The widget keeps sysinfo's figure on purpose, the one Finder shows. The
+    /// low-disk notice and the backend's warning instead read the space this
+    /// account can use (`dure_git_checkout::checkout_volume`), so the line
+    /// they share is drawn from one number.
     pub disk_free_bytes: Option<u64>,
     pub disk_total_bytes: Option<u64>,
 }
 
-/// Free and total bytes of the volume holding one path.
+/// Free and total bytes of the volume holding one path, for the low-disk
+/// notice.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeSpace {
@@ -38,24 +43,6 @@ static SYSTEM: Mutex<Option<System>> = Mutex::new(None);
 
 fn volume_for(path: &str) -> Option<(u64, u64)> {
     volume_in(&Disks::new_with_refreshed_list().ok()?, path)
-}
-
-/// The volume holding each path, in order, from one disk listing. Unlike
-/// `sample` this reads no CPU counters, so a periodic check cannot skew the
-/// status-bar widget's next CPU delta.
-pub fn volume_spaces(paths: &[String]) -> Vec<Option<VolumeSpace>> {
-    let Ok(disks) = Disks::new_with_refreshed_list() else {
-        return vec![None; paths.len()];
-    };
-    paths
-        .iter()
-        .map(|path| {
-            volume_in(&disks, path).map(|(free_bytes, total_bytes)| VolumeSpace {
-                free_bytes,
-                total_bytes,
-            })
-        })
-        .collect()
 }
 
 /// 경로를 담고 있는 마운트 중 가장 긴(=가장 구체적인) 것을 고른다.
@@ -125,16 +112,6 @@ mod tests {
         assert!(first.memory_used_bytes <= first.memory_total_bytes);
         // 첫 표본은 비교 대상이 없어 0일 수 있지만 범위는 지켜야 한다.
         assert!((0.0..=100.0 * num_cpus_upper_bound()).contains(&first.cpu_percent));
-    }
-
-    #[test]
-    fn volume_spaces_answer_each_path_in_order() {
-        let root = std::env::temp_dir().to_string_lossy().into_owned();
-        let spaces = volume_spaces(&[root, "\u{0}not-a-path".to_owned()]);
-        assert_eq!(spaces.len(), 2);
-        // A sandbox may list no disks at all; a listed one must be coherent.
-        assert!(spaces[0].is_none_or(|space| space.free_bytes <= space.total_bytes));
-        assert!(spaces[1].is_none());
     }
 
     #[test]

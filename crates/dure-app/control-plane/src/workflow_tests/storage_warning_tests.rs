@@ -61,7 +61,7 @@ async fn a_low_volume_warns_the_lead_of_its_projects_runs_once() {
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(
         body.starts_with(
-            "Free space on the volume holding Child result fixture is **10.0 GiB of 1000.0 GiB**."
+            "Free space on the volume holding Child result fixture is **10.0 GiB of 1000.0 GiB**, below the 20.0 GiB line."
         ),
         "{body}"
     );
@@ -82,4 +82,29 @@ async fn a_low_volume_warns_the_lead_of_its_projects_runs_once() {
         .unwrap();
     assert_eq!(restarted.episode(VOLUME), Some(&episode));
     assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_lead_whose_runs_there_have_all_ended_hears_nothing() {
+    let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    make_fixture_mutation_authority(&mut state);
+    prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    // Child-result delivery saw the child exit.
+    state.run_links.refresh(&state).await.unwrap();
+    state.run_links.mark_ended(&child.operation_id);
+
+    let mut warnings = StorageWarnings::default();
+    storage_warning::tick(&state, &mut warnings, low)
+        .await
+        .unwrap();
+    assert!(
+        warnings.episode(VOLUME).is_some(),
+        "the episode still opens"
+    );
+    assert!(prompt_deliverer.requests().is_empty());
 }

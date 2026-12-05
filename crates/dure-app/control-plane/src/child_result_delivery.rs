@@ -31,8 +31,8 @@ use std::sync::Arc;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentSpawnParentV1,
-    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, ChildResultNotifyV1, OperationIdV1,
+    AgentRuntimeSelectionV1, AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentTimelinePageV1,
+    ChildResultNotifyV1, OperationIdV1,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -57,8 +57,6 @@ use crate::hmux_session_inspection::{
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const TICK: Duration = Duration::from_secs(5);
-const LISTING_PAGE: u32 = 256;
-const MAX_LISTING_PAGES: usize = 16;
 const RETRY_BASE_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 /// How much of an answer's first paragraph a Message quotes; the parent reads
@@ -88,6 +86,8 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 /// front of the interaction store, which remains the durable record.
 pub(crate) struct ChildResultDeliveries {
     children: BTreeMap<OperationIdV1, LinkedChild>,
+    /// How many of the backend's Run links this has taken up.
+    seen_links: usize,
     /// Which chat conversations changed since they were last read.
     changes: broadcast::Receiver<AgentConversationNotificationV1>,
 }
@@ -99,6 +99,7 @@ impl ChildResultDeliveries {
     pub(crate) fn new(state: &ServiceState) -> Self {
         Self {
             children: BTreeMap::new(),
+            seen_links: 0,
             changes: state.agent_conversations.notifications(),
         }
     }
@@ -223,47 +224,24 @@ async fn refresh_children(
     state: &ServiceState,
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
-    let mut after = None;
-    for _ in 0..MAX_LISTING_PAGES {
-        let page = state
-            .store
-            .parent_linked_agent_spawn_operations(after.as_ref(), LISTING_PAGE)
-            .await
-            .map_err(|_| BackendDispatchError::from("child_result_listing_unavailable"))?;
-        for operation_id in &page {
-            if deliveries.children.contains_key(operation_id) {
-                continue;
-            }
-            let Some(receipt) = state
-                .store
-                .agent_spawn_receipt(operation_id)
-                .await
-                .map_err(|_| BackendDispatchError::from("child_result_listing_unavailable"))?
-            else {
-                continue;
-            };
-            let Some(parent) = ChildParent::of(&receipt.plan.request) else {
-                continue;
-            };
-            deliveries.children.insert(
-                operation_id.clone(),
-                LinkedChild {
-                    agent_id: receipt.plan.agent_id.clone(),
-                    name: receipt.plan.request.agent_name.clone(),
-                    parent,
-                    delivered: None,
-                    heard_turn: None,
-                    failures: 0,
-                    retry_at_ms: 0,
-                    finished: false,
-                    conversation: None,
-                },
-            );
-        }
-        if page.len() < LISTING_PAGE as usize {
-            break;
-        }
-        after = page.last().cloned();
+    state.run_links.refresh(state).await?;
+    let (links, seen) = state.run_links.since(deliveries.seen_links);
+    deliveries.seen_links = seen;
+    for link in links {
+        deliveries
+            .children
+            .entry(link.operation_id)
+            .or_insert(LinkedChild {
+                agent_id: link.agent_id,
+                name: link.name,
+                parent: link.parent,
+                delivered: None,
+                heard_turn: None,
+                failures: 0,
+                retry_at_ms: 0,
+                finished: false,
+                conversation: None,
+            });
     }
     Ok(())
 }
@@ -363,6 +341,9 @@ async fn deliver_outcome(
     };
     if child.delivered.as_deref() == Some(observed.marker.as_str()) {
         child.finished = observed.outcome.ends_run();
+        if child.finished {
+            state.run_links.mark_ended(operation_id);
+        }
         return Ok(());
     }
     // An outcome held back is not recorded as delivered: a policy that
@@ -399,6 +380,9 @@ async fn deliver_outcome(
     }
     child.delivered = Some(observed.marker);
     child.finished = observed.outcome.ends_run();
+    if child.finished {
+        state.run_links.mark_ended(operation_id);
+    }
     Ok(())
 }
 
@@ -1565,6 +1549,7 @@ mod tests {
                 .into_iter()
                 .map(|id| (OperationIdV1::new(format!("run-{id}")).unwrap(), child(id)))
                 .collect(),
+            seen_links: 0,
             changes,
         };
         let change = |id: &str, kinds: Vec<AgentConversationNotificationKindV1>| {

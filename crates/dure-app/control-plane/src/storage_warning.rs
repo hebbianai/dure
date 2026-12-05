@@ -1,39 +1,41 @@
-//! Warns the leads of a host's Runs, once per episode, when a volume holding
-//! their projects runs short of space ([`crate::storage_pressure`]).
+//! Warns the leads of a host's live Runs, once per episode, when a volume
+//! holding their projects runs short of space ([`crate::storage_pressure`]).
 //!
 //! Every few minutes the loop reads the free space of each volume holding a
 //! registered project; it measures no folder. While an episode is open, the
-//! lead of each Run in those projects, the Agent or Session that started it,
+//! lead of each Run in those projects whose child Agent is still live (the
+//! Agent or Session that started it, from the backend's one map of Run links)
 //! receives one Message through the inbox child results use
-//! ([`crate::agent_inbox`]). Workers are not told, and a lead that starts a
-//! Run there during the episode is told once too. Open episodes and the leads
-//! they reached are kept beside the backend descriptor, and every Message has
-//! a stable ID, so a restarted control plane warns nobody twice.
+//! ([`crate::agent_inbox`]). Workers are not told, and a lead whose Runs there
+//! have all ended hears nothing. A lead that can't receive now, stopped or
+//! mid-rehost, is tried again at each reading while the episode lasts. Open
+//! episodes and the leads they reached are kept beside the backend
+//! descriptor, and every Message has a stable ID, so a restarted control
+//! plane warns nobody twice.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
-use dure_app::{AgentSpawnJournalStore, OperationIdV1};
+use dure_app::AgentIdV1;
 use dure_git_checkout::GitCheckoutVolume;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
 
 use crate::agent_inbox::{AgentInbox, InboxMessageIds};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
 use crate::storage_pressure::{
-    PressureChange, PressureEpisode, SAMPLE_INTERVAL, VolumePressure, warning_message,
+    PressureChange, PressureEpisode, Reading, SAMPLE_INTERVAL, VolumePressure, warning_message,
 };
 use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms, projects_catalog};
 
 const RECORD_FILE: &str = "storage-warnings-v1.json";
-const MAX_RECORD_BYTES: u64 = 64 * 1024;
-/// A lead that can't receive after this many tries in one episode is skipped.
-const MAX_ATTEMPTS: u32 = 3;
-const LISTING_PAGE: u32 = 256;
-const MAX_LISTING_PAGES: usize = 16;
+/// The record is written no larger than it can be read back.
+const MAX_RECORD_BYTES: usize = 64 * 1024;
 
 /// Reads the free space of the volume holding a path.
 pub(crate) type VolumeReader = fn(&Path) -> Option<GitCheckoutVolume>;
@@ -57,8 +59,13 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 pub(crate) struct StorageWarnings {
     loaded: bool,
     volumes: BTreeMap<String, VolumeWarning>,
-    /// Each parent-linked Run's project and lead, read once per Run.
-    runs: BTreeMap<OperationIdV1, Option<(String, ChildParent)>>,
+}
+
+#[derive(Default)]
+struct VolumeWarning {
+    pressure: VolumePressure,
+    /// The leads told, or found gone for good, in the open episode.
+    settled: BTreeSet<String>,
 }
 
 #[cfg(test)]
@@ -66,15 +73,6 @@ impl StorageWarnings {
     pub(crate) fn episode(&self, volume_id: &str) -> Option<&PressureEpisode> {
         self.volumes.get(volume_id)?.pressure.episode()
     }
-}
-
-#[derive(Default)]
-struct VolumeWarning {
-    pressure: VolumePressure,
-    /// The leads told, or found gone, in the open episode.
-    settled: BTreeSet<String>,
-    /// Failed tries per lead in the open episode.
-    failures: BTreeMap<String, u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,9 +95,13 @@ pub(crate) async fn tick(
     warnings: &mut StorageWarnings,
     read_volume: VolumeReader,
 ) -> Result<(), BackendDispatchError> {
+    let now = Reading {
+        at: Instant::now(),
+        wall_ms: now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+    };
     if !warnings.loaded {
         // An unreadable record starts empty: at worst a lead hears twice.
-        warnings.volumes = load(state).unwrap_or_default();
+        warnings.volumes = load(state, now).unwrap_or_default();
         warnings.loaded = true;
     }
     let catalog = projects_catalog(state).await?;
@@ -110,7 +112,6 @@ pub(crate) async fn tick(
     let readings = tokio::task::spawn_blocking(move || by_volume(projects, read_volume))
         .await
         .map_err(|_| BackendDispatchError::from("storage_warning_reading_failed"))?;
-    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
 
     let present: BTreeSet<_> = readings
         .iter()
@@ -122,20 +123,21 @@ pub(crate) async fn tick(
     let mut open = Vec::new();
     for (volume, projects) in readings {
         let warning = warnings.volumes.entry(volume.id.clone()).or_default();
+        let episode_before = warning.pressure.episode().cloned();
         if warning.pressure.observe(now, &volume) != PressureChange::Unchanged {
             warning.settled.clear();
-            warning.failures.clear();
-            changed = true;
         }
+        // The lowest point is kept too, so a restart resumes it.
+        changed |= warning.pressure.episode() != episode_before.as_ref();
         if warning.pressure.episode().is_some() {
             open.push((volume, projects));
         }
     }
     if !open.is_empty() {
-        refresh_runs(state, &mut warnings.runs).await?;
+        state.run_links.refresh(state).await?;
     }
     for (volume, projects) in open {
-        changed |= warn_leads(state, warnings, &volume, &projects, now).await;
+        changed |= warn_leads(state, warnings, &volume, &projects, now.at).await;
     }
     if changed {
         save(state, &warnings.volumes)?;
@@ -161,61 +163,51 @@ fn by_volume(
     grouped
 }
 
-/// Learns the project and lead of each parent-linked Run not yet read.
-async fn refresh_runs(
-    state: &ServiceState,
-    runs: &mut BTreeMap<OperationIdV1, Option<(String, ChildParent)>>,
-) -> Result<(), BackendDispatchError> {
-    let unavailable = |_| BackendDispatchError::from("storage_warning_runs_unavailable");
-    let mut after = None;
-    for _ in 0..MAX_LISTING_PAGES {
-        let page = state
-            .store
-            .parent_linked_agent_spawn_operations(after.as_ref(), LISTING_PAGE)
-            .await
-            .map_err(unavailable)?;
-        for operation_id in &page {
-            if runs.contains_key(operation_id) {
-                continue;
-            }
-            let receipt = state
-                .store
-                .agent_spawn_receipt(operation_id)
-                .await
-                .map_err(unavailable)?;
-            let lead = receipt.and_then(|receipt| {
-                let request = &receipt.plan.request;
-                Some((
-                    request.project_id.as_str().to_owned(),
-                    ChildParent::of(request)?,
-                ))
-            });
-            runs.insert(operation_id.clone(), lead);
-        }
-        if page.len() < LISTING_PAGE as usize {
-            break;
-        }
-        after = page.last().cloned();
+/// Whether the Run's child Agent still runs, from the backend's records. One
+/// that is gone is remembered as ended; one that can't be read still counts.
+async fn child_is_live(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
+    let observed = {
+        let _guard = state.agent_operations.acquire(agent_id).await;
+        read_locked(state, agent_id).await
+    };
+    match observed {
+        Ok(AgentRuntimeObservedV1::Unmanaged) => false,
+        Ok(AgentRuntimeObservedV1::Closed { owner, .. }) => owner.admits_successor(),
+        Ok(_) | Err(_) => true,
     }
-    Ok(())
 }
 
-/// Tells each lead of a Run in `projects` once in the open episode. Returns
-/// whether anyone new was settled.
+/// The leads of the live Runs in `projects`, each once.
+async fn live_leads(
+    state: &ServiceState,
+    projects: &[ProjectProjection],
+) -> BTreeMap<String, ChildParent> {
+    let project_ids: BTreeSet<&str> = projects.iter().map(|project| project.id.as_str()).collect();
+    let mut leads = BTreeMap::new();
+    for run in state.run_links.unended_in(&project_ids) {
+        let key = lead_key(&run.parent);
+        if leads.contains_key(&key) {
+            continue;
+        }
+        if child_is_live(state, &run.agent_id).await {
+            leads.insert(key, run.parent);
+        } else {
+            state.run_links.mark_ended(&run.operation_id);
+        }
+    }
+    leads
+}
+
+/// Tells each lead of a live Run in `projects` once in the open episode.
+/// Returns whether anyone new was settled.
 async fn warn_leads(
     state: &ServiceState,
     warnings: &mut StorageWarnings,
     volume: &GitCheckoutVolume,
     projects: &[ProjectProjection],
-    now_ms: i64,
+    at: Instant,
 ) -> bool {
-    let project_ids: BTreeSet<&str> = projects.iter().map(|project| project.id.as_str()).collect();
-    let mut leads = BTreeMap::new();
-    for (project_id, lead) in warnings.runs.values().flatten() {
-        if project_ids.contains(project_id.as_str()) {
-            leads.entry(lead_key(lead)).or_insert_with(|| lead.clone());
-        }
-    }
+    let leads = live_leads(state, projects).await;
     let Some(warning) = warnings.volumes.get_mut(&volume.id) else {
         return false;
     };
@@ -229,7 +221,7 @@ async fn warn_leads(
     let (title, markdown) = warning_message(
         episode.trigger,
         volume,
-        warning.pressure.fast_fall_per_hour(now_ms, volume),
+        warning.pressure.fast_fall_per_hour(at, volume),
         &names,
     );
     let mut settled_any = false;
@@ -238,20 +230,18 @@ async fn warn_leads(
             continue;
         }
         let ids = message_ids(&volume.id, &episode, &key);
-        let told = match AgentInbox::of(state, &lead).await {
+        let settled = match AgentInbox::of(state, &lead).await {
             // A lead that is gone for good has nothing to hear.
             Ok(None) => true,
             Ok(Some(inbox)) => inbox
                 .deliver(state, ids, title.clone(), markdown.clone())
                 .await
                 .is_ok(),
+            // Stopped, changing runtime or unreachable: the next reading
+            // tries again while the episode lasts.
             Err(_) => false,
         };
-        let failures = warning.failures.entry(key.clone()).or_default();
-        if !told {
-            *failures += 1;
-        }
-        if told || *failures >= MAX_ATTEMPTS {
+        if settled {
             warning.settled.insert(key);
             settled_any = true;
         }
@@ -294,9 +284,9 @@ fn record_path(state: &ServiceState) -> Option<PathBuf> {
     Some(state.canonical_descriptor_path.parent()?.join(RECORD_FILE))
 }
 
-fn load(state: &ServiceState) -> Option<BTreeMap<String, VolumeWarning>> {
-    let source =
-        crate::private_record::read_bounded(&record_path(state)?, MAX_RECORD_BYTES).ok()??;
+fn load(state: &ServiceState, now: Reading) -> Option<BTreeMap<String, VolumeWarning>> {
+    let source = crate::private_record::read_bounded(&record_path(state)?, MAX_RECORD_BYTES as u64)
+        .ok()??;
     let record: Record = serde_json::from_slice(&source).ok()?;
     (record.schema_version == 1).then(|| {
         record
@@ -304,9 +294,8 @@ fn load(state: &ServiceState) -> Option<BTreeMap<String, VolumeWarning>> {
             .into_iter()
             .map(|recorded| {
                 let warning = VolumeWarning {
-                    pressure: VolumePressure::resumed(recorded.episode),
+                    pressure: VolumePressure::resumed(recorded.episode, now),
                     settled: recorded.settled.into_iter().collect(),
-                    failures: BTreeMap::new(),
                 };
                 (recorded.volume_id, warning)
             })
@@ -314,13 +303,12 @@ fn load(state: &ServiceState) -> Option<BTreeMap<String, VolumeWarning>> {
     })
 }
 
-fn save(
-    state: &ServiceState,
-    volumes: &BTreeMap<String, VolumeWarning>,
-) -> Result<(), BackendDispatchError> {
-    let unavailable = || BackendDispatchError::from("storage_warning_record_unavailable");
-    let path = record_path(state).ok_or_else(unavailable)?;
-    let record = Record {
+/// Only open episodes are kept. When the leads they reached would make the
+/// record larger than it can be read back, the most recent are left out:
+/// after a restart those leads could hear once more, which is better than a
+/// record nobody can read.
+fn bounded_record(volumes: &BTreeMap<String, VolumeWarning>) -> Option<Vec<u8>> {
+    let mut record = Record {
         schema_version: 1,
         episodes: volumes
             .iter()
@@ -333,6 +321,29 @@ fn save(
             })
             .collect(),
     };
+    loop {
+        let source = serde_json::to_vec(&record).ok()?;
+        if source.len() <= MAX_RECORD_BYTES {
+            return Some(source);
+        }
+        let fullest = record
+            .episodes
+            .iter_mut()
+            .max_by_key(|episode| episode.settled.len())?;
+        if fullest.settled.pop().is_none() {
+            record.episodes.pop()?;
+        }
+    }
+}
+
+fn save(
+    state: &ServiceState,
+    volumes: &BTreeMap<String, VolumeWarning>,
+) -> Result<(), BackendDispatchError> {
+    let unavailable = || BackendDispatchError::from("storage_warning_record_unavailable");
+    let path = record_path(state).ok_or_else(unavailable)?;
+    let source = bounded_record(volumes).ok_or_else(unavailable)?;
+    let record: serde_json::Value = serde_json::from_slice(&source).map_err(|_| unavailable())?;
     let root = path.parent().ok_or_else(unavailable)?;
     crate::service_lifecycle::with_descriptor_transition(root, |_| {
         if !state.is_mutation_authority() {
@@ -343,4 +354,50 @@ fn save(
         crate::private_record::write(&path, &record)
     })
     .map_err(|_| unavailable())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage_pressure::PressureTrigger;
+
+    fn warning_with(settled: usize, key_length: usize) -> VolumeWarning {
+        let now = Reading {
+            at: Instant::now(),
+            wall_ms: 1_000,
+        };
+        VolumeWarning {
+            pressure: VolumePressure::resumed(
+                PressureEpisode {
+                    opened_at_ms: 1_000,
+                    trigger: PressureTrigger::Low,
+                    lowest_free_bytes: 1,
+                },
+                now,
+            ),
+            settled: (0..settled)
+                .map(|index| format!("{index:0>width$}", width = key_length))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_record_is_never_larger_than_it_can_be_read_back() {
+        let volumes = BTreeMap::from([
+            ("a".to_owned(), warning_with(2_000, 64)),
+            ("b".to_owned(), warning_with(3, 16)),
+            ("closed".to_owned(), VolumeWarning::default()),
+        ]);
+        let source = bounded_record(&volumes).unwrap();
+        assert!(source.len() <= MAX_RECORD_BYTES);
+        let record: Record = serde_json::from_slice(&source).unwrap();
+        let volume_ids: Vec<&str> = record
+            .episodes
+            .iter()
+            .map(|episode| episode.volume_id.as_str())
+            .collect();
+        assert_eq!(volume_ids, ["a", "b"], "only open episodes are kept");
+        assert_eq!(record.episodes[1].settled.len(), 3);
+        assert!(record.episodes[0].settled.len() < 2_000);
+    }
 }

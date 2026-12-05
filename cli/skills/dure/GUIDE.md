@@ -103,9 +103,9 @@ removed. Measuring reads every build-output folder, so it takes a while on a
 busy host; `--json` returns the backend's full answer.
 
 When a volume holding registered projects runs low, or its free space falls
-fast, the backend sends one Message per episode to the lead of each Run in
-those projects (the Agent or Session that started it), not to its workers. Run
-`dure storage` when you receive it.
+fast, the backend sends one Message per episode to the lead of each live Run
+in those projects (the Agent or Session that started it), not to its workers.
+Run `dure storage` when you receive it.
 
 ## Stop and clean up an agent
 
