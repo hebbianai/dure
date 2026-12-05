@@ -1,5 +1,6 @@
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
@@ -46,7 +47,12 @@ export interface NativeAgentChatSnapshot {
 
 /** A prompt the Host confirmed writing that the transcript has not shown yet. */
 export interface NativeAgentChatPendingPrompt {
+	/** The prompt written (`nativeAgentPromptText`). */
 	readonly text: string;
+	/** What the send took from the draft: its text as typed and the files it
+	 * attached, which leave the draft once the send is done with
+	 * (`nativeAgentDraftAfterSend`). */
+	readonly draft: AgentChatDraft;
 	readonly sentAtMs: number;
 	/** User entries in the newest transcript at send time; null if none loaded. */
 	readonly userEntriesAtSend: number | null;
@@ -233,17 +239,18 @@ export function nativeAgentChatPendingSettled(
 	);
 }
 
-/** The text of a send that came back unconfirmed and has since been seen:
- * the draft the composer kept for it goes, so one click cannot queue it
- * twice. A prompt the grace period released was not seen; its draft stays. */
+/** What a send that came back unconfirmed and has since been seen took
+ * from the draft: the draft the composer kept for it goes, so one click
+ * cannot queue it twice. A prompt the grace period released was not seen;
+ * its draft stays. */
 export function nativeAgentChatSeenUnconfirmed(
 	pending: NativeAgentChatPendingPrompt | undefined,
 	snapshot: NativeAgentChatSnapshot | undefined,
-): string | undefined {
+): AgentChatDraft | undefined {
 	return pending?.unconfirmed &&
 		!pending.released &&
 		nativeAgentChatPendingSettled(pending, snapshot)
-		? pending.text
+		? pending.draft
 		: undefined;
 }
 

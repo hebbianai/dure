@@ -1,6 +1,7 @@
-import { type ReactNode, useEffect, useId } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import {
 	ChatComposerSendButton,
 	ChatComposerShell,
@@ -9,9 +10,11 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
+import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import {
 	nativeAgentApprovalCardRequest,
 	nativeAgentApprovalChoice,
@@ -29,6 +32,15 @@ import {
 	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
+import {
+	nativeAgentDraftAfterSend,
+	nativeAgentPromptText,
+} from "@/lib/agents/chat/nativeAgentDraft";
+import {
+	describeExternalFileDropError,
+	preparedFilePaths,
+} from "@/lib/files/externalFileDrop";
+import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
@@ -36,6 +48,7 @@ import {
 } from "@/lib/ipc/dureAgentNativeInput";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
+import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
@@ -46,7 +59,11 @@ import type { Agent } from "@/types";
  * shared pending-request card, answered through the Host's attention
  * response. Everything else waits with its reason and the way to the
  * terminal, and a turn that only a Host on the current build would take a
- * message during offers that rehost through the agent's pane. The caller
+ * message during offers that rehost through the agent's pane. Images pasted
+ * and files dropped in attach as in every chat composer
+ * (usePromptAttachments); a send saves them where the session's program
+ * reads them, as a paste into its terminal does, and the prompt references
+ * them (nativeAgentPromptText). The caller
  * owns the runtime-owned state (`chat`), so a sent prompt outlives this
  * composer; the draft lives in the shared chat draft store. */
 export function NativeAgentChatComposer({
@@ -90,13 +107,34 @@ export function NativeAgentChatComposer({
 	const chatDraft = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
 	const inputWhileWorking = useNativeAgentInputWhileWorking(agent);
 	const draft = chatDraft.draft.text;
+	const sessionBinding = isHmuxPaneBinding(agent.runtimeBinding)
+		? agent.runtimeBinding
+		: undefined;
+	const [attachmentError, setAttachmentError] = useState<string>();
+	const attachments = usePromptAttachments({
+		attachments: chatDraft.draft.attachments,
+		setAttachments: chatDraft.setAttachments,
+		// Files are saved for one terminal generation: a capture still reading
+		// when a send starts, the draft moves or the generation ends is dropped.
+		scope:
+			sessionBinding && !sending && !chatDraft.moving
+				? `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`
+				: null,
+		imageName: (ext) => `pasted-image.${ext}`,
+		onText: (text) => chatDraft.setText((current) => current + text),
+		onError: setAttachmentError,
+		onAttach: () => setAttachmentError(undefined),
+		onReadyToSubmit: () => void submit(),
+	});
 
 	// A send that came back unconfirmed kept its draft; once the prompt is
 	// seen the draft goes, so Send cannot queue it a second time.
 	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending, snapshot);
 	useEffect(() => {
 		if (seenUnconfirmed === undefined || !pending) return;
-		chatDraft.setText((current) => (current === seenUnconfirmed ? "" : current));
+		chatDraft.updateDraft((current) =>
+			nativeAgentDraftAfterSend(current, seenUnconfirmed),
+		);
 		setPending({ ...pending, unconfirmed: false });
 	}, [seenUnconfirmed]);
 
@@ -128,23 +166,50 @@ export function NativeAgentChatComposer({
 			: undefined;
 	const error = sendError ? presentNativeAgentInputError(sendError) : undefined;
 
+	// The prompt a send writes for the draft it takes: its files saved first
+	// where the session's program reads them and the conversation can show
+	// them, routed as a paste into its terminal is.
+	const promptFor = async (sent: AgentChatDraft) => {
+		if (sent.attachments.length === 0) return sent.text;
+		if (!sessionBinding) throw new Error("session_file_session_unavailable");
+		const paths = preparedFilePaths(
+			await saveTerminalSessionAttachments(sessionBinding, terminalEpoch, [
+				...sent.attachments,
+			]),
+			sent.attachments.length,
+		);
+		return nativeAgentPromptText(sent.text, paths);
+	};
+
 	// Drafting is always open; only submission waits for a prompt that takes
 	// it. The draft is read-only for the short in-flight send so the text that
 	// clears on success is exactly the text that was written.
 	const submit = async () => {
-		const text = draft;
+		// A paste still being read joins the send once it lands.
+		if (attachments.deferSubmit()) return;
+		const taken = chatDraft.draft;
 		if (
 			composer.kind !== "ready" ||
 			chatDraft.moving ||
 			!chatDraft.mayEdit() ||
-			!text.trim()
+			(!taken.text.trim() && taken.attachments.length === 0)
 		) {
 			return;
 		}
 		setSendError(undefined);
+		setAttachmentError(undefined);
 		setSending(true);
+		let text: string;
+		try {
+			text = await promptFor(taken);
+		} catch (cause) {
+			setAttachmentError(describeExternalFileDropError(cause, t));
+			setSending(undefined);
+			return;
+		}
 		const sent = {
 			text,
+			draft: taken,
 			sentAtMs: Date.now(),
 			userEntriesAtSend: snapshot
 				? nativeTranscriptUserEntries(snapshot.transcript)
@@ -171,7 +236,9 @@ export function NativeAgentChatComposer({
 					(receipt.admittedRevision !== undefined &&
 						receipt.admittedRevision !== renderedRevision),
 			});
-			chatDraft.setText((current) => (current === text ? "" : current));
+			chatDraft.updateDraft((current) =>
+				nativeAgentDraftAfterSend(current, taken),
+			);
 		} catch (cause) {
 			const failure = nativeAgentInputFailure(cause);
 			setSendError(failure);
@@ -270,18 +337,31 @@ export function NativeAgentChatComposer({
 				</>
 			}
 			header={
-				reason &&
-				rehostOffer && (
-					<NativeAgentRehostNotice
-						id={reasonId}
-						message={reason.text}
-						{...rehostOffer}
+				<>
+					{reason && rehostOffer && (
+						<NativeAgentRehostNotice
+							id={reasonId}
+							message={reason.text}
+							{...rehostOffer}
+						/>
+					)}
+					<ChatComposerAttachments
+						attachments={attachments.attachments}
+						error={attachmentError}
+						onRemove={(index) => {
+							setAttachmentError(undefined);
+							attachments.remove(index);
+						}}
 					/>
-				)
+				</>
 			}
 			input={{
+				...attachments.inputProps,
 				value: draft,
-				onValueChange: (value) => chatDraft.setText(value),
+				onValueChange: (value) => {
+					setAttachmentError(undefined);
+					chatDraft.setText(value);
+				},
 				readOnly: sending || chatDraft.moving,
 				"aria-describedby": reason ? reasonId : undefined,
 			}}
@@ -318,7 +398,9 @@ export function NativeAgentChatComposer({
 			action={
 				<ChatComposerSendButton
 					disabled={
-						composer.kind !== "ready" || chatDraft.moving || !draft.trim()
+						composer.kind !== "ready" ||
+						chatDraft.moving ||
+						(!draft.trim() && attachments.attachments.length === 0)
 					}
 				/>
 			}
