@@ -11,14 +11,14 @@
 //! can be created again.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dure_app_protocol::OperationIdV1;
 use serde::Serialize;
 
 use super::authority::{ReclaimMembership, reclaim_membership};
 use super::background::{in_background, lower_current_thread};
-use super::disk_usage::disk_usage;
+use super::disk_usage::{Measure, NOT_CANCELLED, Usage, measure};
 use super::git_process::{GIT_TIMEOUT, capture_git_output, checkout_is_clean_for_plain_remove};
 use super::{
     GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1,
@@ -157,7 +157,7 @@ pub(super) struct Occupants {
 impl Occupants {
     /// Whether another worktree lies inside `checkout`, or a registered
     /// project root is `checkout` or lies inside it.
-    fn hold(&self, checkout: &Path) -> bool {
+    pub(super) fn hold(&self, checkout: &Path) -> bool {
         self.worktrees
             .iter()
             .any(|worktree| worktree != checkout && worktree.starts_with(checkout))
@@ -169,11 +169,13 @@ impl Occupants {
 }
 
 /// `inspect` applied to every item a few at a time on threads at background
-/// priority, results in item order. Each check runs Git and size walks read
+/// priority, results in item order; once `cancel` is set no further item
+/// starts. Each check runs Git and size walks read
 /// every file, so a project with hundreds of checkouts is never inspected all
 /// at once.
 pub(super) fn in_parallel<T: Sync, R: Send>(
     items: &[T],
+    cancel: &AtomicBool,
     inspect: impl Fn(&T) -> Option<R> + Sync,
 ) -> Vec<R> {
     let next = AtomicUsize::new(0);
@@ -188,6 +190,9 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
                         let Some(item) = items.get(index) else {
                             break found;
                         };
+                        if cancel.load(Ordering::Relaxed) {
+                            break found;
+                        }
                         if let Some(result) = inspect(item) {
                             found.push((index, result));
                         }
@@ -258,15 +263,29 @@ pub fn scan_reclaimable_checkouts(
     // The main worktree is never a candidate.
     Ok(GitCheckoutReclaimScan {
         repository_path: path_string(&root, "repository checkout root")?,
-        checkouts: in_parallel(&worktrees.linked, |worktree| {
+        checkouts: in_parallel(&worktrees.linked, &NOT_CANCELLED, |worktree| {
             let mut candidate = classify(&root, worktree, &occupants)?;
             if candidate.hold.is_none() {
-                candidate.size_bytes =
-                    Some(disk_usage(Path::new(&candidate.instance.canonical_path)));
+                let checkout = Path::new(&candidate.instance.canonical_path);
+                let usage = measure(checkout, Measure::Everything, &NOT_CANCELLED)?;
+                settle_removable(&mut candidate, &usage);
             }
             Some(candidate)
         }),
     })
+}
+
+/// Completes a removable candidate from the walk of the whole checkout: its
+/// size, or the hold that keeps it after all when another repository or
+/// worktree lies below it. Git status cannot show one that is ignored, as
+/// `.worktrees/` is.
+pub(super) fn settle_removable(candidate: &mut GitCheckoutReclaimCandidate, usage: &Usage) {
+    if usage.holds_repository {
+        candidate.hold = Some(GitCheckoutReclaimHold::ContainsCheckout);
+        candidate.size_bytes = None;
+    } else {
+        candidate.size_bytes = Some(usage.total_bytes);
+    }
 }
 
 /// `None` unless the checkout authority proves it created this exact
@@ -412,7 +431,21 @@ fn reclaim(
         policy: GitCheckoutRemovalPolicyV1::RequireClean,
     };
     let checkout = PathBuf::from(&instance.canonical_path);
-    let freed_bytes = in_background(|| disk_usage(&checkout));
+    let mut measured = candidate;
+    let usage = in_background(|| measure(&checkout, Measure::Everything, &NOT_CANCELLED))
+        .ok_or_else(changed)?;
+    settle_removable(&mut measured, &usage);
+    // Anything nested since the first look keeps it too.
+    if repository_worktrees(&root)?
+        .occupants(protected_roots)
+        .hold(&checkout)
+    {
+        measured.hold = Some(GitCheckoutReclaimHold::ContainsCheckout);
+    }
+    if let Some(hold) = measured.hold {
+        return Ok(GitCheckoutReclaimOutcome::Kept { hold });
+    }
+    let freed_bytes = usage.total_bytes;
     let operation_id = OperationIdV1::new(format!("checkout-reclaim-{}", instance.instance_token))
         .map_err(|_| GitCheckoutInstanceError::new("worktree_request_invalid", "invalid token"))?;
     let removal = || GitCheckoutRemovalOperation::new(&request, &operation_id);
