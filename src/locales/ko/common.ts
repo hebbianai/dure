@@ -117,6 +117,7 @@ export const common: Record<string, string> = {
 	"common.sshHostNotFound": "SSH 호스트를 찾을 수 없습니다",
 	"common.standaloneProviderSwapBlocked": "독립 Hmux 세션은 실행 중인 provider를 교체할 수 없습니다. 먼저 관리 세션으로 전환하세요.",
 	"common.startNewAgent": "새 에이전트 시작…",
+	"common.stopped": "중지됨",
 	"common.switchToManagedSession": "관리 세션으로 전환",
 	"common.systemDefault": "시스템 기본값",
 	"common.target": "대상",

@@ -8,7 +8,6 @@ import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
-import { NativeAgentBackgroundWork } from "@/components/agents/NativeAgentBackgroundWork";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { useAgentActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
@@ -22,7 +21,6 @@ import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelS
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatIdle } from "@/lib/agents/chat/nativeAgentComposer";
 import {
@@ -131,9 +129,6 @@ function WorkNativeConversation({
 		nativeAgentChatIdle({ runtime, state }),
 	);
 	const record = nativeConversationRecord(agent, runtime, state);
-	// Background work is read for the agent's own managed session only, and
-	// only while its Host reports it working.
-	const backgroundWork = backgroundWorkSession(agent.runtimeBinding);
 	// A signed-out provider takes no prompt: the composer's place says what
 	// holds it, in the words its phone card uses.
 	const held =
@@ -142,34 +137,21 @@ function WorkNativeConversation({
 				{t("agents.status.signedOutGuidance")}
 			</WorkQuietLine>
 		) : undefined;
-	return (
+	return record ? (
+		<WorkNativeTranscript
+			key={`${record.source.conversationId}:${record.terminalEpoch}`}
+			agent={agent}
+			record={record}
+			state={state}
+			chat={chat}
+			held={held}
+			paneId={paneId}
+			onOpenLargeWindow={onOpenLargeWindow}
+		/>
+	) : (
 		<>
-			{record ? (
-				<WorkNativeTranscript
-					key={`${record.source.conversationId}:${record.terminalEpoch}`}
-					agent={agent}
-					record={record}
-					state={state}
-					chat={chat}
-					held={held}
-					paneId={paneId}
-					onOpenLargeWindow={onOpenLargeWindow}
-				/>
-			) : (
-				<>
-					<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
-					{held}
-				</>
-			)}
-			{backgroundWork && (
-				<NativeAgentBackgroundWork
-					workspaceId={backgroundWork.workspaceId}
-					sessionId={backgroundWork.sessionId}
-					active={
-						runtime?.lifecycle === "running" && runtime.activity === "working"
-					}
-				/>
-			)}
+			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
+			{held}
 		</>
 	);
 }

@@ -250,8 +250,8 @@ export async function followProviderConversationTranscript(
 
 export type BackgroundWorkKind = "subagent" | "workflow" | "shell" | "monitor";
 
-/** One running piece of an agent's background work, as the desktop read it
- * from the provider's records behind the Host's facts. */
+/** One piece of an agent's background work, as the desktop read it from the
+ * provider's records behind the Host's facts. */
 export interface BackgroundWorkItem {
 	id: string;
 	kind: BackgroundWorkKind;
@@ -260,10 +260,18 @@ export interface BackgroundWorkItem {
 	startedUnixMs: number;
 	steps?: { done: number; total: number } | null;
 	tokens?: number | null;
+	/** When a running item last wrote to its own records; absent when they
+	 *  say nothing about it (a shell). */
+	lastActivityUnixMs?: number;
+	/** How and when it ended; absent while it runs. */
+	end?: {
+		outcome: "completed" | "failed" | "stopped";
+		endedUnixMs: number;
+	};
 }
 
 export interface BackgroundWorkList {
-	/** Newest first, at most 64. */
+	/** The running items, newest first, at most 64. */
 	items: BackgroundWorkItem[];
 	/** Every running item, including those cut from `items`. */
 	counts: {
@@ -273,6 +281,10 @@ export interface BackgroundWorkList {
 		monitors: number;
 	};
 	truncated: boolean;
+	/** Items that ended since the earliest running one started, the most
+	 *  recently ended first, at most 64 (`BackgroundWorkList::beside_running`).
+	 *  Absent when none has, and while nothing runs. */
+	ended?: BackgroundWorkItem[];
 }
 
 export const readAgentBackgroundWork = (
