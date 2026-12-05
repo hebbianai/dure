@@ -80,7 +80,9 @@ impl Attached {
         if self.pins.contains(&fingerprint) {
             Ok(())
         } else {
-            Err(format!("ssh host key rejected: {fingerprint} is not registered"))
+            Err(format!(
+                "ssh host key rejected: {fingerprint} is not registered"
+            ))
         }
     }
 

@@ -178,7 +178,10 @@ mod tests {
         );
         assert_eq!(
             user_known_hosts_files(home, None),
-            vec![home.join(".ssh/known_hosts"), home.join(".ssh/known_hosts2")]
+            vec![
+                home.join(".ssh/known_hosts"),
+                home.join(".ssh/known_hosts2")
+            ]
         );
     }
 

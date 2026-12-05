@@ -225,7 +225,11 @@ fn a_request_without_fingerprints_is_pinned_to_known_hosts() {
         unenrolled.contains(&format!("`ssh -p {} 127.0.0.1`", lab.port)),
         "{unenrolled}"
     );
-    assert_eq!(lab.logins(), 0, "credentials were offered to an unpinned host");
+    assert_eq!(
+        lab.logins(),
+        0,
+        "credentials were offered to an unpinned host"
+    );
 
     lab.trust(&[(&endpoint, "other_key")]);
     let impostor = lab.run(&lab.direct()).unwrap_err();
