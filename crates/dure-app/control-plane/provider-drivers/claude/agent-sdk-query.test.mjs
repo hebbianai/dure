@@ -22,12 +22,17 @@ import { createSharedClaudeSdkHost } from "./shared-sdk-host.mjs";
 
 const SESSION_ID = "11111111-2222-4333-8444-555555555555";
 const DCH1_EVENT_MAX_BYTES = 64 * 1024;
+// The fixture CLI stands in for the pinned runtime: the artifact, every
+// factory and every scripted session report the pinned SDK's versions.
+const { claudeCodeVersion: CLAUDE_CODE_VERSION, sdkVersion: SDK_VERSION } = (
+	await loadPinnedClaudeSdkRuntime()
+).metadata;
 const runtimeFixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agent-sdk-runtime-"));
 fs.chmodSync(runtimeFixtureRoot, 0o700);
 const runtimeArtifact = await installClaudeRuntimeArtifact({
-	claudeCodeVersion: "2.1.234",
+	claudeCodeVersion: CLAUDE_CODE_VERSION,
 	runtimeRoot: path.join(runtimeFixtureRoot, "managed"),
-	sdkVersion: "0.3.234",
+	sdkVersion: SDK_VERSION,
 	sourceExecutable: path.resolve(
 		path.dirname(fileURLToPath(import.meta.url)),
 		"../../tests/fixtures/fake-claude-agent-sdk-cli.mjs",
@@ -132,7 +137,7 @@ function binding(index = 1, providerSessionId = SESSION_ID) {
 function initializationMessage(prepared) {
 	return {
 		apiKeySource: "none",
-		claude_code_version: "2.1.234",
+		claude_code_version: CLAUDE_CODE_VERSION,
 		cwd: prepared.cwd,
 		mcp_servers: [],
 		model: "claude-sonnet-4-6",
@@ -351,7 +356,7 @@ function scriptedQuery(
 			cwd: options.cwd,
 				env: {
 					...options.env,
-					CLAUDE_AGENT_SDK_VERSION: "0.3.234",
+					CLAUDE_AGENT_SDK_VERSION: SDK_VERSION,
 					CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
 					...spawnEnvironment,
 				},
@@ -675,10 +680,10 @@ test("the shared owner fences actual Query input across result ACK and reconnect
 	const observed = observations(prepared);
 	const acknowledgement = Promise.withResolvers();
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: createRelaySpawnerProbe(observed),
 		runtimeArtifact,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: scriptedStartup(delayedInterruptQuery(observed, acknowledgement)),
 	});
 	const host = createSharedClaudeSdkHost({
@@ -790,11 +795,11 @@ test("a late interrupt acknowledgement cannot publish after exact Query close", 
 
 async function createController(prepared, observed, query, factoryOptions = {}) {
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: createRelaySpawnerProbe(observed),
 		runtimeArtifact,
 		...factoryOptions,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: scriptedStartup(query),
 	});
 	return factory({
@@ -1196,7 +1201,7 @@ test("one persistent SDK Query receives turns through immutable relay-backed opt
 			cwd: prepared.cwd,
 			env: {
 				...prepared.env,
-				CLAUDE_AGENT_SDK_VERSION: "0.3.234",
+				CLAUDE_AGENT_SDK_VERSION: SDK_VERSION,
 				CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
 				DISABLE_AUTOUPDATER: "1",
 			},
@@ -1859,6 +1864,41 @@ test("the relay boundary admits only bounded SDK trace context", async () => {
 	assert.equal(rejected.children.length, 0);
 });
 
+test("the relay boundary admits the SDK's own runtime flags only at their fixed values", async () => {
+	const prepared = binding(10, null);
+	const flags = {
+		BUN_ENABLE_CRASH_REPORTING: "0",
+		CLAUDE_CODE_SDK_READS_SESSION_STATE: "1",
+		CLAUDE_CODE_SDK_READS_STARTUP_MARKS: "1",
+	};
+	const accepted = observations(prepared);
+	const controller = await createController(
+		prepared,
+		accepted,
+		scriptedQuery(accepted, { spawnEnvironment: flags }),
+	);
+	assert.deepEqual(
+		Object.fromEntries(
+			Object.keys(flags).map((key) => [key, accepted.spawnOptions[0].env[key]]),
+		),
+		flags,
+	);
+	await controller.close();
+
+	for (const spawnEnvironment of [
+		{ BUN_ENABLE_CRASH_REPORTING: "1" },
+		{ CLAUDE_CODE_SDK_READS_SESSION_STATE: "0" },
+		{ CLAUDE_CODE_SDK_UNKNOWN_FLAG: "1" },
+	]) {
+		const rejected = observations(prepared);
+		await assert.rejects(
+			createController(prepared, rejected, scriptedQuery(rejected, { spawnEnvironment })),
+			/dure_claude_agent_sdk_spawn_environment_mismatch/u,
+		);
+		assert.equal(rejected.children.length, 0);
+	}
+});
+
 test("parallel Query bindings retain distinct credential environments without shared mutation", async () => {
 	const prepared = [binding(7, null), binding(8, null)];
 	const observed = prepared.map((value) => observations(value));
@@ -1870,13 +1910,13 @@ test("parallel Query bindings retain distinct credential environments without sh
 	);
 	const sharedValueBefore = process.env.DURE_CREDENTIAL_SENTINEL;
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: (configuration) =>
 			createRelaySpawnerProbe(byRuntime.get(configuration.identity.runtimeGeneration))(
 				configuration,
 			),
 		runtimeArtifact,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: ({ options }) =>
 			scriptedStartup(
 				scriptedQuery(byCredential.get(options.env.DURE_CREDENTIAL_SENTINEL)),
@@ -1905,10 +1945,10 @@ test("host abort reaches the SDK controller and invalidation closes exactly once
 	const observed = observations(prepared);
 	const hostAbort = new AbortController();
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: createRelaySpawnerProbe(observed),
 		runtimeArtifact,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: scriptedStartup(scriptedQuery(observed)),
 	});
 	const controller = await factory({
