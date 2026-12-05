@@ -100,17 +100,33 @@ jobs:
         run: |
           sh scripts/install-pinned-sccache.sh "$RUNNER_TEMP/sccache-bin"
           echo "$RUNNER_TEMP/sccache-bin" >> "$GITHUB_PATH"
-      # The step's duration is what restoring a saved cache costs.
+      # Every artifact transfer gets a bounded second attempt: a transient
+      # artifact-service timeout discarded a finished 66-minute build once
+      # (run 46651063627). The restore's duration is what reusing a cache costs.
       - name: Restore the cache an earlier build saved
+        id: restore
         if: inputs.restore_cache
+        continue-on-error: true
+        timeout-minutes: 20
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.CACHE_ARTIFACT }}
+          path: ${{ runner.temp }}/sccache
+      - name: Restore the cache an earlier build saved, again
+        if: inputs.restore_cache && steps.restore.outcome == 'failure'
+        timeout-minutes: 20
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ env.CACHE_ARTIFACT }}
           path: ${{ runner.temp }}/sccache
       - name: Build
         run: node scripts/release-build-rehearsal.mjs build --label "$LABEL" --ref "$REF" --compile-cache "$COMPILE_CACHE" --out "$RUNNER_TEMP/rehearsal/$LABEL.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Keep the build's result
+        id: result
         if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-build-rehearsal-${{ inputs.label }}
           path: |
@@ -118,12 +134,37 @@ jobs:
             ${{ runner.temp }}/rehearsal/*.log
           if-no-files-found: ignore
           retention-days: 14
-      # The step's duration and the artifact's size are what keeping the cache costs.
+      - name: Keep the build's result, again
+        if: always() && steps.result.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-rehearsal-${{ inputs.label }}
+          path: |
+            ${{ runner.temp }}/rehearsal/*.json
+            ${{ runner.temp }}/rehearsal/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+      # The save's duration and the artifact's size are what keeping a cache costs.
       - name: Save the cache for a later build
+        id: save
         if: inputs.save_cache
+        continue-on-error: true
+        timeout-minutes: 20
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.CACHE_ARTIFACT }}
           path: ${{ runner.temp }}/sccache
           if-no-files-found: error
           retention-days: 1
+      - name: Save the cache for a later build, again
+        if: inputs.save_cache && steps.save.outcome == 'failure'
+        timeout-minutes: 20
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.CACHE_ARTIFACT }}
+          path: ${{ runner.temp }}/sccache
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
