@@ -811,6 +811,7 @@ export function ChatComposer({
 					{provider && !replacementInFlight && (
 						<AgentLaunchSelectionControls
 							provider={provider}
+							runtime="chat"
 							launch={runtimeLaunch}
 							presentation={launchControlsPresentation}
 							modelPickerRequest={modelPickerRequest}

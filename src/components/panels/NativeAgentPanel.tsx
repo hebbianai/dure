@@ -179,6 +179,7 @@ export function NativeAgentPanel({
   // from what the pane publishes and runs their commands here.
   const launchControls = useAgentLaunchSelectionOwner({
     provider: agent.provider,
+    runtime: "terminal",
     launch: backendManaged ? launchSelection : undefined,
     catalogSource: agentProviderCatalogSource(agent, project, accounts),
     busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,

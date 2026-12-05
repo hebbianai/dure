@@ -4,7 +4,7 @@ import fs from "node:fs";
 import readline from "node:readline";
 
 const SESSION_ID = "99999999-8888-4777-8666-555555555555";
-const claudeCodeVersion = process.env.DURE_FAKE_CLAUDE_CODE_VERSION ?? "2.1.234";
+const claudeCodeVersion = process.env.DURE_FAKE_CLAUDE_CODE_VERSION ?? "2.1.337";
 if (process.argv.length === 3 && process.argv[2] === "--version") {
 	process.stdout.write(`${claudeCodeVersion} (Claude Code)\n`);
 	process.exit(0);
