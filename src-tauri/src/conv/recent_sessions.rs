@@ -553,26 +553,43 @@ fn remote_prefix_with_size(
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The whole records in the last `max_bytes` of a remote file of `size`
+/// bytes. `Ok(None)` when no whole record fits in the window; `Err` when the
+/// read failed, as on a dropped session or a timeout.
 fn remote_suffix_with_size(
     sftp: &Sftp,
     path: &Path,
     size: u64,
     max_bytes: u64,
-) -> Option<String> {
+) -> std::io::Result<Option<String>> {
     if size == 0 {
-        return None;
+        return Ok(None);
     }
-    let mut file = sftp.open(path).ok()?;
+    let mut file = sftp.open(path).map_err(std::io::Error::from)?;
     let start = size.saturating_sub(max_bytes);
-    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    file.seek(std::io::SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
-    file.take(max_bytes).read_to_end(&mut bytes).ok()?;
+    file.take(max_bytes).read_to_end(&mut bytes)?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if start > 0 {
-        let newline = text.find('\n')?;
+        let Some(newline) = text.find('\n') else {
+            return Ok(None);
+        };
         text.drain(..=newline);
     }
-    Some(text)
+    Ok(Some(text))
+}
+
+/// The suffix a details read shows of a remote transcript of `size` bytes:
+/// none when its prefix holds it all, or when the read failed. Details are
+/// read afresh each time they are asked for, so nothing partial is kept.
+fn remote_details_suffix(sftp: &Sftp, path: &Path, size: u64) -> Option<String> {
+    if size <= MAX_REMOTE_PREFIX_BYTES {
+        return None;
+    }
+    remote_suffix_with_size(sftp, path, size, MAX_REMOTE_SUFFIX_BYTES)
+        .ok()
+        .flatten()
 }
 
 /// One POSIX shell answer for [`remote_location`]: whether the directory
@@ -2139,16 +2156,7 @@ fn remote_claude_details(
         parent.size,
         MAX_REMOTE_PREFIX_BYTES,
     );
-    let parent_suffix = if parent.size > MAX_REMOTE_PREFIX_BYTES {
-        remote_suffix_with_size(
-            sftp,
-            &parent.path,
-            parent.size,
-            MAX_REMOTE_SUFFIX_BYTES,
-        )
-    } else {
-        None
-    };
+    let parent_suffix = remote_details_suffix(sftp, &parent.path, parent.size);
     let mut parent_facts = HashMap::new();
     if let Some(prefix) = parent_prefix.as_deref() {
         collect_claude_parent_facts(prefix, &mut parent_facts);
@@ -2169,16 +2177,7 @@ fn remote_claude_details(
                 file.size,
                 MAX_REMOTE_PREFIX_BYTES,
             );
-            let suffix = if file.size > MAX_REMOTE_PREFIX_BYTES {
-                remote_suffix_with_size(
-                    sftp,
-                    &file.path,
-                    file.size,
-                    MAX_REMOTE_SUFFIX_BYTES,
-                )
-            } else {
-                None
-            };
+            let suffix = remote_details_suffix(sftp, &file.path, file.size);
             let metadata = remote_bounded_prefix(
                 sftp,
                 &file.path.with_extension("meta.json"),
@@ -2311,16 +2310,7 @@ fn remote_codex_details(
         .into_iter()
         .take(MAX_SUBAGENT_PREVIEWS)
         .map(|file| {
-            let suffix = if file.size > MAX_REMOTE_PREFIX_BYTES {
-                remote_suffix_with_size(
-                    sftp,
-                    &file.path,
-                    file.size,
-                    MAX_REMOTE_SUFFIX_BYTES,
-                )
-            } else {
-                None
-            };
+            let suffix = remote_details_suffix(sftp, &file.path, file.size);
             codex_subagent_preview(
                 file.id,
                 file.modified,

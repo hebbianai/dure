@@ -201,11 +201,29 @@ pub(super) fn local_claude(
     path: &Path,
     id: &str,
 ) -> Option<TranscriptOutcome> {
+    local_claude_reading_suffix(cache, path, id, |path| {
+        bounded_suffix(path, MAX_SESSION_BYTES)
+    })
+}
+
+/// [`local_claude`] with its suffix read passed in, so a test can fail it.
+fn local_claude_reading_suffix(
+    cache: &TranscriptCache,
+    path: &Path,
+    id: &str,
+    read_suffix: impl FnOnce(&Path) -> Option<String>,
+) -> Option<TranscriptOutcome> {
     let stamp = FileStamp::of(path);
     cache.get_or_derive(local_file(path), stamp, || {
         let prefix = bounded_prefix(path, MAX_SESSION_BYTES)?;
         let whole = stamp.is_some_and(|stamp| stamp.size <= MAX_SESSION_BYTES);
-        let suffix = bounded_suffix(path, MAX_SESSION_BYTES);
+        // A transcript past its prefix reads its latest title, turns and
+        // settings from the suffix. Kept without one, it would show old ones
+        // until it next changes, so a failed suffix read skips it this scan.
+        let suffix = read_suffix(path);
+        if !whole && suffix.is_none() {
+            return None;
+        }
         Some(TranscriptOutcome::claude(
             id,
             &TranscriptWindows {
@@ -247,10 +265,12 @@ pub(super) fn remote(
     cache.get_or_derive(file, Some(stamp), || {
         let prefix = remote_prefix_with_size(sftp, path, size, MAX_REMOTE_PREFIX_BYTES)?;
         let whole = size <= MAX_REMOTE_PREFIX_BYTES;
+        // A failed suffix read skips the file this scan rather than keep an
+        // outcome without the latest title, turns and settings.
         let suffix = if whole {
             None
         } else {
-            remote_suffix_with_size(sftp, path, size, MAX_REMOTE_SUFFIX_BYTES)
+            remote_suffix_with_size(sftp, path, size, MAX_REMOTE_SUFFIX_BYTES).ok()?
         };
         Some(outcome(&TranscriptWindows {
             prefix,
@@ -264,5 +284,81 @@ fn local_file(path: &Path) -> TranscriptFile {
     TranscriptFile {
         host_id: None,
         path: path.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn claude_record(value: serde_json::Value) -> String {
+        value.to_string() + "\n"
+    }
+
+    /// A Claude transcript of `fillers` long agent records between a first
+    /// and a latest question.
+    fn write_transcript(path: &Path, cwd: &Path, fillers: usize) {
+        let mut content = claude_record(serde_json::json!({
+            "type": "user", "uuid": "origin", "cwd": cwd,
+            "message": {"content": "First question"}
+        }));
+        let filler = claude_record(serde_json::json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "x".repeat(1000)}]}
+        }));
+        content.push_str(&filler.repeat(fillers));
+        content.push_str(&claude_record(serde_json::json!({
+            "type": "user", "message": {"content": "Latest question"}
+        })));
+        fs::write(path, content).unwrap();
+    }
+
+    fn title(outcome: Option<TranscriptOutcome>) -> Option<String> {
+        match outcome {
+            Some(TranscriptOutcome::Conversation(facts)) => facts.title.clone(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_failed_suffix_read_is_not_kept_and_the_next_scan_reads_the_file_again() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("conversation-long.jsonl");
+        // Past the prefix window: its latest question is only in the suffix.
+        write_transcript(&path, temporary.path(), 1_200);
+        assert!(fs::metadata(&path).unwrap().len() > MAX_SESSION_BYTES);
+        let cache = TranscriptCache::default();
+        let read = |path: &Path| bounded_suffix(path, MAX_SESSION_BYTES);
+
+        let failed = local_claude_reading_suffix(&cache, &path, "conversation-long", |_| None);
+        assert!(
+            failed.is_none(),
+            "a prefix-only outcome would show the first question"
+        );
+
+        let next = local_claude_reading_suffix(&cache, &path, "conversation-long", read);
+        assert_eq!(title(next).as_deref(), Some("Latest question"));
+
+        // That full read is kept: an unchanged stamp does not read again.
+        let kept = local_claude_reading_suffix(&cache, &path, "conversation-long", |_| {
+            panic!("an unchanged transcript is read again")
+        });
+        assert_eq!(title(kept).as_deref(), Some("Latest question"));
+    }
+
+    #[test]
+    fn a_transcript_its_prefix_holds_whole_is_kept_without_its_suffix() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("conversation-short.jsonl");
+        write_transcript(&path, temporary.path(), 3);
+        let cache = TranscriptCache::default();
+
+        let read = local_claude_reading_suffix(&cache, &path, "conversation-short", |_| None);
+        assert_eq!(title(read).as_deref(), Some("Latest question"));
+        let kept = local_claude_reading_suffix(&cache, &path, "conversation-short", |_| {
+            panic!("an unchanged transcript is read again")
+        });
+        assert_eq!(title(kept).as_deref(), Some("Latest question"));
     }
 }
