@@ -7,10 +7,8 @@ import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { Button } from "@/components/ui/button";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
-import {
-	nativeAgentChatIdle,
-	nativeAgentChatOwnerKey,
-} from "@/lib/agents/chat/nativeAgentChat";
+import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
+import { nativeAgentChatIdle } from "@/lib/agents/chat/nativeAgentComposer";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { nativeFinalResponse } from "@/lib/agents/nativeFinalResponse";

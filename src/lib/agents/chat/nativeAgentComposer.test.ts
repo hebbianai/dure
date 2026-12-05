@@ -1,0 +1,320 @@
+import { describe, expect, it } from "vitest";
+import {
+	nativeAgentChatComposerReason,
+	nativeAgentChatComposerState,
+	nativeAgentChatIdle,
+} from "@/lib/agents/chat/nativeAgentComposer";
+import { t } from "@/lib/i18n";
+
+describe("native conversation composer", () => {
+	const idle = {
+		lifecycle: "running",
+		activity: "waiting",
+		attention: "none",
+	} as const;
+	const busy = { ...idle, activity: "working" } as const;
+	it("is ready only at an idle prompt with no attention", () => {
+		expect(nativeAgentChatIdle({ runtime: idle, state: "waiting" })).toBe(true);
+		for (const [runtime, state] of [
+			[undefined, "waiting"],
+			[{ ...idle, lifecycle: "exited" }, "waiting"],
+			[{ ...idle, attention: "approval_required" }, "waiting"],
+			[busy, "working"],
+			[idle, "blocked"],
+		] as const) {
+			expect(nativeAgentChatIdle({ runtime, state })).toBe(false);
+		}
+		expect(
+			nativeAgentChatComposerState({
+				runtime: idle,
+				state: "waiting",
+				sending: false,
+				pending: undefined,
+			}),
+		).toEqual({ kind: "ready" });
+	});
+
+	it("stays open after a turn that ended on a provider error, as the Host admits it", () => {
+		// An API or network error, an overload or a limit ended the turn: the
+		// provider is back at its own prompt, so a message continues it.
+		const failed = {
+			runtime: { ...idle, attention: "error" },
+			state: "error",
+			sending: false,
+			pending: undefined,
+		} as const;
+		expect(nativeAgentChatComposerState(failed)).toEqual({ kind: "ready" });
+		expect(nativeAgentChatComposerReason({ kind: "ready" })).toBeNull();
+		expect(nativeAgentChatIdle(failed)).toBe(true);
+		// A sent prompt still waits to be seen, and a send in flight still
+		// holds the next one.
+		expect(nativeAgentChatComposerState({ ...failed, pending: {} })).toEqual({
+			kind: "disabled",
+			reason: "pending",
+		});
+		expect(nativeAgentChatComposerState({ ...failed, sending: true })).toEqual({
+			kind: "disabled",
+			reason: "sending",
+		});
+		// A dialog the program opened since would take the text as its answer.
+		expect(
+			nativeAgentChatComposerState({
+				...failed,
+				runtime: { ...failed.runtime, programStatus: { state: "blocked" } },
+			}),
+		).toEqual({ kind: "disabled", reason: "attention" });
+		// Waits that take typed text as their answer or hold the keys still
+		// close it, with the reasons they show.
+		for (const [attention, state, approvalShown, reason] of [
+			["approval_required", "blocked", true, "approval"],
+			["approval_required", "blocked", false, "attention"],
+			["input_required", "input", false, "attention"],
+			["input_required", "signedOut", false, "attention"],
+		] as const) {
+			expect(
+				nativeAgentChatComposerState({
+					...failed,
+					runtime: { ...idle, attention },
+					state,
+					approvalShown,
+				}),
+			).toEqual({ kind: "disabled", reason });
+		}
+	});
+
+	it("takes a message while the agent works when its provider's prompt queues typed input", () => {
+		const working = {
+			runtime: { ...busy, programStatus: { state: "working" } },
+			state: "working",
+			sending: false,
+			inputWhileWorking: "accepted",
+		} as const;
+		// It goes in during the turn, so it shows queued until taken up.
+		expect(
+			nativeAgentChatComposerState({ ...working, pending: undefined }),
+		).toEqual({
+			kind: "ready",
+			whileWorking: true,
+		});
+		// Only the program's own word that it is working opens Send: a
+		// program that reports nothing may be showing a dialog.
+		for (const programStatus of [
+			undefined,
+			{ state: "idle" },
+			{ state: "done" },
+		] as const) {
+			expect(
+				nativeAgentChatComposerState({
+					...working,
+					runtime: { ...busy, ...(programStatus ? { programStatus } : {}) },
+					pending: undefined,
+				}),
+			).toEqual({ kind: "disabled", reason: "unreported" });
+		}
+		// A queued message the agent has not taken up holds the next one; it
+		// says so itself in the conversation, so the composer adds no hint.
+		const queued = nativeAgentChatComposerState({
+			...working,
+			pending: { whileWorking: true },
+		});
+		expect(queued).toEqual({ kind: "disabled", reason: "queued" });
+		expect(nativeAgentChatComposerReason(queued)).toBeNull();
+		// A prompt sent at the idle prompt that the agent now works on.
+		expect(nativeAgentChatComposerState({ ...working, pending: {} })).toEqual({
+			kind: "disabled",
+			reason: "pending",
+		});
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				pending: { whileWorking: true, released: true },
+			}),
+		).toEqual({ kind: "ready", whileWorking: true });
+		// Typed text and Enter would answer an approval: the card answers it.
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				runtime: { ...idle, attention: "approval_required" },
+				state: "blocked",
+				pending: undefined,
+				approvalShown: true,
+			}),
+		).toEqual({ kind: "disabled", reason: "approval" });
+		// A dialog the program reports open would take the text as its answer.
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				runtime: { ...busy, programStatus: { state: "blocked" } },
+				pending: undefined,
+			}),
+		).toEqual({ kind: "disabled", reason: "attention" });
+		// The working turn is never an idle prompt for idle-only rules.
+		expect(nativeAgentChatIdle({ runtime: busy, state: "working" })).toBe(
+			false,
+		);
+	});
+
+	/** A lead whose turn ended with child agents, shells, monitors or a
+	 * scheduled wakeup still running reads working for hours. Its provider
+	 * sits at its own prompt and the Host admits a message there as a new
+	 * prompt, whatever the program last reported (#1203). */
+	it("takes a message as a new prompt when only background work runs after the turn", () => {
+		const background = {
+			runtime: { ...busy, backgroundWork: true },
+			state: "working",
+			sending: false,
+			pending: undefined,
+		} as const;
+		for (const inputWhileWorking of [
+			"accepted",
+			"host_predates",
+			"idle_only",
+		] as const) {
+			for (const programStatus of [
+				undefined,
+				{ state: "done" },
+				{ state: "idle" },
+				{ state: "working" },
+			] as const) {
+				expect(
+					nativeAgentChatComposerState({
+						...background,
+						runtime: { ...background.runtime, programStatus },
+						inputWhileWorking,
+					}),
+				).toEqual({ kind: "ready" });
+			}
+		}
+		expect(nativeAgentChatIdle(background)).toBe(true);
+		// A dialog or a wait for the person still holds it.
+		expect(
+			nativeAgentChatComposerState({
+				...background,
+				runtime: { ...background.runtime, programStatus: { state: "blocked" } },
+			}),
+		).toEqual({ kind: "disabled", reason: "attention" });
+		expect(
+			nativeAgentChatComposerState({
+				...background,
+				runtime: { ...idle, attention: "input_required", backgroundWork: true },
+				state: "input",
+			}),
+		).toEqual({ kind: "disabled", reason: "attention" });
+		// A sent prompt still waits to be seen.
+		expect(
+			nativeAgentChatComposerState({ ...background, pending: {} }),
+		).toEqual({ kind: "disabled", reason: "pending" });
+	});
+
+	it("says which of the agent's own facts keeps Send closed during a turn", () => {
+		const turn = {
+			runtime: { ...busy, programStatus: { state: "working" } },
+			state: "working",
+			sending: false,
+			pending: undefined,
+		} as const;
+		const reasons = Object.fromEntries(
+			(["accepted", "host_predates", "idle_only"] as const).map((input) => [
+				input,
+				nativeAgentChatComposerState({ ...turn, inputWhileWorking: input }),
+			]),
+		);
+		expect(reasons).toEqual({
+			accepted: { kind: "ready", whileWorking: true },
+			// The provider would take it; a Host on the current build would too.
+			host_predates: { kind: "disabled", reason: "hostOutdated" },
+			idle_only: { kind: "disabled", reason: "working" },
+		});
+		// Only the Host that predates the capability has a remedy to offer.
+		expect(nativeAgentChatComposerReason(reasons.host_predates)).toEqual({
+			text: t("agents.nativeChat.reason.hostOutdated"),
+			remedy: "rehost",
+		});
+		expect(nativeAgentChatComposerReason(reasons.idle_only)).toEqual({
+			text: t("agents.nativeChat.reason.working"),
+		});
+		// Attention and a sent prompt still come first; at an idle prompt the
+		// Host's age changes nothing.
+		for (const inputWhileWorking of ["host_predates", "idle_only"] as const) {
+			expect(
+				nativeAgentChatComposerState({
+					...turn,
+					inputWhileWorking,
+					runtime: { ...idle, programStatus: { state: "blocked" } },
+				}),
+			).toEqual({ kind: "disabled", reason: "attention" });
+			expect(
+				nativeAgentChatComposerState({
+					...turn,
+					inputWhileWorking,
+					runtime: idle,
+					state: "waiting",
+				}),
+			).toEqual({ kind: "ready" });
+		}
+		expect(nativeAgentChatComposerState({ ...turn, sending: true })).toEqual({
+			kind: "disabled",
+			reason: "sending",
+		});
+	});
+
+	it.each([
+		[{ runtime: undefined, state: "waiting" }, "unavailable"],
+		[
+			{ runtime: { ...idle, lifecycle: "exited" }, state: "waiting" },
+			"unavailable",
+		],
+		[{ state: "waiting", sending: true }, "sending"],
+		[
+			{
+				runtime: { ...idle, attention: "approval_required" },
+				state: "blocked",
+			},
+			"attention",
+		],
+		[
+			{
+				runtime: { ...idle, attention: "approval_required" },
+				state: "blocked",
+				approvalShown: true,
+			},
+			"approval",
+		],
+		[
+			{
+				runtime: { ...idle, programStatus: { state: "blocked" } },
+				state: "waiting",
+			},
+			"attention",
+		],
+		[{ state: "input" }, "attention"],
+		[
+			{
+				runtime: {
+					...idle,
+					attention: "error",
+					programStatus: { state: "blocked" },
+				},
+				state: "error",
+			},
+			"attention",
+		],
+		[{ runtime: busy, state: "working" }, "working"],
+		[{ runtime: busy, state: "working", pending: {} }, "working"],
+		[{ state: "waiting", pending: {} }, "pending"],
+		[{ state: "unknown" }, "unavailable"],
+		[{ state: "connecting" }, "unavailable"],
+	] as const)("explains a closed composer (%o → %s)", (input, reason) => {
+		const state = nativeAgentChatComposerState({
+			runtime: "runtime" in input ? input.runtime : idle,
+			state: input.state,
+			sending: "sending" in input ? input.sending : false,
+			pending: "pending" in input ? input.pending : undefined,
+			approvalShown: "approvalShown" in input ? input.approvalShown : false,
+		});
+		expect(state).toEqual({ kind: "disabled", reason });
+		expect(nativeAgentChatComposerReason(state)).toEqual({
+			text: t(`agents.nativeChat.reason.${reason}`),
+		});
+	});
+});
