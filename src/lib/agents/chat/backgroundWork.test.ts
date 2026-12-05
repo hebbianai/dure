@@ -321,7 +321,7 @@ describe("sessionWorkRows", () => {
 });
 
 describe("sessionWorkSummary", () => {
-	it("says what runs as the chat line does, then how the shown rows ended", () => {
+	it("counts states only: everything running, then how the shown rows ended", () => {
 		const work = {
 			...list(
 				[
@@ -340,7 +340,7 @@ describe("sessionWorkSummary", () => {
 			),
 		};
 		expect(sessionWorkSummary(work, sessionWorkRows(work, NOW))).toBe(
-			"1 running · 1 shell · 1 failed · 1 stopped · 2 done",
+			"2 running · 1 failed · 1 stopped · 2 done",
 		);
 	});
 });

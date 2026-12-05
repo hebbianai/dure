@@ -62,9 +62,7 @@ export function WorkBackgroundWork({
 							<span className="min-w-0 flex-1 truncate text-foreground">
 								{row.label}
 							</span>
-							<span className="shrink-0 font-mono text-meta">
-								{row.kindLabel}
-							</span>
+							<span className="shrink-0 text-meta">{row.kindLabel}</span>
 							<span className="min-w-28 shrink-0 text-right text-meta whitespace-nowrap">
 								{row.when}
 							</span>

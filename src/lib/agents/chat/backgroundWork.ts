@@ -188,18 +188,21 @@ const ENDED_COPY: ReadonlyArray<
 	["completed", "work.backgroundWork.done"],
 ];
 
-/** The folded line over `rows`: what runs, as the chat line says it, then
- * how many of the rows ended each way. */
+/** The folded line over `rows`, in states only: how much runs, of every
+ * kind, then how many of the rows ended each way. The rows name the kinds. */
 export function sessionWorkSummary(
 	list: BackgroundWorkList,
 	rows: readonly SessionWorkRow[],
 ): string {
-	const parts = ENDED_COPY.flatMap(([status, key]) => {
+	const { subagents, workflows, shells, monitors } = list.counts;
+	const running = subagents + workflows + shells + monitors;
+	const ended = ENDED_COPY.flatMap(([status, key]) => {
 		const n = rows.filter((row) => row.status === status).length;
 		return n > 0 ? [t(key, { n })] : [];
 	});
-	const running = backgroundWorkSummary(list);
-	return (running ? [running, ...parts] : parts).join(" · ");
+	return [t("agents.backgroundWork.running", { n: running }), ...ended].join(
+		" · ",
+	);
 }
 
 /** Items a truncated list counted but did not carry. */

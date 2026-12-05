@@ -1303,8 +1303,7 @@ describe("the work an agent runs in its own session", () => {
 		expect(fold.open).toBe(false);
 		expect(fold.querySelector("summary")?.textContent).toBe(
 			[
-				t("agents.backgroundWork.running", { n: 1 }),
-				t("agents.backgroundWork.shells.one"),
+				t("agents.backgroundWork.running", { n: 2 }),
 				t("work.backgroundWork.failed", { n: 1 }),
 			].join(" · "),
 		);
