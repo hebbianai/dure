@@ -149,8 +149,6 @@ fn serialized_name<T: serde::Serialize>(value: &T) -> String {
 mod tests {
     use super::*;
 
-
-
     /// `SessionDescriptor` 는 `Deserialize` 가 아니라 구조체 리터럴로 만든다.
     ///
     /// 이게 오히려 낫다: 매니페스트에 필드가 하나 늘면 이 픽스처가 컴파일되지
@@ -393,7 +391,10 @@ mod tests {
             "host_process",
             "start_marker",
         ] {
-            assert!(!rendered.contains(secret), "{secret} 이 새어 나갔다: {rendered}");
+            assert!(
+                !rendered.contains(secret),
+                "{secret} 이 새어 나갔다: {rendered}"
+            );
         }
 
         // 긍정 대조: 검색이 실제로 무언가를 찾을 수 있어야 한다. 없으면 위

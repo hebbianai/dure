@@ -150,6 +150,7 @@ describe("push-gate-scope", () => {
   // a phone in hand — which is the failure this crate exists to prevent.
   it("gates the hub protocol through both the phone and the laptop that link it", () => {
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/offer.rs"])).toEqual([
+      "app-core",
       "desktop",
       "hub-protocol",
       "mobile-rust",
@@ -159,9 +160,9 @@ describe("push-gate-scope", () => {
 
   // The relay links the protocol crate, not the other way round. A change to
   // the deployed service must not drag the phone and desktop gates along.
-  it("gates a relay change through the desktop suite that tests against it", () => {
+  it("gates a relay change through the phone hub suite that tests against it", () => {
     expect(classifyChangedPaths(["crates/dure-relay/src/lib.rs"])).toEqual([
-      "desktop",
+      "app-core",
       "relay",
     ]);
     // 폰은 릴레이 크레이트를 링크하지 않는다 — 릴레이로 나가 붙는 것은
@@ -170,7 +171,7 @@ describe("push-gate-scope", () => {
   });
 
   // Nothing in the repository links the feedback intake — not even as a
-  // dev-dependency, which is what pulls `desktop` into a relay change — so
+  // dev-dependency, which is what pulls `app-core` into a relay change — so
   // its own verification is the whole consumer set. Before it had a scope
   // the crate matched no branch at all: fail-closed to every gate, which
   // sounds safe but meant `pnpm feedback:verify` was in no gate's plan, so
@@ -360,9 +361,11 @@ describe("push-gate-scope", () => {
         "mobile-rust",
       ]);
     }
+    // The phone hub (crates/dure-app/phone-hub) reaches remote boxes with it.
     expect(
       classifyChangedPaths(["hmux/crates/hmux-ssh-transport/src/lib.rs"]),
     ).toEqual([
+      "app-core",
       "desktop",
       "hmux-core",
       "hmux-mobile-compat",

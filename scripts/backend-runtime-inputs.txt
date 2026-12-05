@@ -28,6 +28,8 @@ crates/dure-app/git-checkout/Cargo.toml
 crates/dure-app/git-checkout/src
 crates/dure-app/hub-conversation/Cargo.toml
 crates/dure-app/hub-conversation/src
+crates/dure-app/phone-hub/Cargo.toml
+crates/dure-app/phone-hub/src
 crates/dure-app/session-runtime/Cargo.toml
 crates/dure-app/session-runtime/src
 crates/dure-app/provider-adapter/Cargo.toml

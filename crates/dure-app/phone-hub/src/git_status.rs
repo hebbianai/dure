@@ -11,7 +11,7 @@
 //! 그래서 이 모듈은 화면까지 배달하고 결과를 기다린다. 어느
 //! 저장소인지 아는 것은 화면의 몫이다.
 
-use super::roundtrip::{deliver_or, Deliver};
+use super::roundtrip::{Deliver, deliver_or};
 use dure_hub_protocol::HubGitStatusResult;
 use serde::Serialize;
 
@@ -41,7 +41,11 @@ pub enum GitStatusIntent {
     /// 그냥 읽는다.
     Read,
     /// 이 브랜치에 리뷰를 연다. 바깥으로 나가는 유일한 쓰기다.
-    CreateReview { title: String, body: String, draft: bool },
+    CreateReview {
+        title: String,
+        body: String,
+        draft: bool,
+    },
     /// 커밋 하나가 무엇을 했는지 읽는다. 목록에 없던 본문과 파일들.
     CommitDetail { commit: String },
     /// 이 리뷰의 리뷰어를 바꾼다. 더할 사람과 뺄 사람만.

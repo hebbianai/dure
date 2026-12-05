@@ -38,7 +38,7 @@ fn serve_remote_gateway(
     observer: Option<Arc<ConnectionObserver>>,
 ) {
     use hmux_client::transport::{
-        FrameWriter as _, TransportInterrupt as _, DEFAULT_MAX_FRAME_BYTES,
+        DEFAULT_MAX_FRAME_BYTES, FrameWriter as _, TransportInterrupt as _,
     };
 
     let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {

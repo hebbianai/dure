@@ -54,10 +54,6 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "d
 # 전이 의존성이 없고, 그리는 것은 웹뷰가 한다 — hmux-cli가 터미널에 반각
 # 블록으로 그리는 것과 같은 인코더를 쓰되 출력만 다르다.
 qrcode = { version = "0.14", default-features = false }
-# 허브 리스너의 신원. `ring` 백엔드는 이미 트리에 있다(russh 경유)라 새로 들어오는
-# 것은 인증서를 만드는 코드뿐이다. `aws-lc-rs` 는 cmake+bindgen 을 요구해서 고르지
-# 않는다 — hmux 워크스페이스가 russh 에서 같은 이유로 ring 을 고른다.
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2"
 hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }
@@ -65,10 +61,9 @@ dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
-dure-hub-conversation = { path = "../crates/dure-app/hub-conversation" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-hooks = { path = "../crates/dure-app/provider-hooks" }
-dure-provider-profile = { path = "../crates/dure-app/provider-profile", features = ["hub"] }
+dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
 dure-source-control = { path = "../crates/dure-app/source-control" }
 # 폰과 이 앱이 주고받는 문서의 모양. 폰 쪽(`mobile/src-tauri`)도 같은 크레이트를
@@ -99,6 +94,8 @@ tauri-plugin-process = "2.3.1"
 memchr = "2.8.2"
 
 [target.'cfg(unix)'.dependencies]
+# The phone hub this app hosts (`src/hub`).
+dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
@@ -143,10 +140,6 @@ tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 hmux-host = { path = "../hmux/crates/hmux-host", default-features = false }
-# 릴레이 다이얼러의 관통 시험이 **진짜 릴레이**를 띄운다. 흉내낸 릴레이로
-# 시험하면 우리가 우리 가정을 통과시키는 것뿐이고, 등록 증명이나 페어링 순서가
-# 어긋나도 드러나지 않는다. dev-dependency 라 앱에는 실리지 않는다.
-dure-relay = { path = "../crates/dure-relay" }
 
 [target.'cfg(windows)'.dev-dependencies]
 terminal-state-protocol = { path = "../hmux/crates/terminal-state-protocol" }

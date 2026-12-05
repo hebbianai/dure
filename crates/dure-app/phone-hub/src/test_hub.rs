@@ -1,7 +1,7 @@
 //! A running hub and a paired phone, for tests that cross the real listener:
 //! each request goes over TLS with the device token, as the phone sends it.
 
-use super::catalog::{HubCatalog, HUB_CATALOG_VERSION};
+use super::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use super::devices::DeviceRegistry;
 use super::identity;
 use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices};

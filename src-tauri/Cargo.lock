@@ -1420,12 +1420,11 @@ dependencies = [
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
- "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-phone-hub",
  "dure-provider-adapter",
  "dure-provider-hooks",
  "dure-provider-profile",
- "dure-relay",
  "dure-session-runtime",
  "dure-source-control",
  "fs2",
@@ -1448,7 +1447,6 @@ dependencies = [
  "objc2-user-notifications",
  "portable-pty",
  "qrcode",
- "rcgen",
  "reqwest",
  "ring",
  "rustls",
@@ -1553,6 +1551,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-phone-hub"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dure-agent-transcripts",
+ "dure-app",
+ "dure-hub-conversation",
+ "dure-hub-protocol",
+ "dure-provider-adapter",
+ "dure-provider-hooks",
+ "dure-provider-profile",
+ "getrandom 0.4.3",
+ "hmux-client",
+ "hmux-runtime-contract",
+ "hmux-session-protocol",
+ "hmux-ssh-transport",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "terminal-state-protocol",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
@@ -1594,17 +1621,6 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "dure-relay"
-version = "0.1.0"
-dependencies = [
- "dure-hub-protocol",
- "ring",
- "rustls-pki-types",
- "rustls-webpki",
- "serde",
 ]
 
 [[package]]

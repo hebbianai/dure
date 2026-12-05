@@ -25,27 +25,27 @@ use super::conversation::BoxRoute;
 use super::layout::LayoutState;
 use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
-    waiting_prompts, AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
+    AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
     AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1, AgentPendingRequestKindV1,
     AgentPendingRequestV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1,
-    AgentTimelineToolStateV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
+    AgentTimelineToolStateV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
-    encode_action, encode_timeline, encode_watch_event, valid_action_id, AgentChatAnswer,
-    AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending, AgentChatPendingKind,
-    AgentChatQuestion, AgentChatQueued, AgentChatRefusal, AgentChatRole, AgentChatStatus,
-    AgentChatTimeline, AgentChatToolState, AgentChatTurn, HubAgentChatActionResult,
-    HubAgentChatTimelineResult, HubAgentChatWatchEvent, MAX_AGENT_CHAT_ITEMS,
+    AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending,
+    AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal, AgentChatRole,
+    AgentChatStatus, AgentChatTimeline, AgentChatToolState, AgentChatTurn,
+    HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
+    MAX_AGENT_CHAT_ITEMS, encode_action, encode_timeline, encode_watch_event, valid_action_id,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 /// A failed backend request, by the backend's or the transport's code.
@@ -525,7 +525,7 @@ impl BackendAgentChats {
         let answer = match provider_answer(pending, answer) {
             Ok(answer) => answer,
             Err(detail) => {
-                return HubAgentChatActionResult::refused(AgentChatRefusal::InvalidRequest, detail)
+                return HubAgentChatActionResult::refused(AgentChatRefusal::InvalidRequest, detail);
             }
         };
         let body = json!({

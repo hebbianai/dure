@@ -13,7 +13,7 @@
 //! Only that the request names an agent. Whether this desktop has that agent
 //! is the screen's to say.
 
-use super::roundtrip::{deliver_or, Deliver};
+use super::roundtrip::{Deliver, deliver_or};
 use dure_hub_protocol::agent_setting::{AgentSetting, AgentSettingRefusal, HubAgentSettingResult};
 use serde::Serialize;
 use std::time::Duration;
@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn a_paired_phone_hears_whether_its_setting_was_applied() {
         let screen = std::sync::Arc::new(Recorder::default());
-        let hub = crate::hub::test_hub::TestHub::start(|services| {
+        let hub = crate::test_hub::TestHub::start(|services| {
             services.changing_agent_settings(screen.clone())
         });
 

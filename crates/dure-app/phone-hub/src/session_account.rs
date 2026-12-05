@@ -15,7 +15,7 @@
 //! that does not carry the person's confirmation is refused before the screen
 //! hears of it — the protocol twin of `--confirm-restart`.
 
-use super::roundtrip::{deliver_or, Deliver};
+use super::roundtrip::{Deliver, deliver_or};
 use dure_hub_protocol::session_account::HubSessionAccountResult;
 use serde::Serialize;
 

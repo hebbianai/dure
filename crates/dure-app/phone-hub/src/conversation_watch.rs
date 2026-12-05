@@ -11,15 +11,15 @@
 //! The follow lasts as long as the stream: the phone holds one only while the
 //! chat is shown and the agent works.
 
-use super::conversation::{open_watch, BoxRoute, ConversationSink, Refusal, SessionRequest};
+use super::conversation::{BoxRoute, ConversationSink, Refusal, SessionRequest, open_watch};
 use super::watch::{self, Change, Changes, WatchPace};
+use dure_agent_transcripts::TranscriptLocations;
 use dure_agent_transcripts::follow::{
     self, FollowError, FollowMessage, FollowedConversation, HubFollow,
 };
-use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::ObservedAgent;
 use dure_hub_protocol::conversation::{
-    encode_watch_event, ConversationRefusal, HubConversationWatchEvent,
+    ConversationRefusal, HubConversationWatchEvent, encode_watch_event,
 };
 use std::io::Write;
 use std::sync::mpsc::RecvTimeoutError;
@@ -102,17 +102,17 @@ impl Changes for HubFollow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::conversation::{
+    use crate::conversation::{
         ApprovalAnswerRequest, ImageRequest, PromptRequest, TranscriptRequest,
     };
     use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
     use dure_hub_protocol::conversation::{
-        read_watch_event, HubAgentPromptResult, HubConversationImageResult,
-        HubConversationTranscriptResult,
+        HubAgentPromptResult, HubConversationImageResult, HubConversationTranscriptResult,
+        read_watch_event,
     };
     use dure_hub_protocol::watch::WatchSignal;
-    use std::sync::mpsc::{channel, Receiver};
     use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, channel};
 
     /// Changes sent on a channel; the channel closing ends them.
     struct Sent(Mutex<Receiver<()>>);
@@ -246,9 +246,15 @@ mod tests {
     #[test]
     fn an_agent_without_a_conversation_has_nothing_to_follow() {
         let observed = ObservedAgent::from_host("terminal-1", None, None);
-        let refusal = follow(&crate::conv::transcript_locations(), &observed)
-            .err()
-            .expect("refused");
+        let nowhere = TranscriptLocations {
+            roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+                std::path::Path::new("/nonexistent-home"),
+                None,
+                None,
+            ),
+            home: None,
+        };
+        let refusal = follow(&nowhere, &observed).err().expect("refused");
         assert_eq!(refusal.0, ConversationRefusal::ConversationUnknown);
     }
 
@@ -326,8 +332,8 @@ mod tests {
     /// write the provider makes it is told and reads only what was appended.
     #[test]
     fn a_paired_phone_follows_a_working_agents_transcript_over_tls() {
-        use crate::hub::test_hub::{TestHub, BOX_ID};
-        use dure_hub_protocol::conversation::{read_transcript, TranscriptOutcome};
+        use crate::test_hub::{BOX_ID, TestHub};
+        use dure_hub_protocol::conversation::{TranscriptOutcome, read_transcript};
         use dure_hub_protocol::hello::HubRequest;
         use std::io::Write as _;
         use std::sync::Arc;

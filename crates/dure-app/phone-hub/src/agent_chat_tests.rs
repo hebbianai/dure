@@ -1,13 +1,13 @@
 use super::*;
-use crate::hub::layout::{ChatAgent, SessionPlacement, SidebarLayout};
+use crate::layout::{ChatAgent, SessionPlacement, SidebarLayout};
 use dure_hub_protocol::agent_chat::{
-    read_action, read_timeline, read_watch_event, AgentChatActionState, AgentChatTimelineOutcome,
+    AgentChatActionState, AgentChatTimelineOutcome, read_action, read_timeline, read_watch_event,
 };
 use dure_hub_protocol::watch::WatchSignal;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 
 type Handler = Box<dyn Fn(&str, &Value) -> Result<Value, BackendFailure> + Send + Sync>;
 
@@ -806,9 +806,11 @@ fn an_interrupt_names_the_turn_it_saw() {
     let chats = chats(&backend);
     let moved = interrupt(&chats, "stop-1", "turn-old");
     assert_eq!(moved.code, Some(AgentChatRefusal::TurnChanged));
-    assert!(!backend
-        .operations()
-        .contains(&"agent_conversation.interrupt_turn".to_string()));
+    assert!(
+        !backend
+            .operations()
+            .contains(&"agent_conversation.interrupt_turn".to_string())
+    );
     let stopped = interrupt(&chats, "stop-1", "turn-a");
     assert_eq!(stopped.state, AgentChatActionState::Done, "{stopped:?}");
     let body = backend.body_of("agent_conversation.interrupt_turn");
@@ -1070,9 +1072,11 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
         refused(Some(&chats), BoxRoute::Local, "agent-unlisted"),
         AgentChatRefusal::AgentNotFound
     );
-    assert!(!backend
-        .operations()
-        .contains(&"agent_conversation.subscribe".to_string()));
+    assert!(
+        !backend
+            .operations()
+            .contains(&"agent_conversation.subscribe".to_string())
+    );
     // The backend refused the subscription itself.
     assert_eq!(
         refused(Some(&chats), BoxRoute::Local, "agent-1"),
@@ -1085,7 +1089,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
 /// subscription ends.
 #[test]
 fn a_paired_phone_watches_over_tls() {
-    use crate::hub::test_hub::{TestHub, BOX_ID};
+    use crate::test_hub::{BOX_ID, TestHub};
     use std::io::Read as _;
 
     let backend = backend(false, |_, _| unreachable!());

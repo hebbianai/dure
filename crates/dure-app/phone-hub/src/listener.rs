@@ -31,7 +31,7 @@ use std::sync::Arc;
 // 것을 읽고 쓰기 때문이다. 여기 남는 것은 **자격 판단** 하나 — 그 토큰이
 // 등록된 기기의 것인가. 프로토콜 크레이트는 등록된 기기 목록을 모른다.
 pub use dure_hub_protocol::frame::MAX_HELLO_BYTES;
-pub use dure_hub_protocol::hello::{encode_hello, HubHello, HubHelloAck, HUB_HELLO_VERSION};
+pub use dure_hub_protocol::hello::{HUB_HELLO_VERSION, HubHello, HubHelloAck, encode_hello};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandshakeError {
@@ -162,7 +162,7 @@ pub fn accept_tls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::identity::mint_token;
+    use crate::identity::mint_token;
     use std::io::Cursor;
 
     /// 읽기/쓰기가 되는 가짜 스트림. TLS 없이 판단만 시험한다.

@@ -1,11 +1,11 @@
 use super::*;
 use hmux_session_protocol::{
-    AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState, ProcessProof, VersionRange,
-    WireFrame, PROTOCOL_V1,
+    AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState, PROTOCOL_V1, ProcessProof,
+    VersionRange, WireFrame,
 };
 use terminal_state_protocol::{
-    encode_record, InputIntent, ResizeAppliedToTerminal, ResizeInputIntent, ResizeReceipt,
-    ResizeRefused, TerminalStateRecord, PROTOCOL_MINOR,
+    InputIntent, PROTOCOL_MINOR, ResizeAppliedToTerminal, ResizeInputIntent, ResizeReceipt,
+    ResizeRefused, TerminalStateRecord, encode_record,
 };
 
 fn fence() -> SessionFence {

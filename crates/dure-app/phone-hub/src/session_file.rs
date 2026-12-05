@@ -1,6 +1,6 @@
 //! Authenticated file staging through the desktop's existing session location
 //! and private-file transfer owners. No path or SSH destination comes from the phone.
-use super::roundtrip::{deliver_or, Deliver};
+use super::roundtrip::{Deliver, deliver_or};
 use dure_hub_protocol::session_file::{self, SessionFile, SessionFileResult};
 use serde::Serialize;
 use std::io::Read;
@@ -37,7 +37,3 @@ pub(super) fn receive(
         Err(error) => SessionFileResult::refused(error.to_string()),
     }
 }
-
-#[cfg(test)]
-#[path = "session_file_tests.rs"]
-mod tests;

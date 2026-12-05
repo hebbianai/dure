@@ -127,7 +127,11 @@ impl<T: RoundTrip> PendingRoundTrips<T> {
     /// 이름을 붙이는 곳은 기다리는 표를 가진 이쪽 하나다. 폰이 이름을 정하면 두
     /// 폰이 같은 이름을 보내는 날 한쪽의 답이 다른 쪽 질문에 붙는다.
     fn open(&self) -> (String, Receiver<T>) {
-        let request_id = format!("{}-{}", T::PREFIX, self.next.fetch_add(1, Ordering::Relaxed));
+        let request_id = format!(
+            "{}-{}",
+            T::PREFIX,
+            self.next.fetch_add(1, Ordering::Relaxed)
+        );
         // 용량 1: 보내는 쪽이 받는 쪽을 기다리지 않는다. 마감을 넘겨 아무도 받지
         // 않게 된 자리에 화면이 뒤늦게 답해도, 그 답은 여기 담겼다가 조용히
         // 사라진다 — 화면 쪽 스레드가 그것 때문에 멈추지 않는다.

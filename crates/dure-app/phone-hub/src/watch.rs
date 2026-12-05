@@ -105,8 +105,8 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
     use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
     /// Changes sent on a channel; the channel closing ends them.
     struct Sent(Mutex<Receiver<()>>);

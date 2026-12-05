@@ -149,7 +149,8 @@ impl DeviceRegistry {
         let mut devices = self.load()?;
         let id = identity::authenticate(pairing_token, &devices)
             .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?
-            .device_id.clone();
+            .device_id
+            .clone();
         let device = devices
             .iter_mut()
             .find(|device| device.device_id == id)
@@ -170,7 +171,10 @@ impl DeviceRegistry {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut devices = self.load()?;
-        if let Some(device) = devices.iter_mut().find(|device| device.device_id == device_id) {
+        if let Some(device) = devices
+            .iter_mut()
+            .find(|device| device.device_id == device_id)
+        {
             if device.push.as_ref() == Some(rejected) {
                 device.push = None;
                 self.save(&devices)?;
@@ -204,8 +208,9 @@ impl DeviceRegistry {
 /// id 를 갖고, 하나를 취소할 때 다른 하나가 함께 죽는다.
 fn new_device_id() -> Result<String, IdentityError> {
     let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| IdentityError::Generate(format!("Could not read random bytes: {error}")))?;
+    getrandom::fill(&mut bytes).map_err(|error| {
+        IdentityError::Generate(format!("Could not read random bytes: {error}"))
+    })?;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(format!("device_{hex}"))
 }

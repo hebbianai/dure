@@ -177,10 +177,13 @@ impl LayoutState {
 
     #[must_use]
     pub fn remote_host(&self, box_id: &str) -> Option<RemoteHost> {
-        self.layout
-            .lock()
-            .ok()
-            .and_then(|layout| layout.remote_hosts.iter().find(|host| host.id == box_id).cloned())
+        self.layout.lock().ok().and_then(|layout| {
+            layout
+                .remote_hosts
+                .iter()
+                .find(|host| host.id == box_id)
+                .cloned()
+        })
     }
 
     /// 카탈로그에 실을 모양으로.
@@ -255,7 +258,10 @@ mod tests {
     fn a_session_the_sidebar_placed_is_found_by_id() {
         let state = LayoutState::default();
         state.set(SidebarLayout {
-            placements: HashMap::from([("s-1".to_string(), placement("Workspace", "agent-ide", 0))]),
+            placements: HashMap::from([(
+                "s-1".to_string(),
+                placement("Workspace", "agent-ide", 0),
+            )]),
             desktop_order: vec!["Workspace".to_string()],
             ..Default::default()
         });
@@ -355,7 +361,10 @@ mod tests {
     fn a_new_layout_replaces_the_old_one_entirely() {
         let state = LayoutState::default();
         state.set(SidebarLayout {
-            placements: HashMap::from([("s-1".to_string(), placement("Workspace", "agent-ide", 0))]),
+            placements: HashMap::from([(
+                "s-1".to_string(),
+                placement("Workspace", "agent-ide", 0),
+            )]),
             desktop_order: vec!["Workspace".to_string()],
             ..Default::default()
         });

@@ -29,7 +29,7 @@ use super::identity::DeviceToken;
 // **폰이 읽으려고** 존재하므로 쓰는 쪽과 읽는 쪽이 한 정의를 봐야 한다. 여기
 // 남는 것은 켜져 있는 허브에서 그 문서를 만드는 일뿐.
 pub use dure_hub_protocol::offer::{
-    decode, encode, is_fingerprint, is_hub_offer, HubOffer, OfferError, PAIRING_SCHEME,
+    HubOffer, OfferError, PAIRING_SCHEME, decode, encode, is_fingerprint, is_hub_offer,
 };
 
 /// 켜져 있는 허브와 방금 만든 토큰으로 제안 하나를 만든다.
@@ -62,7 +62,7 @@ pub fn offer_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::identity::{load_or_create_certificate, mint_token};
+    use crate::identity::{load_or_create_certificate, mint_token};
 
     fn direct_pairing() -> &'static str {
         "hmux-pair:1?a=192.168.0.7&p=47821&t=dGVzdC10b2tlbi12YWx1ZS1oZXJlLTMyLWJ5dGVz&k=ssh-ed25519&f=abcdEFGH-_1234abcdEFGH-_1234abcdEFGH-_123&e=1800000000000"
@@ -231,15 +231,5 @@ mod tests {
                 "{cut} 에서 잘린 것이 통과했다"
             );
         }
-    }
-
-    /// QR 하나에 들어가는 크기로 남아야 한다. 문자열 길이가 아니라 실제 인코더의
-    /// 모듈 폭을 본다 — 같은 글자 수도 정정 수준과 인코딩에 따라 밀도가 달라진다.
-    #[test]
-    fn the_payload_stays_small_enough_to_scan_comfortably() {
-        let encoded = encode(&offer());
-        let matrix = crate::mobile_pairing::mobile_pairing_qr(encoded).expect("QR로 만든다");
-
-        assert!(matrix.size <= 89, "{} 모듈", matrix.size);
     }
 }

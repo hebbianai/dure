@@ -14,7 +14,7 @@
 //! 것과 사람이 한 번 더 누른 것을 갈라야 한다. 그 이름이 `action_id` 이고, 그것을
 //! 짓는 쪽은 폰이다 — 누름은 폰에서 일어난 사건이라 다른 쪽은 이름 지을 수 없다.
 
-use super::roundtrip::{deliver_or, Deliver};
+use super::roundtrip::{Deliver, deliver_or};
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use serde::Serialize;
 

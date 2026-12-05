@@ -18,7 +18,7 @@
 //! "no screen heard it, so answer at once" in several places, and a copy that
 //! forgot it would show on no screen: the phone would only wait.
 
-use super::roundtrip::{Deliver, PendingRoundTrips, RoundTrip};
+use dure_phone_hub::roundtrip::{Deliver, PendingRoundTrips, RoundTrip};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};

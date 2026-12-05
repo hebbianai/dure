@@ -1,10 +1,10 @@
 //! Each request kind reaches the side that answers it and comes back in its
 //! own document, over the real listener.
 
-use crate::hub::git_status::{GitStatusIntent, GitStatusRequest};
-use crate::hub::roundtrip::Deliver;
-use crate::hub::start_agent::LaunchOfferState;
-use crate::hub::test_hub::TestHub;
+use crate::git_status::{GitStatusIntent, GitStatusRequest};
+use crate::roundtrip::Deliver;
+use crate::start_agent::LaunchOfferState;
+use crate::test_hub::TestHub;
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::start_agent::HubStartAgentResult;

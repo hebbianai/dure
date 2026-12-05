@@ -1,40 +1,41 @@
 //! 화면이 허브를 켜고 끄고 기기를 관리하는 자리.
 //!
 //! 여기에는 판단이 없다 — 경로를 찾고, 아래 모듈들을 부르고, 오류를 사람이 읽을
-//! 문자열로 바꾼다. 판단은 [`super::identity`], [`super::devices`],
-//! [`super::server`] 에 있고 그쪽은 Tauri 없이 시험된다.
+//! 문자열로 바꾼다. 판단은 [`dure_phone_hub::identity`],
+//! [`dure_phone_hub::devices`], [`dure_phone_hub::server`] 에 있고 그쪽은 Tauri
+//! 없이 시험된다.
 
-use dure_hub_protocol::session_file::SessionFileResult;
-use super::devices::{DeviceRegistry, PairedDevice};
-use super::identity;
-use super::file_diff::PendingFileDiff;
-use super::git_status::PendingGitStatus;
-use dure_hub_protocol::start_agent::HubStartAgentResult;
-use super::start_agent::{LaunchOfferState, PendingStartAgent};
-use super::roundtrip::PendingRoundTrips;
 use super::screen;
-use super::session_account::PendingSessionAccount;
-use super::agent_setting::PendingAgentSetting;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
+use dure_hub_protocol::git_status::BranchFacts;
 use dure_hub_protocol::session_account::{
     AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
     SessionAccountOutcome, UsageWindow,
 };
-use dure_hub_protocol::git_status::BranchFacts;
+use dure_hub_protocol::session_file::SessionFileResult;
+use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::{
     GitBranch, GitCommit, GitFileChange, GitReview, GitReviewer, HubFileDiffResult,
     HubGitStatusResult,
 };
-use tauri::Emitter as _;
-use super::layout::{LayoutState, SidebarLayout};
-use super::listener;
-use super::pairing;
-use super::relay_dial;
-use super::server::{GatewayProcess, HubServer, HubServices, HubStatus};
+use dure_phone_hub::agent_setting::PendingAgentSetting;
+use dure_phone_hub::devices::{DeviceRegistry, PairedDevice};
+use dure_phone_hub::file_diff::PendingFileDiff;
+use dure_phone_hub::git_status::PendingGitStatus;
+use dure_phone_hub::identity;
+use dure_phone_hub::layout::{LayoutState, SidebarLayout};
+use dure_phone_hub::listener;
+use dure_phone_hub::pairing;
+use dure_phone_hub::relay_dial;
+use dure_phone_hub::roundtrip::PendingRoundTrips;
+use dure_phone_hub::server::{GatewayProcess, HubServer, HubServices, HubStatus};
+use dure_phone_hub::session_account::PendingSessionAccount;
+use dure_phone_hub::start_agent::{LaunchOfferState, PendingStartAgent};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tauri::Emitter as _;
 use tauri::Manager as _;
 
 /// 이 상자의 안정된 id.
@@ -52,7 +53,7 @@ pub struct HubState {
     server: HubServer,
     registry: OnceLock<Arc<DeviceRegistry>>,
     /// 릴레이와의 연결. QR 이 릴레이 주소를 실을지 여기서 정해진다.
-    pub relay: Arc<super::relay_dial::RelayLink>,
+    pub relay: Arc<dure_phone_hub::relay_dial::RelayLink>,
     /// 화면이 내려보낸 사이드바 배치. 카탈로그가 세션마다 여기서 자리를 찾는다.
     pub layout: Arc<LayoutState>,
     /// 화면의 변경 목록을 기다리고 있는 왕복들.
@@ -70,15 +71,15 @@ pub struct HubState {
     pub pending_account: Arc<PendingSessionAccount>,
     /// Agent settings waiting for the screen to apply them.
     pub pending_agent_setting: Arc<PendingAgentSetting>,
-    pub terminal_widths: Arc<super::terminal_width::TerminalWidths>,
+    pub terminal_widths: Arc<dure_phone_hub::terminal_width::TerminalWidths>,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
 fn agent_chats(
     app: &tauri::AppHandle,
     state: &HubState,
-) -> Arc<dyn super::agent_chat::AgentChatSink> {
-    Arc::new(super::agent_chat::BackendAgentChats {
+) -> Arc<dyn dure_phone_hub::agent_chat::AgentChatSink> {
+    Arc::new(dure_phone_hub::agent_chat::BackendAgentChats {
         layout: Arc::clone(&state.layout),
         backend: Arc::new(super::desktop_host::TransportBackend { app: app.clone() }),
         // A clock before 1970 is not a time to stamp a press with; the
@@ -119,10 +120,10 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
 }
 
 impl HubState {
-    fn terminal_widths(&self, app: &tauri::AppHandle) -> Arc<super::terminal_width::TerminalWidths> {
+    fn terminal_widths(&self, app: &tauri::AppHandle) -> Arc<dure_phone_hub::terminal_width::TerminalWidths> {
         let app = app.clone();
         self.terminal_widths.set_publisher(Arc::new(move |snapshot| {
-            let _ = app.emit(super::terminal_width::EVENT, snapshot);
+            let _ = app.emit(dure_phone_hub::terminal_width::EVENT, snapshot);
         }));
         Arc::clone(&self.terminal_widths)
     }
@@ -1274,11 +1275,11 @@ pub fn hub_session_file_result(
 pub async fn hub_push_agent_notification(
     app: tauri::AppHandle,
     state: tauri::State<'_, HubState>,
-    event: super::push::PushEvent,
+    event: dure_phone_hub::push::PushEvent,
     provider: Option<String>,
 ) -> Result<(), String> {
     let registry = state.registry(&app)?;
-    super::push::send_agent_notification(
+    dure_phone_hub::push::send_agent_notification(
         &registry,
         &super::desktop_host::push_service(),
         event,
@@ -1456,6 +1457,6 @@ impl From<hmux_ssh_transport::FileDiffDocument> for RemoteFileDiff {
 }
 
 #[tauri::command]
-pub fn hub_terminal_widths(app: tauri::AppHandle) -> super::terminal_width::Snapshot {
+pub fn hub_terminal_widths(app: tauri::AppHandle) -> dure_phone_hub::terminal_width::Snapshot {
     app.state::<HubState>().terminal_widths(&app).snapshot()
 }

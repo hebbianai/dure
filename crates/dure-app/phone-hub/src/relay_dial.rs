@@ -21,15 +21,14 @@
 
 use super::devices::DeviceRegistry;
 use super::identity::HubCertificate;
-use super::server::{serve_tracked_paired_connection, CatalogSource, HubServices, LiveConnections};
+use super::server::{CatalogSource, HubServices, LiveConnections, serve_tracked_paired_connection};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
-    decode_nonce, encode_bytes, registration_transcript, RelayAnswer, RelayChallenge,
-    RelayControlEvent, RelayHello, RelayProof, RelayRole, MAX_RELAY_FRAME_BYTES,
-    RELAY_PROTOCOL_VERSION,
+    MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
+    RelayHello, RelayProof, RelayRole, decode_nonce, encode_bytes, registration_transcript,
 };
 use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use serde::Serialize;
 use std::io::Write as _;
 use std::net::TcpStream;
@@ -114,11 +113,18 @@ impl std::fmt::Display for RelayLinkError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnusableKey(detail) => {
-                write!(formatter, "Could not sign with the certificate key: {detail}")
+                write!(
+                    formatter,
+                    "Could not sign with the certificate key: {detail}"
+                )
             }
             Self::Io(detail) => write!(formatter, "Could not connect to the relay: {detail}"),
-            Self::Protocol(detail) => write!(formatter, "Unexpected relay protocol response: {detail}"),
-            Self::Rejected(detail) => write!(formatter, "The relay rejected registration: {detail}"),
+            Self::Protocol(detail) => {
+                write!(formatter, "Unexpected relay protocol response: {detail}")
+            }
+            Self::Rejected(detail) => {
+                write!(formatter, "The relay rejected registration: {detail}")
+            }
         }
     }
 }
@@ -258,7 +264,7 @@ pub fn start(
     );
 }
 
-pub(super) fn start_with_gateway(
+pub fn start_with_gateway(
     link: &Arc<RelayLink>,
     endpoint: String,
     server_id: String,
@@ -543,9 +549,9 @@ fn write_frame<T: Serialize>(stream: &mut TcpStream, value: &T) -> Result<(), Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::catalog::{HubCatalog, HUB_CATALOG_VERSION};
-    use crate::hub::identity::{load_or_create_certificate, load_or_create_server_id};
-    use crate::hub::listener::server_config;
+    use crate::catalog::{HUB_CATALOG_VERSION, HubCatalog};
+    use crate::identity::{load_or_create_certificate, load_or_create_server_id};
+    use crate::listener::server_config;
     use dure_hub_protocol::hello;
     use std::net::TcpListener;
 

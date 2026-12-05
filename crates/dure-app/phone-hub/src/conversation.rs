@@ -40,15 +40,15 @@ use super::record_images::{RecordImages, RecordKey};
 use super::watch::Changes;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::{
-    health_refusal, serves_conversation, transcript_answer, ObservedAgent,
+    ObservedAgent, health_refusal, serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::background_work::{
     HubAgentBackgroundWorkResult, HubBackgroundWorkCounts, HubBackgroundWorkItem,
     HubBackgroundWorkKind, HubBackgroundWorkSteps,
 };
 use dure_hub_protocol::conversation::{
-    normalize_agent_prompt, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
-    HubConversationImageResult, HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES,
+    ConversationCursor, ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
+    HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
 use dure_provider_profile::background_work::{BackgroundWorkKind, BackgroundWorkList};
 use dure_provider_profile::transcript::hub;
@@ -349,7 +349,7 @@ pub fn answer_prompt(
             return HubAgentPromptResult::refused(
                 ConversationRefusal::InvalidRequest,
                 error.to_string(),
-            )
+            );
         }
     };
     if !bounded_identifier(&request.expected_terminal_epoch)
@@ -443,7 +443,10 @@ fn provider_started_unix_ms(
 /// a process: 100 ns ticks since 1601-01-01 UTC.
 fn windows_start_marker_unix_ms(marker: &str) -> Option<u64> {
     const UNIX_EPOCH_AS_FILETIME_MS: u64 = 11_644_473_600_000;
-    let ticks: u64 = marker.strip_prefix("windows-proc-start-v1:")?.parse().ok()?;
+    let ticks: u64 = marker
+        .strip_prefix("windows-proc-start-v1:")?
+        .parse()
+        .ok()?;
     (ticks / 10_000).checked_sub(UNIX_EPOCH_AS_FILETIME_MS)
 }
 
@@ -553,12 +556,10 @@ pub fn prompt_failure(
             ConversationRefusal::InputDraftPending,
             "Someone has typed into the terminal without submitting",
         ),
-        "hmux_capability_missing" | "hmux_capability_unsupported" => {
-            HubAgentPromptResult::refused(
-                ConversationRefusal::UnsupportedRuntime,
-                "This session's Host cannot take an agent prompt",
-            )
-        }
+        "hmux_capability_missing" | "hmux_capability_unsupported" => HubAgentPromptResult::refused(
+            ConversationRefusal::UnsupportedRuntime,
+            "This session's Host cannot take an agent prompt",
+        ),
         _ => HubAgentPromptResult::refused(
             ConversationRefusal::Unavailable,
             format!("The session did not take the prompt ({code})"),
@@ -897,11 +898,11 @@ impl ConversationSink for LocalConversations {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
-        let mut surface = match TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
-        {
-            Ok(surface) => surface,
-            Err(error) => return attach_refusal(&error),
-        };
+        let mut surface =
+            match TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence) {
+                Ok(surface) => surface,
+                Err(error) => return attach_refusal(&error),
+            };
         let snapshot = ObservedAgent::from_host(
             &fence.terminal_epoch,
             surface.initial_provider_conversation_identity(),
@@ -989,7 +990,10 @@ mod tests {
     impl ConversationSink for Recorder {
         fn transcript(&self, request: TranscriptRequest) -> HubConversationTranscriptResult {
             self.transcripts.lock().unwrap().push(request);
-            HubConversationTranscriptResult::refused(ConversationRefusal::ConversationUnknown, "recorded")
+            HubConversationTranscriptResult::refused(
+                ConversationRefusal::ConversationUnknown,
+                "recorded",
+            )
         }
 
         fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
@@ -1110,7 +1114,10 @@ mod tests {
         assert!(sink.background.lock().unwrap().is_empty());
         let local = answer_background_work(Some(&sink), BoxRoute::Local, background_request());
         assert_eq!(local.outcome, BackgroundWorkOutcome::Listed);
-        assert_eq!(sink.background.lock().unwrap().as_slice(), [background_request()]);
+        assert_eq!(
+            sink.background.lock().unwrap().as_slice(),
+            [background_request()]
+        );
     }
 
     #[test]
@@ -1205,10 +1212,7 @@ mod tests {
         }
     }
 
-    fn agent(
-        activity: AgentRuntimeActivity,
-        attention: AgentRuntimeAttention,
-    ) -> ObservedAgent {
+    fn agent(activity: AgentRuntimeActivity, attention: AgentRuntimeAttention) -> ObservedAgent {
         ObservedAgent::from_host(
             "terminal-1",
             Some(&reported("terminal-1")),
@@ -1238,7 +1242,11 @@ mod tests {
 
     #[test]
     fn a_box_this_hub_does_not_know_has_no_such_session() {
-        let read = answer_transcript(Some(&Recorder::default()), BoxRoute::Unknown, read_request());
+        let read = answer_transcript(
+            Some(&Recorder::default()),
+            BoxRoute::Unknown,
+            read_request(),
+        );
         assert_eq!(read.code, Some(ConversationRefusal::SessionNotFound));
     }
 
@@ -1259,8 +1267,14 @@ mod tests {
         assert_eq!(prompt.state, AgentPromptState::WrittenToPty);
         assert_eq!(sink.prompts.lock().unwrap().as_slice(), [prompt_request()]);
         let _ = answer_transcript(Some(&sink), BoxRoute::Local, read_request());
-        assert_eq!(sink.transcripts.lock().unwrap().as_slice(), [read_request()]);
-        assert_eq!(sink.transcripts.lock().unwrap()[0].workspace_id, "workspace-1");
+        assert_eq!(
+            sink.transcripts.lock().unwrap().as_slice(),
+            [read_request()]
+        );
+        assert_eq!(
+            sink.transcripts.lock().unwrap()[0].workspace_id,
+            "workspace-1"
+        );
     }
 
     #[test]
@@ -1327,9 +1341,21 @@ mod tests {
     /// it a chat.
     #[test]
     fn only_a_running_session_offers_a_conversation() {
-        assert!(offers_conversation(&SessionClass::Managed, "claude", &SessionLifecycle::Ready));
-        assert!(!offers_conversation(&SessionClass::Managed, "claude", &SessionLifecycle::Exited));
-        assert!(!offers_conversation(&SessionClass::Standalone, "claude", &SessionLifecycle::Ready));
+        assert!(offers_conversation(
+            &SessionClass::Managed,
+            "claude",
+            &SessionLifecycle::Ready
+        ));
+        assert!(!offers_conversation(
+            &SessionClass::Managed,
+            "claude",
+            &SessionLifecycle::Exited
+        ));
+        assert!(!offers_conversation(
+            &SessionClass::Standalone,
+            "claude",
+            &SessionLifecycle::Ready
+        ));
     }
 
     fn shell_list() -> BackgroundWorkList {
@@ -1357,7 +1383,11 @@ mod tests {
             AgentRuntimeAttention::None,
         );
         background.background_work = true;
-        ObservedAgent::from_host("terminal-1", Some(&reported("terminal-1")), Some(&background))
+        ObservedAgent::from_host(
+            "terminal-1",
+            Some(&reported("terminal-1")),
+            Some(&background),
+        )
     }
 
     #[test]
@@ -1365,28 +1395,45 @@ mod tests {
         let unread = |_: &str, _: &str, _: Option<u64>| -> BackgroundWorkList {
             panic!("records must not be read while the Host reports no work")
         };
-        assert_eq!(background_work_answer(&idle_agent(), None, unread), BackgroundWorkList::default());
-        let unobserved = ObservedAgent::from_host("terminal-1", Some(&reported("terminal-1")), None);
-        assert_eq!(background_work_answer(&unobserved, None, unread), BackgroundWorkList::default());
+        assert_eq!(
+            background_work_answer(&idle_agent(), None, unread),
+            BackgroundWorkList::default()
+        );
+        let unobserved =
+            ObservedAgent::from_host("terminal-1", Some(&reported("terminal-1")), None);
+        assert_eq!(
+            background_work_answer(&unobserved, None, unread),
+            BackgroundWorkList::default()
+        );
         let mut exited = runtime(
             "terminal-1",
             AgentRuntimeActivity::Working,
             AgentRuntimeAttention::None,
         );
         exited.lifecycle = AgentRuntimeLifecycle::Exited;
-        let exited = ObservedAgent::from_host("terminal-1", Some(&reported("terminal-1")), Some(&exited));
-        assert_eq!(background_work_answer(&exited, None, unread), BackgroundWorkList::default());
+        let exited =
+            ObservedAgent::from_host("terminal-1", Some(&reported("terminal-1")), Some(&exited));
+        assert_eq!(
+            background_work_answer(&exited, None, unread),
+            BackgroundWorkList::default()
+        );
     }
 
     #[test]
     fn background_work_after_the_turn_reads_the_list() {
         let list = background_work_answer(&after_turn(), None, |provider, conversation, since| {
-            assert_eq!((provider, conversation, since), ("claude", "conversation-1", None));
+            assert_eq!(
+                (provider, conversation, since),
+                ("claude", "conversation-1", None)
+            );
             shell_list()
         });
         assert_eq!(list, shell_list());
         let working = agent(AgentRuntimeActivity::Working, AgentRuntimeAttention::None);
-        assert_eq!(background_work_answer(&working, None, |_, _, _| shell_list()), shell_list());
+        assert_eq!(
+            background_work_answer(&working, None, |_, _, _| shell_list()),
+            shell_list()
+        );
     }
 
     #[test]
@@ -1410,8 +1457,14 @@ mod tests {
             Some(1_793_600_000_000)
         );
         assert_eq!(windows_start_marker_unix_ms("host-process-1"), None);
-        assert_eq!(windows_start_marker_unix_ms("windows-proc-start-v1:soon"), None);
-        assert_eq!(windows_start_marker_unix_ms("windows-proc-start-v1:5"), None);
+        assert_eq!(
+            windows_start_marker_unix_ms("windows-proc-start-v1:soon"),
+            None
+        );
+        assert_eq!(
+            windows_start_marker_unix_ms("windows-proc-start-v1:5"),
+            None
+        );
     }
 
     #[test]
@@ -1425,14 +1478,16 @@ mod tests {
         );
         background.background_work = true;
         let observed = ObservedAgent::from_host("terminal-1", Some(&codex), Some(&background));
-        let list = background_work_answer(&observed, None, |_, _, _| panic!("codex records are not read"));
+        let list = background_work_answer(&observed, None, |_, _, _| {
+            panic!("codex records are not read")
+        });
         assert_eq!(list, BackgroundWorkList::default());
     }
 
     #[test]
     fn a_prompt_targets_the_conversation_the_provider_reported() {
-        let expected = prompt_target(&idle_agent(), "terminal-1", Some("conversation-1"))
-            .expect("admissible");
+        let expected =
+            prompt_target(&idle_agent(), "terminal-1", Some("conversation-1")).expect("admissible");
         assert_eq!(expected.provider_id(), "claude");
         assert_eq!(expected.conversation_id(), "conversation-1");
         assert!(prompt_target(&idle_agent(), "terminal-1", None).is_ok());
@@ -1440,10 +1495,8 @@ mod tests {
 
     #[test]
     fn a_prompt_for_another_process_or_conversation_is_refused_unwritten() {
-        for (epoch, conversation) in [
-            ("terminal-0", None),
-            ("terminal-1", Some("conversation-0")),
-        ] {
+        for (epoch, conversation) in [("terminal-0", None), ("terminal-1", Some("conversation-0"))]
+        {
             let refused = prompt_target(&idle_agent(), epoch, conversation).expect_err("refused");
             assert_eq!(refused.state, AgentPromptState::Refused);
             assert_eq!(refused.code, Some(ConversationRefusal::IdentityChanged));
@@ -1479,16 +1532,36 @@ mod tests {
             AgentRuntimeAttention::ApprovalRequired,
         );
         let cases = [
-            ("hmux_agent_prompt_runtime_changed", &working, ConversationRefusal::NotIdle),
+            (
+                "hmux_agent_prompt_runtime_changed",
+                &working,
+                ConversationRefusal::NotIdle,
+            ),
             (
                 "hmux_agent_prompt_runtime_changed",
                 &approving,
                 ConversationRefusal::AttentionPending,
             ),
-            ("hmux_input_draft_pending", &working, ConversationRefusal::InputDraftPending),
-            ("hmux_capability_missing", &working, ConversationRefusal::UnsupportedRuntime),
-            ("hmux_agent_prompt_refused", &working, ConversationRefusal::Unavailable),
-            ("hmux_endpoint_unavailable", &working, ConversationRefusal::Unavailable),
+            (
+                "hmux_input_draft_pending",
+                &working,
+                ConversationRefusal::InputDraftPending,
+            ),
+            (
+                "hmux_capability_missing",
+                &working,
+                ConversationRefusal::UnsupportedRuntime,
+            ),
+            (
+                "hmux_agent_prompt_refused",
+                &working,
+                ConversationRefusal::Unavailable,
+            ),
+            (
+                "hmux_endpoint_unavailable",
+                &working,
+                ConversationRefusal::Unavailable,
+            ),
         ];
         for (code, now, refusal) in cases {
             let result = prompt_failure(code, "not_written", "terminal-1", &expected(), now);
@@ -1515,16 +1588,19 @@ mod tests {
                 AgentRuntimeAttention::None,
             )),
         );
-        for code in ["hmux_agent_prompt_runtime_changed", "hmux_agent_prompt_refused"] {
+        for code in [
+            "hmux_agent_prompt_runtime_changed",
+            "hmux_agent_prompt_refused",
+        ] {
             let result = prompt_failure(code, "not_written", "terminal-1", &expected(), &elsewhere);
-            assert_eq!(result.code, Some(ConversationRefusal::IdentityChanged), "{code}");
+            assert_eq!(
+                result.code,
+                Some(ConversationRefusal::IdentityChanged),
+                "{code}"
+            );
         }
         // A replaced process is moved too, whatever its new conversation.
-        let respawned = ObservedAgent::from_host(
-            "terminal-2",
-            Some(&reported("terminal-2")),
-            None,
-        );
+        let respawned = ObservedAgent::from_host("terminal-2", Some(&reported("terminal-2")), None);
         let result = prompt_failure(
             "hmux_agent_prompt_runtime_changed",
             "not_written",
@@ -1579,7 +1655,12 @@ mod tests {
                 ConversationRefusal::SessionNotFound,
             ),
         ] {
-            assert_eq!(attach_refusal(&error).code, Some(refusal), "{}", error.code());
+            assert_eq!(
+                attach_refusal(&error).code,
+                Some(refusal),
+                "{}",
+                error.code()
+            );
         }
     }
 
@@ -1620,9 +1701,17 @@ mod tests {
             transport("hmux_session_exited"),
         ] {
             let result = attach_refusal(&error);
-            assert_eq!(result.code, Some(ConversationRefusal::Unavailable), "{}", error.code());
+            assert_eq!(
+                result.code,
+                Some(ConversationRefusal::Unavailable),
+                "{}",
+                error.code()
+            );
             assert!(
-                result.detail.as_deref().is_some_and(|detail| detail.contains(error.code())),
+                result
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains(error.code())),
                 "{:?}",
                 result.detail
             );
@@ -1638,10 +1727,19 @@ mod tests {
         let snapshot = idle_agent();
         for (health, refusal) in [
             (SessionHealth::Unprobed, ConversationRefusal::ProbeTimeout),
-            (SessionHealth::StaleTransport, ConversationRefusal::ProbeTimeout),
+            (
+                SessionHealth::StaleTransport,
+                ConversationRefusal::ProbeTimeout,
+            ),
             (SessionHealth::Exited, ConversationRefusal::Unavailable),
-            (SessionHealth::GenerationChanged, ConversationRefusal::IdentityChanged),
-            (SessionHealth::IncompatibleProtocol, ConversationRefusal::UnsupportedRuntime),
+            (
+                SessionHealth::GenerationChanged,
+                ConversationRefusal::IdentityChanged,
+            ),
+            (
+                SessionHealth::IncompatibleProtocol,
+                ConversationRefusal::UnsupportedRuntime,
+            ),
         ] {
             let result = refusal_after_second_look(
                 "hmux_agent_prompt_runtime_changed",

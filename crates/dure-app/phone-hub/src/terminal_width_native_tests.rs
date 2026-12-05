@@ -3,10 +3,10 @@ use hmux_client::{
     ConnectionRecord, LocalConnection, LocalSession, LocalSessionCatalog, StandaloneCreateRequest,
     StandaloneSessionCreator, TerminalSurfaceAccess, TerminalSurfaceAttachment,
 };
-use hmux_session_protocol::{AttachMode, Hello, VersionRange, WireFrame, PROTOCOL_V1};
+use hmux_session_protocol::{AttachMode, Hello, PROTOCOL_V1, VersionRange, WireFrame};
 use std::time::Duration;
 use terminal_state_protocol::{
-    encode_record_for_minor, InputIntent, ResizeInputIntent, TerminalStateRecord,
+    InputIntent, ResizeInputIntent, TerminalStateRecord, encode_record_for_minor,
 };
 
 struct OwnedSession(LocalSession, LocalSessionCatalog);
@@ -196,5 +196,7 @@ fn old_host_follows_phone_width_on_same_desktop_attachment() {
     assert_eq!(verify.hello_ack().host_process, host);
     assert_eq!(verify.hello_ack().actual_fence, fence);
     desktop.detach("test_desktop_closed").unwrap();
-    println!("old Host: desktop38 + phone53 -> canonical38; same desktop writer53 -> canonical53; stale phone resize refused; phone departure + same desktop writer38 -> canonical38; provider/Host/epoch unchanged");
+    println!(
+        "old Host: desktop38 + phone53 -> canonical38; same desktop writer53 -> canonical53; stale phone resize refused; phone departure + same desktop writer38 -> canonical38; provider/Host/epoch unchanged"
+    );
 }

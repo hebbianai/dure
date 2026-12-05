@@ -19,16 +19,16 @@
 //! 사람이 스위치를 누르는 시간에 묻힌다.
 
 use super::agent_setting;
+use super::catalog::{self, HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
 use super::conversation;
+use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
-use super::session_account;
-use super::start_agent;
-use super::catalog::{self, HubCatalog, HubCatalogEntry, UnreachableBox, HUB_CATALOG_VERSION};
-use super::devices::DeviceRegistry;
 use super::host::{LocalBox, RemoteBoxes};
 use super::identity::HubCertificate;
 use super::listener;
+use super::session_account;
+use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use serde::Serialize;
 use std::net::TcpListener;
@@ -77,8 +77,10 @@ pub struct HubStatus {
     pub device_count: usize,
 }
 
+/// How this box's own `hmux mobile-gateway` runs for an `Attach`: the box it
+/// serves, the hmux binary and the discovery root the host chose.
 #[derive(Clone)]
-pub(super) struct GatewayProcess {
+pub struct GatewayProcess {
     pub box_id: String,
     pub binary: PathBuf,
     pub discovery_root: PathBuf,
@@ -133,48 +135,45 @@ impl ServedHub<'_> {
 }
 
 #[derive(Clone)]
-pub(super) struct HubServices {
-    pub source: Arc<dyn CatalogSource>,
-    pub gateway: Option<GatewayProcess>,
+pub struct HubServices {
+    pub(crate) source: Arc<dyn CatalogSource>,
+    pub(crate) gateway: Option<GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽.
-    pub statuses: Option<Arc<git_status::GitStatusSink>>,
+    pub(crate) statuses: Option<Arc<git_status::GitStatusSink>>,
     /// 에이전트를 띄워 줄 수 있는 쪽.
-    pub launches: Option<Arc<start_agent::StartAgentSink>>,
+    pub(crate) launches: Option<Arc<start_agent::StartAgentSink>>,
     /// 화면이 내려보낸 자리 목록.
-    pub launch: Option<Arc<start_agent::LaunchOfferState>>,
+    pub(crate) launch: Option<Arc<start_agent::LaunchOfferState>>,
     /// 파일 하나의 패치를 읽어 줄 수 있는 쪽.
-    pub diffs: Option<Arc<file_diff::FileDiffSink>>,
-    pub files: Option<Arc<super::session_file::SessionFileSink>>,
+    pub(crate) diffs: Option<Arc<file_diff::FileDiffSink>>,
+    pub(crate) files: Option<Arc<super::session_file::SessionFileSink>>,
     /// The side that reads and switches a session's provider account.
-    pub accounts: Option<Arc<session_account::SessionAccountSink>>,
+    pub(crate) accounts: Option<Arc<session_account::SessionAccountSink>>,
     /// The side that changes a setting of the desktop's Agent.
-    pub agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
+    pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
-    pub conversations: Option<Arc<dyn conversation::ConversationSink>>,
+    pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
-    pub agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
-    pub terminal_widths: Option<Arc<TerminalWidths>>,
+    pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
+    pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
-    pub home: Option<PathBuf>,
+    pub(crate) home: Option<PathBuf>,
     /// Where a phone's push subscription is registered.
-    pub push: Option<Arc<super::push::PushService>>,
+    pub(crate) push: Option<Arc<super::push::PushService>>,
 }
 
 impl HubServices {
-    pub(super) fn observing_terminal_widths(mut self, widths: Arc<TerminalWidths>) -> Self {
+    pub fn observing_terminal_widths(mut self, widths: Arc<TerminalWidths>) -> Self {
         self.terminal_widths = Some(widths);
         self
     }
 
-    pub(super) fn receiving_files(
-        mut self,
-        files: Arc<super::session_file::SessionFileSink>,
-    ) -> Self {
+    pub fn receiving_files(mut self, files: Arc<super::session_file::SessionFileSink>) -> Self {
         self.files = Some(files);
         self
     }
 
-    pub(super) fn catalog_only(source: Arc<dyn CatalogSource>) -> Self {
+    pub fn catalog_only(source: Arc<dyn CatalogSource>) -> Self {
         Self {
             source,
             gateway: None,
@@ -193,7 +192,7 @@ impl HubServices {
         }
     }
 
-    pub(super) fn with_gateway(source: Arc<dyn CatalogSource>, gateway: GatewayProcess) -> Self {
+    pub fn with_gateway(source: Arc<dyn CatalogSource>, gateway: GatewayProcess) -> Self {
         Self {
             gateway: Some(gateway),
             ..Self::catalog_only(source)
@@ -222,14 +221,14 @@ impl HubServices {
 
     /// Register phones' push subscriptions with `push`.
     #[must_use]
-    pub(super) fn registering_push_with(mut self, push: Arc<super::push::PushService>) -> Self {
+    pub fn registering_push_with(mut self, push: Arc<super::push::PushService>) -> Self {
         self.push = Some(push);
         self
     }
 
     /// Let phones browse, create and launch agents in folders inside `home`.
     #[must_use]
-    pub(super) fn browsing_folders_in(mut self, home: PathBuf) -> Self {
+    pub fn browsing_folders_in(mut self, home: PathBuf) -> Self {
         self.home = Some(home);
         self
     }
@@ -240,7 +239,7 @@ impl HubServices {
     /// 누를 수는 있는데 무엇을 고를지 모르는 화면이 된다. 둘 다 없는 것은 정상이고
     /// (시험용 리스너), 하나만 있는 것은 배선 실수다.
     #[must_use]
-    pub(super) fn launching(
+    pub fn launching(
         mut self,
         launches: Arc<start_agent::StartAgentSink>,
         launch: Arc<start_agent::LaunchOfferState>,
@@ -252,17 +251,14 @@ impl HubServices {
 
     /// 변경 목록을 읽어 줄 쪽을 붙인다. 없으면 조회는 이유와 함께 거절된다.
     #[must_use]
-    pub(super) fn reporting_status(
-        mut self,
-        statuses: Arc<git_status::GitStatusSink>,
-    ) -> Self {
+    pub fn reporting_status(mut self, statuses: Arc<git_status::GitStatusSink>) -> Self {
         self.statuses = Some(statuses);
         self
     }
 
     /// 패치를 읽어 줄 쪽을 붙인다. 없으면 패치 요청은 이유와 함께 거절된다.
     #[must_use]
-    pub(super) fn reporting_diffs(mut self, diffs: Arc<file_diff::FileDiffSink>) -> Self {
+    pub fn reporting_diffs(mut self, diffs: Arc<file_diff::FileDiffSink>) -> Self {
         self.diffs = Some(diffs);
         self
     }
@@ -270,7 +266,7 @@ impl HubServices {
     /// Attach the side that reads and switches session accounts. Without it,
     /// account requests are refused with a reason.
     #[must_use]
-    pub(super) fn switching_accounts(
+    pub fn switching_accounts(
         mut self,
         accounts: Arc<session_account::SessionAccountSink>,
     ) -> Self {
@@ -281,7 +277,7 @@ impl HubServices {
     /// Attach the side that changes a setting of the desktop's Agent.
     /// Without it, setting requests are refused `screen_unreachable`.
     #[must_use]
-    pub(super) fn changing_agent_settings(
+    pub fn changing_agent_settings(
         mut self,
         agent_settings: Arc<agent_setting::AgentSettingSink>,
     ) -> Self {
@@ -292,7 +288,7 @@ impl HubServices {
     /// Attach the side that serves chat-owned agents. Without it, their
     /// requests are refused `unavailable`.
     #[must_use]
-    pub(super) fn serving_agent_chats(
+    pub fn serving_agent_chats(
         mut self,
         agent_chats: Arc<dyn super::agent_chat::AgentChatSink>,
     ) -> Self {
@@ -303,7 +299,7 @@ impl HubServices {
     /// Attach the side that serves agent conversations. Without it,
     /// conversation requests are refused `unavailable`.
     #[must_use]
-    pub(super) fn serving_conversations(
+    pub fn serving_conversations(
         mut self,
         conversations: Arc<dyn conversation::ConversationSink>,
     ) -> Self {
@@ -658,7 +654,7 @@ impl HubServer {
         )
     }
 
-    pub(super) fn start_with_gateway(
+    pub fn start_with_gateway(
         &self,
         address: &str,
         port: u16,
@@ -947,7 +943,9 @@ fn serve_one(
         Err(error) => {
             // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
             // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
-            eprintln!("[hub] Rejecting the connection because the device list could not be read: {error}");
+            eprintln!(
+                "[hub] Rejecting the connection because the device list could not be read: {error}"
+            );
             return;
         }
     };
@@ -1019,7 +1017,9 @@ mod tests {
     }
 
     fn network_test_guard() -> std::sync::MutexGuard<'static, ()> {
-        HUB_TEST_NETWORK.lock().unwrap_or_else(|error| error.into_inner())
+        HUB_TEST_NETWORK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     #[test]
@@ -1040,7 +1040,7 @@ mod tests {
     fn starting_reports_the_address_the_os_actually_chose() {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let server = HubServer::default();
 
@@ -1066,7 +1066,7 @@ mod tests {
     fn a_hub_can_be_restarted_on_the_same_port() {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let server = HubServer::default();
 
@@ -1169,7 +1169,7 @@ mod tests {
     fn stopping_closes_a_connection_that_is_already_open() {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let server = HubServer::default();
         let port = server
@@ -1239,7 +1239,7 @@ mod tests {
     fn the_accept_loop_closes_a_silent_peer_at_the_deadline() {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let server = HubServer::default();
         let port = server
@@ -1274,7 +1274,7 @@ mod tests {
     fn completing_tls_without_a_device_token_does_not_escape_the_deadline() {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let server = HubServer::default();
         let port = server
@@ -1453,7 +1453,7 @@ mod tests {
     fn starting_twice_replaces_rather_than_stacking() {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let server = HubServer::default();
 
@@ -1480,7 +1480,7 @@ mod tests {
     fn a_port_already_taken_is_reported_rather_than_swallowed() {
         let _network = network_test_guard();
         let root = tempfile::tempdir().unwrap();
-        let certificate = crate::hub::identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = taken.local_addr().unwrap().port();

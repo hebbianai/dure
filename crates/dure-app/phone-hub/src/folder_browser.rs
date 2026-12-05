@@ -165,12 +165,14 @@ mod tests {
 
         assert!(!result.ok);
         assert_eq!(result.code.as_deref(), Some("invalid_folder_name"));
-        assert!(!root
-            .path()
-            .parent()
-            .expect("parent")
-            .join("elsewhere")
-            .exists());
+        assert!(
+            !root
+                .path()
+                .parent()
+                .expect("parent")
+                .join("elsewhere")
+                .exists()
+        );
     }
 
     #[test]

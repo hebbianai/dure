@@ -83,7 +83,9 @@ impl std::fmt::Display for IdentityError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "Could not access the hub identity file: {error}"),
-            Self::Generate(detail) => write!(formatter, "Could not generate a certificate: {detail}"),
+            Self::Generate(detail) => {
+                write!(formatter, "Could not generate a certificate: {detail}")
+            }
             Self::Corrupt(detail) => write!(
                 formatter,
                 "Could not read the saved hub identity: {detail}. Deleting the file regenerates it, but paired devices must be paired again with the new fingerprint"
@@ -136,8 +138,9 @@ pub fn load_or_create_server_id(root: &Path) -> Result<String, IdentityError> {
     }
 
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| IdentityError::Generate(format!("Could not read random bytes: {error}")))?;
+    getrandom::fill(&mut bytes).map_err(|error| {
+        IdentityError::Generate(format!("Could not read random bytes: {error}"))
+    })?;
     let server_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -238,8 +241,9 @@ pub struct DeviceToken {
 /// 있고, 같은 토큰이 두 기기에 나가면 취소가 무엇을 취소하는지 알 수 없게 된다.
 pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, IdentityError> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| IdentityError::Generate(format!("Could not read random bytes: {error}")))?;
+    getrandom::fill(&mut bytes).map_err(|error| {
+        IdentityError::Generate(format!("Could not read random bytes: {error}"))
+    })?;
     Ok(DeviceToken {
         device_id,
         label,
@@ -257,10 +261,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
 /// 길이가 다르면 즉시 실패하는 것은 상수 시간이 아니지만 문제되지 않는다 —
 /// 토큰 길이는 비밀이 아니고 페이로드 형식에서 이미 드러난다.
 #[must_use]
-pub fn authenticate<'a>(
-    presented: &str,
-    devices: &'a [DeviceToken],
-) -> Option<&'a DeviceToken> {
+pub fn authenticate<'a>(presented: &str, devices: &'a [DeviceToken]) -> Option<&'a DeviceToken> {
     let presented = presented.as_bytes();
     let mut found = None;
     for device in devices {

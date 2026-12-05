@@ -13,6 +13,7 @@ members = [
     "control-plane",
     "git-checkout",
     "hub-conversation",
+    "phone-hub",
     "protocol",
     "provider-adapter",
     "provider-hooks",

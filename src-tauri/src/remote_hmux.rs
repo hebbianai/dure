@@ -890,7 +890,7 @@ fn list_remote_sessions(
 }
 
 pub(crate) fn hub_remote_catalog(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<Vec<RemoteCatalogSession>, String> {
     list_remote_sessions(&hub_remote_target(host)?)
 }
@@ -903,7 +903,7 @@ pub(crate) fn hub_remote_catalog(
 /// that box with the connection it already holds. The phone never names a host,
 /// a path, or a revision — the same bound the gateway request itself keeps.
 pub(crate) fn hub_remote_source_control(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
     request_id: String,
     session_id: String,
     workspace_id: String,
@@ -938,7 +938,7 @@ pub(crate) fn hub_remote_source_control(
 /// copies of one rule drift, and the copy that matters is the one standing next
 /// to the repository.
 pub(crate) fn hub_remote_file_diff(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
     request_id: String,
     session_id: String,
     workspace_id: String,
@@ -961,7 +961,7 @@ pub(crate) fn hub_remote_file_diff(
 }
 
 pub(crate) fn hub_remote_gateway_config(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
     writable: bool,
 ) -> Result<SshExecConfig, String> {
     let config = build_config(&hub_remote_target(host)?)?;
@@ -973,7 +973,7 @@ pub(crate) fn hub_remote_gateway_config(
 }
 
 fn hub_remote_target(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, String> {
     Ok(RemoteHmuxTargetRequest {
         host_id: host.id.clone(),

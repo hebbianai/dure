@@ -7,12 +7,12 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
-use super::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-use super::conversation::LocalConversations;
-use super::host::{LocalBox, RemoteBoxes};
-use super::layout::{LayoutState, RemoteHost};
-use super::push::{PushHttp, PushHttpAnswer, PushHttpFailure, PushService, SignedRequest};
-use super::server::LocalSessions;
+use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+use dure_phone_hub::conversation::LocalConversations;
+use dure_phone_hub::host::{LocalBox, RemoteBoxes};
+use dure_phone_hub::layout::{LayoutState, RemoteHost};
+use dure_phone_hub::push::{PushHttp, PushHttpAnswer, PushHttpFailure, PushService, SignedRequest};
+use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
 use serde_json::Value;

@@ -15,7 +15,7 @@
 //! 목록을 읽고, 목록에 없는 경로는 거절한다(`fileDiffBridge.ts`). 이 모듈이
 //! 하는 일은 배달과 대기뿐이다.
 
-use super::roundtrip::{deliver_or, Deliver};
+use super::roundtrip::{Deliver, deliver_or};
 use dure_hub_protocol::HubFileDiffResult;
 use serde::Serialize;
 
@@ -52,7 +52,10 @@ impl super::roundtrip::RoundTrip for HubFileDiffResult {
         // 경로를 모른다 — 화면에 닿지도 못했으므로 요청이 무엇이었는지 이
         // 자리에서는 알 수 없다. 빈 경로는 폰이 자기 요청과 못 맞춘다는 뜻이고,
         // 그건 정확히 이 경우의 사실이다.
-        Self::refused(String::new(), "Could not forward the request to the desktop client")
+        Self::refused(
+            String::new(),
+            "Could not forward the request to the desktop client",
+        )
     }
 
     fn timed_out() -> Self {

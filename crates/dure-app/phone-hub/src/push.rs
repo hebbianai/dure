@@ -5,7 +5,7 @@
 //! is given a [`PushService`], and decides here what to sign, whom to send to
 //! and what an answer means.
 use super::identity;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dure_hub_protocol::push::{
     PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
 };
@@ -364,7 +364,7 @@ mod tests {
             sign_request(&certificate, &subscription, Some(&event), now).unwrap(),
         ];
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../mobile/push-service/verify-native.mjs");
+            .join("../../../mobile/push-service/verify-native.mjs");
         let mut child = Command::new("node")
             .arg(script)
             .stdin(Stdio::piped())
@@ -549,7 +549,7 @@ mod tests {
     /// A running hub with one paired phone that has alerts on, reached over
     /// TLS as any device token.
     struct PairedHub {
-        server: crate::hub::server::HubServer,
+        server: crate::server::HubServer,
         registry: std::sync::Arc<super::super::devices::DeviceRegistry>,
         phone: String,
         port: u16,
@@ -559,8 +559,8 @@ mod tests {
 
     impl PairedHub {
         fn start() -> Self {
-            use crate::hub::{
-                catalog::{HubCatalog, HUB_CATALOG_VERSION},
+            use crate::{
+                catalog::{HUB_CATALOG_VERSION, HubCatalog},
                 server::{CatalogSource, HubServer, HubServices},
             };
             use std::sync::Arc;
@@ -659,7 +659,7 @@ mod tests {
     fn paired_tls_off_removes_consent_even_without_a_push_service() {
         use dure_hub_protocol::{
             frame, hello,
-            push::{PushSubscriptionResult, MAX_RESULT_BYTES},
+            push::{MAX_RESULT_BYTES, PushSubscriptionResult},
         };
 
         let hub = PairedHub::start();
