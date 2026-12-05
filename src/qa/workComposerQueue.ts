@@ -24,6 +24,14 @@ interface Fixture {
 	};
 	approval: { prompt: string; typed: string };
 	failure: { prompt: string; retry: string; answer: string };
+	background: {
+		prompt: string;
+		started: string;
+		followUp: string;
+		followUpAnswer: string;
+		second: string;
+		secondAnswer: string;
+	};
 	/** A scenario that runs on its own part (`SCENARIOS`). */
 	scenario?: keyof typeof SCENARIOS;
 }
@@ -325,6 +333,97 @@ async function runTurnFailure(agentId: string, step: Step, fixture: Fixture) {
 	await step({ done: true });
 }
 
+/** A turn that ends with a command it started still running keeps the agent
+ * working, often for hours, while its provider sits at its own prompt. The
+ * Host takes a message there as a new prompt, so the Work detail's composer
+ * stays open whatever Claude Code reports about that work: right after the
+ * turn that started it, and after a later turn, when Claude Code reports
+ * itself done as a lead does while it waits on work it started (#1203). */
+async function runBackgroundWork(
+	agentId: string,
+	step: Step,
+	fixture: Fixture,
+) {
+	const { background } = fixture;
+	const queuedCaption = t("agents.chat.queuedInput");
+	let queuedAfterSend = false;
+	const facts = () => {
+		const runtime = runtimeOf(agentId);
+		return {
+			activity: runtime?.activity ?? null,
+			backgroundWork: runtime?.backgroundWork === true,
+			program: runtime?.programStatus?.state ?? null,
+			display: useAgentAttention.getState().displayStates[agentId] ?? null,
+			status: column(agentId).status ?? null,
+			sendDisabled: column(agentId).send?.disabled ?? null,
+			queuedAfterSend,
+			answered:
+				column(agentId).transcript.includes(background.followUpAnswer) &&
+				column(agentId).transcript.includes(background.secondAnswer),
+		};
+	};
+	const phases = [
+		{
+			name: "started",
+			after: background.started,
+			send: background.followUp,
+			answer: background.followUpAnswer,
+		},
+		{
+			name: "later",
+			after: background.followUpAnswer,
+			send: background.second,
+			answer: background.secondAnswer,
+		},
+	];
+	for (const phase of phases) {
+		await waitFor(
+			`The ${phase.name} turn did not end with its command still running`,
+			() =>
+				runtimeOf(agentId)?.activity === "working" &&
+				runtimeOf(agentId)?.backgroundWork === true &&
+				column(agentId).transcript.includes(phase.after) &&
+				Boolean(column(agentId).input),
+			240_000,
+			() => describe(agentId),
+		);
+		const submit = type(agentId, phase.send, "click");
+		// What the composer makes of this state, once it has rendered it.
+		await new Promise((done) => setTimeout(done, 1_000));
+		queuedAfterSend = false;
+		await captureBoth(step, phase.name, facts);
+		check(
+			column(agentId).send?.disabled === false && !column(agentId).status,
+			`The composer stayed closed during background work (${phase.name}): ${JSON.stringify(facts())}`,
+		);
+		submit();
+		await waitFor(
+			`The message sent during background work was not shown (${phase.name})`,
+			() => column(agentId).transcript.includes(phase.send),
+			30_000,
+			() => describe(agentId),
+		);
+		queuedAfterSend = column(agentId).transcript.includes(queuedCaption);
+		await waitFor(
+			`The message sent during background work was not answered (${phase.name})`,
+			() => column(agentId).transcript.includes(phase.answer),
+			180_000,
+			() => describe(agentId),
+		);
+	}
+	await waitFor(
+		"The last turn did not end with its command still running",
+		() =>
+			runtimeOf(agentId)?.backgroundWork === true &&
+			column(agentId).send !== undefined &&
+			!column(agentId).status,
+		120_000,
+		() => describe(agentId),
+	);
+	await captureBoth(step, "answered", facts);
+	await step({ done: true });
+}
+
 /** The scenarios that run on their own once the agent starts: the brief it
  * starts with, and their part. */
 const SCENARIOS = {
@@ -335,6 +434,10 @@ const SCENARIOS = {
 	"turn-failure": {
 		brief: (fixture: Fixture) => fixture.failure.prompt,
 		run: runTurnFailure,
+	},
+	"background-work": {
+		brief: (fixture: Fixture) => fixture.background.prompt,
+		run: runBackgroundWork,
 	},
 } satisfies Record<
 	string,
