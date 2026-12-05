@@ -18,6 +18,10 @@ chacha20poly1305.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
+# The rules the desktop hub answers a phone's Chat by (which sessions serve
+# one, what a Host inspection proves, the transcript answer), so a server
+# answers the same questions the same way.
+dure-hub-conversation = { path = "../../../crates/dure-app/hub-conversation" }
 # The phone's conversation document, answered over SSH by `mobile-gateway`.
 # Without `tls`: the gateway speaks it over the SSH channel and links no TLS
 # stack.

@@ -205,6 +205,24 @@ describe("release build rehearsal wiring", () => {
     expect(rehearsalBuild.env.CACHE_ARTIFACT).toBe("release-build-rehearsal-cache-${{ github.run_id }}");
   });
 
+  it("gives every artifact transfer a bounded second attempt, so a transient timeout loses no build", () => {
+    const transfers = rehearsalJob.steps.filter((entry) => /^actions\/(upload|download)-artifact@/.test(entry.uses ?? ""));
+    const first = transfers.filter((entry) => entry.id);
+    expect(first.map((entry) => entry.id).sort()).toEqual(["restore", "result", "save"]);
+    for (const attempt of first) {
+      expect(attempt["continue-on-error"], attempt.id).toBe(true);
+      expect(attempt["timeout-minutes"], attempt.id).toBeGreaterThan(0);
+      const retry = rehearsalJob.steps[rehearsalJob.steps.indexOf(attempt) + 1];
+      expect(retry.if, attempt.id).toContain(`steps.${attempt.id}.outcome == 'failure'`);
+      expect(retry.uses, attempt.id).toBe(attempt.uses);
+      expect(retry["timeout-minutes"], attempt.id).toBe(attempt["timeout-minutes"]);
+      expect(retry["continue-on-error"], attempt.id).toBeUndefined();
+      // An upload's second attempt replaces whatever the first one left.
+      const overwrite = attempt.uses.startsWith("actions/upload-artifact@") ? { overwrite: true } : {};
+      expect(retry.with, attempt.id).toEqual({ ...attempt.with, ...overwrite });
+    }
+  });
+
   it("installs sccache only after its archive matched the pinned digest", () => {
     const installer = fs.readFileSync(new URL("./install-pinned-sccache.sh", import.meta.url), "utf8");
     expect(installer).toMatch(/^SCCACHE_VERSION=v\d+\.\d+\.\d+$/m);

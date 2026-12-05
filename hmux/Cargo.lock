@@ -739,6 +739,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
+name = "dure-hub-conversation"
+version = "0.1.0"
+dependencies = [
+ "dure-hub-protocol",
+ "dure-provider-transcript",
+ "hmux-client",
+]
+
+[[package]]
 name = "dure-hub-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1200,6 +1209,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
+ "dure-hub-conversation",
  "dure-hub-protocol",
  "dure-provider-transcript",
  "dure-source-control",

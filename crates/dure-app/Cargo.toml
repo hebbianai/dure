@@ -11,6 +11,7 @@ description = "Tauri-independent application and extension contracts for Dure"
 members = [
     "control-plane",
     "git-checkout",
+    "hub-conversation",
     "protocol",
     "provider-adapter",
     "provider-hooks",

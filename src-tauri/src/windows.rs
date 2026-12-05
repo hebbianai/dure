@@ -74,15 +74,6 @@ fn git_exec_bounded(path: String, args: Vec<String>, timeout_ms: u64) -> crate::
 }
 
 #[tauri::command(async)]
-fn create_worktree(
-    repo: String,
-    name: String,
-    from: Option<String>,
-) -> Result<crate::gitx::WorktreeInfo, String> {
-    crate::gitx::create_worktree(&repo, &name, from.as_deref())
-}
-
-#[tauri::command(async)]
 fn provision_worktree(
     plan: crate::gitx::WorktreeProvisionPlan,
 ) -> Result<crate::gitx::WorktreeInfo, String> {
@@ -92,15 +83,6 @@ fn provision_worktree(
 #[tauri::command]
 fn provision_worktree_command(plan: crate::gitx::WorktreeProvisionPlan) -> (String, String) {
     crate::gitx::provision_worktree_command(&plan)
-}
-
-#[tauri::command]
-fn worktree_command(
-    repo: String,
-    name: String,
-    from: Option<String>,
-) -> (String, String, String) {
-    crate::gitx::worktree_command(&repo, &name, from.as_deref())
 }
 
 #[tauri::command(async)]
@@ -360,10 +342,8 @@ pub fn run() {
             crate::git_repository::local_repository_status,
             git_exec,
             git_exec_bounded,
-            create_worktree,
             provision_worktree,
             provision_worktree_command,
-            worktree_command,
             crate::git_checkout_instance::capture_git_checkout_instance,
             crate::git_checkout_instance::locate_git_checkout_paths,
             crate::git_checkout_instance::remove_git_checkout_instance,
